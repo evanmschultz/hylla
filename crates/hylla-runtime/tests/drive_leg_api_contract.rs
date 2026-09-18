@@ -20,15 +20,15 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hylla_harness::WorkflowAgentSpawner;
 use hylla_runtime::RuntimeError;
 use hylla_runtime::run::{AdmittedRun, RunComposition, run_admitted};
+use hylla_runtime::step::StepSpawner;
 use hylla_workflow::{CancelToken, EventEmitter, RetryPolicy, RunReport};
 
 /// The complete declared input population, in declaration order. Named so the pattern below reads
 /// as one contract rather than a six-tuple clippy would call complex.
 type DeclaredInputs = (
-    WorkflowAgentSpawner,
+    StepSpawner,
     PathBuf,
     usize,
     Arc<EventEmitter>,
@@ -50,7 +50,7 @@ fn declared_inputs(composition: RunComposition) -> DeclaredInputs {
         retry,
     } = composition;
 
-    let spawner_field: WorkflowAgentSpawner = spawner;
+    let spawner_field: StepSpawner = spawner;
     let step_cache_root_field: PathBuf = step_cache_root;
     let step_concurrency_field: usize = step_concurrency;
     let emitter_field: Arc<EventEmitter> = emitter;

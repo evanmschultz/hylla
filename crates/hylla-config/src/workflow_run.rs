@@ -29,10 +29,11 @@ use crate::provenance::Resolved;
 /// second, divergent opinion — including `max_retries = 0`, which is the "try
 /// once" policy and not an unset value.
 ///
-/// The three ceilings are starting points, NOT measured optima: they bound one
-/// install's concurrent harness spawns, concurrent scheduled steps, and buffered
-/// live events. Nothing here was tuned against a workload, which is exactly why
-/// they are a definition an operator edits rather than a constant we picked.
+/// The ceilings are starting points, NOT measured optima: they bound one
+/// install's concurrent harness spawns, concurrent scheduled steps, buffered live
+/// events, and the wait on each route's upstream `tools/list` probe. Nothing here
+/// was tuned against a workload, which is exactly why they are a definition an
+/// operator edits rather than a constant we picked.
 pub const WORKFLOW_RUN_DEFAULTS_TOML: &str = "\
 [workflow.run]
 spawn_concurrency = 4
@@ -41,6 +42,7 @@ emitter_capacity = 1024
 max_retries = 0
 base_backoff_ms = 50
 max_backoff_ms = 5000
+upstream_probe_ms = 10000
 ";
 
 /// Cascade key for concurrent harness spawns.
@@ -55,8 +57,10 @@ pub const MAX_RETRIES_KEY: &str = "workflow.run.max_retries";
 pub const BASE_BACKOFF_MS_KEY: &str = "workflow.run.base_backoff_ms";
 /// Cascade key for the backoff ceiling.
 pub const MAX_BACKOFF_MS_KEY: &str = "workflow.run.max_backoff_ms";
+/// Cascade key for the per-route upstream `tools/list` probe ceiling.
+pub const UPSTREAM_PROBE_MS_KEY: &str = "workflow.run.upstream_probe_ms";
 
-/// The six resolved run bounds, each paired with the layer that supplied it.
+/// The resolved run bounds, each paired with the layer that supplied it.
 ///
 /// Widths mirror the consumers — `u32` for `RetryPolicy::max_retries`, `u64`
 /// elsewhere — so mapping is mechanical and no `usize` platform width leaks
@@ -75,6 +79,9 @@ pub struct WorkflowRunBounds {
     pub base_backoff_ms: Resolved<u64>,
     /// Ceiling on any single backoff sleep.
     pub max_backoff_ms: Resolved<u64>,
+    /// Ceiling in ms on each wait of one route's upstream `tools/list` probe. A
+    /// RESOURCE CEILING: zero would refuse every upstream, not wait forever.
+    pub upstream_probe_ms: Resolved<u64>,
 }
 
 /// Resolve a RESOURCE CEILING: present, integral, and at least one.
@@ -144,6 +151,7 @@ pub fn resolve_workflow_run_bounds(cascade: &Cascade) -> Result<WorkflowRunBound
         },
         base_backoff_ms: resolve_retry_number(cascade, BASE_BACKOFF_MS_KEY)?,
         max_backoff_ms: resolve_retry_number(cascade, MAX_BACKOFF_MS_KEY)?,
+        upstream_probe_ms: resolve_ceiling(cascade, UPSTREAM_PROBE_MS_KEY)?,
     })
 }
 
@@ -173,6 +181,7 @@ mod tests {
         assert_eq!(b.max_retries.value, 0);
         assert_eq!(b.base_backoff_ms.value, 50);
         assert_eq!(b.max_backoff_ms.value, 5000);
+        assert_eq!(b.upstream_probe_ms.value, 10000);
 
         assert_eq!(b.spawn_concurrency.provenance, Provenance::Default);
         assert_eq!(b.max_backoff_ms.provenance, Provenance::Default);
@@ -259,6 +268,19 @@ mod tests {
     }
 
     #[test]
+    fn zero_upstream_probe_ceiling_is_a_loud_invalid_cap() {
+        let c = cascade_over(
+            &WORKFLOW_RUN_DEFAULTS_TOML
+                .replace("upstream_probe_ms = 10000", "upstream_probe_ms = 0"),
+        );
+
+        let err = resolve_workflow_run_bounds(&c).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::InvalidCap { key, value } if key == UPSTREAM_PROBE_MS_KEY && value == 0)
+        );
+    }
+
+    #[test]
     fn negative_max_retries_is_a_loud_invalid_cap_naming_the_key() {
         let c = cascade_over(
             &WORKFLOW_RUN_DEFAULTS_TOML.replace("max_retries = 0", "max_retries = -1"),
@@ -324,5 +346,6 @@ mod tests {
         let rust_only = prod.replace(WORKFLOW_RUN_DEFAULTS_TOML, "");
         assert!(!rust_only.contains("1024"));
         assert!(!rust_only.contains("5000"));
+        assert!(!rust_only.contains("10000"));
     }
 }

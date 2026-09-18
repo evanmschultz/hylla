@@ -24,8 +24,9 @@ use anyhow::Context;
 use camino::Utf8Path;
 use hylla_config::{
     Cascade, DataDirs, EMBED_BATCH_DEFAULTS_TOML, Layer, PathProvenance, Resolved, ResolvedPath,
-    WEIGHTS_DEFAULTS_TOML, WORKFLOW_RUN_DEFAULTS_TOML, WeightsConfig, models, resolve_data_dirs,
-    resolve_git_identity, resolve_weights_config,
+    STORAGE_WRITE_DEFAULTS_TOML, WEIGHTS_DEFAULTS_TOML, WORKFLOW_RUN_DEFAULTS_TOML, WeightsConfig,
+    models, resolve_data_dirs, resolve_git_identity, resolve_storage_write_contention,
+    resolve_weights_config,
 };
 use hylla_mcp::{CommitIdentity, TrustGate};
 use hylla_settings::SettingsDb;
@@ -95,7 +96,31 @@ fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()> {
         Layer::defaults(WORKFLOW_RUN_DEFAULTS_TOML)
             .context("build the workflow-run defaults layer")?,
     );
+    cascade.push(
+        Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML)
+            .context("build the storage-write defaults layer")?,
+    );
     Ok(())
+}
+
+/// The corpus write-contention policy `cascade` declares, as the adapter's
+/// value type.
+///
+/// # Errors
+/// The typed `hylla-config` refusal naming the key, or the adapter's refusal of
+/// an incoherent policy.
+pub fn resolve_write_contention(
+    cascade: &Cascade,
+) -> anyhow::Result<hylla_storage_libsql::WriteContention> {
+    let declared = resolve_storage_write_contention(cascade)
+        .context("resolve the storage.write contention declaration")?;
+    hylla_storage_libsql::WriteContention::from_millis(
+        declared.busy_timeout_ms.value,
+        declared.max_attempts.value,
+        declared.base_backoff_ms.value,
+        declared.max_backoff_ms.value,
+    )
+    .context("build the declared storage.write contention policy")
 }
 
 /// The two PER-INVOCATION operator layers, most specific in every cascade this
@@ -392,9 +417,14 @@ pub async fn resolve_dirs_and_embedding_dim(
 /// (see [`resolve_dirs_and_embedding_dim`]) so this fn creates nothing on a
 /// config that could not produce one; its provenance rides along for the
 /// fail-loud message.
+///
+/// `write_contention` arrives resolved for the same reason: an incoherent
+/// declaration refuses before any directory or file exists, and the store never
+/// writes under a policy nobody declared.
 pub async fn open_corpus_storage_at_dim(
     corpus: &ResolvedPath,
     embedding_dim: Option<&Resolved<NonZeroU32>>,
+    write_contention: hylla_storage_libsql::WriteContention,
 ) -> anyhow::Result<LibsqlStorage> {
     let storage = if corpus.provenance == PathProvenance::Memory {
         LibsqlStorage::open_in_memory()
@@ -411,6 +441,11 @@ pub async fn open_corpus_storage_at_dim(
             .await
             .with_context(|| format!("open libsql storage at {}", corpus.path))?
     };
+    // Before `ensure_schema`, whose DDL is itself a write a rival process can
+    // contend with.
+    storage
+        .configure_write_contention(write_contention)
+        .context("configure the declared storage.write contention policy")?;
     // Width BEFORE schema: `ensure_vector_schema` (run by `ensure_schema`
     // below) renders `F32_BLOB(dim)` from the configured width, so configuring
     // after it would leave the store in the typed configure-after-ensure
@@ -473,7 +508,10 @@ pub async fn open_corpus_with_cascade(
     let cascade = build_cascade_with_settings(config_path).await?;
     let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
     let embedding_dim = resolve_embed_content_dim(&cascade)?;
-    let storage = open_corpus_storage_at_dim(&dirs.corpus_db, embedding_dim.as_ref()).await?;
+    let write_contention = resolve_write_contention(&cascade)?;
+    let storage =
+        open_corpus_storage_at_dim(&dirs.corpus_db, embedding_dim.as_ref(), write_contention)
+            .await?;
     Ok((storage, cascade, embedding_dim))
 }
 
@@ -1038,6 +1076,89 @@ mod tests {
             on_disk_schema_declares(&db_path, "F32_BLOB(8)"),
             "the on-disk sqlite_master schema declares the configured width"
         );
+    }
+
+    const STORAGE_WRITE_ENV_NAMES: [&str; 4] = [
+        "HYLLA_STORAGE__WRITE__BUSY_TIMEOUT_MS",
+        "HYLLA_STORAGE__WRITE__MAX_ATTEMPTS",
+        "HYLLA_STORAGE__WRITE__BASE_BACKOFF_MS",
+        "HYLLA_STORAGE__WRITE__MAX_BACKOFF_MS",
+    ];
+
+    fn assert_storage_write_env_unset() {
+        for name in STORAGE_WRITE_ENV_NAMES {
+            assert!(
+                std::env::var_os(name).is_none(),
+                "{name} must be unset for this test to be hermetic"
+            );
+        }
+    }
+
+    /// The shipped `storage.write.*` definition reaches the opened corpus: a
+    /// CLI that never folded it in would write with no contention policy.
+    #[tokio::test]
+    async fn the_opened_corpus_carries_the_shipped_write_contention_definition() {
+        assert_hermetic_env_unset();
+        assert_storage_write_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("nested").join("db.sqlite3");
+        let config = write_pinned_config(dir.path(), &db_path, "");
+
+        let storage = open_storage(Some(&config)).await.expect("the corpus opens");
+
+        let mut shipped = Cascade::new();
+        shipped.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).unwrap());
+        let definition = resolve_storage_write_contention(&shipped).unwrap();
+        let expected = hylla_storage_libsql::WriteContention::from_millis(
+            definition.busy_timeout_ms.value,
+            definition.max_attempts.value,
+            definition.base_backoff_ms.value,
+            definition.max_backoff_ms.value,
+        )
+        .unwrap();
+        assert_eq!(storage.write_contention(), Some(expected));
+    }
+
+    /// An operator's `--config` declaration outranks the shipped definition
+    /// and is what the store latches.
+    #[tokio::test]
+    async fn a_config_file_write_contention_declaration_reaches_the_store() {
+        assert_hermetic_env_unset();
+        assert_storage_write_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("nested").join("db.sqlite3");
+        let config = write_pinned_config(
+            dir.path(),
+            &db_path,
+            "[storage.write]\nbusy_timeout_ms = 1234\nmax_attempts = 3\nbase_backoff_ms = 7\nmax_backoff_ms = 70\n",
+        );
+
+        let storage = open_storage(Some(&config)).await.expect("the corpus opens");
+        assert_eq!(
+            storage.write_contention(),
+            Some(hylla_storage_libsql::WriteContention::from_millis(1234, 3, 7, 70).unwrap())
+        );
+    }
+
+    /// An incoherent declaration refuses BEFORE the corpus file exists.
+    #[tokio::test]
+    async fn an_invalid_write_contention_declaration_refuses_before_opening() {
+        assert_hermetic_env_unset();
+        assert_storage_write_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("nested").join("db.sqlite3");
+        let config =
+            write_pinned_config(dir.path(), &db_path, "[storage.write]\nmax_attempts = 0\n");
+
+        let err = match open_storage(Some(&config)).await {
+            Ok(_) => panic!("zero attempts is not a policy"),
+            Err(err) => err,
+        };
+        assert!(
+            format!("{err:#}").contains("storage.write.max_attempts"),
+            "names the key: {err:#}"
+        );
+        assert!(!db_path.exists(), "no corpus file created");
     }
 
     /// Single-cascade agreement: the [`Cascade`] handed back beside the storage

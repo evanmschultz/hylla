@@ -170,9 +170,9 @@ pub struct SpawnInputs {
 /// name→VALUE pairs and the whole command is serialized into the persisted `MintRecord`, where
 /// `persist_mint`'s `reject_persisted_env` refuses ANY env entry before a byte is written. So a
 /// value resolved here would either land on disk or hard-fail the mint; the declared NAMES stay on
-/// the row the caller already holds, resolved at spawn time exactly as
-/// [`crate::run::with_resolved_api_key`] resolves the profile's own key variable — onto a
-/// spawn-scoped clone that no write path sees.
+/// the row the caller already holds. The live `tools/list` probe resolves them onto its own
+/// spawn-scoped command ([`crate::step::probe_route_inputs`]); the gated upstream this route
+/// spawns carries none of them.
 ///
 /// Nothing is defaulted: an unresolvable referent is a typed refusal, never a partially-populated
 /// route, because a route that silently substituted a profile or an open ceiling would spawn an
@@ -188,6 +188,56 @@ pub async fn to_agent_route(
     policy_root: &Path,
     spawn: SpawnInputs,
 ) -> Result<AgentRoute, RuntimeError> {
+    Ok(lower_route(db, row, policy_root).await?.with_spawn(spawn))
+}
+
+/// The ROW-DERIVED half of an [`AgentRoute`]: everything one `agent_routes` row and its referents
+/// decide, and nothing that varies per spawn. Resolved once per run so every step instance of a
+/// route spawns under the same declaration even if the row is edited mid-run.
+#[derive(Debug, Clone)]
+pub struct DeclaredRoute {
+    kind: HarnessKind,
+    profile: HarnessProfile,
+    model: String,
+    base_policy: Policy,
+    upstream: UpstreamCommand,
+}
+
+impl DeclaredRoute {
+    /// The lowered harness tuple — the spawn-time credential resolution reads its declared
+    /// auth mode and key variable NAME.
+    pub fn profile(&self) -> &HarnessProfile {
+        &self.profile
+    }
+
+    /// Joins the row-derived half with one spawn's caller half.
+    pub fn with_spawn(self, spawn: SpawnInputs) -> AgentRoute {
+        AgentRoute {
+            kind: self.kind,
+            profile: self.profile,
+            task_text: spawn.task_text,
+            model: self.model,
+            agent_id: spawn.agent_id,
+            base_policy: self.base_policy,
+            pin_tools: spawn.pin_tools,
+            upstream: self.upstream,
+            bind_gdd_identity: spawn.bind_gdd_identity,
+            credentials: spawn.credentials,
+            extra_seed_files: spawn.extra_seed_files,
+        }
+    }
+}
+
+/// Lowers the row-derived half of a persisted route. See [`to_agent_route`] for why
+/// `upstream_env_names` is not lowered and why nothing is defaulted.
+///
+/// # Errors
+/// As [`to_agent_route`].
+pub async fn lower_route(
+    db: &SettingsDb,
+    row: &AgentRouteRow,
+    policy_root: &Path,
+) -> Result<DeclaredRoute, RuntimeError> {
     let kind = harness_kind(row)?;
     let declared =
         db.harness_get(&row.profile_name)
@@ -199,23 +249,31 @@ pub async fn to_agent_route(
     let profile = to_harness_profile(&declared)?;
     let base_policy = load_base_policy(policy_root.join(&row.base_policy_ref))?;
 
-    Ok(AgentRoute {
+    Ok(DeclaredRoute {
         kind,
         profile,
-        task_text: spawn.task_text,
         model: row.model.clone(),
-        agent_id: spawn.agent_id,
         base_policy,
-        pin_tools: spawn.pin_tools,
         upstream: UpstreamCommand {
             command: row.upstream_command.clone(),
             args: row.upstream_args.clone(),
             env: Vec::new(),
         },
-        bind_gdd_identity: spawn.bind_gdd_identity,
-        credentials: spawn.credentials,
-        extra_seed_files: spawn.extra_seed_files,
     })
+}
+
+/// The half of a route's spawn inputs that is the SAME for every step instance of that route:
+/// the live tool schemas its upstream advertises, whether a fixed GDD write identity binds, and
+/// the extra files seeded into each run tree. Task text, identity and credentials are per step
+/// instance and are built at spawn, never here.
+#[derive(Debug, Clone)]
+pub struct RouteInputs {
+    /// Live `tools/list` schemas the authority compiler pins against.
+    pub pin_tools: Vec<ToolDef>,
+    /// Bind a fixed GDD write identity on the upstream.
+    pub bind_gdd_identity: bool,
+    /// Extra opaque files seeded into every run tree of this route.
+    pub extra_seed_files: Vec<ExtraSeedFile>,
 }
 
 /// Resolves EVERY persisted `agent_routes` row into the spawn table a workflow run keys by

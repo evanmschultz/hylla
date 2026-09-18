@@ -1,12 +1,13 @@
 {
   "name": "fusion",
-  "schema_version": 2,
+  "schema_version": 3,
   "body": {
     "nodes": [
       {
         "kind": "agent",
         "id": "compose",
         "agent_type": "fusion",
+        "prompt": { "group": "workflow", "node_type": "fusion", "action": "compose" },
         "inputs": {
           "verdicts": { "step": "verdicts", "field": null }
         }

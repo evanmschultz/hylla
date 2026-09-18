@@ -29,13 +29,6 @@ use crate::{
     scope_columns,
 };
 
-/// Bounded retry budget for `apply_cas` on transient lock contention
-/// (`SQLITE_BUSY`/`SQLITE_LOCKED`) — each attempt runs on a FRESH transaction
-/// (SPEC §6.7.6.2 "retry on a fresh transaction, never reuse a rolled-back
-/// handle, bounded"). Small: the embedded store is single-writer, so real
-/// contention is brief; an unbounded loop would mask a genuine deadlock.
-const CAS_BUSY_MAX_ATTEMPTS: u32 = 8;
-
 /// One structurally retired node plus the exact snapshot that closes its
 /// durable embedding window.
 ///
@@ -60,13 +53,6 @@ struct BatchWriteOutcome {
     /// closed — the per-node fact a summary over the batch's inputs cannot
     /// express, since a working-band sibling out-ranks a committed close.
     committed_node_closes: Vec<Snapshot>,
-}
-
-/// `true` for a libsql error that a fresh-transaction retry can plausibly
-/// clear: SQLite `SQLITE_BUSY` (5) / `SQLITE_LOCKED` (6). Every other failure
-/// is deterministic and re-running it only burns the budget.
-fn is_retryable_lock(err: &LibsqlError) -> bool {
-    matches!(err, LibsqlError::Backend(libsql::Error::SqliteFailure(code, _)) if *code == 5 || *code == 6)
 }
 
 /// Renders a [`ConfidenceTier`] as the string stored in the `edges.
@@ -202,9 +188,11 @@ impl LibsqlStorage {
     ///   ([`reject_structural_working_band_authority`]) — the CAS-door half of the
     ///   session-band authority the `advance_working_set` open gate enforces.
     /// - Every error [`LibsqlStorage::apply`] can raise (validation, scope,
-    ///   version, backend), plus [`LibsqlError::Backend`] if transient lock
-    ///   contention outlives [`CAS_BUSY_MAX_ATTEMPTS`] fresh-transaction
-    ///   retries.
+    ///   version, backend), plus [`LibsqlError::WriteContention`] if lock
+    ///   contention outlives the declared
+    ///   [`WriteContention`](crate::WriteContention) attempts. Each attempt is a
+    ///   FRESH transaction (SPEC §6.7.6.2), so a racer that waited out the
+    ///   winner re-reads committed state and reports `CasDrift`, never the lock.
     pub async fn apply_cas(
         &self,
         cs: ChangeSet,
@@ -224,20 +212,24 @@ impl LibsqlStorage {
             return Err(LibsqlError::CasDrift { id, detail });
         }
 
-        // AF32: InitializeContent is intentionally a one-node, no-side-effect
-        // CAS. Anything else would let a first-content decision smuggle
-        // unrelated or destructive writes through an unanchored batch.
-        if matches!(&expect.intent, CasIntent::InitializeContent { .. }) {
+        // AF32: InitializeContent is a one-node CAS. Its only permitted side
+        // effect is the new node's OWN outgoing edges, and only on creation: the
+        // `Missing` gate proves no node row of this identity AND no edge row
+        // sourced at it exists, so those edges overwrite nobody's state, while
+        // any other edge or an eviction would ride an unanchored write through
+        // the first-content decision.
+        if let CasIntent::InitializeContent { expected } = &expect.intent {
             if !cs.evict_file_paths.is_empty() {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
                     detail: "InitializeContent batch carries evict_file_paths".to_string(),
                 });
             }
-            if !cs.edges.is_empty() {
+            if !cs.edges.is_empty() && *expected != InitializeContentExpected::Missing {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
-                    detail: "InitializeContent batch carries edges".to_string(),
+                    detail: "InitializeContent carries edges only when creating (expected Missing)"
+                        .to_string(),
                 });
             }
             if cs.nodes.len() != 1 || cs.nodes[0].core.id != expect.node_id {
@@ -269,6 +261,21 @@ impl LibsqlStorage {
                     id: expect.node_id.clone(),
                     detail: "InitializeContent target payload must use a committed version_start"
                         .to_string(),
+                });
+            }
+            let created_at = cs.nodes[0].version.version_start;
+            if let Some(edge) = cs.edges.iter().find(|edge| {
+                edge.from != expect.node_id
+                    || edge.version.version_end.is_some()
+                    || edge.version.version_start != created_at
+            }) {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: format!(
+                        "InitializeContent edge {} -> {} must be an open edge FROM the created node at its version_start",
+                        edge.from.as_str(),
+                        edge.to.as_str()
+                    ),
                 });
             }
         }
@@ -382,220 +389,148 @@ impl LibsqlStorage {
             });
         }
 
+        let _write_guard = self.lock_write().await;
+        // Every step of an attempt, BEGIN and COMMIT included, is inside the
+        // retry: a lock failure anywhere leaves the attempt's outcome unknown.
+        crate::contention::with_lock_retry(self.write_contention().as_ref(), || {
+            self.apply_cas_attempt(&cs, &expect, batch_version)
+        })
+        .await
+    }
+
+    /// One fresh-transaction attempt of [`apply_cas`](Self::apply_cas).
+    ///
+    /// Starts from the PRISTINE caller batch: non-EnrichmentSubmit intents
+    /// graft enrichment + non-authoritative veracity in place, EnrichmentSubmit
+    /// grafts every target field but the caller's enrichment, and a batch
+    /// shared across attempts would carry attempt N's grafted values into
+    /// attempt N+1's no-open-row branch as if they were the caller's.
+    async fn apply_cas_attempt(
+        &self,
+        cs: &ChangeSet,
+        expect: &CasExpectation,
+        batch_version: Option<Snapshot>,
+    ) -> Result<ApplyReport, LibsqlError> {
         let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
         let artifact = match &cs.scope {
-            Scope::Artifact(artifact) => Some(artifact.clone()),
+            Scope::Artifact(artifact) => Some(artifact),
             Scope::Corpus => None,
         };
+        let mut cs_attempt = cs.clone();
 
-        let _write_guard = self.lock_write().await;
-        // Bounded fresh-transaction retry on transient lock contention only —
-        // a `CasDrift`/validation/backend error is deterministic and returns
-        // immediately.
-        let mut attempt: u32 = 0;
-        loop {
-            attempt += 1;
-            // Per-attempt graft target (G5): non-EnrichmentSubmit intents graft
-            // enrichment + (non-authoritative) veracity in place, while
-            // EnrichmentSubmit inversely grafts every target field but the
-            // caller's enrichment. A retry must start from
-            // the PRISTINE caller batch. Mutating a single shared `cs` across
-            // attempts would leak attempt-N's grafted values into attempt-(N+1)'s
-            // no-open-row branch (where the graft leaves the node untouched),
-            // silently writing a stale carried-forward value instead of the
-            // caller's original. Cloning per attempt keeps each retry a fresh
-            // fresh-transaction read (SPEC §6.7.6.2), not a mutation-accreting one.
-            let mut cs_attempt = cs.clone();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
 
-            // Open the gate transaction under the SAME bounded lock-retry as the
-            // rest of the CAS path (G6): a transient BUSY/LOCKED on the BEGIN
-            // IMMEDIATE itself is retryable, not an immediate hard failure.
-            let tx = match self
-                .conn
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .await
-            {
-                Ok(tx) => tx,
-                Err(e) => {
-                    let err = LibsqlError::Backend(e);
-                    if is_retryable_lock(&err) && attempt < CAS_BUSY_MAX_ATTEMPTS {
-                        continue;
-                    }
-                    return Err(err);
-                }
-            };
-
-            if let Some(artifact) = &artifact {
-                reject_applied_checkpoint(&tx, artifact, "apply_cas").await?;
-            }
-            match cas_gate(
-                &tx,
-                scope_kind,
-                artifact_id,
-                branch,
-                &expect,
-                &cs_attempt.nodes,
-                &cs_attempt.edges,
-            )
-            .await
-            {
-                Ok(()) => {}
-                Err(e) if is_retryable_lock(&e) && attempt < CAS_BUSY_MAX_ATTEMPTS => {
-                    drop(tx);
-                    continue;
-                }
-                Err(e) => return Err(e),
-            }
-
-            // W11-5c ruling 1 (session-band arm): a Structural working-band NODE
-            // mint MUST land at the artifact SESSION BAND (`max(head, 1)`, read
-            // in-txn from the ONE authoritative head source shared with `advance`/
-            // `promote`), never a caller-trusted band. A retired band (< session)
-            // is un-promotable — its `committed(N+1)` mapping already exists and
-            // reconcile deletes it — and a leapfrog band (> session) commits a
-            // phantom future. This closes the CAS door on the same authority the
-            // `advance_working_set` open gate enforces (P3 retired + P7 leapfrog).
-            // Under the SAME bounded lock-retry as the rest of the CAS path.
-            // VeracityWrite batches carry no working row here (rejected pre-txn), so
-            // gate on `Structural`.
-            if let CasIntent::Structural { .. } = &expect.intent {
-                match reject_structural_working_band_authority(
-                    &tx,
-                    scope_kind,
-                    artifact_id,
-                    branch,
-                    &cs_attempt,
-                )
-                .await
-                {
-                    Ok(()) => {}
-                    Err(e) if is_retryable_lock(&e) && attempt < CAS_BUSY_MAX_ATTEMPTS => {
-                        drop(tx);
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-
-            // Same-transaction carry-forward graft (see the method doc):
-            // the open rows read here are pinned by this IMMEDIATE transaction's
-            // write lock, so a concurrent in-place summary submit / veracity
-            // write either happened-before (and is carried forward) or
-            // serializes after this whole CAS write. Re-run on every retry
-            // attempt — each fresh transaction sees fresh state.
-            match graft_open_carryforward(
-                &tx,
-                scope_kind,
-                artifact_id,
-                branch,
-                &mut cs_attempt.nodes,
-                &expect,
-            )
-            .await
-            {
-                Ok(()) => {}
-                Err(e) if is_retryable_lock(&e) && attempt < CAS_BUSY_MAX_ATTEMPTS => {
-                    drop(tx);
-                    continue;
-                }
-                Err(e) => return Err(e),
-            }
-
-            let write_outcome = match write_batch(
-                &tx,
-                &cs_attempt,
-                scope_kind,
-                artifact_id,
-                branch,
-                batch_version,
-                true,
-            )
-            .await
-            {
-                Ok(n) => n,
-                Err(e) if is_retryable_lock(&e) && attempt < CAS_BUSY_MAX_ATTEMPTS => {
-                    drop(tx);
-                    continue;
-                }
-                Err(e) => return Err(e),
-            };
-
-            // Structural CAS has two distinct bands. A committed structural
-            // re-ingest owns durable vector retirement just like ordinary
-            // apply/candidate and closes the plan in this SAME transaction.
-            // A working-band GDD edit is an overlay whose reconcile/promote
-            // lifecycle owns its vector state, so it must not close durable
-            // vector history here.
-            if matches!(&expect.intent, CasIntent::Structural { .. })
-                && batch_version.is_some_and(|snapshot| !is_gdd_working_band(snapshot))
-            {
-                match crate::vector::close_retired_embedding_windows(
-                    &tx,
-                    scope_kind,
-                    artifact_id,
-                    branch,
-                    &write_outcome.retired_embedding_windows,
-                )
-                .await
-                {
-                    Ok(()) => {}
-                    Err(e) if is_retryable_lock(&e) && attempt < CAS_BUSY_MAX_ATTEMPTS => {
-                        drop(tx);
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-
-            // Retirement is an invariant of the committed transaction, not of
-            // one route or one intent: any node window this batch closes
-            // outside the eviction plan would otherwise leave its embedding row
-            // open, and `top_k` filters the EMBEDDING window. The working band
-            // is exempt for the same reason as the close above — a GDD overlay's
-            // promote/reconcile lifecycle owns durable vector state.
-            //
-            // The decision reads what this transaction CLOSED, never a summary
-            // over what it was HANDED: a Structural batch may legitimately mix a
-            // committed close with a working-band mint, and any aggregate over
-            // the input ranks the working sibling highest, hiding the close.
-            // Whether to sweep is all this decides — each orphan's ENDPOINT is
-            // its own node's close, read by the sweep itself, because one batch
-            // may close many identities at many snapshots.
-            if !write_outcome.committed_node_closes.is_empty() {
-                match crate::vector::sweep_orphan_embedding_windows(
-                    &tx,
-                    scope_kind,
-                    artifact_id,
-                    branch,
-                )
-                .await
-                {
-                    Ok(_) => {}
-                    Err(e) if is_retryable_lock(&e) && attempt < CAS_BUSY_MAX_ATTEMPTS => {
-                        drop(tx);
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-
-            let mut report = ApplyReport::for_changeset(&cs_attempt);
-            report.windows_closed = write_outcome.windows_closed;
-
-            if let Some(artifact) = &artifact {
-                bump_mutation_epoch(&tx, artifact).await?;
-            }
-            match tx.commit().await {
-                Ok(()) => return Ok(report),
-                Err(e) => {
-                    let err = LibsqlError::Backend(e);
-                    if is_retryable_lock(&err) && attempt < CAS_BUSY_MAX_ATTEMPTS {
-                        continue;
-                    }
-                    return Err(err);
-                }
-            }
+        if let Some(artifact) = artifact {
+            reject_applied_checkpoint(&tx, artifact, "apply_cas").await?;
         }
+        cas_gate(
+            &tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            expect,
+            &cs_attempt.nodes,
+            &cs_attempt.edges,
+        )
+        .await?;
+
+        // W11-5c ruling 1 (session-band arm): a Structural working-band NODE
+        // mint MUST land at the artifact SESSION BAND (`max(head, 1)`, read
+        // in-txn from the ONE authoritative head source shared with `advance`/
+        // `promote`), never a caller-trusted band. A retired band (< session)
+        // is un-promotable — its `committed(N+1)` mapping already exists and
+        // reconcile deletes it — and a leapfrog band (> session) commits a
+        // phantom future. This closes the CAS door on the same authority the
+        // `advance_working_set` open gate enforces (P3 retired + P7 leapfrog).
+        // VeracityWrite batches carry no working row here (rejected pre-txn), so
+        // gate on `Structural`.
+        if let CasIntent::Structural { .. } = &expect.intent {
+            reject_structural_working_band_authority(
+                &tx,
+                scope_kind,
+                artifact_id,
+                branch,
+                &cs_attempt,
+            )
+            .await?;
+        }
+
+        // Same-transaction carry-forward graft (see the method doc):
+        // the open rows read here are pinned by this IMMEDIATE transaction's
+        // write lock, so a concurrent in-place summary submit / veracity
+        // write either happened-before (and is carried forward) or
+        // serializes after this whole CAS write. Re-run on every retry
+        // attempt — each fresh transaction sees fresh state.
+        graft_open_carryforward(
+            &tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            &mut cs_attempt.nodes,
+            expect,
+        )
+        .await?;
+
+        let write_outcome = write_batch(
+            &tx,
+            &cs_attempt,
+            scope_kind,
+            artifact_id,
+            branch,
+            batch_version,
+            true,
+        )
+        .await?;
+
+        // Structural CAS has two distinct bands. A committed structural
+        // re-ingest owns durable vector retirement just like ordinary
+        // apply/candidate and closes the plan in this SAME transaction.
+        // A working-band GDD edit is an overlay whose reconcile/promote
+        // lifecycle owns its vector state, so it must not close durable
+        // vector history here.
+        if matches!(&expect.intent, CasIntent::Structural { .. })
+            && batch_version.is_some_and(|snapshot| !is_gdd_working_band(snapshot))
+        {
+            crate::vector::close_retired_embedding_windows(
+                &tx,
+                scope_kind,
+                artifact_id,
+                branch,
+                &write_outcome.retired_embedding_windows,
+            )
+            .await?;
+        }
+
+        // Retirement is an invariant of the committed transaction, not of
+        // one route or one intent: any node window this batch closes
+        // outside the eviction plan would otherwise leave its embedding row
+        // open, and `top_k` filters the EMBEDDING window. The working band
+        // is exempt for the same reason as the close above — a GDD overlay's
+        // promote/reconcile lifecycle owns durable vector state.
+        //
+        // The decision reads what this transaction CLOSED, never a summary
+        // over what it was HANDED: a Structural batch may legitimately mix a
+        // committed close with a working-band mint, and any aggregate over
+        // the input ranks the working sibling highest, hiding the close.
+        // Whether to sweep is all this decides — each orphan's ENDPOINT is
+        // its own node's close, read by the sweep itself, because one batch
+        // may close many identities at many snapshots.
+        if !write_outcome.committed_node_closes.is_empty() {
+            crate::vector::sweep_orphan_embedding_windows(&tx, scope_kind, artifact_id, branch)
+                .await?;
+        }
+
+        let mut report = ApplyReport::for_changeset(&cs_attempt);
+        report.windows_closed = write_outcome.windows_closed;
+
+        if let Some(artifact) = artifact {
+            bump_mutation_epoch(&tx, artifact).await?;
+        }
+        tx.commit().await?;
+        Ok(report)
     }
 }
 
@@ -2330,12 +2265,60 @@ async fn graft_open_carryforward(
     Ok(())
 }
 
+/// Drifts when ANY edge row — open or closed, of any identity — is sourced at
+/// `expect.node_id` in this scope.
+///
+/// # Errors
+/// [`LibsqlError::CasDrift`] naming the first such row's identity;
+/// [`LibsqlError::Backend`] on a libsql failure.
+async fn reject_existing_edges_from(
+    tx: &Transaction,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    expect: &CasExpectation,
+) -> Result<(), LibsqlError> {
+    let mut rows = tx
+        .query(
+            "SELECT to_id, edge_family, relation_kind, version_start, version_end
+             FROM edges
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND from_id = ?4
+             ORDER BY version_start
+             LIMIT 1",
+            (scope_kind, artifact_id, branch, expect.node_id.as_str()),
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(());
+    };
+    let to_id: String = row.get(0)?;
+    let edge_family: String = row.get(1)?;
+    let relation_kind: String = row.get(2)?;
+    let version_start: i64 = row.get(3)?;
+    let version_end: Option<i64> = row.get(4)?;
+    Err(LibsqlError::CasDrift {
+        id: expect.node_id.clone(),
+        detail: format!(
+            "InitializeContent expected no edge sourced at the created node but found {} -> {to_id} family={edge_family} relation={} window=[{version_start}, {})",
+            expect.node_id.as_str(),
+            if relation_kind.is_empty() {
+                "<none>"
+            } else {
+                relation_kind.as_str()
+            },
+            version_end.map_or_else(|| "open".to_string(), |end| end.to_string()),
+        ),
+    })
+}
+
 /// The compare-and-set predicate (SPEC §6.7.6.2), run inside the same
 /// `IMMEDIATE` transaction as the write it gates, dispatching on
 /// [`CasExpectation::intent`]:
 ///
 /// - [`CasIntent::InitializeContent`] — drains every physical row for the target
-///   identity. `Missing` passes only zero rows; `Blank` permits closed history
+///   identity. `Missing` passes only zero node rows and, when the batch carries
+///   edges, zero edge rows of any identity or window sourced at the target
+///   ([`reject_existing_edges_from`]); `Blank` permits closed history
 ///   but requires exactly one committed open trim-blank row at
 ///   `expect.expected_version_start`.
 /// - [`CasIntent::Structural`] — gates the SINGLE node `expect.node_id` on BOTH
@@ -2412,16 +2395,21 @@ async fn cas_gate(
             }
 
             if *expected == InitializeContentExpected::Missing {
-                return if physical_rows == 0 {
-                    Ok(())
-                } else {
-                    Err(LibsqlError::CasDrift {
+                if physical_rows != 0 {
+                    return Err(LibsqlError::CasDrift {
                         id: expect.node_id.clone(),
                         detail: format!(
                             "InitializeContent expected physical absence but found {physical_rows} physical row(s), including closed history"
                         ),
-                    })
-                };
+                    });
+                }
+                // Edges upsert on their identity key, so a row a rival already
+                // sourced at this not-yet-existing id would be rewritten in
+                // place. Absence of the node proves nothing about its edges.
+                if !batch_edges.is_empty() {
+                    reject_existing_edges_from(tx, scope_kind, artifact_id, branch, expect).await?;
+                }
+                return Ok(());
             }
 
             let Some((version_start, content)) = open_row else {

@@ -85,7 +85,7 @@ impl StepKey {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::def::{Edge, Node};
+    use crate::def::{Edge, Node, PromptKey};
 
     fn graph(ids: &[&str]) -> Graph {
         Graph {
@@ -94,6 +94,7 @@ mod tests {
                 .map(|id| Node::Agent {
                     id: (*id).into(),
                     agent_type: "enrichment".into(),
+                    prompt: PromptKey::new("g", "enrichment", "summarize"),
                     inputs: Default::default(),
                 })
                 .collect(),

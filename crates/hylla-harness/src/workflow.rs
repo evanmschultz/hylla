@@ -252,6 +252,26 @@ impl WorkflowAgentSpawner {
     pub async fn recover(&self) -> Result<RecoveryReport, PromoteError> {
         recover_pending_promotions(&self.audit, &self.base).await
     }
+
+    /// Drive ONE spawn under a route the CALLER built for this request, bypassing
+    /// the table. For a caller whose route varies per step instance (task text,
+    /// agent identity, spawn-time credentials) — values a per-`agent_type` table
+    /// cannot hold without collapsing every step onto one.
+    pub fn spawn_route(
+        &self,
+        route: AgentRoute,
+        req: AgentSpawnRequest,
+        cancel: CancelToken,
+    ) -> impl Future<Output = Result<AgentOutcome, AgentSpawnError>> + Send + 'static {
+        spawn_one(
+            self.engine.clone(),
+            self.audit.clone(),
+            self.base.clone(),
+            route,
+            req,
+            cancel,
+        )
+    }
 }
 
 impl AgentSpawner for WorkflowAgentSpawner {

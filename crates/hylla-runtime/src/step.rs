@@ -1,0 +1,333 @@
+//! Step spawning: one declared workflow step instance → one fully-formed harness spawn.
+//!
+//! The engine hands the spawner a request per step INSTANCE. A route table keyed by `agent_type`
+//! cannot serve that alone: two steps sharing a kind declare different prompts, and every
+//! instance is its own agent. So the row-derived half of each route and every step's rendered
+//! prompt are resolved ONCE, before the run, and the per-instance half — task text by the step's
+//! declared key, a freshly minted identity, credentials read from the environment at that moment —
+//! is joined at spawn.
+//!
+//! HARDCODES NOTHING (HYLLA.md §1): the prompt is the body the step's declared key names, the
+//! credential is the value under the variable NAME the profile declares, and a key or variable
+//! that resolves to nothing is a refusal naming it. No body, identity or credential is invented.
+
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::time::Duration;
+
+use hylla_config::providers::{EnvVarName, resolve_secret_from_env};
+use hylla_harness::{
+    AuthMode, HarnessProfile, SpawnCredentials, WorkflowAgentSpawner, WorkflowSpawnError,
+};
+use hylla_settings::{AgentRouteRow, ProfileName, ProfileNameError, SettingsDb};
+use hylla_workflow::{
+    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Graph, Node,
+    PromptKey, WorkflowDefinition,
+};
+
+use crate::RuntimeError;
+use crate::generation_prompt::{GenerationPromptError, GenerationPromptKey, resolve_task_text};
+use crate::routes::{DeclaredRoute, RouteInputs, SpawnInputs};
+use crate::run::with_resolved_api_key;
+use crate::upstream::{UpstreamCommand, probe_upstream_tools};
+
+/// Why a step's declared prompt key could not be rendered.
+#[derive(Debug, thiserror::Error)]
+pub enum StepPromptFault {
+    /// The group half is not a well-formed profile name, so no registry row can carry it.
+    #[error(transparent)]
+    Group(ProfileNameError),
+    /// The registry holds no body under the key, or could not be read.
+    #[error(transparent)]
+    Render(GenerationPromptError),
+    /// The prompts handed to the spawner were rendered for a definition without this key.
+    #[error("the rendered prompts supplied for this run do not carry the key")]
+    NotRendered,
+}
+
+impl RenderedPrompts {
+    /// Refuses a definition with any step whose key these prompts do not carry, naming the first
+    /// in declaration order — so a mismatched pair is refused before the run, not at the step.
+    ///
+    /// # Errors
+    /// [`RuntimeError::StepPrompt`] with [`StepPromptFault::NotRendered`].
+    pub(crate) fn cover(&self, definition: &WorkflowDefinition) -> Result<(), RuntimeError> {
+        match agent_steps(&definition.graph)
+            .into_iter()
+            .find(|(_, _, key)| !self.0.contains_key(*key))
+        {
+            Some((step, _, key)) => Err(RuntimeError::StepPrompt {
+                step: step.to_owned(),
+                key: Box::new(key.clone()),
+                source: Box::new(StepPromptFault::NotRendered),
+            }),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Every agent step anywhere in `graph`, in declaration order: `(id, agent_type, prompt)`.
+pub fn agent_steps(graph: &Graph) -> Vec<(&str, &str, &PromptKey)> {
+    let mut out = Vec::new();
+    collect(graph, &mut out);
+    out
+}
+
+fn collect<'a>(graph: &'a Graph, out: &mut Vec<(&'a str, &'a str, &'a PromptKey)>) {
+    for node in &graph.nodes {
+        match node {
+            Node::Agent {
+                id,
+                agent_type,
+                prompt,
+                ..
+            } => out.push((id, agent_type, prompt)),
+            Node::Parallel { body, .. } | Node::Pipeline { body, .. } | Node::Loop { body, .. } => {
+                collect(body, out)
+            }
+            Node::Conditional { arms, .. } => {
+                for arm in arms {
+                    collect(&arm.body, out);
+                }
+            }
+        }
+    }
+}
+
+/// Every step prompt of one definition, rendered. Built only by [`render_step_prompts`], so a
+/// spawner cannot be handed task text that did not come out of the registry.
+#[derive(Debug, Clone)]
+pub struct RenderedPrompts(HashMap<PromptKey, String>);
+
+/// Renders every step's declared prompt key to the body the registry holds under it.
+///
+/// Rendered before the run, and ALL of them: a key that resolves to nothing is found before any
+/// agent spends a token, not when the run reaches that step. A registry read, so a caller runs it
+/// BEFORE [`probe_route_inputs`], which starts a process per route.
+///
+/// # Errors
+/// [`RuntimeError::StepPrompt`] naming the FIRST step, in declaration order, whose key does not
+/// render, with every half of the key.
+pub async fn render_step_prompts(
+    db: &SettingsDb,
+    definition: &WorkflowDefinition,
+) -> Result<RenderedPrompts, RuntimeError> {
+    let mut texts = HashMap::new();
+    for (step, _, key) in agent_steps(&definition.graph) {
+        if texts.contains_key(key) {
+            continue;
+        }
+        let refused = |source| RuntimeError::StepPrompt {
+            step: step.to_owned(),
+            key: Box::new(key.clone()),
+            source: Box::new(source),
+        };
+        let group = ProfileName::parse(&key.group)
+            .map_err(StepPromptFault::Group)
+            .map_err(refused)?;
+        let text = resolve_task_text(
+            db,
+            &GenerationPromptKey {
+                group,
+                node_type: key.node_type.clone(),
+                action: key.action.clone(),
+            },
+        )
+        .await
+        .map_err(StepPromptFault::Render)
+        .map_err(refused)?;
+        texts.insert(key.clone(), text);
+    }
+    Ok(RenderedPrompts(texts))
+}
+
+/// The profile a spawn runs under and the credential it presents, read from the environment NOW.
+///
+/// An api-key profile gets its declared variable's value on a spawn-scoped clone
+/// ([`with_resolved_api_key`]) and presents [`SpawnCredentials::ApiKey`]; every other declared
+/// mode presents none and authenticates the way its harness does. Values are never stored here
+/// and never rendered by any error, which carries the variable NAME only.
+///
+/// # Errors
+/// Whatever [`with_resolved_api_key`] refuses — a refused NAME, or a variable the environment
+/// does not hold, named.
+pub fn resolve_step_credentials(
+    profile: &HarnessProfile,
+) -> Result<(HarnessProfile, SpawnCredentials), RuntimeError> {
+    let resolved = with_resolved_api_key(profile)?;
+    let credentials = match resolved.api.auth_mode {
+        AuthMode::ApiKey => SpawnCredentials::ApiKey,
+        AuthMode::Subscription | AuthMode::None => SpawnCredentials::None,
+    };
+    Ok((resolved, credentials))
+}
+
+/// Declaration-site label for an upstream variable NAME read off an `agent_routes` row. Rendered
+/// only in a refusal, and held to the canonical config-key domain by [`EnvVarName::parse`].
+const ROUTE_DECLARED_BY: &str = "agent_route";
+
+/// The persisted route of every agent kind the definition's steps name, keyed by kind.
+///
+/// Every kind must have one: a step with nothing to spawn through would otherwise be found only
+/// when the run reached it, after earlier steps had spent their tokens.
+///
+/// # Errors
+/// [`RuntimeError::UnroutedStep`] naming the FIRST step, in declaration order, whose kind no
+/// route declares; [`RuntimeError::Settings`] on the read.
+pub async fn declared_routes(
+    db: &SettingsDb,
+    definition: &WorkflowDefinition,
+) -> Result<BTreeMap<String, AgentRouteRow>, RuntimeError> {
+    let mut rows = BTreeMap::new();
+    for (step, kind, _) in agent_steps(&definition.graph) {
+        if rows.contains_key(kind) {
+            continue;
+        }
+        let row = db
+            .routes_get(kind)
+            .await?
+            .ok_or_else(|| RuntimeError::UnroutedStep {
+                step: step.to_owned(),
+                agent_type: kind.to_owned(),
+            })?;
+        rows.insert(kind.to_owned(), row);
+    }
+    Ok(rows)
+}
+
+/// The upstream a route declares, carrying the values of exactly the variable NAMES it declares,
+/// read from the environment now. Spawn-scoped: the result is never persisted.
+///
+/// # Errors
+/// [`RuntimeError::Config`] naming a refused NAME or a variable the environment does not hold.
+fn declared_upstream(row: &AgentRouteRow) -> Result<UpstreamCommand, RuntimeError> {
+    let env = row
+        .upstream_env_names
+        .iter()
+        .map(|name| {
+            let var = EnvVarName::parse(ROUTE_DECLARED_BY, name.clone())?;
+            let value = resolve_secret_from_env(&var)?;
+            Ok((var.as_str().to_owned(), value))
+        })
+        .collect::<Result<Vec<_>, RuntimeError>>()?;
+    Ok(UpstreamCommand {
+        command: row.upstream_command.clone(),
+        args: row.upstream_args.clone(),
+        env,
+    })
+}
+
+/// Probes the live upstream of every route the definition's steps name, yielding each route's
+/// per-route spawn inputs.
+///
+/// Every refusal that needs no process comes first — an unrouted step, an unset declared
+/// variable — so nothing is started for a run that could never be complete. Call it after
+/// [`render_step_prompts`] for the same reason.
+///
+/// BLOCKING, bounded by `ceiling` per route: the probe is a synchronous stdio exchange and runs
+/// once per route before any step is scheduled.
+///
+/// No declaration carries a GDD write identity or rendered usage skills yet, so neither is bound
+/// or seeded; a route whose ceiling keeps a write tool is refused server-side for want of the
+/// identity, loudly, rather than served one nobody declared.
+///
+/// # Errors
+/// [`RuntimeError::UnroutedStep`], [`RuntimeError::Config`] naming an unset upstream variable,
+/// [`RuntimeError::Settings`] on the route read, [`RuntimeError::UpstreamProbe`] naming the
+/// declared program whose probe failed.
+pub async fn probe_route_inputs(
+    db: &SettingsDb,
+    definition: &WorkflowDefinition,
+    ceiling: Duration,
+) -> Result<HashMap<String, RouteInputs>, RuntimeError> {
+    let upstreams = declared_routes(db, definition)
+        .await?
+        .into_iter()
+        .map(|(kind, row)| Ok((kind, declared_upstream(&row)?)))
+        .collect::<Result<Vec<_>, RuntimeError>>()?;
+    let mut inputs = HashMap::new();
+    for (kind, upstream) in upstreams {
+        let pin_tools = probe_upstream_tools(&upstream, ceiling)?;
+        inputs.insert(
+            kind,
+            RouteInputs {
+                pin_tools,
+                bind_gdd_identity: false,
+                extra_seed_files: Vec::new(),
+            },
+        );
+    }
+    Ok(inputs)
+}
+
+/// The run's [`AgentSpawner`]: every declared route resolved once, every step prompt rendered
+/// once, and the per-instance half joined at each spawn.
+///
+/// The audit handle lives inside `inner`, privately; nothing here yields it.
+#[derive(Clone)]
+pub struct StepSpawner {
+    inner: WorkflowAgentSpawner,
+    routes: BTreeMap<String, (DeclaredRoute, RouteInputs)>,
+    texts: RenderedPrompts,
+}
+
+impl StepSpawner {
+    /// Built by `run::resolve_spawner`, which resolves everything this holds.
+    pub(crate) fn new(
+        inner: WorkflowAgentSpawner,
+        routes: BTreeMap<String, (DeclaredRoute, RouteInputs)>,
+        texts: RenderedPrompts,
+    ) -> Self {
+        Self {
+            inner,
+            routes,
+            texts,
+        }
+    }
+
+    /// The per-instance route for `req`, or the refusal naming what is missing.
+    fn instance(&self, req: &AgentSpawnRequest) -> Result<hylla_harness::AgentRoute, String> {
+        let (declared, route_inputs) = self.routes.get(&req.agent_type).ok_or_else(|| {
+            WorkflowSpawnError::UnknownAgentType(req.agent_type.clone()).to_string()
+        })?;
+        let key = req.prompt.as_ref().ok_or_else(|| {
+            format!(
+                "step {:?}: the request carries no declared prompt key",
+                req.step_key
+            )
+        })?;
+        let task_text = self.texts.0.get(key).cloned().ok_or_else(|| {
+            format!(
+                "step {:?}: prompt ({:?}, {:?}, {:?}) was not rendered for this run",
+                req.step_key, key.group, key.node_type, key.action
+            )
+        })?;
+        let (profile, credentials) =
+            resolve_step_credentials(declared.profile()).map_err(|err| err.to_string())?;
+        let mut route = declared.clone().with_spawn(SpawnInputs {
+            task_text,
+            agent_id: uuid::Uuid::new_v4().to_string(),
+            pin_tools: route_inputs.pin_tools.clone(),
+            bind_gdd_identity: route_inputs.bind_gdd_identity,
+            credentials,
+            extra_seed_files: route_inputs.extra_seed_files.clone(),
+        });
+        route.profile = profile;
+        Ok(route)
+    }
+}
+
+impl AgentSpawner for StepSpawner {
+    fn spawn(
+        &self,
+        req: AgentSpawnRequest,
+        cancel: CancelToken,
+    ) -> impl Future<Output = Result<AgentOutcome, AgentSpawnError>> + Send {
+        let route = self.instance(&req);
+        let inner = self.inner.clone();
+        async move {
+            let route = route.map_err(AgentSpawnError::Spawn)?;
+            inner.spawn_route(route, req, cancel).await
+        }
+    }
+}

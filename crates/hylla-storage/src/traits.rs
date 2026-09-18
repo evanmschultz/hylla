@@ -239,7 +239,15 @@ pub struct Activation {
 /// `expect.expected_version_start` (closed history may coexist). State or
 /// lineage mismatch, non-blank content, duplicate open rows, or a working-band
 /// open row drifts. Its batch is exactly one open, committed target node with
-/// trim-nonblank content, edge-free and eviction-free.
+/// trim-nonblank content, eviction-free. A `Missing` batch may add the new
+/// node's own outgoing edges — each open, sourced at the target, at the
+/// target's `version_start` — so creating a node with its links is ONE guarded
+/// write. When such edges are present the `Missing` gate checks, in the write's
+/// transaction, that the scope holds zero node rows for the target AND zero edge
+/// rows sourced at the target, open or closed, of ANY identity; a rival's edge
+/// from the not-yet-existing id therefore drifts rather than being rewritten.
+/// Edges pointing AT the target are not checked: the batch never writes them.
+/// Any other edge, and any edge on a `Blank` heal, drifts.
 ///
 /// `ConceptMutation` is the cross-scope concept-coordination substrate. Its
 /// anchors name exact live corpus `concept.Concept` identities and the precise
@@ -1801,8 +1809,13 @@ pub trait Storage: Send + Sync {
     /// serving five writers selected by [`CasExpectation::intent`]:
     ///
     /// - [`CasIntent::InitializeContent`] — atomically initializes exactly one
-    ///   target node's first non-blank content. The edge-free, eviction-free
-    ///   one-node batch must carry an open committed payload and lands only when
+    ///   target node's first non-blank content. The eviction-free one-node batch
+    ///   must carry an open committed payload; under `Missing` it may also carry
+    ///   open edges FROM the target at the target's `version_start`, written in
+    ///   the same transaction so the node and its links land together or not at
+    ///   all, and drifting if any edge row (open or closed, any identity) is
+    ///   already sourced at the target, while `Blank` stays edge-free. It lands
+    ///   only when
     ///   its explicit [`InitializeContentExpected`] matches zero physical rows or
     ///   exactly one committed `None`/trim-blank open row at
     ///   `expect.expected_version_start` (closed history may coexist only for

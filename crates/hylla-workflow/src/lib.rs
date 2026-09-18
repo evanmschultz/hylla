@@ -65,7 +65,7 @@ pub use audit_agent::{
 pub use board::{Board, Column};
 pub use def::{
     Arm, COMPOSITE_KIND, CompositeDef, CompositeError, CompositeLibrary, DEFINITION_SCHEMA_VERSION,
-    Edge, Graph, Inputs, Node, SchemaShapeError, WorkflowDefinition, canonical_json,
+    Edge, Graph, Inputs, Node, PromptKey, SchemaShapeError, WorkflowDefinition, canonical_json,
     conditional_input_hash, definition_json_schema, executable_node_kinds, input_hash,
 };
 pub use engine::{
@@ -85,6 +85,7 @@ pub use selector::{Selector, StepKey, StepSeg, resolves};
 pub use validate::{MAX_NESTING, ValidationCode, ValidationError, validate};
 
 use hylla_settings::{SettingsDb, SettingsError};
+use serde_json::Value;
 use thiserror::Error;
 
 /// Failures round-tripping a [`WorkflowDefinition`] through `settings.db`.
@@ -110,10 +111,18 @@ pub enum WorkflowPersistError {
     #[error("workflow definition failed validation ({} violations)", .0.len())]
     Invalid(Vec<ValidationError>),
     /// The def's `schema_version` ≠ [`DEFINITION_SCHEMA_VERSION`]. On persist a
-    /// stale-format def is refused (no row written); on load a v1 stored def is
-    /// rejected outright — pre-MVP, NO migration path (orch ruling W1b-1), so an
-    /// old snapshot fails loud instead of being silently coerced.
-    #[error("workflow definition schema_version {stored} ≠ expected {expected}")]
+    /// stale-format def is refused (no row written); on load a stored def at any
+    /// other version is refused BEFORE it is decoded. Nothing converts one: every
+    /// agent step now names its prompt key, and only the definition's author can
+    /// choose which registered template a step runs, so the message says how to
+    /// re-declare it rather than guessing.
+    #[error(
+        "workflow definition schema_version {stored} is not the supported version {expected}; \
+         nothing converts it, because each agent step must name its own prompt — re-declare \
+         the definition with schema_version = {expected}, give every agent step a `prompt` \
+         key {{group, node_type, action}} naming a registered prompt template, and upsert it \
+         again"
+    )]
     SchemaVersionMismatch {
         /// The version found on the def/envelope.
         stored: i64,
@@ -196,6 +205,7 @@ impl WorkflowDefinition {
         // Capture the indexed envelope columns BEFORE `definition` is consumed.
         let env_id = row.id;
         let env_schema = row.schema_version;
+        Self::gate_stored_version(env_schema, &row.definition)?;
         let def: Self = serde_json::from_value(row.definition)?;
         Self::gate(env_id, env_schema, def).map(Some)
     }
@@ -223,8 +233,36 @@ impl WorkflowDefinition {
         };
         let env_id = row.id;
         let env_schema = row.schema_version;
+        Self::gate_stored_version(env_schema, &row.definition)?;
         let def = lib.resolve(&row.definition)?;
         Self::gate(env_id, env_schema, def).map(Some)
+    }
+
+    /// The version gate, run on the RAW stored body before it is decoded: a body
+    /// in another format fails decoding on whatever field changed, which names
+    /// the field and hides that the row is simply a different version.
+    ///
+    /// A body carrying no integer `schema_version` is left to the decoder, whose
+    /// error names the missing field; an envelope disagreeing with the body is
+    /// corruption and is refused as such, before either side is trusted.
+    fn gate_stored_version(env_schema: i64, body: &Value) -> Result<(), WorkflowPersistError> {
+        let Some(stored) = body.get("schema_version").and_then(Value::as_i64) else {
+            return Ok(());
+        };
+        if env_schema != stored {
+            return Err(WorkflowPersistError::EnvelopeMismatch {
+                field: "schema_version",
+                envelope: env_schema.to_string(),
+                definition: stored.to_string(),
+            });
+        }
+        if stored != DEFINITION_SCHEMA_VERSION {
+            return Err(WorkflowPersistError::SchemaVersionMismatch {
+                stored,
+                expected: DEFINITION_SCHEMA_VERSION,
+            });
+        }
+        Ok(())
     }
 
     /// The shared read gates: envelope-vs-body agreement → schema version →
@@ -275,6 +313,7 @@ mod tests {
                 nodes: vec![Node::Agent {
                     id: "a".into(),
                     agent_type: "enrichment".into(),
+                    prompt: PromptKey::new("g", "enrichment", "summarize"),
                     inputs: Inputs::new(),
                 }],
                 edges: vec![],
@@ -311,6 +350,7 @@ mod tests {
                 nodes: vec![Node::Agent {
                     id: "a".into(),
                     agent_type: "enrichment".into(),
+                    prompt: PromptKey::new("g", "enrichment", "summarize"),
                     inputs: Inputs::new(),
                 }],
                 edges: vec![],
@@ -325,6 +365,7 @@ mod tests {
         def.graph.nodes.push(Node::Agent {
             id: "a".into(),
             agent_type: "enrichment".into(),
+            prompt: PromptKey::new("g", "enrichment", "summarize"),
             inputs: Inputs::new(),
         });
         def
@@ -480,6 +521,58 @@ mod tests {
             ),
             "expected SchemaVersionMismatch{{stored:1,expected:2}}, got {err:?}"
         );
+    }
+
+    /// A definition stored at the previous format — agent steps carrying no
+    /// `prompt` key — is refused on BOTH read paths by the version gate, naming
+    /// the stored version, the supported one, and what re-declaring it takes. A
+    /// deserialize error about a missing field would be loud but would not tell
+    /// the operator the row is a version behind or how to bring it forward.
+    #[tokio::test]
+    async fn a_stored_previous_version_definition_is_refused_naming_the_version_and_the_migration()
+    {
+        const PREVIOUS: i64 = DEFINITION_SCHEMA_VERSION - 1;
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let body = json!({
+            "id": "wf-prev",
+            "name": "n",
+            "schema_version": PREVIOUS,
+            "graph": {
+                "nodes": [{"kind": "agent", "id": "a", "agent_type": "enrichment", "inputs": {}}],
+                "edges": []
+            }
+        });
+        db.workflow_upsert("wf-prev", "n", PREVIOUS, &body)
+            .await
+            .expect("raw upsert of a previous-format row");
+        let lib = CompositeLibrary::shipped().expect("shipped composites");
+
+        for err in [
+            WorkflowDefinition::load(&db, "wf-prev").await.unwrap_err(),
+            WorkflowDefinition::load_declared(&db, "wf-prev", &lib)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(
+                matches!(
+                    err,
+                    WorkflowPersistError::SchemaVersionMismatch { stored, expected }
+                        if stored == PREVIOUS && expected == DEFINITION_SCHEMA_VERSION
+                ),
+                "expected SchemaVersionMismatch, got {err:?}"
+            );
+            let message = err.to_string();
+            for named in [
+                PREVIOUS.to_string(),
+                DEFINITION_SCHEMA_VERSION.to_string(),
+                "prompt".to_owned(),
+                "group".to_owned(),
+                "node_type".to_owned(),
+                "action".to_owned(),
+            ] {
+                assert!(message.contains(&named), "{named:?} missing: {message}");
+            }
+        }
     }
 
     /// AC8 (MINOR): a VALID def seeded under id X survives later REJECTED persists

@@ -2249,7 +2249,9 @@ mod tests {
             "schema_version": hylla_workflow::DEFINITION_SCHEMA_VERSION,
             "graph": {
                 "nodes": [
-                    { "kind": "agent", "id": "a", "agent_type": "enrichment", "inputs": {} }
+                    { "kind": "agent", "id": "a", "agent_type": "enrichment",
+                      "prompt": { "group": "g", "node_type": "enrichment", "action": "summarize" },
+                      "inputs": {} }
                 ],
                 "edges": []
             }

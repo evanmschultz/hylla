@@ -23,19 +23,21 @@ use serde_json::json;
 use time::OffsetDateTime;
 
 use hylla_audit::{AuditDb, RunMeta};
-use hylla_harness::{RunDir, SpawnCredentials, ToolDef};
+use hylla_harness::{RunDir, ToolDef};
+use hylla_runtime::RuntimeError;
 use hylla_runtime::admission::mint_and_record_root;
-use hylla_runtime::routes::SpawnInputs;
+use hylla_runtime::routes::RouteInputs;
 use hylla_runtime::run::{
-    RunComposition, SpawnerComposition, admit_run, resolve_spawner, run_admitted,
+    AdmittedRun, RunComposition, SpawnerComposition, admit_run, resolve_spawner, run_admitted,
 };
+use hylla_runtime::step::render_step_prompts;
 use hylla_settings::{
     AgentRouteRow, ApiAuthMode, EventRow, HarnessProfile as DeclaredProfile,
-    OutputMode as DeclaredOutputMode, SettingsDb,
+    OutputMode as DeclaredOutputMode, ProfileName, SettingsDb,
 };
 use hylla_workflow::{
-    CancelToken, DEFINITION_SCHEMA_VERSION, EventEmitter, Graph, Inputs, Node, RetryPolicy,
-    RunStatus, WorkflowDefinition,
+    CancelToken, DEFINITION_SCHEMA_VERSION, EventEmitter, Graph, Inputs, Node, PromptKey,
+    RetryPolicy, RunStatus, WorkflowDefinition,
 };
 
 /// The declared agent kind: the route key AND the definition's node kind.
@@ -54,8 +56,10 @@ const NODE_ID: &str = "solo";
 const ARTIFACT: &str = "github.com/hylla/production-compose";
 const BRANCH: &str = "main";
 const SNAPSHOT: i64 = 11;
-/// The caller-declared isolated agent identity, stamped onto the promoted audit run.
-const AGENT_ID: &str = "agent-production-compose";
+/// The prompt group the definition's step declares its key under.
+const PROMPT_GROUP: &str = "production-compose-prompts";
+/// The step's declared task body.
+const PROMPT_BODY: &str = "production compose";
 /// The route's declared model, stamped onto the promoted audit run.
 const MODEL: &str = "compose-model";
 /// The route's declared harness, lowered to this audit label by the spawner.
@@ -150,6 +154,7 @@ fn definition_for(agent_type: &str) -> WorkflowDefinition {
             nodes: vec![Node::Agent {
                 id: NODE_ID.to_string(),
                 agent_type: agent_type.to_string(),
+                prompt: PromptKey::new(PROMPT_GROUP, AGENT_TYPE, "summarize"),
                 inputs: Inputs::new(),
             }],
             edges: Vec::new(),
@@ -171,21 +176,29 @@ fn definition() -> WorkflowDefinition {
 /// The audit handle reaches the spawner and stops there: the value handed to `run_admitted` has no
 /// route back to it.
 async fn composition(
+    admitted: &AdmittedRun,
     settings: SettingsDb,
     audit: AuditDb,
     emitter: Arc<EventEmitter>,
     base: &str,
     slot: &str,
-    inputs: HashMap<String, SpawnInputs>,
+    inputs: HashMap<String, RouteInputs>,
 ) -> RunComposition {
-    let spawner = resolve_spawner(SpawnerComposition {
-        settings,
-        audit,
-        policy_root: policy_root(),
-        run_root: format!("{base}/runs-{slot}"),
-        spawn_inputs: inputs,
-        spawn_concurrency: 1,
-    })
+    let prompts = render_step_prompts(&settings, admitted.definition())
+        .await
+        .expect("the declared prompt renders");
+    let spawner = resolve_spawner(
+        admitted,
+        SpawnerComposition {
+            settings,
+            prompts,
+            audit,
+            policy_root: policy_root(),
+            run_root: format!("{base}/runs-{slot}"),
+            route_inputs: inputs,
+            spawn_concurrency: 1,
+        },
+    )
     .await
     .expect("the persisted routes resolve");
     RunComposition {
@@ -198,28 +211,35 @@ async fn composition(
     }
 }
 
-/// The caller-owned spawn-scoped half of the declared route.
-fn spawn_inputs() -> HashMap<String, SpawnInputs> {
+/// The caller-owned per-route half of the declared route.
+fn spawn_inputs() -> HashMap<String, RouteInputs> {
     let mut inputs = HashMap::new();
     inputs.insert(
         AGENT_TYPE.to_string(),
-        SpawnInputs {
-            task_text: "production compose".to_string(),
-            agent_id: AGENT_ID.to_string(),
+        RouteInputs {
             pin_tools: pin_tools(),
             bind_gdd_identity: false,
-            credentials: SpawnCredentials::None,
             extra_seed_files: Vec::new(),
         },
     );
     inputs
 }
 
-/// One open `settings.db` carrying both declarations, plus a matching `audit.db`.
+/// One open `settings.db` carrying the declarations and the step's prompt, plus a matching
+/// `audit.db`.
 async fn declared_databases(base: &str, settings_path: &str) -> (SettingsDb, AuditDb) {
     let settings = SettingsDb::open(settings_path)
         .await
         .expect("open settings.db");
+    let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group");
+    settings
+        .group_create(&group)
+        .await
+        .expect("register the prompt group");
+    settings
+        .prompt_upsert(&group, AGENT_TYPE, "summarize", PROMPT_BODY)
+        .await
+        .expect("persist the step's prompt body");
     settings
         .harness_upsert(&declared_profile(base))
         .await
@@ -389,9 +409,9 @@ async fn assert_the_declared_agent_was_promoted(rows: &[EventRow], run_id: &str,
         Some(WORKFLOW_ID),
         "the promoted run is not owned by the admitted definition for {run_id}"
     );
-    assert_eq!(
-        meta.agent_id, AGENT_ID,
-        "the promoted run carries an identity the caller never declared for {run_id}"
+    assert!(
+        !meta.agent_id.is_empty(),
+        "the promoted run carries no agent identity for {run_id}"
     );
     assert_eq!(
         meta.harness, HARNESS,
@@ -462,6 +482,7 @@ async fn the_production_entry_point_leaves_a_started_and_a_terminal_row_in_the_d
     let report = run_admitted(
         &admitted,
         composition(
+            &admitted,
             settings.clone(),
             audit,
             emitter.clone(),
@@ -582,6 +603,7 @@ async fn two_runs_over_one_database_complete_concurrently_and_each_leaves_its_ow
     // Resolved before the join so the two runs overlap on the DRIVE leg, which is the subject,
     // rather than on route resolution.
     let composition_a = composition(
+        &admitted[0],
         settings.clone(),
         audit.clone(),
         emitter.clone(),
@@ -591,6 +613,7 @@ async fn two_runs_over_one_database_complete_concurrently_and_each_leaves_its_ow
     )
     .await;
     let composition_b = composition(
+        &admitted[1],
         settings.clone(),
         audit.clone(),
         emitter.clone(),
@@ -657,8 +680,8 @@ async fn two_runs_over_one_database_complete_concurrently_and_each_leaves_its_ow
 /// promoted-row oracle family.
 ///
 /// Same entry point, same persisted declarations, one difference: the definition's only node names
-/// a kind no route declares, so the run never reaches the spawner and there is no promote leg to
-/// write with. The audit read is asserted FIRST because it is the strongest of the three: a routable
+/// a kind no route declares, so no spawner is built — the refusal names the step and the kind —
+/// and no run is driven. The audit read is asserted FIRST because it is the strongest: a routable
 /// kind here leaves a real row and that assertion is what disagrees.
 #[tokio::test]
 async fn an_unroutable_agent_promotes_nothing_and_leaves_no_audit_run() {
@@ -683,21 +706,24 @@ async fn an_unroutable_agent_promotes_nothing_and_leaves_no_audit_run() {
     .await
     .expect("admission binds a SCOPE and never inspects node kinds");
 
-    let report = run_admitted(
+    let prompts = render_step_prompts(&settings, admitted.definition())
+        .await
+        .expect("the declared prompt renders");
+    let refused = resolve_spawner(
         &admitted,
-        composition(
-            settings.clone(),
+        SpawnerComposition {
+            settings: settings.clone(),
+            prompts,
             audit,
-            emitter.clone(),
-            &base,
-            "unroutable",
-            spawn_inputs(),
-        )
-        .await,
-        CancelToken::new(),
+            policy_root: policy_root(),
+            run_root: format!("{base}/runs-unroutable"),
+            route_inputs: spawn_inputs(),
+            spawn_concurrency: 1,
+        },
     )
     .await
-    .expect("assembly must not fail on infra");
+    .err()
+    .expect("a step no route declares must be refused before a spawner exists");
 
     drop(emitter);
     drop(settings);
@@ -711,23 +737,20 @@ async fn an_unroutable_agent_promotes_nothing_and_leaves_no_audit_run() {
 
     let rows = durable_rows(&settings_path, RUN_ID).await;
     assert!(
-        rows.iter().all(|row| row.name != "agent_promoted_to_audit"),
-        "a run that never reached the spawner emitted a promotion: {:?}",
+        rows.is_empty(),
+        "a run was driven for a step with nothing to spawn through: {:?}",
         names(&rows)
     );
-    assert_eq!(
-        report.status,
-        RunStatus::Failed,
-        "an unroutable agent must fail the run: {:?}",
-        report.error
+    assert!(
+        matches!(
+            &refused,
+            RuntimeError::UnroutedStep { step, agent_type }
+                if step == NODE_ID && agent_type == UNROUTABLE_AGENT_TYPE
+        ),
+        "the refusal must name the step and its kind: {refused:?}"
     );
 
-    eprintln!(
-        "UNROUTABLE COMPOSE for {RUN_ID}: status={:?} error={:?} promoted_runs=0 log={:?}",
-        report.status,
-        report.error,
-        names(&rows)
-    );
+    eprintln!("UNROUTABLE COMPOSE for {RUN_ID}: refused={refused} promoted_runs=0 log=[]");
 }
 
 /// A capability minted for one scope cannot be spent on another, so no proof exists to hand

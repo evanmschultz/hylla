@@ -1422,17 +1422,18 @@ impl Storage for InMemoryStorage {
             });
         }
 
-        if matches!(&expect.intent, CasIntent::InitializeContent { .. }) {
+        if let CasIntent::InitializeContent { expected } = &expect.intent {
             if !cs.evict_file_paths.is_empty() {
                 return Err(StorageError::CasDrift {
                     id: expect.node_id.clone(),
                     detail: "InitializeContent batch carries evict_file_paths".to_string(),
                 });
             }
-            if !cs.edges.is_empty() {
+            if !cs.edges.is_empty() && *expected != InitializeContentExpected::Missing {
                 return Err(StorageError::CasDrift {
                     id: expect.node_id.clone(),
-                    detail: "InitializeContent batch carries edges".to_string(),
+                    detail: "InitializeContent carries edges only when creating (expected Missing)"
+                        .to_string(),
                 });
             }
             if cs.nodes.len() != 1 || cs.nodes[0].core.id != expect.node_id {
@@ -1465,6 +1466,21 @@ impl Storage for InMemoryStorage {
                     id: expect.node_id.clone(),
                     detail: "InitializeContent target payload must use a committed version_start"
                         .to_string(),
+                });
+            }
+            let created_at = cs.nodes[0].version.version_start;
+            if let Some(edge) = cs.edges.iter().find(|edge| {
+                edge.from != expect.node_id
+                    || edge.version.version_end.is_some()
+                    || edge.version.version_start != created_at
+            }) {
+                return Err(StorageError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: format!(
+                        "InitializeContent edge {} -> {} must be an open edge FROM the created node at its version_start",
+                        edge.from.as_str(),
+                        edge.to.as_str()
+                    ),
                 });
             }
         }
@@ -1746,6 +1762,18 @@ impl Storage for InMemoryStorage {
                             detail: format!(
                                 "InitializeContent expected physical absence but found {physical_rows} physical row(s), including closed history"
                             ),
+                        });
+                    }
+                    if !cs.edges.is_empty()
+                        && inner.edges.iter().any(|stored| {
+                            stored.edge.scope == cs_scope && stored.edge.from == expect.node_id
+                        })
+                    {
+                        return Err(StorageError::CasDrift {
+                            id: expect.node_id.clone(),
+                            detail:
+                                "InitializeContent expected no edge sourced at the created node"
+                                    .to_string(),
                         });
                     }
                 } else {

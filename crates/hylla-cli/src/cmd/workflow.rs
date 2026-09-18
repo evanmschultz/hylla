@@ -10,18 +10,18 @@
 //! resource bound, policy root and path comes off the cascade. A missing
 //! declaration is a fail-loud error, NEVER a compiled-in default.
 //!
-//! The spawn-scoped half of the route table is supplied EMPTY here. Those six
-//! fields — prompt text, agent identity, live tool schemas, credentials — have no
-//! per-route source, so synthesizing them would spawn an agent under a
-//! declaration nobody wrote. `resolve_route_table` therefore REFUSES by name for
-//! every persisted route, which is loud rather than papered over.
+//! Every spawn-scoped value comes off a declaration: each step's task text is the
+//! body its DECLARED prompt key names, each route's pin tools are what its
+//! declared upstream advertises when probed, and credentials are read at spawn
+//! from the variable NAMES the profiles declare. A key, route or variable that
+//! resolves to nothing is refused by name before anything is driven.
 //!
 //! ADMISSION FIRST, before the settings read and before anything is composed: a
 //! request nobody granted must not be able to prove a definition exists by which
 //! error it gets back, nor touch state before its authority is checked.
 
-use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use camino::Utf8Path;
@@ -34,6 +34,7 @@ use hylla_runtime::admission::admit;
 use hylla_runtime::run::{
     RunComposition, SpawnerComposition, admit_run, resolve_spawner, run_admitted,
 };
+use hylla_runtime::step::{probe_route_inputs, render_step_prompts};
 use hylla_workflow::{
     CancelToken, CompositeLibrary, EventEmitter, RetryPolicy, RunStatus, WorkflowDefinition,
 };
@@ -124,13 +125,9 @@ pub struct WorkflowRunReport {
 /// different one. Neither call mutates, so the repetition costs a lookup and buys
 /// both properties.
 ///
-/// The route table's spawn-scoped half is supplied EMPTY (see the module doc), so
-/// a persisted `agent_routes` row is a typed
-/// [`hylla_runtime::RuntimeError::MissingSpawnInputs`] naming the key — the
-/// refusal comes from `resolve_route_table`, not from a rule restated here.
-///
-/// EVERY resource bound, the policy-asset root, the run tree and the step-cache
-/// root are RESOLVED from the cascade; this module picks none of them.
+/// EVERY resource bound — the upstream probe ceiling included — the policy-asset
+/// root, the run tree and the step-cache root are RESOLVED from the cascade; this
+/// module picks none of them.
 ///
 /// Resolution goes through [`WorkflowDefinition::load_declared`], never the raw
 /// `workflow_defs` row: the row's indexed `id`/`schema_version` columns are
@@ -160,7 +157,9 @@ pub struct WorkflowRunReport {
 /// a refused capability, settings-db open failure, a stored declaration that
 /// fails the envelope/schema-version/validation gates, no definition declared
 /// under `workflow_id`, an undeclared or invalid run bound / policy root, a
-/// persisted route with no spawn inputs, or an engine fault that stopped the run
+/// step whose prompt key renders nothing, a step whose kind no route declares,
+/// an upstream that cannot be probed, an unset declared credential or upstream
+/// variable, or an engine fault that stopped the run
 /// being driven at all. A run that was driven and FAILED is an `Ok` report
 /// carrying that disposition, never an `Err`.
 pub async fn run(
@@ -224,18 +223,32 @@ pub async fn run(
     let policy_root =
         resolve_policy_root(&cascade).context("resolve the declared lagom policy-asset root")?;
 
-    let spawner = resolve_spawner(SpawnerComposition {
-        settings: db.clone(),
-        audit,
-        policy_root: policy_root.path.into_std_path_buf(),
-        run_root: dirs.agent_runs().path.into_string(),
-        // EMPTY by design — see the module doc. Every persisted route refuses
-        // by name rather than being completed with values nobody declared.
-        spawn_inputs: HashMap::new(),
-        spawn_concurrency: bound(&bounds.spawn_concurrency.value, "spawn_concurrency")?,
-    })
+    // Prompts first: a registry read refuses a bad key before the probe starts a process per
+    // route.
+    let prompts = render_step_prompts(&db, admitted.definition())
+        .await
+        .context("render the declared steps' prompts")?;
+    let route_inputs = probe_route_inputs(
+        &db,
+        admitted.definition(),
+        Duration::from_millis(bounds.upstream_probe_ms.value),
+    )
     .await
-    .context("resolve the declared agent routes into a spawner")?;
+    .context("probe the declared routes' upstream tool schemas")?;
+    let spawner = resolve_spawner(
+        &admitted,
+        SpawnerComposition {
+            settings: db.clone(),
+            prompts,
+            audit,
+            policy_root: policy_root.path.into_std_path_buf(),
+            run_root: dirs.agent_runs().path.into_string(),
+            route_inputs,
+            spawn_concurrency: bound(&bounds.spawn_concurrency.value, "spawn_concurrency")?,
+        },
+    )
+    .await
+    .context("resolve the declared steps, routes and credentials into a spawner")?;
 
     let emitter = EventEmitter::new(
         db,
@@ -283,8 +296,123 @@ fn bound(value: &u64, key: &str) -> anyhow::Result<usize> {
 mod tests {
     use clap::Parser;
     use hylla_runtime::admission::{AdmissionError, mint_and_record_root};
-    use hylla_settings::SettingsDb;
-    use hylla_workflow::{DEFINITION_SCHEMA_VERSION, Graph, Inputs, Node, WorkflowPersistError};
+    use hylla_settings::{ProfileName, SettingsDb};
+    use hylla_workflow::{
+        DEFINITION_SCHEMA_VERSION, Graph, Inputs, Node, PromptKey, WorkflowPersistError,
+    };
+
+    /// The prompt group the fixture step declares its key under.
+    const PROMPT_GROUP: &str = "wf-admit-prompts";
+
+    /// Declares the fixture step's prompt body, so the run leg's render passes and a
+    /// refusal is attributable to what the test tampers with.
+    async fn declare_prompt(settings: &SettingsDb) {
+        let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group");
+        settings.group_create(&group).await.expect("create group");
+        settings
+            .prompt_upsert(&group, "enrichment", "summarize", "Summarize.\n")
+            .await
+            .expect("persist body");
+    }
+
+    /// Declares a route for the fixture step's kind over two `/bin/sh` stubs — a
+    /// harness that exits cleanly and an upstream that answers the probe with the
+    /// sealed enrichment ceiling's tools — so a run that got past admission and the
+    /// read gates completes, and a refusal is attributable to what the test
+    /// tampers with rather than to a kind with nothing to spawn through.
+    async fn declare_route(dir: &std::path::Path, settings: &SettingsDb) {
+        use std::os::unix::fs::PermissionsExt;
+        let script = |name: &str, body: String| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}")).expect("write stub");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("make stub executable");
+            path.to_str().expect("utf8 tempdir").to_owned()
+        };
+        let harness = script("harness.sh", "printf 'done\\n'\n".to_owned());
+        let tools: Vec<serde_json::Value> = [
+            "hylla_enrichment_context",
+            "hylla_submit_summary",
+            "hylla_enrichment_ready",
+            "hylla_search",
+            "hylla_node_full",
+        ]
+        .into_iter()
+        .map(|name| {
+            serde_json::json!({
+                "name": name,
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "artifact_id": {"type": "string"},
+                        "branch": {"type": "string"},
+                        "version_pin": {"type": "string"}
+                    },
+                    "required": ["artifact_id", "branch", "version_pin"]
+                }
+            })
+        })
+        .collect();
+        let initialize = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "serverInfo": {"name": "stub", "version": "0.0.0"}}});
+        let listing = serde_json::json!({"jsonrpc": "2.0", "id": 2, "result": {"tools": tools}});
+        let upstream = script(
+            "upstream.sh",
+            format!(
+                "while IFS= read -r line; do\n\
+                 case \"$line\" in\n\
+                 *'\"method\":\"initialize\"'*) printf '%s\\n' '{initialize}' ;;\n\
+                 *'\"method\":\"tools/list\"'*) printf '%s\\n' '{listing}' ;;\n\
+                 esac\n\
+                 done\n"
+            ),
+        );
+        let policies = dir.join("policies");
+        std::fs::create_dir_all(&policies).expect("create the policy root");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../packaging/lagom/enrichment.toml"),
+            policies.join("enrichment.toml"),
+        )
+        .expect("copy the sealed ceiling");
+
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed the shipped profiles");
+        let mut profile = settings
+            .harness_get("claude")
+            .await
+            .expect("read a shipped profile")
+            .expect("the claude default ships");
+        profile.name = "wf-admit-stub".to_owned();
+        profile.argv = vec![harness];
+        profile.output_mode = hylla_settings::OutputMode::Text;
+        profile.mcp_seed = Some(serde_json::json!({"mcpServers": {}}));
+        profile.api_auth_mode = hylla_settings::ApiAuthMode::Subscription;
+        profile.api_key_env_var = None;
+        profile.api_base_url = None;
+        settings
+            .harness_upsert(&profile)
+            .await
+            .expect("declare the stub profile");
+        settings
+            .routes_set(&hylla_settings::AgentRouteRow {
+                agent_type: "enrichment".to_owned(),
+                kind: "claude".to_owned(),
+                profile_name: profile.name.clone(),
+                model: "declared-model".to_owned(),
+                base_policy_ref: "enrichment.toml".to_owned(),
+                upstream_command: upstream,
+                upstream_args: Vec::new(),
+                upstream_env_names: Vec::new(),
+                updated_at: profile.updated_at,
+                deny_set_ref: None,
+            })
+            .await
+            .expect("declare the route");
+    }
 
     use super::*;
 
@@ -479,6 +607,7 @@ mod tests {
                 nodes: vec![Node::Agent {
                     id: "a".into(),
                     agent_type: "enrichment".into(),
+                    prompt: PromptKey::new(PROMPT_GROUP, "enrichment", "summarize"),
                     inputs: Inputs::new(),
                 }],
                 edges: vec![],
@@ -521,6 +650,8 @@ mod tests {
             .persist(&settings)
             .await
             .expect("declare the workflow");
+        declare_prompt(&settings).await;
+        declare_route(dir.path(), &settings).await;
         drop(settings);
 
         let audit = AuditDb::open(state.join("audit.db").to_str().unwrap())
@@ -596,6 +727,8 @@ mod tests {
             .persist(&settings)
             .await
             .expect("declare the workflow through the write gates");
+        declare_prompt(&settings).await;
+        declare_route(dir.path(), &settings).await;
         drop(settings);
 
         let audit = AuditDb::open(state.join("audit.db").to_str().unwrap())

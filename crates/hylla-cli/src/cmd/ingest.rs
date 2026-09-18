@@ -107,10 +107,15 @@ pub async fn abandon(
     args: AbandonArgs,
     json: bool,
 ) -> anyhow::Result<()> {
-    let (dirs, _cascade, embedding_dim) =
+    let (dirs, cascade, embedding_dim) =
         common::resolve_dirs_and_embedding_dim(config_path).await?;
-    let storage =
-        common::open_corpus_storage_at_dim(&dirs.corpus_db, embedding_dim.as_ref()).await?;
+    let write_contention = common::resolve_write_contention(&cascade)?;
+    let storage = common::open_corpus_storage_at_dim(
+        &dirs.corpus_db,
+        embedding_dim.as_ref(),
+        write_contention,
+    )
+    .await?;
     let artifact = ArtifactRef::new(args.artifact_id, args.branch)
         .context("construct ArtifactRef from --artifact-id/--branch")?;
     // Through the PORT, never the adapter inherent: the operator-facing refusal
@@ -322,8 +327,13 @@ pub async fn run(
     // reuses this exact resolved set rather than rebuilding a second cascade.
     let (dirs, cascade, embedding_dim) =
         common::resolve_dirs_and_embedding_dim(config_path).await?;
-    let storage =
-        common::open_corpus_storage_at_dim(&dirs.corpus_db, embedding_dim.as_ref()).await?;
+    let write_contention = common::resolve_write_contention(&cascade)?;
+    let storage = common::open_corpus_storage_at_dim(
+        &dirs.corpus_db,
+        embedding_dim.as_ref(),
+        write_contention,
+    )
+    .await?;
     let artifact = ArtifactRef::new(args.artifact_id, args.branch)
         .context("construct ArtifactRef from --artifact-id/--branch")?;
 
@@ -812,15 +822,21 @@ mod tests {
     /// back what the run under test really persisted rather than what it
     /// reported.
     async fn reopen_corpus(config_path: &camino::Utf8Path) -> LibsqlStorage {
-        let (dirs, _cascade, embedding_dim) =
+        let (dirs, cascade, embedding_dim) =
             common::resolve_dirs_and_embedding_dim(Some(config_path))
                 .await
                 .expect(
                     "resolve the corpus location from the same cascade the run under test used",
                 );
-        common::open_corpus_storage_at_dim(&dirs.corpus_db, embedding_dim.as_ref())
-            .await
-            .expect("reopen the corpus the run under test owned")
+        let write_contention =
+            common::resolve_write_contention(&cascade).expect("declared contention policy");
+        common::open_corpus_storage_at_dim(
+            &dirs.corpus_db,
+            embedding_dim.as_ref(),
+            write_contention,
+        )
+        .await
+        .expect("reopen the corpus the run under test owned")
     }
 
     /// An embedding is a GRAPH-VALIDITY property, not a provider preference: an

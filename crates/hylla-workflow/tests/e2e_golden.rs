@@ -28,8 +28,8 @@ use hylla_workflow::engine::RunAdmission;
 use hylla_workflow::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, Arm, Board, CancelToken,
     CompositeError, CompositeLibrary, DEFINITION_SCHEMA_VERSION, Edge, Engine, EventEmitter,
-    EventName, Graph, Inputs, Node, RetryPolicy, RunSpec, RunStatus, Selector, StepCache,
-    WorkflowDefinition, WorkflowPersistError, executable_node_kinds,
+    EventName, Graph, Inputs, Node, PromptKey, RetryPolicy, RunSpec, RunStatus, Selector,
+    StepCache, WorkflowDefinition, WorkflowPersistError, executable_node_kinds,
 };
 use serde_json::{Value, json};
 
@@ -171,6 +171,7 @@ fn agent(id: &str, ty: &str, inputs: Inputs) -> Node {
     Node::Agent {
         id: id.into(),
         agent_type: ty.into(),
+        prompt: PromptKey::new("golden", ty, "run"),
         inputs,
     }
 }
@@ -537,7 +538,9 @@ fn critic_declaration(id: &str, composite: &str) -> Value {
         "schema_version": DEFINITION_SCHEMA_VERSION,
         "graph": {
             "nodes": [
-                { "kind": "agent", "id": "prep", "agent_type": "enrichment", "inputs": {} },
+                { "kind": "agent", "id": "prep", "agent_type": "enrichment",
+                  "prompt": { "group": "golden", "node_type": "enrichment", "action": "run" },
+                  "inputs": {} },
                 { "kind": "composite", "id": "critic", "composite": composite,
                   "inputs": { "draft": { "step": "prep", "field": null } } }
             ],
@@ -621,6 +624,7 @@ async fn hc1_declared_composite_spawn_trace() {
         &dir.0,
         json!({
             "nodes": [ { "kind": "agent", "id": "review", "agent_type": "critic",
+                         "prompt": { "group": "golden", "node_type": "critic", "action": "run" },
                          "inputs": { "draft": { "step": "draft", "field": null } } } ],
             "edges": []
         }),
@@ -656,8 +660,10 @@ async fn hc1_declared_composite_spawn_trace() {
         json!({
             "nodes": [
                 { "kind": "agent", "id": "review", "agent_type": "critic",
+                  "prompt": { "group": "golden", "node_type": "critic", "action": "run" },
                   "inputs": { "draft": { "step": "draft", "field": null } } },
                 { "kind": "agent", "id": "revise", "agent_type": "editor",
+                  "prompt": { "group": "golden", "node_type": "editor", "action": "run" },
                   "inputs": { "src": { "step": "review", "field": null } } }
             ],
             "edges": [ { "from": "review", "to": "revise" } ]

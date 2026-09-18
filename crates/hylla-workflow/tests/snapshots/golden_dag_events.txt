@@ -1,4 +1,4 @@
-00 run_started step=- payload={"content_hash":"9923d0e9eb61eb7f"}
+00 run_started step=- payload={"content_hash":"c2c3605fa3957477"}
 01 step_scheduled step=prep payload={}
 02 step_started step=prep payload={"attempt":0}
 03 agent_spawned step=prep payload={"agent_type":"enrichment"}
