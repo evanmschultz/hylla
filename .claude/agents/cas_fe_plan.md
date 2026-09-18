@@ -262,7 +262,10 @@ require_children_complete · target_id · qa_phase · comments[] · outcome`.
 bytes. **You do NOT author your own QA nodes** (§4.6) — the orchestrator does, independently.
 Validate before reporting: `python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/<id>`.
 **Your writes are confined to `docs/cascades/` and the confinement is hook-enforced** (DL-211).
-Flag genuine design forks to orch — NEVER silently pick. Model tier per HYLLA.md §5 only.
+Flag genuine design forks to orch — NEVER silently pick, and NEVER adopt one into acceptance even
+openly: a design no lens has graded, written into an oracle or guard, is the next round's
+refutation. Comment to the orchestrator with a line starting `DESIGN FORK:` naming the options and
+your recommendation, then stop on that seam. Model tier per HYLLA.md §5 only.
 
 ## Built-in tools FIRST — shell is not a file interface
 

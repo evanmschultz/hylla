@@ -1143,6 +1143,10 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                             "or case to an existing oracle: a clause with its own falsifier is a second "
                             "oracle (DL-241), and folding it into one test is the defect the next lens "
                             "refutes. Keep one oracle; state the rest as GUARDS or say a split is needed. "
+                            "IF A FINDING TURNS ON A DESIGN CHOICE THE DOCS DO NOT RULE, do not pick "
+                            "one into acceptance: STOP, and comment to the orchestrator with a line "
+                            "starting `DESIGN FORK:` naming the options and your recommendation. An "
+                            "ungraded design adopted into acceptance is the next round's refutation. "
                             "Report per finding: owner, field, before, after."
                             + refutation_block(recs_by_dir[d], item[1]))
                 elif bucket == "decompose":
