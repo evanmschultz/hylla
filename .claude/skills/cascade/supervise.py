@@ -505,10 +505,11 @@ def seed_rundir(persona, profile="lens", copy=None, evidence=None):
     to be explicit. Read-only git; no `Edit`; `node.py` is the sole record write path and refuses a
     direct `.json` write itself.
 
-    MCP IS NARROWED TO GRAPHIFY AND PAIRED WITH `--strict-mcp-config`. That is the lagom gate: the
-    agent gets the one server its contract requires and cannot reach the researcher, and HYLLA §7's
-    graphify-first rule becomes SATISFIABLE — without it a lens has no graphify tool at all and
-    correctly reports its own result void.
+    MCP IS NARROWED TO GRAPHIFY AND CONTEXT7, PAIRED WITH `--strict-mcp-config`. That is the lagom
+    gate: the agent gets exactly the servers its contract requires and cannot reach the researcher.
+    Graphify makes HYLLA §7's graphify-first rule satisfiable; Context7 makes the docs-as-evidence
+    rule satisfiable. Without either, the brief demands a tool the agent does not have, and the
+    instruction is silently unfollowable.
     """
     rundir = tempfile.mkdtemp(prefix="cas-run-")
     sysprompt = os.path.join(rundir, "persona.md")
@@ -542,7 +543,10 @@ def seed_rundir(persona, profile="lens", copy=None, evidence=None):
                       "mcp__graphify", "mcp__graphify__graph_stats", "mcp__graphify__query_graph",
                       "mcp__graphify__get_node", "mcp__graphify__get_neighbors",
                       "mcp__graphify__shortest_path", "mcp__graphify__god_nodes",
-                      "mcp__graphify__get_community"]
+                      "mcp__graphify__get_community",
+                      # Library and API facts come from documentation, not memory (DL-345 item 7).
+                      "mcp__context7", "mcp__context7__resolve-library-id",
+                      "mcp__context7__query-docs"]
                      # Research verifies external claims against PRIMARY sources; without the web
                      # it can only restate what the tree already believes.
                      + (["WebFetch", "WebSearch"] if persona == "cas_research" else []),
@@ -580,9 +584,15 @@ def seed_rundir(persona, profile="lens", copy=None, evidence=None):
 
     graph = os.environ.get("GRAPHIFY_GRAPH_JSON",
                            os.path.join(REPO, "graphify-out", "graph.json"))
-    mcp = {"mcpServers": {"graphify": {"type": "stdio", "command": "uv",
-                                       "args": ["run", "--with", "graphifyy", "--with", "mcp",
-                                                "-m", "graphify.serve", graph]}}}
+    mcp = {"mcpServers": {
+        "graphify": {"type": "stdio", "command": "uv",
+                     "args": ["run", "--with", "graphifyy", "--with", "mcp",
+                              "-m", "graphify.serve", graph]},
+        # The same hosted endpoint the Claude Code plugin declares. The key is optional (keyless is
+        # rate-limited) and is read by NAME from the environment, never written into this file.
+        "context7": {"type": "http", "url": "https://mcp.context7.com/mcp",
+                     "headers": {"Authorization": "${CONTEXT7_API_KEY:-}"}},
+    }}
     mpath = os.path.join(rundir, "mcp.json")
     with open(mpath, "w", encoding="utf-8") as fh:
         json.dump(mcp, fh, indent=2)
@@ -649,8 +659,8 @@ def claude_argv(prompt, model_id, effort, sysprompt, spath, mpath, copy=None, cl
              "--append-system-prompt-file", sysprompt, "--add-dir", REPO]
             + (["--fallback-model", cli_fallback_id] if cli_fallback_id else [])
             + (["--add-dir", copy] if copy else [])
-            # The RunDir's OWN declaration carries the permission set and the one MCP server this
-            # persona is entitled to. `--strict-mcp-config` is the gate: no other MCP configuration is
+            # The RunDir's OWN declaration carries the permission set and the MCP servers this
+            # persona is entitled to, graphify and Context7. `--strict-mcp-config` is the gate: no other MCP configuration is
             # consulted, so the researcher is unreachable by construction rather than by denial.
             + ["--settings", spath, "--mcp-config", mpath, "--strict-mcp-config"])
 

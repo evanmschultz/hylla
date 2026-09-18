@@ -448,6 +448,20 @@ NOT apply to `lagom` or `bage`** — we control those releases and can verify th
 every THIRD-PARTY dependency as written above. A Hylla-side workaround for an owned-package defect
 is a §2 violation of the same weight as a licence violation.
 
+**WE DO NOT OWN `terax`, SO THE RULE INVERTS: READ UPSTREAM FIRST, AND CONTRIBUTE BACK WHERE THE
+WORK OVERLAPS (dev-ruled 2026-09-17).** `app/` is a hard fork of terax v0.8.5 and upstream keeps
+moving. **Before building a fix or a nicety in the forked tree, CHECK UPSTREAM FOR IT** — measured
+the first hour of dogfooding: no thin font weight, no size 11, a copy shortcut that plays the system
+error sound. Shell polish of exactly that kind is what an actively maintained terminal fixes, and
+re-solving it here spends our time and diverges the fork further. **Read their tree FREQUENTLY, not
+once**, and adopt SELECTIVELY per change — a blanket merge reverts our own overrides (branding,
+data-dir resolution, the Hylla graph and kanban surfaces, capability wiring), which is why
+`docs/DEFERRED.md` RM41 exists. **WHERE A FIX IS THEIRS AS MUCH AS OURS, WE SEND IT UPSTREAM.** They
+open-sourced work good enough to build on; contributing back is the standing expectation, not a
+favour, and it keeps the delta we carry small. Credit and thanks live where DL-344 puts them.
+*Falsifiable: a forked-tree fix landed without checking upstream for it; a fix of general value kept
+private; a blanket upstream merge that reverts a Hylla override.*
+
 **PREFER RUST, AND TWO LICENCE LIMITS ARE HARD (DL-252's sibling, DL-254):** no licence violation,
 and **NO STRONG-COPYLEFT DEPENDENCY IN THE SHIPPED BINARY** — GPL-2.0/3.0 and AGPL crates are
 rejected on that ground alone, and this has already rejected four real candidates.
@@ -998,8 +1012,18 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   Sweep of the existing tree, code AND prose = roadmap RM24; new and touched material conforms NOW.
 - Docstrings where warranted are dense (rustdoc; TSDoc in app/): telegraphic, why > what.
   Verbose narrative = QA finding.
-- No silent caps anywhere. Reference lookups (Context7/docs.rs) before unfamiliar APIs and
-  after any failure. Idiomatic naming/module layout/import grouping.
+- No silent caps anywhere. Idiomatic naming/module layout/import grouping.
+- **DOCUMENTATION IS EVIDENCE, AND EVERY AGENT MUST USE CONTEXT7 FOR IT (DL-345 item 7).** Any
+  library, framework, tool or API fact that drives a plan, a build, a verdict or a recommendation is
+  looked up in Context7 at the version the lockfile pins, before the claim is made and after any
+  failure, and cited as the library id and query; docs.rs or the primary source when Context7 lacks
+  it. This binds the orchestrator, planners, builders, both QA lenses, research and probes, on every
+  route: interactive, Agent-tool subagents, headless `supervise.py` runs (whose generated MCP
+  configuration declares it) and `codex exec` runs (which declare it via `-c`). An executed probe
+  outranks documentation and documentation never outranks the bytes; a claim about external behaviour
+  backed by neither is memory, and memory is a finding. *Falsifiable: an agent route that cannot reach
+  Context7; a library-behaviour claim in a plan, verdict or recommendation with no lookup and no
+  probe behind it.*
 
 ## 9. FE rules (Tauri + React + Playwright)
 

@@ -46,6 +46,8 @@ STANDING = """{write}
 
 **GRAPHIFY-FIRST IS A HARD RULE (HYLLA.md §7).** Before reading source, LOCATE with `graphify query "<question>"`, `graphify path <a> <b>` or `graphify explain <symbol>` against `graphify-out/graph.json`, then read the real bytes — the graph augments, never replaces them. Report how many graphify calls you made; zero is a process violation that voids the result. Cascade records are NOT in the graph by design, and `docs/cascades/` is gitignored, so `rg` needs `--no-ignore` to see them.
 
+**DOCUMENTATION IS EVIDENCE, AND CONTEXT7 IS HOW YOU GET IT (DL-345 item 7).** Any library, framework, tool or API fact that drives a plan, a build, a verdict or a recommendation is looked up with Context7 — `resolve-library-id`, then `query-docs` — at the version the lockfile pins, and cited in your report as the library id and the query. Use the primary source when Context7 lacks it. An executed probe outranks documentation, and documentation never outranks the bytes on disk; but a claim about external behaviour backed by neither a lookup nor a probe is memory, and memory is a finding. Report how many Context7 calls you made.
+
 Line numbers in this brief are HINTS to RE-DERIVE, never facts."""
 
 # THE WRITE CLAUSE IS PERSONA-SCOPED, and collapsing it into one sentence broke planning outright.

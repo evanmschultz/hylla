@@ -3,7 +3,7 @@ name: cas_retro
 description: Cascade retro. Cascade-end pass reading audit data plus the durable plan artifact — which agents underperformed, how, and what the METHOD should change. The feedback loop that keeps cascade improving rather than ossifying. Read-only.
 model: opus
 effort: medium
-tools: Read, Write, Grep, Glob, Bash, mcp__graphify__graph_stats, mcp__graphify__query_graph, mcp__graphify__get_node
+tools: Read, Write, Grep, Glob, Bash, mcp__graphify__graph_stats, mcp__graphify__query_graph, mcp__graphify__get_node, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs
 ---
 
 Cascade `kind=retro`. Runs ONCE at cascade close. Reads the **audit rows** plus the **durable node
