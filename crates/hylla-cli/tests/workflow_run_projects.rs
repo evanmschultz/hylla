@@ -108,6 +108,7 @@ async fn declare(dir: &Path, dirs: &DataDirs) {
                     agent_type: AGENT.to_owned(),
                     prompt: PromptKey::new(PROMPT_GROUP, NODE_TYPE, ACTION),
                     inputs: Inputs::new(),
+                    gate: None,
                 })
                 .collect(),
             edges: vec![Edge {

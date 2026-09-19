@@ -60,7 +60,7 @@ use hylla_workflow::{
 
 use crate::adapters::{AdapterError, HarnessKind, SeedFile, adapter_for};
 use crate::gate::{
-    CapabilityGap, GateError, Policy, SnapshotPin, SpawnScope, ToolDef, UpstreamCommand,
+    CapabilityGap, CardScope, GateError, Policy, SnapshotPin, SpawnScope, ToolDef, UpstreamCommand,
     compile_authority_overlay, load_mint, materialize_authority_upstream, mint_and_seed,
     verify_authority_pins, verify_upstream_authority,
 };
@@ -120,6 +120,10 @@ pub struct AgentRoute {
     /// `SessionIdentityMismatch` (cleared only by `hylla_gdd_resume`/`_abandon`) —
     /// never a silent adoption.
     pub bind_gdd_identity: bool,
+    /// The ONE work card this spawn may reach. `Some` pins it, with [`Self::agent_id`] as
+    /// the author, on every kept card tool AND on the serve argv; `None` binds no card,
+    /// and a ceiling keeping a card tool then refuses ([`GateError::UnboundCardTool`]).
+    pub card_id: Option<String>,
     /// Spawn-time auth (NON-serialized; redacted Debug) reconciled by the adapter.
     pub credentials: SpawnCredentials,
     /// Extra OPAQUE files seeded into the run tree BEFORE spawn (DL-88 usage-skills wiring,
@@ -335,6 +339,10 @@ async fn spawn_one(
         artifact_id: authority.artifact_id.clone(),
         branch: req.branch.clone(),
         snapshot: SnapshotPin::Concrete(req.snapshot),
+        card: route.card_id.clone().map(|card_id| CardScope {
+            card_id,
+            agent_id: route.agent_id.clone(),
+        }),
     };
     let compiled = compile_authority_overlay(&scope, &route.base_policy, &route.pin_tools)
         .map_err(as_spawn)?;

@@ -55,6 +55,83 @@ fn created_key(response: &Value, stderr: &str) -> String {
         .to_owned()
 }
 
+/// Serves `initialize` then one `hylla_settings_model_list` call over stdio,
+/// with `pin` appended to the serve argv, and returns that call's response.
+fn orch_only_list_response(pin: &[&str]) -> Value {
+    let config_dir = tempfile::tempdir().expect("tempdir");
+    let config_path = config_dir.path().join("hylla.toml");
+    let data_dir = config_dir.path().join("state");
+    std::fs::create_dir_all(&data_dir).expect("data dir");
+    std::fs::write(
+        &config_path,
+        format!(
+            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
+            data_dir.to_str().expect("utf8 tempdir"),
+            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
+        ),
+    )
+    .expect("write config");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        .args(["--config", config_path.to_str().unwrap(), "serve"])
+        .args(pin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn hylla serve");
+    {
+        let mut stdin = child.stdin.take().expect("child stdin");
+        let init = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": CLIENT_NAME, "version": "0.1.0"},
+            },
+        });
+        writeln!(stdin, "{init}").expect("write initialize");
+        let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        writeln!(stdin, "{initialized}").expect("write initialized");
+        writeln!(stdin, "{}", call(2, "hylla_settings_model_list", json!({})))
+            .expect("write the orch-only call");
+        stdin.flush().expect("flush stdin");
+    }
+    let output = child
+        .wait_with_output()
+        .expect("wait for hylla serve to exit on stdin EOF");
+    let stdout = String::from_utf8(output.stdout).expect("stdout utf8");
+    response_for(&stdout, 2)
+}
+
+/// A card-pinned serve refuses an orchestrator-only (Sm) tool by name even with
+/// no authority tuple bound, while the same call on an unpinned serve is
+/// answered — so the refusal is the pin's, not the tool's.
+#[test]
+fn a_card_pinned_serve_refuses_orchestrator_only_tools_an_unpinned_serve_answers() {
+    let pinned = orch_only_list_response(&["--card-id", CARD, "--agent-id", AGENT]);
+    let refusal = pinned
+        .get("error")
+        .unwrap_or_else(|| panic!("a card-pinned serve must refuse an Sm tool: {pinned}"));
+    assert_eq!(
+        refusal["data"]["hylla_error"], "settings-admin-forbidden",
+        "{refusal}"
+    );
+    assert!(
+        refusal["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("hylla_settings_model_list") && m.contains(CARD)),
+        "the refusal must name the tool and the pinned card: {refusal}"
+    );
+
+    let unpinned = orch_only_list_response(&[]);
+    assert!(
+        unpinned.get("error").is_none(),
+        "an unpinned serve answers the Sm tool: {unpinned}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn pinned_card_tools_write_work_db_as_the_pinned_agent_and_refuse_other_cards() {
     let config_dir = tempfile::tempdir().expect("tempdir");

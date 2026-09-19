@@ -134,6 +134,16 @@ pub enum GateError {
         missing: Vec<&'static str>,
     },
 
+    /// The sealed ceiling keeps a tool declaring `card_id`/`agent_id` but the
+    /// [`SpawnScope`] binds no card. Minting it unpinned would let the agent name
+    /// any card or author, so it refuses; a ceiling without card tools, or a scope
+    /// with a card, is the fix.
+    #[error("kept tool `{tool}` takes a card pin but the spawn scope binds no card")]
+    UnboundCardTool {
+        /// The kept card-shaped tool.
+        tool: String,
+    },
+
     /// The live upstream schema drifted from the compiled authority overlay: a
     /// pinned arg vanished or changed type. Wraps lagom's [`validate`] drift
     /// findings (never a silent forward of a broken pin, SPEC §5.3).
@@ -324,17 +334,17 @@ fn carries_text(value: &Value) -> bool {
 /// the admitted triples are whatever the caller passed — a hand-built policy, or
 /// a caller's own declared scope carrying secret material, is indistinguishable
 /// here. What this type bounds is an exemption's SHAPE and its IDENTITY: a
-/// string-valued [`ArgPolicy::Pin`] on an [`AUTHORITY_REQUIRED`] arg, carrying
-/// exactly the value that tool's own overlay pinned for that same arg.
+/// string-valued [`ArgPolicy::Pin`] on a [`SCOPE_PINNED`] arg, carrying exactly
+/// the value that tool's own overlay pinned for that same arg.
 #[derive(Debug, Clone, Default)]
 pub struct AuthorityAdmission {
     pins: BTreeMap<String, BTreeMap<&'static str, Value>>,
 }
 
 impl AuthorityAdmission {
-    /// Admit exactly the string-scalar [`AUTHORITY_REQUIRED`] pins `overlay`
-    /// declares. A non-string pinned to an authority arg is NOT admitted — the
-    /// compiler emits scalars, so anything else is payload wearing the name.
+    /// Admit exactly the string-scalar [`SCOPE_PINNED`] pins `overlay` declares. A
+    /// non-string pinned to a scope arg is NOT admitted — the compiler emits
+    /// scalars, so anything else is payload wearing the name.
     #[must_use]
     pub fn from_overlay(overlay: Option<&Policy>) -> Self {
         let mut pins: BTreeMap<String, BTreeMap<&'static str, Value>> = BTreeMap::new();
@@ -342,7 +352,7 @@ impl AuthorityAdmission {
             return Self { pins };
         };
         for (tool, tool_policy) in &overlay.tools {
-            for arg in AUTHORITY_REQUIRED {
+            for arg in SCOPE_PINNED {
                 if let Some(ArgPolicy::Pin(value)) = tool_policy.args.get(arg)
                     && value.is_string()
                 {
@@ -669,6 +679,22 @@ const ARG_VERSION_RANGE: &str = "version_range";
 /// The three args that TOGETHER pin a bound read; an authority-shaped tool must
 /// expose ALL or NONE (a partial subset is a scope hole → fail-loud).
 const AUTHORITY_REQUIRED: [&str; 3] = [ARG_ARTIFACT_ID, ARG_BRANCH, ARG_VERSION_PIN];
+/// Wire arg name of the pinned work card (`hylla_card_*`).
+const ARG_CARD_ID: &str = "card_id";
+/// Wire arg name of the pinned card-write author (`hylla_card_{comment,ask,outcome}`).
+const ARG_AGENT_ID: &str = "agent_id";
+/// The card pair. Unlike the triple, each is pinned wherever a kept tool declares it:
+/// `hylla_card_get` carries the card and no author, and that is the whole read shape.
+const CARD_ARGS: [&str; 2] = [ARG_CARD_ID, ARG_AGENT_ID];
+/// Every arg a mint pins from the [`SpawnScope`] — the exact set
+/// [`AuthorityAdmission`] admits and [`verify_authority_pins`] re-checks.
+const SCOPE_PINNED: [&str; 5] = [
+    ARG_ARTIFACT_ID,
+    ARG_BRANCH,
+    ARG_VERSION_PIN,
+    ARG_CARD_ID,
+    ARG_AGENT_ID,
+];
 
 /// `hylla serve --artifact-id` (the CLI spelling of [`ARG_ARTIFACT_ID`]).
 const FLAG_ARTIFACT_ID: &str = "--artifact-id";
@@ -684,17 +710,23 @@ const FLAG_VERSION_RANGE: &str = "--version-range";
 const FLAG_SESSION_ID: &str = "--session-id";
 /// `hylla serve --shadow-id` (the fixed shadow-workspace identity).
 const FLAG_SHADOW_ID: &str = "--shadow-id";
+/// `hylla serve --card-id` (the CLI spelling of [`ARG_CARD_ID`]).
+const FLAG_CARD_ID: &str = "--card-id";
+/// `hylla serve --agent-id` (the CLI spelling of [`ARG_AGENT_ID`]).
+const FLAG_AGENT_ID: &str = "--agent-id";
 /// Every authority flag `hylla serve` accepts. A route's STATIC upstream argv must
 /// carry NONE of them: the per-spawn values are materialized from the request scope
 /// ([`materialize_authority_upstream`]), so a pre-existing one is a fail-loud
 /// [`GateError::UpstreamAuthorityPresent`] rather than a last-wins precedence race.
-const UPSTREAM_AUTHORITY_FLAGS: [&str; 6] = [
+const UPSTREAM_AUTHORITY_FLAGS: [&str; 8] = [
     FLAG_ARTIFACT_ID,
     FLAG_BRANCH,
     FLAG_VERSION_PIN,
     FLAG_VERSION_RANGE,
     FLAG_SESSION_ID,
     FLAG_SHADOW_ID,
+    FLAG_CARD_ID,
+    FLAG_AGENT_ID,
 ];
 
 /// The snapshot ceiling a mint pins a spawn to. `@LATEST` is a CALLER-resolved
@@ -724,6 +756,20 @@ pub struct SpawnScope {
     pub branch: String,
     /// The concrete snapshot ceiling/base — [`SnapshotPin::Latest`] is rejected.
     pub snapshot: SnapshotPin,
+    /// The ONE work card the spawn may reach, and the author it writes as. `None`
+    /// binds no card, and a mint whose ceiling keeps a card-shaped tool then
+    /// refuses ([`GateError::UnboundCardTool`]) rather than leaving the card open.
+    pub card: Option<CardScope>,
+}
+
+/// The card half of a [`SpawnScope`]: pinned as `card_id`/`agent_id` on every kept
+/// card tool AND bound on the serve argv, so neither layer alone decides it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardScope {
+    /// The work card key (non-empty).
+    pub card_id: String,
+    /// The author every card write is recorded as (non-empty).
+    pub agent_id: String,
 }
 
 /// A lagom capability the compiler NEEDED but lagom v0.1.0 cannot express. Per
@@ -882,8 +928,13 @@ fn pinned_tool_policy(artifact_id: &str, branch: &str, version_pin: Option<&str>
 /// - [`GateError::EmptyScopeField`] / [`GateError::UnresolvedLatest`] — bad scope.
 /// - [`GateError::PartialAuthorityTool`] — a kept tool exposes a partial triple
 ///   that is NOT the `artifact_id`+`branch` pair.
+/// - [`GateError::UnboundCardTool`] — a kept tool takes a card pin and the scope
+///   binds no card.
 /// - [`GateError::Widen`] — the overlay somehow widens the base (never for pins).
 /// - [`GateError::SchemaDrift`] — a pin references a vanished/mistyped arg.
+///
+/// **Card tools.** With a [`CardScope`], every kept tool declaring `card_id` or
+/// `agent_id` gets each declared one pinned to the scope's card and author.
 pub fn compile_authority_overlay(
     scope: &SpawnScope,
     base: &Policy,
@@ -952,6 +1003,8 @@ pub fn compile_authority_overlay(
     // proves every pin references a real, correctly-typed arg on the live surface
     // (AC2 "via lagom validate"). A hand-built overlay could otherwise smuggle a
     // pin onto a vanished arg — caught loud here, never forwarded.
+    pin_card_tools(scope, upstream, &kept, &mut overlay)?;
+
     let merged = merge(base, &overlay)?;
     validate(&merged, upstream).map_err(|errs| GateError::SchemaDrift(join_drift(&errs)))?;
 
@@ -959,6 +1012,45 @@ pub fn compile_authority_overlay(
         overlay,
         capability_gaps,
     })
+}
+
+/// Pin the scope's card on every KEPT tool declaring [`ARG_CARD_ID`] or
+/// [`ARG_AGENT_ID`], each arg the tool declares, merged into whatever authority
+/// pins that tool already carries.
+///
+/// # Errors
+/// [`GateError::UnboundCardTool`] when such a tool is kept and the scope binds no
+/// card.
+fn pin_card_tools(
+    scope: &SpawnScope,
+    upstream: &[ToolDef],
+    kept: &BTreeSet<String>,
+    overlay: &mut Policy,
+) -> Result<(), GateError> {
+    for tool in upstream.iter().filter(|tool| kept.contains(&tool.name)) {
+        let declared: Vec<&'static str> = CARD_ARGS
+            .into_iter()
+            .filter(|arg| schema_has_arg(&tool.input_schema, arg))
+            .collect();
+        if declared.is_empty() {
+            continue;
+        }
+        let Some(card) = &scope.card else {
+            return Err(GateError::UnboundCardTool {
+                tool: tool.name.clone(),
+            });
+        };
+        let args = &mut overlay.tools.entry(tool.name.clone()).or_default().args;
+        for arg in declared {
+            let value = if arg == ARG_CARD_ID {
+                &card.card_id
+            } else {
+                &card.agent_id
+            };
+            args.insert(arg.to_string(), ArgPolicy::Pin(json!(value)));
+        }
+    }
+    Ok(())
 }
 
 /// Verify a persisted [`MintRecord`]'s authority pins MATCH the pins the compiler
@@ -987,7 +1079,7 @@ pub fn verify_authority_pins(
     let intended = compile_authority_overlay(scope, base, upstream)?;
     let expected = merge(base, &intended.overlay)?;
     for (tool, tp) in &expected.tools {
-        for arg in AUTHORITY_REQUIRED {
+        for arg in SCOPE_PINNED {
             let Some(ArgPolicy::Pin(want)) = tp.args.get(arg) else {
                 continue;
             };
@@ -1026,6 +1118,12 @@ fn scope_version_pin(scope: &SpawnScope) -> Result<String, GateError> {
     require_non_empty("workflow_id", &scope.workflow_id)?;
     require_non_empty("artifact_id", &scope.artifact_id)?;
     require_non_empty("branch", &scope.branch)?;
+    if let Some(card) = &scope.card {
+        // `hylla serve` refuses a blank card pin at startup; refusing here keeps a
+        // blank from reaching the lagom pins it would otherwise be minted into.
+        require_non_blank("card_id", &card.card_id)?;
+        require_non_blank("agent_id", &card.agent_id)?;
+    }
     match scope.snapshot {
         SnapshotPin::Concrete(n) => Ok(format!("snapshot:{n}")),
         SnapshotPin::Latest => Err(GateError::UnresolvedLatest),
@@ -1054,6 +1152,10 @@ fn scope_version_pin(scope: &SpawnScope) -> Result<String, GateError> {
 /// and the diff-window dimension stays enforced by
 /// `hylla-mcp::authority_gate::resolve_bounded_read` (`upper <= pin`, never
 /// clamped).
+///
+/// A scope carrying a [`CardScope`] also binds `--card-id <card> --agent-id <agent>`,
+/// the same pair [`compile_authority_overlay`] pins on the kept card tools, so the
+/// serve refuses a call naming any other card even where lagom cannot see one.
 ///
 /// `session_id` (WFAUTH-3) additionally binds a FIXED GDD write identity as
 /// `--session-id <id>`. Argv-bound, so the agent cannot forge or vary it — no WgS
@@ -1105,6 +1207,14 @@ pub fn materialize_authority_upstream(
             .args
             .extend([FLAG_SESSION_ID.to_string(), session_id.to_string()]);
     }
+    if let Some(card) = &scope.card {
+        bound.args.extend([
+            FLAG_CARD_ID.to_string(),
+            card.card_id.clone(),
+            FLAG_AGENT_ID.to_string(),
+            card.agent_id.clone(),
+        ]);
+    }
     Ok(bound)
 }
 
@@ -1147,6 +1257,15 @@ fn render_argv(upstream: &UpstreamCommand) -> String {
 /// Fail-loud guard: a required identity field must be non-empty.
 fn require_non_empty(field: &'static str, value: &str) -> Result<(), GateError> {
     if value.is_empty() {
+        Err(GateError::EmptyScopeField { field })
+    } else {
+        Ok(())
+    }
+}
+
+/// Fail-loud guard: a card identity field must carry a non-whitespace character.
+fn require_non_blank(field: &'static str, value: &str) -> Result<(), GateError> {
+    if value.trim().is_empty() {
         Err(GateError::EmptyScopeField { field })
     } else {
         Ok(())
@@ -1704,6 +1823,7 @@ mod tests {
             artifact_id: "github.com/me/bar".into(),
             branch: "release".into(),
             snapshot: SnapshotPin::Concrete(n),
+            card: None,
         }
     }
 
@@ -2303,6 +2423,149 @@ mod tests {
             artifact_id: "github.com/me/foo".into(),
             branch: "main".into(),
             snapshot: SnapshotPin::Concrete(n),
+            card: None,
+        }
+    }
+
+    /// A card-step ceiling keeping one card read tool and one card write tool.
+    fn card_base() -> Policy {
+        serde_json::from_value(json!({
+            "default_presence": "drop",
+            "tools": {
+                "hylla_card_get": { "presence": "keep" },
+                "hylla_card_comment": { "presence": "keep" }
+            }
+        }))
+        .unwrap()
+    }
+
+    /// The card tools in the shape `hylla serve` lists them: the read names only
+    /// the card, the write names the card and its author.
+    fn card_upstream() -> Vec<ToolDef> {
+        vec![
+            ToolDef::new(
+                "hylla_card_get",
+                None,
+                json!({
+                    "type": "object",
+                    "properties": {"card_id": {"type": "string"}},
+                    "required": ["card_id"]
+                }),
+            ),
+            ToolDef::new(
+                "hylla_card_comment",
+                None,
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "card_id": {"type": "string"},
+                        "agent_id": {"type": "string"},
+                        "body": {"type": "string"}
+                    },
+                    "required": ["card_id", "agent_id", "body"]
+                }),
+            ),
+        ]
+    }
+
+    fn card_scope() -> SpawnScope {
+        SpawnScope {
+            card: Some(CardScope {
+                card_id: "run%2F1:step".into(),
+                agent_id: "agent-card-7".into(),
+            }),
+            ..scope_snap(3)
+        }
+    }
+
+    /// A card-bound scope mints `card_id` on every kept card tool and `agent_id` on
+    /// the one that declares it, and the mint PERSISTS through the free-text
+    /// refusal: the pins are admitted scope identity, not caller payload.
+    #[tokio::test]
+    async fn card_scope_pins_card_tools_and_persists_through_the_text_refusal() {
+        let c = compile_authority_overlay(&card_scope(), &card_base(), &card_upstream()).unwrap();
+        let get = &c.overlay.tools["hylla_card_get"].args;
+        assert_eq!(get["card_id"], ArgPolicy::Pin(json!("run%2F1:step")));
+        assert!(!get.contains_key("agent_id"), "the read takes no author");
+        let comment = &c.overlay.tools["hylla_card_comment"].args;
+        assert_eq!(comment["card_id"], ArgPolicy::Pin(json!("run%2F1:step")));
+        assert_eq!(comment["agent_id"], ArgPolicy::Pin(json!("agent-card-7")));
+        assert!(!comment.contains_key("body"), "only scope args are pinned");
+
+        let (_tmp, run) = seeded().await;
+        let gate = mint_and_seed(
+            &run,
+            "card-mint",
+            &card_base(),
+            Some(&c.overlay),
+            UpstreamCommand {
+                command: "hylla".into(),
+                args: vec!["serve".into()],
+                env: vec![],
+            },
+            "hylla",
+        )
+        .await
+        .expect("admitted card pins persist");
+        let loaded = load_mint(&gate.record_path).await.unwrap();
+        verify_authority_pins(&card_scope(), &card_base(), &card_upstream(), &loaded)
+            .expect("the persisted card pins match the scope");
+    }
+
+    /// A kept card tool with no card bound refuses naming the tool; a ceiling
+    /// dropping the card tools over the same upstream mints.
+    #[test]
+    fn a_kept_card_tool_with_no_card_bound_refuses() {
+        let mut upstream = card_upstream();
+        upstream.extend(authority_upstream());
+        let err = compile_authority_overlay(&scope_snap(3), &card_base(), &upstream).unwrap_err();
+        assert!(
+            matches!(&err, GateError::UnboundCardTool { tool } if tool == "hylla_card_comment"
+                || tool == "hylla_card_get"),
+            "got {err:?}"
+        );
+        compile_authority_overlay(&scope_snap(3), &authority_base(), &upstream)
+            .expect("a ceiling dropping the card tools needs no card");
+    }
+
+    /// The card pair rides the serve argv after the triple, a blank half refuses by
+    /// field, and a route pre-declaring either flag refuses by flag.
+    #[test]
+    fn materialize_binds_the_card_pair_and_refuses_a_declared_or_blank_one() {
+        let upstream = UpstreamCommand {
+            command: "hylla".into(),
+            args: vec!["serve".into()],
+            env: vec![],
+        };
+        let bound = materialize_authority_upstream(&card_scope(), &upstream, None).unwrap();
+        assert_eq!(
+            bound.args[bound.args.len() - 4..],
+            ["--card-id", "run%2F1:step", "--agent-id", "agent-card-7"]
+        );
+
+        for (field, blank) in [("card_id", true), ("agent_id", false)] {
+            let mut scope = card_scope();
+            let card = scope.card.as_mut().unwrap();
+            if blank {
+                card.card_id = " ".into();
+            } else {
+                card.agent_id = String::new();
+            }
+            let err = materialize_authority_upstream(&scope, &upstream, None).unwrap_err();
+            assert!(
+                matches!(err, GateError::EmptyScopeField { field: f } if f == field),
+                "{field}: {err:?}"
+            );
+        }
+
+        for (declared, flag) in [("--card-id", "--card-id"), ("--agent-id=x", "--agent-id")] {
+            let mut route = upstream.clone();
+            route.args.push(declared.into());
+            let err = materialize_authority_upstream(&card_scope(), &route, None).unwrap_err();
+            assert!(
+                matches!(err, GateError::UpstreamAuthorityPresent { flag: f } if f == flag),
+                "{declared}: {err:?}"
+            );
         }
     }
 

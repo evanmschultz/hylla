@@ -87,6 +87,7 @@ async fn bound_mint_refires_and_pins_every_read() {
         artifact_id: "github.com/me/foo".into(),
         branch: "main".into(),
         snapshot: SnapshotPin::Concrete(5),
+        card: None,
     };
     let base = sealed_base();
     let up = upstream();

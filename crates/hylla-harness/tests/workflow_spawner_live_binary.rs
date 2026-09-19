@@ -177,6 +177,7 @@ fn claude_route(home: &Utf8PathBuf, api_key: String) -> AgentRoute {
         },
         // Read-only researcher route: no GDD write identity is bound.
         bind_gdd_identity: false,
+        card_id: None,
         credentials: SpawnCredentials::None,
         extra_seed_files: Vec::new(),
     }

@@ -222,6 +222,8 @@ impl DeclaredRoute {
             pin_tools: spawn.pin_tools,
             upstream: self.upstream,
             bind_gdd_identity: spawn.bind_gdd_identity,
+            // A card belongs to a workflow step, which only the step spawner knows.
+            card_id: None,
             credentials: spawn.credentials,
             extra_seed_files: spawn.extra_seed_files,
         }

@@ -30,6 +30,7 @@ use crate::generation_prompt::{GenerationPromptError, GenerationPromptKey, resol
 use crate::routes::{DeclaredRoute, RouteInputs, SpawnInputs};
 use crate::run::with_resolved_api_key;
 use crate::upstream::{UpstreamCommand, probe_upstream_tools};
+use crate::work_projection::card_key;
 
 /// Why a step's declared prompt key could not be rendered.
 #[derive(Debug, thiserror::Error)]
@@ -313,6 +314,7 @@ impl StepSpawner {
             extra_seed_files: route_inputs.extra_seed_files.clone(),
         });
         route.profile = profile;
+        route.card_id = Some(card_key(&req.run_id, &req.step_key));
         Ok(route)
     }
 }

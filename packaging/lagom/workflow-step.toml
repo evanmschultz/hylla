@@ -1,0 +1,25 @@
+# lagom projection: "workflow-step" — an agent spawned for one workflow step.
+#
+# Sealed allowlist: a step agent reaches ONLY the card its step projected into
+# work.db. The per-spawn mint pins `card_id` (and `agent_id` on the write tools)
+# to that step's card and the spawn's own identity, so the agent cannot name
+# another card or write as another author; the wrapped `hylla serve` enforces
+# the same pin from its argv. Nothing else is kept — a step that needs graph
+# reads declares a wider ceiling of its own.
+default-presence = "drop"
+
+[tools.hylla_card_get]
+presence = "keep"
+description = "Reads this step's card: its body, comments, questions and outcome."
+
+[tools.hylla_card_comment]
+presence = "keep"
+description = "Appends a comment to this step's card."
+
+[tools.hylla_card_ask]
+presence = "keep"
+description = "Asks an open question on this step's card."
+
+[tools.hylla_card_outcome]
+presence = "keep"
+description = "Records this step's outcome on its card."

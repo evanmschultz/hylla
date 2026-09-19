@@ -227,6 +227,7 @@ fn route(profile: hylla_harness::HarnessProfile, base_policy: Policy) -> AgentRo
         upstream: upstream_cmd(),
         // Read-only researcher route: no GDD write identity is bound.
         bind_gdd_identity: false,
+        card_id: None,
         credentials: SpawnCredentials::None,
         extra_seed_files: Vec::new(),
     }
