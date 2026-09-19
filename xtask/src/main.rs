@@ -24,7 +24,10 @@
 //!   owned-pins deny a git dep we own being pinned behind its newest upstream release tag.
 //!              NETWORK-BOUND, so it is deliberately not part of `ci`.
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims (DL-167)
+//!   bench      --declaration <file> --run-dir <dir>: declared retrieval benchmark into a
+//!              fresh run directory (hashes, hardware, commit, raw TREC run, metrics)
 
+mod bench;
 mod doc_counts;
 mod env_guard;
 mod owned_pins;
@@ -62,11 +65,16 @@ fn main() -> Result<()> {
             &workspace_root(),
             std::env::args().any(|a| a == "--execute"),
         ),
+        Some("bench") => bench::bench(
+            &workspace_root(),
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
                  <ci|fmt|lint|test|coverage|doctests|size|env-guard|test-doubles-guard\
-                 |doc-counts|owned-pins|reclaim [--execute]>",
+                 |doc-counts|owned-pins|reclaim [--execute]\
+                 |bench --declaration <file> --run-dir <dir>>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);
