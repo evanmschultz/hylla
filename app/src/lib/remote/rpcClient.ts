@@ -222,8 +222,10 @@ export function createRpcClient(
     );
   });
 
-  socket.addEventListener("error", () => {
-    end(new RemoteError("disconnected", "link to the desktop failed"));
+  socket.addEventListener("error", (ev) => {
+    // The native link reports why it failed; a browser WebSocket error carries nothing.
+    const why = ev instanceof Error ? `: ${ev.message}` : "";
+    end(new RemoteError("disconnected", `link to the desktop failed${why}`));
   });
 
   const frameFor = (

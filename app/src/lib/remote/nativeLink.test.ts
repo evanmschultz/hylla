@@ -1,0 +1,164 @@
+// @vitest-environment jsdom
+
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  ConnectionError,
+  type ConnectionEvents,
+  connect,
+} from "@/lib/remote/connection";
+import {
+  CLIENT_TAG,
+  CLOSE,
+  decodeClientFrame,
+  encodeServerFrame,
+} from "@/lib/remote/frames";
+import { LINK_FAILED, openNativeLink } from "@/lib/remote/nativeLink";
+import { FakeNativeLink } from "@/lib/remote/nativeLinkFake.test-support";
+
+let link: FakeNativeLink;
+
+beforeEach(() => {
+  link = new FakeNativeLink();
+  mockIPC((cmd, args) => {
+    const answered = link.handle(cmd, args);
+    if (answered === undefined) throw `unexpected IPC command: ${cmd}`;
+    return answered;
+  });
+});
+
+afterEach(() => {
+  clearMocks();
+});
+
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+function watch(conn: ReturnType<typeof connect>) {
+  const events: Array<{ type: string; payload: unknown }> = [];
+  const record =
+    <K extends keyof ConnectionEvents>(type: K) =>
+    (payload: ConnectionEvents[K]) =>
+      events.push({ type, payload });
+  conn.on("sessions", record("sessions"));
+  conn.on("frame", record("frame"));
+  conn.on("close", record("close"));
+  conn.on("error", record("error"));
+  return events;
+}
+
+describe("native link", () => {
+  it("connecting over the native link sends no AUTH frame, reports insecure false, and surfaces a sealed CLOSE as its code and reason", async () => {
+    const conn = connect();
+    const events = watch(conn);
+    expect(conn.transport.insecure).toBe(false);
+    await settle();
+
+    expect(link.opened).toEqual(["/ws"]);
+    // Admission is the sealed handshake: the desktop speaks first.
+    link.deliver(
+      encodeServerFrame({
+        kind: "sessions",
+        sessions: [{ id: 3, cols: 80, rows: 24, shellPid: 101 }],
+      }),
+    );
+    expect(events[0]).toEqual({
+      type: "sessions",
+      payload: [{ id: 3, cols: 80, rows: 24, shellPid: 101 }],
+    });
+    conn.attach(3);
+    conn.sendInput("ls\r");
+    await settle();
+
+    const kinds = link.sent.map((f) => decodeClientFrame(f).kind);
+    expect(kinds).toEqual(["attach", "input"]);
+    expect(link.sent.some((f) => f[0] === CLIENT_TAG.AUTH)).toBe(false);
+
+    link.end({
+      kind: "close",
+      code: CLOSE.OPERATOR_BUSY,
+      reason: "another device is typing",
+    });
+    expect(events.filter((e) => e.type === "error")).toEqual([]);
+    expect(events[events.length - 1]).toEqual({
+      type: "close",
+      payload: {
+        kind: "operator-busy",
+        code: CLOSE.OPERATOR_BUSY,
+        reason: "another device is typing",
+      },
+    });
+    expect(conn.state).toBe("closed");
+  });
+
+  it("holds a frame that overtakes link_open's reply until open has fired", async () => {
+    // Delivered from inside `link_open`, before its promise resolves.
+    const handle = link.handle.bind(link);
+    link.handle = (cmd, args) => {
+      const r = handle(cmd, args);
+      if (cmd === "link_open") link.deliver(Uint8Array.from([7]));
+      return r;
+    };
+    const socket = openNativeLink("/rpc");
+    const seen: string[] = [];
+    socket.addEventListener("open", () => seen.push("open"));
+    socket.addEventListener("message", (ev) =>
+      seen.push(`frame ${new Uint8Array(ev.data as ArrayBuffer)[0]}`),
+    );
+    await settle();
+    expect(seen).toEqual(["open", "frame 7"]);
+  });
+
+  it("sends each frame as one raw link_send, in order", async () => {
+    const socket = openNativeLink("/rpc");
+    await settle();
+    const frame = Uint8Array.from([1, 2, 3]);
+    socket.send(frame);
+    frame[0] = 9;
+    socket.send(Uint8Array.from([4]));
+    await settle();
+    expect(link.sent.map((f) => [...f])).toEqual([[1, 2, 3], [4]]);
+  });
+
+  it("a refused link_open surfaces as an error and a failed close carrying the reason", async () => {
+    link.refuseOpen = "no desktop is paired";
+    const conn = connect();
+    const events = watch(conn);
+    await settle();
+    const err = events.find((e) => e.type === "error")?.payload;
+    expect(err).toBeInstanceOf(ConnectionError);
+    expect((err as ConnectionError).kind).toBe("closed-before-auth");
+    expect((err as ConnectionError).message).toMatch(/no desktop is paired/);
+    expect(events[events.length - 1]).toEqual({
+      type: "close",
+      payload: {
+        kind: "abnormal",
+        code: LINK_FAILED,
+        reason: "no desktop is paired",
+      },
+    });
+  });
+
+  it("a native link error ends the link as failed", async () => {
+    const socket = openNativeLink("/rpc");
+    const closes: unknown[] = [];
+    socket.addEventListener("close", (ev) => closes.push(ev));
+    await settle();
+    link.end({ kind: "error", message: "record failed to open" });
+    expect(closes).toEqual([
+      { code: LINK_FAILED, reason: "record failed to open" },
+    ]);
+  });
+
+  it("closing from the phone calls link_close and then reports the close", async () => {
+    const socket = openNativeLink("/rpc");
+    const closes: unknown[] = [];
+    socket.addEventListener("close", (ev) => closes.push(ev));
+    await settle();
+    socket.send(Uint8Array.from([1]));
+    socket.close(1000);
+    await settle();
+    expect(link.calls).toEqual(["link_open", "link_send", "link_close"]);
+    expect(closes).toEqual([{ code: 1000, reason: "" }]);
+    expect(() => socket.send(Uint8Array.from([2]))).toThrow(/not open/);
+  });
+});

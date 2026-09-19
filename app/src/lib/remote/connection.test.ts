@@ -3,10 +3,9 @@ import {
   connect,
   ConnectionError,
   type ConnectionEvents,
-  PLAINTEXT_RECORD_LAYER,
   parsePairingLink,
-  type RecordLayer,
   type SocketEventMap,
+  TERMINAL_PATH,
   type WebSocketLike,
 } from "@/lib/remote/connection";
 import { encodeServerFrame } from "@/lib/remote/frames";
@@ -48,14 +47,13 @@ class FakeSocket implements WebSocketLike {
   }
 }
 
-function open(recordLayer?: RecordLayer) {
+function open() {
   let socket: FakeSocket | undefined;
-  const conn = connect(parsePairingLink(LINK), {
-    createSocket: (url) => {
-      socket = new FakeSocket(url);
+  const conn = connect({
+    openLink: (path) => {
+      socket = new FakeSocket(path);
       return socket;
     },
-    recordLayer,
   });
   if (!socket) throw new Error("no socket created");
   const events: Array<{ type: string; payload: unknown }> = [];
@@ -70,17 +68,6 @@ function open(recordLayer?: RecordLayer) {
   return { conn, socket, events };
 }
 
-const tokenBytes = new TextEncoder().encode(TOKEN);
-function containsToken(frame: Uint8Array): boolean {
-  outer: for (let i = 0; i + tokenBytes.length <= frame.length; i++) {
-    for (let j = 0; j < tokenBytes.length; j++) {
-      if (frame[i + j] !== tokenBytes[j]) continue outer;
-    }
-    return true;
-  }
-  return false;
-}
-
 describe("remote connection", () => {
   it("parses a pairing link into a token-free ws endpoint", () => {
     const ep = parsePairingLink(LINK);
@@ -92,19 +79,17 @@ describe("remote connection", () => {
     );
   });
 
-  it("labels the plaintext transport insecure", () => {
-    const { conn } = open();
-    expect(conn.transport).toEqual({ kind: "ws-plaintext", insecure: true });
-    expect(PLAINTEXT_RECORD_LAYER.insecure).toBe(true);
+  it("opens the terminal endpoint and labels the transport sealed", () => {
+    const { conn, socket } = open();
+    expect(socket.url).toBe(TERMINAL_PATH);
+    expect(socket.binaryType).toBe("arraybuffer");
+    expect(conn.transport).toEqual({ kind: "native-sealed", insecure: false });
   });
 
-  it("sends AUTH as the first frame and the token nowhere else", () => {
+  it("sends only ATTACH and INPUT, after the desktop's SESSIONS", () => {
     const { conn, socket, events } = open();
-    expect(socket.binaryType).toBe("arraybuffer");
-    expect(socket.url).not.toContain(TOKEN);
     socket.emit("open", {});
-    expect(socket.sent).toHaveLength(1);
-    expect([...socket.sent[0]]).toEqual([0x01, 0x01, ...tokenBytes]);
+    expect(socket.sent).toHaveLength(0);
 
     socket.serverSends(
       encodeServerFrame({
@@ -126,17 +111,14 @@ describe("remote connection", () => {
     conn.sendInput(Uint8Array.from([0xc3, 0xa9]));
 
     expect(socket.sent.map((f) => [...f])).toEqual([
-      [0x01, 0x01, ...tokenBytes],
       [0x02, 0x33],
       [0x00, 0x6c, 0x73, 0x0d],
       [0x00, 0xc3, 0xa9],
     ]);
-    expect(socket.sent.filter(containsToken)).toHaveLength(1);
-    expect(containsToken(socket.sent[0])).toBe(true);
     expect(events.filter((e) => e.type === "frame")).toHaveLength(3);
   });
 
-  it("surfaces a close before AUTH as a typed error", () => {
+  it("surfaces a close before the link opened as a typed error", () => {
     const { socket, events, conn } = open();
     socket.emit("close", { code: 1006, reason: "" });
     const err = events.find((e) => e.type === "error")?.payload;
@@ -146,7 +128,7 @@ describe("remote connection", () => {
     expect(conn.state).toBe("closed");
   });
 
-  it("surfaces the uniform pre-auth refusal as a typed rejected error", () => {
+  it("surfaces the uniform refusal as a typed rejected error", () => {
     const { socket, events } = open();
     socket.emit("open", {});
     socket.emit("close", { code: 4000, reason: "rejected" });
@@ -163,39 +145,17 @@ describe("remote connection", () => {
     const { conn, socket } = open();
     expect(() => conn.attach(3)).toThrow(ConnectionError);
     socket.emit("open", {});
+    expect(() => conn.attach(3)).toThrow(ConnectionError);
     expect(() => conn.sendInput("x")).toThrow(ConnectionError);
-    expect(socket.sent).toHaveLength(1);
+    expect(socket.sent).toHaveLength(0);
   });
 
-  it("fails loud on a text frame from the server", () => {
+  it("fails loud on a non-binary frame from the server", () => {
     const { socket, events } = open();
     socket.emit("open", {});
     socket.emit("message", { data: "hello" });
     const err = events.find((e) => e.type === "error")?.payload;
     expect((err as ConnectionError).kind).toBe("protocol");
     expect(socket.closedWith).not.toBeNull();
-  });
-
-  it("passes every frame through the record layer seam", () => {
-    const sealed: number[][] = [];
-    const layer: RecordLayer = {
-      insecure: false,
-      seal: (f) => {
-        sealed.push([...f]);
-        return Uint8Array.from([0xee, ...f]);
-      },
-      open: (r) => r.slice(1),
-    };
-    const { socket, events } = open(layer);
-    socket.emit("open", {});
-    expect([...socket.sent[0]]).toEqual([0xee, 0x01, 0x01, ...tokenBytes]);
-    socket.serverSends(
-      Uint8Array.from([
-        0xee,
-        ...encodeServerFrame({ kind: "sessions", sessions: [] }),
-      ]),
-    );
-    expect(sealed).toHaveLength(1);
-    expect(events[0]).toEqual({ type: "sessions", payload: [] });
   });
 });

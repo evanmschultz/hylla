@@ -7,22 +7,7 @@ import {
   type ServerFrame,
   type SessionInfo,
 } from "@/lib/remote/frames";
-
-/**
- * Seam where an encrypted record layer wraps each whole frame. The plaintext
- * layer is identity; `insecure` is what the UI must surface to the user.
- */
-export interface RecordLayer {
-  readonly insecure: boolean;
-  seal(frame: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer>;
-  open(record: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer>;
-}
-
-export const PLAINTEXT_RECORD_LAYER: RecordLayer = {
-  insecure: true,
-  seal: (frame) => frame,
-  open: (record) => record,
-};
+import { openNativeLink } from "@/lib/remote/nativeLink";
 
 export interface SocketEventMap {
   open: unknown;
@@ -47,6 +32,9 @@ export interface PairedEndpoint {
   wsUrl: string;
   token: string;
 }
+
+/** The desktop's terminal endpoint; the sealed handshake binds it. */
+export const TERMINAL_PATH = "/ws";
 
 export type ConnectionErrorKind =
   | "bad-link"
@@ -82,8 +70,8 @@ export interface ConnectionEvents {
 }
 
 export interface ConnectOptions {
-  createSocket?: (url: string) => WebSocketLike;
-  recordLayer?: RecordLayer;
+  /** Test seam: opens the link at a desktop endpoint path in place of the native link. */
+  openLink?: (path: string) => WebSocketLike;
 }
 
 /** `http://host:port/#t=<hex>` -> ws endpoint; the token comes from the fragment and never enters a URL. */
@@ -113,20 +101,20 @@ type Listener<K extends keyof ConnectionEvents> = (
 
 export interface RemoteConnection {
   readonly state: ConnectionState;
-  readonly transport: { kind: "ws-plaintext" | "ws-sealed"; insecure: boolean };
+  readonly transport: { kind: "native-sealed"; insecure: false };
   on<K extends keyof ConnectionEvents>(type: K, fn: Listener<K>): () => void;
   attach(sessionId: number): void;
   sendInput(data: string | Uint8Array): void;
   close(): void;
 }
 
-export function connect(
-  endpoint: PairedEndpoint,
-  options: ConnectOptions = {},
-): RemoteConnection {
-  const layer = options.recordLayer ?? PLAINTEXT_RECORD_LAYER;
-  const createSocket =
-    options.createSocket ?? ((url: string) => new WebSocket(url));
+/**
+ * The terminal surface over the phone's native sealed link. The Noise
+ * handshake is the admission, so no AUTH frame exists: once the link is open
+ * the desktop speaks first with SESSIONS.
+ */
+export function connect(options: ConnectOptions = {}): RemoteConnection {
+  const openLink = options.openLink ?? openNativeLink;
   const listeners: {
     [K in keyof ConnectionEvents]: Set<Listener<K>>;
   } = {
@@ -136,7 +124,7 @@ export function connect(
     error: new Set(),
   };
   let state: ConnectionState = "connecting";
-  let authSent = false;
+  let opened = false;
   let closeEmitted = false;
 
   const emit = <K extends keyof ConnectionEvents>(
@@ -146,11 +134,10 @@ export function connect(
     for (const fn of listeners[type]) fn(payload);
   };
 
-  const socket = createSocket(endpoint.wsUrl);
+  const socket = openLink(TERMINAL_PATH);
   socket.binaryType = "arraybuffer";
 
-  const send = (bytes: Uint8Array<ArrayBuffer>) =>
-    socket.send(layer.seal(bytes));
+  const send = (bytes: Uint8Array<ArrayBuffer>) => socket.send(bytes);
 
   const fail = (err: ConnectionError) => {
     if (state === "closed") return;
@@ -160,9 +147,9 @@ export function connect(
   };
 
   socket.addEventListener("open", () => {
+    if (state === "closed") return;
+    opened = true;
     state = "authenticating";
-    authSent = true;
-    send(encodeClientFrame({ kind: "auth", token: endpoint.token }));
   });
 
   socket.addEventListener("message", (ev) => {
@@ -173,7 +160,7 @@ export function connect(
     }
     let frame: ServerFrame;
     try {
-      frame = decodeServerFrame(layer.open(new Uint8Array(ev.data)));
+      frame = decodeServerFrame(new Uint8Array(ev.data));
     } catch (e) {
       const msg = e instanceof FrameError ? e.message : String(e);
       fail(new ConnectionError("protocol", msg));
@@ -212,12 +199,12 @@ export function connect(
       emit("close", info);
       return;
     }
-    if (!authSent) {
+    if (!opened) {
       emit(
         "error",
         new ConnectionError(
           "closed-before-auth",
-          `socket closed (${ev.code}) before AUTH was sent`,
+          `the link closed (${ev.code}${ev.reason ? ` ${ev.reason}` : ""}) before it opened`,
           info,
         ),
       );
@@ -231,18 +218,16 @@ export function connect(
   });
 
   socket.addEventListener("error", () => {
-    if (state === "closed") return;
-    emit("error", new ConnectionError("transport", "websocket error"));
+    // The close that follows carries the reason; an open link's failure is still reported.
+    if (state === "closed" || !opened) return;
+    emit("error", new ConnectionError("transport", "link error"));
   });
 
   return {
     get state() {
       return state;
     },
-    transport: {
-      kind: layer.insecure ? "ws-plaintext" : "ws-sealed",
-      insecure: layer.insecure,
-    },
+    transport: { kind: "native-sealed", insecure: false },
     on(type, fn) {
       listeners[type].add(fn);
       return () => {

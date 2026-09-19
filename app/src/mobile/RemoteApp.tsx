@@ -4,7 +4,6 @@ import {
   type ConnectOptions,
   ConnectionError,
   connect,
-  parsePairingLink,
   type RemoteConnection,
 } from "@/lib/remote/connection";
 import type { SessionInfo } from "@/lib/remote/frames";
@@ -59,8 +58,8 @@ export function RemoteApp({
 }: Props): React.ReactElement {
   const [phase, setPhase] = React.useState<Phase>({ kind: "connecting" });
   const [generation, setGeneration] = React.useState(0);
-  // Every connection this build can open is plaintext; the transport says so.
-  const [insecure, setInsecure] = React.useState(true);
+  // The transport reports its own security; the native sealed link is never insecure.
+  const [insecure, setInsecure] = React.useState(false);
   const conn = React.useRef<{ c: RemoteConnection; release: () => void }>(null);
   const options = React.useRef(connectOptions);
   options.current = connectOptions;
@@ -69,7 +68,7 @@ export function RemoteApp({
   React.useEffect(() => {
     let c: RemoteConnection;
     try {
-      c = connect(parsePairingLink(link), options.current);
+      c = connect(options.current);
     } catch (e) {
       setPhase(ended(e));
       return;

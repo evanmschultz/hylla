@@ -32,7 +32,7 @@ export function fakeConnection(): FakeConnection {
     get state() {
       return state;
     },
-    transport: { kind: "ws-plaintext", insecure: true },
+    transport: { kind: "native-sealed", insecure: false },
     on(type, fn) {
       listeners[type].add(fn);
       return () => {
