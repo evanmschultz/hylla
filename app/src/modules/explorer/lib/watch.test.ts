@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  ExplorerWatchCoordinator,
   type WatchLeaseAddWire,
   type WatchLeaseCloseWire,
   type WatchLeaseOutcome,
@@ -9,6 +10,21 @@ import {
   type WatchLeaseStatus,
   type WatchLeaseTransport,
 } from "./watch";
+
+describe("watch coordinator rooted at /", () => {
+  it("watch_coordinator_root_slash_adds_expanded_children", async () => {
+    const added: string[] = [];
+    const coordinator = new ExplorerWatchCoordinator("t", {
+      add: async (paths) => {
+        added.push(...paths);
+      },
+      remove: async () => {},
+    });
+    await coordinator.reconcile("/", new Set(["/Users"]));
+    expect([...coordinator.confirmedPaths()].sort()).toEqual(["/", "/Users"]);
+    expect(added.sort()).toEqual(["/", "/Users"]);
+  });
+});
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;

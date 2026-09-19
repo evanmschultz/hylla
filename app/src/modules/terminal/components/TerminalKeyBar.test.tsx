@@ -232,18 +232,38 @@ describe("TerminalKeyBar", () => {
     expect(writes[writes.length - 1]).toBe("e");
   });
 
-  it("Compose sends its text as one paste", async () => {
+  it("compose_send_pastes_then_presses_return", async () => {
     const leafId = await liveLeaf();
     await barFor(leafId);
     const term = pool.state.bound.get(leafId)?.term as FakeTerm;
     term.modes.bracketedPasteMode = true;
     fireEvent.click(screen.getByRole("button", { name: "Compose" }));
     const box = screen.getByRole("textbox", { name: "Compose" });
-    expect(box.getAttribute("autocorrect")).toBe("on");
     fireEvent.change(box, { target: { value: "fix the bug\nthen test" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect(writes).toEqual(["\x1b[200~fix the bug\rthen test\x1b[201~"]);
+    expect(writes).toEqual(["\x1b[200~fix the bug\rthen test\x1b[201~\r"]);
     expect(screen.queryByRole("textbox", { name: "Compose" })).toBeNull();
+  });
+
+  it("compose_insert_pastes_without_return", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    fireEvent.click(screen.getByRole("button", { name: "Compose" }));
+    const box = screen.getByRole("textbox", { name: "Compose" });
+    fireEvent.change(box, { target: { value: "git status" } });
+    fireEvent.click(screen.getByRole("button", { name: "Insert" }));
+    expect(writes).toEqual(["git status"]);
+    expect(screen.queryByRole("textbox", { name: "Compose" })).toBeNull();
+  });
+
+  it("compose_field_types_commands_verbatim", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    fireEvent.click(screen.getByRole("button", { name: "Compose" }));
+    const box = screen.getByRole("textbox", { name: "Compose" });
+    expect(box.getAttribute("autocorrect")).toBe("off");
+    expect(box.getAttribute("autocapitalize")).toBe("off");
+    expect(box.getAttribute("spellcheck")).toBe("false");
   });
 
   it("arrow repeats while held: first at 0.5 s, then every 0.1 s", async () => {

@@ -10,6 +10,7 @@ import {
   isExplorerRequestCurrent,
   runExplorerReadBarrier,
 } from "./useFileTree";
+import { isUnderRoot } from "./watch";
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -20,6 +21,30 @@ function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
+
+describe("Explorer rooted at the filesystem root", () => {
+  it("explorer_root_slash_children_are_under_the_root", () => {
+    expect(isUnderRoot("/Users", "/")).toBe(true);
+    expect(isUnderRoot("/private/tmp", "/")).toBe(true);
+    expect(isUnderRoot("/", "/")).toBe(true);
+    expect(isUnderRoot("/rootx", "/root")).toBe(false);
+    expect(isUnderRoot("/root/a", "/root")).toBe(true);
+  });
+
+  it("explorer_root_slash_watches_its_expanded_folders", async () => {
+    const reconciled: string[][] = [];
+    const authority = new ExplorerWatchAuthority(() => ({
+      async reconcile(paths) {
+        reconciled.push([...paths]);
+      },
+      async close() {},
+    }));
+    await authority.update("/", new Set(["/private", "/Users"]), {
+      kind: "local",
+    });
+    expect(reconciled).toEqual([["/", "/private", "/Users"]]);
+  });
+});
 
 describe("Explorer watch consumer authority", () => {
   it("acknowledges the initial root and expansions before dependent reads", async () => {

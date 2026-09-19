@@ -6,7 +6,11 @@ import { isLeaf, type PaneNode } from "@/modules/terminal/lib/panes";
 import { parseWorkspaceScopeKey, type WorkspaceEnv } from "@/modules/workspace";
 import { useEffect, useRef } from "react";
 import { activeSpaceEnv, freshTabCwd } from "./activeSpace";
-import { freshTerminalTab, hydrateTabs } from "./serialize";
+import {
+  freshTerminalTab,
+  hydrateTabs,
+  type ReattachDesktopSession,
+} from "./serialize";
 import { loadAll, type SpaceMeta, saveActiveId, saveSpacesList } from "./store";
 import { useSpaces } from "./useSpaces";
 
@@ -19,6 +23,7 @@ type Params = {
   markBooted: () => void;
   setActiveSpaceForNewTabs: (id: string) => void;
   adoptWorkspaceEnv: (env: WorkspaceEnv) => Promise<string | null>;
+  reattachDesktopSession?: ReattachDesktopSession;
 };
 
 function uniqueCwds(tabs: Tab[]): string[] {
@@ -43,6 +48,7 @@ export function useSpacesBoot({
   markBooted,
   setActiveSpaceForNewTabs,
   adoptWorkspaceEnv,
+  reattachDesktopSession,
 }: Params) {
   const done = useRef(false);
 
@@ -82,7 +88,9 @@ export function useSpacesBoot({
         for (const space of spaces) {
           const st = states.get(space.id);
           if (!st) continue;
-          restored.push(...hydrateTabs(st.tabs, space.id, allocId));
+          restored.push(
+            ...hydrateTabs(st.tabs, space.id, allocId, reattachDesktopSession),
+          );
         }
 
         const active =
@@ -130,5 +138,6 @@ export function useSpacesBoot({
     markBooted,
     setActiveSpaceForNewTabs,
     adoptWorkspaceEnv,
+    reattachDesktopSession,
   ]);
 }
