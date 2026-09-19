@@ -12,42 +12,61 @@ import type { KanbanBoard, KanbanCard } from "@/lib/hylla";
 import type { ReactElement } from "react";
 import { layoutBoard } from "./board";
 
+/** Opens a card's detail; the button is handed back so focus can return to it. */
+export type OpenCard = (cardId: string, opener: HTMLButtonElement) => void;
+
 /** One card: `data-step-key` is the step instance; annotation counts show only
- * when non-zero so an unannotated card stays a single line. */
-function StepCard({ card }: { card: KanbanCard }): ReactElement {
+ * when non-zero so an unannotated card stays a single line. A button, so the
+ * detail opens from the keyboard as from the pointer. */
+function StepCard({
+  card,
+  onOpenCard,
+}: {
+  card: KanbanCard;
+  onOpenCard?: OpenCard;
+}): ReactElement {
+  const comments = card.comments.length;
+  const openQuestions = card.questions.filter(
+    (q) => q.answers.length === 0,
+  ).length;
   return (
-    <div
+    <button
+      type="button"
       data-step-key={card.step_key}
       data-card-id={card.id}
-      className="flex items-center justify-between gap-2 rounded-md border bg-background px-2 py-1.5 text-xs font-medium text-foreground"
+      aria-label={`Open card ${card.step_key}`}
+      onClick={(e) => onOpenCard?.(card.id, e.currentTarget)}
+      className="flex w-full items-center justify-between gap-2 rounded-md border bg-background px-2 py-1.5 text-left text-xs font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
       title={card.step_key}
     >
       <span className="truncate">{card.step_key}</span>
       <span className="flex shrink-0 gap-1">
-        {card.comments > 0 && (
-          <Badge variant="outline" aria-label={`${card.comments} comments`}>
-            {card.comments}c
+        {comments > 0 && (
+          <Badge variant="outline" aria-label={`${comments} comments`}>
+            {comments}c
           </Badge>
         )}
-        {card.open_questions > 0 && (
+        {openQuestions > 0 && (
           <Badge
             variant="secondary"
-            aria-label={`${card.open_questions} open questions`}
+            aria-label={`${openQuestions} open questions`}
           >
-            {card.open_questions}?
+            {openQuestions}?
           </Badge>
         )}
       </span>
-    </div>
+    </button>
   );
 }
 
 export function KanbanBoardView({
   board,
   runId,
+  onOpenCard,
 }: {
   board: KanbanBoard;
   runId: string;
+  onOpenCard?: OpenCard;
 }): ReactElement {
   const layout = layoutBoard(board, runId);
   return (
@@ -95,7 +114,7 @@ export function KanbanBoardView({
             </div>
             <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
               {cards.map((card) => (
-                <StepCard key={card.id} card={card} />
+                <StepCard key={card.id} card={card} onOpenCard={onOpenCard} />
               ))}
             </div>
           </section>

@@ -37,8 +37,8 @@ pub use api::{FeApi, LiveFeApi};
 pub use dto::{
     ArtifactSummary, CardAnswerOutcome, CardAnswerRequest, DECL_LEVEL_EXCLUDED_KINDS,
     EnrichmentCoverage, FeError, GraphNode, GraphView, GraphViewQuery, IngestRequest,
-    IngestSummary, KanbanBoard, KanbanCard, KanbanColumn, KanbanRun, NodeDetail, WorkflowEvent,
-    WorkflowEventPage, parse_node_id, passes_decl_level_filter,
+    IngestSummary, KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry, KanbanQuestion, KanbanRun,
+    NodeDetail, WorkflowEvent, WorkflowEventPage, parse_node_id, passes_decl_level_filter,
 };
 /// DL-163: the ONE path by which `app/src-tauri` reaches the shared
 /// content-embedding resolver.

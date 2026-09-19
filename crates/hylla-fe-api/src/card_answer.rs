@@ -6,8 +6,10 @@
 //! developer resume, so the engine records the answer event and the next step's `caused_by`
 //! names it.
 
+use std::sync::Arc;
+
 use hylla_audit::AuditDb;
-use hylla_config::{Cascade, DataDirs};
+use hylla_config::{Cascade, ConfigError, DataDirs};
 use hylla_runtime::run::{DeclaredRunError, DeclaredRunHost, resume_as_developer};
 use hylla_settings::{GateStatus, SettingsDb, SettingsError};
 use hylla_storage::StorageError;
@@ -75,6 +77,9 @@ pub enum CardAnswerError {
     /// Reading the gate failed.
     #[error(transparent)]
     Settings(#[from] SettingsError),
+    /// A declaration the resume needs is absent or invalid; the error names its key.
+    #[error(transparent)]
+    Config(Arc<ConfigError>),
     /// The runtime refused or failed the resume after the answer was recorded.
     #[error(transparent)]
     Resume(Box<DeclaredRunError>),
@@ -87,6 +92,10 @@ pub struct CardAnswerRunner {
     settings: SettingsDb,
     work: WorkGraph<LibsqlStorage>,
     developer: Author,
+    /// Why every resume would fail on a declaration, `None` when none would. Resolved at open
+    /// because a cascade's layers are fixed when it is built, so the answer-time value is the same;
+    /// shared because every refused answer returns it.
+    undeclared: Option<Arc<ConfigError>>,
 }
 
 impl CardAnswerRunner {
@@ -104,12 +113,18 @@ impl CardAnswerRunner {
         developer: Author,
     ) -> Result<Self, WorkError> {
         let work = WorkGraph::open(&dirs, &cascade).await?;
+        // Not a refusal to open: a host that is never answered needs neither declaration.
+        let undeclared = hylla_config::resolve_workflow_run_bounds(&cascade)
+            .and_then(|_| hylla_config::resolve_policy_root(&cascade))
+            .err()
+            .map(Arc::new);
         let host = DeclaredRunHost::new(settings.clone(), audit, dirs, cascade, developer.clone());
         Ok(Self {
             host,
             settings,
             work,
             developer,
+            undeclared,
         })
     }
 
@@ -158,9 +173,13 @@ impl CardAnswerRunner {
 
         let (run_id, step_key) = card_run_step(&self.work, &card.id).await?;
         let gate_uuid = self.waiting_gate(&run_id, &step_key).await?;
+        // The resume resolves these after the answer lands; an absent one would strand it.
+        if let Some(undeclared) = &self.undeclared {
+            return Err(CardAnswerError::Config(undeclared.clone()));
+        }
 
         // Keyed by the gate it settles: a gate takes one answer, so a racing second one collides.
-        let answer = self
+        let answer = match self
             .work
             .create(
                 NewWorkNode {
@@ -171,7 +190,18 @@ impl CardAnswerRunner {
                 },
                 &[(WorkEdgeKind::Answers, question.id)],
             )
-            .await?;
+            .await
+        {
+            Ok(answer) => answer,
+            Err(WorkError::AlreadyExists { .. }) => {
+                return Err(CardAnswerError::GateNotWaiting {
+                    run_id,
+                    step_key,
+                    state: "answered",
+                });
+            }
+            Err(other) => return Err(other.into()),
+        };
 
         let report = resume_as_developer(
             &self.host,

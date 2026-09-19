@@ -73,9 +73,20 @@ pub struct RouterState {
     /// The work graph the board is read from; erased so this table stays
     /// adapter-free while the host chooses the storage.
     work: Arc<dyn BoardSource>,
-    /// The runner an answer resumes; `None` on a host that runs no workflows.
-    card_answer: Option<Arc<CardAnswerRunner>>,
+    /// The runner an answer resumes, or why this host has none.
+    card_answer: CardAnswerHost,
 }
+
+/// Who serves `POST /card_answer` on this host.
+#[derive(Clone)]
+enum CardAnswerHost {
+    Hosted(Arc<CardAnswerRunner>),
+    /// The refusal the 501 carries, so the caller learns what the host lacks.
+    NotHosted(Arc<str>),
+}
+
+/// The refusal of a host that never said why it runs no workflows.
+const NO_WORKFLOWS: &str = "this host runs no workflows, so no answer can resume one";
 
 type BoardFuture<'a> =
     Pin<Box<dyn Future<Output = Result<KanbanBoard, KanbanBoardError>> + Send + 'a>>;
@@ -125,14 +136,21 @@ impl RouterState {
             harness_ts_donor: Arc::new(donor),
             write_lock: Arc::new(Mutex::new(())),
             work: Arc::new(work),
-            card_answer: None,
+            card_answer: CardAnswerHost::NotHosted(NO_WORKFLOWS.into()),
         })
     }
 
     /// Serves `POST /card_answer` through `runner`. Without it the route answers 501.
     #[must_use]
     pub fn with_card_answer(mut self, runner: CardAnswerRunner) -> Self {
-        self.card_answer = Some(Arc::new(runner));
+        self.card_answer = CardAnswerHost::Hosted(Arc::new(runner));
+        self
+    }
+
+    /// Refuses `POST /card_answer` with a 501 carrying `why`: the host names what it lacks.
+    #[must_use]
+    pub fn without_card_answer(mut self, why: impl Into<String>) -> Self {
+        self.card_answer = CardAnswerHost::NotHosted(why.into().into());
         self
     }
 }
@@ -366,11 +384,12 @@ async fn card_answer_route(
     State(state): State<RouterState>,
     WireJson(req): WireJson<CardAnswerRequest>,
 ) -> Result<Json<CardAnswerOutcome>, SettingsHttpError> {
-    let runner = state.card_answer.as_ref().ok_or_else(|| {
-        SettingsHttpError::NotHosted(
-            "this host runs no workflows, so no answer can resume one".to_owned(),
-        )
-    })?;
+    let runner = match &state.card_answer {
+        CardAnswerHost::Hosted(runner) => runner,
+        CardAnswerHost::NotHosted(why) => {
+            return Err(SettingsHttpError::NotHosted(why.to_string()));
+        }
+    };
     Ok(Json(
         runner
             .answer(&req.card_id, &req.question_id, &req.text)
@@ -444,19 +463,23 @@ impl From<KanbanBoardError> for SettingsHttpError {
 impl From<CardAnswerError> for SettingsHttpError {
     fn from(e: CardAnswerError) -> Self {
         match e {
-            CardAnswerError::EmptyAnswer | CardAnswerError::QuestionNotOnCard { .. } => {
-                SettingsHttpError::Bad(e.to_string())
-            }
-            CardAnswerError::UnknownCard { .. } | CardAnswerError::UnknownQuestion { .. } => {
+            CardAnswerError::EmptyAnswer => SettingsHttpError::Bad(e.to_string()),
+            // A question absent from the named card is, for that card, a question that does not
+            // exist.
+            CardAnswerError::UnknownCard { .. }
+            | CardAnswerError::UnknownQuestion { .. }
+            | CardAnswerError::QuestionNotOnCard { .. } => {
                 SettingsHttpError::NotFound(e.to_string())
             }
             CardAnswerError::GateNotWaiting { .. } | CardAnswerError::GateExpired { .. } => {
                 SettingsHttpError::Conflict(e.to_string())
             }
-            CardAnswerError::Settings(e) => SettingsHttpError::Settings(e),
-            CardAnswerError::Board(_) | CardAnswerError::Work(_) | CardAnswerError::Resume(_) => {
-                SettingsHttpError::Internal(e.to_string())
-            }
+            // Settings here is only the gate read, so none of its 4xx variants is the caller's.
+            CardAnswerError::Settings(_)
+            | CardAnswerError::Board(_)
+            | CardAnswerError::Work(_)
+            | CardAnswerError::Config(_)
+            | CardAnswerError::Resume(_) => SettingsHttpError::Internal(e.to_string()),
         }
     }
 }
@@ -1609,6 +1632,131 @@ mod tests {
         );
     }
 
+    /// A host that knows why it cannot answer says so in the 501 body, so the FE alert names the
+    /// declaration to add rather than a generic refusal.
+    #[tokio::test]
+    async fn card_answer_route_not_hosted_names_the_hosts_reason() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings, empty_work().await)
+                .await
+                .expect("state")
+                .without_card_answer("declare data_dir to answer cards"),
+        );
+        let request = axum::http::Request::post("/card_answer")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({"card_id": "c", "question_id": "q", "text": "t"}).to_string(),
+            ))
+            .expect("request");
+        let response = oneshot(app, request).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json body");
+        assert_eq!(body["error"], "declare data_dir to answer cards", "{body}");
+    }
+
+    /// Every refusal an answer can meet reaches the wire at its own status: the caller's blank
+    /// text is 400, an id naming nothing on that card 404, a gate no longer taking answers 409,
+    /// and everything the request cannot cause or correct 500.
+    #[test]
+    fn card_answer_errors_map_to_their_statuses() {
+        use hylla_runtime::run::DeclaredRunError;
+
+        let status = |e: CardAnswerError| SettingsHttpError::from(e).into_response().status();
+        let cases: Vec<(&str, CardAnswerError, StatusCode)> = vec![
+            (
+                "blank",
+                CardAnswerError::EmptyAnswer,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "unknown card",
+                CardAnswerError::UnknownCard {
+                    card_id: "c".into(),
+                },
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "unknown question",
+                CardAnswerError::UnknownQuestion {
+                    question_id: "q".into(),
+                },
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "question not on card",
+                CardAnswerError::QuestionNotOnCard {
+                    question_id: "q".into(),
+                    card_id: "c".into(),
+                },
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "answered",
+                CardAnswerError::GateNotWaiting {
+                    run_id: "r".into(),
+                    step_key: "s".into(),
+                    state: "answered",
+                },
+                StatusCode::CONFLICT,
+            ),
+            (
+                "expired",
+                CardAnswerError::GateExpired {
+                    run_id: "r".into(),
+                    step_key: "s".into(),
+                    deadline_ms: 1,
+                },
+                StatusCode::CONFLICT,
+            ),
+            (
+                "settings",
+                CardAnswerError::Settings(SettingsError::CorruptRow("bad".into())),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (
+                "board",
+                CardAnswerError::Board(KanbanBoardError::Corrupt {
+                    id: "c".into(),
+                    reason: "bad".into(),
+                }),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (
+                "work",
+                CardAnswerError::Work(hylla_work::WorkError::EmptyAuthor),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (
+                "config",
+                CardAnswerError::Config(Arc::new(hylla_config::ConfigError::MissingPolicyRoot {
+                    key: "lagom.policy_root".into(),
+                })),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (
+                "resume",
+                CardAnswerError::Resume(Box::new(DeclaredRunError::RunNotAdmitted {
+                    run_id: "r".into(),
+                })),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ];
+        for (name, err, want) in cases {
+            assert_eq!(status(err), want, "{name}");
+        }
+    }
+
     /// Drives a service to completion for ONE request: `poll_ready` then
     /// `call`. `tower::ServiceExt::oneshot` semantics without a `tower` edge —
     /// `axum::ServiceExt` has `Service` as its supertrait, so the bound alone
@@ -1910,7 +2058,7 @@ mod tests {
             harness_ts_donor: Arc::new(donor),
             write_lock: Arc::new(Mutex::new(())),
             work: Arc::new(empty_work().await),
-            card_answer: None,
+            card_answer: CardAnswerHost::NotHosted(NO_WORKFLOWS.into()),
         };
         let delete_claude = || {
             harness_delete(
@@ -1997,7 +2145,7 @@ mod tests {
             harness_ts_donor: Arc::new(donor),
             write_lock: Arc::new(Mutex::new(())),
             work: Arc::new(empty_work().await),
-            card_answer: None,
+            card_answer: CardAnswerHost::NotHosted(NO_WORKFLOWS.into()),
         };
         let delete_profile = || {
             harness_delete(

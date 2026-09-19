@@ -21,6 +21,7 @@ import {
 import type {
   ArtifactRef,
   ArtifactSummary,
+  CardAnswerOutcome,
   EnrichmentCoverage,
   GraphHead,
   GraphStats,
@@ -258,6 +259,18 @@ export interface HyllaClient {
    * declared order.
    */
   kanbanBoard(): Promise<KanbanBoard>;
+  /**
+   * The developer's answer `text` to question `questionId` on card `cardId`,
+   * resolving once the run it resumed stops. A refusal raises a
+   * {@link HyllaClientError} carrying the server's message (HTTP: its status —
+   * 400 blank, 404 unknown card/question, 409 gate no longer waiting, 501 host
+   * runs no workflows).
+   */
+  kanbanCardAnswer(
+    cardId: string,
+    questionId: string,
+    text: string,
+  ): Promise<CardAnswerOutcome>;
 }
 
 /**
@@ -557,6 +570,18 @@ class HyllaTransportClient implements HyllaClient {
     return t.kind === "tauri"
       ? tauriInvoke("hylla_kanban_board")
       : httpRequest(t.baseUrl, "/kanban_board");
+  }
+
+  async kanbanCardAnswer(
+    cardId: string,
+    questionId: string,
+    text: string,
+  ): Promise<CardAnswerOutcome> {
+    const t = this.transport;
+    const request = { card_id: cardId, question_id: questionId, text };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_answer", { request })
+      : httpRequest(t.baseUrl, "/card_answer", { body: request });
   }
 }
 

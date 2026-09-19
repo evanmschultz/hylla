@@ -1,37 +1,49 @@
 /**
  * Polls the work-graph board DTO. The board is a full read (not a cursor), so
  * each tick replaces it; a rejected poll keeps the last board and surfaces the
- * error, cleared by the next success.
+ * error, cleared by the next success. `refresh` reads now, for a caller that
+ * just changed the graph.
  */
 
 import type { KanbanBoard } from "@/lib/hylla";
 import { createHyllaClient, type HyllaClient } from "@/lib/hylla";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
 
 export interface KanbanBoardState {
   board: KanbanBoard | null;
   error: string | null;
+  refresh: () => void;
 }
 
 export function useKanbanBoard(
   client?: HyllaClient,
   intervalMs: number = POLL_INTERVAL_MS,
 ): KanbanBoardState {
-  const [state, setState] = useState<KanbanBoardState>({
+  const [state, setState] = useState<{
+    board: KanbanBoard | null;
+    error: string | null;
+  }>({
     board: null,
     error: null,
   });
   const clientRef = useRef<HyllaClient | null>(null);
   if (clientRef.current === null) clientRef.current = client ?? createHyllaClient();
   const seam = clientRef.current;
+  const pollRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let live = true;
-    // One fetch at a time: a slow read must not stack overlapping requests.
+    // One fetch at a time: a slow read must not stack overlapping requests. A
+    // request arriving mid-read is kept, since that read may predate the change
+    // the caller wants to see.
     let inFlight = false;
+    let again = false;
     const poll = async (): Promise<void> => {
-      if (inFlight) return;
+      if (inFlight) {
+        again = true;
+        return;
+      }
       inFlight = true;
       try {
         const board = await seam.kanbanBoard();
@@ -44,15 +56,22 @@ export function useKanbanBoard(
           }));
       } finally {
         inFlight = false;
+        if (again && live) {
+          again = false;
+          void poll();
+        }
       }
     };
+    pollRef.current = () => void poll();
     void poll();
     const timer = setInterval(() => void poll(), intervalMs);
     return () => {
       live = false;
+      pollRef.current = null;
       clearInterval(timer);
     };
   }, [seam, intervalMs]);
 
-  return state;
+  const refresh = useCallback(() => pollRef.current?.(), []);
+  return { ...state, refresh };
 }

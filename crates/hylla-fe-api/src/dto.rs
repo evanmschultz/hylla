@@ -533,10 +533,36 @@ pub struct KanbanCard {
     pub step_key: String,
     /// The column the card's open window records.
     pub column: String,
-    /// Comments on the card.
-    pub comments: u64,
-    /// Questions on the card that no answer answers.
-    pub open_questions: u64,
+    /// Comments on the card, in id order.
+    pub comments: Vec<KanbanEntry>,
+    /// Every question on the card, answered or open, in id order.
+    pub questions: Vec<KanbanQuestion>,
+    /// Outcomes recorded on the card, in id order.
+    pub outcomes: Vec<KanbanEntry>,
+}
+
+/// One comment, outcome or answer of the work graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanEntry {
+    /// Work-graph node id.
+    pub id: String,
+    /// Who wrote it.
+    pub author: String,
+    /// Its text.
+    pub body: String,
+}
+
+/// One question on a card with the answers that settle it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanQuestion {
+    /// Work-graph node id, as [`CardAnswerRequest::question_id`] takes it.
+    pub id: String,
+    /// Who asked.
+    pub author: String,
+    /// The question.
+    pub body: String,
+    /// Answers, in id order; empty while the question is open.
+    pub answers: Vec<KanbanEntry>,
 }
 
 /// The developer's answer to one question on one card.

@@ -11,9 +11,9 @@ use futures::TryStreamExt;
 use hylla_model::{ArtifactRef, EdgeQuery, ModelError, Node, NodeId, NodeQuery, Scope};
 use hylla_settings::{SettingsDb, SettingsError};
 use hylla_storage::{Storage, StorageError};
-use hylla_work::{WorkEdgeKind, WorkError, WorkGraph, WorkNodeKind};
+use hylla_work::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
-use crate::dto::{KanbanBoard, KanbanCard, KanbanColumn, KanbanRun};
+use crate::dto::{KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry, KanbanQuestion, KanbanRun};
 
 /// The scope `hylla-work` writes every node under. Restated because the crate
 /// keeps it private; a mismatch reads as an empty board, which the named test
@@ -91,37 +91,63 @@ async fn head_rows<S: Storage>(
         .await?)
 }
 
-/// Counts `(comments, open questions)` on `card`.
-async fn card_annotations<S: Storage>(
+/// Everything hanging on a card: its comments, questions with their answers, and outcomes.
+struct CardThread {
+    comments: Vec<KanbanEntry>,
+    questions: Vec<KanbanQuestion>,
+    outcomes: Vec<KanbanEntry>,
+}
+
+fn entry(node: WorkNode) -> KanbanEntry {
+    KanbanEntry {
+        id: node.id.as_str().to_owned(),
+        author: node.author.as_str().to_owned(),
+        body: node.body,
+    }
+}
+
+async fn card_thread<S: Storage>(
     work: &WorkGraph<S>,
     scope: &Scope,
     card: &NodeId,
-) -> Result<(u64, u64), KanbanBoardError> {
-    let mut comments = 0;
-    let mut open_questions = 0;
+) -> Result<CardThread, KanbanBoardError> {
+    let mut thread = CardThread {
+        comments: Vec::new(),
+        questions: Vec::new(),
+        outcomes: Vec::new(),
+    };
     for from in incoming(work, scope, card, WorkEdgeKind::On).await? {
-        // An outcome is also `on` a card and counts as neither.
-        let kind = work.node(&from).await?.kind;
-        if kind == WorkNodeKind::Comment {
-            comments += 1;
-        } else if kind == WorkNodeKind::Question
-            && incoming(work, scope, &from, WorkEdgeKind::Answers)
-                .await?
-                .is_empty()
-        {
-            open_questions += 1;
+        let node = work.node(&from).await?;
+        match node.kind {
+            WorkNodeKind::Comment => thread.comments.push(entry(node)),
+            WorkNodeKind::Outcome => thread.outcomes.push(entry(node)),
+            WorkNodeKind::Question => {
+                let mut answers = Vec::new();
+                for answer in incoming(work, scope, &node.id, WorkEdgeKind::Answers).await? {
+                    answers.push(entry(work.node(&answer).await?));
+                }
+                thread.questions.push(KanbanQuestion {
+                    id: node.id.as_str().to_owned(),
+                    author: node.author.as_str().to_owned(),
+                    body: node.body,
+                    answers,
+                });
+            }
+            // The work graph admits `on` only from the three kinds above.
+            other => return Err(corrupt(&node.id, format!("{other:?} node is `on` a card"))),
         }
     }
-    Ok((comments, open_questions))
+    Ok(thread)
 }
 
+/// Sources of `kind` edges into `to`, in id order so a card reads the same on every poll.
 async fn incoming<S: Storage>(
     work: &WorkGraph<S>,
     scope: &Scope,
     to: &NodeId,
     kind: WorkEdgeKind,
 ) -> Result<Vec<NodeId>, KanbanBoardError> {
-    Ok(work
+    let mut from: Vec<NodeId> = work
         .storage()
         .edges(EdgeQuery {
             scope: Some(scope.clone()),
@@ -131,7 +157,9 @@ async fn incoming<S: Storage>(
         .try_filter(|e| std::future::ready(e.relation_kind.as_deref() == Some(kind.as_str())))
         .map_ok(|e| e.from)
         .try_collect()
-        .await?)
+        .await?;
+    from.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    Ok(from)
 }
 
 /// The step a card projects, read off its key under its run's key.
@@ -230,14 +258,15 @@ pub async fn kanban_board<S: Storage>(
             .get(&run_node)
             .ok_or_else(|| corrupt(&id, format!("step_of names {run_node}, not a run at HEAD")))?;
         let step_key = step_of_card(&id, row.core.name.as_str(), run_key)?;
-        let (comments, open_questions) = card_annotations(work, &scope, &id).await?;
+        let thread = card_thread(work, &scope, &id).await?;
         cards.push(KanbanCard {
             id: id.as_str().to_owned(),
             run_id: run.run_id.clone(),
             step_key,
             column,
-            comments,
-            open_questions,
+            comments: thread.comments,
+            questions: thread.questions,
+            outcomes: thread.outcomes,
         });
     }
     cards.sort_by(|a, b| (&a.run_id, &a.step_key).cmp(&(&b.run_id, &b.step_key)));
@@ -320,12 +349,20 @@ mod tests {
         )
         .await
         .unwrap();
-        work.create(
-            node(WorkNodeKind::Answer, "a1", "because"),
-            &[(WorkEdgeKind::Answers, q.id.clone())],
-        )
-        .await
-        .unwrap();
+        let a1 = work
+            .create(
+                node(WorkNodeKind::Answer, "a1", "because"),
+                &[(WorkEdgeKind::Answers, q.id.clone())],
+            )
+            .await
+            .unwrap();
+        let outcome = work
+            .create(
+                node(WorkNodeKind::Outcome, "o1", "drafted"),
+                &[(WorkEdgeKind::On, alpha.clone())],
+            )
+            .await
+            .unwrap();
 
         let board = kanban_board(&work, &settings).await.expect("board");
 
@@ -342,7 +379,7 @@ mod tests {
                 workflow: "wf-board".into(),
             }]
         );
-        let in_triage: Vec<(&str, &str, u64, u64)> = board
+        let in_triage: Vec<(&str, &str, usize, usize)> = board
             .cards
             .iter()
             .filter(|c| c.column == "triage")
@@ -350,15 +387,40 @@ mod tests {
                 (
                     c.run_id.as_str(),
                     c.step_key.as_str(),
-                    c.comments,
-                    c.open_questions,
+                    c.comments.len(),
+                    c.questions.len(),
                 )
             })
             .collect();
         assert_eq!(
             in_triage,
-            [("run/1", "alpha", 1, 1), ("run/1", "beta:b", 0, 0)]
+            [("run/1", "alpha", 1, 2), ("run/1", "beta:b", 0, 0)]
         );
+
+        let entry = |id: &NodeId, body: &str| KanbanEntry {
+            id: id.as_str().to_owned(),
+            author: "board-test".into(),
+            body: body.into(),
+        };
+        let question = |id: &NodeId, body: &str, answers: Vec<KanbanEntry>| KanbanQuestion {
+            id: id.as_str().to_owned(),
+            author: "board-test".into(),
+            body: body.into(),
+            answers,
+        };
+        let alpha_card = &board.cards[0];
+        let comment = work.id_for(WorkNodeKind::Comment, "c1").unwrap();
+        let q2 = work.id_for(WorkNodeKind::Question, "q2").unwrap();
+        assert_eq!(alpha_card.comments, [entry(&comment, "looks fine")]);
+        assert_eq!(
+            alpha_card.questions,
+            [
+                question(&q.id, "why?", vec![entry(&a1.id, "because")]),
+                question(&q2, "and?", Vec::new()),
+            ],
+            "every question with the answers that settle it, open ones included, in id order"
+        );
+        assert_eq!(alpha_card.outcomes, [entry(&outcome.id, "drafted")]);
     }
 
     /// A card column absent from the declaration is returned, never dropped.
