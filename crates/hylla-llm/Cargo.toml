@@ -19,11 +19,10 @@ thiserror = { workspace = true }
 tiktoken-rs = { workspace = true }
 tracing = { workspace = true }
 
-# EMB2-J2a: the ONLY way to mint a `BoundedEmbedder` from an unbounded impl. Gated
-# because a public escape hatch would re-import grep-as-control, which is exactly
-# what the type-level guard replaces. Dev-dep-only: under resolver v2/v3 this is
-# NOT unified into a `cargo build` of the binary, so the hatch cannot exist in a
-# shipped artifact — a structural guarantee, not a convention.
+# Exposes `BoundedEmbedder::from_double_for_tests`, which wraps an in-process
+# double in a caller-supplied deadline. The deadline is REQUIRED, so enabling this
+# feature cannot mint an untimed embedder; the gate only keeps doubles out of the
+# production API surface (`xtask test-doubles-guard` denies non-dev edges).
 [features]
 test-doubles = []
 
@@ -35,6 +34,9 @@ pretty_assertions = { workspace = true }
 # kills. Acyclic: hylla-test-support deps only hylla-model + hylla-storage, neither of which
 # reaches hylla-llm. Dev-dep only, so the fixture cannot exist in a shipped artifact.
 hylla-test-support = { path = "../hylla-test-support" }
+# Self dev-dependency: turns `test-doubles` on for this crate's own test targets, so
+# the hatch's deadline is exercised by the default suite, not only --all-features.
+hylla-llm = { path = ".", features = ["test-doubles"] }
 
 [lints]
 workspace = true

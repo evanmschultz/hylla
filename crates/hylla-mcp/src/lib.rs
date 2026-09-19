@@ -1157,7 +1157,10 @@ mod tests {
     /// produced by any constructor `with_gdd_wal` has access to.
     fn caller_runtime() -> hylla_ingest::embedding::ContentEmbeddingRuntime {
         hylla_ingest::embedding::ContentEmbeddingRuntime::new(
-            hylla_llm::BoundedEmbedder::from_untimed_for_tests(Arc::new(CallerEmbedder)),
+            hylla_llm::BoundedEmbedder::from_double_for_tests(
+                Arc::new(CallerEmbedder),
+                std::time::Duration::from_secs(5),
+            ),
             hylla_llm::GuardConfig {
                 max_input_tokens: 4_096,
                 margin: 0,

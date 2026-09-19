@@ -2194,7 +2194,10 @@ mod tests {
             calls: AtomicUsize::new(0),
         });
         let runtime = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_untimed_for_tests(embedder.clone()),
+            BoundedEmbedder::from_double_for_tests(
+                embedder.clone(),
+                std::time::Duration::from_secs(5),
+            ),
             GuardConfig {
                 max_input_tokens: 8_192,
                 margin: 0,
@@ -2960,9 +2963,12 @@ mod tests {
         let dimension = NonZeroU32::new(2).unwrap();
         let storage = vector_store(dimension).await;
         let runtime = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_untimed_for_tests(Arc::new(CountingEmbedder {
-                calls: AtomicUsize::new(0),
-            })),
+            BoundedEmbedder::from_double_for_tests(
+                Arc::new(CountingEmbedder {
+                    calls: AtomicUsize::new(0),
+                }),
+                std::time::Duration::from_secs(5),
+            ),
             GuardConfig {
                 max_input_tokens: 8_192,
                 margin: 0,

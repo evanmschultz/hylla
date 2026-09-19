@@ -1294,9 +1294,12 @@ mod tests {
         let prepared =
             resolve_embedding_inputs(plan, |_| panic!("direct content needs no read")).unwrap();
         let runtime = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_untimed_for_tests(Arc::new(FakeEmbedder {
-                model: "provider/model".to_owned(),
-            })),
+            BoundedEmbedder::from_double_for_tests(
+                Arc::new(FakeEmbedder {
+                    model: "provider/model".to_owned(),
+                }),
+                std::time::Duration::from_secs(5),
+            ),
             GuardConfig {
                 max_input_tokens: 8192,
                 margin: 32,

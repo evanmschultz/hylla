@@ -1016,7 +1016,10 @@ mod tests {
                 .expect("apply");
         }
         let runtime = hylla_ingest::embedding::ContentEmbeddingRuntime::new(
-            hylla_llm::BoundedEmbedder::from_untimed_for_tests(Arc::new(PanicEmbedder)),
+            hylla_llm::BoundedEmbedder::from_double_for_tests(
+                Arc::new(PanicEmbedder),
+                std::time::Duration::from_secs(5),
+            ),
             hylla_llm::GuardConfig {
                 max_input_tokens: 8_192,
                 margin: 0,

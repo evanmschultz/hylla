@@ -141,6 +141,30 @@ pub fn spawn_repeating_fixture_server(status: u16, body: Vec<u8>) -> String {
     format!("http://{addr}")
 }
 
+/// Spins up a loopback server that ACCEPTS every connection, drains the
+/// request, and NEVER answers. Returns its `http://addr` base URL.
+///
+/// The hung-provider case: an untimed client waits on it forever, so only a
+/// declared timeout can end the call. Accepted streams are held for the life
+/// of the process — dropping one would close the socket and turn the hang into
+/// a transport error, which is a different failure class.
+///
+/// `std::net` only — deliberately no mock-HTTP crate anywhere in the tree.
+pub fn spawn_silent_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
+    let addr = listener.local_addr().expect("read bound addr");
+
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept() {
+            let _ = read_request(&stream);
+            held.push(stream);
+        }
+    });
+
+    format!("http://{addr}")
+}
+
 /// Spins up a MULTI-connection `/v1/embeddings` endpoint on an OS-assigned
 /// loopback port, answering every request with exactly as many `dim`-wide
 /// vectors as the posted `input` carried. Returns its `http://addr` base URL.

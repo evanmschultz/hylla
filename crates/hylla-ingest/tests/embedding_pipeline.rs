@@ -6,6 +6,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use camino::Utf8PathBuf;
@@ -17,7 +18,8 @@ use hylla_ingest::{
     pipeline::{EmbeddingExecutionError, IngestError},
 };
 use hylla_llm::{
-    BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter,
+    BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, OpenAiCompat,
+    TokenCounter,
 };
 use hylla_model::{ArtifactRef, Scope, Snapshot};
 use hylla_storage::{Storage, StorageError};
@@ -133,7 +135,10 @@ async fn configured_pipeline_persists_vectors_and_reports_completed_counts() {
     let storage = store(Some(dimension)).await;
     let (blobs, _blob_dir) = blob_store();
     let runtime = ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_untimed_for_tests(Arc::new(TinyEmbedder::new())),
+        BoundedEmbedder::from_double_for_tests(
+            Arc::new(TinyEmbedder::new()),
+            Duration::from_secs(5),
+        ),
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
@@ -208,7 +213,7 @@ async fn runtime_storage_dimension_mismatch_rejects_before_provider_or_candidate
     let (blobs, _blob_dir) = blob_store();
     let embedder = Arc::new(TinyEmbedder::new());
     let runtime = ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_untimed_for_tests(embedder.clone()),
+        BoundedEmbedder::from_double_for_tests(embedder.clone(), Duration::from_secs(5)),
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
@@ -263,7 +268,7 @@ async fn split_fallback_defers_after_clean_reconcile_without_candidate_artifact_
     let (blobs, _blob_dir) = blob_store();
     let embedder = Arc::new(TinyEmbedder::new());
     let runtime = ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_untimed_for_tests(embedder.clone()),
+        BoundedEmbedder::from_double_for_tests(embedder.clone(), Duration::from_secs(5)),
         GuardConfig {
             max_input_tokens: 1,
             margin: 0,
@@ -313,6 +318,64 @@ async fn split_fallback_defers_after_clean_reconcile_without_candidate_artifact_
     ));
 }
 
+/// A provider that accepts and never answers must STOP the ingest with the
+/// typed timeout, landing nothing. The inner client is untimed, so the hatch's
+/// deadline is the only bound; the outer bound makes its absence a red test
+/// instead of a hung suite.
+#[tokio::test]
+async fn hung_provider_times_out_and_aborts_ingest_with_typed_timeout() {
+    let dimension = NonZeroU32::new(DIMENSION).expect("non-zero dimension");
+    let storage = store(Some(dimension)).await;
+    let (blobs, _blob_dir) = blob_store();
+    let silent = hylla_test_support::fixture_server::spawn_silent_server();
+    let runtime = ContentEmbeddingRuntime::new(
+        BoundedEmbedder::from_double_for_tests(
+            Arc::new(OpenAiCompat::new(silent, MODEL)),
+            Duration::from_millis(200),
+        ),
+        GuardConfig {
+            max_input_tokens: 8_192,
+            margin: 0,
+            batch: hylla_ingest::testing::one_request_limits(),
+        },
+        TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
+        MODEL,
+        dimension,
+        FallbackPolicy::Reject,
+    )
+    .expect("hung-provider runtime is valid");
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_content_embedding(runtime);
+    let repo = fixture_repo();
+    let artifact = ArtifactRef::new("example/hung-provider", "main").expect("artifact");
+
+    let error = tokio::time::timeout(
+        Duration::from_secs(30),
+        pipeline.ingest(
+            &utf8_root(&repo),
+            artifact.clone(),
+            Snapshot::committed(1).expect("committed snapshot"),
+        ),
+    )
+    .await
+    .expect("embedding deadline must stop the ingest; it hung instead")
+    .expect_err("hung provider must abort ingest");
+    match error {
+        IngestError::EmbeddingAfterReconcile {
+            source: EmbeddingExecutionError::Provider(source),
+            ..
+        } => assert!(
+            matches!(*source, LlmError::Timeout { .. }),
+            "expected typed timeout, got {source:?}"
+        ),
+        other => panic!("expected provider timeout, got {other:?}"),
+    }
+    assert!(matches!(
+        Storage::get_artifact(&storage, &artifact).await,
+        Err(StorageError::ArtifactNotFound(_))
+    ));
+}
+
 #[tokio::test]
 async fn provider_failure_returns_typed_error_after_clean_reconcile_without_candidate_state() {
     let dimension = NonZeroU32::new(DIMENSION).expect("non-zero dimension");
@@ -320,7 +383,7 @@ async fn provider_failure_returns_typed_error_after_clean_reconcile_without_cand
     let (blobs, _blob_dir) = blob_store();
     let embedder = Arc::new(TinyEmbedder::failing());
     let runtime = ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_untimed_for_tests(embedder.clone()),
+        BoundedEmbedder::from_double_for_tests(embedder.clone(), Duration::from_secs(5)),
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
