@@ -654,6 +654,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |_app| {
+            // productName is the one source: the dev overlay renames the build, a
+            // compiled title would not follow it.
+            if let Some(main) = _app.get_webview_window("main") {
+                main.set_title(&_app.package_info().name)?;
+            }
             // macOS skips parent() for the settings window, so tie its lifecycle
             // to the main window here instead. Other platforms keep parent().
             #[cfg(target_os = "macos")]

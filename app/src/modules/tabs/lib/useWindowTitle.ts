@@ -1,9 +1,8 @@
 import { findLeafCwd } from "@/modules/terminal/lib/panes";
+import { getName } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { Tab } from "./useTabs";
-
-const APP_NAME = "Hylla";
 
 function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
@@ -27,7 +26,8 @@ function tabLabel(tab: Tab | undefined): string {
  *
  * Format: `<project> — <tab>` (e.g. `hylla — src`), collapsing to just the
  * project when the focused terminal sits at the project root. Falls back to the
- * app name when there's nothing to show.
+ * running build's productName (so a dev build reads "Hylla Dev") when there's
+ * nothing to show; until that resolves the title is left untouched.
  */
 export function useWindowTitle(
   activeTab: Tab | undefined,
@@ -35,15 +35,27 @@ export function useWindowTitle(
 ): void {
   const project = explorerRoot ? basename(explorerRoot) : "";
   const label = tabLabel(activeTab);
+  const [appName, setAppName] = useState<string | null>(null);
 
   useEffect(() => {
-    let title: string;
+    let live = true;
+    void getName().then((name) => {
+      if (live) setAppName(name);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let title: string | null;
     if (project && label && label !== project) title = `${project} — ${label}`;
-    else title = project || label || APP_NAME;
+    else title = project || label || appName;
+    if (title === null) return;
 
     document.title = title;
     void getCurrentWindow()
       .setTitle(title)
       .catch(() => {});
-  }, [project, label]);
+  }, [project, label, appName]);
 }
