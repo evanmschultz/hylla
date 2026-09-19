@@ -416,6 +416,42 @@ impl Session {
     }
 }
 
+/// Domain tag so a fingerprint can never equal any other BLAKE2s value this protocol computes.
+const FINGERPRINT_TAG: &[u8] = b"hylla.remote.fingerprint\0";
+/// Digest bytes shown: 128 bits is collision-safe for a human comparison, 32 hex digits readable.
+const FINGERPRINT_BYTES: usize = 16;
+
+/// Human-comparable identity of a static public key, shown identically by desktop and phone.
+/// A tagged BLAKE2s digest, never the key itself; snow computes it.
+pub fn fingerprint(public: &[u8; KEY_LEN]) -> Result<String, LinkError> {
+    use snow::params::HashChoice;
+    use snow::resolvers::{CryptoResolver, DefaultResolver};
+    let mut hash =
+        DefaultResolver
+            .resolve_hash(&HashChoice::Blake2s)
+            .ok_or(LinkError::KeyMaterialLength {
+                what: "blake2s resolver",
+                len: 0,
+                expected: HASH_LEN,
+            })?;
+    hash.input(FINGERPRINT_TAG);
+    hash.input(public);
+    let mut digest = [0u8; HASH_LEN];
+    hash.result(&mut digest);
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(FINGERPRINT_BYTES * 3);
+    for (i, pair) in digest[..FINGERPRINT_BYTES].chunks(2).enumerate() {
+        if i > 0 {
+            out.push(':');
+        }
+        for b in pair {
+            out.push(char::from(DIGITS[usize::from(b >> 4)]));
+            out.push(char::from(DIGITS[usize::from(b & 0x0f)]));
+        }
+    }
+    Ok(out)
+}
+
 fn params(pattern: &str) -> Result<snow::params::NoiseParams, LinkError> {
     pattern.parse().map_err(LinkError::Handshake)
 }
@@ -461,6 +497,18 @@ mod tests {
             *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap();
         }
         out
+    }
+
+    #[test]
+    fn a_fingerprint_is_stable_per_key_distinct_across_keys_and_carries_no_key_bytes() {
+        let a = StaticKeypair::generate().unwrap();
+        let b = StaticKeypair::generate().unwrap();
+        let fa = fingerprint(a.public()).unwrap();
+        assert_eq!(fa, fingerprint(a.public()).unwrap());
+        assert_ne!(fa, fingerprint(b.public()).unwrap());
+        assert_eq!(fa.len(), 39, "8 groups of 4 hex digits, 7 separators: {fa}");
+        let key_hex: String = a.public().iter().map(|b| format!("{b:02x}")).collect();
+        assert!(!key_hex.contains(&fa.replace(':', "")[..8]));
     }
 
     #[test]

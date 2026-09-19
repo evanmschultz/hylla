@@ -27,6 +27,8 @@ tokio-tungstenite = { version = "0.29", optional = true }
 
 [features]
 client = ["dep:tokio", "dep:futures", "dep:tokio-tungstenite"]
+# In-process desktop responder for client acceptance tests; enabled only from dev-dependencies.
+test-responder = ["client"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net"] }

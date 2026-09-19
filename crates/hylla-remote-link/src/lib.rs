@@ -6,3 +6,5 @@ pub mod client;
 pub mod handshake;
 pub mod link;
 pub mod record;
+#[cfg(feature = "test-responder")]
+pub mod test_responder;

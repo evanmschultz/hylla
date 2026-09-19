@@ -1,0 +1,293 @@
+//! In-process desktop responder for client acceptance tests: real sockets, real tungstenite, real
+//! snow, no desktop app. It is the desktop's side of the handshake reduced to what a client can
+//! observe — uniform 4000 refusal, one-time offer, enrolled-key RESUME — plus a per-connection
+//! handle the test drives. One shared responder so the crate's tests and the phone shell's tests
+//! exercise the same desktop behaviour. Test-only: it panics on harness failures and is compiled
+//! only under the `test-responder` feature.
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use futures::{SinkExt, StreamExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+use crate::handshake::{HASH_LEN, KEY_LEN, Mode, PSK_LEN, Responder, StaticKeypair};
+use crate::link::{PairingLink, PairingSecret};
+use crate::record::{Inbound, RecordCodec};
+
+/// The desktop's uniform pre-admission refusal.
+pub const REJECT_CODE: u16 = 4000;
+pub const REJECT_REASON: &str = "rejected";
+/// Bounds every wait on the responder so a broken client fails the test instead of hanging it.
+const WAIT: Duration = Duration::from_secs(5);
+
+/// One admitted connection, reported once CONFIRM has been verified.
+#[derive(Debug)]
+pub struct Admitted {
+    pub mode: Mode,
+    pub phone: [u8; KEY_LEN],
+    pub label: Option<String>,
+    pub handshake_hash: [u8; HASH_LEN],
+    pub link: DesktopLink,
+}
+
+#[derive(Debug, Default)]
+pub struct DesktopState {
+    pub offer: Option<[u8; PSK_LEN]>,
+    pub enrolled: Vec<[u8; KEY_LEN]>,
+}
+
+#[derive(Debug)]
+enum Command {
+    Frame(Vec<u8>),
+    Close { code: u16, reason: String },
+}
+
+/// The desktop end of one admitted link. Dropping it leaves the connection open and serving.
+#[derive(Debug)]
+pub struct DesktopLink {
+    commands: mpsc::UnboundedSender<Command>,
+    inbound: mpsc::UnboundedReceiver<Inbound>,
+}
+
+impl DesktopLink {
+    /// Seals and sends one app frame to the phone.
+    pub fn send(&self, frame: &[u8]) {
+        self.commands
+            .send(Command::Frame(frame.to_vec()))
+            .expect("responder connection alive");
+    }
+
+    /// Sends a sealed CLOSE, then ends the connection.
+    pub fn close(&self, code: u16, reason: &str) {
+        self.commands
+            .send(Command::Close {
+                code,
+                reason: reason.to_owned(),
+            })
+            .expect("responder connection alive");
+    }
+
+    /// Next frame or CLOSE the phone sent; `None` once the connection has ended.
+    pub async fn next(&mut self) -> Option<Inbound> {
+        tokio::time::timeout(WAIT, self.inbound.recv())
+            .await
+            .expect("phone record reached the responder within the bound")
+    }
+}
+
+pub struct InProcessDesktop {
+    addr: SocketAddr,
+    keys: StaticKeypair,
+    state: Arc<Mutex<DesktopState>>,
+    admitted: mpsc::UnboundedReceiver<Admitted>,
+}
+
+impl InProcessDesktop {
+    /// Binds 127.0.0.1 on an ephemeral port. `path` and `max_frame` are the endpoint the client
+    /// must declare identically; `offer` is the open one-time pairing secret, if any.
+    pub async fn start(path: &str, max_frame: usize, offer: Option<[u8; PSK_LEN]>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let keys = StaticKeypair::generate().expect("desktop key");
+        let state = Arc::new(Mutex::new(DesktopState {
+            offer,
+            enrolled: Vec::new(),
+        }));
+        let (tx, admitted) = mpsc::unbounded_channel();
+        let (k, s, p) = (keys.clone(), state.clone(), path.to_owned());
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                tokio::spawn(serve(
+                    tcp,
+                    k.clone(),
+                    s.clone(),
+                    p.clone(),
+                    max_frame,
+                    tx.clone(),
+                ));
+            }
+        });
+        Self {
+            addr,
+            keys,
+            state,
+            admitted,
+        }
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    pub fn public(&self) -> &[u8; KEY_LEN] {
+        self.keys.public()
+    }
+
+    pub fn state(&self) -> MutexGuard<'_, DesktopState> {
+        self.state.lock().expect("state")
+    }
+
+    /// A v2 link to this desktop naming `desktop_key` — the genuine one or a foreign one.
+    pub fn link(&self, desktop_key: [u8; KEY_LEN], secret: [u8; PSK_LEN]) -> PairingLink {
+        PairingLink::new(self.addr, desktop_key, PairingSecret::from_bytes(secret)).expect("link")
+    }
+
+    pub async fn next_admitted(&mut self) -> Admitted {
+        tokio::time::timeout(WAIT, self.admitted.recv())
+            .await
+            .expect("responder admitted within the bound")
+            .expect("responder alive")
+    }
+}
+
+async fn serve(
+    tcp: TcpStream,
+    keys: StaticKeypair,
+    state: Arc<Mutex<DesktopState>>,
+    path: String,
+    max_frame: usize,
+    admitted: mpsc::UnboundedSender<Admitted>,
+) {
+    let expected = path.clone();
+    // The signature is tungstenite's `Callback`; the large error type is theirs.
+    #[allow(clippy::result_large_err)]
+    let only_path = move |req: &Request, res: Response| -> Result<Response, ErrorResponse> {
+        if req.uri().path() == expected {
+            Ok(res)
+        } else {
+            let mut refusal = ErrorResponse::new(None);
+            *refusal.status_mut() = 404u16.try_into().expect("status");
+            Err(refusal)
+        }
+    };
+    let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(tcp, only_path).await else {
+        return;
+    };
+    let Some(hello) = next_binary(&mut ws).await else {
+        return;
+    };
+    let offer = state.lock().expect("state").offer;
+    let responder = match Responder::read_hello(&keys, path.as_bytes(), &hello, offer.as_ref()) {
+        Ok(r) => r,
+        Err(_) => return reject(ws).await,
+    };
+    let phone = *responder.initiator_static();
+    if responder.mode() == Mode::Resume && !state.lock().expect("state").enrolled.contains(&phone) {
+        return reject(ws).await;
+    }
+    let Ok((awaiting, reply)) = responder.respond() else {
+        return reject(ws).await;
+    };
+    if ws.send(Message::binary(reply)).await.is_err() {
+        return;
+    }
+    let Some(confirm) = next_binary(&mut ws).await else {
+        return;
+    };
+    let Ok(session) = awaiting.admit(&confirm) else {
+        return reject(ws).await;
+    };
+    if session.mode() == Mode::Pair {
+        // One offer, one phone: a second PAIR racing on the same secret is refused.
+        let enrolled = {
+            let mut s = state.lock().expect("state");
+            let consumed = s.offer.take().is_some();
+            if consumed {
+                s.enrolled.push(phone);
+            }
+            consumed
+        };
+        if !enrolled {
+            return reject(ws).await;
+        }
+    }
+    let (commands_tx, mut commands) = mpsc::unbounded_channel();
+    let (inbound_tx, inbound) = mpsc::unbounded_channel();
+    // A dropped receiver means the test already finished with this desktop.
+    let _ = admitted.send(Admitted {
+        mode: session.mode(),
+        phone,
+        label: session.device_label().map(str::to_owned),
+        handshake_hash: *session.handshake_hash(),
+        link: DesktopLink {
+            commands: commands_tx,
+            inbound,
+        },
+    });
+    let mut codec = RecordCodec::new(session, max_frame);
+    let mut driven = true;
+    loop {
+        tokio::select! {
+            command = commands.recv(), if driven => match command {
+                Some(Command::Frame(frame)) => {
+                    for r in codec.seal_frame(&frame).expect("seal frame") {
+                        if ws.send(Message::binary(r)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+                Some(Command::Close { code, reason }) => {
+                    let close = codec.seal_close(code, &reason).expect("seal close");
+                    let _ = ws.send(Message::binary(close)).await;
+                    let _ = ws.close(Some(bare_normal_close())).await;
+                    return;
+                }
+                None => driven = false,
+            },
+            record = next_binary(&mut ws) => {
+                let Some(record) = record else { return };
+                match codec.open(&record) {
+                    Ok(None) => {}
+                    Ok(Some(frame @ Inbound::Frame(_))) => {
+                        let _ = inbound_tx.send(frame);
+                    }
+                    Ok(Some(close @ Inbound::Close { .. })) => {
+                        let _ = inbound_tx.send(close);
+                        let _ = ws.close(Some(bare_normal_close())).await;
+                        return;
+                    }
+                    Err(_) => {
+                        let _ = ws.close(Some(bare_normal_close())).await;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn next_binary(ws: &mut WebSocketStream<TcpStream>) -> Option<Vec<u8>> {
+    loop {
+        match ws.next().await? {
+            Ok(Message::Binary(b)) => return Some(b.to_vec()),
+            Ok(Message::Ping(_) | Message::Pong(_)) => {}
+            _ => return None,
+        }
+    }
+}
+
+fn bare_normal_close() -> CloseFrame {
+    CloseFrame {
+        code: CloseCode::Normal,
+        reason: "".into(),
+    }
+}
+
+/// Teardown sends here and above ignore errors: the peer may already be gone, and every
+/// assertion is made on the client side.
+async fn reject(mut ws: WebSocketStream<TcpStream>) {
+    let _ = ws
+        .close(Some(CloseFrame {
+            code: CloseCode::Library(REJECT_CODE),
+            reason: REJECT_REASON.into(),
+        }))
+        .await;
+}
