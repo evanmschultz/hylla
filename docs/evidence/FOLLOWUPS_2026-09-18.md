@@ -26,6 +26,11 @@ list. Sources are the review reports in the session scratchpad.
 - Generated `gen/apple` files (`project.pbxproj`, `hylla-mobile_iOS/Info.plist`) are rewritten by every build
   and take the last build's identity; decide whether they stay committed or become regenerated build products.
 
+## Encrypted link (phone side)
+- `mobile/src-tauri/src/link_commands.rs` compiles `MAX_FRAME` (4 MiB) and `HANDSHAKE_TIMEOUT` (5 s) to mirror the desktop's declared values; HYLLA §1 wants them declared (e.g. carried in the pairing link or sent by the desktop after CONFIRM).
+- `link_pair` stores the desktop pin right after sending CONFIRM, before knowing the desktop admitted it.
+- One live link at a time on the phone; decide whether `/ws` and `/rpc` need one link each (W1).
+
 ## Workflows
 - `judge.json` and `fusion.json` declare prompt keys (`workflow/judge/score`, `workflow/fusion/compose`) that
   nothing seeds; audit and fusion sub-agent spawns carry no prompt and are refused.
