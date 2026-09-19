@@ -85,6 +85,9 @@ pub mod tools {
     /// `hylla_skill_run` / `hylla_skill_list` — the deterministic
     /// skill layer.
     pub mod skill;
+    /// `hylla_workflow_run` / `hylla_workflow_resume` — orch-only drive and resume of a
+    /// declared workflow over `hylla-runtime`.
+    pub mod workflow_run;
 }
 
 pub use authority::{
@@ -338,6 +341,9 @@ pub struct HyllaServer {
     /// The card and author this serve's agent is pinned to. `None` = no card
     /// pin: agent card tools refuse, and only then may `hylla_board_get` answer.
     card_pin: Option<tools::card::CardPin>,
+    /// What `hylla_workflow_{run,resume}` drive declared workflows through. `None` = those tools
+    /// refuse by name.
+    workflow_control: Option<std::sync::Arc<dyn tools::workflow_run::WorkflowControl>>,
     /// The resolved weighted-graph rerank tuning the `hylla_search` leg
     /// blends with. Defaults to the built-in
     /// `WEIGHTS_DEFAULTS_TOML` layer (so every read-only/test server ranks with
@@ -515,6 +521,7 @@ impl HyllaServer {
             settings: None,
             work: None,
             card_pin: None,
+            workflow_control: None,
             weights: default_weights(),
             commit_identity: None,
             content_embedding,
@@ -636,6 +643,20 @@ impl HyllaServer {
         self
     }
 
+    /// Wires what `hylla_workflow_{run,resume}` drive declared workflows through.
+    #[must_use]
+    pub fn with_workflow_control(
+        mut self,
+        control: impl tools::workflow_run::WorkflowControl + 'static,
+    ) -> Self {
+        self.workflow_control = Some(std::sync::Arc::new(control));
+        self
+    }
+
+    pub(crate) fn workflow_control(&self) -> Option<&dyn tools::workflow_run::WorkflowControl> {
+        self.workflow_control.as_deref()
+    }
+
     pub(crate) fn work_graph(&self) -> Option<&tools::card::ServedWorkGraph> {
         self.work.as_deref()
     }
@@ -714,6 +735,7 @@ impl HyllaServer {
             + Self::admin_harnesses_tool_router()
             + Self::admin_routes_tool_router()
             + Self::card_tool_router()
+            + Self::workflow_run_tool_router()
     }
 
     /// The live router's full tool set, filtered down to what this server's
@@ -833,6 +855,22 @@ fn audit_write_failed(detail: &str) -> rmcp::ErrorData {
     )
 }
 
+/// The argument key carrying a capability token. A token is a bearer credential and must not
+/// reach disk.
+const CAPABILITY_ARGUMENT: &str = "capability";
+
+/// The arguments as `audit.db` records them: a capability is recorded as present and withheld,
+/// so the row still shows one was sent.
+fn audited_arguments(
+    arguments: Option<&rmcp::model::JsonObject>,
+) -> Option<rmcp::model::JsonObject> {
+    let mut recorded = arguments?.clone();
+    if let Some(token) = recorded.get_mut(CAPABILITY_ARGUMENT) {
+        *token = serde_json::json!({ "withheld": "capability" });
+    }
+    Some(recorded)
+}
+
 /// SHA-1 hex over the exact serialized result, `Ok` and `Err` alike, so a
 /// reader can match a row to the bytes the client received.
 fn result_digest(bytes: &[u8]) -> Result<String, rmcp::ErrorData> {
@@ -876,7 +914,7 @@ impl rmcp::ServerHandler for HyllaServer {
             return self.gate_and_dispatch(request, context).await;
         };
         let run_id = self.live_run_id(audit, &context).await?;
-        let args_json = serde_json::to_string(&request.arguments)
+        let args_json = serde_json::to_string(&audited_arguments(request.arguments.as_ref()))
             .map_err(|err| audit_write_failed(&err.to_string()))?;
         let pending = audit
             .start_live_tool_call(
@@ -3117,6 +3155,10 @@ mod tests {
             ("tools/settings.rs", include_str!("tools/settings.rs")),
             ("tools/shadow.rs", include_str!("tools/shadow.rs")),
             ("tools/skill.rs", include_str!("tools/skill.rs")),
+            (
+                "tools/workflow_run.rs",
+                include_str!("tools/workflow_run.rs"),
+            ),
         ];
 
         let mut swept: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
