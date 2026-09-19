@@ -1,0 +1,540 @@
+//! Leased claims on the enrichment ready frontier, so concurrent callers each
+//! take different units instead of all summarizing the same ones.
+//!
+//! Claims are coordination only: a summary's completion is durable on the node
+//! itself, so a lost or lapsed claim costs at most a duplicated unit. The lease
+//! length and whether another caller may submit a held node are one declared
+//! `settings` row ([`ENRICHMENT_CLAIM_POLICY_KEY`]); an absent row is the
+//! caller's to refuse, never a compiled fallback.
+//!
+//! Every write is ONE statement, so two handles on the same file — two
+//! processes, or two tasks — can never both hold a node: the free-check and the
+//! insert are not separable by a rival.
+
+use std::num::NonZeroU64;
+
+use libsql::Value;
+use serde::{Deserialize, Serialize};
+
+use crate::retry::{execute_with_lock_retry, query_first_row_with_lock_retry};
+use crate::seed::{SeedRow, seed_set};
+use crate::util;
+use crate::{SettingsDb, SettingsError};
+
+/// The `settings` key holding [`EnrichmentClaimPolicy`].
+pub const ENRICHMENT_CLAIM_POLICY_KEY: &str = "enrichment.claim_policy";
+
+const SEED_ENRICHMENT_CLAIM_POLICY: &str = include_str!("../seed/enrichment_claim_policy.json");
+
+/// How long a claim holds and who may complete a held node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrichmentClaimPolicy {
+    /// Lease length; a claim not released within it is offered again.
+    pub lease_ms: NonZeroU64,
+    /// Whether a caller other than the holder may submit a held node.
+    pub foreign_submit: bool,
+}
+
+/// A non-empty caller identity a claim is held under.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ClaimCaller(String);
+
+/// A caller identity that is empty or whitespace-only: it could not tell two
+/// callers apart, so it would make every claim everyone's.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("claim caller id must be non-empty")]
+pub struct InvalidClaimCaller;
+
+impl ClaimCaller {
+    /// Validates `raw` as a caller identity.
+    ///
+    /// # Errors
+    /// [`InvalidClaimCaller`] for an empty or whitespace-only id.
+    pub fn new(raw: impl Into<String>) -> Result<Self, InvalidClaimCaller> {
+        let raw = raw.into();
+        if raw.trim().is_empty() {
+            return Err(InvalidClaimCaller);
+        }
+        Ok(Self(raw))
+    }
+
+    /// The identity as given.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// One live claim on one node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnrichmentClaim {
+    /// The held node.
+    pub node_id: String,
+    /// Who holds it.
+    pub caller: String,
+    /// Shared by every node claimed in the same unit acquisition.
+    pub claim_id: String,
+    /// Unix epoch milliseconds the claim was taken.
+    pub claimed_at_ms: i64,
+    /// Unix epoch milliseconds from which the node is offered again.
+    pub expires_at_ms: i64,
+}
+
+/// The shipped policy, parsed; a malformed seed is a build defect surfaced as a
+/// typed error.
+///
+/// # Errors
+/// [`SettingsError::Json`] when the shipped seed does not parse.
+pub fn shipped_enrichment_claim_policy() -> Result<EnrichmentClaimPolicy, SettingsError> {
+    Ok(serde_json::from_str(SEED_ENRICHMENT_CLAIM_POLICY)?)
+}
+
+/// All members or none: the free-check reads the same statement's snapshot as
+/// the insert, and a row the caller itself already holds is renewed rather
+/// than refused, so a caller that lost a response can take its unit back.
+///
+/// An affected count, not `RETURNING`: the autocommit's lock upgrade lands on
+/// the statement's LAST step, which a drained cursor takes outside the retry
+/// budget, so a rival's lock would surface as a fault instead of contention.
+const CLAIM_UNIT_SQL: &str = "
+INSERT INTO enrichment_claims
+    (artifact_id, branch, node_id, claim_id, caller, claimed_at_ms, expires_at_ms)
+SELECT ?1, ?2, m.value, ?3, ?4, ?5, ?6 FROM json_each(?7) AS m
+ WHERE NOT EXISTS (
+       SELECT 1 FROM enrichment_claims AS c, json_each(?7) AS h
+        WHERE c.artifact_id = ?1 AND c.branch = ?2 AND c.node_id = h.value
+          AND c.expires_at_ms > ?5 AND c.caller <> ?4)
+ON CONFLICT(artifact_id, branch, node_id) DO UPDATE SET
+    claim_id = excluded.claim_id, caller = excluded.caller,
+    claimed_at_ms = excluded.claimed_at_ms, expires_at_ms = excluded.expires_at_ms";
+
+impl SettingsDb {
+    /// Writes the shipped policy unless it was seeded before, so a user's edit
+    /// or removal survives every later open. Returns the count inserted.
+    ///
+    /// # Errors
+    /// A malformed shipped seed, timestamp, or driver failures.
+    pub async fn seed_default_enrichment_claim_policy(&self) -> Result<usize, SettingsError> {
+        let value = serde_json::to_string(&shipped_enrichment_claim_policy()?)?;
+        let now = util::now_rfc3339()?;
+        seed_set(
+            self.conn(),
+            "settings",
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO NOTHING",
+            vec![SeedRow {
+                key: ENRICHMENT_CLAIM_POLICY_KEY.to_owned(),
+                params: vec![
+                    Value::Text(ENRICHMENT_CLAIM_POLICY_KEY.to_owned()),
+                    Value::Text(value),
+                    Value::Text(now.clone()),
+                ],
+            }],
+            &now,
+        )
+        .await
+    }
+
+    /// The declared claim policy; `None` when the row is absent, which a caller
+    /// that must claim refuses rather than defaults.
+    ///
+    /// # Errors
+    /// [`SettingsError::CorruptRow`] for a row that is not a complete policy
+    /// (including a zero lease); driver failures otherwise.
+    ///
+    /// Budgeted, unlike [`SettingsDb::setting_get`]: it is read on every claim,
+    /// beside rival callers' claim writes, and a busy refusal there is
+    /// contention to wait out, not a fault.
+    pub async fn enrichment_claim_policy(
+        &self,
+    ) -> Result<Option<EnrichmentClaimPolicy>, SettingsError> {
+        let params = vec![Value::Text(ENRICHMENT_CLAIM_POLICY_KEY.to_owned())];
+        let row = query_first_row_with_lock_retry(
+            || {
+                self.conn()
+                    .query("SELECT value FROM settings WHERE key = ?1", params.clone())
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
+        row.map(|row| {
+            let raw: String = row.get(0)?;
+            serde_json::from_str(&raw).map_err(|e| {
+                SettingsError::CorruptRow(format!("settings `{ENRICHMENT_CLAIM_POLICY_KEY}`: {e}"))
+            })
+        })
+        .transpose()
+    }
+
+    /// Declares the claim policy, replacing any earlier declaration.
+    ///
+    /// # Errors
+    /// Serialization, timestamp, or driver failures.
+    pub async fn enrichment_claim_policy_set(
+        &self,
+        policy: &EnrichmentClaimPolicy,
+    ) -> Result<(), SettingsError> {
+        self.setting_set(ENRICHMENT_CLAIM_POLICY_KEY, &serde_json::to_value(policy)?)
+            .await
+    }
+
+    /// Claims every node of one unit for `caller` until `now_ms + lease_ms`, or
+    /// none of them. Returns the expiry when claimed; `None` when any member is
+    /// held unexpired by another caller, or `members` is empty.
+    ///
+    /// # Errors
+    /// A lease past the clock's range ([`SettingsError::CorruptRow`]), JSON,
+    /// or driver failures; [`SettingsError::LockRetryExhausted`] under a
+    /// rival's held lock.
+    pub async fn enrichment_claim_unit(
+        &self,
+        artifact_id: &str,
+        branch: &str,
+        caller: &ClaimCaller,
+        members: &[String],
+        now_ms: i64,
+        lease_ms: NonZeroU64,
+    ) -> Result<Option<i64>, SettingsError> {
+        if members.is_empty() {
+            return Ok(None);
+        }
+        let expires_at_ms = i64::try_from(lease_ms.get())
+            .ok()
+            .and_then(|lease| now_ms.checked_add(lease))
+            .ok_or_else(|| {
+                SettingsError::CorruptRow(format!(
+                    "settings `{ENRICHMENT_CLAIM_POLICY_KEY}`: lease_ms {lease_ms} overflows the clock"
+                ))
+            })?;
+        let claim_id = self.fresh_claim_id().await?;
+        let params = vec![
+            Value::Text(artifact_id.to_owned()),
+            Value::Text(branch.to_owned()),
+            Value::Text(claim_id),
+            Value::Text(caller.as_str().to_owned()),
+            Value::Integer(now_ms),
+            Value::Integer(expires_at_ms),
+            Value::Text(serde_json::to_string(members)?),
+        ];
+        let claimed = execute_with_lock_retry(
+            || self.conn().execute(CLAIM_UNIT_SQL, params.clone()),
+            |_| std::future::ready(()),
+        )
+        .await?;
+        Ok((usize::try_from(claimed).ok() == Some(members.len())).then_some(expires_at_ms))
+    }
+
+    /// The unexpired claim on `node_id` at `now_ms`, if any.
+    ///
+    /// # Errors
+    /// Row reconstruction or driver failures.
+    pub async fn enrichment_claim_holder(
+        &self,
+        artifact_id: &str,
+        branch: &str,
+        node_id: &str,
+        now_ms: i64,
+    ) -> Result<Option<EnrichmentClaim>, SettingsError> {
+        let params = vec![
+            Value::Text(artifact_id.to_owned()),
+            Value::Text(branch.to_owned()),
+            Value::Text(node_id.to_owned()),
+            Value::Integer(now_ms),
+        ];
+        let row = query_first_row_with_lock_retry(
+            || {
+                self.conn().query(
+                    "SELECT node_id, caller, claim_id, claimed_at_ms, expires_at_ms
+                       FROM enrichment_claims
+                      WHERE artifact_id = ?1 AND branch = ?2 AND node_id = ?3
+                        AND expires_at_ms > ?4",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
+        match row {
+            Some(row) => Ok(Some(EnrichmentClaim {
+                node_id: row.get(0)?,
+                caller: row.get(1)?,
+                claim_id: row.get(2)?,
+                claimed_at_ms: row.get(3)?,
+                expires_at_ms: row.get(4)?,
+            })),
+            None => Ok(None),
+        }
+    }
+
+    /// Releases the claim row on `node_id`: only `caller`'s when `Some`, any
+    /// holder's when `None`. Returns whether a row went.
+    ///
+    /// # Errors
+    /// Driver failures; [`SettingsError::LockRetryExhausted`] under a rival's
+    /// held lock.
+    pub async fn enrichment_claim_release(
+        &self,
+        artifact_id: &str,
+        branch: &str,
+        node_id: &str,
+        caller: Option<&ClaimCaller>,
+    ) -> Result<bool, SettingsError> {
+        let params = vec![
+            Value::Text(artifact_id.to_owned()),
+            Value::Text(branch.to_owned()),
+            Value::Text(node_id.to_owned()),
+            caller.map_or(Value::Null, |c| Value::Text(c.as_str().to_owned())),
+        ];
+        let affected = execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "DELETE FROM enrichment_claims
+                      WHERE artifact_id = ?1 AND branch = ?2 AND node_id = ?3
+                        AND (?4 IS NULL OR caller = ?4)",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
+        Ok(affected > 0)
+    }
+
+    /// Budgeted although a read: a rival writer's `EXCLUSIVE` refuses readers
+    /// with the same busy family a write meets.
+    async fn fresh_claim_id(&self) -> Result<String, SettingsError> {
+        let row = query_first_row_with_lock_retry(
+            || self.conn().query("SELECT lower(hex(randomblob(16)))", ()),
+            |_| std::future::ready(()),
+        )
+        .await?
+        .ok_or_else(|| SettingsError::CorruptRow("randomblob answered no row".to_owned()))?;
+        Ok(row.get(0)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ART: &str = "github.com/hylla-io/claim-fixture";
+    const BR: &str = "main";
+
+    fn lease(ms: u64) -> NonZeroU64 {
+        NonZeroU64::new(ms).expect("non-zero")
+    }
+
+    fn caller(id: &str) -> ClaimCaller {
+        ClaimCaller::new(id).expect("caller")
+    }
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[tokio::test]
+    async fn fresh_seed_declares_the_shipped_policy_and_reseed_keeps_a_removal() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        assert_eq!(db.enrichment_claim_policy().await.expect("read"), None);
+        assert_eq!(
+            db.seed_default_enrichment_claim_policy()
+                .await
+                .expect("seed"),
+            1
+        );
+        assert_eq!(
+            db.enrichment_claim_policy().await.expect("read"),
+            Some(shipped_enrichment_claim_policy().expect("seed parses"))
+        );
+        assert!(
+            db.setting_delete(ENRICHMENT_CLAIM_POLICY_KEY)
+                .await
+                .expect("remove")
+        );
+        db.seed_default_enrichment_claim_policy()
+            .await
+            .expect("reseed");
+        assert_eq!(db.enrichment_claim_policy().await.expect("read"), None);
+    }
+
+    #[tokio::test]
+    async fn a_zero_lease_is_corrupt_never_defaulted() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.setting_set(
+            ENRICHMENT_CLAIM_POLICY_KEY,
+            &serde_json::json!({"lease_ms": 0, "foreign_submit": false}),
+        )
+        .await
+        .expect("write");
+        let err = db.enrichment_claim_policy().await.expect_err("zero lease");
+        assert!(matches!(err, SettingsError::CorruptRow(_)), "{err:?}");
+    }
+
+    #[test]
+    fn a_blank_caller_is_refused() {
+        assert_eq!(ClaimCaller::new("  "), Err(InvalidClaimCaller));
+    }
+
+    #[tokio::test]
+    async fn a_held_member_blocks_the_whole_unit_until_expiry() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let a = caller("a");
+        let b = caller("b");
+        assert_eq!(
+            db.enrichment_claim_unit(ART, BR, &a, &ids(&["n1"]), 1_000, lease(100))
+                .await
+                .expect("claim"),
+            Some(1_100)
+        );
+        // `n2` is free but `n1` is A's: B gets neither.
+        assert_eq!(
+            db.enrichment_claim_unit(ART, BR, &b, &ids(&["n1", "n2"]), 1_050, lease(100))
+                .await
+                .expect("claim"),
+            None
+        );
+        assert_eq!(
+            db.enrichment_claim_holder(ART, BR, "n2", 1_050)
+                .await
+                .expect("read"),
+            None,
+            "a refused unit claims no member"
+        );
+        // At expiry the lapsed hold is taken over whole.
+        assert_eq!(
+            db.enrichment_claim_unit(ART, BR, &b, &ids(&["n1", "n2"]), 1_100, lease(100))
+                .await
+                .expect("claim"),
+            Some(1_200)
+        );
+        let held = db
+            .enrichment_claim_holder(ART, BR, "n1", 1_150)
+            .await
+            .expect("read")
+            .expect("held");
+        assert_eq!(held.caller, "b");
+    }
+
+    #[tokio::test]
+    async fn the_holder_renews_its_own_claim() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let a = caller("a");
+        db.enrichment_claim_unit(ART, BR, &a, &ids(&["n1"]), 0, lease(100))
+            .await
+            .expect("claim");
+        assert_eq!(
+            db.enrichment_claim_unit(ART, BR, &a, &ids(&["n1"]), 50, lease(100))
+                .await
+                .expect("renew"),
+            Some(150)
+        );
+    }
+
+    #[tokio::test]
+    async fn release_is_scoped_to_the_named_caller() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let a = caller("a");
+        db.enrichment_claim_unit(ART, BR, &a, &ids(&["n1"]), 0, lease(100))
+            .await
+            .expect("claim");
+        assert!(
+            !db.enrichment_claim_release(ART, BR, "n1", Some(&caller("b")))
+                .await
+                .expect("release")
+        );
+        assert!(
+            db.enrichment_claim_release(ART, BR, "n1", Some(&a))
+                .await
+                .expect("release")
+        );
+        assert_eq!(
+            db.enrichment_claim_holder(ART, BR, "n1", 1)
+                .await
+                .expect("read"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reopened_file_keeps_a_live_claim_and_re_offers_a_lapsed_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        {
+            let db = SettingsDb::open(&path).await.expect("open");
+            db.enrichment_claim_unit(ART, BR, &caller("a"), &ids(&["live"]), 0, lease(1_000))
+                .await
+                .expect("claim");
+            db.enrichment_claim_unit(ART, BR, &caller("a"), &ids(&["lapsed"]), 0, lease(10))
+                .await
+                .expect("claim");
+        }
+        let db = SettingsDb::open(&path).await.expect("reopen");
+        assert_eq!(
+            db.enrichment_claim_holder(ART, BR, "live", 500)
+                .await
+                .expect("read")
+                .map(|c| c.caller),
+            Some("a".to_owned())
+        );
+        assert_eq!(
+            db.enrichment_claim_unit(ART, BR, &caller("b"), &ids(&["live"]), 500, lease(10))
+                .await
+                .expect("claim"),
+            None
+        );
+        assert_eq!(
+            db.enrichment_claim_unit(ART, BR, &caller("b"), &ids(&["lapsed"]), 500, lease(10))
+                .await
+                .expect("claim"),
+            Some(510)
+        );
+    }
+
+    /// Two handles on one file are two writers SQLite serializes; racing every
+    /// node from both at once must still leave each node with one holder.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_handles_racing_one_frontier_never_share_a_node() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let first = SettingsDb::open(&path).await.expect("open");
+        let second = SettingsDb::open(&path).await.expect("open");
+        let nodes: Vec<String> = (0..40).map(|i| format!("n{i}")).collect();
+        let race = |db: SettingsDb, who: &'static str, nodes: Vec<String>| {
+            tokio::spawn(async move {
+                let me = caller(who);
+                let mut won = Vec::new();
+                for n in nodes {
+                    if db
+                        .enrichment_claim_unit(
+                            ART,
+                            BR,
+                            &me,
+                            std::slice::from_ref(&n),
+                            0,
+                            lease(1_000),
+                        )
+                        .await
+                        .expect("claim")
+                        .is_some()
+                    {
+                        won.push(n);
+                    }
+                }
+                won
+            })
+        };
+        let (a, b) = tokio::join!(
+            race(first, "a", nodes.clone()),
+            race(second, "b", nodes.clone())
+        );
+        let (a, b) = (a.expect("task a"), b.expect("task b"));
+        let mut all: Vec<String> = a.iter().chain(&b).cloned().collect();
+        all.sort();
+        let mut expected = nodes;
+        expected.sort();
+        assert_eq!(all, expected, "every node claimed exactly once");
+    }
+}

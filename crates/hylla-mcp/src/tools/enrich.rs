@@ -86,6 +86,25 @@ pub(crate) enum EnrichToolError {
     /// see: the refusal must not disclose it.
     #[error("a node kind hidden from this binding has no unit-rule declaration")]
     UndeclaredHidden,
+    /// A claim was asked of a server with no `settings.db`: claims are durable
+    /// there, and an unrecorded claim would protect nothing.
+    #[error("enrichment claims need a settings store; none is wired to this server")]
+    ClaimStoreNotConfigured,
+    /// No lease is declared, so no claim can be given a length.
+    #[error(
+        "enrichment claims need a declared policy: set settings `{}` to {{\"lease_ms\": <ms>, \"foreign_submit\": <bool>}}",
+        hylla_settings::ENRICHMENT_CLAIM_POLICY_KEY
+    )]
+    ClaimPolicyUndeclared,
+    /// The caller id cannot tell callers apart.
+    #[error(transparent)]
+    InvalidClaimCaller(#[from] hylla_settings::InvalidClaimCaller),
+    /// The claim store failed.
+    #[error("enrichment claim store: {0}")]
+    ClaimStore(#[from] hylla_settings::SettingsError),
+    /// The host clock reads before the Unix epoch, so no lease can be dated.
+    #[error("host clock is before the Unix epoch; claim leases cannot be dated")]
+    ClaimClock,
 }
 
 impl From<EnrichToolError> for rmcp::ErrorData {
@@ -124,6 +143,11 @@ impl From<EnrichToolError> for rmcp::ErrorData {
                     Some(serde_json::json!({ "hylla_error": "undeclared-kind" })),
                 )
             }
+            EnrichToolError::ClaimPolicyUndeclared => rmcp::ErrorData::internal_error(
+                msg,
+                Some(serde_json::json!({ "hylla_error": "claim-policy-undeclared" })),
+            ),
+            EnrichToolError::InvalidClaimCaller(_) => rmcp::ErrorData::invalid_params(msg, None),
             _ => rmcp::ErrorData::internal_error(msg, None),
         }
     }
@@ -213,6 +237,20 @@ const CONTEXT_UNAVAILABLE_ERROR: &str = "enrichment context unavailable";
 /// The fixed public error for readiness failures after authority resolution.
 /// It deliberately excludes plan, store, and node details.
 const READY_UNAVAILABLE_ERROR: &str = "enrichment ready unavailable";
+
+/// Another caller's live claim holds the node. Names neither the holder nor the
+/// lease: the refused caller needs only to take different work.
+const CLAIMED_BY_OTHER_REFUSAL: &str = "submission refused: another caller holds this node's claim; take other work from hylla_enrichment_ready";
+
+/// Wall-clock Unix epoch milliseconds: leases must outlive a restart, which a
+/// monotonic clock cannot.
+pub(crate) fn now_ms() -> Result<i64, EnrichToolError> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .ok_or(EnrichToolError::ClaimClock)
+}
 
 /// Maps an [`hylla_enrich::IneligibleReason`] to its stable wire tag.
 fn ineligible_reason_str(reason: hylla_enrich::IneligibleReason) -> &'static str {
@@ -326,6 +364,12 @@ pub struct SubmitSummaryParams {
     /// The batch of submissions — each is independently gated, so one
     /// rejection never affects its siblings.
     pub items: Vec<SummarySubmissionParam>,
+    /// The caller id the items were claimed under via `hylla_enrichment_ready`.
+    /// A node another caller holds is refused `claimed-by-other` unless the
+    /// declared claim policy allows foreign submission; an accepted item
+    /// releases its claim.
+    #[serde(default)]
+    pub caller_id: Option<String>,
 }
 
 /// One batch item's outcome, wire-shaped.
@@ -335,7 +379,8 @@ pub struct SubmitOutcomeDto {
     pub node_id: String,
     /// Whether the gate accepted this submission and the write landed.
     pub accepted: bool,
-    /// Why this item was rejected, if it was (`None` when `accepted`).
+    /// Why this item was rejected; on an accepted item, a failure that
+    /// followed the durable write (its claim release). `None` otherwise.
     pub error: Option<String>,
     /// The stable machine tag for this rejection, when the failure has one —
     /// `target-ineligible` or `retryable`. `None` where no typed tag exists
@@ -456,6 +501,26 @@ pub struct EnrichmentReadyParams {
     /// never exceed the pin (AC3).
     #[serde(default)]
     pub version_range: Option<String>,
+    /// Absent = read-only inspection of the whole frontier, claimed units
+    /// included. Present = take units for `caller_id` so no other caller is
+    /// offered them until submitted, released, or the declared lease lapses.
+    #[serde(default)]
+    pub claim: Option<ClaimRequestParam>,
+}
+
+/// A claim on the ready frontier.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimRequestParam {
+    /// Who holds the claimed units; submit with the same id.
+    pub caller_id: String,
+    /// How many units to claim now. `0` claims nothing, for a call that only
+    /// releases.
+    pub max_units: u32,
+    /// Node ids this caller gives back BEFORE claiming, so another caller may
+    /// take them.
+    #[serde(default)]
+    pub release: Vec<String>,
 }
 
 /// One dispatchable unit, wire-shaped.
@@ -468,14 +533,20 @@ pub struct ReadyUnitDto {
     /// itself is per-unit-dependency, not a global level counter (see
     /// `hylla_enrich::ReadyUnit`'s own doc).
     pub level: u32,
+    /// Unix epoch milliseconds this caller's claim lapses; `None` on a
+    /// read-only call.
+    pub claim_expires_at_ms: Option<i64>,
 }
 
 /// `hylla_enrichment_ready` output.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct EnrichmentReadyOutput {
-    /// The current dep-leveled ready frontier, recomputed live from state on
-    /// every call (never cached across writes).
+    /// Read-only: the whole live frontier. Claiming: only the units claimed by
+    /// this call, at most `max_units`.
     pub units: Vec<ReadyUnitDto>,
+    /// The `release` ids this caller actually held and gave back; ids it did
+    /// not hold are absent. `None` on a read-only call.
+    pub released: Option<Vec<String>>,
 }
 
 #[tool_router(router = enrich_tool_router, vis = "pub(crate)")]
@@ -502,7 +573,7 @@ impl HyllaServer {
     /// are not all summarized (SPEC §1.1.21).
     #[tool(
         name = "hylla_submit_summary",
-        description = "Writes a grounded summary; rejected if any CONTAINMENT child is unsummarized."
+        description = "Writes a grounded summary; rejected if any CONTAINMENT child is unsummarized, or if another caller_id holds the node's claim; an accepted write releases the claim."
     )]
     async fn hylla_submit_summary_tool(
         &self,
@@ -515,12 +586,11 @@ impl HyllaServer {
             .map_err(rmcp::ErrorData::from)
     }
 
-    /// Returns the current dep-leveled ready-queue frontier — nodes whose
-    /// containment children are all satisfied and may be summarized now
-    /// (SPEC §7.1).
+    /// Ready-NOW frontier (SPEC §7.1): per-node dependency predicate over
+    /// containment + imports, never a level batch.
     #[tool(
         name = "hylla_enrichment_ready",
-        description = "Returns the current dep-leveled ready-queue frontier for enrichment."
+        description = "Returns the nodes ready to summarize now: every containment child and every import target of each is already satisfied. With claim, takes up to max_units for caller_id under the declared lease; no other caller is offered them until submitted, released, or expired."
     )]
     async fn hylla_enrichment_ready_tool(
         &self,
@@ -677,9 +747,17 @@ impl HyllaServer {
         // artifact_ref move, so the per-item write-band gate below can hold every
         // summary's target band at/under it.
         let ceiling = bounded.at;
+        let claim_key = (
+            bounded.artifact_ref.artifact_id.to_string(),
+            bounded.artifact_ref.branch.to_string(),
+        );
         let scope = Scope::Artifact(bounded.artifact_ref);
         let adapter = StorageAdapter(self.storage());
         let policy = self.eligibility()?;
+        let caller = params
+            .caller_id
+            .map(hylla_settings::ClaimCaller::new)
+            .transpose()?;
 
         // Each request item is a complete pinned read → authorization →
         // context → CAS write cycle. Do not preflight a whole batch and write
@@ -805,6 +883,37 @@ impl HyllaServer {
                 continue;
             }
 
+            let claim_node = node_id.to_string();
+            match self
+                .held_by_another(&claim_key, &claim_node, caller.as_ref())
+                .await
+            {
+                Ok(false) => {}
+                Ok(true) => {
+                    outcomes.push(SubmitOutcomeDto::rejected_tag_only(
+                        supplied_node_id,
+                        CLAIMED_BY_OTHER_REFUSAL.to_string(),
+                        "claimed-by-other",
+                    ));
+                    continue;
+                }
+                Err(err @ EnrichToolError::ClaimPolicyUndeclared) => {
+                    outcomes.push(SubmitOutcomeDto::rejected_tag_only(
+                        supplied_node_id,
+                        err.to_string(),
+                        "claim-policy-undeclared",
+                    ));
+                    continue;
+                }
+                Err(err) => {
+                    outcomes.push(SubmitOutcomeDto::rejected(
+                        supplied_node_id,
+                        err.to_string(),
+                    ));
+                    continue;
+                }
+            }
+
             let submission = hylla_enrich::SummarySubmission {
                 node_id,
                 enrichment: hylla_model::Enrichment {
@@ -820,7 +929,22 @@ impl HyllaServer {
             match hylla_enrich::handlers::submit::submit_summary(&adapter, &scope, ctx, submission)
                 .await
             {
-                Ok(()) => outcomes.push(SubmitOutcomeDto::accepted(supplied_node_id)),
+                Ok(()) => {
+                    // The summary is durable whatever happens here, so a failed
+                    // release must not read as a refused write; it rides the
+                    // accepted outcome instead of vanishing.
+                    let mut accepted = SubmitOutcomeDto::accepted(supplied_node_id);
+                    if let Some(db) = self.settings.as_ref()
+                        && let Err(err) = db
+                            .enrichment_claim_release(&claim_key.0, &claim_key.1, &claim_node, None)
+                            .await
+                    {
+                        accepted.error = Some(format!(
+                            "summary written; its claim was not released and holds until the lease lapses: {err}"
+                        ));
+                    }
+                    outcomes.push(accepted);
+                }
                 Err(error) => outcomes.push(submit_handler_rejection(supplied_node_id, error)),
             }
         }
@@ -878,10 +1002,105 @@ impl HyllaServer {
                     .map(|id| id.to_string())
                     .collect(),
                 level: candidate.dispatch.level,
+                claim_expires_at_ms: None,
             })
-            .collect();
+            .collect::<Vec<_>>();
 
-        Ok(EnrichmentReadyOutput { units })
+        let Some(request) = params.claim else {
+            return Ok(EnrichmentReadyOutput {
+                units,
+                released: None,
+            });
+        };
+        self.claim_units(&bounded.artifact_ref, request, units)
+            .await
+    }
+
+    /// Releases then claims for one caller. Every unit is attempted in frontier
+    /// order until `max_units` are held; a unit a rival holds is skipped, never
+    /// waited on, so concurrent callers fan out across the frontier.
+    async fn claim_units(
+        &self,
+        artifact: &hylla_model::ArtifactRef,
+        request: ClaimRequestParam,
+        frontier: Vec<ReadyUnitDto>,
+    ) -> Result<EnrichmentReadyOutput, EnrichToolError> {
+        let caller = hylla_settings::ClaimCaller::new(request.caller_id)?;
+        let db = self
+            .settings
+            .as_ref()
+            .ok_or(EnrichToolError::ClaimStoreNotConfigured)?;
+        let policy = db
+            .enrichment_claim_policy()
+            .await?
+            .ok_or(EnrichToolError::ClaimPolicyUndeclared)?;
+        let (artifact_id, branch) = (artifact.artifact_id.as_str(), artifact.branch.as_str());
+
+        let mut released = Vec::new();
+        for raw in request.release {
+            let node_id = super::search::parse_node_id(raw.clone()).to_string();
+            if db
+                .enrichment_claim_release(artifact_id, branch, &node_id, Some(&caller))
+                .await?
+            {
+                released.push(raw);
+            }
+        }
+
+        let now = now_ms()?;
+        let wanted = usize::try_from(request.max_units).unwrap_or(usize::MAX);
+        let mut units = Vec::new();
+        for mut unit in frontier {
+            if units.len() >= wanted {
+                break;
+            }
+            if let Some(expires) = db
+                .enrichment_claim_unit(
+                    artifact_id,
+                    branch,
+                    &caller,
+                    &unit.node_ids,
+                    now,
+                    policy.lease_ms,
+                )
+                .await?
+            {
+                unit.claim_expires_at_ms = Some(expires);
+                units.push(unit);
+            }
+        }
+        Ok(EnrichmentReadyOutput {
+            units,
+            released: Some(released),
+        })
+    }
+
+    /// Whether a live claim by someone other than `caller` forbids this submit.
+    /// No store wired means no claim can exist; the policy is read only when a
+    /// foreign claim is found, so an unclaimed submit never needs one.
+    async fn held_by_another(
+        &self,
+        (artifact_id, branch): &(String, String),
+        node_id: &str,
+        caller: Option<&hylla_settings::ClaimCaller>,
+    ) -> Result<bool, EnrichToolError> {
+        let Some(db) = self.settings.as_ref() else {
+            return Ok(false);
+        };
+        let Some(holder) = db
+            .enrichment_claim_holder(artifact_id, branch, node_id, now_ms()?)
+            .await?
+        else {
+            return Ok(false);
+        };
+        if caller.is_some_and(|c| c.as_str() == holder.caller) {
+            return Ok(false);
+        }
+        let policy = db
+            .enrichment_claim_policy()
+            .await?
+            .ok_or(EnrichToolError::ClaimPolicyUndeclared)?;
+        Ok(!policy.foreign_submit)
     }
 }
 
@@ -898,6 +1117,46 @@ mod tests {
 
     use super::*;
     use crate::ScopeBinding;
+
+    /// Agents read the rendered docs, so the wire description and the registry
+    /// summary behind `generate_docs` must be one string for every enrich tool.
+    #[test]
+    fn enrich_tool_descriptions_match_registry_summaries() {
+        for tool in HyllaServer::enrich_tool_router().list_all() {
+            let spec = crate::registry::find(tool.name.as_ref())
+                .unwrap_or_else(|| panic!("enrich tool {} absent from registry", tool.name));
+            assert_eq!(
+                tool.description.as_deref().unwrap_or_default(),
+                spec.summary,
+                "wire description for {} drifts from registry summary",
+                tool.name
+            );
+        }
+    }
+
+    /// The frontier waits on containment AND imports (`handlers/ready.rs`),
+    /// and levels never schedule; a doc naming only children, or promising
+    /// level batches, sends an agent after the wrong blocker.
+    #[test]
+    fn enrichment_ready_doc_names_both_dependency_kinds_and_no_levels() {
+        let spec = crate::registry::find("hylla_enrichment_ready").expect("registered");
+        for needle in ["containment", "import"] {
+            assert!(
+                spec.summary.contains(needle),
+                "summary omits {needle}: {}",
+                spec.summary
+            );
+        }
+        assert!(
+            !spec.summary.contains("level"),
+            "summary implies level scheduling: {}",
+            spec.summary
+        );
+        assert!(
+            crate::view::generate_docs().contains(spec.summary),
+            "generated docs do not carry the ready summary"
+        );
+    }
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/mcp-enrich-fixture", "main").unwrap()
@@ -964,6 +1223,7 @@ mod tests {
             branch: artifact.branch.to_string(),
             version_pin: pin.into(),
             version_range: None,
+            claim: None,
         }
     }
 
@@ -1049,6 +1309,7 @@ mod tests {
         .await;
 
         let submission = |node_id: String| SubmitSummaryParams {
+            caller_id: None,
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
             items: vec![SummarySubmissionParam {
@@ -1106,6 +1367,7 @@ mod tests {
 
         let out = server
             .run_submit_summary(SubmitSummaryParams {
+                caller_id: None,
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 items: vec![SummarySubmissionParam {
@@ -1163,6 +1425,7 @@ mod tests {
 
         let err = server
             .run_submit_summary(SubmitSummaryParams {
+                caller_id: None,
                 artifact_id: artifact_b.artifact_id.to_string(),
                 branch: artifact_b.branch.to_string(),
                 items: vec![SummarySubmissionParam {
@@ -1231,6 +1494,7 @@ mod tests {
 
         let out = server
             .run_submit_summary(SubmitSummaryParams {
+                caller_id: None,
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 items: vec![SummarySubmissionParam {
@@ -1270,6 +1534,7 @@ mod tests {
         let prose = "This function validates the incoming request payload.";
         server
             .run_submit_summary(SubmitSummaryParams {
+                caller_id: None,
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 items: vec![SummarySubmissionParam {
@@ -1324,6 +1589,7 @@ mod tests {
 
         let submitted = server
             .run_submit_summary(SubmitSummaryParams {
+                caller_id: None,
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 items: vec![SummarySubmissionParam {
@@ -1451,6 +1717,7 @@ mod tests {
 
         let submitted = server
             .run_submit_summary(SubmitSummaryParams {
+                caller_id: None,
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 items: vec![SummarySubmissionParam {
@@ -1651,6 +1918,7 @@ mod tests {
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
         let out = server
             .run_submit_summary(SubmitSummaryParams {
+                caller_id: None,
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 items: vec![SummarySubmissionParam {
@@ -1771,6 +2039,7 @@ mod tests {
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
         let out = server
             .run_submit_summary(SubmitSummaryParams {
+                caller_id: None,
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 items: vec![SummarySubmissionParam {
@@ -1849,6 +2118,7 @@ mod tests {
             algo_version: "v1".into(),
         };
         let call = |items: Vec<SummarySubmissionParam>| SubmitSummaryParams {
+            caller_id: None,
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
             items,
@@ -1951,6 +2221,7 @@ mod tests {
 
         let out = server
             .run_submit_summary(SubmitSummaryParams {
+                caller_id: None,
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 items: vec![
@@ -2053,6 +2324,7 @@ mod tests {
         };
         let out = server
             .run_submit_summary(SubmitSummaryParams {
+                caller_id: None,
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 items: vec![
@@ -2465,5 +2737,357 @@ mod tests {
                 crate::McpError::AuthorityMissing { .. }
             ))
         ));
+    }
+
+    /// Claims over a real libsql corpus and a real on-disk `settings.db`, each
+    /// server holding its OWN settings handle as a separate process would.
+    mod claims {
+        use std::collections::HashSet;
+        use std::num::NonZeroU64;
+        use std::time::Duration;
+
+        use hylla_settings::{EnrichmentClaimPolicy, SettingsDb};
+        use pretty_assertions::assert_eq;
+
+        use super::*;
+
+        struct World {
+            _dir: tempfile::TempDir,
+            path: camino::Utf8PathBuf,
+            storage: Arc<LibsqlStorage>,
+            artifact: ArtifactRef,
+            leaves: Vec<String>,
+        }
+
+        fn policy(lease_ms: u64, foreign_submit: bool) -> EnrichmentClaimPolicy {
+            EnrichmentClaimPolicy {
+                lease_ms: NonZeroU64::new(lease_ms).expect("non-zero lease"),
+                foreign_submit,
+            }
+        }
+
+        async fn world(leaves: usize, lease_ms: u64) -> World {
+            let artifact = artifact();
+            let nodes: Vec<ModelNode> = (0..leaves)
+                .map(|i| node(&artifact, &format!("leaf{i}"), "code.Function"))
+                .collect();
+            let ids = nodes.iter().map(|n| n.core.id.to_string()).collect();
+            let storage = LibsqlStorage::open_in_memory().await.expect("open");
+            storage.ensure_schema().await.expect("ensure_schema");
+            storage
+                .apply(ChangeSet {
+                    scope: Scope::Artifact(artifact.clone()),
+                    evict_file_paths: Vec::new(),
+                    nodes,
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("apply");
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path =
+                camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+            let w = World {
+                _dir: dir,
+                path,
+                storage: Arc::new(storage),
+                artifact,
+                leaves: ids,
+            };
+            w.settings()
+                .await
+                .enrichment_claim_policy_set(&policy(lease_ms, false))
+                .await
+                .expect("declare policy");
+            w
+        }
+
+        impl World {
+            async fn settings(&self) -> SettingsDb {
+                SettingsDb::open(&self.path).await.expect("open settings")
+            }
+
+            async fn server(&self) -> HyllaServer {
+                HyllaServer::new(ScopeBinding::unrestricted(), self.storage.clone())
+                    .with_settings(self.settings().await)
+            }
+
+            fn claim(
+                &self,
+                caller: &str,
+                max_units: u32,
+                release: &[&str],
+            ) -> EnrichmentReadyParams {
+                EnrichmentReadyParams {
+                    claim: Some(ClaimRequestParam {
+                        caller_id: caller.into(),
+                        max_units,
+                        release: release.iter().map(|s| (*s).to_owned()).collect(),
+                    }),
+                    ..ready_params(&self.artifact, "@LATEST")
+                }
+            }
+
+            fn submit(&self, caller: Option<&str>, node_id: &str) -> SubmitSummaryParams {
+                SubmitSummaryParams {
+                    artifact_id: self.artifact.artifact_id.to_string(),
+                    branch: self.artifact.branch.to_string(),
+                    items: vec![SummarySubmissionParam {
+                        node_id: node_id.into(),
+                        summary: "a grounded summary of this node".into(),
+                        algo_provenance: "summarize@0.1.0".into(),
+                        algo_version: "v1".into(),
+                    }],
+                    caller_id: caller.map(Into::into),
+                }
+            }
+
+            async fn holder(&self, node_id: &str) -> Option<String> {
+                self.settings()
+                    .await
+                    .enrichment_claim_holder(
+                        self.artifact.artifact_id.as_str(),
+                        self.artifact.branch.as_str(),
+                        node_id,
+                        super::super::now_ms().expect("clock"),
+                    )
+                    .await
+                    .expect("holder")
+                    .map(|c| c.caller)
+            }
+        }
+
+        fn ids(out: &EnrichmentReadyOutput) -> Vec<String> {
+            out.units.iter().flat_map(|u| u.node_ids.clone()).collect()
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn two_concurrent_ready_calls_never_share_a_unit() {
+            let w = world(24, 600_000).await;
+            let (a, b) = (w.server().await, w.server().await);
+            let pa = w.claim("agent-a", 24, &[]);
+            let pb = w.claim("agent-b", 24, &[]);
+            let ta = tokio::spawn(async move { a.run_enrichment_ready(pa).await });
+            let tb = tokio::spawn(async move { b.run_enrichment_ready(pb).await });
+            let (ra, rb) = tokio::join!(ta, tb);
+            let (ra, rb) = (
+                ra.expect("join a").expect("a"),
+                rb.expect("join b").expect("b"),
+            );
+
+            let (ia, ib) = (ids(&ra), ids(&rb));
+            let a_set: HashSet<&String> = ia.iter().collect();
+            assert!(
+                ib.iter().all(|id| !a_set.contains(id)),
+                "a unit went to both callers: a={ia:?} b={ib:?}"
+            );
+            let mut all: Vec<String> = ia.iter().chain(&ib).cloned().collect();
+            all.sort();
+            let mut expected = w.leaves.clone();
+            expected.sort();
+            assert_eq!(all, expected, "every ready unit claimed exactly once");
+            assert!(
+                ra.units
+                    .iter()
+                    .chain(&rb.units)
+                    .all(|u| u.claim_expires_at_ms.is_some())
+            );
+
+            let inspect = w
+                .server()
+                .await
+                .run_enrichment_ready(ready_params(&w.artifact, "@LATEST"))
+                .await
+                .expect("inspect");
+            assert_eq!(
+                ids(&inspect).len(),
+                24,
+                "the read-only feed still shows claimed units"
+            );
+            assert_eq!(inspect.released, None);
+        }
+
+        #[tokio::test]
+        async fn an_expired_lease_is_offered_again() {
+            let w = world(1, 100).await;
+            let (a, b) = (w.server().await, w.server().await);
+            let got = a
+                .run_enrichment_ready(w.claim("a", 1, &[]))
+                .await
+                .expect("a");
+            assert_eq!(ids(&got), w.leaves);
+            let refused = b
+                .run_enrichment_ready(w.claim("b", 1, &[]))
+                .await
+                .expect("b");
+            assert!(ids(&refused).is_empty(), "a live claim is never re-offered");
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let reoffered = b
+                .run_enrichment_ready(w.claim("b", 1, &[]))
+                .await
+                .expect("b");
+            assert_eq!(ids(&reoffered), w.leaves);
+        }
+
+        #[tokio::test]
+        async fn an_accepted_submit_releases_the_claim() {
+            let w = world(1, 600_000).await;
+            let a = w.server().await;
+            a.run_enrichment_ready(w.claim("a", 1, &[]))
+                .await
+                .expect("claim");
+            assert_eq!(w.holder(&w.leaves[0]).await.as_deref(), Some("a"));
+            let out = a
+                .run_submit_summary(w.submit(Some("a"), &w.leaves[0]))
+                .await
+                .expect("submit");
+            assert!(out.outcomes[0].accepted, "{:?}", out.outcomes[0]);
+            assert_eq!(w.holder(&w.leaves[0]).await, None);
+        }
+
+        #[tokio::test]
+        async fn a_restart_keeps_live_claims_and_re_offers_lapsed_ones() {
+            let w = world(2, 100).await;
+            let first = w
+                .server()
+                .await
+                .run_enrichment_ready(w.claim("a", 1, &[]))
+                .await
+                .expect("short claim");
+            w.settings()
+                .await
+                .enrichment_claim_policy_set(&policy(600_000, false))
+                .await
+                .expect("lengthen lease");
+            // A second caller: the first would renew its own claim instead.
+            let second = w
+                .server()
+                .await
+                .run_enrichment_ready(w.claim("a2", 1, &[]))
+                .await
+                .expect("long claim");
+            assert_eq!(ids(&first).len(), 1);
+            assert_eq!(ids(&second).len(), 1);
+            assert_ne!(ids(&first), ids(&second));
+            tokio::time::sleep(Duration::from_millis(250)).await;
+
+            let restarted = w.server().await;
+            let got = restarted
+                .run_enrichment_ready(w.claim("b", 2, &[]))
+                .await
+                .expect("after restart");
+            assert_eq!(
+                ids(&got),
+                ids(&first),
+                "only the lapsed claim is re-offered"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_held_node_refuses_another_callers_submit_unless_declared() {
+            let w = world(1, 600_000).await;
+            let (a, b) = (w.server().await, w.server().await);
+            a.run_enrichment_ready(w.claim("a", 1, &[]))
+                .await
+                .expect("claim");
+
+            for caller in [Some("b"), None] {
+                let out = b
+                    .run_submit_summary(w.submit(caller, &w.leaves[0]))
+                    .await
+                    .expect("submit");
+                assert!(!out.outcomes[0].accepted, "{caller:?} wrote a held node");
+                assert_eq!(
+                    out.outcomes[0].hylla_error.as_deref(),
+                    Some("claimed-by-other")
+                );
+            }
+            assert_eq!(w.holder(&w.leaves[0]).await.as_deref(), Some("a"));
+
+            w.settings()
+                .await
+                .enrichment_claim_policy_set(&policy(600_000, true))
+                .await
+                .expect("allow foreign submit");
+            let out = b
+                .run_submit_summary(w.submit(Some("b"), &w.leaves[0]))
+                .await
+                .expect("submit");
+            assert!(out.outcomes[0].accepted, "{:?}", out.outcomes[0]);
+            assert_eq!(w.holder(&w.leaves[0]).await, None);
+        }
+
+        #[tokio::test]
+        async fn an_explicit_release_hands_the_unit_to_the_next_caller() {
+            let w = world(1, 600_000).await;
+            let (a, b) = (w.server().await, w.server().await);
+            a.run_enrichment_ready(w.claim("a", 1, &[]))
+                .await
+                .expect("claim");
+            let leaf = w.leaves[0].as_str();
+
+            let not_mine = b
+                .run_enrichment_ready(w.claim("b", 0, &[leaf]))
+                .await
+                .expect("b release");
+            assert_eq!(not_mine.released, Some(Vec::new()), "b never held it");
+            assert_eq!(w.holder(leaf).await.as_deref(), Some("a"));
+
+            let released = a
+                .run_enrichment_ready(w.claim("a", 0, &[leaf]))
+                .await
+                .expect("a release");
+            assert!(released.units.is_empty());
+            assert_eq!(released.released, Some(vec![leaf.to_owned()]));
+
+            let got = b
+                .run_enrichment_ready(w.claim("b", 1, &[]))
+                .await
+                .expect("b");
+            assert_eq!(ids(&got), w.leaves);
+        }
+
+        #[tokio::test]
+        async fn claiming_refuses_loudly_without_a_store_a_policy_or_a_caller() {
+            let w = world(1, 600_000).await;
+
+            let unwired = HyllaServer::new(ScopeBinding::unrestricted(), w.storage.clone());
+            let err = unwired
+                .run_enrichment_ready(w.claim("a", 1, &[]))
+                .await
+                .expect_err("no settings store");
+            assert!(
+                matches!(err, EnrichToolError::ClaimStoreNotConfigured),
+                "{err:?}"
+            );
+
+            let server = w.server().await;
+            let err = server
+                .run_enrichment_ready(w.claim(" ", 1, &[]))
+                .await
+                .expect_err("blank caller");
+            assert!(
+                matches!(err, EnrichToolError::InvalidClaimCaller(_)),
+                "{err:?}"
+            );
+
+            w.settings()
+                .await
+                .setting_delete(hylla_settings::ENRICHMENT_CLAIM_POLICY_KEY)
+                .await
+                .expect("remove policy");
+            let err = server
+                .run_enrichment_ready(w.claim("a", 1, &[]))
+                .await
+                .expect_err("no declared policy");
+            assert!(
+                matches!(err, EnrichToolError::ClaimPolicyUndeclared),
+                "{err:?}"
+            );
+            assert!(
+                err.to_string()
+                    .contains(hylla_settings::ENRICHMENT_CLAIM_POLICY_KEY),
+                "the refusal names the key to declare: {err}"
+            );
+        }
     }
 }
