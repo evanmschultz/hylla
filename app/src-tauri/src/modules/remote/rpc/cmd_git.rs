@@ -117,33 +117,28 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::net::SocketAddr;
     use std::path::Path;
     use std::process::Command;
     use std::time::Duration;
 
-    use futures_util::{SinkExt, StreamExt};
     use hylla_config::{Cascade, Layer};
     use serde_json::{json, Value};
     use tauri::test::MockRuntime;
     use tauri::{AppHandle, Manager};
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-    use tokio_tungstenite::tungstenite::Message as WsMessage;
-    use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
     use super::super::frames::{DesktopFrame, PhoneFrame};
     use super::super::{Allowlist, Table};
     use crate::modules::fs::to_canon;
     use crate::modules::git::commands as desktop;
     use crate::modules::git::types::DiscardEntry;
-    use crate::modules::remote::{mock_app_handle, start_if_declared, RemoteAuth};
+    use crate::modules::remote::mock_app_handle;
+    use crate::modules::remote::testing::{self, Served};
     use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
-    type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+    type Ws = testing::Phone;
     type Answer = Result<Value, String>;
 
     const ORIGIN: &str = "tauri://localhost";
-    const SECRET: [u8; 32] = [7; 32];
     /// Commit ids hash their dates, so twin repos agree only under fixed ones.
     const DATE: &str = "2026-01-02T03:04:05+00:00";
     const COMMANDS: &str = "git_resolve_repo,git_panel_snapshot,git_status,git_diff,\
@@ -172,22 +167,8 @@ mod tests {
         cascade
     }
 
-    async fn phone(addr: SocketAddr) -> Ws {
-        let mut request = format!("ws://{addr}/rpc")
-            .into_client_request()
-            .expect("a client request");
-        request
-            .headers_mut()
-            .insert("Origin", ORIGIN.parse().expect("an origin"));
-        let (mut ws, _) = tokio_tungstenite::connect_async(request)
-            .await
-            .expect("the upgrade");
-        let mut auth = vec![0x01, 0x01];
-        auth.extend(SECRET.iter().flat_map(|b| format!("{b:02x}").into_bytes()));
-        ws.send(WsMessage::Binary(auth.into()))
-            .await
-            .expect("the AUTH frame");
-        ws
+    async fn phone(server: &Served) -> Ws {
+        Ws::pair(server, super::super::PATH).await
     }
 
     async fn call(ws: &mut Ws, id: u32, cmd: &str, args: Value) -> Result<Value, String> {
@@ -199,13 +180,9 @@ mod tests {
             cmd: cmd.to_owned(),
             args,
         };
-        ws.send(WsMessage::Binary(
-            frame.encode().expect("the CALL encodes").into(),
-        ))
-        .await
-        .expect("the CALL is sent");
-        match tokio::time::timeout(Duration::from_secs(30), ws.next()).await {
-            Ok(Some(Ok(WsMessage::Binary(b)))) => match DesktopFrame::decode(&b) {
+        ws.send(&frame.encode().expect("the CALL encodes")).await;
+        match tokio::time::timeout(Duration::from_secs(30), ws.recv()).await {
+            Ok(Ok(b)) => match DesktopFrame::decode(&b) {
                 Ok(DesktopFrame::OkJson { id: got, value }) if got == id => Ok(value),
                 Ok(DesktopFrame::Error { id: got, message }) if got == id => Err(message),
                 other => panic!("{cmd}: unexpected answer {other:?}"),
@@ -286,11 +263,11 @@ mod tests {
         registry.authorize(&base_direct).expect("authorize");
         app.manage(registry);
         let handle: AppHandle<MockRuntime> = app.handle().clone();
-        let server = start_if_declared(&declaration(), RemoteAuth::from_bytes(SECRET), &handle)
+        let server = testing::serve(&declaration(), &handle)
             .await
             .expect("a whole declaration starts")
             .expect("a declared bind yields a server");
-        let mut ws = phone(server.addr()).await;
+        let mut ws = phone(&server).await;
 
         let local = || Some(WorkspaceEnv::Local);
         let mut id = 0;

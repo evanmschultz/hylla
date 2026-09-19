@@ -70,6 +70,26 @@ impl fmt::Display for LinkStoreError {
     }
 }
 
+impl LinkStoreError {
+    /// On-disk or OS state rather than the declaration: the app still launches
+    /// so the operator can repair it from inside.
+    pub fn is_state(&self) -> bool {
+        match self {
+            Self::Io { .. }
+            | Self::Corrupt { .. }
+            | Self::Random(_)
+            | Self::Key(_)
+            | Self::NoOffer
+            | Self::OfferExpired
+            | Self::SecretMismatch
+            | Self::UnknownDevice(_) => true,
+            Self::Config(_) | Self::MissingTtl(_) | Self::ZeroTtl(_) | Self::TtlOutOfRange(_) => {
+                false
+            }
+        }
+    }
+}
+
 impl std::error::Error for LinkStoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
@@ -188,20 +208,36 @@ impl LinkStore {
         Self::load_or_create_at(dirs.root.path.as_std_path(), ttls)
     }
 
+    /// A new desktop key with no offer and no phones, written over whatever the
+    /// file held, unreadable or not: rotation for a store that cannot load.
+    pub fn replace(cascade: &Cascade) -> Result<Self, LinkStoreError> {
+        let ttls = LinkTtls {
+            offer: required_ttl(cascade, PAIRING_TTL_KEY)?,
+            device: required_ttl(cascade, DEVICE_TTL_KEY)?,
+        };
+        let dirs =
+            hylla_config::resolve_data_dirs(cascade, None).map_err(LinkStoreError::Config)?;
+        Self::replace_at(dirs.root.path.as_std_path(), ttls)
+    }
+
+    pub fn replace_at(dir: &Path, ttls: LinkTtls) -> Result<Self, LinkStoreError> {
+        let store = Self {
+            path: dir.join(LINK_FILE),
+            ttls,
+            keypair: StaticKeypair::generate().map_err(LinkStoreError::Key)?,
+            offer: None,
+            devices: Vec::new(),
+        };
+        store.persist(store.keypair.private(), None, &store.devices)?;
+        Ok(store)
+    }
+
     pub fn load_or_create_at(dir: &Path, ttls: LinkTtls) -> Result<Self, LinkStoreError> {
         let path = dir.join(LINK_FILE);
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let store = Self {
-                    path,
-                    ttls,
-                    keypair: StaticKeypair::generate().map_err(LinkStoreError::Key)?,
-                    offer: None,
-                    devices: Vec::new(),
-                };
-                store.persist(store.keypair.private(), None, &store.devices)?;
-                return Ok(store);
+                return Self::replace_at(dir, ttls);
             }
             Err(e) => return Err(LinkStoreError::Io { path, source: e }),
         };

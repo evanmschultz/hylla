@@ -338,31 +338,26 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
 #[cfg(all(test, unix))]
 mod tests {
     use std::cell::RefCell;
-    use std::net::SocketAddr;
     use std::sync::Mutex;
     use std::time::Duration;
 
-    use futures_util::{SinkExt, StreamExt};
     use hylla_config::{Cascade, Layer};
     use serde_json::{json, Value};
     use tauri::ipc::{CallbackFn, InvokeBody};
     use tauri::test::MockRuntime;
     use tauri::webview::InvokeRequest;
     use tauri::WebviewWindow;
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-    use tokio_tungstenite::tungstenite::Message as WsMessage;
-    use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
     use super::super::frames::{DesktopFrame, PhoneFrame};
     use super::super::{Allowlist, Table};
-    use crate::modules::remote::{mock_app_handle, start_if_declared, RemoteAuth};
+    use crate::modules::remote::mock_app_handle;
+    use crate::modules::remote::testing::{self, Served};
     use crate::modules::{agent, history, lsp, pty, shell, theme, workspace};
 
-    type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+    type Ws = testing::Phone;
     type Outcome = Result<Value, String>;
 
     const ORIGIN: &str = "tauri://localhost";
-    const SECRET: [u8; 32] = [7; 32];
 
     /// This group as the plan assigns it; the guard reads this list, never the
     /// arms, so a missing arm cannot hide by also being missing here.
@@ -431,26 +426,8 @@ mod tests {
         );
     }
 
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
-    }
-
-    async fn phone(addr: SocketAddr) -> Ws {
-        let mut request = format!("ws://{addr}/rpc")
-            .into_client_request()
-            .expect("a client request");
-        request
-            .headers_mut()
-            .insert("Origin", ORIGIN.parse().expect("an origin"));
-        let (mut ws, _) = tokio_tungstenite::connect_async(request)
-            .await
-            .expect("the upgrade");
-        let mut auth = vec![0x01, 0x01];
-        auth.extend_from_slice(hex(&SECRET).as_bytes());
-        ws.send(WsMessage::Binary(auth.into()))
-            .await
-            .expect("the AUTH frame");
-        ws
+    async fn phone(server: &Served) -> Ws {
+        Ws::pair(server, super::super::PATH).await
     }
 
     async fn exchange(ws: &mut Ws, frame: PhoneFrame) -> Outcome {
@@ -458,11 +435,9 @@ mod tests {
             PhoneFrame::Call { id, .. } | PhoneFrame::CallRaw { id, .. } => *id,
         };
         let bytes = frame.encode().expect("the CALL encodes");
-        ws.send(WsMessage::Binary(bytes.into()))
-            .await
-            .expect("the CALL is sent");
-        let answer = tokio::time::timeout(Duration::from_secs(30), ws.next()).await;
-        let Ok(Some(Ok(WsMessage::Binary(b)))) = answer else {
+        ws.send(&bytes).await;
+        let answer = tokio::time::timeout(Duration::from_secs(30), ws.recv()).await;
+        let Ok(Ok(b)) = answer else {
             return Err(format!("no answer frame: {answer:?}"));
         };
         match DesktopFrame::decode(&b) {
@@ -633,14 +608,10 @@ mod tests {
             .map(|(k, v)| (k.to_owned(), v)),
         ));
         let server = rt
-            .block_on(start_if_declared(
-                &declaration,
-                RemoteAuth::from_bytes(SECRET),
-                app.handle(),
-            ))
+            .block_on(testing::serve(&declaration, app.handle()))
             .expect("the declaration starts")
             .expect("a declared bind yields a server");
-        let ws = rt.block_on(phone(server.addr()));
+        let ws = rt.block_on(phone(&server));
         let mut phone = Phone { rt, ws, next_id: 0 };
 
         // (label, over RPC, direct) for every pair that must be equal.

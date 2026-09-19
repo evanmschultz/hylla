@@ -1,0 +1,122 @@
+//! An admitted connection: every app frame travels sealed, fragmented and
+//! reassembled by the record codec. The WebSocket close is a bare 1000; the
+//! real code and reason ride inside a sealed CLOSE record.
+
+use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use futures_util::SinkExt;
+use hylla_remote_link::handshake::Session;
+use hylla_remote_link::record::{Inbound, RecordCodec};
+
+use super::auth::AUTH_TIMEOUT;
+use super::server::MAX_WRITE_BUFFER;
+
+const BARE_NORMAL: u16 = 1000;
+
+pub(super) enum Incoming {
+    Frame(Vec<u8>),
+    /// A text message: the link carries only sealed binary records.
+    Unsupported,
+    /// The phone closed, sealed or bare; [`SealedSocket::finish`] completes
+    /// the closing handshake.
+    Closed,
+    /// Transport error, end of stream, or a record that failed to open.
+    Gone,
+}
+
+/// The connection is over; nothing more reaches the phone.
+#[derive(Debug)]
+pub(super) struct LinkDown;
+
+pub(super) struct SealedSocket {
+    socket: WebSocket,
+    codec: RecordCodec,
+    saw_bare_close: bool,
+}
+
+impl SealedSocket {
+    /// Both ends bound one reassembled frame by `MAX_WRITE_BUFFER`, so the
+    /// largest frame the desktop may send is also the largest it accepts.
+    pub(super) fn new(socket: WebSocket, session: Session) -> Self {
+        Self {
+            socket,
+            codec: RecordCodec::new(session, MAX_WRITE_BUFFER),
+            saw_bare_close: false,
+        }
+    }
+
+    /// Cancel-safe: the only await is the socket read, and a partial frame
+    /// waits in the codec, not here.
+    pub(super) async fn recv(&mut self) -> Incoming {
+        loop {
+            let record = match self.socket.recv().await {
+                Some(Ok(Message::Binary(record))) => record,
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                Some(Ok(Message::Text(_))) => return Incoming::Unsupported,
+                Some(Ok(Message::Close(_))) => {
+                    self.saw_bare_close = true;
+                    return Incoming::Closed;
+                }
+                Some(Err(_)) | None => return Incoming::Gone,
+            };
+            match self.codec.open(&record) {
+                Ok(None) => {}
+                Ok(Some(Inbound::Frame(frame))) => return Incoming::Frame(frame),
+                Ok(Some(Inbound::Close { .. })) => return Incoming::Closed,
+                Err(e) => {
+                    log::debug!("remote link: a record did not open: {e}");
+                    return Incoming::Gone;
+                }
+            }
+        }
+    }
+
+    /// NOT cancel-safe for a frame of several records: a caller that cancels
+    /// it must end the connection, as every caller does.
+    pub(super) async fn send(&mut self, frame: &[u8]) -> Result<(), LinkDown> {
+        let records = self.codec.seal_frame(frame).map_err(|e| {
+            log::debug!("remote link: a frame did not seal: {e}");
+            LinkDown
+        })?;
+        for record in records {
+            self.socket
+                .send(Message::Binary(record.into()))
+                .await
+                .map_err(|_| LinkDown)?;
+        }
+        Ok(())
+    }
+
+    /// The sealed CLOSE, then the bare 1000.
+    pub(super) async fn close(mut self, (code, reason): (u16, &str)) {
+        match self.codec.seal_close(code, reason) {
+            // A peer that already hung up has nothing left to be told.
+            Ok(record) => {
+                let _ = self.socket.send(Message::Binary(record.into())).await;
+            }
+            Err(e) => log::debug!("remote link: the close did not seal: {e}"),
+        }
+        let bare = Message::Close(Some(CloseFrame {
+            code: BARE_NORMAL,
+            reason: "".into(),
+        }));
+        let _ = self.socket.send(bare).await;
+    }
+
+    /// After the phone's close: waits for its bare close if only the sealed
+    /// one came, bounded, then flushes the reply so its handshake completes.
+    pub(super) async fn finish(mut self) {
+        if !self.saw_bare_close {
+            let drain = async {
+                while let Some(Ok(message)) = self.socket.recv().await {
+                    if matches!(message, Message::Close(_)) {
+                        break;
+                    }
+                }
+            };
+            // A phone that never sends its bare close is dropped at the bound.
+            let _ = tokio::time::timeout(AUTH_TIMEOUT, drain).await;
+        }
+        // The peer asked to close; a failure here means it already has.
+        let _ = SinkExt::close(&mut self.socket).await;
+    }
+}

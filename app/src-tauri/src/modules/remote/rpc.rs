@@ -23,7 +23,7 @@ use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::Response;
@@ -32,14 +32,18 @@ use hylla_config::Cascade;
 use serde_json::{Map, Value};
 use tauri::{AppHandle, Runtime};
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::{mpsc, watch, Notify, Semaphore};
+use tokio::sync::{mpsc, Notify, Semaphore};
 use tokio::task::JoinSet;
 
 use super::auth::{CLOSE_REJECTED, REJECTED_REASON};
-use super::server::{upgrade, RemoteError, Shared};
+use super::link::{Incoming, SealedSocket};
+use super::server::{upgrade, RemoteError, Revocation, Shared};
 use super::share::{next_connection, positive, SessionLimits};
-use super::terminal::{close, finish_close, revoked};
 use frames::{DesktopFrame, FrameError, PhoneFrame};
+
+/// Bound into the handshake prologue, so a hello for one endpoint never admits
+/// on another.
+pub(super) const PATH: &str = "/rpc";
 
 /// Commands a paired phone may invoke: exact names, or `prefix|*` for every
 /// command of one plugin. Required once a bind is declared.
@@ -51,7 +55,7 @@ pub const OUTBOUND_FRAMES_KEY: &str = "remote_terminal.outbound_frames";
 /// declared.
 pub const CONCURRENT_CALLS_KEY: &str = "remote_terminal.concurrent_calls";
 
-// Post-auth closes: the client has proven the token, so each may say what it is.
+// Post-admission closes travel sealed to a proven phone, so each may say what it is.
 const CLOSE_REVOKED: (u16, &str) = (CLOSE_REJECTED, REJECTED_REASON);
 const CLOSE_UNSUPPORTED: (u16, &str) = (1003, "unsupported");
 const CLOSE_INVALID_FRAME: (u16, &str) = (1007, "invalid_frame");
@@ -358,17 +362,14 @@ pub(super) async fn handle(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    upgrade(shared, &headers, ws, |socket, shared, epoch| {
-        serve(socket, shared.rpc.clone(), epoch)
+    upgrade(shared, &headers, ws, PATH, |socket, shared, revocation| {
+        serve(socket, shared.rpc.clone(), revocation)
     })
 }
 
-/// `epoch` must have been subscribed while the admitting secret was current,
-/// so a re-key between admission and here still ends the connection.
-///
 /// Each call runs as its own task and answers by id when it finishes. Every
 /// return drops `calls`, which aborts whatever is still running.
-async fn serve(mut socket: WebSocket, rpc: Arc<Dispatcher>, mut epoch: watch::Receiver<u64>) {
+async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: Revocation) {
     let (out, mut queued) = Outbound::new(rpc.limits.outbound_frames);
     let mut calls = JoinSet::new();
     loop {
@@ -380,24 +381,24 @@ async fn serve(mut socket: WebSocket, rpc: Arc<Dispatcher>, mut epoch: watch::Re
                 Some(bytes) = queued.recv() => Step::Send(bytes),
                 Some(finished) = calls.join_next() => Step::Finished(finished),
                 // Past the limit the phone's next frame waits unread.
-                frame = socket.recv(), if admit => Step::Received(frame),
+                incoming = socket.recv(), if admit => Step::Received(incoming),
             }
         };
         let step = tokio::select! {
             biased;
-            () = revoked(&mut epoch) => return close(&mut socket, CLOSE_REVOKED).await,
-            reason = out.ended() => return close(&mut socket, reason).await,
+            () = revocation.revoked() => return socket.close(CLOSE_REVOKED).await,
+            reason = out.ended() => return socket.close(reason).await,
             step = traffic => step,
         };
-        let frame = match step {
+        let incoming = match step {
             Step::Send(bytes) => {
                 // A phone that stops reading stalls this send; revocation and
                 // a full queue must still end the connection meanwhile.
                 let sent = tokio::select! {
                     biased;
-                    () = revoked(&mut epoch) => return,
+                    () = revocation.revoked() => return,
                     _ = out.ended() => return,
-                    sent = socket.send(Message::Binary(bytes.into())) => sent,
+                    sent = socket.send(&bytes) => sent,
                 };
                 if sent.is_err() {
                     return;
@@ -410,20 +411,19 @@ async fn serve(mut socket: WebSocket, rpc: Arc<Dispatcher>, mut epoch: watch::Re
                 }
                 continue;
             }
-            Step::Received(frame) => frame,
+            Step::Received(incoming) => incoming,
         };
-        let bytes = match frame {
-            Some(Ok(Message::Binary(bytes))) => bytes,
-            Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-            Some(Ok(Message::Text(_))) => return close(&mut socket, CLOSE_UNSUPPORTED).await,
-            Some(Ok(Message::Close(_))) => return finish_close(socket).await,
-            Some(Err(_)) | None => return,
+        let bytes = match incoming {
+            Incoming::Frame(bytes) => bytes,
+            Incoming::Unsupported => return socket.close(CLOSE_UNSUPPORTED).await,
+            Incoming::Closed => return socket.finish().await,
+            Incoming::Gone => return,
         };
         let call = match PhoneFrame::decode(&bytes) {
             Ok(call) => call,
             Err(e) => {
                 log::debug!("remote rpc: refused a frame: {e}");
-                return close(&mut socket, CLOSE_INVALID_FRAME).await;
+                return socket.close(CLOSE_INVALID_FRAME).await;
             }
         };
         calls.spawn(run_call(rpc.clone(), call, out.clone()));
@@ -433,7 +433,7 @@ async fn serve(mut socket: WebSocket, rpc: Arc<Dispatcher>, mut epoch: watch::Re
 enum Step {
     Send(Vec<u8>),
     Finished(Result<(), tokio::task::JoinError>),
-    Received(Option<Result<Message, axum::Error>>),
+    Received(Incoming),
 }
 
 /// A reply too large to frame still reaches the phone, as ERR on its call id.
@@ -464,24 +464,24 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use futures_util::{SinkExt, StreamExt};
     use hylla_config::{Cascade, Layer};
-    use tokio::sync::watch;
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-    use tokio_tungstenite::tungstenite::Message as WsMessage;
-    use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+    use hylla_remote_link::handshake::StaticKeypair;
 
     use super::frames::{DesktopFrame, PhoneFrame};
     use super::{
         CallLimits, Dispatcher, Outbound, Reply, Table, COMMANDS_KEY, CONCURRENT_CALLS_KEY,
-        OUTBOUND_FRAMES_KEY,
+        OUTBOUND_FRAMES_KEY, PATH,
     };
-    use crate::modules::remote::{mock_app_handle, start_if_declared, RemoteAuth, RemoteServer};
+    use crate::modules::remote::auth::OriginAllowList;
+    use crate::modules::remote::mock_app_handle;
+    use crate::modules::remote::server::{router, Shared};
+    use crate::modules::remote::share::SessionLimits;
+    use crate::modules::remote::testing::{self, Phone, Served};
 
-    type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+    type Ws = Phone;
+    type RemoteServer = Served;
 
     const ORIGIN: &str = "tauri://localhost";
-    const SECRET: [u8; 32] = [9; 32];
     const COMMANDS_ENV: &str = "HYLLA_REMOTE_TERMINAL__COMMANDS";
 
     const BOUNDS: [(&str, &str); 2] = [
@@ -514,36 +514,14 @@ mod tests {
     }
 
     async fn start(commands: Option<&str>) -> Result<Option<RemoteServer>, String> {
-        start_if_declared(
-            &declaration(commands),
-            RemoteAuth::from_bytes(SECRET),
-            &mock_app_handle(),
-        )
-        .await
-        .map_err(|e| e.to_string())
+        testing::serve(&declaration(commands), &mock_app_handle())
+            .await
+            .map_err(|e| e.to_string())
     }
 
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
-    }
-
-    /// The upgrade plus AUTH; the answer to AUTH is whatever comes next.
-    async fn phone(addr: SocketAddr, origin: &str, secret: [u8; 32]) -> Ws {
-        let mut request = format!("ws://{addr}/rpc")
-            .into_client_request()
-            .expect("a client request");
-        request
-            .headers_mut()
-            .insert("Origin", origin.parse().expect("an origin"));
-        let (mut ws, _) = tokio_tungstenite::connect_async(request)
-            .await
-            .expect("the upgrade");
-        let mut auth = vec![0x01, 0x01];
-        auth.extend_from_slice(hex(&secret).as_bytes());
-        ws.send(WsMessage::Binary(auth.into()))
-            .await
-            .expect("the AUTH frame");
-        ws
+    /// A phone freshly PAIRed on `/rpc`.
+    async fn phone(server: &RemoteServer) -> Ws {
+        Phone::pair(server, PATH).await
     }
 
     #[derive(Debug, Clone, PartialEq)]
@@ -554,23 +532,20 @@ mod tests {
     }
 
     async fn next(ws: &mut Ws) -> Answer {
-        match tokio::time::timeout(Duration::from_secs(15), ws.next()).await {
-            Ok(Some(Ok(WsMessage::Binary(b)))) => match DesktopFrame::decode(&b) {
+        match tokio::time::timeout(Duration::from_secs(15), ws.recv()).await {
+            Ok(Ok(b)) => match DesktopFrame::decode(&b) {
                 Ok(frame) => Answer::Frame(frame),
                 Err(e) => Answer::Other(format!("undecodable: {e}")),
             },
-            Ok(Some(Ok(WsMessage::Close(Some(f))))) => {
-                Answer::Closed(u16::from(f.code), f.reason.to_string())
-            }
-            other => Answer::Other(format!("{other:?}")),
+            Ok(Err((0, other))) => Answer::Other(other),
+            Ok(Err((code, reason))) => Answer::Closed(code, reason),
+            Err(_) => Answer::Other("nothing within 15 s".to_owned()),
         }
     }
 
     async fn call(ws: &mut Ws, frame: PhoneFrame) -> Answer {
         let bytes = frame.encode().expect("the CALL encodes");
-        ws.send(WsMessage::Binary(bytes.into()))
-            .await
-            .expect("the CALL is sent");
+        ws.send(&bytes).await;
         next(ws).await
     }
 
@@ -598,7 +573,7 @@ mod tests {
         let direct = serde_json::to_value(crate::modules::pty::pty_list_shells())
             .expect("the direct answer serializes");
 
-        let mut ws = phone(addr, ORIGIN, SECRET).await;
+        let mut ws = phone(&server).await;
         let shells = call(&mut ws, plain(1, "pty_list_shells")).await;
         let raw = call(
             &mut ws,
@@ -614,9 +589,21 @@ mod tests {
         let unimplemented = call(&mut ws, plain(4, "plugin:dialog|open")).await;
         let bare_prefix = call(&mut ws, plain(5, "plugin:dialog|")).await;
 
-        let foreign = next(&mut phone(addr, "http://evil.example", SECRET).await).await;
-        let wrong_token = next(&mut phone(addr, ORIGIN, [8; 32]).await).await;
-        server.rekey(RemoteAuth::from_bytes([6; 32]));
+        let as_answer = |refused: Result<(), testing::Ended>| match refused {
+            Ok(()) => Answer::Other("admitted".to_owned()),
+            Err((code, reason)) => Answer::Closed(code, reason),
+        };
+        let foreign = as_answer(
+            testing::resume_hello_from(addr, PATH, "http://evil.example", &ws.key, &ws.desktop())
+                .await,
+        );
+        let stranger = StaticKeypair::generate().expect("a phone key");
+        let wrong_token = as_answer(
+            Phone::try_resume(addr, &ws.desktop(), stranger, PATH)
+                .await
+                .map(drop),
+        );
+        server.rotate().expect("a rotation");
         let revoked = next(&mut ws).await;
 
         let rejected = Answer::Closed(4000, "rejected".to_owned());
@@ -656,6 +643,32 @@ mod tests {
                 rejected,
             ),
             "undeclared {undeclared:?}\nunimplemented {unimplemented:?}\nbare prefix {bare_prefix:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_paired_phone_resumes_and_calls_pty_list_shells_over_rpc() {
+        let server = start(Some("pty_list_shells"))
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let direct = serde_json::to_value(crate::modules::pty::pty_list_shells())
+            .expect("the direct answer serializes");
+
+        let paired = Phone::pair(&server, super::super::server::WS_PATH).await;
+        let (key, desktop) = (paired.key.clone(), paired.desktop());
+        paired.close().await;
+        let mut resumed = Phone::try_resume(server.addr(), &desktop, key, PATH)
+            .await
+            .expect("the enrolled phone resumes");
+        let shells = call(&mut resumed, plain(1, "pty_list_shells")).await;
+
+        assert_eq!(
+            shells,
+            Answer::Frame(DesktopFrame::OkJson {
+                id: 1,
+                value: direct
+            })
         );
     }
 
@@ -748,30 +761,54 @@ mod tests {
         (rpc, gates)
     }
 
-    /// `serve` alone, behind no AUTH: the call loop is what is under test.
-    async fn serve_bare(rpc: Dispatcher) -> (SocketAddr, watch::Sender<u64>) {
-        let rpc = Arc::new(rpc);
-        let (epoch, admitted) = watch::channel(0);
-        let router = axum::Router::new().route(
-            "/rpc",
-            axum::routing::get(move |ws: axum::extract::ws::WebSocketUpgrade| {
-                let (rpc, admitted) = (rpc.clone(), admitted.clone());
-                async move { ws.on_upgrade(move |socket| super::serve(socket, rpc, admitted)) }
-            }),
+    /// A hand-built dispatcher behind the production router and handshake: the
+    /// call loop is what is under test.
+    struct Bare {
+        addr: SocketAddr,
+        shared: Arc<Shared>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Bare {
+        async fn phone(&self) -> Ws {
+            let shown = self
+                .shared
+                .pairing(self.addr, std::time::SystemTime::now())
+                .expect("a pairing")
+                .link();
+            let link =
+                hylla_remote_link::link::PairingLink::parse(&shown).expect("the shown link parses");
+            Phone::try_pair(&link, StaticKeypair::generate().expect("a phone key"), PATH)
+                .await
+                .expect("the pairing admits")
+        }
+    }
+
+    async fn serve_bare(rpc: Dispatcher) -> Bare {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let limits = SessionLimits::declared(&declaration(None)).expect("the session limits");
+        let shared = Shared::new(
+            testing::store_in(dir.path()),
+            OriginAllowList::new(Vec::new()),
+            limits,
+            Arc::new(rpc),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a loopback port");
         let addr = listener.local_addr().expect("the bound address");
+        let router = router(shared.clone());
         tokio::spawn(async move { axum::serve(listener, router).await });
-        (addr, epoch)
+        Bare {
+            addr,
+            shared,
+            _dir: dir,
+        }
     }
 
     async fn send(ws: &mut Ws, frame: PhoneFrame) {
         let bytes = frame.encode().expect("the CALL encodes");
-        ws.send(WsMessage::Binary(bytes.into()))
-            .await
-            .expect("the CALL is sent");
+        ws.send(&bytes).await;
     }
 
     fn ok(id: u32, value: &str) -> Answer {
@@ -790,10 +827,8 @@ mod tests {
             concurrent_calls: 4,
         });
         crate::modules::remote::log_capture::install();
-        let (addr, _epoch) = serve_bare(rpc).await;
-        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/rpc"))
-            .await
-            .expect("the upgrade");
+        let bare = serve_bare(rpc).await;
+        let mut ws = bare.phone().await;
 
         send(&mut ws, plain(1, "wait")).await;
         send(&mut ws, plain(2, "release")).await;
@@ -833,14 +868,12 @@ mod tests {
             outbound_frames: 4,
             concurrent_calls: 1,
         });
-        let (addr, _epoch) = serve_bare(rpc).await;
-        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/rpc"))
-            .await
-            .expect("the upgrade");
+        let bare = serve_bare(rpc).await;
+        let mut ws = bare.phone().await;
 
         send(&mut ws, plain(1, "wait")).await;
         send(&mut ws, plain(2, "release")).await;
-        let held = tokio::time::timeout(Duration::from_millis(300), ws.next()).await;
+        let held = tokio::time::timeout(Duration::from_millis(300), ws.recv()).await;
         gates.gate.notify_one();
         let first = next(&mut ws).await;
         let second = next(&mut ws).await;
@@ -964,15 +997,11 @@ mod tests {
     ) {
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
-        let server = start_if_declared(
-            &declaration(Some(PTY_COMMANDS)),
-            RemoteAuth::from_bytes(SECRET),
-            app.handle(),
-        )
-        .await
-        .expect("a whole declaration starts")
-        .expect("a declared bind yields a server");
-        let mut ws = phone(server.addr(), ORIGIN, SECRET).await;
+        let server = testing::serve(&declaration(Some(PTY_COMMANDS)), app.handle())
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut ws = phone(&server).await;
         let mut got = Received::default();
 
         send(
@@ -1067,15 +1096,11 @@ mod tests {
             portable_pty::CommandBuilder::new("/bin/cat"),
             tauri::ipc::Channel::new(|_| Ok(())),
         );
-        let server = start_if_declared(
-            &declaration(Some(PTY_COMMANDS)),
-            RemoteAuth::from_bytes(SECRET),
-            app.handle(),
-        )
-        .await
-        .expect("a whole declaration starts")
-        .expect("a declared bind yields a server");
-        let mut ws = phone(server.addr(), ORIGIN, SECRET).await;
+        let server = testing::serve(&declaration(Some(PTY_COMMANDS)), app.handle())
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut ws = phone(&server).await;
         let id = serde_json::json!(DESKTOP_PTY);
 
         let write = call(
@@ -1150,13 +1175,8 @@ mod tests {
         let app = mock_app_handle();
         let rpc = Dispatcher::declared(&declaration(Some("plugin:event|*")), &app)
             .expect("a whole declaration builds");
-        let (addr, _epoch) = serve_bare(rpc).await;
-        let connect = || async {
-            tokio_tungstenite::connect_async(format!("ws://{addr}/rpc"))
-                .await
-                .expect("the upgrade")
-                .0
-        };
+        let bare = serve_bare(rpc).await;
+        let connect = || bare.phone();
         let live = || app.state::<Arc<super::events::Listeners>>().live();
         let listen = |id, event: &str, handler: u32| {
             with_args(
@@ -1398,16 +1418,12 @@ mod tests {
         crate::modules::pty::test_support::desktop_write(PTY, b"\x1b]52;c;aGk=\x07before\n")
             .expect("the desktop writes");
         let before_in_ring = shows(&desktop, b"before\r\n", 2).await;
-        let server = start_if_declared(
-            &declaration(Some(ATTACH_COMMANDS)),
-            RemoteAuth::from_bytes(SECRET),
-            app.handle(),
-        )
-        .await
-        .expect("a whole declaration starts")
-        .expect("a declared bind yields a server");
+        let server = testing::serve(&declaration(Some(ATTACH_COMMANDS)), app.handle())
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
 
-        let mut a = phone(server.addr(), ORIGIN, SECRET).await;
+        let mut a = phone(&server).await;
         let mut seen_a = Viewer::default();
         let sessions = ask(&mut a, &mut seen_a, plain(1, "remote_sessions")).await;
         let listed = matches!(&sessions, DesktopFrame::OkJson { value, .. }
@@ -1443,7 +1459,7 @@ mod tests {
         )
         .await;
 
-        let mut b = phone(server.addr(), ORIGIN, SECRET).await;
+        let mut b = phone(&server).await;
         let mut seen_b = Viewer::default();
         let b_attached = ask(&mut b, &mut seen_b, attach_to(1, PTY, "phone-b")).await;
         let b_refused = ask(&mut b, &mut seen_b, typed(2, PTY, b"x-from-b\n")).await;
@@ -1543,16 +1559,12 @@ mod tests {
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
         let (spawned, desktop) = desktop_cat(PTY);
-        let server = start_if_declared(
-            &declaration(Some(ATTACH_COMMANDS)),
-            RemoteAuth::from_bytes(SECRET),
-            app.handle(),
-        )
-        .await
-        .expect("a whole declaration starts")
-        .expect("a declared bind yields a server");
+        let server = testing::serve(&declaration(Some(ATTACH_COMMANDS)), app.handle())
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
 
-        let mut sim = phone(server.addr(), ORIGIN, SECRET).await;
+        let mut sim = phone(&server).await;
         let mut seen_sim = Viewer::default();
         ask(&mut sim, &mut seen_sim, attach_to(1, PTY, "simulator")).await;
         let listened = ask(
@@ -1567,7 +1579,7 @@ mod tests {
         .await;
         let sim_typed = ask(&mut sim, &mut seen_sim, typed(3, PTY, b"one\n")).await;
 
-        let mut iphone = phone(server.addr(), ORIGIN, SECRET).await;
+        let mut iphone = phone(&server).await;
         let mut seen_iphone = Viewer::default();
         ask(&mut iphone, &mut seen_iphone, attach_to(1, PTY, "iphone")).await;
         let refused = ask(&mut iphone, &mut seen_iphone, typed(2, PTY, b"two\n")).await;
@@ -1649,13 +1661,7 @@ mod tests {
         let refusal = |bounds: &[(&'static str, &'static str)]| {
             let cascade = declared_with(Some("pty_list_shells"), bounds);
             async move {
-                match start_if_declared(
-                    &cascade,
-                    RemoteAuth::from_bytes(SECRET),
-                    &mock_app_handle(),
-                )
-                .await
-                {
+                match testing::serve(&cascade, &mock_app_handle()).await {
                     Ok(server) => format!("started: {server:?}"),
                     Err(e) => e.to_string(),
                 }

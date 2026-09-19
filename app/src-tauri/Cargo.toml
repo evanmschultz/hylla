@@ -94,6 +94,8 @@ proptest = "1"
 tempfile = "3"
 tokio-tungstenite = "0.29"
 tauri = { version = "2", features = ["test"] }
+# The phone's own client, so desktop tests drive the handshake the phone ships.
+hylla-remote-link = { path = "../../crates/hylla-remote-link", features = ["client"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
