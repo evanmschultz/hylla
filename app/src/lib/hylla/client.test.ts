@@ -590,3 +590,89 @@ describe.skipIf(!liveUrl)("HTTP transport vs live devserver", () => {
     }
   });
 });
+
+/**
+ * The card-answer seam: the HTTP leg POSTs the snake_case request body the
+ * devserver's `POST /card_answer` deserializes, the Tauri leg passes it whole as
+ * `hylla_card_answer`'s `request` arg, and a refusal surfaces with the server's
+ * status and message. Offline (fetch + invoke stubbed at the transport boundary).
+ */
+describe("kanbanCardAnswer client seam (offline)", () => {
+  const invokeMock = vi.mocked(invoke);
+  afterEach(() => {
+    vi.restoreAllMocks();
+    invokeMock.mockReset();
+  });
+
+  const outcome = {
+    answer_id: "hylla.work@main/answer/g1",
+    run_id: "r1",
+    step_key: "draft",
+    run_status: "completed",
+  };
+
+  it("http arm POSTs /card_answer with card_id, question_id and text", async () => {
+    let captured: { url: URL; method: string; body: unknown } | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      captured = {
+        url: new URL(String(input)),
+        method: init?.method ?? "GET",
+        body: JSON.parse(String(init?.body)),
+      };
+      return new Response(JSON.stringify(outcome), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    await expect(
+      client.kanbanCardAnswer("card-1", "question-1", "ship it"),
+    ).resolves.toEqual(outcome);
+    expect(captured?.url.pathname).toBe("/card_answer");
+    expect(captured?.method).toBe("POST");
+    expect(captured?.body).toEqual({
+      card_id: "card-1",
+      question_id: "question-1",
+      text: "ship it",
+    });
+  });
+
+  it("http arm surfaces a 409 with the server's message", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ error: "gate answered" }), {
+          status: 409,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    const err = await client
+      .kanbanCardAnswer("card-1", "question-1", "again")
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HyllaClientError);
+    expect(err).toMatchObject({ kind: "http", status: 409 });
+    expect((err as Error).message).toContain("gate answered");
+  });
+
+  it("tauri arm invokes hylla_card_answer with the request object", async () => {
+    invokeMock.mockResolvedValue(outcome);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+    await expect(
+      client.kanbanCardAnswer("card-1", "question-1", "ship it"),
+    ).resolves.toEqual(outcome);
+    expect(invokeMock).toHaveBeenCalledWith("hylla_card_answer", {
+      request: {
+        card_id: "card-1",
+        question_id: "question-1",
+        text: "ship it",
+      },
+    });
+  });
+});

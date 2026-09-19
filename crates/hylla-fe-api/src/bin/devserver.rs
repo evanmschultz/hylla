@@ -15,6 +15,11 @@
 //! always has real graph content to assert against rather than an empty
 //! store.
 //!
+//! A declared `data_dir` (`HYLLA_DATA_DIR`) makes this server a workflow host
+//! like the desktop app: `settings.db`, `work.db` and `audit.db` open under it
+//! and `POST /card_answer` resumes the runs they hold. Undeclared, the route is
+//! a 501 naming the key, and nothing under the real data dir is opened.
+//!
 //! `--db <path>` opens a persistent on-disk corpus at `path` instead of
 //! the default in-memory store, mirroring the Tauri shell's
 //! `build_state_from` (`app/src-tauri/src/hylla.rs`) sequence —
@@ -31,8 +36,9 @@ use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use camino::Utf8PathBuf;
-use hylla_config::{Cascade, Resolved, models};
-use hylla_fe_api::{FeApi, IngestRequest, LiveFeApi, WorkGraph};
+use hylla_config::{Cascade, DataDirs, Resolved, models, resolve_data_dirs};
+use hylla_fe_api::card_answer::CardAnswerRunner;
+use hylla_fe_api::{AuditDb, Author, FeApi, IngestRequest, LiveFeApi, WorkGraph};
 use hylla_ingest::ContentRuntimeError;
 use hylla_model::ArtifactRef;
 use hylla_settings::SettingsDb;
@@ -57,11 +63,78 @@ const DEFAULT_ADDR_TOML: &str = "fe_api_addr = \"127.0.0.1:4952\"\n";
 /// the environment both outrank it by construction.
 fn shipped_defaults_toml() -> String {
     format!(
-        "{DEFAULT_ADDR_TOML}{}{}{}",
+        "{DEFAULT_ADDR_TOML}{}{}{}{}",
         hylla_config::WEIGHTS_DEFAULTS_TOML,
         hylla_config::EMBED_BATCH_DEFAULTS_TOML,
-        hylla_config::STORAGE_WRITE_DEFAULTS_TOML
+        hylla_config::STORAGE_WRITE_DEFAULTS_TOML,
+        // A run an answer resumes is driven under these, and they compile no fallback.
+        hylla_config::WORKFLOW_RUN_DEFAULTS_TOML
     )
+}
+
+/// The cascade key naming the data dir, declared as `HYLLA_DATA_DIR`.
+const DATA_DIR_KEY: &str = "data_dir";
+
+/// The author of every answer this server takes: its caller is the developer's own browser.
+const DEVELOPER: &str = "developer";
+
+/// The data dir this server's runs live under, only when the cascade DECLARES one.
+///
+/// Undeclared resolves to the platform default, which is the developer's real state; a devserver
+/// opening that unasked would let a Playwright run write into it.
+fn declared_data_dirs(cascade: &Cascade) -> Result<Option<DataDirs>, BoxError> {
+    if cascade.resolve_optional::<String>(DATA_DIR_KEY)?.is_none() {
+        return Ok(None);
+    }
+    let dirs = resolve_data_dirs(cascade, None)?;
+    std::fs::create_dir_all(dirs.root.path.as_std_path())?;
+    Ok(Some(dirs))
+}
+
+/// `--settings-db` wins; else the declared data dir's `settings.db`, where the runs an answer
+/// resumes keep their gates; else in-memory, which Playwright seeds per test.
+async fn open_settings(dirs: Option<&DataDirs>) -> Result<SettingsDb, BoxError> {
+    Ok(match (settings_db_path_arg()?, dirs) {
+        (Some(path), _) => {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            tracing::info!(%path, "opening persistent settings.db");
+            SettingsDb::open(&path).await?
+        }
+        (None, Some(dirs)) => {
+            tracing::info!(path = %dirs.settings_db.path, "opening the data dir's settings.db");
+            SettingsDb::open(&dirs.settings_db.path).await?
+        }
+        (None, None) => SettingsDb::open_in_memory().await?,
+    })
+}
+
+/// The work graph the board reads. Under a declared data dir it is that dir's `work.db`, the one
+/// a resumed run projects into; a `--work-db` naming another file is refused, since the board
+/// would never show what an answer resumed.
+async fn open_work(
+    dirs: Option<&DataDirs>,
+    cascade: &Cascade,
+) -> Result<WorkGraph<LibsqlStorage>, BoxError> {
+    Ok(match (work_db_path_arg()?, dirs) {
+        (Some(path), Some(dirs)) if path != dirs.work_db().path => {
+            return Err(format!(
+                "--work-db {path} is not {}, the work.db of the declared {DATA_DIR_KEY}; runs resumed here project into that one",
+                dirs.work_db().path
+            )
+            .into());
+        }
+        (Some(path), _) => {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            tracing::info!(%path, "opening persistent work.db");
+            WorkGraph::open_at(&path, cascade).await?
+        }
+        (None, Some(dirs)) => WorkGraph::open(dirs, cascade).await?,
+        (None, None) => WorkGraph::from_storage(LibsqlStorage::open_in_memory().await?).await?,
+    })
 }
 
 /// This binary's top-level error type: `anyhow` is not a dependency of this
@@ -400,36 +473,30 @@ async fn main() -> Result<(), BoxError> {
         seed_fixture(api.as_ref()).await?;
     }
 
-    // `settings.db` for the trust/harness/prompt shims. `--settings-db` =
-    // persistent file, else in-memory (Playwright seeds its own fixtures).
+    let dirs = declared_data_dirs(&cascade)?;
     // Default harness profiles are seeded idempotently so the FE harness list
     // is never empty and the router state has its `updated_at` donor.
-    let settings = match settings_db_path_arg()? {
-        Some(path) => {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            tracing::info!(%path, "opening persistent settings.db");
-            SettingsDb::open(&path).await?
-        }
-        None => SettingsDb::open_in_memory().await?,
-    };
+    let settings = open_settings(dirs.as_ref()).await?;
     settings.seed_default_harness_profiles().await?;
     // Insert-if-absent: a user's edit to a shipped default survives every restart.
     hylla_workflow::seed_shipped_defaults(&settings).await?;
+    let work = open_work(dirs.as_ref(), &cascade).await?;
 
-    let work = match work_db_path_arg()? {
-        Some(path) => {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            tracing::info!(%path, "opening persistent work.db");
-            WorkGraph::open_at(&path, &cascade).await?
+    let state = hylla_fe_api::router::RouterState::new(api, settings.clone(), work).await?;
+    // The policy root and run bounds are NOT required here: the runner refuses an answer naming
+    // whichever is undeclared, so a devserver serving only the board still starts.
+    let state = match dirs {
+        Some(dirs) => {
+            let audit = AuditDb::open(&dirs.audit_db().path).await?;
+            let runner =
+                CardAnswerRunner::open(settings, audit, dirs, cascade, Author::new(DEVELOPER)?)
+                    .await?;
+            state.with_card_answer(runner)
         }
-        None => WorkGraph::from_storage(LibsqlStorage::open_in_memory().await?).await?,
+        None => state.without_card_answer(format!(
+            "this devserver declares no {DATA_DIR_KEY} (HYLLA_DATA_DIR), so no run's stores are open for an answer to resume"
+        )),
     };
-
-    let state = hylla_fe_api::router::RouterState::new(api, settings, work).await?;
     let app = hylla_fe_api::router::router(state)
         // TERMINAL call: a layer covers only what was registered before it, so
         // anything chained after this line would escape the gate.

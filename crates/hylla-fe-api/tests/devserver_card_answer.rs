@@ -1,0 +1,186 @@
+//! The devserver answers a card end to end: the REAL binary, started over a declared data dir
+//! holding a run suspended at its gate, resumes that run on a `POST /card_answer` and returns
+//! each refusal at its own status.
+
+#![cfg(feature = "devserver")]
+
+#[path = "support/card_run.rs"]
+mod card_run;
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use card_run::{
+    ANSWER, Fixture, HOUR_MS, RUN_ID, data_dir, policy_root, racing_answer_landed,
+    suspended_with_question,
+};
+use serde_json::{Value, json};
+
+const RACED_RUN_ID: &str = "run-card-answer-raced";
+
+/// Kills the devserver on scope exit; a leaked child holds the port and the stores.
+struct ServerGuard(Child);
+
+impl Drop for ServerGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill(); // best-effort reap: nothing useful to do if it already exited
+        let _ = self.0.wait();
+    }
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .expect("loopback bind for port selection")
+        .local_addr()
+        .expect("bound listener has an address")
+        .port()
+}
+
+/// One JSON POST, `(status, body)` out. `Connection: close` so the read ends on the server's EOF.
+fn post(addr: SocketAddr, target: &str, body: &Value) -> (u16, Value) {
+    let body = body.to_string();
+    let mut stream = TcpStream::connect(addr).expect("devserver accepts connections");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(120)))
+        .expect("read timeout is settable");
+    let req = format!(
+        "POST {target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(req.as_bytes()).expect("request writes");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("devserver responds");
+    let text = String::from_utf8(raw).expect("utf8 response");
+    let (head, body) = text.split_once("\r\n\r\n").expect("header/body split");
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or_else(|| panic!("no status code in {head:?}"));
+    let json = serde_json::from_str(body).unwrap_or_else(|e| panic!("body {body:?}: {e}"));
+    (status, json)
+}
+
+/// Starts the devserver with a complete embedding declaration plus `extra` environment.
+fn start_devserver(extra: &[(&str, &Path)]) -> (ServerGuard, SocketAddr) {
+    let port = free_port();
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().expect("literal addr");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_devserver"));
+    command
+        .env("HYLLA_FE_API_ADDR", addr.to_string())
+        .env("HYLLA_MODELS__EMBED_CONTENT__MODEL", "fixture/embed")
+        .env("HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM", "8")
+        .env("HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS", "32768")
+        .env("HYLLA_MODELS__EMBED_CONTENT__MARGIN", "0")
+        .env("HYLLA_MODELS__EMBED_CONTENT__TOKENIZER", "cl100k_base")
+        .env("HYLLA_MODELS__EMBED_CONTENT__FALLBACK_POLICY", "split")
+        .env(
+            "HYLLA_PROVIDERS__FIXTURE__BASE_URL",
+            "http://127.0.0.1:1/v1",
+        )
+        .env("HYLLA_PROVIDERS__FIXTURE__AUTH_MODE", "none")
+        .env("HYLLA_PROVIDERS__FIXTURE__TIMEOUT_MS", "30000")
+        .env("HYLLA_PROVIDERS__FIXTURE__CONNECT_TIMEOUT_MS", "5000")
+        .stdout(Stdio::null());
+    for (name, value) in extra {
+        command.env(name, value);
+    }
+    let mut guard = ServerGuard(command.spawn().expect("devserver binary spawns"));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        if let Ok(Some(st)) = guard.0.try_wait() {
+            panic!("devserver exited before binding: {st}");
+        }
+        if TcpStream::connect(addr).is_ok() {
+            return (guard, addr);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("devserver never bound {addr}");
+}
+
+fn answer(card: &str, question: &str, text: &str) -> Value {
+    json!({"card_id": card, "question_id": question, "text": text})
+}
+
+/// THE NAMED TEST. Over a declared data dir the devserver resumes the suspended run to
+/// completion (200), and refuses a blank answer 400, an unknown card or a question from another
+/// card 404, and a gate already answered, whether by an earlier request or a racer whose answer
+/// landed first, 409.
+#[tokio::test(flavor = "multi_thread")]
+async fn devserver_answer_on_a_suspended_run_completes_it_and_refusals_carry_their_status() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let (card, question) = suspended_with_question(&fixture, RUN_ID).await;
+    let (raced_card, raced_question) = suspended_with_question(&fixture, RACED_RUN_ID).await;
+    racing_answer_landed(&fixture, RACED_RUN_ID, &raced_question).await;
+
+    let root = fixture.tmp.path();
+    let (_server, addr) = start_devserver(&[
+        ("HYLLA_DATA_DIR", &data_dir(root)),
+        ("HYLLA_LAGOM__POLICY_ROOT", &policy_root(root)),
+    ]);
+
+    let refusals = [
+        ("blank", answer(&card, &question, "  "), 400),
+        (
+            "unknown card",
+            answer("hylla.work@main/card/no-such-card", &question, ANSWER),
+            404,
+        ),
+        (
+            "question on another card",
+            answer(&card, &raced_question, ANSWER),
+            404,
+        ),
+        (
+            "racer landed first",
+            answer(&raced_card, &raced_question, ANSWER),
+            409,
+        ),
+    ];
+    for (name, body, want) in &refusals {
+        let (status, body) = post(addr, "/card_answer", body);
+        assert_eq!(status, *want, "{name}: {body}");
+        assert!(body["error"].is_string(), "{name}: typed body {body}");
+    }
+
+    let (status, body) = post(addr, "/card_answer", &answer(&card, &question, ANSWER));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["run_id"], RUN_ID, "{body}");
+    assert_eq!(body["run_status"], "completed", "{body}");
+
+    let (status, body) = post(addr, "/card_answer", &answer(&card, &question, "again"));
+    assert_eq!(status, 409, "a second answer to an answered gate: {body}");
+}
+
+/// A devserver whose cascade declares no data dir has no run stores open, so an answer is
+/// refused 501 naming the declaration to add; nothing on the real data dir is opened.
+#[test]
+fn devserver_without_a_declared_data_dir_refuses_answers_naming_the_key() {
+    let (_server, addr) = start_devserver(&[]);
+    let (status, body) = post(addr, "/card_answer", &answer("c", "q", "t"));
+    assert_eq!(status, 501, "{body}");
+    let message = body["error"].as_str().expect("typed body");
+    assert!(
+        message.contains("data_dir") && message.contains("HYLLA_DATA_DIR"),
+        "{message}"
+    );
+}
+
+/// A data dir without a policy root starts, since the board needs no policy, and refuses the
+/// answer 500 naming the missing key before any answer is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn devserver_answer_without_a_declared_policy_root_is_refused_naming_the_key() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let (card, question) = suspended_with_question(&fixture, RUN_ID).await;
+    let (_server, addr) = start_devserver(&[("HYLLA_DATA_DIR", &data_dir(fixture.tmp.path()))]);
+
+    let (status, body) = post(addr, "/card_answer", &answer(&card, &question, ANSWER));
+    assert_eq!(status, 500, "{body}");
+    let message = body["error"].as_str().expect("typed body");
+    assert!(message.contains("lagom.policy_root"), "{message}");
+}

@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
 
 import type { KanbanBoard } from "@/lib/hylla";
-import { cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { layoutBoard } from "./board";
 import { KanbanBoardView } from "./KanbanBoardView";
 
@@ -22,11 +28,36 @@ function board(cardColumns: string[]): KanbanBoard {
       run_id: "r1",
       step_key: `s${i}`,
       column,
-      comments: i,
-      open_questions: 0,
+      comments: [],
+      questions: [],
+      outcomes: [],
     })),
   };
 }
+
+describe("StepCard", () => {
+  it("is a named button that opens its card, badging comments and OPEN questions only", () => {
+    const b = board(["triage"]);
+    b.cards[0].comments = [{ id: "c1", author: "a", body: "x" }];
+    b.cards[0].questions = [
+      { id: "q1", author: "a", body: "open?", answers: [] },
+      {
+        id: "q2",
+        author: "a",
+        body: "done?",
+        answers: [{ id: "a1", author: "d", body: "yes" }],
+      },
+    ];
+    const onOpenCard = vi.fn();
+    render(<KanbanBoardView board={b} runId="r1" onOpenCard={onOpenCard} />);
+
+    const button = screen.getByRole("button", { name: /Open card s0/ });
+    expect(screen.getByLabelText("1 comments")).toBeTruthy();
+    expect(screen.getByLabelText("1 open questions")).toBeTruthy();
+    fireEvent.click(button);
+    expect(onOpenCard).toHaveBeenCalledWith(b.cards[0].id, button);
+  });
+});
 
 describe("KanbanBoardView", () => {
   it("renders a declared column absent from any compiled list, in declared order, with its cards", () => {

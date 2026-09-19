@@ -22,10 +22,17 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import type { HyllaClient } from "@/lib/hylla";
-import { type ReactElement, useEffect, useMemo, useState } from "react";
+import { createHyllaClient, type HyllaClient } from "@/lib/hylla";
+import {
+  type ReactElement,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { RunStatus, RunSummary } from "./board";
 import { KanbanBoardView } from "./KanbanBoardView";
+import { KanbanCardDetail } from "./KanbanCardDetail";
 import { useKanbanBoard } from "./useKanbanBoard";
 import { useWorkflowEvents } from "./useWorkflowEvents";
 
@@ -115,9 +122,19 @@ export default function KanbanPage({
 }: {
   client?: HyllaClient;
 } = {}): ReactElement {
-  const { runs, error: feedError, events } = useWorkflowEvents(client);
-  const { board, error: boardError } = useKanbanBoard(client);
+  // One seam for the feeds and the answer box, so all three reach one backend.
+  const [seam] = useState(() => client ?? createHyllaClient());
+  const { runs, error: feedError, events } = useWorkflowEvents(seam);
+  const { board, error: boardError, refresh } = useKanbanBoard(seam);
   const loading = board === null && boardError === null;
+
+  // By id, so each poll's fresh card replaces the one shown.
+  const [openCardId, setOpenCardId] = useState<string | null>(null);
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const openCard =
+    openCardId === null || board === null
+      ? null
+      : (board.cards.find((c) => c.id === openCardId) ?? null);
 
   // Newest-first (recency = `lastTsMs`) — the selector lists the freshest run at
   // the top and drives the default selection.
@@ -239,7 +256,27 @@ export default function KanbanPage({
           className="flex min-h-0 flex-1 flex-col gap-3"
           data-testid="kanban-board"
         >
-          <KanbanBoardView board={board} runId={selectedRun.runId} />
+          <KanbanBoardView
+            board={board}
+            runId={selectedRun.runId}
+            onOpenCard={(cardId, button) => {
+              opener.current = button;
+              setOpenCardId(cardId);
+            }}
+          />
+          <KanbanCardDetail
+            card={openCard}
+            client={seam}
+            onClose={() => setOpenCardId(null)}
+            onAnswered={refresh}
+            onCloseAutoFocus={(e) => {
+              // No Radix Trigger opened it, so return focus to the card itself.
+              if (opener.current?.isConnected) {
+                e.preventDefault();
+                opener.current.focus();
+              }
+            }}
+          />
 
           {runCards === 0 && (
             <p className="text-muted-foreground" data-testid="kanban-guidance">

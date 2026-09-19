@@ -636,8 +636,40 @@ export interface KanbanCard {
   step_key: string;
   /** The column the card's open window records; may be undeclared. */
   column: string;
-  comments: number;
-  open_questions: number;
+  /** Comments on the card, in id order. */
+  comments: KanbanEntry[];
+  /** Every question on the card, answered or open, in id order. */
+  questions: KanbanQuestion[];
+  /** Outcomes recorded on the card, in id order. */
+  outcomes: KanbanEntry[];
+}
+
+/** One comment, outcome or answer — mirror of `hylla_fe_api::KanbanEntry`. */
+export interface KanbanEntry {
+  /** Work-graph node id. */
+  id: string;
+  author: string;
+  body: string;
+}
+
+/** One question with the answers that settle it — mirror of
+ * `hylla_fe_api::KanbanQuestion`. Open while `answers` is empty. */
+export interface KanbanQuestion {
+  /** Work-graph node id, the `question_id` an answer names. */
+  id: string;
+  author: string;
+  body: string;
+  answers: KanbanEntry[];
+}
+
+/** What an accepted answer wrote and how the resumed run ended — mirror of
+ * `hylla_fe_api::CardAnswerOutcome`. */
+export interface CardAnswerOutcome {
+  answer_id: string;
+  run_id: string;
+  step_key: string;
+  /** `completed`, `failed`, `cancelled` or `suspended`. */
+  run_status: string;
 }
 
 /**
