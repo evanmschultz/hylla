@@ -616,6 +616,14 @@ pub fn run() {
         Ok(desktop) => desktop,
         Err(refusal) => refuse_launch(&refusal.to_string(), SETTINGS_REFUSAL_FILE),
     };
+    match fs::protected::ProtectedSet::from_desktop(
+        &desktop,
+        hylla_config::Layer::from_env(),
+        dirs::home_dir().as_deref(),
+    ) {
+        Ok(set) => fs::protected::install(set),
+        Err(refusal) => refuse_launch(&refusal, SETTINGS_REFUSAL_FILE),
+    }
 
     let cli_dir = parse_launch_dir();
     workspace::init_launch_cwd(cli_dir.as_deref());

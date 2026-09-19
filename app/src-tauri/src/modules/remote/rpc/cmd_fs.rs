@@ -656,6 +656,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fs_over_rpc_equals_the_direct_call() {
+        crate::modules::fs::protected::install(Default::default());
         let app = tauri::test::mock_app();
         app.manage(grep::ContentSearchState::default());
         let handle = app.handle().clone();

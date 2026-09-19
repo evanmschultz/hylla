@@ -14,8 +14,15 @@ pub struct GitRepoFixture {
     _tmp: TempDir,
 }
 
+/// Stands in for app startup, which installs the declared protected set
+/// before any walk command can run. Declared empty: these trees hold none.
+pub fn install_no_protected() {
+    terax_lib::modules::fs::protected::install(Default::default());
+}
+
 impl GitRepoFixture {
     pub fn new() -> Self {
+        install_no_protected();
         let tmp = TempDir::new().expect("tempdir");
         let canonical = std::fs::canonicalize(tmp.path()).expect("canonicalize");
         let registry = WorkspaceRegistry::default();
@@ -81,6 +88,7 @@ pub struct FsFixture {
 
 impl FsFixture {
     pub fn new() -> Self {
+        install_no_protected();
         let tmp = TempDir::new().expect("tempdir");
         let root = std::fs::canonicalize(tmp.path()).expect("canonicalize");
         Self { root, _tmp: tmp }
