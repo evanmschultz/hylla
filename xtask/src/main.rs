@@ -9,7 +9,8 @@
 //! never a silent false PASS — per the project rule that a skipped tier must be visible.
 //!
 //! Subcommands:
-//!   ci         env-guard → test-doubles-guard → doc-counts → fmt --check → clippy -D warnings
+//!   ci         env-guard → test-doubles-guard → doc-counts → doc-foundation → fmt --check
+//!              → clippy -D warnings
 //!              → test+coverage (floor 70%) → doctests → size
 //!   fmt        cargo fmt --all
 //!   lint       cargo clippy --all-targets --all-features -- -D warnings
@@ -21,6 +22,8 @@
 //!   test-doubles-guard
 //!              deny any non-[dev-dependencies] edge enabling the `test-doubles` feature
 //!   doc-counts HYLLA.md §10's crate table must match the real workspace (DL-203)
+//!   doc-foundation
+//!              HYLLA/SPEC/plan state DL-348's ingest model and its credit, minus superseded text
 //!   owned-pins deny a git dep we own being pinned behind its newest upstream release tag.
 //!              NETWORK-BOUND, so it is deliberately not part of `ci`.
 //!   foundation run hylla-foundation; fail unless its failures are exactly KNOWN_RED.txt.
@@ -31,6 +34,7 @@
 
 mod bench;
 mod doc_counts;
+mod doc_foundation;
 mod env_guard;
 mod foundation;
 mod owned_pins;
@@ -62,6 +66,7 @@ fn main() -> Result<()> {
         Some("env-guard") => env_guard::check(&workspace_root()),
         Some("test-doubles-guard") => test_doubles_guard::check(&workspace_root()),
         Some("doc-counts") => doc_counts::check(&workspace_root()),
+        Some("doc-foundation") => doc_foundation::check(&workspace_root()),
         Some("owned-pins") => owned_pins::check(&workspace_root()),
         Some("foundation") => foundation::check(
             &workspace_root(),
@@ -80,7 +85,7 @@ fn main() -> Result<()> {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
                  <ci|fmt|lint|test|coverage|doctests|size|env-guard|test-doubles-guard\
-                 |doc-counts|owned-pins|foundation [nextest args]|reclaim [--execute]\
+                 |doc-counts|doc-foundation|owned-pins|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>>",
                 other.unwrap_or("<none>")
             );
@@ -96,6 +101,10 @@ fn ci() -> Result<()> {
         test_doubles_guard::check(&workspace_root())
     })?;
     step("doc-counts", || doc_counts::check(&workspace_root()))?;
+    step(
+        "doc-foundation",
+        || doc_foundation::check(&workspace_root()),
+    )?;
     step("fmt --check", || {
         run("cargo", &["fmt", "--all", "--", "--check"])
     })?;
