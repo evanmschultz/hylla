@@ -16,9 +16,9 @@
 //! Rust-side coupling between the two modules.
 //!
 //! `nodes_fts` indexes `name` and `content` (bm25-ranked across both,
-//! unqualified `MATCH` searches every indexed column); `node_id` is carried
-//! `UNINDEXED` purely so the trigger has an explicit rowid-keyed row to
-//! delete/replace. A search hit is reconstructed by joining back to `nodes`
+//! unqualified `MATCH` searches every indexed column) as an EXTERNAL-content
+//! index over `nodes`, so the text itself is stored once (DL-348 item 7).
+//! A search hit is reconstructed by joining back to `nodes`
 //! on `rowid` so `search()` can apply the temporal predicate (HEAD =
 //! `version_end IS NULL`, or a typed [`hylla_model::SnapshotPredicate`] pin —
 //! see [`push_snapshot_predicate`]) and the scope filter — a matched window
@@ -71,7 +71,7 @@
 use hylla_model::{
     NodeId, NodeIdBuilder, Page, SearchHit, SearchQuery, Snapshot, SnapshotPredicate,
 };
-use libsql::{Row, Value};
+use libsql::{Row, TransactionBehavior, Value};
 
 use crate::{LibsqlError, LibsqlStorage, scope_columns};
 
@@ -80,11 +80,20 @@ use crate::{LibsqlError, LibsqlStorage, scope_columns};
 /// existing (created by [`LibsqlStorage::ensure_schema`] in `crate::schema`),
 /// so callers must run that first — [`crate::lib`]'s `impl Storage` wires
 /// the order.
+///
+/// External content (`content='nodes'`): content is stored once, in `nodes`
+/// (DL-348 item 7). FTS5 then keeps only terms, so a row leaves the index
+/// through the `'delete'` command carrying the OLD values — a plain `DELETE`
+/// cannot, because the index no longer holds the text it would need to
+/// un-tokenize. `node_id UNINDEXED` stays so bm25's column layout, and with it
+/// every score, is unchanged.
 const SEARCH_SCHEMA_SQL: &str = r#"
 CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
     node_id UNINDEXED,
     name,
-    content
+    content,
+    content='nodes',
+    content_rowid='rowid'
 );
 
 CREATE TRIGGER IF NOT EXISTS nodes_fts_ai AFTER INSERT ON nodes BEGIN
@@ -92,14 +101,43 @@ CREATE TRIGGER IF NOT EXISTS nodes_fts_ai AFTER INSERT ON nodes BEGIN
 END;
 
 CREATE TRIGGER IF NOT EXISTS nodes_fts_au AFTER UPDATE ON nodes BEGIN
-    DELETE FROM nodes_fts WHERE rowid = old.rowid;
+    INSERT INTO nodes_fts(nodes_fts, rowid, node_id, name, content) VALUES ('delete', old.rowid, old.node_id, old.name, old.content);
     INSERT INTO nodes_fts(rowid, node_id, name, content) VALUES (new.rowid, new.node_id, new.name, new.content);
 END;
 
 CREATE TRIGGER IF NOT EXISTS nodes_fts_ad AFTER DELETE ON nodes BEGIN
-    DELETE FROM nodes_fts WHERE rowid = old.rowid;
+    INSERT INTO nodes_fts(nodes_fts, rowid, node_id, name, content) VALUES ('delete', old.rowid, old.node_id, old.name, old.content);
 END;
 "#;
+
+/// Retires a self-contained index and its plain-`DELETE` triggers; those
+/// triggers would corrupt an external-content index if left in place.
+const DROP_LEGACY_SEARCH_SQL: &str = r#"
+DROP TRIGGER IF EXISTS nodes_fts_ai;
+DROP TRIGGER IF EXISTS nodes_fts_au;
+DROP TRIGGER IF EXISTS nodes_fts_ad;
+DROP TABLE IF EXISTS nodes_fts;
+"#;
+
+/// Re-tokenizes every `nodes` row, so rows written before the index existed
+/// or under the self-contained shape stay searchable.
+const REBUILD_SEARCH_SQL: &str = "INSERT INTO nodes_fts(nodes_fts) VALUES ('rebuild')";
+
+/// Shape of `nodes_fts` as `sqlite_master` records it.
+#[derive(Debug, PartialEq, Eq)]
+enum FtsShape {
+    Absent,
+    ExternalContent,
+    SelfContained,
+}
+
+fn classify_fts(ddl: Option<&str>) -> FtsShape {
+    match ddl {
+        None => FtsShape::Absent,
+        Some(sql) if sql.contains("content='nodes'") => FtsShape::ExternalContent,
+        Some(_) => FtsShape::SelfContained,
+    }
+}
 
 /// Single-page result cap for `search()`. `Storage::search`'s signature
 /// (already landed by an earlier unit) takes no `limit`/`after` — this is
@@ -122,8 +160,40 @@ impl LibsqlStorage {
     }
 
     /// Search-schema body for an outer writer that already owns `write_gate`.
+    ///
+    /// Probe, drop, create and rebuild share ONE immediate transaction: a
+    /// crash between create and rebuild would otherwise leave a correctly
+    /// shaped but empty index that every later probe accepts as done.
     pub(crate) async fn ensure_search_schema_ungated(&self) -> Result<(), LibsqlError> {
-        self.conn.execute_batch(SEARCH_SCHEMA_SQL).await?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let ddl: Option<String> = {
+            let mut rows = tx
+                .query(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'nodes_fts'",
+                    (),
+                )
+                .await?;
+            match rows.next().await? {
+                Some(row) => Some(row.get(0)?),
+                None => None,
+            }
+        };
+        match classify_fts(ddl.as_deref()) {
+            FtsShape::ExternalContent => {
+                // Re-running the IF NOT EXISTS DDL restores a dropped trigger
+                // without touching an intact index.
+                tx.execute_batch(SEARCH_SCHEMA_SQL).await?;
+            }
+            FtsShape::Absent | FtsShape::SelfContained => {
+                tx.execute_batch(DROP_LEGACY_SEARCH_SQL).await?;
+                tx.execute_batch(SEARCH_SCHEMA_SQL).await?;
+                tx.execute(REBUILD_SEARCH_SQL, ()).await?;
+            }
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -1190,5 +1260,206 @@ mod tests {
             vec!["d6tok latertruth"],
             "FTS At(committed(3)) resolves ONLY the truth at the same-band boundary"
         );
+    }
+
+    async fn fts_ddl(storage: &LibsqlStorage) -> Vec<(String, String)> {
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT name, COALESCE(sql, '') FROM sqlite_master WHERE name LIKE 'nodes_fts%' ORDER BY name",
+                (),
+            )
+            .await
+            .expect("read fts schema");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("schema row") {
+            out.push((row.get(0).expect("name"), row.get(1).expect("sql")));
+        }
+        out
+    }
+
+    /// Rank arg 1 makes FTS5 check the index against the EXTERNAL content
+    /// table, so a trigger that indexes stale values fails here.
+    async fn assert_index_matches_nodes(storage: &LibsqlStorage) {
+        storage
+            .conn
+            .execute(
+                "INSERT INTO nodes_fts(nodes_fts, rank) VALUES ('integrity-check', 1)",
+                (),
+            )
+            .await
+            .expect("keyword index diverged from nodes");
+    }
+
+    async fn content_hits(storage: &LibsqlStorage, scope: &Scope, token: &str) -> Vec<NodeId> {
+        storage
+            .search(SearchQuery {
+                query: token.to_string(),
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .await
+            .expect("search")
+            .items
+            .into_iter()
+            .map(|h| h.id)
+            .collect()
+    }
+
+    /// Content lives in `nodes` only: an FTS5 table without `content=` mints a
+    /// `nodes_fts_content` shadow holding every node's text a second time.
+    #[tokio::test]
+    async fn keyword_index_holds_no_second_copy() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut node = make_node(&artifact, "onecopy", 1);
+        node.core.content = Some("fn body qzvonlyincontent".into());
+        let id = node.core.id.clone();
+        storage
+            .apply(make_changeset(scope.clone(), vec![node.clone()]))
+            .await
+            .expect("apply");
+
+        let ddl = fts_ddl(&storage).await;
+        assert!(
+            !ddl.iter().any(|(name, _)| name == "nodes_fts_content"),
+            "the keyword index stores its own copy of node content: {ddl:#?}"
+        );
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND sql LIKE '%qzvonlyincontent%'",
+                (),
+            )
+            .await
+            .expect("probe");
+        let row = rows.next().await.expect("row").expect("count row");
+        assert_eq!(row.get::<i64>(0).expect("count"), 0);
+
+        assert_eq!(
+            content_hits(&storage, &scope, "qzvonlyincontent").await,
+            vec![id.clone()]
+        );
+        assert_index_matches_nodes(&storage).await;
+
+        let mut next = node;
+        next.version.version_start = Snapshot::committed(2).unwrap();
+        next.core.content = Some("fn body qzvsecondbody".into());
+        storage
+            .apply(make_changeset(scope.clone(), vec![next]))
+            .await
+            .expect("apply v2");
+        assert_index_matches_nodes(&storage).await;
+        assert_eq!(
+            content_hits(&storage, &scope, "qzvsecondbody").await,
+            vec![id.clone()]
+        );
+        assert!(
+            content_hits(&storage, &scope, "qzvonlyincontent")
+                .await
+                .is_empty(),
+            "HEAD search must not surface the closed window's text"
+        );
+
+        // In-place rewrite of indexed text (the GDD working band edits rows
+        // this way): the old terms must leave the index with the old values.
+        storage
+            .conn
+            .execute(
+                "UPDATE nodes SET content = 'fn body qzvrewritten' WHERE version_end IS NULL",
+                (),
+            )
+            .await
+            .expect("rewrite in place");
+        assert_index_matches_nodes(&storage).await;
+        assert_eq!(
+            content_hits(&storage, &scope, "qzvrewritten").await,
+            vec![id]
+        );
+        assert!(
+            content_hits(&storage, &scope, "qzvsecondbody")
+                .await
+                .is_empty(),
+            "a rewritten body's old terms still match"
+        );
+        storage
+            .conn
+            .execute("DELETE FROM nodes", ())
+            .await
+            .expect("delete rows");
+        assert_index_matches_nodes(&storage).await;
+        assert!(
+            content_hits(&storage, &scope, "qzvrewritten")
+                .await
+                .is_empty()
+        );
+    }
+
+    /// A database whose index predates external content: the index is rebuilt
+    /// over `nodes`, and rows written under the old triggers stay searchable.
+    #[tokio::test]
+    async fn legacy_standalone_keyword_index_is_rebuilt_over_nodes() {
+        const LEGACY: &str = r#"
+DROP TRIGGER nodes_fts_ai; DROP TRIGGER nodes_fts_au; DROP TRIGGER nodes_fts_ad;
+DROP TABLE nodes_fts;
+CREATE VIRTUAL TABLE nodes_fts USING fts5(node_id UNINDEXED, name, content);
+CREATE TRIGGER nodes_fts_ai AFTER INSERT ON nodes BEGIN
+    INSERT INTO nodes_fts(rowid, node_id, name, content) VALUES (new.rowid, new.node_id, new.name, new.content);
+END;
+CREATE TRIGGER nodes_fts_au AFTER UPDATE ON nodes BEGIN
+    DELETE FROM nodes_fts WHERE rowid = old.rowid;
+    INSERT INTO nodes_fts(rowid, node_id, name, content) VALUES (new.rowid, new.node_id, new.name, new.content);
+END;
+CREATE TRIGGER nodes_fts_ad AFTER DELETE ON nodes BEGIN
+    DELETE FROM nodes_fts WHERE rowid = old.rowid;
+END;
+"#;
+        let storage = store().await;
+        storage.conn.execute_batch(LEGACY).await.expect("legacy");
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut node = make_node(&artifact, "legacyrow", 1);
+        node.core.content = Some("qzvlegacybody".into());
+        let id = node.core.id.clone();
+        storage
+            .apply(make_changeset(scope.clone(), vec![node.clone()]))
+            .await
+            .expect("apply under legacy triggers");
+        assert!(
+            fts_ddl(&storage)
+                .await
+                .iter()
+                .any(|(name, _)| name == "nodes_fts_content"),
+            "setup: legacy shape carries its own content copy"
+        );
+
+        storage.ensure_schema().await.expect("migrate");
+
+        let ddl = fts_ddl(&storage).await;
+        assert!(
+            !ddl.iter().any(|(name, _)| name == "nodes_fts_content"),
+            "migration left the second copy: {ddl:#?}"
+        );
+        assert_eq!(
+            content_hits(&storage, &scope, "qzvlegacybody").await,
+            vec![id.clone()]
+        );
+        assert_index_matches_nodes(&storage).await;
+
+        let mut next = node;
+        next.version.version_start = Snapshot::committed(2).unwrap();
+        next.core.content = Some("qzvmigratedbody".into());
+        storage
+            .apply(make_changeset(scope.clone(), vec![next]))
+            .await
+            .expect("apply after migration");
+        assert_index_matches_nodes(&storage).await;
+        assert_eq!(
+            content_hits(&storage, &scope, "qzvmigratedbody").await,
+            vec![id]
+        );
+        storage.ensure_schema().await.expect("idempotent");
+        assert_index_matches_nodes(&storage).await;
     }
 }
