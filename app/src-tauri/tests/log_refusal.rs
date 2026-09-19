@@ -21,6 +21,8 @@ fn a_refused_log_declaration_exits_one_and_leaves_the_named_file() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_terax"))
         .env("RUST_LOG", "hylla_llm::guard=offf")
         .env("HYLLA_DATA_DIR", data_root.path())
+        // Nobody is at the suite to dismiss a native dialog.
+        .env("HYLLA_DESKTOP__REFUSAL_DIALOG", "none")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

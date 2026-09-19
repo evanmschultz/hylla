@@ -1,12 +1,14 @@
 pub mod desktop_settings;
 pub mod hylla;
 pub mod modules;
+pub mod refusal;
 pub mod settings_cmds;
 pub mod settings_groups;
 pub mod trust;
 
 use modules::{agent, fs, git, history, lsp, net, pty, remote, secrets, shell, theme, workspace};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 #[cfg(target_os = "macos")]
@@ -386,9 +388,23 @@ fn locating_cascade() -> hylla_config::Cascade {
     cascade
 }
 
-/// Delivers a launch refusal to stderr and, where the data root resolves, to
-/// `file` beneath it, then exits 1.
+/// Delivers a launch refusal to stderr, to `file` beneath the data root where
+/// it resolves, and to the declared dialog, then exits 1.
 fn refuse_launch(rendered: &str, file: &str) -> ! {
+    let (text, mode) = announce_refusal(rendered, file);
+    match mode {
+        refusal::DialogMode::Native => show_windowless(text),
+        other => {
+            refusal::present_headless(&other, &text);
+            std::process::exit(1);
+        }
+    }
+}
+
+/// stderr and the refusal file; returns the dialog's text and mode. A malformed
+/// dialog declaration is reported beside the refusal and never hides it: the
+/// native dialog still shows, since only it reaches a Finder launch.
+fn announce_refusal(rendered: &str, file: &str) -> (String, refusal::DialogMode) {
     let delivered = hylla_config::resolve_data_dirs(&locating_cascade(), None)
         .map_err(|why| why.to_string())
         .and_then(|dirs| {
@@ -399,16 +415,87 @@ fn refuse_launch(rendered: &str, file: &str) -> ! {
         Ok(path) => eprintln!("{rendered}\nrefusal written to {}", path.display()),
         Err(why) => eprintln!("{rendered}\nno durable copy written: {why}"),
     }
+    match refusal::dialog_mode(&locating_cascade()) {
+        Ok(mode) => (rendered.to_owned(), mode),
+        Err(why) => {
+            eprintln!("{why}");
+            (format!("{rendered}\n\n{why}"), refusal::DialogMode::Native)
+        }
+    }
+}
+
+/// One expansion: the macro embeds the frontend assets, and a second copy would
+/// double them in the binary.
+fn app_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
+/// A refusal before the app is built has no event loop to show a dialog on, so
+/// it gets one of its own with no window: a webview would boot the frontend
+/// over state that did not open.
+fn show_windowless(text: String) -> ! {
+    let mut context = app_context();
+    context.config_mut().app.windows.clear();
+    let built = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            refusal::present(
+                app.handle(),
+                &refusal::DialogMode::Native,
+                &text,
+                move || handle.exit(1),
+            );
+            Ok(())
+        })
+        .build(context);
+    match built {
+        Ok(app) => app.run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                exit_refused(app);
+            }
+        }),
+        Err(e) => eprintln!("the refusal dialog could not open: {e}"),
+    }
     std::process::exit(1);
+}
+
+/// Set once a launch is refused inside setup: the window teardown's exit
+/// request then waits for the dialog, and the process ends with status 1.
+static LAUNCH_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// The runtime drops `AppHandle::exit`'s code and ends with 0, and a Dock or
+/// Cmd-Q quit ends the process from `applicationWillTerminate` without ever
+/// returning from the loop. `RunEvent::Exit` fires on both, so the refusal's
+/// status is set here, after the cleanup the runtime would have run.
+fn exit_refused<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> ! {
+    app.cleanup_before_exit();
+    std::process::exit(1);
+}
+
+/// A refusal inside setup: the event loop exists, so the dialog shows on it and
+/// the exit goes through the app's own path, running `RunEvent::Exit` cleanup
+/// and every destructor `process::exit` would skip.
+fn refuse_running(app: &tauri::App, rendered: &str) {
+    let (text, mode) = announce_refusal(rendered, STARTUP_REFUSAL_FILE);
+    LAUNCH_REFUSED.store(true, Ordering::SeqCst);
+    // Config windows exist before setup; left alive, the frontend would show
+    // itself over a host that never started.
+    for window in app.webview_windows().into_values() {
+        if let Err(e) = window.destroy() {
+            eprintln!("window {} not closed: {e}", window.label());
+        }
+    }
+    let handle = app.handle().clone();
+    refusal::present(app.handle(), &mode, &text, move || handle.exit(1));
 }
 
 /// Puts a launch refusal somewhere a windowless launch can still read it.
 ///
 /// `main.rs` sets `windows_subsystem = "windows"` and the release profile sets
 /// `panic = "abort"`, so a bundled launch has no console and a panic leaves an
-/// OS crash report instead of the operator's own typo. A native dialog is not
-/// available: every dialog plugin needs an `AppHandle`, which exists only after
-/// `Builder::run`, and this app carries no dialog plugin.
+/// OS crash report instead of the operator's own typo. The file outlives the
+/// dialog, which the operator may dismiss unread.
 ///
 /// Returns the file written so the caller can name it on stderr.
 fn deliver_refusal(rendered: &str, data_root: &Path, file: &str) -> std::io::Result<PathBuf> {
@@ -486,6 +573,7 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(move |_app| {
             // macOS skips parent() for the settings window, so tie its lifecycle
             // to the main window here instead. Other platforms keep parent().
@@ -504,18 +592,21 @@ pub fn run() {
                 });
             }
             // An undeclared bind leaves the server off with no socket. A setup
-            // `Err` becomes Tauri's own panic, so a refusal exits here instead.
+            // `Err` becomes Tauri's own panic, so a refusal returns `Ok`
+            // having scheduled the exit.
             let host = match RemoteHost::new(
                 remote_desktop.cascade(hylla_config::Layer::from_env()),
                 remote_desktop.path().to_owned(),
             ) {
                 Ok(host) => host,
                 Err(e) => {
-                    refuse_launch(&format!("Hylla could not start: {e}"), STARTUP_REFUSAL_FILE)
+                    refuse_running(_app, &format!("Hylla could not start: {e}"));
+                    return Ok(());
                 }
             };
             if let Err(e) = tauri::async_runtime::block_on(host.start()) {
-                refuse_launch(&format!("Hylla could not start: {e}"), STARTUP_REFUSAL_FILE);
+                refuse_running(_app, &format!("Hylla could not start: {e}"));
+                return Ok(());
             }
             _app.manage(host);
             let handle = _app.handle().clone();
@@ -670,7 +761,7 @@ pub fn run() {
             settings_cmds::hylla_routes_set,
             settings_cmds::hylla_routes_list,
         ])
-        .build(tauri::generate_context!())
+        .build(app_context())
         // Plugin initialisation reads per-user state files; its failure is the
         // operator's to fix, so it gets the same refusal as ours.
         .unwrap_or_else(|e| {
@@ -679,10 +770,19 @@ pub fn run() {
         .run(|app, event| {
             // Servers exit on stdin EOF, but destructors are not guaranteed
             // on process exit; kill explicitly.
-            if let tauri::RunEvent::Exit = event {
-                if let Some(state) = app.try_state::<lsp::LspState>() {
-                    state.kill_all();
+            match event {
+                tauri::RunEvent::ExitRequested {
+                    code: None, api, ..
+                } if LAUNCH_REFUSED.load(Ordering::SeqCst) => api.prevent_exit(),
+                tauri::RunEvent::Exit => {
+                    if let Some(state) = app.try_state::<lsp::LspState>() {
+                        state.kill_all();
+                    }
+                    if LAUNCH_REFUSED.load(Ordering::SeqCst) {
+                        exit_refused(app);
+                    }
                 }
+                _ => {}
             }
         });
 }

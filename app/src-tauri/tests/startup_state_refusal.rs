@@ -62,6 +62,8 @@ fn a_settings_db_newer_than_the_build_stops_the_launch_naming_both_versions() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_terax"))
         .env_remove("RUST_LOG")
         .env("HYLLA_DATA_DIR", data_root.path())
+        // Nobody is at the suite to dismiss a native dialog.
+        .env("HYLLA_DESKTOP__REFUSAL_DIALOG", "none")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
