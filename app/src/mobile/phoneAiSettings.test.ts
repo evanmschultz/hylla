@@ -64,12 +64,16 @@ describe("phone build: no ai.toggle, no open_settings_window", {
     expect(ids.filter((id) => id.startsWith("ai."))).toEqual([]);
   });
 
-  it("phone settings never invokes open_settings_window and shows the note", async () => {
+  it("phone settings never invokes open_settings_window and opens the in-app sheet", async () => {
     const { settings } = await load("mobile");
+    const { useSettingsSheet } = await import(
+      "@/modules/settings/settingsSheet"
+    );
     await settings.openSettingsWindow("models");
     await settings.openSettingsWindow();
     expect(invoke).not.toHaveBeenCalled();
-    expect(toast).toHaveBeenCalledWith(settings.PHONE_SETTINGS_NOTE);
+    expect(toast).not.toHaveBeenCalled();
+    expect(useSettingsSheet.getState().open).toBe(true);
   });
 
   it("desktop control: ai.toggle present and settings window invoked", async () => {
