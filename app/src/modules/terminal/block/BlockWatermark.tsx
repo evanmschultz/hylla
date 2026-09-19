@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils";
+import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { useShortcutLabel } from "@/modules/shortcuts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import {
@@ -55,7 +56,9 @@ export function BlockWatermark({ leafId, subscribe }: Props) {
           label="Switch between Shell and AI"
           shortcut="terminal.toggleInput"
         />
-        <Hint label="Open the AI assistant" shortcut="ai.toggle" />
+        {AI_CHAT_ON_THIS_BUILD && (
+          <Hint label="Open the AI assistant" shortcut="ai.toggle" />
+        )}
       </div>
     </div>
   );

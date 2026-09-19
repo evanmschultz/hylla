@@ -1,0 +1,85 @@
+import type { CommandPaletteActionContext } from "@/modules/command-palette/commands";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const invoke = vi.fn(async () => undefined);
+const toast = vi.fn();
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("sonner", () => ({ toast }));
+
+const noop = () => {};
+function ctx(): CommandPaletteActionContext {
+  return {
+    tabs: [],
+    activeId: 0,
+    searchTarget: null,
+    explorerRoot: null,
+    home: null,
+    openNewTab: noop,
+    openNewBlock: noop,
+    openNewPrivate: noop,
+    openNewEditor: noop,
+    openNewPreview: noop,
+    openGitGraph: noop,
+    toggleSourceControl: noop,
+    closeActiveTabOrPane: noop,
+    splitPaneRight: noop,
+    splitPaneDown: noop,
+    focusSearch: noop,
+    focusExplorerSearch: noop,
+    toggleSidebar: noop,
+    toggleAi: noop,
+    askAiSelection: noop,
+    openSettings: noop,
+    openKeyboardShortcuts: noop,
+    spaces: [],
+    activeSpaceId: null,
+    openSpacesOverview: noop,
+    newSpace: noop,
+    switchSpace: noop,
+  };
+}
+
+async function load(mode: string) {
+  vi.stubEnv("MODE", mode);
+  vi.resetModules();
+  const commands = await import("@/modules/command-palette/commands");
+  const settings = await import("@/modules/settings/openSettingsWindow");
+  return { commands, settings };
+}
+
+// resetModules re-imports the tabs/terminal graph cold; under full-suite load that exceeds 5s.
+describe("phone build: no ai.toggle, no open_settings_window", {
+  timeout: 60_000,
+}, () => {
+  beforeEach(() => {
+    invoke.mockClear();
+    toast.mockClear();
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("phone palette registers no ai.* command", async () => {
+    const { commands } = await load("mobile");
+    const ids = commands.createCommandItems(ctx()).map((i) => i.id);
+    expect(ids).toContain("settings.open");
+    expect(ids.filter((id) => id.startsWith("ai."))).toEqual([]);
+  });
+
+  it("phone settings never invokes open_settings_window and shows the note", async () => {
+    const { settings } = await load("mobile");
+    await settings.openSettingsWindow("models");
+    await settings.openSettingsWindow();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(settings.PHONE_SETTINGS_NOTE);
+  });
+
+  it("desktop control: ai.toggle present and settings window invoked", async () => {
+    const { commands, settings } = await load("development");
+    const ids = commands.createCommandItems(ctx()).map((i) => i.id);
+    expect(ids).toContain("ai.toggle");
+    await settings.openSettingsWindow("models");
+    expect(invoke).toHaveBeenCalledWith("open_settings_window", {
+      tab: "models",
+    });
+    expect(toast).not.toHaveBeenCalled();
+  });
+});

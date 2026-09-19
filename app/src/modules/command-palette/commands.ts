@@ -1,3 +1,4 @@
+import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import type { SearchTarget } from "@/modules/header";
 import { MAX_PANES_PER_TAB, type Tab } from "@/modules/tabs";
 import { leafIds } from "@/modules/terminal";
@@ -82,7 +83,7 @@ export function createCommandItems(
   const closeDisabled =
     onlyOneTab && activePaneCount < 2 ? "Last tab" : undefined;
 
-  return [
+  const items: PaletteItem[] = [
     {
       id: "settings.open",
       title: "Open settings",
@@ -298,4 +299,8 @@ export function createCommandItems(
       run: ctx.askAiSelection,
     },
   ];
+  // Phone build has no AI chat, so its AI commands would only reach settings.
+  return AI_CHAT_ON_THIS_BUILD
+    ? items
+    : items.filter((item) => item.group !== "AI");
 }

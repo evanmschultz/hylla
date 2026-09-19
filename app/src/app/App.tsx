@@ -43,6 +43,7 @@ import {
 import { setLspNavigator } from "@/modules/lsp";
 import type { PreviewPaneHandle } from "@/modules/preview";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
+import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   type ShortcutHandlers,
@@ -687,15 +688,20 @@ export default function App() {
         if (editor) editor.openSearch();
         else searchInlineRef.current?.focus();
       },
-      "ai.toggle": togglePanelAndFocus,
-      "ai.toggleMini": () => {
-        if (!hasComposer) {
-          void openSettingsWindow("models");
-          return;
-        }
-        toggleMini();
-      },
-      "ai.askSelection": askFromSelection,
+      // Phone build has no AI chat: its keys must stay unbound, not open settings.
+      ...(AI_CHAT_ON_THIS_BUILD
+        ? {
+            "ai.toggle": togglePanelAndFocus,
+            "ai.toggleMini": () => {
+              if (!hasComposer) {
+                void openSettingsWindow("models");
+                return;
+              }
+              toggleMini();
+            },
+            "ai.askSelection": askFromSelection,
+          }
+        : {}),
       "agent.focusAttention": () => {
         const t = nextAttentionTarget();
         if (t) activateAgentTarget(t.tabId, t.leafId);
