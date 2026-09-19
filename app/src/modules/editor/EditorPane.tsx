@@ -2,6 +2,7 @@ import { endpointIdFromCompatModel } from "@/modules/ai/config";
 import { getCustomEndpointKey, getKey } from "@/modules/ai/lib/keyring";
 import { lspFormatDocument, useLspExtension } from "@/modules/lsp";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { onKeysChanged } from "@/modules/settings/store";
 import { acceptCompletion, startCompletion } from "@codemirror/autocomplete";
 import { redo, undo } from "@codemirror/commands";
@@ -34,6 +35,7 @@ import {
   triggerInlineCompletion,
 } from "./lib/autocomplete/inlineExtension";
 import { diagnosticsReporter } from "./lib/diagnosticsReporter";
+import { useEditorDraft } from "./lib/drafts";
 import { useDiagnosticsStore } from "./lib/diagnosticsStore";
 import {
   buildSharedExtensions,
@@ -80,6 +82,8 @@ export type EditorPaneHandle = {
   triggerAiComplete: () => void;
   /** Open CodeMirror's completion popup. */
   triggerCodeComplete: () => void;
+  /** Same path as Mod-s: format-on-save, then the conflict-checked write. */
+  save: () => Promise<boolean>;
 };
 
 type Props = {
@@ -106,11 +110,32 @@ export const EditorPane = memo(
   forwardRef<EditorPaneHandle, Props>(function EditorPane(props, ref) {
     const { path, overrideLanguage, onDirtyChange, onSaved, onClose } = props;
 
-    const { doc, onChange, save, reload, adoptDiskText, openAnyway } =
+    const { doc, dirty, onChange, save, reload, adoptDiskText, openAnyway } =
       useDocument({
         path,
         onDirtyChange,
       });
+    const draft = useEditorDraft({
+      enabled: isPhoneBuild(),
+      path,
+      ready: doc.status === "ready",
+      diskContent: doc.status === "ready" ? doc.content : null,
+      dirty,
+      apply: (content) => {
+        const view = cmRef.current?.view;
+        view?.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: content },
+        });
+      },
+    });
+    const noteDraft = draft.note;
+    const handleChange = useCallback(
+      (next: string) => {
+        onChange(next);
+        noteDraft(next);
+      },
+      [onChange, noteDraft],
+    );
     const reloadRef = useRef(reload);
     reloadRef.current = reload;
     const adoptDiskTextRef = useRef(adoptDiskText);
@@ -179,7 +204,7 @@ export const EditorPane = memo(
     const warnedNoLspRef = useRef(false);
     const warnedNoFormatRef = useRef(false);
 
-    const performSave = useCallback(async () => {
+    const performSave = useCallback(async (): Promise<boolean> => {
       const view = cmRef.current?.view;
       const prefs = usePreferencesStore.getState();
       const formatter = resolveFormatter(languageRef.current, prefs);
@@ -212,7 +237,7 @@ export const EditorPane = memo(
       // must not be clobbered by the disk read-back.
       const docAtSave = view?.state.doc;
       const saved = await saveRef.current();
-      if (!saved) return;
+      if (!saved) return false;
       if (prefs.editorFormatOnSave && formatter !== "lsp") {
         const error = await runExternalFormatter(
           formatter,
@@ -232,6 +257,7 @@ export const EditorPane = memo(
         }
       }
       onSavedRef.current?.();
+      return true;
     }, []);
     const performSaveRef = useRef(performSave);
     performSaveRef.current = performSave;
@@ -494,6 +520,7 @@ export const EditorPane = memo(
           view.focus();
           startCompletion(view);
         },
+        save: () => performSaveRef.current(),
       }),
       [path, applyPendingGoto],
     );
@@ -600,10 +627,37 @@ export const EditorPane = memo(
 
     return (
       <div className="flex h-full min-h-0 flex-col zoom-exempt">
+        {draft.offer ? (
+          <div
+            role="alert"
+            data-tone="warning"
+            className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 bg-amber-500/15 px-3 py-2 text-xs"
+          >
+            <span className="min-w-0 flex-1">
+              Unsaved changes to this file from{" "}
+              {new Date(draft.offer.savedAt).toLocaleString()} were kept on
+              this phone.
+            </span>
+            <button
+              type="button"
+              onClick={draft.restore}
+              className="h-9 rounded-md border border-border bg-background px-3 text-foreground"
+            >
+              Restore
+            </button>
+            <button
+              type="button"
+              onClick={draft.discard}
+              className="h-9 rounded-md px-3 text-muted-foreground"
+            >
+              Discard
+            </button>
+          </div>
+        ) : null}
         <CodeMirror
           ref={cmRef}
           value={doc.content}
-          onChange={onChange}
+          onChange={handleChange}
           theme={themeExt}
           extensions={extensions}
           height="100%"

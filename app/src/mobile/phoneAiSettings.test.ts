@@ -31,6 +31,7 @@ function ctx(): CommandPaletteActionContext {
     askAiSelection: noop,
     openSettings: noop,
     openKeyboardShortcuts: noop,
+    saveActiveFile: noop,
     spaces: [],
     activeSpaceId: null,
     openSpacesOverview: noop,

@@ -1,0 +1,29 @@
+/*
+ * iOS WebKit zooms the whole page when a focused text field computes under
+ * 16px and never zooms back. Capping the viewport scale would stop it but
+ * also blocks accessibility pinch-zoom, so field text is floored at 16px.
+ * max() keeps a larger user choice. Loaded by the phone entry only.
+ */
+input:not(
+    [type="checkbox"],
+    [type="radio"],
+    [type="range"],
+    [type="color"],
+    [type="file"],
+    [type="button"],
+    [type="submit"],
+    [type="reset"],
+    [type="image"],
+    [type="hidden"]
+  ),
+textarea,
+select,
+[contenteditable]:not([contenteditable="false"]) {
+  font-size: max(16px, 1em) !important;
+}
+
+/* Floored on the scroller, not only the content, so gutter numbers keep the
+ * same line box as the text they label. */
+.cm-editor .cm-scroller {
+  font-size: max(16px, calc(var(--editor-font-size, 13px) * var(--app-zoom, 1))) !important;
+}

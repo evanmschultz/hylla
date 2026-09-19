@@ -1,5 +1,6 @@
 import "@xterm/xterm/css/xterm.css";
 import "../styles/globals.css";
+import "./phoneInputs.css";
 
 import * as React from "react";
 import ReactDOM from "react-dom/client";
