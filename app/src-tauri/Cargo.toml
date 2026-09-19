@@ -82,6 +82,7 @@ axum = { version = "0.8", features = ["ws"] }
 getrandom = "0.4"
 uuid = { version = "1.26.1", features = ["v4"] }
 tauri-plugin-dialog = "2"
+hylla-remote-link = { version = "0.1.0", path = "../../crates/hylla-remote-link" }
 
 [dev-dependencies]
 # The resolver proof drives the real fixture rather than a hand-rolled double.
