@@ -1,5 +1,6 @@
 import type { PresenceState } from "@/lib/usePresence";
 import { lazy, Suspense } from "react";
+import { AI_CHAT_ON_THIS_BUILD } from "../lib/availability";
 import type { AgentRunBridgeProps } from "./AgentRunBridge";
 import type { SelectionAskAiProps } from "./SelectionAskAi";
 
@@ -28,6 +29,7 @@ export function AgentRunBridge(props: AgentRunBridgeProps) {
 }
 
 export function AiMiniWindow({ state }: { state: PresenceState }) {
+  if (!AI_CHAT_ON_THIS_BUILD) return null;
   return (
     <Suspense fallback={null}>
       <AiMiniWindowInner state={state} />
@@ -36,6 +38,7 @@ export function AiMiniWindow({ state }: { state: PresenceState }) {
 }
 
 export function AiInputBarConnect({ onAdd }: { onAdd: () => void }) {
+  if (!AI_CHAT_ON_THIS_BUILD) return null;
   return (
     <Suspense fallback={null}>
       <AiInputBarConnectInner onAdd={onAdd} />
@@ -44,6 +47,7 @@ export function AiInputBarConnect({ onAdd }: { onAdd: () => void }) {
 }
 
 export function SelectionAskAi(props: SelectionAskAiProps) {
+  if (!AI_CHAT_ON_THIS_BUILD) return null;
   return (
     <Suspense fallback={null}>
       <SelectionAskAiInner {...props} />

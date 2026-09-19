@@ -7,6 +7,7 @@ import * as shim from "./core";
 import {
   type Invoker,
   isPhoneLocal,
+  PhoneRefused,
   RemoteNotConnected,
   setRemoteInvoker,
 } from "./routes";
@@ -44,6 +45,30 @@ describe("mobile invoke routing", () => {
     expect(err).toBeInstanceOf(RemoteNotConnected);
     expect((err as RemoteNotConnected).command).toBe("pty_open");
     expect((err as Error).message).toContain("pty_open");
+  });
+
+  it("refuses pty_close_all, secrets_* and ai_http_* before either invoker sees them", async () => {
+    const local: string[] = [];
+    mockIPC((cmd) => {
+      local.push(cmd);
+      return "local";
+    });
+    const remote = vi.fn(async () => "remote");
+    setRemoteInvoker(remote as unknown as Invoker);
+
+    for (const cmd of [
+      "pty_close_all",
+      "secrets_get",
+      "secrets_get_all",
+      "ai_http_stream",
+    ]) {
+      const err = await shim.invoke(cmd).catch((e: unknown) => e);
+      expect(err, cmd).toBeInstanceOf(PhoneRefused);
+      expect((err as PhoneRefused).command).toBe(cmd);
+    }
+    expect(remote).not.toHaveBeenCalled();
+    expect(local).toEqual([]);
+    expect(await shim.invoke("pty_close")).toBe("remote");
   });
 
   it("keeps exactly the plan's phone-local commands on the phone", () => {

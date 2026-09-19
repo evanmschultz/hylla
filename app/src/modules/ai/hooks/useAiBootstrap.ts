@@ -2,6 +2,7 @@ import { firePendingReviewForSession } from "@/modules/agents/lib/review";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { onKeysChanged } from "@/modules/settings/store";
 import { useEffect, useState } from "react";
+import { AI_CHAT_ON_THIS_BUILD } from "../lib/availability";
 import {
   getAllCustomEndpointKeys,
   getAllKeys,
@@ -54,11 +55,13 @@ export function useAiBootstrap(): {
     customEndpoints.some(
       (e) => e.baseURL.trim().length > 0 && e.modelId.trim().length > 0,
     );
-  const hasComposer = hasAnyKey(apiKeys) || hasLocalModel;
+  const hasComposer =
+    AI_CHAT_ON_THIS_BUILD && (hasAnyKey(apiKeys) || hasLocalModel);
 
   const prefsHydrated = usePreferencesStore((s) => s.hydrated);
-  const [keysLoaded, setKeysLoaded] = useState(false);
+  const [keysLoaded, setKeysLoaded] = useState(!AI_CHAT_ON_THIS_BUILD);
   useEffect(() => {
+    if (!AI_CHAT_ON_THIS_BUILD) return;
     let alive = true;
     const reload = () => {
       void getAllKeys().then((keys) => {

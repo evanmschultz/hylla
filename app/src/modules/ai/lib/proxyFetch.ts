@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { AI_CHAT_ON_THIS_BUILD, AiChatUnavailable } from "./availability";
 
 /** Streaming events emitted by the Rust `ai_http_stream` command. */
 type AiStreamEvent =
@@ -64,6 +65,7 @@ async function proxyFetchImpl(
   init: RequestInit | undefined,
   allowPrivateNetwork: boolean,
 ): Promise<Response> {
+  if (!AI_CHAT_ON_THIS_BUILD) throw new AiChatUnavailable("ai_http_stream");
   const url = input instanceof URL ? input.toString() : String(input);
   const method = (init?.method ?? "GET").toUpperCase();
   const headers = headerInitToRecord(init?.headers);

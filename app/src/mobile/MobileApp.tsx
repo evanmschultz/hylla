@@ -3,7 +3,7 @@ import { parsePairingLink } from "@/lib/remote/connection";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import * as React from "react";
 import { PairScreen } from "./PairScreen";
-import { RemoteApp } from "./RemoteApp";
+import { PhoneDesktop } from "./PhoneDesktop";
 
 /** `link` is the desktop's `http://host:port/#t=<64 hex>`; kept whole so the endpoint re-derives through the one parser. */
 export type Pairing = { link: string };
@@ -129,6 +129,6 @@ export function MobileApp(): React.ReactElement {
     case "unpaired":
       return <PairScreen onPair={pair} error={state.error} />;
     case "paired":
-      return <RemoteApp link={state.pairing.link} onForget={forget} />;
+      return <PhoneDesktop link={state.pairing.link} onForget={forget} />;
   }
 }

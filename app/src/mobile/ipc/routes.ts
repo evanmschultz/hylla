@@ -52,11 +52,41 @@ export function setRemoteInvoker(invoker: Invoker | null): void {
   remote = invoker ?? disconnected;
 }
 
+/** A desktop command the phone must never send, whatever reaches for it. */
+export class PhoneRefused extends Error {
+  readonly command: string;
+
+  constructor(command: string, why: string) {
+    super(`the phone never runs \`${command}\`: ${why}`);
+    this.name = "PhoneRefused";
+    this.command = command;
+  }
+}
+
+// The desktop entry's boot reap: from the phone it would end every desktop terminal.
+const NEVER_SENT = new Map([
+  ["pty_close_all", "it closes every terminal on the desktop"],
+]);
+// Hylla's AI runs as harness agents; the API chat's keys and streams never cross the phone link.
+const NEVER_SENT_PREFIXES = [
+  ["secrets_", "provider keys never leave the desktop"],
+  ["ai_http_", "the API chat is not part of the phone build"],
+] as const;
+
+function refusal(cmd: string): string | undefined {
+  return (
+    NEVER_SENT.get(cmd) ??
+    NEVER_SENT_PREFIXES.find(([p]) => cmd.startsWith(p))?.[1]
+  );
+}
+
 export function route<T>(
   local: Invoker,
   cmd: string,
   args?: InvokeArgs,
   options?: InvokeOptions,
 ): Promise<T> {
+  const why = refusal(cmd);
+  if (why !== undefined) return Promise.reject(new PhoneRefused(cmd, why));
   return (isPhoneLocal(cmd) ? local : remote)<T>(cmd, args, options);
 }
