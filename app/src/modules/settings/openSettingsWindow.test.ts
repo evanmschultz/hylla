@@ -38,9 +38,9 @@ describe("openSettingsWindow", () => {
     vi.unstubAllGlobals();
   });
 
-  it("compact opens the in-app settings sheet and never invokes open_settings_window", async () => {
+  it("the phone build opens the in-app settings sheet and never invokes open_settings_window", async () => {
     viewport(true);
-    const { settings, sheet } = await load("development");
+    const { settings, sheet } = await load("mobile");
     expect(sheet.useSettingsSheet.getState().open).toBe(false);
     await settings.openSettingsWindow("shortcuts");
     expect(sheet.useSettingsSheet.getState()).toMatchObject({
@@ -49,6 +49,16 @@ describe("openSettingsWindow", () => {
     });
     expect(invoke).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("the desktop build at phone width keeps the separate settings window", async () => {
+    viewport(true);
+    const { settings, sheet } = await load("development");
+    await settings.openSettingsWindow("shortcuts");
+    expect(invoke).toHaveBeenCalledWith("open_settings_window", {
+      tab: "shortcuts",
+    });
+    expect(sheet.useSettingsSheet.getState().open).toBe(false);
   });
 
   it("desktop width keeps the separate settings window", async () => {

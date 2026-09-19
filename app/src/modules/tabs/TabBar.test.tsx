@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Tab } from "./lib/useTabs";
 import { TabBar } from "./TabBar";
 
@@ -50,7 +50,12 @@ beforeAll(() => {
   Element.prototype.scrollIntoView ??= () => {};
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllEnvs();
+});
+
+const phoneBuild = () => vi.stubEnv("MODE", "mobile");
 
 function dirtyEditorBar(compact: boolean) {
   const editor = {
@@ -95,8 +100,14 @@ describe("TabBar unsaved marker", () => {
   // The phone strip is narrower than one long label, so a trailing marker is
   // scrolled out of view exactly when it matters.
   it("compact_unsaved_marker_leads_the_label", () => {
+    phoneBuild();
     dirtyEditorBar(true);
     expect(markerLeadsLabel()).toBe(true);
+  });
+
+  it("desktop_build_narrow_header_keeps_the_marker_trailing", () => {
+    dirtyEditorBar(true);
+    expect(markerLeadsLabel()).toBe(false);
   });
 
   it("desktop_unsaved_marker_trails_the_label", () => {
@@ -106,7 +117,15 @@ describe("TabBar unsaved marker", () => {
 });
 
 describe("TabBar new-tab button", () => {
+  it("desktop_build_narrow_header_keeps_the_button_after_the_tabs", () => {
+    bar(true);
+    const plus = screen.getByTitle("New tab");
+    const strip = screen.getByRole("group", { name: "Open tabs" });
+    expect(strip.closest(".overflow-x-auto")?.contains(plus)).toBe(true);
+  });
+
   it("compact_new_tab_button_stays_outside_the_scrolling_strip", () => {
+    phoneBuild();
     bar(true);
     const plus = screen.getByTitle("New tab");
     const strip = screen.getByRole("group", { name: "Open tabs" });

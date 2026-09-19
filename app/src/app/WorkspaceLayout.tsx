@@ -4,6 +4,7 @@ import {
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   type ReactNode,
   type RefObject,
@@ -30,10 +31,13 @@ function subscribeCompact(onChange: () => void): () => void {
 }
 
 function compactSnapshot(): boolean {
-  return compactQuery()?.matches ?? false;
+  return isPhoneBuild() && (compactQuery()?.matches ?? false);
 }
 
-/** True while the viewport is phone-narrow; follows rotation and resizes. */
+/**
+ * Phone layout: the mobile build only, and there only while phone-narrow so
+ * rotation still follows. A narrow desktop window stays the desktop app.
+ */
 export function useCompactLayout(): boolean {
   return useSyncExternalStore(subscribeCompact, compactSnapshot, () => false);
 }

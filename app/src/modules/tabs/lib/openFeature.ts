@@ -1,4 +1,4 @@
-import { isCompactViewport } from "@/modules/settings/settingsSheet";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { FeatureKind } from "./useTabs";
 
@@ -8,15 +8,15 @@ const WINDOW_TITLE: Record<FeatureKind, string> = {
 };
 
 /**
- * Compact and phone open the feature as an in-app tab. On the phone every
- * window call crosses the link, so a WebviewWindow would open on the DESKTOP
- * where the phone user cannot see it.
+ * The phone opens the feature as an in-app tab: every window call there
+ * crosses the link, so a WebviewWindow would open on the DESKTOP where the
+ * phone user cannot see it.
  */
 export async function openFeature(
   kind: FeatureKind,
   openTab: (kind: FeatureKind) => void,
 ): Promise<void> {
-  if (isCompactViewport()) {
+  if (isPhoneBuild()) {
     openTab(kind);
     return;
   }
