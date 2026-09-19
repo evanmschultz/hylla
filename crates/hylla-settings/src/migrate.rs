@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! TWENTY-TWO versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! TWENTY-FOUR versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -35,7 +35,9 @@
 //! state of a run suspended at a human gate, v21 `workflow_run_replay`, the
 //! seed and definition digest a resume must match, v22 the declared install
 //! hint and ordered fallback servers on `lsp_servers`, plus `unit_kind_rules`,
-//! the per-language unit/container/graph-only declaration). Each
+//! the per-language unit/container/graph-only declaration, v23
+//! `shipped_seed_rows`, the per-key record of shipped defaults ever seeded, v24
+//! `unit_language_rules`, the per-language `requires_server` declaration). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -50,7 +52,7 @@ use serde_json::Value as JsonValue;
 use crate::{SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 23;
+pub const SCHEMA_VERSION: i64 = 24;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -837,6 +839,23 @@ CREATE TABLE IF NOT EXISTS shipped_seed_rows (
 );
 "#;
 
+/// The v24 table: `unit_language_rules`, the per-language half of the unit-rule
+/// declaration — today whether the language's code is ingested only with a
+/// runnable language server.
+///
+/// Per language, not per `(language, kind)`, because a server is a property of
+/// the language. Rows are shipped by the explicit seed, never here, so a
+/// user's edit is not undone by a replayed step. Additive and self-idempotent.
+/// FROZEN once shipped.
+const DDL_V24_UNIT_LANGUAGES: &str = r#"
+CREATE TABLE IF NOT EXISTS unit_language_rules (
+    language        TEXT PRIMARY KEY NOT NULL CHECK(length(language) > 0),
+    requires_server INTEGER NOT NULL CHECK(requires_server IN (0, 1)),
+    updated_at      TEXT NOT NULL,
+    uuid            TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))))
+);
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -1440,7 +1459,11 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(DDL_V23_SEEDED).await?;
         }
-        // Unreachable while SCHEMA_VERSION == 23: every gap has a step above.
+        23 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(DDL_V24_UNIT_LANGUAGES).await?;
+        }
+        // Unreachable while SCHEMA_VERSION == 24: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"

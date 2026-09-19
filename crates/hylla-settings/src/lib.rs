@@ -170,7 +170,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 23);
+        assert_eq!(v, 24);
 
         for table in [
             "settings",
@@ -191,6 +191,8 @@ mod tests {
             "workflow_gates",
             "workflow_run_replay",
             "unit_kind_rules",
+            "shipped_seed_rows",
+            "unit_language_rules",
         ] {
             let mut rows = db
                 .conn()

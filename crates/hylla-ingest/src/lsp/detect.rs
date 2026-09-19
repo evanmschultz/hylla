@@ -4,7 +4,9 @@
 //! Which languages need a server, and which servers, is the caller's
 //! declaration ([`LanguageServers`]), read from settings by the host: this
 //! crate reads neither settings nor the environment. A language with a
-//! declaration must have one runnable candidate; a language with none is
+//! declared server must have one runnable candidate. A language declared as
+//! requiring a server refuses when none is declared, so removing a server row
+//! can never ingest that code without its edges. Any other language is
 //! handled by its own declared rules and needs no server.
 //!
 //! Runnable is proven by spawning, never by the declaration existing or by
@@ -28,10 +30,12 @@ pub struct ServerCandidate {
 }
 
 /// Every declared server, keyed by parser language name, candidates in try
-/// order. Built by the caller from its registry.
+/// order, plus the languages declared as requiring one. Built by the caller
+/// from its registry and unit-rule declarations.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LanguageServers {
     by_language: BTreeMap<String, Vec<ServerCandidate>>,
+    requires_server: BTreeSet<String>,
 }
 
 impl LanguageServers {
@@ -44,7 +48,25 @@ impl LanguageServers {
                 .into_iter()
                 .map(|(language, candidates)| (language.to_ascii_lowercase(), candidates))
                 .collect(),
+            requires_server: BTreeSet::new(),
         }
+    }
+
+    /// The languages whose code is ingested only with a runnable server, keys
+    /// ASCII-lowercased as in [`Self::new`].
+    #[must_use]
+    pub fn requiring_server(mut self, languages: impl IntoIterator<Item = String>) -> Self {
+        self.requires_server = languages
+            .into_iter()
+            .map(|language| language.to_ascii_lowercase())
+            .collect();
+        self
+    }
+
+    /// Whether `language` is declared as requiring a server.
+    pub fn requires_server(&self, language: &str) -> bool {
+        self.requires_server
+            .contains(&language.to_ascii_lowercase())
     }
 
     /// The candidates declared for `language`, if any.
@@ -79,24 +101,35 @@ pub struct UnrunnableServer {
     pub cause: String,
 }
 
-/// No declared candidate of a walked code language can run.
+/// A walked code language has no runnable server: none of its declared
+/// candidates can run, or it requires a server and none is declared.
 #[derive(Debug, Clone, PartialEq, Eq, Error, serde::Serialize)]
 #[error(
-    "ingest refused: `{language}` code needs its declared language server and none can run; {}",
-    Candidates(expected)
+    "ingest refused: `{language}` code needs a language server and {}",
+    Candidates(language, expected)
 )]
 pub struct LanguageServerMissing {
     /// Parser language name.
     pub language: String,
-    /// Every declared candidate, in try order, with why it did not run.
+    /// Every declared candidate, in try order, with why it did not run; empty
+    /// when the language requires a server and none is declared.
     pub expected: Vec<UnrunnableServer>,
 }
 
-struct Candidates<'a>(&'a [UnrunnableServer]);
+struct Candidates<'a>(&'a str, &'a [UnrunnableServer]);
 
 impl fmt::Display for Candidates<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, server) in self.0.iter().enumerate() {
+        if self.1.is_empty() {
+            return write!(
+                f,
+                "none is declared; declare one with `hylla lsp add {} --command <server> --arg \
+                 --root-marker`",
+                self.0
+            );
+        }
+        f.write_str("none can run; ")?;
+        for (i, server) in self.1.iter().enumerate() {
             if i > 0 {
                 f.write_str("; ")?;
             }
@@ -114,12 +147,14 @@ impl fmt::Display for Candidates<'_> {
     }
 }
 
-/// For each of `languages` with a declaration, the first candidate that
+/// For each of `languages` with a declared server, the first candidate that
 /// spawns. Languages are checked in name order so the refusal is
-/// deterministic; the first language with no runnable candidate refuses.
+/// deterministic; the first language with no runnable candidate, or requiring
+/// a server with none declared, refuses.
 ///
 /// # Errors
-/// [`LanguageServerMissing`] naming the language and every candidate tried.
+/// [`LanguageServerMissing`] naming the language and every candidate tried
+/// (none when no server is declared).
 pub fn detect<'a>(
     languages: impl IntoIterator<Item = &'a str>,
     servers: &LanguageServers,
@@ -128,6 +163,12 @@ pub fn detect<'a>(
     let mut detected = Vec::new();
     for language in languages {
         let Some(candidates) = servers.candidates(&language) else {
+            if servers.requires_server(&language) {
+                return Err(LanguageServerMissing {
+                    language,
+                    expected: Vec::new(),
+                });
+            }
             continue;
         };
         let mut expected = Vec::new();
@@ -239,5 +280,31 @@ mod tests {
         let servers =
             LanguageServers::new([("rust".to_owned(), vec![candidate(ABSENT, &[], None)])]);
         assert_eq!(detect(["markdown", "json"], &servers), Ok(vec![]));
+    }
+
+    #[test]
+    fn required_language_with_no_declared_server_refuses_naming_lsp_add() {
+        let servers = LanguageServers::new([]).requiring_server(["Rust".to_owned()]);
+        let err = detect(["rust", "markdown"], &servers).expect_err("rust requires a server");
+        assert_eq!(
+            err,
+            LanguageServerMissing {
+                language: "rust".into(),
+                expected: vec![],
+            }
+        );
+        let text = err.to_string();
+        assert!(
+            text.contains("`rust`")
+                && text.contains("none is declared")
+                && text.contains("hylla lsp add rust"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn language_not_requiring_a_server_needs_none() {
+        let servers = LanguageServers::new([]).requiring_server(["rust".to_owned()]);
+        assert_eq!(detect(["markdown"], &servers), Ok(vec![]));
     }
 }

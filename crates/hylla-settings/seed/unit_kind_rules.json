@@ -1,5 +1,6 @@
 {
   "css": {
+    "requires_server": false,
     "why": {
       "unit": "a rule set is one selector's self-contained declaration block, the stylesheet's function-level unit"
     },
@@ -10,6 +11,7 @@
     "graph_only": []
   },
   "go": {
+    "requires_server": true,
     "why": {
       "unit": "functions, methods and type declarations are the function-level units a summary describes",
       "graph_only": "statement-level declarations and analysis sites are structure, never summarized"
@@ -39,6 +41,7 @@
     ]
   },
   "html": {
+    "requires_server": false,
     "why": {
       "graph_only": "elements nest to any depth with no function-level boundary; the file node is the embedded and summarized unit"
     },
@@ -49,6 +52,7 @@
     ]
   },
   "javascript": {
+    "requires_server": true,
     "why": {
       "unit": "functions and methods are the function-level units a summary describes",
       "container": "classes hold methods and are summarized from them",
@@ -89,6 +93,7 @@
     ]
   },
   "json": {
+    "requires_server": false,
     "why": {
       "graph_only": "pairs nest to any depth with no function-level boundary; the file node is the embedded and summarized unit"
     },
@@ -99,6 +104,7 @@
     ]
   },
   "markdown": {
+    "requires_server": false,
     "why": {
       "graph_only": "list items and link definitions are sub-paragraph fragments; the file node carries the prose as content plus summary"
     },
@@ -110,6 +116,7 @@
     ]
   },
   "python": {
+    "requires_server": true,
     "why": {
       "unit": "functions are the function-level units a summary describes",
       "container": "classes and modules hold functions and are summarized from them",
@@ -138,6 +145,7 @@
     ]
   },
   "rust": {
+    "requires_server": true,
     "why": {
       "unit": "functions and type-level items are the function-level units a summary describes",
       "container": "impls, traits and modules hold items and are summarized from them",
@@ -188,6 +196,7 @@
     ]
   },
   "text": {
+    "requires_server": false,
     "why": {
       "graph_only": "a line is the grammar-free fallback's only kind and is statement-sized; the file node carries the text as content plus summary"
     },
@@ -198,6 +207,7 @@
     ]
   },
   "toml": {
+    "requires_server": false,
     "why": {
       "unit": "a table is a named configuration section, the file's function-level unit",
       "graph_only": "a top-level bare pair is one key, statement-sized"
@@ -211,6 +221,7 @@
     ]
   },
   "tsx": {
+    "requires_server": true,
     "why": {
       "unit": "functions, methods, signatures, enums and type aliases are the function-level units a summary describes",
       "container": "classes, interfaces and modules hold units and are summarized from them",
@@ -265,6 +276,7 @@
     ]
   },
   "typescript": {
+    "requires_server": true,
     "why": {
       "unit": "functions, methods, signatures, enums and type aliases are the function-level units a summary describes",
       "container": "classes, interfaces and modules hold units and are summarized from them",
@@ -318,6 +330,7 @@
     ]
   },
   "xml": {
+    "requires_server": false,
     "why": {
       "graph_only": "elements nest to any depth with no function-level boundary; the file node is the embedded and summarized unit"
     },
@@ -328,6 +341,7 @@
     ]
   },
   "yaml": {
+    "requires_server": false,
     "why": {
       "graph_only": "mapping pairs nest to any depth with no function-level boundary; the file node is the embedded and summarized unit"
     },
