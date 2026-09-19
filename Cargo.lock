@@ -2565,6 +2565,7 @@ version = "0.1.0"
 dependencies = [
  "camino",
  "dirs",
+ "hylla-model",
  "pretty_assertions",
  "serde",
  "serde_json",
