@@ -7,13 +7,26 @@ import { type JSX, useEffect, useState } from "react";
 /** `REMOTE_FAULT_EVENT` in `src-tauri/src/lib.rs`. */
 const REMOTE_FAULT_EVENT = "hylla:remote-terminal-fault";
 
+/** `DeviceView` in `src-tauri/src/lib.rs`; both instants are unix seconds. */
+export interface PairedDevice {
+  id: string;
+  label: string;
+  enrolledAt: number;
+  expiresAt: number;
+  /** The fingerprint the phone shows for its own key. */
+  fingerprint: string;
+}
+
 /** `PairingView` in `src-tauri/src/lib.rs`. */
 export type PairingView =
   | {
       state: "on";
-      /** `http://host:port/#t=<64 hex>`, the shape `parsePairingLink` reads. */
+      /** The v2 link holding the one-time offer, the shape the phone pairs from. */
       link: string;
       expiresAtUnix: number;
+      /** The desktop key's fingerprint, which a paired phone shows for it. */
+      fingerprint: string;
+      devices: PairedDevice[];
     }
   | {
       /** Nothing declares a bind: a state to explain, not a fault. */
@@ -28,13 +41,17 @@ export type FaultListener = (fault: string | null) => void;
 
 export interface PairingClient {
   show(): Promise<PairingView>;
-  revoke(): Promise<PairingView>;
+  /** Unpairs one phone; every other phone and the desktop key stay. */
+  revokeDevice(id: string): Promise<PairingView>;
+  /** A new desktop key: every phone must pair again. */
+  rotate(): Promise<PairingView>;
   onFault(listener: FaultListener): Promise<() => void>;
 }
 
 const tauriPairingClient: PairingClient = {
   show: () => invoke<PairingView>("remote_pairing_show"),
-  revoke: () => invoke<PairingView>("remote_pairing_revoke"),
+  revokeDevice: (id) => invoke<PairingView>("remote_device_revoke", { id }),
+  rotate: () => invoke<PairingView>("remote_link_rotate"),
   onFault: (listener) =>
     listen<string | null>(REMOTE_FAULT_EVENT, (event) =>
       listener(event.payload),
@@ -50,13 +67,20 @@ function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+function when(unix: number): string {
+  return new Date(unix * 1000).toLocaleString();
+}
+
 export function PairingPanel({
   client = tauriPairingClient,
 }: {
   client?: PairingClient;
 }): JSX.Element {
   const [state, setState] = useState<State>({ kind: "loading" });
-  const [revoking, setRevoking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  /** Kept apart from `state` so a failed action leaves the list to retry from. */
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -79,22 +103,30 @@ export function PairingPanel({
     };
   }, [client]);
 
-  const revoke = async () => {
-    setRevoking(true);
+  const perform = async (run: () => Promise<PairingView>) => {
+    setBusy(true);
+    setActionError(null);
     try {
-      setState({ kind: "ready", view: await client.revoke() });
+      setState({ kind: "ready", view: await run() });
     } catch (e) {
-      setState({ kind: "error", message: message(e) });
+      setActionError(message(e));
     } finally {
-      setRevoking(false);
+      setBusy(false);
     }
   };
+
+  const rotate = async () => {
+    setConfirming(false);
+    await perform(() => client.rotate());
+  };
+
+  const off = state.kind === "ready" && state.view.state === "off";
 
   return (
     <div className="flex flex-col gap-5">
       <SectionHeader
         title="Pair a phone"
-        description="Paste this code into the phone app to reach this desktop's terminals."
+        description="Open this link in the phone app to reach this desktop's terminals."
       />
       <p
         data-testid="pairing-insecure"
@@ -115,6 +147,15 @@ export function PairingPanel({
           className="text-[12px] text-destructive"
         >
           {state.message}
+        </div>
+      )}
+      {actionError !== null && (
+        <div
+          role="alert"
+          data-tone="error"
+          className="text-[12px] text-destructive"
+        >
+          {actionError}
         </div>
       )}
       {state.kind === "ready" && state.view.state === "off" && (
@@ -141,31 +182,121 @@ export function PairingPanel({
         </div>
       )}
       {state.kind === "ready" && state.view.state === "on" && (
-        <div className="flex flex-col gap-2">
-          <code
-            data-testid="pairing-code"
-            className="select-text break-all rounded-md bg-muted px-3 py-2 font-mono text-[12px]"
-          >
-            {state.view.link}
-          </code>
-          <span className="text-[11px] text-muted-foreground">
-            Expires {new Date(state.view.expiresAtUnix * 1000).toLocaleString()}
-          </span>
-        </div>
+        <>
+          <div className="flex flex-col gap-2">
+            <code
+              data-testid="pairing-code"
+              className="select-text break-all rounded-md bg-muted px-3 py-2 font-mono text-[12px]"
+            >
+              {state.view.link}
+            </code>
+            <span className="text-[11px] text-muted-foreground">
+              One phone can pair with this link. Expires{" "}
+              {when(state.view.expiresAtUnix)}
+            </span>
+            <span className="text-[11px] text-muted-foreground">
+              This desktop:{" "}
+              <code
+                data-testid="pairing-fingerprint"
+                className="select-text font-mono"
+              >
+                {state.view.fingerprint}
+              </code>
+            </span>
+          </div>
+          <div className="flex flex-col gap-2">
+            <h3 className="text-[12px] font-medium">Paired phones</h3>
+            {state.view.devices.length === 0 ? (
+              <span
+                data-testid="pairing-no-devices"
+                className="text-[12px] text-muted-foreground"
+              >
+                No phone is paired.
+              </span>
+            ) : (
+              <ul className="flex flex-col gap-2">
+                {state.view.devices.map((device) => (
+                  <li
+                    key={device.id}
+                    data-testid="pairing-device"
+                    className="flex items-center justify-between gap-3 rounded-md border px-3 py-2"
+                  >
+                    <div className="flex min-w-0 flex-col text-[12px]">
+                      <span
+                        data-testid="pairing-device-label"
+                        className="font-medium"
+                      >
+                        {device.label}
+                      </span>
+                      <code
+                        data-testid="pairing-device-fingerprint"
+                        className="select-text break-all font-mono text-[11px] text-muted-foreground"
+                      >
+                        {device.fingerprint}
+                      </code>
+                      <span className="text-[11px] text-muted-foreground">
+                        Paired {when(device.enrolledAt)}; expires{" "}
+                        {when(device.expiresAt)}
+                      </span>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      aria-label={`Revoke ${device.label}`}
+                      disabled={busy}
+                      onClick={() =>
+                        void perform(() => client.revokeDevice(device.id))
+                      }
+                    >
+                      Revoke
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </>
       )}
-      <div>
-        <Button
-          variant="destructive"
-          size="sm"
-          disabled={
-            revoking ||
-            state.kind === "loading" ||
-            (state.kind === "ready" && state.view.state === "off")
-          }
-          onClick={() => void revoke()}
-        >
-          Revoke
-        </Button>
+      <div className="flex flex-col gap-2">
+        {confirming ? (
+          <div
+            data-testid="pairing-rotate-confirm"
+            className="flex flex-col gap-2 rounded-md border border-destructive/50 px-3 py-2 text-[12px]"
+          >
+            <span>
+              Rotating the key unpairs every paired phone and ends their
+              sessions. Each phone must pair again from a new link.
+            </span>
+            <div className="flex gap-2">
+              <Button
+                variant="destructive"
+                size="sm"
+                disabled={busy}
+                onClick={() => void rotate()}
+              >
+                Rotate key
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setConfirming(false)}
+              >
+                Cancel
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div>
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={busy || state.kind === "loading" || off}
+              onClick={() => setConfirming(true)}
+            >
+              Rotate key (unpair every phone)
+            </Button>
+          </div>
+        )}
       </div>
     </div>
   );

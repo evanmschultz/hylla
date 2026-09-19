@@ -137,8 +137,8 @@ export function desktopSessionConnection(device: string): RemoteConnection {
     get state() {
       return state;
     },
-    // The attach rides the app's paired link, whose banner owns its security notice.
-    transport: { kind: "ws-plaintext", insecure: true },
+    // The attach rides the app's paired link, which the native link seals.
+    transport: { kind: "native-sealed", insecure: false },
     on(type, fn) {
       listeners[type].add(fn);
       return () => {

@@ -133,9 +133,9 @@ struct RemoteHost<R: tauri::Runtime = tauri::Wry> {
 #[derive(Default)]
 struct Slot {
     server: Option<remote::RemoteServer>,
-    /// A revoke whose rotation did not land: until one does, the stored key
-    /// and enrolled phones are the revoked ones and must never be served again.
-    unrevoked: bool,
+    /// A rotation that did not land: until one does, the stored key and
+    /// enrolled phones are the rotated-out ones and must never be served again.
+    unrotated: bool,
 }
 
 /// Every remote-terminal fault the watcher sees, or `null` once it clears.
@@ -146,7 +146,7 @@ enum HostError {
     Config(Box<hylla_config::ConfigError>),
     Link(Box<remote::LinkStoreError>),
     Pairing(Box<remote::PairingError>),
-    Unrevoked(Box<remote::LinkStoreError>),
+    Unrotated(Box<remote::LinkStoreError>),
     Remote(Box<remote::RemoteError>),
 }
 
@@ -156,9 +156,9 @@ impl std::fmt::Display for HostError {
             Self::Config(e) => write!(f, "remote terminal declaration unreadable: {e}"),
             Self::Link(e) => write!(f, "{e}"),
             Self::Pairing(e) => write!(f, "{e}"),
-            Self::Unrevoked(e) => write!(
+            Self::Unrotated(e) => write!(
                 f,
-                "revoke did not land, so the remote terminal stays off until it does: {e}"
+                "key rotation did not land, so the remote terminal stays off until it does: {e}"
             ),
             Self::Remote(e) => write!(f, "{e}"),
         }
@@ -169,7 +169,7 @@ impl std::error::Error for HostError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Config(e) => Some(e.as_ref()),
-            Self::Link(e) | Self::Unrevoked(e) => Some(e.as_ref()),
+            Self::Link(e) | Self::Unrotated(e) => Some(e.as_ref()),
             Self::Pairing(e) => Some(e.as_ref()),
             Self::Remote(e) => Some(e.as_ref()),
         }
@@ -184,7 +184,7 @@ impl HostError {
             Self::Config(_) => false,
             Self::Link(e) => e.is_state(),
             Self::Pairing(e) => e.is_state(),
-            Self::Unrevoked(_) => true,
+            Self::Unrotated(_) => true,
             Self::Remote(e) => e.is_state(),
         }
     }
@@ -213,7 +213,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
     }
 
     /// A declaration error refuses the launch; a state error leaves the server
-    /// off with its fault shown, so Revoke stays reachable to repair it.
+    /// off with its fault shown, so key rotation stays reachable to repair it.
     async fn start(&self) -> Result<(), HostError> {
         match self.reconcile().await {
             Ok(_) => Ok(()),
@@ -223,7 +223,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
     }
 
     /// Brings the server in line with the link store under one lock: starts
-    /// it over the stored key when it is off, finishes a revoke that had not
+    /// it over the stored key when it is off, finishes a rotation that had not
     /// landed, and drops expired phones and offers, ending their sessions.
     async fn reconcile(&self) -> Result<Option<Serving>, HostError> {
         let mut slot = self.server.lock().await;
@@ -242,14 +242,14 @@ impl<R: tauri::Runtime> RemoteHost<R> {
             return Ok(None);
         }
         if slot.server.is_none() {
-            let link = if slot.unrevoked {
+            let link = if slot.unrotated {
                 remote::LinkStore::replace(&self.cascade)
-                    .map_err(|e| HostError::Unrevoked(Box::new(e)))?
+                    .map_err(|e| HostError::Unrotated(Box::new(e)))?
             } else {
                 remote::LinkStore::load_or_create(&self.cascade)
                     .map_err(|e| HostError::Link(Box::new(e)))?
             };
-            slot.unrevoked = false;
+            slot.unrotated = false;
             slot.server = remote::start_if_declared(&self.cascade, link, &self.app)
                 .await
                 .map_err(|e| HostError::Remote(Box::new(e)))?;
@@ -291,35 +291,51 @@ impl<R: tauri::Runtime> RemoteHost<R> {
             .map_err(|e| HostError::Pairing(Box::new(e)));
         self.record(&pairing);
         let pairing = pairing.map_err(|e| e.to_string())?;
-        let expires_at_unix = pairing
-            .expires_at()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_secs();
         Ok(PairingView::On {
             link: pairing.link(),
-            expires_at_unix,
+            expires_at_unix: unix_secs(pairing.expires_at())?,
+            fingerprint: pairing.fingerprint().to_owned(),
+            devices: pairing
+                .devices()
+                .iter()
+                .map(DeviceView::of)
+                .collect::<Result<_, _>>()?,
         })
+    }
+
+    /// Unenrolls one phone and ends only its sessions; the desktop key, the
+    /// open offer and every other phone stay.
+    async fn revoke_device(&self, id: &str) -> Result<PairingView, String> {
+        {
+            let slot = self.server.lock().await;
+            let server = slot.server.as_ref().ok_or_else(|| {
+                format!("remote terminal is not running, so device {id} cannot be revoked")
+            })?;
+            let outcome = server.revoke(id).map_err(|e| HostError::Link(Box::new(e)));
+            self.record(&outcome);
+            outcome.map_err(|e| e.to_string())?;
+        }
+        self.view().await
     }
 
     /// A new desktop key: every phone paired so far, the link shown before and
     /// every open session end. A rotation that does not land stops the server
     /// and is retried before it serves again, so the old key never is.
-    async fn revoke(&self) -> Result<PairingView, String> {
+    async fn rotate(&self) -> Result<PairingView, String> {
         {
             let mut slot = self.server.lock().await;
             let rotated = match slot.server.as_ref() {
                 Some(server) => server.rotate(),
                 None => {
-                    slot.unrevoked = true;
+                    slot.unrotated = true;
                     Ok(())
                 }
             };
             let outcome = match rotated {
                 Ok(()) => self.reconcile_locked(&mut slot).await.map(drop),
                 Err(e) => {
-                    slot.unrevoked = true;
-                    Err(HostError::Unrevoked(Box::new(e)))
+                    slot.unrotated = true;
+                    Err(HostError::Unrotated(Box::new(e)))
                 }
             };
             if outcome.is_err() {
@@ -375,6 +391,9 @@ enum PairingView {
     On {
         link: String,
         expires_at_unix: u64,
+        /// The desktop key's fingerprint, as a paired phone shows it.
+        fingerprint: String,
+        devices: Vec<DeviceView>,
     },
     /// Nothing declares a bind: a state to explain, not a fault.
     Off {
@@ -384,14 +403,51 @@ enum PairingView {
     },
 }
 
+/// One enrolled phone; both instants are unix seconds.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceView {
+    id: String,
+    label: String,
+    enrolled_at: u64,
+    expires_at: u64,
+    fingerprint: String,
+}
+
+impl DeviceView {
+    fn of(device: &remote::PairedDevice) -> Result<Self, String> {
+        Ok(Self {
+            id: device.id.clone(),
+            label: device.label.clone(),
+            enrolled_at: unix_secs(device.enrolled_at)?,
+            expires_at: unix_secs(device.expires_at)?,
+            fingerprint: device.fingerprint.clone(),
+        })
+    }
+}
+
+fn unix_secs(at: std::time::SystemTime) -> Result<u64, String> {
+    at.duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn remote_pairing_show(host: State<'_, RemoteHost>) -> Result<PairingView, String> {
     host.view().await
 }
 
 #[tauri::command]
-async fn remote_pairing_revoke(host: State<'_, RemoteHost>) -> Result<PairingView, String> {
-    host.revoke().await
+async fn remote_device_revoke(
+    host: State<'_, RemoteHost>,
+    id: String,
+) -> Result<PairingView, String> {
+    host.revoke_device(&id).await
+}
+
+#[tauri::command]
+async fn remote_link_rotate(host: State<'_, RemoteHost>) -> Result<PairingView, String> {
+    host.rotate().await
 }
 
 /// Beside the settings db, so the operator finds it where the rest of Hylla's
@@ -734,7 +790,8 @@ pub fn run() {
             get_launch_dir,
             open_settings_window,
             remote_pairing_show,
-            remote_pairing_revoke,
+            remote_device_revoke,
+            remote_link_rotate,
             agent::agent_enable_hooks,
             agent::agent_hooks_status,
             secrets::secrets_get,
@@ -934,6 +991,132 @@ mod remote_host_tests {
 
     const LINK_FILE: &str = "remote-link.json";
 
+    fn shown(view: &PairingView) -> (&str, &[DeviceView]) {
+        let PairingView::On {
+            fingerprint,
+            devices,
+            ..
+        } = view
+        else {
+            panic!("the server is off: {view:?}");
+        };
+        (fingerprint, devices)
+    }
+
+    fn fingerprint(key: &[u8; 32]) -> String {
+        hylla_remote_link::handshake::fingerprint(key).expect("a fingerprint")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn showing_the_pairing_mints_a_one_time_v2_offer_and_showing_again_after_enrollment_mints_a_fresh_one(
+    ) {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let host = host(dir.path(), "3600");
+        host.start().await.expect("the server starts");
+        let first_view = host.view().await.expect("a pairing");
+        let first = parsed(&first_view);
+        let again = parsed(&host.view().await.expect("the same pairing"));
+        let (open, admitted) = pair(&first).await;
+        let phone = open.expect("the pairing admits").key.clone();
+        let after_view = host.view().await.expect("a fresh pairing");
+        let after = parsed(&after_view);
+        let replayed = pair(&first).await.1;
+        let fresh = pair(&after).await.1;
+
+        let (desktop_fp, before_devices) = shown(&first_view);
+        let (after_fp, after_devices) = shown(&after_view);
+        assert_eq!(
+            (
+                link(host.view().await.expect("a pairing")).contains("#v=2&k="),
+                again.secret().as_bytes() == first.secret().as_bytes(),
+                desktop_fp == fingerprint(first.desktop_key()),
+                before_devices.len(),
+                admitted,
+                after.secret().as_bytes() != first.secret().as_bytes(),
+                after.desktop_key() == first.desktop_key(),
+                after_fp == desktop_fp,
+                after_devices
+                    .iter()
+                    .map(|d| (
+                        d.label.as_str(),
+                        d.fingerprint.clone(),
+                        d.expires_at - d.enrolled_at
+                    ))
+                    .collect::<Vec<_>>(),
+                replayed,
+                fresh,
+            ),
+            (
+                true,
+                true,
+                true,
+                0,
+                Auth::Admitted,
+                true,
+                true,
+                true,
+                vec![("test phone", fingerprint(phone.public()), 86400)],
+                Auth::Refused,
+                Auth::Admitted,
+            ),
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn revoking_one_device_ends_only_its_sessions() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let host = host(dir.path(), "3600");
+        host.start().await.expect("the server starts");
+        let (a, _) = pair(&parsed(&host.view().await.expect("a pairing"))).await;
+        let mut a = a.expect("phone a admits");
+        let (b, _) = pair(&parsed(&host.view().await.expect("a pairing"))).await;
+        let mut b = b.expect("phone b admits");
+        let (a_key, b_key) = (a.key.clone(), b.key.clone());
+        let before = host.view().await.expect("a pairing");
+        let desktop = *parsed(&before).desktop_key();
+        let a_id = shown(&before)
+            .1
+            .iter()
+            .find(|d| d.fingerprint == fingerprint(a_key.public()))
+            .expect("phone a is listed")
+            .id
+            .clone();
+
+        let after = host.revoke_device(&a_id).await.expect("a revoke");
+        let a_frame = next_frame(&mut a).await;
+        let b_still_open = tokio::time::timeout(Duration::from_millis(500), b.recv())
+            .await
+            .is_err();
+        let at = addr(&host).await;
+        let again = host.revoke_device(&a_id).await;
+
+        assert_eq!(
+            (
+                cut(&a_frame),
+                b_still_open,
+                resume(at, &desktop, &a_key).await,
+                resume(at, &desktop, &b_key).await,
+                shown(&after)
+                    .1
+                    .iter()
+                    .map(|d| d.fingerprint.clone())
+                    .collect::<Vec<_>>(),
+                *parsed(&after).desktop_key() == desktop,
+                again.is_err_and(|e| e.contains(&a_id)),
+            ),
+            (
+                true,
+                true,
+                Auth::Refused,
+                Auth::Admitted,
+                vec![fingerprint(b_key.public())],
+                true,
+                true,
+            ),
+            "phone a saw {a_frame:?}"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_expired_offer_is_refused_and_viewing_mints_a_fresh_one() {
         let dir = tempfile::tempdir().expect("a temp dir");
@@ -960,7 +1143,7 @@ mod remote_host_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn revoke_closes_an_already_admitted_connection() {
+    async fn rotating_closes_an_already_admitted_connection() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let host = host(dir.path(), "3600");
         host.start().await.expect("the server starts");
@@ -969,7 +1152,9 @@ mod remote_host_tests {
         let mut open = open.expect("the pairing admits");
         let phone_key = open.key.clone();
 
-        let new = parsed(&host.revoke().await.expect("a revoke"));
+        let rotated = host.rotate().await.expect("a rotation");
+        let new = parsed(&rotated);
+        let listed = shown(&rotated).1.len();
         let cut_frame = next_frame(&mut open).await;
         let at = addr(&host).await;
 
@@ -977,6 +1162,7 @@ mod remote_host_tests {
             (
                 admitted,
                 cut(&cut_frame),
+                listed,
                 resume(at, old.desktop_key(), &phone_key).await,
                 resume(at, new.desktop_key(), &phone_key).await,
                 pair(&old).await.1,
@@ -985,6 +1171,7 @@ mod remote_host_tests {
             (
                 Auth::Admitted,
                 true,
+                0,
                 Auth::Refused,
                 Auth::Refused,
                 Auth::Refused,
@@ -1129,7 +1316,7 @@ mod remote_host_tests {
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_failed_revoke_keeps_the_old_pairing_out_of_service_until_a_revoke_lands() {
+    async fn a_failed_rotation_keeps_the_old_pairing_out_of_service_until_a_rotation_lands() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().expect("a temp dir");
@@ -1145,22 +1332,22 @@ mod remote_host_tests {
         };
 
         chmod(0o500);
-        let revoked = host.revoke().await.map(link);
+        let rotated = host.rotate().await.map(link);
         let cut_frame = next_frame(&mut open).await;
-        let shown = host.view().await.map(link);
+        let viewed = host.view().await.map(link);
         let reconciled = host.reconcile().await.map(|p| p.is_some());
         let running_while_stuck = host.server.lock().await.server.is_some();
 
         chmod(0o700);
-        let new = parsed(&host.view().await.expect("the revoke lands once writable"));
+        let new = parsed(&host.view().await.expect("the rotation lands once writable"));
         let at = addr(&host).await;
 
         assert_eq!(
             (
                 admitted,
-                revoked.as_ref().is_err_and(|e| e.contains(LINK_FILE)),
+                rotated.as_ref().is_err_and(|e| e.contains(LINK_FILE)),
                 cut(&cut_frame),
-                shown.is_err(),
+                viewed.is_err(),
                 reconciled.is_err(),
                 running_while_stuck,
                 new.desktop_key() != old.desktop_key(),
@@ -1178,24 +1365,24 @@ mod remote_host_tests {
                 Auth::Refused,
                 Auth::Admitted
             ),
-            "revoke {revoked:?}; view {shown:?}; reconcile {reconciled:?}"
+            "rotate {rotated:?}; view {viewed:?}; reconcile {reconciled:?}"
         );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_corrupt_link_file_leaves_the_app_launchable_and_revoke_recovers() {
+    async fn a_corrupt_link_file_leaves_the_app_launchable_and_rotation_recovers() {
         let dir = tempfile::tempdir().expect("a temp dir");
         std::fs::write(dir.path().join(LINK_FILE), b"{not json").expect("a corrupt link file");
         let host = host(dir.path(), "3600");
 
         let launched = host.start().await.map_err(|e| e.to_string());
-        let shown = host.view().await;
-        let recovered = host.revoke().await.expect("revoke recovers");
+        let viewed = host.view().await;
+        let recovered = host.rotate().await.expect("rotation recovers");
 
         assert_eq!(
             (
                 launched,
-                shown.map(link).unwrap_err().contains("unreadable"),
+                viewed.map(link).unwrap_err().contains("unreadable"),
                 pair(&parsed(&recovered)).await.1,
             ),
             (Ok(()), true, Auth::Admitted),

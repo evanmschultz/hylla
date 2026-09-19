@@ -685,16 +685,28 @@ mod tests {
 
         assert_eq!(
             (
-                admitted("pty_list_shells"),
-                admitted("plugin:event|listen"),
-                admitted("secrets_get"),
-                admitted("secrets_get_all"),
-                admitted("pty_close_all"),
-                admitted("open_settings_window"),
-                admitted("remote_pairing_show"),
-                admitted("plugin:process|restart"),
+                (
+                    admitted("pty_list_shells"),
+                    admitted("plugin:event|listen"),
+                    admitted("remote_sessions"),
+                    admitted("remote_pty_attach"),
+                    admitted("remote_pty_take_over"),
+                ),
+                (
+                    admitted("secrets_get"),
+                    admitted("secrets_get_all"),
+                    admitted("pty_close_all"),
+                    admitted("open_settings_window"),
+                    admitted("remote_pairing_show"),
+                    admitted("remote_device_revoke"),
+                    admitted("remote_link_rotate"),
+                    admitted("plugin:process|restart"),
+                ),
             ),
-            (true, true, false, false, false, false, false, false),
+            (
+                (true, true, true, true, true),
+                (false, false, false, false, false, false, false, false),
+            ),
         );
     }
 
