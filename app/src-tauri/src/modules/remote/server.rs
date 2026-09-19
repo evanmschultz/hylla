@@ -402,6 +402,8 @@ mod tests {
             [
                 ("HYLLA_REMOTE_TERMINAL__BIND", "127.0.0.1:0"),
                 ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
+                ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
+                ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
             ]
             .iter()
             .chain(extra)

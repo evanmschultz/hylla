@@ -94,7 +94,7 @@ fn required<T: serde::de::DeserializeOwned>(
         .ok_or(RemoteError::Undeclared { key })
 }
 
-fn positive(cascade: &Cascade, key: &'static str) -> Result<usize, RemoteError> {
+pub(super) fn positive(cascade: &Cascade, key: &'static str) -> Result<usize, RemoteError> {
     match required::<usize>(cascade, key)? {
         0 => Err(RemoteError::InvalidLimit {
             key,
@@ -453,6 +453,8 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "65536"),
                 ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "256"),
                 ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
+                ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
+                ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
             ]
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v.to_owned())),

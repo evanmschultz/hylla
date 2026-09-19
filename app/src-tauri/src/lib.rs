@@ -829,6 +829,8 @@ mod remote_host_tests {
                 ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
                 ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
                 ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
+                ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
+                ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
             ]
             .into_iter()
             .chain(recheck_secs.map(|v| (RECHECK_ENV, v)))
@@ -1218,6 +1220,8 @@ osc_selectors = "0,2,8"
 osc_max_bytes = 4096
 reply_hold_max = 64
 commands = ["pty_list_shells"]
+outbound_frames = 256
+concurrent_calls = 8
 "#;
 
     const BIND_ENV: &str = "HYLLA_REMOTE_TERMINAL__BIND";
@@ -1368,6 +1372,8 @@ commands = ["pty_list_shells"]
             "remote_terminal.osc_max_bytes",
             "remote_terminal.reply_hold_max",
             remote::COMMANDS_KEY,
+            remote::OUTBOUND_FRAMES_KEY,
+            remote::CONCURRENT_CALLS_KEY,
         ]
         .into_iter()
         .filter(|key| declared.resolve_raw(key).is_err())
