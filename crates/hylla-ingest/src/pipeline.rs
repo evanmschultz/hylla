@@ -52,6 +52,7 @@ use crate::embedding::{
     resolve_embedding_inputs,
 };
 use crate::lsp::detect::{self as lsp_detect, LanguageServerMissing, LanguageServers};
+use crate::lsp::session::{LanguageServerSessionError, LspSessions};
 use crate::parser::{FileFacts, FileLinkage, FileParser};
 use crate::report::{EmbeddingReceiptSeed, EmbeddingRunReportError, IngestReport, SkippedFile};
 use crate::resolve::{Project, ResolveError};
@@ -391,6 +392,11 @@ where
     /// can run. Raised before reconciliation, so a refusal writes nothing.
     #[error(transparent)]
     LanguageServerMissing(#[from] LanguageServerMissing),
+    /// A walked code language's server session could not be opened ready
+    /// within its declared bounds. Raised before reconciliation, so a refusal
+    /// writes nothing; every session started is closed.
+    #[error(transparent)]
+    LanguageServerSession(#[from] LanguageServerSessionError),
     /// A walked project-config file (`tsconfig.json`) that the XH2 cross-file
     /// resolver needs did not parse. Fail-loud (never a silent no-alias
     /// fallback): a silently-skipped alias map would fabricate `External`
@@ -538,6 +544,8 @@ where
     embedding_units: EmbeddingUnits,
     #[cfg(test)]
     stop_after_candidate_apply_once: AtomicBool,
+    #[cfg(test)]
+    observed_server_pids: std::sync::Mutex<Vec<u32>>,
 }
 
 impl<S, L, B> IngestPipeline<S, L, B>
@@ -573,6 +581,8 @@ where
             embedding_units: EmbeddingUnits::default(),
             #[cfg(test)]
             stop_after_candidate_apply_once: AtomicBool::new(false),
+            #[cfg(test)]
+            observed_server_pids: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -774,12 +784,47 @@ where
     /// every knob the public entry points vary travels in [`IngestRunOptions`]
     /// so each caller spells out the whole knob set (adding one breaks every
     /// site loudly rather than silently defaulting).
+    ///
+    /// Owns the ingest's language-server sessions: whatever the outcome, every
+    /// session opened is closed through its declared shutdown bounds before
+    /// this returns.
     async fn ingest_inner(
         &self,
         repo: &Utf8Path,
         artifact: ArtifactRef,
         version: Snapshot,
         options: IngestRunOptions<'_>,
+    ) -> Result<IngestReport, IngestError<L::Error>>
+    where
+        S: 'static,
+    {
+        let mut sessions = None;
+        let outcome = self
+            .ingest_in_sessions(repo, artifact, version, options, &mut sessions)
+            .await;
+        if let Some(sessions) = sessions {
+            // The server was killed and reaped either way; a committed ingest is
+            // not undone by a server that shut down untidily, so this is
+            // reported rather than turned into a failure.
+            for failure in sessions.close().await {
+                tracing::warn!(
+                    language = %failure.language,
+                    command = %failure.command,
+                    cause = %failure.cause,
+                    "language server session did not shut down within its declared bounds"
+                );
+            }
+        }
+        outcome
+    }
+
+    async fn ingest_in_sessions(
+        &self,
+        repo: &Utf8Path,
+        artifact: ArtifactRef,
+        version: Snapshot,
+        options: IngestRunOptions<'_>,
+        sessions: &mut Option<LspSessions>,
     ) -> Result<IngestReport, IngestError<L::Error>>
     where
         S: 'static,
@@ -973,13 +1018,27 @@ where
             repo: repo.to_owned(),
             source,
         })?;
-        lsp_detect::detect(
+        let detected = lsp_detect::detect(
             walked.iter().filter_map(|file| match file.route {
                 Route::Bage(lang) => Some(lang.name()),
                 Route::Doc => None,
             }),
             &self.language_servers,
         )?;
+        if let Some(first) = detected.first() {
+            let bounds = self.language_servers.session_bounds().ok_or_else(|| {
+                LanguageServerSessionError::BoundsUndeclared {
+                    language: first.language.clone(),
+                }
+            })?;
+            let opened = sessions.insert(LspSessions::start(repo, &detected, bounds).await?);
+            #[cfg(test)]
+            self.observed_server_pids
+                .lock()
+                .expect("observed pids lock")
+                .extend(opened.server_pids());
+            opened.initialize().await?;
+        }
 
         // V7 reconcile: sweep any stranded GDD working-band residue (crashed/
         // abandoned session, F2 divergence, band-ahead crash residual) BEFORE
@@ -3092,5 +3151,172 @@ mod tests {
             committed_before,
             "the rejected ingest wrote no node, closed history included"
         );
+    }
+
+    fn server(command: &str, args: &[&str]) -> LanguageServers {
+        LanguageServers::new([(
+            "rust".to_owned(),
+            vec![crate::lsp::detect::ServerCandidate {
+                command: command.to_owned(),
+                args: args.iter().map(|a| (*a).to_owned()).collect(),
+                install_hint: None,
+            }],
+        )])
+    }
+
+    fn session_bounds(initialize_timeout: std::time::Duration) -> crate::SessionBounds {
+        use std::time::Duration;
+        crate::SessionBounds {
+            initialize_timeout,
+            call_timeout: Duration::from_secs(10),
+            rename_deadline: Duration::from_secs(10),
+            rename_retry: Duration::from_millis(50),
+            query_deadline: Duration::from_secs(10),
+            query_retry: Duration::from_millis(50),
+            ready_deadline: Duration::from_secs(10),
+            ready_retry: Duration::from_millis(50),
+            shutdown_timeout: Duration::from_secs(2),
+            exit_deadline: Duration::from_secs(2),
+            exit_poll: Duration::from_millis(20),
+        }
+    }
+
+    fn alive(pid: u32) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("run kill -0")
+            .success()
+    }
+
+    fn rust_repo() -> (TempDir, Utf8PathBuf) {
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        let root = utf8_root(&dir);
+        (dir, root)
+    }
+
+    /// A declared server that never answers `initialize` refuses the ingest
+    /// by its declared bound, names language and server, writes nothing, and
+    /// leaves no server running.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn never_ready_server_refuses_with_zero_writes_and_is_closed() {
+        let (_dir, root) = rust_repo();
+        let artifact = ArtifactRef::new("github.com/me/never-ready", "main").unwrap();
+        let storage = store().await;
+        let (blobs, _bd) = blob_store();
+        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(
+                server("sleep", &["3600"])
+                    .with_session_bounds(session_bounds(std::time::Duration::from_millis(60))),
+            );
+
+        let started = std::time::Instant::now();
+        let error = pl
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("a never-ready server refuses the ingest");
+        // `sleep` answers neither `initialize` nor `shutdown`, so an orderly
+        // close spends the declared shutdown_timeout + exit_deadline before the
+        // kill; a dropped session would be killed at once.
+        let bounds = session_bounds(std::time::Duration::from_millis(60));
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= bounds.shutdown_timeout + bounds.exit_deadline
+                && elapsed < std::time::Duration::from_secs(20),
+            "close did not run through the declared shutdown bounds: {elapsed:?}"
+        );
+        let IngestError::LanguageServerSession(LanguageServerSessionError::NotReady {
+            servers,
+            ..
+        }) = &error
+        else {
+            panic!("expected a NotReady refusal, got {error:?}");
+        };
+        let named: Vec<_> = servers
+            .iter()
+            .map(|s| {
+                (
+                    s.language.as_str(),
+                    s.command.as_str(),
+                    s.initialize_timeout,
+                )
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [("rust", "sleep", std::time::Duration::from_millis(60))]
+        );
+        assert!(
+            error.to_string().contains("no response after 60ms"),
+            "{error}"
+        );
+        assert!(
+            matches!(
+                Storage::get_artifact(&storage, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "a refused ingest recorded the artifact"
+        );
+        assert_eq!(
+            all_committed_rows(&storage, &Scope::Artifact(artifact))
+                .await
+                .len(),
+            0
+        );
+        let pids = pl.observed_server_pids.lock().expect("pids").clone();
+        assert_eq!(pids.len(), 1, "one session per (root, language)");
+        assert!(!alive(pids[0]), "the refused ingest left `sleep` running");
+    }
+
+    /// A session is needed and no bounds are declared: a loud refusal, never
+    /// a compiled timeout.
+    #[tokio::test]
+    async fn undeclared_session_bounds_refuse_before_any_server_starts() {
+        let (_dir, root) = rust_repo();
+        let artifact = ArtifactRef::new("github.com/me/no-bounds", "main").unwrap();
+        let (blobs, _bd) = blob_store();
+        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_language_servers(server("sleep", &["3600"]));
+        let error = pl
+            .ingest(&root, artifact, Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("undeclared bounds refuse");
+        assert!(
+            matches!(
+                &error,
+                IngestError::LanguageServerSession(LanguageServerSessionError::BoundsUndeclared { language })
+                    if language == "rust"
+            ),
+            "{error:?}"
+        );
+        assert!(pl.observed_server_pids.lock().expect("pids").is_empty());
+    }
+
+    /// Sessions open for the ingest and close at its end even when the
+    /// ingest fails after they became ready.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ready_session_is_closed_when_the_ingest_fails_after_it_opened() {
+        let (_dir, root) = rust_repo();
+        let artifact = ArtifactRef::new("github.com/me/closed-on-error", "main").unwrap();
+        let (blobs, _bd) = blob_store();
+        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_language_servers(
+                server("rust-analyzer", &[])
+                    .with_session_bounds(session_bounds(std::time::Duration::from_secs(30))),
+            );
+        let error = pl
+            .ingest(&root, artifact, Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("vectorless eligible content refuses after sessions open");
+        assert!(
+            matches!(error, IngestError::MissingEmbeddingDeclaration { .. }),
+            "{error:?}"
+        );
+        let pids = pl.observed_server_pids.lock().expect("pids").clone();
+        assert_eq!(pids.len(), 1);
+        assert!(!alive(pids[0]), "rust-analyzer outlived the failed ingest");
     }
 }

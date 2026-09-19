@@ -18,6 +18,8 @@ use std::process::{Command, Stdio};
 
 use thiserror::Error;
 
+use crate::lsp::session::SessionBounds;
+
 /// One declared way to launch a language server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerCandidate {
@@ -36,6 +38,7 @@ pub struct ServerCandidate {
 pub struct LanguageServers {
     by_language: BTreeMap<String, Vec<ServerCandidate>>,
     requires_server: BTreeSet<String>,
+    session_bounds: Option<SessionBounds>,
 }
 
 impl LanguageServers {
@@ -49,7 +52,21 @@ impl LanguageServers {
                 .map(|(language, candidates)| (language.to_ascii_lowercase(), candidates))
                 .collect(),
             requires_server: BTreeSet::new(),
+            session_bounds: None,
         }
+    }
+
+    /// The bounds every server session of an ingest observes. Without them an
+    /// ingest that needs a session refuses rather than pick its own.
+    #[must_use]
+    pub fn with_session_bounds(mut self, bounds: SessionBounds) -> Self {
+        self.session_bounds = Some(bounds);
+        self
+    }
+
+    /// The declared session bounds, if any.
+    pub fn session_bounds(&self) -> Option<SessionBounds> {
+        self.session_bounds
     }
 
     /// The languages whose code is ingested only with a runnable server, keys

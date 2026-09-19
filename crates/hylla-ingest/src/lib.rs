@@ -13,6 +13,7 @@ pub mod lsp {
     //! Language servers a code ingest builds its edges from.
 
     pub mod detect;
+    pub mod session;
 }
 pub mod parser;
 pub mod pipeline;
@@ -57,6 +58,9 @@ pub use git::{
 };
 pub use lsp::detect::{
     DetectedServer, LanguageServerMissing, LanguageServers, ServerCandidate, UnrunnableServer,
+};
+pub use lsp::session::{
+    LanguageServerSessionError, LspSessions, ServerNotReady, SessionBounds, SessionCloseFailure,
 };
 pub use parser::{FileParser, ParseFileError, ParsedBlock, ParsedFile};
 pub use pipeline::{IngestError, IngestPipeline};

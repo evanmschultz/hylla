@@ -360,7 +360,7 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
             .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?
             .into_iter()
             .filter_map(|(language, requires)| requires.then_some(language));
-        Ok(
+        let servers =
             hylla_ingest::LanguageServers::new(declarations.items.into_iter().map(|decl| {
                 let candidates = decl
                     .candidates()
@@ -373,8 +373,16 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
                     .collect();
                 (decl.language().to_owned(), candidates)
             }))
-            .requiring_server(requiring),
-        )
+            .requiring_server(requiring);
+        // Absent bounds stay absent: ingest refuses only when a session is needed.
+        let bounds = self
+            .lsp_session_bounds()
+            .await
+            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
+        Ok(match bounds {
+            Some(b) => servers.with_session_bounds(session_bounds(&b)),
+            None => servers,
+        })
     }
 
     async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError> {
@@ -383,6 +391,39 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
             .await
             .map_err(|e| FeError::UnitDeclarations(Box::new(e)))?;
         hylla_ingest::EmbeddingUnits::new(rules).map_err(|e| FeError::UnitDeclarations(Box::new(e)))
+    }
+}
+
+/// The declared milliseconds as the bounds a session observes. Every field is
+/// named, so a bound either side adds fails to compile here.
+#[cfg(feature = "work-board")]
+fn session_bounds(declared: &hylla_settings::LspSessionBounds) -> hylla_ingest::SessionBounds {
+    let hylla_settings::LspSessionBounds {
+        initialize_timeout_ms,
+        call_timeout_ms,
+        rename_deadline_ms,
+        rename_retry_ms,
+        query_deadline_ms,
+        query_retry_ms,
+        ready_deadline_ms,
+        ready_retry_ms,
+        shutdown_timeout_ms,
+        exit_deadline_ms,
+        exit_poll_ms,
+    } = *declared;
+    let ms = std::time::Duration::from_millis;
+    hylla_ingest::SessionBounds {
+        initialize_timeout: ms(initialize_timeout_ms),
+        call_timeout: ms(call_timeout_ms),
+        rename_deadline: ms(rename_deadline_ms),
+        rename_retry: ms(rename_retry_ms),
+        query_deadline: ms(query_deadline_ms),
+        query_retry: ms(query_retry_ms),
+        ready_deadline: ms(ready_deadline_ms),
+        ready_retry: ms(ready_retry_ms),
+        shutdown_timeout: ms(shutdown_timeout_ms),
+        exit_deadline: ms(exit_deadline_ms),
+        exit_poll: ms(exit_poll_ms),
     }
 }
 
