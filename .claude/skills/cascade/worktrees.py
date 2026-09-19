@@ -65,7 +65,7 @@ def lanes_root(repo):
 
 @contextlib.contextmanager
 def _locked(repo):
-    path = os.path.join(common_dir(repo), "cas-worktrees.lock")
+    path = os.path.join(common_dir(repo), reap.WORKTREES_LOCK)
     with open(path, "a") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         try:
@@ -79,17 +79,43 @@ def _check_job(job):
         raise WorktreeError(f"job name {job!r} is not a safe branch/path component")
 
 
-def create(repo, job, base="HEAD", pid=None, tmp_root=None, env=None, free=None):
+def _ensure_free(repo, paths, env, tmp_root, free, sweep):
+    """Below the minimum, sweep finished scratch and re-measure; refuse only if still short.
+
+    WHY AUTOMATIC: a full disk stalls every lane until a human deletes scratch the sweep can already
+    prove finished. The sweep never trims the standing dirs; that stays an explicit choice. The
+    caller holds cas-worktrees.lock, so the sweep must not take it again.
+    """
+    need = reap.min_free_bytes(env)
+    if all(free(p) >= need for p in paths):
+        return
+    report = sweep(root=tmp_root, repo=repo, env=env, hold_worktrees_lock=False)
+    failed = report.get("failed", [])
+    for path, size, why in report["deleted"]:
+        print(f"disk guard sweep: deleted {path} ({reap._gib(size)}): {why}", file=sys.stderr)
+    for path, err in failed:
+        print(f"disk guard sweep: FAILED delete {path}: {err}", file=sys.stderr)
+    try:
+        reap.check_free(paths, env=env, root=tmp_root, free=free)
+    except reap.DiskGuardError as e:
+        kept = "\n".join(f"  kept {p}: {why}" for p, why in report["kept"]) or "  (nothing kept)"
+        notes = "".join(f"\n  NOTE {n}" for n in report["notes"])
+        fails = "".join(f"\n  FAILED delete {p}: {err}" for p, err in failed)
+        raise reap.DiskGuardError(f"{e}\nstill short after an automatic sweep that deleted "
+                                  f"{len(report['deleted'])} paths{notes}{fails}\n{kept}") from None
+
+
+def create(repo, job, base="HEAD", pid=None, tmp_root=None, env=None, free=None, sweep=None):
     """A locked worktree at `lanes/cas-wt-<job>` on new branch `cas/<job>`; returns its path.
 
-    Refuses first, before any git write, when the scratch volume or the repository's volume is under
-    the declared `CASCADE_MIN_FREE_GIB`: a lane's cargo target dir is where the disk goes.
+    Before any git write, when the scratch volume or the repository's volume is under the declared
+    `CASCADE_MIN_FREE_GIB`, sweeps finished scratch and refuses only if the volume is still short:
+    a lane's cargo target dir is where the disk goes. The sweep runs inside the lock that registers
+    lanes, so no lane can register between the sweep's worktree listing and its deletions.
     """
     _check_job(job)
     try:
         reap._check_id("lane", job)
-        reap.check_free([reap._root(tmp_root), common_dir(repo)], env=env, root=tmp_root,
-                        free=free or reap.free_bytes)
     except reap.ReapError as e:
         raise WorktreeError(str(e)) from e
     sha = _git(repo, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
@@ -100,6 +126,11 @@ def create(repo, job, base="HEAD", pid=None, tmp_root=None, env=None, free=None)
         raise WorktreeError(f"{path} already exists; a job name is never reused while its lane lives")
     reason = f"cascade pid={pid or os.getpid()} job={job}"
     with _locked(repo):
+        try:
+            _ensure_free(repo, [reap._root(tmp_root), common_dir(repo)], env, tmp_root,
+                         free or reap.free_bytes, sweep or reap.sweep)
+        except (reap.ReapError, OSError) as e:
+            raise WorktreeError(str(e)) from e
         _git(repo, "worktree", "add", "--lock", "--reason", reason, "--no-track",
              "-b", BRANCH_PREFIX + job, path, sha)
     return path

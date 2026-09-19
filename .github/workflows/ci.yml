@@ -101,6 +101,15 @@ jobs:
             - name: cargo clippy (deny warnings)
               run: cargo clippy --all-targets --all-features --workspace -- -D warnings
 
+            # The sweep deletes scratch without asking, so its guards need a test nothing can skip.
+            # reap refuses any scratch root outside /private/tmp, the macOS temp root Linux lacks.
+            - name: cascade scratch sweep + worktree tests
+              run: |
+                  sudo mkdir -p /private/tmp
+                  sudo chmod 1777 /private/tmp
+                  python3 -B .claude/skills/cascade/reap_test.py
+                  python3 -B .claude/skills/cascade/worktrees_test.py
+
     # Test tier: plain nextest, no coverage instrumentation — the BLOCKING
     # correctness gate. Light enough (one debug graph, no profraw) for the
     # 2-core hosted runner.

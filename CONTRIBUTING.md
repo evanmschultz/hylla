@@ -69,6 +69,29 @@ doesn't fit the roadmap.
 - If you changed an MCP tool signature or a `#[tauri::command]`, call it out in the PR body so
   callers update in lockstep.
 
+## Scratch and disk
+
+Cargo never garbage-collects a target dir, and every lane and reviewer builds its own, so the scratch
+volume fills unless finished scratch is removed. `python3 -B .claude/skills/cascade/reap.py sweep`
+removes it; run `sweep --dry-run` first to see the plan.
+
+- **Deleted, and only when idle** (nothing touched in the top two levels for the declared window, and
+  no process holding a cwd or open file inside, per one `lsof` snapshot): lane target dirs no
+  registered `cas-wt-*` worktree owns, reviewer scratch of units not marked live, other
+  `hylla-*` / `cas-*` / `bage-gate-*` dirs under `/private/tmp`, and old session scratch.
+- **Always kept**: the standing gate dirs (`--trim-standing` removes only their rebuildable cache
+  subtrees), symlinks, the current session, and anything undecidable — no `lsof` snapshot, a failed
+  worktree listing, or a path `lsof` can only print escaped. A kept path is printed with its reason.
+- **Declared, never compiled in**: `CASCADE_REAP_IDLE_HOURS` (how long scratch must sit untouched)
+  and `CASCADE_MIN_FREE_GIB` (free space a new lane requires). An undeclared value refuses.
+- **Mark a unit live for the length of its review**: `reap.py live add <unit>` before, `reap.py live
+  rm <unit>` after. Reviewer scratch has no worktree to prove it in use and can sit untouched for
+  hours; the live registry is what keeps it.
+- **Lane creation sweeps before it refuses**: below `CASCADE_MIN_FREE_GIB`, `worktrees.create`
+  sweeps (never trimming the standing dirs) and refuses only if still short, naming what it kept.
+  The sweep holds the lock lanes register under, so a lane cannot appear mid-sweep and lose its dir.
+- A delete that fails is reported and the sweep carries on; the command then exits non-zero.
+
 ## Security issues
 
 Never as public issues — see [SECURITY.md](SECURITY.md).

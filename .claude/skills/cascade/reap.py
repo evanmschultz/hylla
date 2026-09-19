@@ -16,18 +16,60 @@ variable in the launching environment (`CASCADE_ROUTE`, `CASCADE_FABLE_SHARE`), 
 moment of the check with no file to locate, parse, or let drift from the shell that launches lanes.
 No value is compiled in: an absent declaration refuses and names the variable.
 
+SWEEP deletes without asking, but only what is provably finished, and prints every deletion and
+every keep with its reason:
+    hylla-gate-lane-<lane>[-<any suffix>]  when no registered `cas-wt-*` worktree owns the name
+    hylla-gate-mut-<unit>[-<suffix>], claude-<uid>/mut<N>-<unit>[<suffix>]
+                                           when the unit is not in the live registry AND idle
+    hylla-* / cas-* / bage-gate-* dirs, and claude-<uid>/<project>/<session-uuid>/ other than the
+    current session                        when idle
+IDLE = newest mtime in the top two levels older than the declared CASCADE_REAP_IDLE_HOURS AND no
+process holds a cwd or open file inside, per ONE `lsof` snapshot. Lane dirs must be idle too: a lane
+registered after the listing is invisible to it, and only its fresh mtime can speak for it. Every
+undecidable case KEEPS: no lsof snapshot keeps everything, a failed `git worktree list` keeps every
+lane dir, an undeterminable current session keeps every session dir, and a path holding a byte lsof
+does not print verbatim (anything but printable ASCII, or `\\` / `^`, which its escapes produce) is
+never deleted, since lsof's listing of it cannot be matched back. Lane ownership is a PREFIX match
+(`qr-phone` owns `qr-phone-mobile`), because a suffix and a longer lane name are indistinguishable
+from the dir name.
+
+WHY THE SWEEP HOLDS cas-worktrees.lock from the worktree listing through the last lane-dir deletion:
+`worktrees.create` registers lanes under the same lock, so no lane can appear between the listing
+that says a lane dir is unowned and the delete. The lsof snapshot is taken BEFORE the listing, so a
+lane registered while lsof runs is still seen by the listing. `create` sweeps inside its own hold
+and passes `hold_worktrees_lock=False`; flock does not nest across file descriptions.
+
+A failed delete is recorded and the sweep continues: one unremovable dir must not strand the rest of
+a full disk. The CLI prints every deletion and every failure and exits non-zero on any failure.
+
+WHY A LIVE REGISTRY FOR UNITS: a unit's reviewer scratch has no worktree to prove it live, and a
+unit mid-review can sit untouched for hours. The registry lives in the git common dir, beside
+`cas-worktrees.lock`: every worktree sees one copy, git never tracks it, and no sweep can reach it.
+
+    python3 -B reap.py sweep [--dry-run] [--trim-standing] [--keep-session <id>]
+    python3 -B reap.py live add|rm <unit>  mark a unit under review live / finished
+    python3 -B reap.py live ls
     python3 -B reap.py unit <unit_id>     delete one finished unit's reviewer scratch
     python3 -B reap.py lane <lane>        delete a removed lane's target dirs; refuses a live lane
     python3 -B reap.py orphans            print `lane <x>` / `unit <y>` lines, each a valid reap argv
     python3 -B reap.py free               check the declared free-space minimum
+
+--trim-standing also deletes the standing dirs' `*/incremental`, `llvm-cov-target` and `doc`
+subtrees when nothing holds the standing dir: cargo rebuilds them, and they are most of its growth.
 """
 
+import contextlib
+import fcntl
+import glob
+import json
 import math
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 
 SKILL = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(SKILL)))
@@ -40,8 +82,16 @@ MUT_PREFIX = "hylla-gate-mut-"
 TAURI = "-tauri"
 WORKTREE_PREFIX = "cas-wt-"
 MIN_FREE_VAR = "CASCADE_MIN_FREE_GIB"
+IDLE_VAR = "CASCADE_REAP_IDLE_HOURS"
+SESSION_VARS = ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")
+SWEEP_PREFIXES = ("hylla-", "cas-", "bage-gate-")
+REGISTRY_NAME = "cas-reap-live.json"
+WORKTREES_LOCK = "cas-worktrees.lock"
+# Printable ASCII minus `\` and `^`: exactly the paths lsof -Fn prints as themselves.
+_LSOF_VERBATIM = re.compile(r"^[\x20-\x5b\x5d\x5f-\x7e]*$")
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 _MUT_COPY = re.compile(r"^mut(\d+)-(.+)$")
+_SESSION = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
 class ReapError(RuntimeError):
@@ -166,6 +216,13 @@ def _live_lanes(worktrees):
             if os.path.basename(p).startswith(WORKTREE_PREFIX)}
 
 
+def _owned_by(ident, owners):
+    """`ident` is an owner or an owner plus a `-`/`.` suffix. Case-folded: over-matching only keeps."""
+    i = ident.lower()
+    return any(i == o or i.startswith(o + "-") or i.startswith(o + ".")
+               for o in (o.lower() for o in owners))
+
+
 def _unit_live(unit, worktrees):
     """Any registered worktree whose name holds the unit id as a whole dash-token run.
 
@@ -208,7 +265,7 @@ def list_orphans(repo=REPO, root=None, uid=None):
         path = os.path.join(root, name)
         if name.startswith(LANE_PREFIX):
             lane = _strip_tauri(name[len(LANE_PREFIX):])
-            if lane not in lanes:
+            if not _owned_by(name[len(LANE_PREFIX):], lanes):
                 consider("lane", lane, path, root)
         elif name.startswith(MUT_PREFIX):
             unit = _strip_tauri(name[len(MUT_PREFIX):])
@@ -276,7 +333,348 @@ def check_free(paths, env=None, root=None, uid=None, free=free_bytes):
     raise DiskGuardError("disk guard: free space below the declared minimum; refusing a new lane\n"
                          + "\n".join(lines) + "\nlargest scratch dirs:\n"
                          + ("\n".join(biggest) or "  (none found)")
-                         + "\nreap finished work: python3 -B reap.py orphans")
+                         + "\nreap finished work: python3 -B reap.py sweep --dry-run, then sweep")
+
+
+def idle_seconds(env=None):
+    env = os.environ if env is None else env
+    raw = (env.get(IDLE_VAR) or "").strip()
+    if not raw:
+        raise ReapError(f"{IDLE_VAR} is not declared: set how many hours untouched scratch must sit "
+                        f"before a sweep may delete it (e.g. {IDLE_VAR}=6); refusing")
+    try:
+        hours = float(raw)
+    except ValueError:
+        raise ReapError(f"{IDLE_VAR}={raw!r} is not a number of hours; refusing") from None
+    if not math.isfinite(hours) or hours < 0:
+        raise ReapError(f"{IDLE_VAR}={raw!r} must be a finite, non-negative hour count; refusing")
+    return hours * 3600
+
+
+def _common_dir(repo):
+    out = subprocess.run(["git", "-C", repo, "rev-parse", "--git-common-dir"],
+                         capture_output=True, text=True)
+    if out.returncode:
+        raise ReapError(f"git rev-parse --git-common-dir: {(out.stderr or out.stdout).strip()}")
+    d = out.stdout.strip()
+    return os.path.realpath(d if os.path.isabs(d) else os.path.join(repo, d))
+
+
+def registry_path(repo=REPO):
+    return os.path.join(_common_dir(repo), REGISTRY_NAME)
+
+
+@contextlib.contextmanager
+def _registry_locked(path):
+    with open(path + ".lock", "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def worktrees_lock(repo):
+    """The lock `worktrees.py` registers and removes lanes under."""
+    with open(os.path.join(_common_dir(repo), WORKTREES_LOCK), "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def live_units(path):
+    """Units under review. Absent file = none; an unreadable one refuses, since it cannot say who is live."""
+    try:
+        with open(path) as fh:
+            units = json.load(fh)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as e:
+        raise ReapError(f"live registry {path} is unreadable ({e}); refusing") from None
+    if not isinstance(units, list) or not all(isinstance(u, str) and _ID.match(u) for u in units):
+        raise ReapError(f"live registry {path} is not a list of unit ids; refusing")
+    return units
+
+
+def _write_registry(path, units):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".cas-reap-live.")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(sorted(set(units)), fh)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+
+
+def live_add(unit, path=None):
+    _check_id("unit", unit)
+    path = path or registry_path()
+    with _registry_locked(path):
+        _write_registry(path, live_units(path) + [unit])
+
+
+def live_rm(unit, path=None):
+    _check_id("unit", unit)
+    path = path or registry_path()
+    with _registry_locked(path):
+        units = live_units(path)
+        if unit not in units:
+            raise ReapError(f"unit {unit!r} is not in the live registry {path}")
+        _write_registry(path, [u for u in units if u != unit])
+
+
+def lsof_snapshot():
+    """One `lsof -Fn` listing of every open path and cwd, or None when it cannot be taken."""
+    try:
+        r = subprocess.run(["lsof", "-n", "-P", "-w", "-Fn"], capture_output=True, text=True,
+                           timeout=600)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def _held_paths(text, root_real):
+    """Every path under `root_real` a process holds, plus its ancestors; None when unusable.
+
+    A listing with no process record is treated as a failed snapshot: lsof always sees at least the
+    caller, so an empty one proves the listing broke, not that nothing is open.
+    """
+    if not text or not any(line.startswith("p") for line in text.splitlines()):
+        return None
+    prefixes = [root_real + os.sep]
+    if root_real.startswith("/private/"):
+        prefixes.append(root_real[len("/private"):] + os.sep)
+    held = set()
+    for line in text.splitlines():
+        if not line.startswith("n"):
+            continue
+        p = line[1:]
+        for pre in prefixes:
+            if p.startswith(pre):
+                # Only the verbatim leading components name real dirs. Whatever an escaped component
+                # stands for has a non-verbatim name, which `_lsof_undecidable` already keeps.
+                clean = []
+                for part in p[len(pre):].split(os.sep):
+                    if not _LSOF_VERBATIM.match(part):
+                        break
+                    clean.append(part)
+                p = os.path.join(root_real, *clean)
+                while p.startswith(root_real + os.sep):
+                    held.add(p)
+                    p = os.path.dirname(p)
+                break
+    return held
+
+
+def _lsof_undecidable(path, root_real):
+    """True when lsof could list `path` only escaped, so a held path could never match it."""
+    return not _LSOF_VERBATIM.match(os.path.relpath(path, root_real))
+
+
+def _newest_mtime(path):
+    newest = os.lstat(path).st_mtime
+    if not os.path.isdir(path) or os.path.islink(path):
+        return newest
+    for child in os.scandir(path):
+        newest = max(newest, child.stat(follow_symlinks=False).st_mtime)
+        if child.is_dir(follow_symlinks=False):
+            for grand in os.scandir(child.path):
+                newest = max(newest, grand.stat(follow_symlinks=False).st_mtime)
+    return newest
+
+
+def _sweep_guard(path, container):
+    """Why `path` must not be deleted by a sweep, or None. Re-checked at the moment of deletion."""
+    if not _inside_allowed(container) or os.path.islink(container):
+        return f"container {container} is a symlink or outside {ALLOWED_ROOT}"
+    if os.path.realpath(os.path.dirname(path)) != os.path.realpath(container):
+        return f"not a direct child of {container}"
+    if os.path.basename(path) in STANDING:
+        return "standing gate dir"
+    if os.path.islink(path):
+        return "symlink: refused, its target is never followed"
+    if not _inside_allowed(path):
+        return f"resolves outside {ALLOWED_ROOT}"
+    return None
+
+
+def _remove(path):
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        os.unlink(path)
+
+
+def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registry=None,
+          keep_session=None, dry_run=False, trim_standing=False, du=None, hold_worktrees_lock=True):
+    """Delete finished scratch; returns {"deleted": [(path, bytes, why)], "kept": [(path, why)],
+    "failed": [(path, error)], "notes": [...], "dry_run": bool}. Refuses before touching anything if
+    the idle window is undeclared. `hold_worktrees_lock=False` only for a caller already holding it."""
+    env = os.environ if env is None else env
+    idle_s = idle_seconds(env)
+    root_real = os.path.realpath(_root(root))
+    now = time.time() if now is None else now
+    du = du or _du_bytes
+    report = {"deleted": [], "kept": [], "failed": [], "notes": [], "dry_run": dry_run}
+    units = live_units(registry or registry_path(repo))
+    held = _held_paths((lsof or lsof_snapshot)(), root_real)
+    if held is None:
+        report["notes"].append("lsof snapshot unavailable or failed: in-use is undecidable, "
+                               "keeping everything")
+    session = keep_session or next((env.get(v) for v in SESSION_VARS if env.get(v)), None)
+    if not session:
+        report["notes"].append(f"current session undetermined (no {' / '.join(SESSION_VARS)}, no "
+                               "--keep-session): keeping every session dir")
+
+    def keep(path, why):
+        report["kept"].append((path, why))
+
+    def consider(path, container, why, needs_idle):
+        refusal = _sweep_guard(path, container)
+        if refusal:
+            return keep(path, refusal)
+        if held is None:
+            return keep(path, "lsof unavailable")
+        if _lsof_undecidable(path, root_real):
+            return keep(path, "path holds a character lsof prints escaped: in-use undecidable")
+        if os.path.realpath(path) in held:
+            return keep(path, "a running process has its cwd or an open file inside")
+        if needs_idle:
+            try:
+                age = now - _newest_mtime(path)
+            except OSError as e:
+                return keep(path, f"mtime unreadable: {e}")
+            if age < idle_s:
+                return keep(path, f"touched {age / 3600:.1f}h ago, under {IDLE_VAR}="
+                                  f"{idle_s / 3600:g}")
+        size = du(path)
+        if not dry_run:
+            refusal = _sweep_guard(path, container)
+            if refusal:
+                return keep(path, refusal)
+            try:
+                _remove(path)
+            except OSError as e:
+                report["failed"].append((path, str(e)))
+                return None
+        report["deleted"].append((path, size, why))
+        return None
+
+    def unit_scratch(path, ident, container):
+        if _owned_by(ident, units):
+            keep(path, "unit is in the live registry")
+        else:
+            consider(path, container, "unit not live, idle", True)
+
+    with contextlib.ExitStack() as lock:
+        try:
+            if hold_worktrees_lock:
+                lock.enter_context(worktrees_lock(repo))
+            lanes = _live_lanes(_registered_worktrees(repo))
+        except (ReapError, OSError) as e:
+            lanes = None
+            report["notes"].append(f"lane liveness undecidable, keeping every lane dir: {e}")
+        names = sorted(os.listdir(root_real))
+        for name in names:
+            if not name.startswith(LANE_PREFIX):
+                continue
+            path = os.path.join(root_real, name)
+            if lanes is None:
+                keep(path, "git worktree list failed")
+            elif _owned_by(name[len(LANE_PREFIX):], lanes):
+                keep(path, f"owned by a registered {WORKTREE_PREFIX}* lane worktree")
+            else:
+                consider(path, root_real, "no registered lane worktree owns it, idle", True)
+
+    copies = _copies_dir(root_real, uid)
+    for name in names:
+        path = os.path.join(root_real, name)
+        if name in STANDING:
+            if trim_standing:
+                _trim_standing(path, held, report, dry_run, du)
+            else:
+                keep(path, "standing gate dir")
+        elif name.startswith(LANE_PREFIX):
+            continue
+        elif name.startswith(MUT_PREFIX):
+            unit_scratch(path, name[len(MUT_PREFIX):], root_real)
+        elif path != copies and name.startswith(SWEEP_PREFIXES) and (
+                os.path.islink(path) or os.path.isdir(path)):
+            consider(path, root_real, "idle scratch", True)
+
+    if os.path.islink(copies):
+        keep(copies, "reviewer-copy dir is a symlink: not entered")
+    elif os.path.isdir(copies):
+        for name in sorted(os.listdir(copies)):
+            path = os.path.join(copies, name)
+            m = _MUT_COPY.match(name)
+            if m:
+                unit_scratch(path, m.group(2), copies)
+            elif os.path.isdir(path) and not os.path.islink(path):
+                for sid in sorted(s for s in os.listdir(path) if _SESSION.match(s)):
+                    spath = os.path.join(path, sid)
+                    if not session:
+                        keep(spath, "current session undetermined")
+                    elif sid.lower() == session.lower():
+                        keep(spath, "current session")
+                    else:
+                        consider(spath, path, "old session scratch, idle", True)
+    return report
+
+
+def _trim_standing(path, held, report, dry_run, du):
+    if os.path.islink(path) or not os.path.isdir(path):
+        report["kept"].append((path, "standing name is not a plain dir: not trimmed"))
+        return
+    if held is None or os.path.realpath(path) in held:
+        report["kept"].append((path, "standing gate dir, in use or undecidable: not trimmed"))
+        return
+    real = os.path.realpath(path)
+    targets = sorted(glob.glob(os.path.join(path, "*", "incremental")))
+    targets += [os.path.join(path, "llvm-cov-target"), os.path.join(path, "doc")]
+    for t in targets:
+        if not os.path.lexists(t):
+            continue
+        if os.path.islink(t) or not os.path.isdir(t) or not os.path.realpath(t).startswith(real + os.sep):
+            report["kept"].append((t, "not a plain dir inside the standing dir"))
+            continue
+        size = du(t)
+        if not dry_run:
+            try:
+                shutil.rmtree(t)
+            except OSError as e:
+                report["failed"].append((t, str(e)))
+                continue
+        report["deleted"].append((t, size, "standing-dir cache subtree; cargo rebuilds it"))
+    report["kept"].append((path, "standing gate dir (never deleted)"))
+
+
+def _gib(n):
+    return "?" if n < 0 else f"{n / 2**30:.2f} GiB"
+
+
+def _print_sweep(report):
+    verb = "would delete" if report["dry_run"] else "deleted"
+    for note in report["notes"]:
+        print(f"NOTE {note}")
+    for path, size, why in report["deleted"]:
+        print(f"{verb} {path} ({_gib(size)}): {why}")
+    for path, why in report["kept"]:
+        print(f"keep {path}: {why}")
+    for path, err in report["failed"]:
+        print(f"FAILED delete {path}: {err}")
+    total = sum(s for _, s, _ in report["deleted"] if s > 0)
+    print(f"{verb} {len(report['deleted'])} paths, {_gib(total)}; kept {len(report['kept'])}; "
+          f"failed {len(report['failed'])}")
+    return 1 if report["failed"] else 0
 
 
 def _print_report(report):
@@ -294,9 +692,36 @@ def main(argv):
         return _print_report(reap_unit(argv[1]))
     if len(argv) == 2 and argv[0] == "lane":
         _check_id("lane", argv[1])
-        if argv[1] in _live_lanes(_registered_worktrees(REPO)):
-            raise ReapError(f"lane {argv[1]!r} still has a registered worktree; remove it first")
+        if _owned_by(argv[1], _live_lanes(_registered_worktrees(REPO))):
+            raise ReapError(f"lane {argv[1]!r} is (or is a suffix of) a lane with a registered "
+                            "worktree; remove it first")
         return _print_report(reap_lane(argv[1]))
+    if argv and argv[0] == "sweep":
+        opts, kw = list(argv[1:]), {}
+        while opts:
+            flag = opts.pop(0)
+            if flag == "--dry-run":
+                kw["dry_run"] = True
+            elif flag == "--trim-standing":
+                kw["trim_standing"] = True
+            elif flag == "--keep-session" and opts:
+                kw["keep_session"] = opts.pop(0)
+            else:
+                print(__doc__, file=sys.stderr)
+                return 2
+        return _print_sweep(sweep(**kw))
+    if len(argv) == 3 and argv[:2] == ["live", "add"]:
+        live_add(argv[2])
+        print(f"live {argv[2]}")
+        return 0
+    if len(argv) == 3 and argv[:2] == ["live", "rm"]:
+        live_rm(argv[2])
+        print(f"finished {argv[2]}")
+        return 0
+    if argv == ["live", "ls"]:
+        for unit in live_units(registry_path()):
+            print(unit)
+        return 0
     if argv == ["orphans"]:
         for kind, ident in list_orphans():
             print(f"{kind} {ident}")
