@@ -32,6 +32,9 @@ test-responder = ["client"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net"] }
+# WHY: an independent Noise implementation the handshake is checked against; dev-only, never shipped.
+noise-protocol = "0.2.1"
+noise-rust-crypto = "0.6.2"
 
 [lints]
 workspace = true
