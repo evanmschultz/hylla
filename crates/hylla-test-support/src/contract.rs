@@ -26,9 +26,9 @@ use hylla_storage::traits::{
     edge_content_fingerprint,
 };
 use hylla_storage::{
-    CasExpectation, CasIntent, ClobberRemedy, EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite,
-    PromoteWorking, REMEDY_MARKER, SnapshotVersion, Storage, StorageError, VeracityAnchor,
-    WorkingAdvance, WorkingAdvanceConflict, WorkingClose, WorkingSetOp,
+    CasDriftCause, CasExpectation, CasIntent, ClobberRemedy, EmbeddingFacet, EmbeddingOutcome,
+    EmbeddingWrite, PromoteWorking, REMEDY_MARKER, SnapshotVersion, Storage, StorageError,
+    VeracityAnchor, WorkingAdvance, WorkingAdvanceConflict, WorkingClose, WorkingSetOp,
 };
 
 use crate::fixtures::{
@@ -479,8 +479,14 @@ async fn initialize_content_never_rewrites_a_rival_edge_from_the_new_id_through_
         .await
         .expect_err("a same-identity rival edge must not be rewritten");
     assert!(
-        matches!(err, StorageError::CasDrift { .. }),
-        "typed drift, got {err:?}"
+        matches!(
+            err,
+            StorageError::CasDrift {
+                cause: CasDriftCause::AnchorDrift,
+                ..
+            }
+        ),
+        "a rival's live state is anchor drift, got {err:?}"
     );
     assert!(
         store.get_node(&scope, &id).await.is_err(),
@@ -623,10 +629,13 @@ impl EnrichmentFixture {
     }
 }
 
-fn assert_cas_drift(err: StorageError, what: &str) {
+/// The refusal must carry the typed cause a caller routes on — a bare
+/// variant match would pass an adapter that swapped a stale-anchor drift for a
+/// malformed-request refusal, which a retrying caller handles oppositely.
+fn assert_cas_drift(err: StorageError, want: CasDriftCause, what: &str) {
     assert!(
-        matches!(err, StorageError::CasDrift { .. }),
-        "{what} must be CasDrift, got {err:?}"
+        matches!(err, StorageError::CasDrift { cause, .. } if cause == want),
+        "{what} must be CasDrift with cause {want:?}, got {err:?}"
     );
 }
 
@@ -682,7 +691,11 @@ where
         )
         .await
         .expect_err("a replayed stale-prior submit must fail loud");
-    assert_cas_drift(err, "stale prior-enrichment submit");
+    assert_cas_drift(
+        err,
+        CasDriftCause::AnchorDrift,
+        "stale prior-enrichment submit",
+    );
     let head = store
         .get_node(&fixture.scope, &fixture.parent.core.id)
         .await
@@ -738,7 +751,11 @@ where
         )
         .await
         .expect_err("stale target version anchor must fail loud");
-    assert_cas_drift(err, "target version_start drift");
+    assert_cas_drift(
+        err,
+        CasDriftCause::AnchorDrift,
+        "target version_start drift",
+    );
     let head = store
         .get_node(&fixture.scope, &fixture.parent.core.id)
         .await
@@ -762,7 +779,7 @@ where
         )
         .await
         .expect_err("prior-enrichment drift must fail loud");
-    assert_cas_drift(err, "prior-enrichment drift");
+    assert_cas_drift(err, CasDriftCause::AnchorDrift, "prior-enrichment drift");
 
     // Fingerprint drift: a same-`version_start` in-place content re-apply the
     // lineage anchor cannot see.
@@ -779,7 +796,11 @@ where
         )
         .await
         .expect_err("target content_fingerprint drift must fail loud");
-    assert_cas_drift(err, "target content_fingerprint drift");
+    assert_cas_drift(
+        err,
+        CasDriftCause::AnchorDrift,
+        "target content_fingerprint drift",
+    );
 
     let head = store
         .get_node(&fixture.scope, &fixture.parent.core.id)
@@ -811,7 +832,11 @@ where
         .apply_cas(payload, fixture.expectation(None))
         .await
         .expect_err("payload fingerprint mismatch must reject before the CAS gate");
-    assert_cas_drift(err, "payload-vs-anchor fingerprint mismatch");
+    assert_cas_drift(
+        err,
+        CasDriftCause::MalformedIntent,
+        "payload-vs-anchor fingerprint mismatch",
+    );
     let head = store
         .get_node(&fixture.scope, &fixture.parent.core.id)
         .await
@@ -850,7 +875,7 @@ where
         )
         .await
         .expect_err("child version drift must fail loud");
-    assert_cas_drift(err, "child version_start drift");
+    assert_cas_drift(err, CasDriftCause::AnchorDrift, "child version_start drift");
 
     // (b) child content rewritten in place → child content_hash drift.
     let store = mk().await;
@@ -870,7 +895,7 @@ where
         )
         .await
         .expect_err("child content_hash drift must fail loud");
-    assert_cas_drift(err, "child content_hash drift");
+    assert_cas_drift(err, CasDriftCause::AnchorDrift, "child content_hash drift");
 
     // (c) child re-summarized concurrently → child prior-enrichment drift.
     let store = mk().await;
@@ -891,7 +916,11 @@ where
         )
         .await
         .expect_err("child prior-enrichment drift must fail loud");
-    assert_cas_drift(err, "child prior-enrichment drift");
+    assert_cas_drift(
+        err,
+        CasDriftCause::AnchorDrift,
+        "child prior-enrichment drift",
+    );
     let head = store
         .get_node(&fixture.scope, &fixture.parent.core.id)
         .await
@@ -937,8 +966,13 @@ where
         )
         .await
         .expect_err("an added child must fail loud");
-    let StorageError::CasDrift { detail, .. } = &err else {
-        panic!("added-child drift must be CasDrift, got {err:?}");
+    let StorageError::CasDrift {
+        detail,
+        cause: CasDriftCause::AnchorDrift,
+        ..
+    } = &err
+    else {
+        panic!("added-child drift must be an AnchorDrift CasDrift, got {err:?}");
     };
     assert!(
         !detail.contains(extra.core.id.as_str()),
@@ -958,7 +992,7 @@ where
         .apply_cas(fixture.submit(contract_enrichment(1, "s")), removed)
         .await
         .expect_err("an unanchored live child must fail loud");
-    assert_cas_drift(err, "unanchored live child");
+    assert_cas_drift(err, CasDriftCause::AnchorDrift, "unanchored live child");
 
     // REPLACED: same anchor COUNT, different membership.
     let store = mk().await;
@@ -979,7 +1013,7 @@ where
         .apply_cas(fixture.submit(contract_enrichment(1, "s")), replaced)
         .await
         .expect_err("a replaced child set must fail loud");
-    assert_cas_drift(err, "replaced child set");
+    assert_cas_drift(err, CasDriftCause::AnchorDrift, "replaced child set");
     let head = store
         .get_node(&fixture.scope, &fixture.parent.core.id)
         .await
@@ -1021,7 +1055,7 @@ where
         )
         .await
         .expect_err("an absent target must fail loud");
-    assert_cas_drift(err, "absent target");
+    assert_cas_drift(err, CasDriftCause::TargetAbsent, "absent target");
 
     // Child anchored but its node row was never ingested (the containment edge
     // exists, the node does not) — the anchored-child read must still reject.
@@ -1061,7 +1095,11 @@ where
         .apply_cas(fixture.submit(contract_enrichment(1, "s")), expectation)
         .await
         .expect_err("an anchored child with no open row must fail loud");
-    assert_cas_drift(err, "anchored child with no open row");
+    assert_cas_drift(
+        err,
+        CasDriftCause::TargetAbsent,
+        "anchored child with no open row",
+    );
 }
 
 /// PORT invariant: the batch vocabulary is closed — artifact-scoped, edge-free,
@@ -1090,7 +1128,7 @@ where
         .apply_cas(with_edge, fixture.expectation(None))
         .await
         .expect_err("an edge-bearing submit must fail loud");
-    assert_cas_drift(err, "edge-bearing submit");
+    assert_cas_drift(err, CasDriftCause::MalformedIntent, "edge-bearing submit");
 
     // Eviction-bearing batch.
     let mut with_evict = fixture.submit(contract_enrichment(1, "s"));
@@ -1099,7 +1137,11 @@ where
         .apply_cas(with_evict, fixture.expectation(None))
         .await
         .expect_err("an eviction-bearing submit must fail loud");
-    assert_cas_drift(err, "eviction-bearing submit");
+    assert_cas_drift(
+        err,
+        CasDriftCause::MalformedIntent,
+        "eviction-bearing submit",
+    );
 
     // Extra node in the batch.
     let mut extra = fixture.submit(contract_enrichment(1, "s"));
@@ -1108,7 +1150,7 @@ where
         .apply_cas(extra, fixture.expectation(None))
         .await
         .expect_err("a multi-node submit must fail loud");
-    assert_cas_drift(err, "multi-node submit");
+    assert_cas_drift(err, CasDriftCause::MalformedIntent, "multi-node submit");
 
     // Lineage-advancing payload (a submit writes IN PLACE only).
     let mut advanced = fixture.parent.clone();
@@ -1121,7 +1163,11 @@ where
         )
         .await
         .expect_err("a lineage-advancing submit must fail loud");
-    assert_cas_drift(err, "lineage-advancing submit");
+    assert_cas_drift(
+        err,
+        CasDriftCause::MalformedIntent,
+        "lineage-advancing submit",
+    );
 
     // Missing enrichment.
     let err = store
@@ -1131,7 +1177,11 @@ where
         )
         .await
         .expect_err("an enrichment-less submit must fail loud");
-    assert_cas_drift(err, "enrichment-less submit");
+    assert_cas_drift(
+        err,
+        CasDriftCause::MalformedIntent,
+        "enrichment-less submit",
+    );
 
     // review_due = true (a completed pass cannot declare itself stale).
     let mut stale = contract_enrichment(1, "s");
@@ -1140,7 +1190,7 @@ where
         .apply_cas(fixture.submit(stale), fixture.expectation(None))
         .await
         .expect_err("a review_due submit must fail loud");
-    assert_cas_drift(err, "review_due submit");
+    assert_cas_drift(err, CasDriftCause::MalformedIntent, "review_due submit");
 
     // Ineligible status is not a submit.
     let mut ineligible = contract_enrichment(1, "");
@@ -1149,7 +1199,11 @@ where
         .apply_cas(fixture.submit(ineligible), fixture.expectation(None))
         .await
         .expect_err("an ineligible-status submit must fail loud");
-    assert_cas_drift(err, "ineligible-status submit");
+    assert_cas_drift(
+        err,
+        CasDriftCause::MalformedIntent,
+        "ineligible-status submit",
+    );
 
     let head = store
         .get_node(&fixture.scope, &fixture.parent.core.id)
@@ -1180,7 +1234,11 @@ async fn enrichment_submit_review_pass_must_be_exactly_one_past_prior_through_th
             )
             .await
             .expect_err("only prior+1 may land");
-        assert_cas_drift(err, &format!("review_pass {pass} against prior None"));
+        assert_cas_drift(
+            err,
+            CasDriftCause::MalformedIntent,
+            &format!("review_pass {pass} against prior None"),
+        );
     }
     store
         .apply_cas(
@@ -1199,7 +1257,11 @@ async fn enrichment_submit_review_pass_must_be_exactly_one_past_prior_through_th
             )
             .await
             .expect_err("only prior+1 may land");
-        assert_cas_drift(err, &format!("review_pass {pass} against prior 1"));
+        assert_cas_drift(
+            err,
+            CasDriftCause::MalformedIntent,
+            &format!("review_pass {pass} against prior 1"),
+        );
     }
 
     // Saturated prior: `prior + 1` does not exist, so nothing may land.
@@ -1211,7 +1273,7 @@ async fn enrichment_submit_review_pass_must_be_exactly_one_past_prior_through_th
         )
         .await
         .expect_err("a saturated review_pass must fail loud, never wrap");
-    assert_cas_drift(err, "saturated review_pass");
+    assert_cas_drift(err, CasDriftCause::MalformedIntent, "saturated review_pass");
 
     let head = store
         .get_node(&fixture.scope, &fixture.parent.core.id)
@@ -1351,12 +1413,20 @@ async fn enrichment_submit_working_stamped_payload_is_a_clobber_casdrift_through
 
     let StorageError::CasDrift {
         id: ref drifted,
+        cause,
         ref detail,
     } = err
     else {
         panic!("the clobber producer's typed CasDrift, got {err:?}");
     };
     assert_eq!(drifted, &id, "the refusal names the submit target");
+    assert_eq!(
+        cause,
+        CasDriftCause::WorkingBandClobber {
+            remedy: ClobberRemedy::EnrichmentSubmit
+        },
+        "the clobber is typed by cause, remedy included, got {err:?}"
+    );
     assert!(
         detail.contains(REMEDY_MARKER),
         "the refusal carries the port remedy marker, got {detail}"
@@ -7955,8 +8025,15 @@ where
         .await
         .expect_err("a Structural CAS with a caller node closed into the working band must reject");
     assert!(
-        matches!(err, StorageError::CasDrift { id: ref e, .. } if e == &offender_id),
-        "pre-closed working-end node reject is typed CasDrift naming the offender, got {err:?}"
+        matches!(
+            err,
+            StorageError::CasDrift {
+                id: ref e,
+                cause: CasDriftCause::WorkingBandAuthority,
+                ..
+            } if e == &offender_id
+        ),
+        "pre-closed working-end node reject is a WorkingBandAuthority CasDrift naming the offender, got {err:?}"
     );
     // ZERO writes: the offender never landed, and the gated HEAD is unchanged
     // (still open at its committed seed, not clobbered by the rejected batch).

@@ -1572,6 +1572,9 @@ mod tests {
                       been abandoned";
         let refusal = hylla_storage::StorageError::CasDrift {
             id: sense_id.as_node_id().clone(),
+            cause: hylla_storage::CasDriftCause::WorkingBandClobber {
+                remedy: hylla_storage::ClobberRemedy::ConceptSubmit,
+            },
             detail: format!(
                 "concept-submit would close a LIVE GDD working open row (version_start 1000001) \
                  into the committed band — a committed apply must not clobber an in-flight edit \
@@ -1621,6 +1624,9 @@ mod tests {
                       been abandoned";
         let refusal = hylla_storage::StorageError::CasDrift {
             id: sense_id.as_node_id().clone(),
+            cause: hylla_storage::CasDriftCause::WorkingBandClobber {
+                remedy: hylla_storage::ClobberRemedy::ConceptSubmit,
+            },
             detail: format!("registry load hit a live working row. To proceed: {remedy}."),
         };
         let rendered = refusal.to_string();

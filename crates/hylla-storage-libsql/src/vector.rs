@@ -33,7 +33,8 @@ use hylla_model::{
     VectorSearchMode,
 };
 use hylla_storage::{
-    EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, StorageError, VectorIndex,
+    CasDriftCause, EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, StorageError,
+    VectorIndex,
 };
 use libsql::{Row, Transaction, TransactionBehavior, Value};
 
@@ -846,6 +847,7 @@ pub(crate) async fn close_retired_embedding_windows(
         if !is_embedding_committed_snapshot(retirement.close_at) {
             return Err(LibsqlError::CasDrift {
                 id: retirement.node_id.clone(),
+                cause: CasDriftCause::MalformedIntent,
                 detail: "structural embedding retirement carries a negative or GDD working-band close snapshot"
                     .to_string(),
             });
@@ -868,6 +870,7 @@ pub(crate) async fn close_retired_embedding_windows(
                 if open.insert(facet, row.get::<i64>(1)?).is_some() {
                     return Err(LibsqlError::CasDrift {
                         id: retirement.node_id.clone(),
+                        cause: CasDriftCause::CorruptHistory,
                         detail: format!(
                             "structurally retired node has multiple open embedding rows for facet {}",
                             facet.as_str()
@@ -882,6 +885,7 @@ pub(crate) async fn close_retired_embedding_windows(
             if open_start > close_at {
                 return Err(LibsqlError::CasDrift {
                     id: retirement.node_id.clone(),
+                    cause: CasDriftCause::CorruptHistory,
                     detail: format!(
                         "structurally retired node has future open embedding row at {open_start}, after close snapshot {close_at}"
                     ),
@@ -925,6 +929,7 @@ pub(crate) async fn close_retired_embedding_windows(
             if changed != 1 {
                 return Err(LibsqlError::CasDrift {
                     id: retirement.node_id.clone(),
+                    cause: CasDriftCause::CorruptHistory,
                     detail: "structurally retired embedding row changed during close".to_string(),
                 });
             }
@@ -1060,6 +1065,7 @@ async fn open_embedding_windows_with_bounding_node(
         if let Some(prior) = seen.get(&key).map(|index| &bounded[*index]) {
             return Err(LibsqlError::CasDrift {
                 id: candidate.node_id.clone(),
+                cause: CasDriftCause::CorruptHistory,
                 detail: format!(
                     "open embedding row at {} lies inside more than one node window: {} and {}",
                     candidate.version_start,
@@ -1189,6 +1195,7 @@ pub(crate) async fn sweep_orphan_embedding_windows(
         if !candidate.bounded {
             return Err(LibsqlError::CasDrift {
                 id: candidate.node_id.clone(),
+                cause: CasDriftCause::CorruptHistory,
                 detail: format!(
                     "open embedding row at {}, with no node window containing that snapshot",
                     candidate.version_start
@@ -1203,6 +1210,7 @@ pub(crate) async fn sweep_orphan_embedding_windows(
         if close_value < 0 {
             return Err(LibsqlError::CasDrift {
                 id: candidate.node_id.clone(),
+                cause: CasDriftCause::CorruptHistory,
                 detail: format!("bounding node window carries the corrupt close {close_value}"),
             });
         }
@@ -1238,6 +1246,7 @@ pub(crate) async fn sweep_orphan_embedding_windows(
         if changed != 1 {
             return Err(LibsqlError::CasDrift {
                 id: candidate.node_id.clone(),
+                cause: CasDriftCause::CorruptHistory,
                 detail: "orphan embedding row changed during sweep".to_string(),
             });
         }
@@ -1248,6 +1257,7 @@ pub(crate) async fn sweep_orphan_embedding_windows(
     if let Some(survivor) = survivors.iter().find(|row| !deferred.contains(row)) {
         return Err(LibsqlError::CasDrift {
             id: survivor.0.clone(),
+            cause: CasDriftCause::CorruptHistory,
             detail: format!(
                 "{} open embedding rows still lack a live node after the sweep",
                 survivors.len()
@@ -1283,7 +1293,9 @@ impl LibsqlStorage {
         // then identity break distance ties so equal distances order the same
         // on every run.
         let sql = format!(
-            "SELECT node_id, distance, facet, scope_kind, artifact_id, branch
+            "SELECT scored.node_id, scored.distance, scored.facet,
+                    scored.scope_kind, scored.artifact_id, scored.branch,
+                    {NODE_PROJECTION}
              FROM (
                  SELECT node_id, facet, scope_kind, artifact_id, branch, distance,
                         ROW_NUMBER() OVER (
@@ -1297,9 +1309,14 @@ impl LibsqlStorage {
                      WHERE {where_clause}
                  )
              ) AS scored
-             WHERE facet_rank = 1
-             ORDER BY distance ASC NULLS LAST, facet ASC,
-                      scope_kind ASC, artifact_id ASC, branch ASC, node_id ASC
+             LEFT JOIN nodes m
+               ON m.scope_kind = scored.scope_kind AND m.artifact_id = scored.artifact_id
+              AND m.branch = scored.branch AND m.node_id = scored.node_id
+              AND m.version_end IS NULL
+             WHERE scored.facet_rank = 1
+             ORDER BY scored.distance ASC NULLS LAST, scored.facet ASC,
+                      scored.scope_kind ASC, scored.artifact_id ASC, scored.branch ASC,
+                      scored.node_id ASC
              LIMIT ?2"
         );
         let mut params: Vec<Value> = vec![Value::Text(literal), Value::Integer(i64::from(k.get()))];
@@ -1395,9 +1412,14 @@ impl LibsqlStorage {
         let sql = format!(
             "SELECT n.node_id,
                     vector_distance_cos(n.embedding, vector(?1)) AS distance,
-                    n.facet, n.scope_kind, n.artifact_id, n.branch
+                    n.facet, n.scope_kind, n.artifact_id, n.branch,
+                    {NODE_PROJECTION}
              FROM vector_top_k('{ANN_INDEX}', vector(?1), ?2) AS v
              JOIN node_embeddings n ON n.rowid = v.rowid
+             LEFT JOIN nodes m
+               ON m.scope_kind = n.scope_kind AND m.artifact_id = n.artifact_id
+              AND m.branch = n.branch AND m.node_id = n.node_id
+              AND m.version_end IS NULL
              WHERE {where_clause}
              ORDER BY distance ASC NULLS LAST, n.facet ASC"
         );
@@ -1547,6 +1569,7 @@ impl LibsqlStorage {
             if !ids.insert((write.node_id.clone(), write.facet)) {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: format!(
                         "embedding outcome batch carries a duplicate node identity for facet {}",
                         write.facet.as_str()
@@ -1560,6 +1583,7 @@ impl LibsqlStorage {
             {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "an over-cap summary is split, never recorded as a reject".to_string(),
                 });
             }
@@ -1629,6 +1653,7 @@ impl LibsqlStorage {
             let Some(row) = rows.next().await? else {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::TargetAbsent,
                     detail: "embedding target has no open node row".to_string(),
                 });
             };
@@ -1650,6 +1675,7 @@ impl LibsqlStorage {
             if rows.next().await?.is_some() {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::CorruptHistory,
                     detail: "embedding target has multiple open node rows".to_string(),
                 });
             }
@@ -1658,12 +1684,14 @@ impl LibsqlStorage {
             if !is_embedding_committed_snapshot(open_snapshot) {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::AnchorDrift,
                     detail: "embedding target is negative or a live working-band row".to_string(),
                 });
             }
             if open_snapshot != write.expected_version_start {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::AnchorDrift,
                     detail: "embedding target version_start drifted".to_string(),
                 });
             }
@@ -1676,6 +1704,7 @@ impl LibsqlStorage {
             if open_fingerprint != write.expected_content_fingerprint {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::AnchorDrift,
                     detail: "embedding target content fingerprint drifted".to_string(),
                 });
             }
@@ -1693,6 +1722,7 @@ impl LibsqlStorage {
                     if !matches!(core.embedding_eligibility(), EmbeddingEligibility::Eligible) {
                         return Err(LibsqlError::CasDrift {
                             id: write.node_id.clone(),
+                            cause: CasDriftCause::MalformedIntent,
                             detail: "embedding target is structurally ineligible".to_string(),
                         });
                     }
@@ -1708,6 +1738,7 @@ impl LibsqlStorage {
                     if !enriched || summary_len.unwrap_or(0) == 0 {
                         return Err(LibsqlError::CasDrift {
                             id: write.node_id.clone(),
+                            cause: CasDriftCause::MalformedIntent,
                             detail: "summary embedding target has no accepted summary".to_string(),
                         });
                     }
@@ -1735,6 +1766,7 @@ impl LibsqlStorage {
             if vector_rows.next().await?.is_some() {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::CorruptHistory,
                     detail: "embedding target has multiple open vector rows".to_string(),
                 });
             }
@@ -1744,6 +1776,7 @@ impl LibsqlStorage {
             {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::CorruptHistory,
                     detail: "embedding target has a negative or working-band vector head"
                         .to_string(),
                 });
@@ -1751,6 +1784,7 @@ impl LibsqlStorage {
             if vector_head.is_some_and(|head| head > write.expected_version_start.value()) {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::AnchorDrift,
                     detail: "embedding target has a newer open vector row".to_string(),
                 });
             }
@@ -1851,6 +1885,7 @@ impl LibsqlStorage {
                         if changed != 1 {
                             return Err(LibsqlError::CasDrift {
                                 id: write.node_id.clone(),
+                                cause: CasDriftCause::CorruptHistory,
                                 detail: "embedding target changed during batch write".to_string(),
                             });
                         }
@@ -1911,6 +1946,7 @@ impl LibsqlStorage {
                     if changed != 1 {
                         return Err(LibsqlError::CasDrift {
                             id: write.node_id.clone(),
+                            cause: CasDriftCause::CorruptHistory,
                             detail: "embedding target changed during batch write".to_string(),
                         });
                     }
@@ -2167,13 +2203,21 @@ fn vector_literal(embedding: &[f32]) -> String {
     format!("[{}]", parts.join(","))
 }
 
+/// Open-node columns a vector row joins to, at result columns 6..=8. LEFT, not
+/// inner: an inner join would silently drop a vector whose node row is missing,
+/// under-returning `k`; the NULL it yields instead is refused by
+/// [`embedding_row_to_hit`].
+const NODE_PROJECTION: &str = "m.kind, m.name, m.veracity";
+
 /// Reconstructs one [`SearchHit`] from a `top_k` result row of
-/// `(node_id, distance, facet, ..)`.
+/// `(node_id, distance, facet, scope_kind, artifact_id, branch, kind, name,
+/// veracity)`.
 ///
-/// `kind`/`name`/`veracity` are not stored in `node_embeddings` (this table
-/// is purely a vector index, not a graph projection), so they are left empty
-/// rather than joined back to `nodes` — a caller wanting the full node looks
-/// it up via `Storage::get_node(scope, hit.id)`.
+/// `kind`/`name`/`veracity` come from the node's OPEN row so filters, pooling
+/// and the rank blend see the same projection keyword hits carry. An open
+/// vector with no open node row is a broken store and fails as
+/// [`LibsqlError::CorruptRow`] naming the node, never an empty-kind hit.
+/// `language` stays `None`: `nodes` stores none.
 ///
 /// `score` = `1 - cos_distance` (cosine SIMILARITY), a strictly monotone
 /// DECREASING transform of the row's `vector_distance_cos` (col 1): nearest
@@ -2191,19 +2235,24 @@ fn embedding_row_to_hit(row: &Row, approximate: bool) -> Result<SearchHit, Libsq
     let id = parse_node_id(&node_id)?;
     let distance: Option<f64> = row.get(1)?;
     let facet = parse_facet(&row.get::<String>(2)?)?;
+    let (Some(kind), Some(name)) = (row.get::<Option<String>>(6)?, row.get::<Option<String>>(7)?)
+    else {
+        return Err(LibsqlError::CorruptRow(format!(
+            "open embedding for node {node_id:?} has no open node row"
+        )));
+    };
+    let veracity: Option<f64> = row.get(8)?;
     Ok(SearchHit {
         id,
-        kind: "".into(),
-        name: "".into(),
+        kind: kind.into(),
+        name: name.into(),
         language: None,
         // Cosine similarity: monotone-decreasing in distance so score-order
         // and distance-order agree. `f32` to match `SearchHit::score`. NULL
         // (undefined cosine, zero-magnitude vector) ⇒ worst score, ranked last.
         score: distance.map_or(0.0, |d| (1.0 - d) as f32),
-        // `node_embeddings` is a pure vector index, not a graph projection —
-        // like `kind`/`name`, `veracity` is left unset here; a caller wanting
-        // it looks the node up via `get_node`.
-        veracity: None,
+        #[allow(clippy::cast_possible_truncation)]
+        veracity: veracity.map(|v| v as f32),
         matched_facet: Some(facet),
         approximate: Some(approximate),
     })
@@ -3755,6 +3804,8 @@ mod tests {
             .ensure_schema()
             .await
             .expect("ensure_schema migrates");
+        // A vector hit projects its node row, so the legacy vector needs one.
+        seed_node(&storage, &scope, &id).await;
 
         // The legacy row survived, backfilled to committed(1) open at HEAD.
         assert_eq!(
@@ -5102,7 +5153,7 @@ mod tests {
             .await
             .expect_err("future vector head must fail loud");
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, detail }
+            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if id == &victim.core.id && detail.contains("future open embedding row")),
             "future vector drift names the exact victim: {error:?}"
         );
@@ -5145,7 +5196,7 @@ mod tests {
             .await
             .expect_err("multiple opens must fail loud");
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, detail }
+            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if id == &victim.core.id && detail.contains("multiple open embedding rows")),
             "duplicate-open drift names the exact victim: {error:?}"
         );
@@ -5406,7 +5457,7 @@ mod tests {
         drop(tx);
 
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, detail }
+            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if *id == sound && detail.contains("no node window containing")),
             "an unparented row is a typed per-node CasDrift: {error:?}"
         );
@@ -5436,7 +5487,7 @@ mod tests {
         drop(tx);
 
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, detail }
+            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if *id == sound && detail.contains("corrupt")),
             "a negative bounding close is a typed per-node CasDrift: {error:?}"
         );
@@ -5611,7 +5662,7 @@ mod tests {
         );
         let err = outcome.expect_err("re-opening inside the closed window must be refused");
         assert!(
-            matches!(&err, LibsqlError::CasDrift { id, detail }
+            matches!(&err, LibsqlError::CasDrift { id, cause: CasDriftCause::WindowOverlap, detail }
                 if *id == node.core.id
                     && detail.contains(&format!("[{},HEAD)", c2.value()))
                     && detail.contains(&format!("[{},{})", s1().value(), c3.value()))),
@@ -5668,7 +5719,7 @@ mod tests {
         drop(tx);
 
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, detail }
+            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if *id == sound
                     && detail.contains("more than one node window")
                     && detail.contains(&format!("[{},{})", s1().value(), s4.value()))
@@ -5736,7 +5787,7 @@ mod tests {
         );
         let error = outcome.expect_err("two multiplied embeddings must fail loud, not be swept");
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, detail }
+            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if (*id == alpha.core.id || *id == beta.core.id)
                     && detail.contains("more than one node window")
                     && detail.contains(&format!("[{},{})", s1().value(), s4.value()))
@@ -5815,7 +5866,7 @@ mod tests {
         drop(tx);
 
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, detail }
+            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if *id == sound && detail.contains("no node window containing")),
             "backwards window is a typed per-node CasDrift: {error:?}"
         );
@@ -6081,6 +6132,157 @@ mod tests {
         );
     }
 
+    /// Two artifacts holding the SAME segment under different kinds, each with
+    /// a distinct name and veracity, so a join keyed on anything short of the
+    /// full `(scope, node_id)` identity would cross the wires.
+    async fn seed_projection_pair(storage: &LibsqlStorage) -> (Scope, Scope) {
+        let left = ArtifactRef::new("github.com/hylla-io/vector-projection-a", "main").unwrap();
+        let right = ArtifactRef::new("github.com/hylla-io/vector-projection-b", "main").unwrap();
+        let mut file = eligible_node(&left, "unit", s1());
+        file.core.kind = "code.File".into();
+        file.core.name = "unit.rs".into();
+        file.core.veracity = Some(0.25);
+        let mut func = eligible_node(&right, "unit", s1());
+        func.core.kind = "code.Function".into();
+        func.core.name = "unit_fn".into();
+        func.core.veracity = Some(0.75);
+        let (left, right) = (Scope::Artifact(left), Scope::Artifact(right));
+        apply_nodes(storage, left.clone(), vec![file.clone()]).await;
+        apply_nodes(storage, right.clone(), vec![func.clone()]).await;
+        storage
+            .apply_embedding_outcomes(
+                &left,
+                vec![facet_write(&file, EmbeddingFacet::Content, axis(0))],
+            )
+            .await
+            .expect("embed the file node");
+        let mut near = axis(0);
+        near[1] = 0.5;
+        storage
+            .apply_embedding_outcomes(
+                &right,
+                vec![facet_write(&func, EmbeddingFacet::Content, near)],
+            )
+            .await
+            .expect("embed the function node");
+        (left, right)
+    }
+
+    fn projection(hit: &SearchHit) -> (String, String, Option<f32>) {
+        (hit.kind.to_string(), hit.name.to_string(), hit.veracity)
+    }
+
+    /// Exact vector hits carry the open node row's kind, name and veracity,
+    /// scoped and unscoped.
+    #[tokio::test]
+    async fn exact_vector_hits_carry_the_node_kind_name_and_veracity() {
+        let storage = store().await;
+        let (left, right) = seed_projection_pair(&storage).await;
+        let k = NonZeroU32::new(8).expect("8");
+
+        let scoped = storage
+            .top_k_in(&axis(0), k, Some(&left), VectorSearchMode::Exact)
+            .await
+            .expect("exact scoped");
+        assert_eq!(
+            scoped.iter().map(projection).collect::<Vec<_>>(),
+            vec![("code.File".into(), "unit.rs".into(), Some(0.25))]
+        );
+        let scoped = storage
+            .top_k_in(&axis(0), k, Some(&right), VectorSearchMode::Exact)
+            .await
+            .expect("exact scoped right");
+        assert_eq!(
+            scoped.iter().map(projection).collect::<Vec<_>>(),
+            vec![("code.Function".into(), "unit_fn".into(), Some(0.75))]
+        );
+
+        let corpus = storage
+            .top_k_in(&axis(0), k, None, VectorSearchMode::Exact)
+            .await
+            .expect("exact unscoped");
+        assert_eq!(
+            corpus.iter().map(projection).collect::<Vec<_>>(),
+            vec![
+                ("code.File".into(), "unit.rs".into(), Some(0.25)),
+                ("code.Function".into(), "unit_fn".into(), Some(0.75)),
+            ],
+            "each hit is projected from its OWN artifact's node row"
+        );
+    }
+
+    /// Approximate (ANN) vector hits carry the same projection as exact ones.
+    #[tokio::test]
+    async fn approximate_vector_hits_carry_the_node_kind_name_and_veracity() {
+        let storage = approximate_store(50).await;
+        let (left, _right) = seed_projection_pair(&storage).await;
+        let k = NonZeroU32::new(8).expect("8");
+        let mode = VectorSearchMode::Approximate {
+            candidates: NonZeroU32::new(8).expect("8"),
+        };
+
+        let scoped = storage
+            .top_k_in(&axis(0), k, Some(&left), mode)
+            .await
+            .expect("approximate scoped");
+        assert_eq!(
+            scoped.iter().map(projection).collect::<Vec<_>>(),
+            vec![("code.File".into(), "unit.rs".into(), Some(0.25))]
+        );
+        let corpus = storage
+            .top_k_in(&axis(0), k, None, mode)
+            .await
+            .expect("approximate unscoped");
+        assert_eq!(
+            corpus.iter().map(projection).collect::<Vec<_>>(),
+            vec![
+                ("code.File".into(), "unit.rs".into(), Some(0.25)),
+                ("code.Function".into(), "unit_fn".into(), Some(0.75)),
+            ]
+        );
+        assert!(corpus.iter().all(|hit| hit.approximate == Some(true)));
+    }
+
+    /// An open vector whose node has no open row is a broken store: both modes
+    /// refuse it by name rather than returning a hit with no kind or dropping
+    /// it from the result.
+    #[tokio::test]
+    async fn an_open_vector_without_an_open_node_row_fails_loud_in_both_modes() {
+        let storage = approximate_store(50).await;
+        storage
+            .conn
+            .execute(
+                "INSERT INTO node_embeddings
+                    (scope_kind, artifact_id, branch, node_id, facet, embedding, version_start)
+                 VALUES ('artifact', 'github.com/hylla-io/orphan', 'main',
+                         'github.com/hylla-io/orphan@main/ghost', 'content',
+                         vector('[1,0,0,0,0,0,0,0]'), 1)",
+                (),
+            )
+            .await
+            .expect("seed an orphan vector");
+        let k = NonZeroU32::new(4).expect("4");
+        for mode in [
+            VectorSearchMode::Exact,
+            VectorSearchMode::Approximate {
+                candidates: NonZeroU32::new(4).expect("4"),
+            },
+        ] {
+            let error = storage
+                .top_k_in(&axis(0), k, None, mode)
+                .await
+                .expect_err("an orphan vector must fail loud");
+            let cause = std::error::Error::source(&error)
+                .and_then(|src| src.downcast_ref::<LibsqlError>())
+                .unwrap_or_else(|| panic!("typed libsql cause, got {error:?}"));
+            assert!(
+                matches!(cause, LibsqlError::CorruptRow(detail)
+                    if detail.contains("github.com/hylla-io/orphan@main/ghost")),
+                "{mode:?}: {cause:?}"
+            );
+        }
+    }
+
     /// A summary vector needs an accepted summary on the open row, and an
     /// over-cap summary is refused rather than flagged, both with zero writes.
     #[tokio::test]
@@ -6108,7 +6310,7 @@ mod tests {
             .await
             .expect_err("a summary vector for an unsummarized node must fail loud");
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, detail }
+            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::MalformedIntent, detail }
                 if *id == bare.core.id && detail.contains("no accepted summary")),
             "{error:?}"
         );
@@ -6125,7 +6327,7 @@ mod tests {
             .await
             .expect_err("an over-cap summary is refused");
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, detail }
+            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::MalformedIntent, detail }
                 if *id == summarized.core.id && detail.contains("over-cap summary")),
             "{error:?}"
         );

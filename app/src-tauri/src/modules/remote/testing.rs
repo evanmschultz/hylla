@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
 use hylla_config::Cascade;
-use hylla_remote_link::client::{ClientConfig, ClientError, SealedClient};
+use hylla_remote_link::client::{ClientError, PinnedDesktop, SealedClient};
 use hylla_remote_link::handshake::{Initiator, StaticKeypair, KEY_LEN};
 use hylla_remote_link::link::PairingLink;
 use hylla_remote_link::record::Inbound;
@@ -18,7 +18,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::link_store::{LinkStore, LinkTtls};
-use super::server::{start_if_declared, RemoteError, RemoteServer, MAX_WRITE_BUFFER};
+use super::server::{start_if_declared, RemoteError, RemoteServer};
 
 pub(crate) const TTLS: LinkTtls = LinkTtls {
     offer: Duration::from_secs(600),
@@ -67,10 +67,12 @@ pub(crate) async fn serve<R: Runtime>(
         .map(|server| Served { server, dir }))
 }
 
-pub(crate) fn config(path: &str) -> ClientConfig {
-    ClientConfig {
-        path: path.to_owned(),
-        max_frame: MAX_WRITE_BUFFER,
+/// The pin a phone holds after pairing with `desktop` at `addr`. The bound is the tests' own
+/// patience, not the desktop's declaration, so a slow test host is not read as a refusal.
+pub(crate) fn pinned(addr: SocketAddr, desktop: &[u8; KEY_LEN]) -> PinnedDesktop {
+    PinnedDesktop {
+        addr,
+        public: *desktop,
         handshake_timeout: Duration::from_secs(10),
     }
 }
@@ -113,7 +115,7 @@ impl Phone {
         key: StaticKeypair,
         path: &str,
     ) -> Result<Phone, Ended> {
-        let client = SealedClient::pair(link, &key, "test phone", &config(path))
+        let client = SealedClient::pair(link, &key, "test phone", path)
             .await
             .map_err(ended)?;
         Ok(Phone { client, key })
@@ -125,7 +127,7 @@ impl Phone {
         key: StaticKeypair,
         path: &str,
     ) -> Result<Phone, Ended> {
-        let client = SealedClient::resume(addr, desktop, &key, &config(path))
+        let client = SealedClient::resume(&pinned(addr, desktop), &key, path)
             .await
             .map_err(ended)?;
         Ok(Phone { client, key })
@@ -611,6 +613,7 @@ mod proofs {
             recorder.addr(),
             *shown.desktop_key(),
             shown.secret().clone(),
+            shown.handshake_timeout(),
         )
         .expect("a link through the recorder");
         let key = StaticKeypair::generate().expect("a phone key");
@@ -819,8 +822,13 @@ mod proofs {
 
         let own_pair = admitted(
             Phone::try_pair(
-                &PairingLink::new(desktop, desktop_key, PairingSecret::from_bytes(guess))
-                    .expect("a link"),
+                &PairingLink::new(
+                    desktop,
+                    desktop_key,
+                    PairingSecret::from_bytes(guess),
+                    Duration::from_secs(10),
+                )
+                .expect("a link"),
                 relay.clone(),
                 WS,
             )
@@ -870,8 +878,13 @@ mod proofs {
 
         // PAIR: the phone was handed a link whose k is the relay's key.
         let (relay_addr, relayed) = relay(&server, &relay_key).await;
-        let tampered = PairingLink::new(relay_addr, *relay_key.public(), shown.secret().clone())
-            .expect("a tampered link");
+        let tampered = PairingLink::new(
+            relay_addr,
+            *relay_key.public(),
+            shown.secret().clone(),
+            shown.handshake_timeout(),
+        )
+        .expect("a tampered link");
         let victim = StaticKeypair::generate().expect("a phone key");
         let phone_pair = admitted(Phone::try_pair(&tampered, victim.clone(), WS).await).await;
         let on_pair = relayed.await.expect("the relay task");

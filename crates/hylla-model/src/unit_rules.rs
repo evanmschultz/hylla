@@ -90,16 +90,17 @@ pub enum UnitRuleError {
     UnknownClass { value: String },
 }
 
-/// The spelling the declaration uses for a stored parser kind (the part after
-/// `code.`). Ingest stores analysis sites as `<PascalFamily>` while the
+/// The spelling a declaration uses for a stored parser kind (the part after
+/// `code.`). Ingest stores analysis sites as PascalCase families while the
 /// declaration uses the parser's snake_case family name; grammar kinds are
-/// already snake_case and pass through unchanged.
-pub fn declared_spelling(kind: &str) -> String {
-    if !kind.starts_with(|c: char| c.is_ascii_uppercase()) {
-        return kind.to_string();
+/// already snake_case and pass through. One shared reading, so embedding,
+/// enrichment and the pairing checks cannot classify the same node two ways.
+pub fn declared_spelling(stored: &str) -> String {
+    if !stored.starts_with(|c: char| c.is_ascii_uppercase()) {
+        return stored.to_string();
     }
-    let mut out = String::with_capacity(kind.len() + 4);
-    for (i, c) in kind.chars().enumerate() {
+    let mut out = String::with_capacity(stored.len() + 4);
+    for (i, c) in stored.chars().enumerate() {
         if c.is_ascii_uppercase() {
             if i > 0 {
                 out.push('_');
@@ -254,6 +255,16 @@ mod tests {
                 value: "leaf".into()
             })
         );
+    }
+
+    #[test]
+    fn analysis_site_kind_reads_the_declared_snake_case_spelling() {
+        assert_eq!(
+            declared_spelling("ResourceAcquisition"),
+            "resource_acquisition"
+        );
+        assert_eq!(declared_spelling("function_item"), "function_item");
+        assert_eq!(declared_spelling("line"), "line");
     }
 
     #[test]

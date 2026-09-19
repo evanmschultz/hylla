@@ -1,13 +1,16 @@
-//! Pairing link v2: `http://host:port/#v=2&k=<desktop static public key>&p=<one-time secret>`.
+//! Pairing link v2:
+//! `http://host:port/#v=2&k=<desktop static public key>&p=<one-time secret>&h=<handshake ms>`.
 //!
 //! Values ride in the fragment so they never reach a request line. The link carries no
-//! long-term secret: `k` is public and `p` is consumed by the first successful pairing.
+//! long-term secret: `k` is public and `p` is consumed by the first successful pairing. `h` is
+//! the desktop's declared handshake bound, the only one a phone has before its first admission.
 //! Parsing is strict — no negotiation, so a v1 `t=` link or anything unrecognised is refused
 //! rather than guessed at.
 
 use std::fmt;
 use std::net::SocketAddr;
 use std::str::FromStr;
+use std::time::Duration;
 
 /// X25519 public key length (snow 0.10.0 `Dh25519::pub_len`).
 pub const KEY_LEN: usize = 32;
@@ -21,6 +24,7 @@ pub enum LinkField {
     Version,
     DesktopKey,
     Secret,
+    HandshakeTimeout,
 }
 
 impl LinkField {
@@ -29,6 +33,7 @@ impl LinkField {
             "v" => Some(Self::Version),
             "k" => Some(Self::DesktopKey),
             "p" => Some(Self::Secret),
+            "h" => Some(Self::HandshakeTimeout),
             _ => None,
         }
     }
@@ -40,6 +45,7 @@ impl fmt::Display for LinkField {
             Self::Version => "v (version)",
             Self::DesktopKey => "k (desktop public key)",
             Self::Secret => "p (one-time pairing secret)",
+            Self::HandshakeTimeout => "h (handshake timeout, milliseconds)",
         })
     }
 }
@@ -67,18 +73,19 @@ pub enum LinkFormatError {
     Missing(LinkField),
     #[error("pairing link version {0:?} is unsupported; expected {LINK_VERSION}")]
     UnsupportedVersion(String),
-    #[error("pairing link field {field} is {len} bytes, expected {} hex digits",expected_hex_len(*.field))]
-    WrongLength { field: LinkField, len: usize },
+    #[error("pairing link field {field} is {len} bytes, expected {expected} hex digits")]
+    WrongLength {
+        field: LinkField,
+        len: usize,
+        expected: usize,
+    },
     #[error("pairing link field {0} is not hex")]
     NotHex(LinkField),
-}
-
-fn expected_hex_len(field: LinkField) -> usize {
-    match field {
-        LinkField::DesktopKey => KEY_LEN * 2,
-        LinkField::Secret => SECRET_LEN * 2,
-        LinkField::Version => LINK_VERSION.len(),
-    }
+    #[error(
+        "pairing link field {} is not a positive whole number of milliseconds",
+        LinkField::HandshakeTimeout
+    )]
+    BadHandshakeTimeout,
 }
 
 /// The one-time pairing secret. Debug is redacted so no log line can carry it.
@@ -107,21 +114,28 @@ pub struct PairingLink {
     addr: SocketAddr,
     desktop_key: [u8; KEY_LEN],
     secret: PairingSecret,
+    handshake_timeout_ms: u64,
 }
 
 impl PairingLink {
+    /// `handshake_timeout` is the desktop's declared admission bound; it must be a positive whole
+    /// number of milliseconds so the link carries it exactly.
     pub fn new(
         addr: SocketAddr,
         desktop_key: [u8; KEY_LEN],
         secret: PairingSecret,
+        handshake_timeout: Duration,
     ) -> Result<Self, LinkFormatError> {
         if addr.ip().is_unspecified() {
             return Err(LinkFormatError::UnspecifiedHost);
         }
+        let handshake_timeout_ms =
+            whole_millis(handshake_timeout).ok_or(LinkFormatError::BadHandshakeTimeout)?;
         Ok(Self {
             addr,
             desktop_key,
             secret,
+            handshake_timeout_ms,
         })
     }
 
@@ -138,6 +152,7 @@ impl PairingLink {
         let mut version = None;
         let mut key = None;
         let mut secret = None;
+        let mut timeout = None;
         for pair in fragment.split('&') {
             let (name, value) = pair.split_once('=').ok_or_else(|| {
                 if pair == "t" {
@@ -155,6 +170,7 @@ impl PairingLink {
                 LinkField::Version => &mut version,
                 LinkField::DesktopKey => &mut key,
                 LinkField::Secret => &mut secret,
+                LinkField::HandshakeTimeout => &mut timeout,
             };
             if slot.replace(value).is_some() {
                 return Err(LinkFormatError::Duplicate(field));
@@ -169,15 +185,17 @@ impl PairingLink {
         let secret = secret.ok_or(LinkFormatError::Missing(LinkField::Secret))?;
         let desktop_key = decode_hex::<KEY_LEN>(LinkField::DesktopKey, key)?;
         let secret = PairingSecret(decode_hex::<SECRET_LEN>(LinkField::Secret, secret)?);
-        Self::new(addr, desktop_key, secret)
+        let timeout = timeout.ok_or(LinkFormatError::Missing(LinkField::HandshakeTimeout))?;
+        Self::new(addr, desktop_key, secret, decode_millis(timeout)?)
     }
 
     pub fn to_link_string(&self) -> String {
         format!(
-            "{SCHEME}{}/#v={LINK_VERSION}&k={}&p={}",
+            "{SCHEME}{}/#v={LINK_VERSION}&k={}&p={}&h={}",
             self.addr,
             encode_hex(&self.desktop_key),
-            encode_hex(self.secret.as_bytes())
+            encode_hex(self.secret.as_bytes()),
+            self.handshake_timeout_ms
         )
     }
 
@@ -192,6 +210,30 @@ impl PairingLink {
     pub fn secret(&self) -> &PairingSecret {
         &self.secret
     }
+
+    /// The desktop's declared bound on connect, both handshake messages, CONFIRM and ADMIT.
+    pub fn handshake_timeout(&self) -> Duration {
+        Duration::from_millis(self.handshake_timeout_ms)
+    }
+}
+
+/// `None` for zero, a sub-millisecond remainder, or more milliseconds than a `u64` holds: none
+/// can cross the wire exactly.
+pub(crate) fn whole_millis(d: Duration) -> Option<u64> {
+    if d.is_zero() || !d.subsec_nanos().is_multiple_of(1_000_000) {
+        return None;
+    }
+    u64::try_from(d.as_millis()).ok()
+}
+
+/// ASCII digits only: `u64::from_str` would also take a leading `+`.
+fn decode_millis(text: &str) -> Result<Duration, LinkFormatError> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(LinkFormatError::BadHandshakeTimeout);
+    }
+    text.parse::<u64>()
+        .map(Duration::from_millis)
+        .map_err(|_| LinkFormatError::BadHandshakeTimeout)
 }
 
 fn encode_hex(bytes: &[u8]) -> String {
@@ -210,6 +252,7 @@ fn decode_hex<const N: usize>(field: LinkField, text: &str) -> Result<[u8; N], L
         return Err(LinkFormatError::WrongLength {
             field,
             len: bytes.len(),
+            expected: N * 2,
         });
     }
     let mut out = [0u8; N];

@@ -18,7 +18,7 @@ pub mod traits;
 
 pub use blob::BlobStore;
 pub use error::{
-    ClobberRemedy, IngestDigestError, REMEDY_MARKER, StorageError, WindowBound,
+    CasDriftCause, ClobberRemedy, IngestDigestError, REMEDY_MARKER, StorageError, WindowBound,
     WorkingAdvanceConflict, WorkingEdgeConflict,
 };
 /// Re-exported beside [`EmbeddingWrite`], whose target identity it completes.

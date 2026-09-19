@@ -50,9 +50,9 @@ use hylla_model::{
     SnapshotWindow,
 };
 use hylla_storage::{
-    EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, INGEST_RECEIPT_PAYLOAD_VERSION,
-    IngestCandidateApply, IngestDigest, IngestFinalize, PromoteWorking, StorageError, VectorIndex,
-    WorkingClose, WorkingSetOp,
+    CasDriftCause, EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite,
+    INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestDigest, IngestFinalize,
+    PromoteWorking, StorageError, VectorIndex, WorkingClose, WorkingSetOp,
 };
 use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
 
@@ -787,7 +787,7 @@ async fn a_refused_reopen_rolls_back_and_the_legal_reopen_only_abuts() {
     // the refusal leaves in `node_embeddings`, and the embedding half is the
     // reason the predicate is restated here rather than inherited.
     assert!(
-        matches!(&error, LibsqlError::CasDrift { id, detail }
+        matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::WindowOverlap, detail }
             if *id == node.core.id
                 && detail.contains(&format!("[{},HEAD)", inside.value()))
                 && detail.contains(&format!("[{},{})", opened.value(), closed_at.value()))),

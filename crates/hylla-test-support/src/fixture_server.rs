@@ -8,6 +8,8 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Drains request line, headers and body off `stream`, returning the request
 /// line and the body bytes.
@@ -189,11 +191,24 @@ pub fn spawn_silent_server() -> String {
 ///
 /// `std::net` only — deliberately no mock-HTTP crate anywhere in the tree.
 pub fn spawn_echo_embeddings_server(dim: usize) -> String {
+    spawn_counting_echo_embeddings_server(dim).0
+}
+
+/// [`spawn_echo_embeddings_server`] plus a count of every request it accepted,
+/// on or off route.
+///
+/// A refusal that claims to happen before any provider spend is only
+/// observable from the provider's side: an in-process double proves nothing
+/// about bytes that left the machine.
+pub fn spawn_counting_echo_embeddings_server(dim: usize) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
     let addr = listener.local_addr().expect("read bound addr");
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&requests);
 
     std::thread::spawn(move || {
         while let Ok((mut stream, _)) = listener.accept() {
+            counter.fetch_add(1, Ordering::SeqCst);
             let (request_line, request) = read_request(&stream);
             let mut target = request_line.split_whitespace();
             let on_route = target.next() == Some("POST") && target.next() == Some("/v1/embeddings");
@@ -240,7 +255,7 @@ pub fn spawn_echo_embeddings_server(dim: usize) -> String {
         }
     });
 
-    format!("http://{addr}")
+    (format!("http://{addr}"), requests)
 }
 
 #[cfg(test)]

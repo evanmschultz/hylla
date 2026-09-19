@@ -1339,7 +1339,8 @@ mod tests {
                 camino::Utf8PathBuf::from_path_buf(blobs.path().to_path_buf()).expect("utf8"),
             ),
         )
-        .with_content_embedding(crate::testing::content_embedding_runtime());
+        .with_content_embedding(crate::testing::content_embedding_runtime())
+        .with_embedding_units(crate::testing::shipped_embedding_units());
         let report = pipeline
             .ingest(
                 &camino::Utf8PathBuf::from_path_buf(repo.path().to_path_buf()).expect("utf8"),
@@ -1415,6 +1416,73 @@ mod tests {
             "an undeclared server must run the exact path and say so"
         );
         assert!(!keyword.approximate);
+    }
+
+    /// Vector-mode wire hits carry each node's stored kind and name, so a
+    /// kind allow-list keeps the allowed kind instead of dropping every hit.
+    #[tokio::test]
+    async fn hylla_search_vector_mode_hits_carry_the_node_kind_through_the_scope_filter() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/mcp-vector-kind", "main").expect("artifact");
+        let (server, storage, _blobs) = ingested_server(&artifact).await;
+        let scope = Scope::Artifact(artifact.clone());
+        let params = || SearchParams {
+            mode: Some(VectorMode { k: 64 }),
+            ..params_at("anything", &artifact, "@LATEST")
+        };
+
+        let open = server.run_search(params()).await.expect("vector search");
+        assert!(!open.items.is_empty(), "precondition: vectors answered");
+        let persisted = hylla_storage::Storage::vector(&storage)
+            .expect("vector capability")
+            .top_k(
+                &crate::testing::expected_vector(),
+                std::num::NonZeroU32::new(64).expect("non-zero k"),
+                Some(&scope),
+            )
+            .await
+            .expect("enumerate persisted vectors");
+        let mut truth = std::collections::HashMap::new();
+        for hit in &persisted {
+            let node = hylla_storage::Storage::get_node(&storage, &scope, &hit.id)
+                .await
+                .expect("hit resolves to its node");
+            truth.insert(
+                hit.id.to_string(),
+                (node.core.kind.to_string(), node.core.name.to_string()),
+            );
+        }
+        for item in &open.items {
+            assert_eq!(
+                Some(&(item.kind.clone(), item.name.clone())),
+                truth.get(&item.id),
+                "wire hit {} projects its node row",
+                item.id
+            );
+        }
+
+        let allowed = open.items[0].kind.clone();
+        let mut binding = ScopeBinding::unrestricted();
+        binding.kinds_allow = Some(std::collections::HashSet::from([allowed.clone()]));
+        let restricted = HyllaServer::new(binding, Arc::new(storage.clone()))
+            .run_search(params())
+            .await
+            .expect("restricted vector search");
+        let want: Vec<&str> = open
+            .items
+            .iter()
+            .filter(|item| item.kind == allowed)
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(
+            restricted
+                .items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            want,
+            "the allow-list keeps exactly the {allowed} hits"
+        );
     }
 
     /// Only an installed declaration selects the approximate index, and the

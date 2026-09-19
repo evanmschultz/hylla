@@ -40,6 +40,7 @@ fn embedding_pipeline(
 ) -> IngestPipeline<LibsqlStorage, PdfiumDocLoader, FsBlobStore> {
     IngestPipeline::new(storage, None, blobs)
         .with_content_embedding(testing::content_embedding_runtime())
+        .with_embedding_units(testing::shipped_embedding_units())
 }
 
 /// A small, real multi-language fixture repo: Rust source, a Markdown doc,

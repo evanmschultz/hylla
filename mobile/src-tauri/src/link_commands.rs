@@ -1,12 +1,13 @@
 //! The phone's encrypted link to its desktop. Socket, Noise handshake, keys and nonces stay in
 //! this process; the webview only ever sees plaintext app frames and a final typed end message.
+//! Every bound is the desktop's declaration — from the pairing link, then from its sealed ADMIT —
+//! so this shell compiles none.
 
 use std::future::Future;
-use std::net::SocketAddr;
 use std::task::Poll;
 use std::time::Duration;
 
-use hylla_remote_link::client::{ClientConfig, ClientError, SealedClient};
+use hylla_remote_link::client::{ClientError, PinnedDesktop, SealedClient};
 use hylla_remote_link::handshake::{fingerprint, LinkError, KEY_LEN};
 use hylla_remote_link::link::{LinkFormatError, PairingLink};
 use hylla_remote_link::record::Inbound;
@@ -16,14 +17,10 @@ use tauri::State;
 
 use crate::link_identity::{self, IdentityError, SecretStore, Secrets};
 
-/// Keychain account holding the pinned desktop: its 32-byte static public key, then its
-/// `ip:port` as UTF-8.
+/// Keychain account holding the pinned desktop: its 32-byte static public key, its declared
+/// handshake timeout as big-endian milliseconds, then its `ip:port` as UTF-8.
 pub const PIN_ACCOUNT: &str = "desktop";
-/// Must equal the desktop's frame bound: the record codec kills a link whose peer sends larger.
-pub const MAX_FRAME: usize = 4 * 1024 * 1024;
-/// The desktop refuses a connection that has not sent CONFIRM within its 5 s admission window,
-/// so waiting longer only delays the refusal.
-pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const PIN_TIMEOUT_LEN: usize = 8;
 
 /// Close code the phone sends when the webview ends the link or forgets the desktop.
 const PHONE_CLOSE_CODE: u16 = 1000;
@@ -35,10 +32,12 @@ pub enum LinkCommandError {
     Client(ClientError),
     Crypto(LinkError),
     NotPaired,
-    /// The pin entry cannot be the key-then-address layout; never guessed at or rewritten.
+    /// The pin entry cannot be the key, timeout, address layout; never guessed at or rewritten.
     CorruptPin {
         len: usize,
     },
+    /// A declared handshake timeout the pin's millisecond field cannot hold.
+    UnstorableTimeout(Duration),
     NotOpen,
     AlreadyOpen,
     RawBodyRequired,
@@ -55,6 +54,10 @@ impl std::fmt::Display for LinkCommandError {
             Self::CorruptPin { len } => write!(
                 f,
                 "stored desktop pin is {len} bytes and unreadable; forget the link to reset"
+            ),
+            Self::UnstorableTimeout(d) => write!(
+                f,
+                "desktop declared a handshake timeout of {d:?}, which cannot be pinned"
             ),
             Self::NotOpen => f.write_str("no link is open"),
             Self::AlreadyOpen => f.write_str("a link is already open; close it first"),
@@ -101,44 +104,50 @@ enum LinkEnd {
     Error { message: String },
 }
 
-struct Pin {
-    addr: SocketAddr,
-    desktop_public: [u8; KEY_LEN],
+fn encode_pin(pin: &PinnedDesktop) -> Result<Vec<u8>, LinkCommandError> {
+    let ms = u64::try_from(pin.handshake_timeout.as_millis())
+        .ok()
+        .filter(|&ms| ms > 0)
+        .ok_or(LinkCommandError::UnstorableTimeout(pin.handshake_timeout))?;
+    let mut out = pin.public.to_vec();
+    out.extend_from_slice(&ms.to_be_bytes());
+    out.extend_from_slice(pin.addr.to_string().as_bytes());
+    Ok(out)
 }
 
-impl Pin {
-    fn encode(&self) -> Vec<u8> {
-        let mut out = self.desktop_public.to_vec();
-        out.extend_from_slice(self.addr.to_string().as_bytes());
-        out
+fn decode_pin(stored: &[u8]) -> Result<PinnedDesktop, LinkCommandError> {
+    let corrupt = || LinkCommandError::CorruptPin { len: stored.len() };
+    let (key, rest) = stored.split_first_chunk::<KEY_LEN>().ok_or_else(corrupt)?;
+    let (ms, addr) = rest
+        .split_first_chunk::<PIN_TIMEOUT_LEN>()
+        .ok_or_else(corrupt)?;
+    let ms = u64::from_be_bytes(*ms);
+    if ms == 0 {
+        return Err(corrupt());
     }
-
-    fn decode(stored: &[u8]) -> Result<Self, LinkCommandError> {
-        let corrupt = || LinkCommandError::CorruptPin { len: stored.len() };
-        let (key, addr) = stored.split_first_chunk::<KEY_LEN>().ok_or_else(corrupt)?;
-        let addr = std::str::from_utf8(addr)
-            .ok()
-            .and_then(|a| a.parse().ok())
-            .ok_or_else(corrupt)?;
-        Ok(Self {
-            addr,
-            desktop_public: *key,
-        })
-    }
-
-    fn describe(&self) -> Result<Paired, LinkCommandError> {
-        Ok(Paired {
-            host: self.addr.to_string(),
-            fingerprint: fingerprint(&self.desktop_public).map_err(LinkCommandError::Crypto)?,
-        })
-    }
+    let addr = std::str::from_utf8(addr)
+        .ok()
+        .and_then(|a| a.parse().ok())
+        .ok_or_else(corrupt)?;
+    Ok(PinnedDesktop {
+        addr,
+        public: *key,
+        handshake_timeout: Duration::from_millis(ms),
+    })
 }
 
-fn read_pin(store: &dyn SecretStore) -> Result<Option<Pin>, LinkCommandError> {
+fn describe(pin: &PinnedDesktop) -> Result<Paired, LinkCommandError> {
+    Ok(Paired {
+        host: pin.addr.to_string(),
+        fingerprint: fingerprint(&pin.public).map_err(LinkCommandError::Crypto)?,
+    })
+}
+
+fn read_pin(store: &dyn SecretStore) -> Result<Option<PinnedDesktop>, LinkCommandError> {
     store
         .read(PIN_ACCOUNT)
         .map_err(LinkCommandError::Identity)?
-        .map(|stored| Pin::decode(&stored))
+        .map(|stored| decode_pin(&stored))
         .transpose()
 }
 
@@ -163,14 +172,6 @@ impl LinkSession {
     }
 }
 
-fn config(path: String) -> ClientConfig {
-    ClientConfig {
-        path,
-        max_frame: MAX_FRAME,
-        handshake_timeout: HANDSHAKE_TIMEOUT,
-    }
-}
-
 /// Pairs with the desktop named by a v2 link and pins it. `path` is the endpoint the desktop
 /// serves the link on; the handshake binds it, so it must match byte for byte.
 #[tauri::command]
@@ -183,22 +184,18 @@ pub async fn link_pair(
     let link = PairingLink::parse(&link).map_err(LinkCommandError::BadLink)?;
     let store = secrets.0.as_ref();
     let device = link_identity::load_or_create(store).map_err(LinkCommandError::Identity)?;
-    let client = SealedClient::pair(&link, &device, &label, &config(path))
+    // Returns only once the desktop's ADMIT arrived, so a pair it refused never reaches the pin.
+    let client = SealedClient::pair(&link, &device, &label, &path)
         .await
         .map_err(LinkCommandError::Client)?;
-    // CONFIRM is sent: the pin is the key snow authenticated, which is the link's key.
-    let pin = Pin {
-        addr: link.addr(),
-        desktop_public: *client.session().remote_static(),
-    };
+    let pin = client.pinned();
     store
-        .write(PIN_ACCOUNT, &pin.encode())
+        .write(PIN_ACCOUNT, &encode_pin(&pin)?)
         .map_err(LinkCommandError::Identity)?;
-    client
-        .close(PHONE_CLOSE_CODE, "")
-        .await
-        .map_err(LinkCommandError::Client)?;
-    pin.describe()
+    // The desktop already enrolled this phone and the pin is written; a failed close ends a
+    // link nothing else uses, and reporting it would call a completed pairing a failure.
+    let _ = client.close(PHONE_CLOSE_CODE, "").await;
+    describe(&pin)
 }
 
 /// RESUMEs against the pinned desktop and streams every received app frame to `channel` as raw
@@ -217,7 +214,7 @@ pub async fn link_open(
     let store = secrets.0.as_ref();
     let pin = read_pin(store)?.ok_or(LinkCommandError::NotPaired)?;
     let device = link_identity::load_or_create(store).map_err(LinkCommandError::Identity)?;
-    let client = SealedClient::resume(pin.addr, &pin.desktop_public, &device, &config(path))
+    let client = SealedClient::resume(&pin, &device, &path)
         .await
         .map_err(LinkCommandError::Client)?;
     // Depth 1: a send waits for the previous one to reach the socket, so the webview feels
@@ -280,7 +277,7 @@ pub async fn link_forget(
 #[tauri::command]
 pub fn link_status(secrets: State<'_, Secrets>) -> Result<Option<Paired>, LinkCommandError> {
     read_pin(secrets.0.as_ref())?
-        .map(|pin| pin.describe())
+        .map(|pin| describe(&pin))
         .transpose()
 }
 
@@ -356,7 +353,7 @@ mod tests {
     use std::sync::{mpsc, Arc};
 
     use hylla_remote_link::handshake::{fingerprint, Mode, PSK_LEN};
-    use hylla_remote_link::record::Inbound;
+    use hylla_remote_link::record::{Inbound, LinkBounds};
     use hylla_remote_link::test_responder::InProcessDesktop;
     use serde_json::{json, Value};
     use tauri::async_runtime::block_on;
@@ -371,6 +368,11 @@ mod tests {
     use crate::link_identity::{self, MemoryStore};
 
     const PATH: &str = "/ws";
+    /// Values no phone would pick on its own: a pass proves they came from the desktop.
+    const BOUNDS: LinkBounds = LinkBounds {
+        max_frame: 2 * 1024 * 1024 + 3,
+        handshake_timeout: Duration::from_millis(3217),
+    };
     const PSK: [u8; PSK_LEN] = [0x42; PSK_LEN];
     const CHANNEL_ID: u32 = 7;
     const WAIT: Duration = Duration::from_secs(5);
@@ -403,6 +405,90 @@ mod tests {
     }
 
     #[test]
+    fn a_pair_the_desktop_refuses_after_confirm_stores_no_pin() {
+        let store = Arc::new(MemoryStore::default());
+        let app = mock_builder()
+            .manage(Secrets(store.clone()))
+            .manage(LinkSession::default())
+            .invoke_handler(tauri::generate_handler![link_pair, link_status])
+            .build(mock_context(noop_assets()))
+            .expect("mock app");
+        let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("webview");
+        let desktop = block_on(InProcessDesktop::start(PATH, BOUNDS, Some(PSK)));
+        desktop.state().refuse_admission = true;
+        let link = desktop.link(*desktop.public(), PSK).to_link_string();
+
+        let refused = invoke(
+            &webview,
+            "link_pair",
+            InvokeBody::Json(json!({"link": link, "label": "test phone", "path": PATH})),
+        );
+
+        assert!(refused.is_err(), "the refused pair reported success");
+        assert_eq!(store.get(PIN_ACCOUNT), None, "a refused pair stored a pin");
+        let status = invoke(&webview, "link_status", InvokeBody::default()).expect("status");
+        assert_eq!(json_of(status), Value::Null);
+
+        // Control: once the desktop admits, the same link pins it.
+        desktop.state().refuse_admission = false;
+        invoke(
+            &webview,
+            "link_pair",
+            InvokeBody::Json(json!({"link": link, "label": "test phone", "path": PATH})),
+        )
+        .expect("admitted pair");
+        assert!(store.get(PIN_ACCOUNT).is_some());
+    }
+
+    #[test]
+    fn a_link_without_the_desktops_handshake_timeout_is_refused_before_any_connection() {
+        let store = Arc::new(MemoryStore::default());
+        let app = mock_builder()
+            .manage(Secrets(store.clone()))
+            .manage(LinkSession::default())
+            .invoke_handler(tauri::generate_handler![link_pair])
+            .build(mock_context(noop_assets()))
+            .expect("mock app");
+        let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("webview");
+        let mut desktop = block_on(InProcessDesktop::start(PATH, BOUNDS, Some(PSK)));
+        let whole = desktop.link(*desktop.public(), PSK).to_link_string();
+        let (without_h, _) = whole.rsplit_once("&h=").expect("the link carries h");
+
+        let refused = invoke(
+            &webview,
+            "link_pair",
+            InvokeBody::Json(json!({"link": without_h, "label": "test phone", "path": PATH})),
+        )
+        .expect_err("a link without h is refused");
+
+        assert_eq!(
+            refused,
+            json!(
+                LinkFormatError::Missing(hylla_remote_link::link::LinkField::HandshakeTimeout)
+                    .to_string()
+            )
+        );
+        assert_eq!(store.get(PIN_ACCOUNT), None);
+        assert_eq!(
+            desktop.state().offer,
+            Some(PSK),
+            "the refused link consumed the offer"
+        );
+        // Control: the whole link pairs.
+        invoke(
+            &webview,
+            "link_pair",
+            InvokeBody::Json(json!({"link": whole, "label": "test phone", "path": PATH})),
+        )
+        .expect("whole link pairs");
+        assert_eq!(block_on(desktop.next_admitted()).mode, Mode::Pair);
+    }
+
+    #[test]
     fn link_open_streams_desktop_frames_to_the_channel_and_link_send_reaches_the_desktop() {
         let store = Arc::new(MemoryStore::default());
         let (to_webview, from_link) = mpsc::channel::<InvokeResponseBody>();
@@ -431,7 +517,7 @@ mod tests {
         let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .expect("webview");
-        let mut desktop = block_on(InProcessDesktop::start(PATH, MAX_FRAME, Some(PSK)));
+        let mut desktop = block_on(InProcessDesktop::start(PATH, BOUNDS, Some(PSK)));
         let expected = json!({
             "host": desktop.addr().to_string(),
             "fingerprint": fingerprint(desktop.public()).expect("fingerprint"),
@@ -456,6 +542,9 @@ mod tests {
         assert_eq!(&enrolled.phone, device.public());
         let status = invoke(&webview, "link_status", InvokeBody::default()).expect("status");
         assert_eq!(json_of(status), expected);
+        // The pin holds the handshake bound the desktop declared, not one the phone chose.
+        let pin = decode_pin(&store.get(PIN_ACCOUNT).expect("pin")).expect("pin decodes");
+        assert_eq!(pin.handshake_timeout, BOUNDS.handshake_timeout);
 
         // RESUME against the pin; the desktop's frame arrives on the channel as raw bytes.
         invoke(

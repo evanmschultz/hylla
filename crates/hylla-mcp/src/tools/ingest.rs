@@ -37,9 +37,11 @@ use camino::Utf8PathBuf;
 use futures::stream::BoxStream;
 use hylla_blob_fs::FsBlobStore;
 use hylla_doc::{DocLoadError, PdfiumDocLoader};
+use hylla_ingest::embedding::EmbeddingLowerError;
+use hylla_ingest::pipeline::EmbeddingExecutionError;
 use hylla_ingest::{
-    IngestError, IngestPipeline, LanguageServerMissing, LanguageServers, ServerCandidate,
-    SkipReason, SkippedFile,
+    EmbeddingUnits, EmbeddingUnitsError, IngestError, IngestPipeline, LanguageServerMissing,
+    LanguageServers, ServerCandidate, SkipReason, SkippedFile,
 };
 use hylla_model::release::{ReleaseStamp, SemverParseError, Version};
 use hylla_model::{
@@ -117,6 +119,32 @@ pub(crate) enum IngestToolError {
     /// The declared language servers could not be read from settings.db.
     #[error("read the declared language servers ingest detects: {0}")]
     LanguageServerDeclarations(#[source] hylla_settings::SettingsError),
+    /// The per-language unit declaration deciding what is embedded could not
+    /// be read from settings.db.
+    #[error("read the declared per-language embedding units: {0}")]
+    UnitDeclarations(#[source] UnitDeclarationError),
+}
+
+/// Why the per-language unit declaration could not be handed to ingest.
+#[derive(Debug, thiserror::Error)]
+pub enum UnitDeclarationError {
+    /// The settings read failed.
+    #[error(transparent)]
+    Settings(#[from] hylla_settings::SettingsError),
+    /// The rows name one language twice.
+    #[error(transparent)]
+    Units(#[from] EmbeddingUnitsError),
+}
+
+/// Every language's unit declaration in settings.db, as the ingest crate's own
+/// type, so each host that runs an ingest embeds by the rows the user holds.
+///
+/// # Errors
+/// The settings read failed, or its rows name one language twice.
+pub async fn declared_embedding_units(
+    settings: &hylla_settings::SettingsDb,
+) -> Result<EmbeddingUnits, UnitDeclarationError> {
+    Ok(EmbeddingUnits::new(settings.unit_rules_all().await?)?)
 }
 
 /// Every server declaration in settings.db, in declared candidate order, plus
@@ -204,6 +232,22 @@ impl From<IngestToolError> for rmcp::ErrorData {
                 message,
                 Some(language_server_missing_data(missing)),
             );
+        }
+        // Over-cap content is fixed by the caller — a larger declared cap or
+        // smaller content — so the offending node list must reach them.
+        if let IngestToolError::Ingest(inner) = &err
+            && let IngestError::EmbeddingAfterReconcile {
+                source:
+                    EmbeddingExecutionError::Preflight(stage) | EmbeddingExecutionError::Lower(stage),
+                ..
+            } = inner.as_ref()
+            && matches!(
+                stage.as_ref(),
+                EmbeddingLowerError::OverCapRefused { .. }
+                    | EmbeddingLowerError::SplitDeferred { .. }
+            )
+        {
+            return rmcp::ErrorData::invalid_params(message, None);
         }
         match storage_cause {
             Some(StorageError::IngestPayloadVersionUnsupported { .. }) => {
@@ -587,6 +631,9 @@ impl From<&hylla_ingest::report::EmbeddingOmission> for IneligibleOmissionDto {
                 hylla_ingest::report::EmbeddingOmissionReason::Bookkeeping => "bookkeeping",
                 hylla_ingest::report::EmbeddingOmissionReason::NoContent => "no_content",
                 hylla_ingest::report::EmbeddingOmissionReason::NonUtf8Source => "non_utf8_source",
+                hylla_ingest::report::EmbeddingOmissionReason::DeclaredNotUnit => {
+                    "declared_not_unit"
+                }
             },
         }
     }
@@ -764,8 +811,17 @@ impl HyllaServer {
                 .map_err(IngestToolError::LanguageServerDeclarations)?,
             None => LanguageServers::default(),
         };
+        // Without settings.db nothing is declared, so any parser node an
+        // embedding ingest meets refuses rather than being guessed a unit.
+        let embedding_units = match &self.settings {
+            Some(settings) => declared_embedding_units(settings)
+                .await
+                .map_err(IngestToolError::UnitDeclarations)?,
+            None => EmbeddingUnits::default(),
+        };
         let mut pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(adapter, doc_loader, blobs)
-            .with_language_servers(language_servers);
+            .with_language_servers(language_servers)
+            .with_embedding_units(embedding_units);
         // Withholding the embedder is what makes `structural` structural; the
         // pipeline still fail-louds on eligible content rather than publishing
         // it vector-less.
@@ -896,7 +952,8 @@ mod tests {
         let storage = Arc::new(storage);
         let blob_dir = tempfile::tempdir().expect("blob tempdir");
         (
-            HyllaServer::new(ScopeBinding::unrestricted(), storage.clone()),
+            HyllaServer::new(ScopeBinding::unrestricted(), storage.clone())
+                .with_settings(crate::testing::unit_declared_settings().await),
             storage,
             blob_dir,
         )
@@ -1170,17 +1227,15 @@ mod tests {
         dir
     }
 
-    /// The rejection half of EMBEDDINGS REQUIRED: a node the guard REALLY
-    /// rejects for exceeding the configured cap must be observable at the MCP
-    /// surface. The over-cap content is driven through the production pipeline
-    /// rather than asserted as a constructed value — a fabricated rejection
-    /// proves nothing about a real one.
+    /// Under the declared `reject` policy, content the guard REALLY finds over
+    /// the configured cap stops the ingest: a graph missing an eligible node's
+    /// vector is invalid, so a parked rejection is never a success. Driven
+    /// through the production pipeline rather than a constructed value.
     ///
-    /// The under-cap sibling embeds in the same run, so this also locks that a
-    /// rejection does not swallow its batch-mates.
+    /// The refusal precedes apply, so not even the under-cap sibling lands.
     #[tokio::test]
-    async fn mcp_ingest_reports_a_real_over_cap_rejection() {
-        let (server, _storage, blob_dir) = server_with_storage().await;
+    async fn mcp_ingest_refuses_real_over_cap_content_before_any_write() {
+        let (server, storage, blob_dir) = server_with_storage().await;
         let repo = over_cap_repo();
         let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
             .expect("utf8 tempdir")
@@ -1188,58 +1243,55 @@ mod tests {
         let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
             .expect("utf8 tempdir")
             .to_string();
+        let artifact_id = "github.com/hylla-io/mcp-over-cap-fixture";
 
-        let out = server
+        let err = server
             .run_ingest(IngestParams {
                 repo: repo_path,
-                artifact_id: "github.com/hylla-io/mcp-over-cap-fixture".into(),
+                artifact_id: artifact_id.into(),
                 branch: "main".into(),
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
             })
             .await
-            .expect("an over-cap rejection is a reported outcome, never a failure");
+            .expect_err("over-cap content under reject must refuse the ingest");
 
-        // Exact counts, not "> 0": the large file contributes both its
-        // whole-file node and its oversized const, the small file both of its
-        // own — a regression that rejects or embeds a different set keeps a
-        // loose bound and would pass.
-        assert_eq!(
-            out.content_rejected_over_cap,
-            Some(2),
-            "the pipeline must really reject the over-cap nodes: {out:?}"
+        let IngestToolError::Ingest(inner) = &err else {
+            panic!("expected a pipeline refusal, got {err:?}");
+        };
+        let IngestError::EmbeddingAfterReconcile {
+            source: EmbeddingExecutionError::Preflight(stage),
+            ..
+        } = inner.as_ref()
+        else {
+            panic!("expected a preflight refusal, got {inner:?}");
+        };
+        assert!(
+            matches!(stage.as_ref(), EmbeddingLowerError::OverCapRefused { .. }),
+            "expected OverCapRefused, got {stage:?}"
         );
-        assert_eq!(
-            out.content_embedded,
-            Some(2),
-            "the under-cap siblings still embed alongside the rejection: {out:?}"
-        );
-        let rejected = out.content_rejected_over_cap.expect("a reported count");
 
-        let json = serde_json::to_value(&out).expect("serialize");
-        assert_eq!(
-            json["content_rejected_over_cap"], rejected,
-            "the rejection must reach the wire, not just the Rust type: {json}"
+        let artifact = ArtifactRef::new(artifact_id, "main").expect("artifact");
+        let written: Vec<_> = futures::StreamExt::collect::<Vec<_>>(storage.nodes(NodeQuery {
+            scope: Some(hylla_model::Scope::Artifact(artifact)),
+            ..Default::default()
+        }))
+        .await;
+        assert!(
+            written.is_empty(),
+            "refusal must write no node: {written:?}"
         );
     }
 
-    /// A count says a rejection happened; it does not say WHICH node or WHY.
-    /// EMBEDDINGS REQUIRED admits a persisted rejection only when it is
-    /// REPORTED, so the per-node reasons must reach the MCP caller — asserted
-    /// on the SERIALIZED wire, since a field that exists only in Rust is not
-    /// observable by the only caller that matters here.
+    /// A refusal the caller cannot act on is as bad as a silent one: it must
+    /// say WHICH node and WHY, on the wire error the MCP caller actually sees.
     ///
-    /// Driven through the production pipeline over the same real over-cap
-    /// fixture, never a constructed value.
-    ///
-    /// Identity is built from the ingest inputs, and the expected count comes
-    /// from that fixture-derived set rather than from the output under test: one
-    /// file yields SEVERAL nodes, so a record naming the containing FILE, or a
-    /// self-consistent count agreeing only with itself, leaves the real
-    /// over-cap node unaccounted while the report still looks complete.
+    /// Identity is built from the ingest inputs rather than the output under
+    /// test: one file yields SEVERAL nodes, so a record naming only the
+    /// containing FILE leaves the real over-cap node unaccounted.
     #[tokio::test]
-    async fn mcp_ingest_reports_which_node_was_rejected_and_why() {
+    async fn mcp_ingest_refusal_names_which_node_was_over_cap_and_why() {
         let (server, _storage, blob_dir) = server_with_storage().await;
         let repo = over_cap_repo();
         let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
@@ -1250,7 +1302,7 @@ mod tests {
             .to_string();
         let artifact_id = "github.com/hylla-io/mcp-rejection-reason-fixture";
 
-        let out = server
+        let err = server
             .run_ingest(IngestParams {
                 repo: repo_path.clone(),
                 artifact_id: artifact_id.into(),
@@ -1260,7 +1312,26 @@ mod tests {
                 mode: IngestMode::Embeddings,
             })
             .await
-            .expect("an over-cap rejection is a reported outcome, never a failure");
+            .expect_err("over-cap content under reject must refuse the ingest");
+        let events = match &err {
+            IngestToolError::Ingest(inner) => match inner.as_ref() {
+                IngestError::EmbeddingAfterReconcile {
+                    source: EmbeddingExecutionError::Preflight(stage),
+                    ..
+                } => match stage.as_ref() {
+                    EmbeddingLowerError::OverCapRefused { events } => events.clone(),
+                    other => panic!("expected OverCapRefused, got {other:?}"),
+                },
+                other => panic!("expected a preflight refusal, got {other:?}"),
+            },
+            other => panic!("expected a pipeline refusal, got {other:?}"),
+        };
+        let wire = rmcp::ErrorData::from(err);
+        assert_eq!(
+            wire.code,
+            rmcp::model::ErrorCode::INVALID_PARAMS,
+            "the caller fixes an over-cap refusal, so it must not render opaquely"
+        );
 
         let artifact = ArtifactRef::new(artifact_id, "main").expect("artifact");
         let huge = "huge.rs";
@@ -1280,50 +1351,35 @@ mod tests {
         let siblings: std::collections::BTreeSet<String> =
             [node_id(small, None), node_id(small, Some("greet"))].into();
 
-        let json = serde_json::to_value(&out).expect("serialize");
-        let rejections = json["content_rejections"]
-            .as_array()
-            .expect("the per-node reasons must survive serialization");
-        let reported: std::collections::BTreeSet<String> = rejections
-            .iter()
-            .map(|r| r["node"].as_str().expect("a node identity").to_string())
-            .collect();
+        let reported: std::collections::BTreeSet<String> =
+            events.iter().map(|event| event.node.clone()).collect();
         assert_eq!(
             reported.len(),
-            rejections.len(),
-            "one record per node, never a duplicate standing in for a missing one: {json}"
+            events.len(),
+            "one record per node, never a duplicate standing in for a missing one: {events:?}"
         );
         assert_eq!(
             reported, expected,
-            "the reported nodes are exactly the over-cap ones: {json}"
+            "the refused nodes are exactly the over-cap ones: {events:?}"
         );
         assert!(
             reported.is_disjoint(&siblings),
-            "under-cap siblings embed and are never reported rejected: {json}"
-        );
-        assert_eq!(
-            out.content_rejected_over_cap,
-            Some(u64::try_from(expected.len()).expect("len fits u64")),
-            "the count must agree with the fixture, not merely with its own list: {json}"
+            "under-cap siblings are never named offenders: {events:?}"
         );
 
-        for rejection in rejections {
-            assert_eq!(
-                rejection["outcome"], "reject",
-                "a terminal rejection, not a deferred split: {rejection}"
-            );
-            let cap = rejection["cap"].as_u64().expect("an effective cap");
-            let tokens = rejection["tokens"].as_u64().expect("a measured size");
+        for event in &events {
+            assert_eq!(event.policy, "reject");
+            let tokens = event.tokens.expect("a preflight-measured size");
             assert!(
-                tokens > cap,
-                "the reported reason must be the real over-cap fact: {tokens} vs {cap}"
+                tokens > u64::try_from(event.cap).expect("cap fits u64"),
+                "the reported reason must be the real over-cap fact: {event:?}"
             );
+            assert!(!event.model.is_empty(), "the deciding model must be named");
+            let named = format!("{} ({tokens} tokens)", event.node);
             assert!(
-                !rejection["model"]
-                    .as_str()
-                    .expect("a model identity")
-                    .is_empty(),
-                "the deciding model must be named: {rejection}"
+                wire.message.contains(&named),
+                "the wire message must carry each node and its size: {named} not in {}",
+                wire.message
             );
         }
     }

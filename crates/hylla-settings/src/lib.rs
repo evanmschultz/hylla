@@ -67,6 +67,7 @@ pub use session::SessionBind;
 pub use settings::SettingEntry;
 pub use skills::UsageSkill;
 pub use trust::{Acquired, TrustBinding, TrustDecision, TrustKind, TrustedPath};
+pub use unit_rules::shipped_unit_rules;
 pub use util::Listing;
 pub use vocab::{BoardColumnDecl, EventNameDecl};
 pub use workflow::WorkflowDef;

@@ -4173,7 +4173,8 @@ version = "1.0.0"
         );
         let pipeline =
             IngestPipeline::<_, hylla_doc::PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-                .with_content_embedding(crate::testing::content_embedding_runtime());
+                .with_content_embedding(crate::testing::content_embedding_runtime())
+                .with_embedding_units(crate::testing::shipped_embedding_units());
 
         // Drive the REAL production ingest entry point (non-git tempdir → the
         // dirty-tree gate admits it).

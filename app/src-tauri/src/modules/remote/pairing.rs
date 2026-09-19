@@ -7,6 +7,7 @@ use std::time::SystemTime;
 
 use axum::http::StatusCode;
 use hylla_remote_link::handshake::{fingerprint, LinkError};
+use hylla_remote_link::link::LinkFormatError;
 
 use super::link_store::{Device, LinkStoreError};
 
@@ -23,12 +24,16 @@ pub enum PairingError {
     Store(LinkStoreError),
     UnspecifiedHost(SocketAddr),
     Fingerprint(LinkError),
+    /// A value the link cannot carry exactly, such as an admission bound that is not whole
+    /// milliseconds.
+    Link(LinkFormatError),
 }
 
 impl fmt::Display for PairingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Store(e) => write!(f, "{e}"),
+            Self::Link(e) => write!(f, "no pairing link to show: {e}"),
             Self::UnspecifiedHost(addr) => write!(
                 f,
                 "remote terminal is bound to {addr}, which a phone cannot dial; declare an explicit address to show a pairing link"
@@ -44,7 +49,7 @@ impl PairingError {
     pub fn is_state(&self) -> bool {
         match self {
             Self::Store(e) => e.is_state(),
-            Self::UnspecifiedHost(_) => false,
+            Self::UnspecifiedHost(_) | Self::Link(_) => false,
             Self::Fingerprint(_) => true,
         }
     }
@@ -55,6 +60,7 @@ impl std::error::Error for PairingError {
         match self {
             Self::Store(e) => Some(e),
             Self::Fingerprint(e) => Some(e),
+            Self::Link(e) => Some(e),
             Self::UnspecifiedHost(_) => None,
         }
     }

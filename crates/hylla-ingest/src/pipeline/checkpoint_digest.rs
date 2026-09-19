@@ -323,6 +323,7 @@ fn encode_prepared_batch(
             EmbeddingIneligibleReason::Bookkeeping => 0,
             EmbeddingIneligibleReason::NoContent => 1,
             EmbeddingIneligibleReason::NonUtf8Source => 2,
+            EmbeddingIneligibleReason::DeclaredNotUnit => 3,
         });
     }
 
@@ -718,7 +719,8 @@ mod tests {
 
     use super::*;
     use crate::embedding::{
-        EmbeddingCapability, EmbeddingPlan, plan_content_embeddings, resolve_embedding_inputs,
+        EmbeddingCapability, EmbeddingPlan, EmbeddingUnits, plan_content_embeddings,
+        resolve_embedding_inputs,
     };
 
     struct FakeEmbedder {
@@ -750,7 +752,8 @@ mod tests {
             core: NodeCore {
                 id: NodeIdBuilder::new(&artifact).segment(name).build(),
                 scope: Scope::Artifact(artifact),
-                kind: SmolStr::from("code.Function"),
+                // A builder kind: no parser declaration is needed to plan it.
+                kind: SmolStr::from("doc.Section"),
                 name: SmolStr::from(name),
                 locator: None,
                 content: content.map(str::to_owned),
@@ -1286,6 +1289,7 @@ mod tests {
                 dim: NonZeroU32::new(2).unwrap(),
             },
             &changes.scope,
+            &EmbeddingUnits::default(),
             &changes.nodes,
         )
         .unwrap() else {
@@ -1330,6 +1334,7 @@ mod tests {
                 dim: NonZeroU32::new(2).unwrap(),
             },
             &changed.scope,
+            &EmbeddingUnits::default(),
             &changed.nodes,
         )
         .unwrap() else {

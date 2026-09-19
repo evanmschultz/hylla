@@ -16,7 +16,7 @@ use axum::routing::{any, get};
 use axum::Router;
 use hylla_config::{Cascade, ConfigError};
 use hylla_remote_link::handshake::{Mode, Responder, Session, KEY_LEN, MAX_NOISE_MESSAGE, PSK_LEN};
-use hylla_remote_link::link::{PairingLink, PairingSecret};
+use hylla_remote_link::link::{LinkFormatError, PairingLink, PairingSecret};
 use tauri::{AppHandle, Runtime};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -257,8 +257,13 @@ impl Shared {
                 (offer.secret().clone(), offer.expires_at())
             }
         };
-        let link = PairingLink::new(addr, *store.keypair().public(), secret)
-            .map_err(|_| PairingError::UnspecifiedHost(addr))?;
+        // The link carries the admission bound: it is the only one a phone has before its
+        // first ADMIT.
+        let link = PairingLink::new(addr, *store.keypair().public(), secret, AUTH_TIMEOUT)
+            .map_err(|e| match e {
+                LinkFormatError::UnspecifiedHost => PairingError::UnspecifiedHost(addr),
+                other => PairingError::Link(other),
+            })?;
         let devices = store
             .devices()
             .iter()
@@ -529,7 +534,13 @@ async fn admission<S, F>(
         device: *session.remote_static(),
         epoch,
     };
-    serve(SealedSocket::new(socket, session), shared, revocation).await;
+    let mut link = SealedSocket::new(socket, session);
+    // ADMIT is the phone's only proof it was admitted; a phone that cannot take it is gone.
+    if link.admit().await.is_err() {
+        log::debug!("remote terminal: an admitted phone could not be told so");
+        return;
+    }
+    serve(link, shared, revocation).await;
 }
 
 /// Message 1, the enrollment or offer check, message 2, then CONFIRM. Nothing
@@ -724,8 +735,13 @@ mod tests {
             .await
             .map(drop);
         let impostor = key();
-        let foreign_desktop =
-            PairingLink::new(addr, *impostor.public(), link.secret().clone()).expect("a link");
+        let foreign_desktop = PairingLink::new(
+            addr,
+            *impostor.public(),
+            link.secret().clone(),
+            link.handshake_timeout(),
+        )
+        .expect("a link");
         let wrong_key = testing::Phone::try_pair(&foreign_desktop, key(), WS_PATH)
             .await
             .map(drop);

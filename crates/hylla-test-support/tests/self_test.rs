@@ -22,8 +22,8 @@ use hylla_model::{
     SearchQuery, Snapshot, SnapshotPredicate,
 };
 use hylla_storage::{
-    ArtifactMeta, ClobberRemedy, GraphHead, REMEDY_MARKER, SnapshotVersion, Storage, StorageError,
-    VectorIndex, error::WindowBound,
+    ArtifactMeta, CasDriftCause, ClobberRemedy, GraphHead, REMEDY_MARKER, SnapshotVersion, Storage,
+    StorageError, VectorIndex, error::WindowBound,
 };
 
 /// One stored row: a real `Node` plus the monotonic insertion sequence used
@@ -187,6 +187,7 @@ fn validate_concept_mutation_batch(
 ) -> Result<(), StorageError> {
     let drift = |id: NodeId, detail: &str| StorageError::CasDrift {
         id,
+        cause: CasDriftCause::MalformedIntent,
         detail: detail.to_string(),
     };
     if anchors.is_empty() {
@@ -404,6 +405,12 @@ fn validate_alias_transitions_locked(
 ) -> Result<(), StorageError> {
     let drift = |id: NodeId, detail: &str| StorageError::CasDrift {
         id,
+        cause: CasDriftCause::MalformedIntent,
+        detail: detail.to_string(),
+    };
+    let drifted = |id: NodeId, cause: CasDriftCause, detail: &str| StorageError::CasDrift {
+        id,
+        cause,
         detail: detail.to_string(),
     };
     let mut old_targets = BTreeMap::<NodeId, NodeId>::new();
@@ -478,10 +485,16 @@ fn validate_alias_transitions_locked(
                     "canonical-to-alias replacement must advance version_start past the concept anchor",
                 ));
             }
-            if !live.is_empty() || !closed_batch.is_empty() {
-                return Err(drift(
+            const NO_OLD_PROJECTION: &str =
+                "canonical-to-alias replacement cannot carry or inherit an old alias projection";
+            if !closed_batch.is_empty() {
+                return Err(drift(source.clone(), NO_OLD_PROJECTION));
+            }
+            if !live.is_empty() {
+                return Err(drifted(
                     source.clone(),
-                    "canonical-to-alias replacement cannot carry or inherit an old alias projection",
+                    CasDriftCause::AnchorDrift,
+                    NO_OLD_PROJECTION,
                 ));
             }
             if open_batch.len() != 1
@@ -508,19 +521,25 @@ fn validate_alias_transitions_locked(
                 && stored.node.core.id == *source
         });
         let Some(current) = current_matches.next().map(|stored| &stored.node) else {
-            return Err(drift(source.clone(), "no open row for exact corpus alias"));
+            return Err(drifted(
+                source.clone(),
+                CasDriftCause::TargetAbsent,
+                "no open row for exact corpus alias",
+            ));
         };
         if current_matches.next().is_some() {
-            return Err(drift(
+            return Err(drifted(
                 source.clone(),
+                CasDriftCause::CorruptHistory,
                 "multiple open rows for alias identity",
             ));
         }
         if current.core.kind.as_str() != "concept.ConceptAlias"
             || current.core.content.as_deref() != Some(old_target.as_str())
         {
-            return Err(drift(
+            return Err(drifted(
                 source.clone(),
+                CasDriftCause::AnchorDrift,
                 "live alias node kind/content does not match its expected anchored target",
             ));
         }
@@ -537,38 +556,49 @@ fn validate_alias_transitions_locked(
                     .any(|(to, start)| edge.to == *to && edge.version.version_start == *start)
             });
         if !every_live_closed_once {
-            return Err(drift(
+            return Err(drifted(
                 source.clone(),
+                CasDriftCause::AnchorDrift,
                 "alias retarget/close must close every old live alias-of projection exactly once",
             ));
         }
 
         if let Some(node_end) = node.version.version_end {
-            if node.version.version_start != current.version.version_start
-                || target != old_target
+            const CLOSE_ONLY: &str = "close-only alias mutation must pair the exact live alias node and every old projection at one close version";
+            if target != old_target
                 || !open_batch.is_empty()
                 || closed_batch
                     .iter()
                     .any(|edge| edge.version.version_end != Some(node_end))
             {
-                return Err(drift(
+                return Err(drift(source.clone(), CLOSE_ONLY));
+            }
+            if node.version.version_start != current.version.version_start {
+                return Err(drifted(
                     source.clone(),
-                    "close-only alias mutation must pair the exact live alias node and every old projection at one close version",
+                    CasDriftCause::AnchorDrift,
+                    CLOSE_ONLY,
                 ));
             }
-        } else if node.version.version_start <= current.version.version_start
-            || target == old_target
-            || open_batch.len() != 1
-            || open_batch[0].to != *target
-            || open_batch[0].version.version_start != node.version.version_start
-            || closed_batch
-                .iter()
-                .any(|edge| edge.version.version_end != Some(node.version.version_start))
-        {
-            return Err(drift(
-                source.clone(),
-                "alias retarget must advance the alias node, close every old projection at that version, and open exactly one projection matching node content",
-            ));
+        } else {
+            const RETARGET: &str = "alias retarget must advance the alias node, close every old projection at that version, and open exactly one projection matching node content";
+            if target == old_target
+                || open_batch.len() != 1
+                || open_batch[0].to != *target
+                || open_batch[0].version.version_start != node.version.version_start
+                || closed_batch
+                    .iter()
+                    .any(|edge| edge.version.version_end != Some(node.version.version_start))
+            {
+                return Err(drift(source.clone(), RETARGET));
+            }
+            if node.version.version_start <= current.version.version_start {
+                return Err(drifted(
+                    source.clone(),
+                    CasDriftCause::AnchorDrift,
+                    RETARGET,
+                ));
+            }
         }
     }
     Ok(())
@@ -1418,6 +1448,7 @@ impl Storage for InMemoryStorage {
         if let Some(id) = find_batch_duplicate(&cs) {
             return Err(StorageError::CasDrift {
                 id,
+                cause: CasDriftCause::MalformedIntent,
                 detail: "apply_cas batch carries multiple rows for one identity".to_string(),
             });
         }
@@ -1426,12 +1457,14 @@ impl Storage for InMemoryStorage {
             if !cs.evict_file_paths.is_empty() {
                 return Err(StorageError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "InitializeContent batch carries evict_file_paths".to_string(),
                 });
             }
             if !cs.edges.is_empty() && *expected != InitializeContentExpected::Missing {
                 return Err(StorageError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "InitializeContent carries edges only when creating (expected Missing)"
                         .to_string(),
                 });
@@ -1439,6 +1472,7 @@ impl Storage for InMemoryStorage {
             if cs.nodes.len() != 1 || cs.nodes[0].core.id != expect.node_id {
                 return Err(StorageError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "InitializeContent batch must contain exactly the one CAS-target node"
                         .to_string(),
                 });
@@ -1451,12 +1485,14 @@ impl Storage for InMemoryStorage {
             {
                 return Err(StorageError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "InitializeContent target content must be non-blank".to_string(),
                 });
             }
             if cs.nodes[0].version.version_end.is_some() {
                 return Err(StorageError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "InitializeContent target payload must be open".to_string(),
                 });
             }
@@ -1464,6 +1500,7 @@ impl Storage for InMemoryStorage {
             if start >= Snapshot::SCALE && start % Snapshot::SCALE != 0 {
                 return Err(StorageError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "InitializeContent target payload must use a committed version_start"
                         .to_string(),
                 });
@@ -1476,6 +1513,7 @@ impl Storage for InMemoryStorage {
             }) {
                 return Err(StorageError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: format!(
                         "InitializeContent edge {} -> {} must be an open edge FROM the created node at its version_start",
                         edge.from.as_str(),
@@ -1494,12 +1532,14 @@ impl Storage for InMemoryStorage {
             if anchors.is_empty() {
                 return Err(StorageError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "VeracityWrite anchors map is empty".to_string(),
                 });
             }
             if !anchors.contains_key(&expect.node_id) {
                 return Err(StorageError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "VeracityWrite anchors map omits the gated node_id".to_string(),
                 });
             }
@@ -1508,6 +1548,7 @@ impl Storage for InMemoryStorage {
             if !cs.evict_file_paths.is_empty() {
                 return Err(StorageError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "VeracityWrite batch carries evict_file_paths".to_string(),
                 });
             }
@@ -1529,12 +1570,14 @@ impl Storage for InMemoryStorage {
                 let Some(node) = cs.nodes.iter().find(|n| &n.core.id == id) else {
                     return Err(StorageError::CasDrift {
                         id: id.clone(),
+                        cause: CasDriftCause::MalformedIntent,
                         detail: "veracity anchor names a node absent from the batch".to_string(),
                     });
                 };
                 if node.version.version_end.is_some() {
                     return Err(StorageError::CasDrift {
                         id: id.clone(),
+                        cause: CasDriftCause::MalformedIntent,
                         detail: "veracity write batch row is closed but must land open at HEAD"
                             .to_string(),
                     });
@@ -1542,6 +1585,7 @@ impl Storage for InMemoryStorage {
                 if node.version.version_start <= anchor.expected_version_start {
                     return Err(StorageError::CasDrift {
                         id: id.clone(),
+                        cause: CasDriftCause::MalformedIntent,
                         detail: "veracity write must advance version_start".to_string(),
                     });
                 }
@@ -1568,6 +1612,7 @@ impl Storage for InMemoryStorage {
         {
             let drift = |detail: &str| StorageError::CasDrift {
                 id: expect.node_id.clone(),
+                cause: CasDriftCause::MalformedIntent,
                 detail: detail.to_string(),
             };
             if !matches!(cs.scope, Scope::Artifact(_)) {
@@ -1603,6 +1648,9 @@ impl Storage for InMemoryStorage {
                 if is_gdd_working_band(snapshot) {
                     return Err(StorageError::CasDrift {
                         id: expect.node_id.clone(),
+                        cause: CasDriftCause::WorkingBandClobber {
+                            remedy: ClobberRemedy::EnrichmentSubmit,
+                        },
                         detail: format!(
                             "enrichment submit payload would close a LIVE GDD working open row \
                              ({end} {}) into the committed band — a committed apply must not \
@@ -1677,6 +1725,7 @@ impl Storage for InMemoryStorage {
             if let Some(id) = working_band_node_end_offender(&cs) {
                 return Err(StorageError::CasDrift {
                     id,
+                    cause: CasDriftCause::WorkingBandAuthority,
                     detail: "Structural CAS carries a caller NODE closed into a GDD working band \
                              — a working-band close is minted only by the coordinator's generated \
                              close legs or advance_working_set, never a caller payload (the sol_b \
@@ -1695,6 +1744,7 @@ impl Storage for InMemoryStorage {
         {
             return Err(StorageError::CasDrift {
                 id: expect.node_id.clone(),
+                cause: CasDriftCause::MalformedIntent,
                 detail: "changeset does not contain the CAS-expected node".to_string(),
             });
         }
@@ -1728,6 +1778,7 @@ impl Storage for InMemoryStorage {
                 if first.is_some() && matches.next().is_some() {
                     return Err(StorageError::CasDrift {
                         id: id.clone(),
+                        cause: CasDriftCause::CorruptHistory,
                         detail: "multiple open rows for identity (corrupt version lineage)"
                             .to_string(),
                     });
@@ -1747,6 +1798,7 @@ impl Storage for InMemoryStorage {
                         if current_open.is_some() {
                             return Err(StorageError::CasDrift {
                                 id: expect.node_id.clone(),
+                                cause: CasDriftCause::CorruptHistory,
                                 detail: "multiple open rows for identity (corrupt version lineage)"
                                     .to_string(),
                             });
@@ -1759,6 +1811,7 @@ impl Storage for InMemoryStorage {
                     if physical_rows != 0 {
                         return Err(StorageError::CasDrift {
                             id: expect.node_id.clone(),
+                            cause: CasDriftCause::AnchorDrift,
                             detail: format!(
                                 "InitializeContent expected physical absence but found {physical_rows} physical row(s), including closed history"
                             ),
@@ -1771,6 +1824,7 @@ impl Storage for InMemoryStorage {
                     {
                         return Err(StorageError::CasDrift {
                             id: expect.node_id.clone(),
+                            cause: CasDriftCause::AnchorDrift,
                             detail:
                                 "InitializeContent expected no edge sourced at the created node"
                                     .to_string(),
@@ -1780,6 +1834,7 @@ impl Storage for InMemoryStorage {
                     let Some(row) = current_open else {
                         return Err(StorageError::CasDrift {
                             id: expect.node_id.clone(),
+                            cause: CasDriftCause::TargetAbsent,
                             detail: "InitializeContent expected a blank open row but found only closed history or physical absence".to_string(),
                         });
                     };
@@ -1787,6 +1842,9 @@ impl Storage for InMemoryStorage {
                     if start >= Snapshot::SCALE && start % Snapshot::SCALE != 0 {
                         return Err(StorageError::CasDrift {
                             id: expect.node_id.clone(),
+                            cause: CasDriftCause::WorkingBandClobber {
+                                remedy: ClobberRemedy::ConceptSubmit,
+                            },
                             detail: "open row is a GDD working band (live edit session)"
                                 .to_string(),
                         });
@@ -1794,6 +1852,7 @@ impl Storage for InMemoryStorage {
                     if row.version.version_start != expect.expected_version_start {
                         return Err(StorageError::CasDrift {
                             id: expect.node_id.clone(),
+                            cause: CasDriftCause::AnchorDrift,
                             detail: "blank open row version_start drifted".to_string(),
                         });
                     }
@@ -1805,6 +1864,7 @@ impl Storage for InMemoryStorage {
                     {
                         return Err(StorageError::CasDrift {
                             id: expect.node_id.clone(),
+                            cause: CasDriftCause::AnchorDrift,
                             detail: "open row already has non-blank content".to_string(),
                         });
                     }
@@ -1816,19 +1876,30 @@ impl Storage for InMemoryStorage {
                 let Some(row) = open_row(&inner, &expect.node_id)? else {
                     return Err(StorageError::CasDrift {
                         id: expect.node_id.clone(),
+                        cause: CasDriftCause::TargetAbsent,
                         detail: "no open row for node identity".to_string(),
                     });
                 };
                 if row.version.version_start != expect.expected_version_start {
                     return Err(StorageError::CasDrift {
                         id: expect.node_id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
                         detail: "version_start drifted".to_string(),
                     });
                 }
-                let region = row.core.locator.as_ref().map(|l| &l.region_hash);
-                if region != Some(expected_region_hash) {
+                let Some(locator) = row.core.locator.as_ref() else {
                     return Err(StorageError::CasDrift {
                         id: expect.node_id.clone(),
+                        cause: CasDriftCause::MalformedIntent,
+                        detail:
+                            "open row has no locator (not byte-addressable) to anchor a CAS against"
+                                .to_string(),
+                    });
+                };
+                if locator.region_hash != *expected_region_hash {
+                    return Err(StorageError::CasDrift {
+                        id: expect.node_id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
                         detail: "region_hash drifted".to_string(),
                     });
                 }
@@ -1838,6 +1909,7 @@ impl Storage for InMemoryStorage {
                     let Some(row) = open_row(&inner, id)? else {
                         return Err(StorageError::CasDrift {
                             id: id.clone(),
+                            cause: CasDriftCause::TargetAbsent,
                             detail: "no open row for node identity".to_string(),
                         });
                     };
@@ -1850,18 +1922,23 @@ impl Storage for InMemoryStorage {
                     if start >= Snapshot::SCALE && start % Snapshot::SCALE != 0 {
                         return Err(StorageError::CasDrift {
                             id: id.clone(),
+                            cause: CasDriftCause::WorkingBandClobber {
+                                remedy: ClobberRemedy::Ingest,
+                            },
                             detail: "open row is a GDD working band (live edit session) — a veracity write must target a committed root".to_string(),
                         });
                     }
                     if row.version.version_start != anchor.expected_version_start {
                         return Err(StorageError::CasDrift {
                             id: id.clone(),
+                            cause: CasDriftCause::AnchorDrift,
                             detail: "version_start drifted".to_string(),
                         });
                     }
                     if row.core.content_fingerprint() != anchor.expected_content_hash {
                         return Err(StorageError::CasDrift {
                             id: id.clone(),
+                            cause: CasDriftCause::AnchorDrift,
                             detail: "content_hash drifted".to_string(),
                         });
                     }
@@ -1881,6 +1958,9 @@ impl Storage for InMemoryStorage {
                         if start >= Snapshot::SCALE && start % Snapshot::SCALE != 0 {
                             return Err(StorageError::CasDrift {
                                 id: node.core.id.clone(),
+                                cause: CasDriftCause::WorkingBandClobber {
+                                    remedy: ClobberRemedy::Ingest,
+                                },
                                 detail: "unnamed batch sibling has a GDD working open row — a veracity write must not close a live working row into the committed band".to_string(),
                             });
                         }
@@ -1895,18 +1975,21 @@ impl Storage for InMemoryStorage {
                     let Some(row) = open_row_in(&inner, &Scope::Corpus, id)? else {
                         return Err(StorageError::CasDrift {
                             id: id.clone(),
+                            cause: CasDriftCause::TargetAbsent,
                             detail: "no open row for exact corpus concept".to_string(),
                         });
                     };
                     if row.core.kind.as_str() != "concept.Concept" {
                         return Err(StorageError::CasDrift {
                             id: id.clone(),
+                            cause: CasDriftCause::AnchorDrift,
                             detail: "exact concept target is not concept.Concept".to_string(),
                         });
                     }
                     if row.version.version_start != anchor.expected_version_start {
                         return Err(StorageError::CasDrift {
                             id: id.clone(),
+                            cause: CasDriftCause::AnchorDrift,
                             detail: "concept version_start drifted".to_string(),
                         });
                     }
@@ -1925,6 +2008,7 @@ impl Storage for InMemoryStorage {
                     if actual_aliases != anchor.expected_aliases {
                         return Err(StorageError::CasDrift {
                             id: id.clone(),
+                            cause: CasDriftCause::AnchorDrift,
                             detail: "live alias inventory drifted".to_string(),
                         });
                     }
@@ -1946,6 +2030,7 @@ impl Storage for InMemoryStorage {
                     }) {
                         return Err(StorageError::CasDrift {
                             id: id.clone(),
+                            cause: CasDriftCause::AnchorDrift,
                             detail: format!(
                                 "cannot retire concept with live expresses membership from {member}"
                             ),
@@ -1963,6 +2048,7 @@ impl Storage for InMemoryStorage {
                 let Some(row) = open_row(&inner, &expect.node_id)? else {
                     return Err(StorageError::CasDrift {
                         id: expect.node_id.clone(),
+                        cause: CasDriftCause::TargetAbsent,
                         detail: "no open row for node identity".to_string(),
                     });
                 };
@@ -1970,18 +2056,23 @@ impl Storage for InMemoryStorage {
                 if start >= Snapshot::SCALE && start % Snapshot::SCALE != 0 {
                     return Err(StorageError::CasDrift {
                         id: expect.node_id.clone(),
+                        cause: CasDriftCause::WorkingBandClobber {
+                            remedy: ClobberRemedy::EnrichmentSubmit,
+                        },
                         detail: "open row is a GDD working band (live edit session)".to_string(),
                     });
                 }
                 if row.version.version_start != expect.expected_version_start {
                     return Err(StorageError::CasDrift {
                         id: expect.node_id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
                         detail: "version_start drifted".to_string(),
                     });
                 }
                 if row.core.content_fingerprint() != *expected_content_fingerprint {
                     return Err(StorageError::CasDrift {
                         id: expect.node_id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
                         detail: "content_hash drifted".to_string(),
                     });
                 }
@@ -1990,6 +2081,7 @@ impl Storage for InMemoryStorage {
                 if row.enrichment != *expected_prior_enrichment {
                     return Err(StorageError::CasDrift {
                         id: expect.node_id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
                         detail:
                             "prior enrichment drifted (a competing summary submit landed first)"
                                 .to_string(),
@@ -2008,6 +2100,9 @@ impl Storage for InMemoryStorage {
                     if edge_start >= Snapshot::SCALE && edge_start % Snapshot::SCALE != 0 {
                         return Err(StorageError::CasDrift {
                             id: expect.node_id.clone(),
+                            cause: CasDriftCause::FrontierMidEdit {
+                                remedy: ClobberRemedy::EnrichmentSubmit,
+                            },
                             detail: "target has a live GDD working-band contains edge — the grounding frontier is mid-edit"
                                 .to_string(),
                         });
@@ -2019,6 +2114,7 @@ impl Storage for InMemoryStorage {
                         // Keep the detail content-free because callers surface it.
                         return Err(StorageError::CasDrift {
                             id: expect.node_id.clone(),
+                            cause: CasDriftCause::CorruptHistory,
                             detail: "duplicate live contains child identity in containment frontier (corrupt edge lineage)"
                                 .to_string(),
                         });
@@ -2033,6 +2129,7 @@ impl Storage for InMemoryStorage {
                     let removed = anchored.difference(&live_ref).count();
                     return Err(StorageError::CasDrift {
                         id: expect.node_id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
                         detail: format!(
                             "containment child set drifted: {} anchored, {} live, {added} unanchored live child(ren), {removed} anchored child(ren) absent",
                             anchored.len(),
@@ -2046,6 +2143,7 @@ impl Storage for InMemoryStorage {
                     let Some(child) = open_row(&inner, child_id)? else {
                         return Err(StorageError::CasDrift {
                             id: child_id.clone(),
+                            cause: CasDriftCause::TargetAbsent,
                             detail: "no open row for node identity".to_string(),
                         });
                     };
@@ -2053,6 +2151,9 @@ impl Storage for InMemoryStorage {
                     if child_start >= Snapshot::SCALE && child_start % Snapshot::SCALE != 0 {
                         return Err(StorageError::CasDrift {
                             id: child_id.clone(),
+                            cause: CasDriftCause::WorkingBandClobber {
+                                remedy: ClobberRemedy::EnrichmentSubmit,
+                            },
                             detail: "child open row is a GDD working band (live edit session)"
                                 .to_string(),
                         });
@@ -2060,18 +2161,21 @@ impl Storage for InMemoryStorage {
                     if child.version.version_start != anchor.expected_version_start {
                         return Err(StorageError::CasDrift {
                             id: child_id.clone(),
+                            cause: CasDriftCause::AnchorDrift,
                             detail: "child version_start drifted".to_string(),
                         });
                     }
                     if child.core.content_fingerprint() != anchor.expected_content_hash {
                         return Err(StorageError::CasDrift {
                             id: child_id.clone(),
+                            cause: CasDriftCause::AnchorDrift,
                             detail: "child content_hash drifted".to_string(),
                         });
                     }
                     if child.enrichment != anchor.expected_prior_enrichment {
                         return Err(StorageError::CasDrift {
                             id: child_id.clone(),
+                            cause: CasDriftCause::AnchorDrift,
                             detail: "child enrichment drifted (the summary was grounded in a superseded child summary)"
                                 .to_string(),
                         });

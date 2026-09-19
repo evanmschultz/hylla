@@ -1,12 +1,14 @@
 //! Record codec acceptance over real snow sessions: fragmentation, the reassembly bound, and
 //! every replay, reorder or tamper that must end the link.
 
+use std::time::Duration;
+
 use hylla_remote_link::handshake::{
     CONFIRM_KIND, Initiator, MAX_NOISE_MESSAGE, Responder, Session, StaticKeypair,
 };
 use hylla_remote_link::record::{
-    Inbound, KIND_CLOSE, KIND_FRAME_LAST, KIND_FRAME_MORE, MAX_FRAGMENT_BODY, RecordCodec,
-    RecordError,
+    Inbound, KIND_ADMIT, KIND_CLOSE, KIND_FRAME_LAST, KIND_FRAME_MORE, LinkBounds,
+    MAX_FRAGMENT_BODY, RecordCodec, RecordError,
 };
 
 const PATH: &[u8] = b"/term";
@@ -112,6 +114,93 @@ fn a_4_mib_frame_round_trips_in_fragments_and_a_replayed_reordered_or_bit_flippe
     }
 }
 
+fn admit_body(max_frame: u64, ms: u64) -> Vec<u8> {
+    let mut body = max_frame.to_be_bytes().to_vec();
+    body.extend_from_slice(&ms.to_be_bytes());
+    body
+}
+
+#[test]
+fn admit_carries_the_desktops_declared_bounds_and_bounds_the_phones_codec() {
+    let declared = LinkBounds {
+        max_frame: 70_000,
+        handshake_timeout: Duration::from_millis(1234),
+    };
+    let (phone, desktop) = sessions();
+    let mut desktop = RecordCodec::new(desktop, declared.max_frame);
+    let admit = desktop
+        .seal_admit(declared.handshake_timeout)
+        .expect("seal admit");
+    let (mut phone, bounds) = RecordCodec::admitted(phone, &admit).expect("admitted");
+    assert_eq!(bounds, declared);
+
+    // The phone's codec holds the desktop's bound, not one of its own.
+    let at_bound = phone
+        .seal_frame(&patterned(declared.max_frame))
+        .expect("at bound");
+    assert_eq!(
+        deliver(&mut desktop, &at_bound),
+        Inbound::Frame(patterned(declared.max_frame))
+    );
+    let over = phone.seal_frame(&patterned(declared.max_frame + 1));
+    assert!(
+        matches!(over, Err(RecordError::FrameTooLarge { limit, .. }) if limit == declared.max_frame),
+        "{over:?}"
+    );
+}
+
+#[test]
+fn a_first_record_that_is_not_a_complete_admit_is_refused() {
+    type Expect = fn(&RecordError) -> bool;
+    let mut short = vec![KIND_ADMIT];
+    short.extend_from_slice(&4096u64.to_be_bytes());
+    let mut zero_frame = vec![KIND_ADMIT];
+    zero_frame.extend_from_slice(&admit_body(0, 5000));
+    let mut zero_timeout = vec![KIND_ADMIT];
+    zero_timeout.extend_from_slice(&admit_body(4096, 0));
+    let mut long = vec![KIND_ADMIT];
+    long.extend_from_slice(&admit_body(4096, 5000));
+    long.push(0);
+    let bad: [(Vec<u8>, Expect); 6] = [
+        (vec![], |e| matches!(e, RecordError::Empty)),
+        (vec![KIND_ADMIT], |e| {
+            matches!(e, RecordError::AdmitLength { len: 0 })
+        }),
+        (short, |e| matches!(e, RecordError::AdmitLength { len: 8 })),
+        (long, |e| matches!(e, RecordError::AdmitLength { len: 17 })),
+        (zero_frame, |e| {
+            matches!(e, RecordError::AdmitBound("max_frame"))
+        }),
+        (zero_timeout, |e| {
+            matches!(e, RecordError::AdmitBound("handshake timeout"))
+        }),
+    ];
+    for (plaintext, expected) in &bad {
+        let (phone, mut desktop) = sessions();
+        let record = desktop.seal(plaintext).expect("raw seal");
+        let err = RecordCodec::admitted(phone, &record).expect_err("refused");
+        assert!(expected(&err), "{plaintext:?} gave {err:?}");
+    }
+    // A frame where ADMIT belongs: the desktop never admitted.
+    let (phone, mut desktop) = sessions();
+    let frame = desktop.seal(&[KIND_FRAME_LAST, 1]).expect("raw seal");
+    let err = RecordCodec::admitted(phone, &frame).expect_err("refused");
+    assert!(
+        matches!(err, RecordError::NotAdmitted(KIND_FRAME_LAST)),
+        "{err:?}"
+    );
+
+    // The desktop cannot declare a bound the wire cannot carry.
+    let (_, desktop) = sessions();
+    let mut desktop = RecordCodec::new(desktop, MAX_FRAME);
+    for bad in [Duration::ZERO, Duration::from_micros(1500)] {
+        assert!(matches!(
+            desktop.seal_admit(bad),
+            Err(RecordError::AdmitBound("handshake timeout"))
+        ));
+    }
+}
+
 #[test]
 fn a_sealed_close_carries_its_code_and_reason_and_ends_the_inbound_side() {
     let (mut phone, mut desktop) = codecs(MAX_FRAME);
@@ -160,6 +249,16 @@ fn a_record_that_decrypts_but_breaks_the_grammar_is_fatal() {
         let follow = phone.seal(&[KIND_FRAME_LAST]).expect("raw seal");
         assert!(matches!(desktop.open(&follow), Err(RecordError::Dead)));
     }
+    // ADMIT after admission, from either side, is refused the same way.
+    let (mut phone, desktop) = sessions();
+    let mut desktop = RecordCodec::new(desktop, MAX_FRAME);
+    let mut admit = vec![KIND_ADMIT];
+    admit.extend_from_slice(&admit_body(1, 1));
+    let record = phone.seal(&admit).expect("raw seal");
+    assert!(matches!(
+        desktop.open(&record),
+        Err(RecordError::UnexpectedAdmit)
+    ));
     // CONFIRM in the middle of a fragmented frame is refused the same way.
     let (mut phone, desktop) = sessions();
     let mut desktop = RecordCodec::new(desktop, MAX_FRAME);

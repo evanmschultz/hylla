@@ -318,6 +318,7 @@ mod tests {
 
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_content_embedding(crate::testing::content_embedding_runtime())
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .ingest(
                 &repo,
                 artifact.clone(),
@@ -416,6 +417,7 @@ mod tests {
 
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_content_embedding(crate::testing::content_embedding_runtime())
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .ingest(
                 &repo,
                 artifact.clone(),
@@ -558,6 +560,7 @@ mod tests {
 
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_content_embedding(crate::testing::content_embedding_runtime())
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .ingest(
                 &root,
                 artifact.clone(),

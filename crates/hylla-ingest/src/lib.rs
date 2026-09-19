@@ -49,6 +49,7 @@ pub use code_only::{
 pub use content_runtime::{
     ContentRuntimeError, EMBED_CONTENT_ALGO, resolve_content_embedding_runtime,
 };
+pub use embedding::{EmbeddingUnits, EmbeddingUnitsError};
 pub use evict_inventory::{FileRootInventory, KindRoots, file_root_inventory};
 pub use git::{
     CheckedOut, CommitProvenance, GitError, checked_out_branch, first_parent_ordinal, head_hash,

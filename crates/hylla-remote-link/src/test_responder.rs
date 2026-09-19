@@ -1,6 +1,7 @@
 //! In-process desktop responder for client acceptance tests: real sockets, real tungstenite, real
 //! snow, no desktop app. It is the desktop's side of the handshake reduced to what a client can
-//! observe — uniform 4000 refusal, one-time offer, enrolled-key RESUME — plus a per-connection
+//! observe — uniform 4000 refusal, one-time offer, enrolled-key RESUME, the sealed ADMIT carrying
+//! its declared bounds — plus a per-connection
 //! handle the test drives. One shared responder so the crate's tests and the phone shell's tests
 //! exercise the same desktop behaviour. Test-only: it panics on harness failures and is compiled
 //! only under the `test-responder` feature.
@@ -20,7 +21,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use crate::handshake::{HASH_LEN, KEY_LEN, Mode, PSK_LEN, Responder, StaticKeypair};
 use crate::link::{PairingLink, PairingSecret};
-use crate::record::{Inbound, RecordCodec};
+use crate::record::{Inbound, LinkBounds, RecordCodec};
 
 /// The desktop's uniform pre-admission refusal.
 pub const REJECT_CODE: u16 = 4000;
@@ -42,6 +43,9 @@ pub struct Admitted {
 pub struct DesktopState {
     pub offer: Option<[u8; PSK_LEN]>,
     pub enrolled: Vec<[u8; KEY_LEN]>,
+    /// Refuses every connection after a valid CONFIRM, as the desktop does when the offer was
+    /// consumed by a racing phone or the enrollment write failed.
+    pub refuse_admission: bool,
 }
 
 #[derive(Debug)]
@@ -86,20 +90,22 @@ impl DesktopLink {
 pub struct InProcessDesktop {
     addr: SocketAddr,
     keys: StaticKeypair,
+    bounds: LinkBounds,
     state: Arc<Mutex<DesktopState>>,
     admitted: mpsc::UnboundedReceiver<Admitted>,
 }
 
 impl InProcessDesktop {
-    /// Binds 127.0.0.1 on an ephemeral port. `path` and `max_frame` are the endpoint the client
-    /// must declare identically; `offer` is the open one-time pairing secret, if any.
-    pub async fn start(path: &str, max_frame: usize, offer: Option<[u8; PSK_LEN]>) -> Self {
+    /// Binds 127.0.0.1 on an ephemeral port. `path` is the endpoint the client must name
+    /// identically; `bounds` is this desktop's declaration, carried to the phone by the link and
+    /// ADMIT; `offer` is the open one-time pairing secret, if any.
+    pub async fn start(path: &str, bounds: LinkBounds, offer: Option<[u8; PSK_LEN]>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let keys = StaticKeypair::generate().expect("desktop key");
         let state = Arc::new(Mutex::new(DesktopState {
             offer,
-            enrolled: Vec::new(),
+            ..DesktopState::default()
         }));
         let (tx, admitted) = mpsc::unbounded_channel();
         let (k, s, p) = (keys.clone(), state.clone(), path.to_owned());
@@ -110,7 +116,7 @@ impl InProcessDesktop {
                     k.clone(),
                     s.clone(),
                     p.clone(),
-                    max_frame,
+                    bounds,
                     tx.clone(),
                 ));
             }
@@ -118,6 +124,7 @@ impl InProcessDesktop {
         Self {
             addr,
             keys,
+            bounds,
             state,
             admitted,
         }
@@ -137,7 +144,13 @@ impl InProcessDesktop {
 
     /// A v2 link to this desktop naming `desktop_key` — the genuine one or a foreign one.
     pub fn link(&self, desktop_key: [u8; KEY_LEN], secret: [u8; PSK_LEN]) -> PairingLink {
-        PairingLink::new(self.addr, desktop_key, PairingSecret::from_bytes(secret)).expect("link")
+        PairingLink::new(
+            self.addr,
+            desktop_key,
+            PairingSecret::from_bytes(secret),
+            self.bounds.handshake_timeout,
+        )
+        .expect("link")
     }
 
     pub async fn next_admitted(&mut self) -> Admitted {
@@ -153,7 +166,7 @@ async fn serve(
     keys: StaticKeypair,
     state: Arc<Mutex<DesktopState>>,
     path: String,
-    max_frame: usize,
+    bounds: LinkBounds,
     admitted: mpsc::UnboundedSender<Admitted>,
 ) {
     let expected = path.clone();
@@ -195,6 +208,9 @@ async fn serve(
     let Ok(session) = awaiting.admit(&confirm) else {
         return reject(ws).await;
     };
+    if state.lock().expect("state").refuse_admission {
+        return reject(ws).await;
+    }
     if session.mode() == Mode::Pair {
         // One offer, one phone: a second PAIR racing on the same secret is refused.
         let enrolled = {
@@ -211,18 +227,27 @@ async fn serve(
     }
     let (commands_tx, mut commands) = mpsc::unbounded_channel();
     let (inbound_tx, inbound) = mpsc::unbounded_channel();
+    let mode = session.mode();
+    let label = session.device_label().map(str::to_owned);
+    let handshake_hash = *session.handshake_hash();
+    let mut codec = RecordCodec::new(session, bounds.max_frame);
+    let admit = codec
+        .seal_admit(bounds.handshake_timeout)
+        .expect("seal admit");
+    if ws.send(Message::binary(admit)).await.is_err() {
+        return;
+    }
     // A dropped receiver means the test already finished with this desktop.
     let _ = admitted.send(Admitted {
-        mode: session.mode(),
+        mode,
         phone,
-        label: session.device_label().map(str::to_owned),
-        handshake_hash: *session.handshake_hash(),
+        label,
+        handshake_hash,
         link: DesktopLink {
             commands: commands_tx,
             inbound,
         },
     });
-    let mut codec = RecordCodec::new(session, max_frame);
     let mut driven = true;
     loop {
         tokio::select! {

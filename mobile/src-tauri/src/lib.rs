@@ -1,5 +1,6 @@
-//! Hylla Mobile: a Tauri v2 iOS shell. Slice one hosts a single bundled page;
-//! native surfaces are `tauri-plugin-store` (board URL persistence) and the link identity.
+//! Hylla on the phone: the Tauri v2 iOS shell hosting the Hylla app. Native surfaces are the
+//! encrypted desktop link (device identity and link commands, keys held in the Keychain) and
+//! `tauri-plugin-store`, which the app uses only to delete the pairing link an older build kept.
 
 pub mod link_commands;
 pub mod link_identity;
