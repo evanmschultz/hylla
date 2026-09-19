@@ -20,6 +20,12 @@
 //! and `POST /card_answer` resumes the runs they hold. Undeclared, the route is
 //! a 501 naming the key, and nothing under the real data dir is opened.
 //!
+//! `--project-logged-runs` serves nothing: it projects every run the
+//! `settings.db` event log holds and `work.db` lacks through the runtime's own
+//! [`WorkProjection`], then exits. A run driven in another process lands on a
+//! running server's board exactly this way, which is what the kanban e2e tier
+//! watches.
+//!
 //! `--db <path>` opens a persistent on-disk corpus at `path` instead of
 //! the default in-memory store, mirroring the Tauri shell's
 //! `build_state_from` (`app/src-tauri/src/hylla.rs`) sequence —
@@ -27,6 +33,7 @@
 //! `Storage::ensure_schema` — so the corpus survives process restarts (no
 //! `--db` = unchanged in-memory behavior).
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -41,9 +48,11 @@ use hylla_fe_api::card_answer::CardAnswerRunner;
 use hylla_fe_api::{AuditDb, Author, FeApi, IngestRequest, LiveFeApi, WorkGraph};
 use hylla_ingest::ContentRuntimeError;
 use hylla_model::ArtifactRef;
+use hylla_runtime::work_projection::WorkProjection;
 use hylla_settings::SettingsDb;
 use hylla_storage::Storage;
 use hylla_storage_libsql::LibsqlStorage;
+use hylla_workflow::EventEmitter;
 
 /// Built-in default for [`resolve_addr`] — the pinned FE devserver bind
 /// address (`SPEC.md` `DES-154`), overridable by `HYLLA_FE_API_ADDR`.
@@ -135,6 +144,81 @@ async fn open_work(
         (None, Some(dirs)) => WorkGraph::open(dirs, cascade).await?,
         (None, None) => WorkGraph::from_storage(LibsqlStorage::open_in_memory().await?).await?,
     })
+}
+
+/// Selects the one-shot projection mode instead of serving.
+const PROJECT_LOGGED_RUNS_FLAG: &str = "--project-logged-runs";
+
+/// The author of every row `--project-logged-runs` writes.
+const PROJECTION_AUTHOR: &str = "devserver projection";
+
+/// Projects every run `emitter`'s log holds and `work` lacks at HEAD, returning those run ids.
+///
+/// A run already on the board is skipped whole: it was projected by whoever drove it, and a
+/// second projection would collide with the cards that one created.
+async fn project_unprojected_runs(
+    work: &WorkGraph<LibsqlStorage>,
+    settings: &SettingsDb,
+    emitter: &EventEmitter,
+) -> Result<Vec<String>, BoxError> {
+    let projected: BTreeSet<String> = hylla_fe_api::work_board::kanban_board(work, settings)
+        .await?
+        .runs
+        .into_iter()
+        .map(|run| run.run_id)
+        .collect();
+    let logged = emitter.events_after(None, None, None).await?;
+    if logged.truncated {
+        return Err("the event log read came back truncated with no limit asked; refusing to project a partial log".into());
+    }
+    let mut seen = BTreeSet::new();
+    let fresh: Vec<String> = logged
+        .items
+        .iter()
+        .filter_map(|event| event.run_id.clone())
+        .filter(|run| !projected.contains(run) && seen.insert(run.clone()))
+        .collect();
+    let author = Author::new(PROJECTION_AUTHOR)?;
+    for run in &fresh {
+        let mut projection = WorkProjection::new(
+            WorkGraph::from_storage(work.storage().clone()).await?,
+            settings.clone(),
+            author.clone(),
+            run.clone(),
+        );
+        // `apply` ignores every other run's events.
+        for event in &logged.items {
+            projection.apply(event).await?;
+        }
+    }
+    Ok(fresh)
+}
+
+/// `--project-logged-runs`: [`project_unprojected_runs`] over the declared stores, then exit.
+///
+/// Both stores must persist: projecting into an in-memory store that vanishes on exit would
+/// report success and change nothing anyone can read.
+async fn project_logged_runs(cascade: &Cascade) -> Result<(), BoxError> {
+    let dirs = declared_data_dirs(cascade)?;
+    if dirs.is_none() && (settings_db_path_arg()?.is_none() || work_db_path_arg()?.is_none()) {
+        return Err(format!(
+            "{PROJECT_LOGGED_RUNS_FLAG} needs a persistent settings.db and work.db: pass --settings-db and --work-db, or declare {DATA_DIR_KEY} (HYLLA_DATA_DIR)"
+        )
+        .into());
+    }
+    let settings = open_settings(dirs.as_ref()).await?;
+    let work = open_work(dirs.as_ref(), cascade).await?;
+    let capacity = hylla_config::resolve_workflow_run_bounds(cascade)?
+        .emitter_capacity
+        .value;
+    let emitter = EventEmitter::new(settings.clone(), usize::try_from(capacity)?);
+    let runs = project_unprojected_runs(&work, &settings, &emitter).await?;
+    tracing::info!(
+        count = runs.len(),
+        ?runs,
+        "projected logged runs into work.db"
+    );
+    Ok(())
 }
 
 /// This binary's top-level error type: `anyhow` is not a dependency of this
@@ -455,6 +539,10 @@ async fn main() -> Result<(), BoxError> {
     // cascades can never disagree after a mid-run env change. Built FIRST, so
     // an invalid `fe_api_addr` now fails before any storage is opened.
     let cascade = Cascade::standard(&shipped_defaults_toml(), None)?;
+    // Ahead of the corpus: this mode touches no corpus, so it needs no embeddings declaration.
+    if std::env::args().any(|arg| arg == PROJECT_LOGGED_RUNS_FLAG) {
+        return project_logged_runs(&cascade).await;
+    }
     let addr = resolve_addr(&cascade)?;
 
     // `--db <path>`: a persistent on-disk corpus surviving restarts, mirroring
@@ -527,6 +615,76 @@ mod tests {
 
     use super::*;
     use hylla_model::{Page, Scope, SearchHit, SearchQuery};
+
+    // --- --project-logged-runs ------------------------------------------------
+
+    /// A logged run lands on the board in the columns its events declare, and a
+    /// second pass projects nothing: the run is already there, and re-projecting
+    /// it would collide with its own cards.
+    #[tokio::test]
+    async fn logged_run_is_projected_once_into_its_declared_columns() {
+        use hylla_workflow::EventName;
+
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let emitter = EventEmitter::new(settings.clone(), 16);
+        let work = WorkGraph::from_storage(LibsqlStorage::open_in_memory().await.expect("open"))
+            .await
+            .expect("work schema");
+        for (name, step) in [
+            (EventName::RunStarted, None),
+            (EventName::StepStarted, Some("s0")),
+            (EventName::StepCompleted, Some("s0")),
+            (EventName::HumanGateWaiting, Some("gate")),
+        ] {
+            emitter
+                .emit(
+                    name,
+                    Some("run/1".into()),
+                    Some("wf-e2e".into()),
+                    step.map(Into::into),
+                    serde_json::json!({}),
+                )
+                .await
+                .expect("emit");
+        }
+
+        let first = project_unprojected_runs(&work, &settings, &emitter)
+            .await
+            .expect("project");
+        assert_eq!(first, ["run/1"]);
+        let placed = |board: hylla_fe_api::KanbanBoard| -> Vec<(String, String, String)> {
+            board
+                .cards
+                .into_iter()
+                .map(|c| (c.run_id, c.step_key, c.column))
+                .collect()
+        };
+        let expected = [
+            ("run/1".into(), "gate".into(), "waiting_on_human".into()),
+            ("run/1".into(), "s0".into(), "done".into()),
+        ];
+        assert_eq!(
+            placed(
+                hylla_fe_api::work_board::kanban_board(&work, &settings)
+                    .await
+                    .expect("board")
+            ),
+            expected
+        );
+
+        let again = project_unprojected_runs(&work, &settings, &emitter)
+            .await
+            .expect("second pass");
+        assert!(again.is_empty(), "already projected: {again:?}");
+        assert_eq!(
+            placed(
+                hylla_fe_api::work_board::kanban_board(&work, &settings)
+                    .await
+                    .expect("board")
+            ),
+            expected
+        );
+    }
 
     // --- dimension-first bootstrap off ONE injected cascade -----------------
 

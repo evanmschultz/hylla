@@ -7,8 +7,8 @@ it does not create and skip by name — see below.
 1. A loopback openai-compat embeddings fixture on `127.0.0.1:4953` — arity only, so the
    tier needs no key and no network.
 2. The Rust devserver on `127.0.0.1:4952`, run with `--seed-fixture` and a
-   `settings-db` under Playwright's output dir. Readiness is `GET /graph_stats`, so
-   ready means the seeding ingest LANDED rather than merely bound.
+   `--settings-db` and `--work-db` under Playwright's output dir. Readiness is
+   `GET /graph_stats`, so ready means the seeding ingest LANDED rather than merely bound.
 3. Vite on `localhost:1420` (`strictPort`, `vite.config.ts`), which the specs dial
    through `baseURL`.
 
@@ -16,6 +16,26 @@ The order is load-bearing. The devserver seeds through the real ingest path BEFO
 binds, so the fixture must already answer by then; and Vite waited on first turns a cold
 devserver build into a Vite timeout. A Vite bound to no backend serves an empty state
 that reads as a silent false-PASS (HYLLA.md §9).
+
+## The kanban board reads the work graph, so its runs must be projected
+
+The board is a read of `work.db` with columns from the declaration in `settings.db`;
+the event log supplies run status only. A run logged but never projected does not show.
+`tests/global-setup.ts` seeds once, after the devserver is up, in two out-of-process steps:
+
+```sh
+cargo run -p hylla-workflow --example kanban_demo -- <settings.db>
+cargo run -p hylla-fe-api --features devserver --bin devserver -- \
+  --project-logged-runs --settings-db <settings.db> --work-db <work.db>
+```
+
+`kanban_demo` drives three real engine runs into the event log (`wf-complete`,
+`wf-failed`, `wf-inflight`); `--project-logged-runs` projects every logged run the work
+graph lacks through the runtime's own projection, then exits without serving. Both paths
+reach the specs as `HYLLA_SETTINGS_DB` and `HYLLA_WORK_DB`; either unset skips the seed
+and the live-update leg. That leg re-runs the same two steps mid-test, in the desktop
+project only: `kanban_demo`'s event ids carry no entropy, so two seeders on one
+`settings.db` in the same millisecond collide.
 
 ## A failure leaves a trace, and the next run does not eat it
 
@@ -113,8 +133,9 @@ instead, at the cost of persisting the over-cap node with a reported rejection a
 no vector, which leaves a seeded corpus the vector-search specs assert against
 missing its largest node.
 
-`--db <path>` and `--settings-db <path>` persist the corpus and settings across
-restarts; without them both are in-memory and every restart needs re-seeding.
+`--db <path>`, `--settings-db <path>` and `--work-db <path>` persist the corpus, settings
+and work graph across restarts; without them each is in-memory and every restart needs
+re-seeding.
 
 `settings-models.spec.ts` is the one spec that does not use the harness devserver: it
 builds and spawns its own backend per worker, against its own loopback fixture, so it

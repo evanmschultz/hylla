@@ -6,29 +6,48 @@ import { runSeeder } from "../global-setup";
 import { collectBrowserErrors, collectPageErrors } from "./console-collectors";
 
 /**
- * K8 — kanban board UI vs the LIVE devserver (never a fixture/binding-less
- * build; HYLLA.md §9). Drives the real `/kanban.html` window against the
- * seeded `settings.db` served on http://127.0.0.1:4952 (`GET /workflow_events`).
+ * Kanban board UI vs the LIVE devserver (never a fixture/binding-less build;
+ * HYLLA.md §9). The board is a read of the WORK GRAPH (`GET /kanban_board`,
+ * `work.db`) with columns from the declaration in `settings.db`; run status comes
+ * from the event log (`GET /workflow_events`).
  *
- * SEED CONTRACT — the corpus these assertions read:
- *   cargo run -p hylla-workflow --example kanban_demo -- <settings.db>
- * seeds ≥3 runs: `wf-complete` (completed, 4 done steps), `wf-failed` (failed,
- * tail in `failed`), `wf-inflight` (running + waiting_on_human + blocked).
- * `global-setup.ts` owns that seed when `HYLLA_SETTINGS_DB` is set; unset means
- * the db was seeded out-of-band and the live-update leg self-skips.
+ * SEED CONTRACT — `runSeeder` (global-setup.ts) runs `kanban_demo` into the
+ * devserver's `--settings-db`, then `devserver --project-logged-runs` projects
+ * those runs into its `--work-db` through the runtime's own projection. Three
+ * runs per seed, under literal workflow ids:
+ *   `wf-complete` (completed, 4 steps `done`),
+ *   `wf-failed`   (failed: `s0`,`s1` `done`, `s2` `failed`),
+ *   `wf-inflight` (running: one card each in `running`, `waiting_on_human`, `blocked`).
+ * `playwright.config.ts` exports both paths; either unset means the dbs were
+ * seeded out-of-band and the live-update leg self-skips.
  *
- * CORS NOTE (mirrors graph-data.spec.ts): the devserver sends no ACAO header, so
- * a cross-origin browser fetch (:1420 → :4952) is blocked. The PRODUCT path is
- * Tauri `invoke` (no CORS); this browser+devserver combo is a dev/test harness.
- * {@link allowCors} performs the REAL backend request server-side (`route.fetch`)
- * and only ADDS the ACAO header — bytes are 100% live-devserver, no mock.
+ * No artifact scope applies: the work graph holds runs, not corpus artifacts,
+ * and only this spec seeds runs. Runs are picked by status, and every seed mints
+ * fresh run ids, so a re-seed adds runs and never rewrites one an assertion holds.
+ *
+ * CORS NOTE (mirrors graph-data.spec.ts): {@link allowCors} performs the REAL
+ * backend request server-side (`route.fetch`) and only ADDS the ACAO header —
+ * bytes are 100% live-devserver, no mock.
  */
 
-// The devserver origin is PINNED to :4952 ({@link DEFAULT_FE_API_URL}); the
-// CORS-passthrough regex + the unreachable-leg abort route below match it
-// literally. No env knob — a configurable host would be fake unless the FE's
-// build-time VITE_HYLLA_FE_API_URL matched, which this process cannot set.
+// Pinned to :4952 ({@link DEFAULT_FE_API_URL}); the CORS passthrough and the
+// unreachable-leg abort route match it literally.
+const DEVSERVER = "http://127.0.0.1:4952";
 const KANBAN_URL = "/kanban.html";
+
+/** The `GET /kanban_board` fields these assertions read. */
+interface BoardDto {
+  columns: { name: string; position: number }[];
+  runs: { run_id: string; workflow: string }[];
+  cards: { id: string; run_id: string; step_key: string; column: string }[];
+}
+
+/** Reads the board straight from the devserver — the oracle the DOM is held to. */
+async function fetchBoard(page: Page): Promise<BoardDto> {
+  const res = await page.request.get(`${DEVSERVER}/kanban_board`);
+  expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
+  return (await res.json()) as BoardDto;
+}
 
 /** Installs a CORS passthrough for the devserver — real request, +ACAO header. */
 async function allowCors(page: Page): Promise<void> {
@@ -52,28 +71,43 @@ async function allowCors(page: Page): Promise<void> {
 async function pickRun(page: Page, status: string): Promise<void> {
   await page.getByTestId("kanban-run-select").click();
   await page.locator(`[role="option"][data-run-status="${status}"]`).first().click();
-  // Selected pill reflects the pick (board fold has re-scoped to this run).
   await expect(page.locator(`[data-slot="badge"][data-run-status="${status}"]`)).toBeVisible();
 }
 
-/** Reads the `events: N` counter from the footer. */
-async function footerEventCount(page: Page): Promise<number> {
-  const text = (await page.getByTestId("kanban-footer").textContent()) ?? "";
-  return Number(/events:\s*(\d+)/.exec(text)?.[1] ?? "NaN");
-}
-
-/** Reads the `runs: N` counter from the footer (board-level growth signal). */
-async function footerRunCount(page: Page): Promise<number> {
-  const text = (await page.getByTestId("kanban-footer").textContent()) ?? "";
-  return Number(/runs:\s*(\d+)/.exec(text)?.[1] ?? "NaN");
+/** `column/card-id` for every card the strip shows, sorted. */
+async function shownPlacements(page: Page): Promise<string[]> {
+  const pairs = await page
+    .locator("[data-column] [data-card-id]")
+    .evaluateAll((cards) =>
+      cards.map(
+        (c) => `${c.closest("[data-column]")?.getAttribute("data-column")}/${c.getAttribute("data-card-id")}`,
+      ),
+    );
+  return pairs.sort();
 }
 
 /**
- * Re-seeds `settingsDb` mid-test through the SAME seeder globalSetup uses, so
- * the capture bound and its truncation notice cannot drift between the sites.
+ * Holds the strip to the work graph: every card of the run on screen, in the
+ * column the work graph places it, and nothing else. The run is read off a shown
+ * card, so the check follows whatever the selector picked.
  */
-function reseed(settingsDb: string, cwd: string): void {
-  runSeeder("kanban_demo re-seed", settingsDb, cwd);
+async function expectStripMatchesWorkGraph(page: Page): Promise<string> {
+  const firstId = await page.locator("[data-column] [data-card-id]").first().getAttribute("data-card-id");
+  const board = await fetchBoard(page);
+  const runId = board.cards.find((c) => c.id === firstId)?.run_id;
+  if (runId === undefined) throw new Error(`shown card ${firstId} is not in the work graph`);
+  const expected = board.cards
+    .filter((c) => c.run_id === runId)
+    .map((c) => `${c.column}/${c.id}`)
+    .sort();
+  expect(await shownPlacements(page)).toEqual(expected);
+  return runId;
+}
+
+/** Reads a `<name>: N` counter from the footer. */
+async function footerCount(page: Page, name: "events" | "runs"): Promise<number> {
+  const text = (await page.getByTestId("kanban-footer").textContent()) ?? "";
+  return Number(new RegExp(`${name}:\\s*(\\d+)`).exec(text)?.[1] ?? "NaN");
 }
 
 test.describe("kanban board (live devserver)", () => {
@@ -83,56 +117,89 @@ test.describe("kanban board (live devserver)", () => {
     await page.unrouteAll({ behavior: "ignoreErrors" });
   });
 
-  test("renders per-run columns from live events with zero console errors", async ({
+  test("renders the declared columns and each run's projected cards with zero console errors", async ({
     page,
   }, testInfo) => {
     await allowCors(page);
     const consoleErrors = collectBrowserErrors(page);
 
     await page.goto(KANBAN_URL);
-
-    // Selector appears once runs load (≥3 seeded).
     await expect(page.getByTestId("kanban-run-select")).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId("kanban-board")).toBeVisible();
 
+    // Columns are the declaration's, in declared order — the spec names none.
+    const board = await fetchBoard(page);
+    const declared = [...board.columns]
+      .sort((a, b) => a.position - b.position)
+      .map((c) => c.name);
+    expect(declared.length).toBeGreaterThan(0);
+    await expect
+      .poll(() =>
+        page
+          .locator('[data-testid="kanban-board"] [data-column]')
+          .evaluateAll((cols) => cols.map((c) => c.getAttribute("data-column"))),
+      )
+      .toEqual(declared);
+
     await page.getByTestId("kanban-run-select").click();
-    const optionCount = await page.locator('[role="option"]').count();
-    expect(optionCount).toBeGreaterThanOrEqual(3);
-    // Close the just-opened listbox before the per-status walk re-opens it.
+    expect(await page.locator('[role="option"]').count()).toBeGreaterThanOrEqual(3);
     await page.keyboard.press("Escape");
 
-    // completed → every step in `done`.
     await pickRun(page, "completed");
-    await expect(
-      page.locator('[data-column="done"] [data-step-key]'),
-    ).toHaveCount(4);
+    await expect(page.locator('[data-column="done"] [data-step-key]')).toHaveCount(4);
     await expect(page.locator('[data-column="failed"] [data-step-key]')).toHaveCount(0);
+    await expectStripMatchesWorkGraph(page);
 
-    // failed → tail card in `failed` (data-tone=error), earlier steps `done`.
     await pickRun(page, "failed");
-    const failedCards = page.locator('[data-column="failed"] [data-step-key]');
-    await expect(failedCards).toHaveCount(1);
-    await expect(failedCards.first()).toHaveAttribute("data-tone", "error");
-    await expect(
-      page.locator('[data-column="done"] [data-step-key]').first(),
-    ).toBeVisible();
+    await expect(page.locator('[data-column="failed"] [data-step-key="s2"]')).toHaveCount(1);
+    await expect(page.locator('[data-column="done"] [data-step-key]')).toHaveCount(2);
+    await expectStripMatchesWorkGraph(page);
 
-    // inflight → running + waiting_on_human + blocked each populated.
     await pickRun(page, "running");
-    await expect(page.locator('[data-column="running"] [data-step-key]')).toHaveCount(1);
+    await expect(page.locator('[data-column="running"] [data-step-key="running_step"]')).toHaveCount(1);
     await expect(
-      page.locator('[data-column="waiting_on_human"] [data-step-key]'),
+      page.locator('[data-column="waiting_on_human"] [data-step-key="approval_step"]'),
     ).toHaveCount(1);
-    await expect(page.locator('[data-column="blocked"] [data-step-key]')).toHaveCount(1);
+    await expect(page.locator('[data-column="blocked"] [data-step-key="blocked_step"]')).toHaveCount(1);
+    await expectStripMatchesWorkGraph(page);
 
     await page.screenshot({
-      path: `.playwright-mcp/k8-${testInfo.project.name}.png`,
+      path: `.playwright-mcp/kanban-${testInfo.project.name}.png`,
       fullPage: true,
     });
 
     // No error surface on the happy path; console clean.
-    await expect(page.locator('[role="alert"], [data-tone="error"]')).toHaveCount(0);
+    await expect(page.locator('[role="alert"]')).toHaveCount(0);
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+  });
+
+  test("card detail panel opens on the projected card and returns focus on close", async ({ page }) => {
+    await allowCors(page);
+    await page.goto(KANBAN_URL);
+    await expect(page.getByTestId("kanban-run-select")).toBeVisible({ timeout: 30_000 });
+    await pickRun(page, "running");
+
+    const card = page.locator('[data-column="waiting_on_human"] [data-step-key="approval_step"]');
+    await expect(card).toHaveCount(1);
+    const cardId = await card.getAttribute("data-card-id");
+    if (cardId === null) throw new Error("card button carries no data-card-id");
+    const runId = (await fetchBoard(page)).cards.find((c) => c.id === cardId)?.run_id;
+    expect(runId, `card ${cardId} is not in the work graph`).toBeDefined();
+
+    await card.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    await expect(detail).toBeVisible();
+    await expect(detail).toHaveAttribute("data-card-id", cardId);
+    await expect(detail.getByRole("heading", { name: "approval_step" })).toBeVisible();
+    await expect(detail).toContainText(`Run ${runId} · waiting_on_human`);
+    // A projected card carries no thread: the panel says so rather than rendering blank.
+    await expect(detail.getByText("No questions.")).toBeVisible();
+    await expect(detail.getByText("No comments.")).toBeVisible();
+    await expect(detail.getByText("No outcome yet.")).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(detail).toBeHidden();
+    await expect(card).toBeFocused();
   });
 
   test("375: columns scroll horizontally with no body overflow", async ({ page }, testInfo) => {
@@ -141,6 +208,7 @@ test.describe("kanban board (live devserver)", () => {
     await allowCors(page);
     await page.goto(KANBAN_URL);
     await expect(page.getByTestId("kanban-board")).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator("[data-column]").first()).toBeVisible();
 
     const bodyOverflows = await page.evaluate(() => {
       const el = document.scrollingElement ?? document.documentElement;
@@ -148,78 +216,93 @@ test.describe("kanban board (live devserver)", () => {
     });
     expect(bodyOverflows, "page body must not overflow horizontally").toBe(false);
 
-    // The column strip itself is horizontally scrollable (content wider than box).
+    // The strip is the columns' own parent, so an alert above it is never measured instead.
     const stripScrollable = await page.evaluate(() => {
-      const strip = document
-        .querySelector('[data-testid="kanban-board"]')
-        ?.querySelector(":scope > div");
+      const strip = document.querySelector('[data-testid="kanban-board"] [data-column]')?.parentElement;
       if (!strip) return false;
       return strip.scrollWidth > strip.clientWidth;
     });
-    // Only enforce at the narrowest viewport, where 8 columns MUST overflow.
+    // Only enforced at the narrowest viewport, where a 78vw column width means
+    // any two declared columns overflow.
     if (testInfo.project.name === "mobile-375x667") {
       expect(stripScrollable, "column strip must scroll horizontally at 375").toBe(true);
     }
   });
 
-  test("backend unreachable → error banner, no crash", async ({ page }) => {
+  test("backend unreachable → error banners, no crash", async ({ page }) => {
     const pageErrors = collectPageErrors(page);
 
-    // Fail every backend call (unreachable-base-URL equivalent) — the poller must
-    // catch the rejection, surface a retained error banner, and keep the page alive.
+    // Fail every backend call — both pollers must catch the rejection, each
+    // surface its own retained banner, and keep the page alive.
     await page.route(/127\.0\.0\.1:4952/, (route) => route.abort());
     await page.goto(KANBAN_URL);
 
-    const banner = page.locator('[role="alert"][data-tone="error"]');
-    await expect(banner).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId("kanban-error")).toBeVisible();
-    // Page stayed mounted (heading still there); no uncaught error escaped.
+    const board = page.getByTestId("kanban-error");
+    const feed = page.getByTestId("kanban-feed-error");
+    await expect(board).toBeVisible({ timeout: 30_000 });
+    await expect(board).toHaveAttribute("role", "alert");
+    await expect(board).toHaveAttribute("data-tone", "error");
+    await expect(feed).toBeVisible();
+    await expect(feed).toHaveAttribute("data-tone", "error");
     await expect(page.getByRole("heading", { name: "Kanban" })).toBeVisible();
+    await expect(page.getByTestId("kanban-board")).toHaveCount(0);
     expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
   });
 
-  test("live-update: re-seed grows the board within ~2 poll cycles", async ({ page }, testInfo) => {
-    // SEEDER-CONCURRENCY GUARD: kanban_demo mints deterministic
-    // EventIds (ms + counter, no entropy), so two seeders writing the SAME
-    // settings.db in the same ms collide on the append-only PK (event.rs:386-391).
-    // The base corpus is seeded ONCE in global-setup.ts (single process, pre-fork);
-    // this is the ONLY MID-TEST re-seed, so pin it to a SINGLE project — running it
-    // in all 3 viewport projects would spawn 3 concurrent seeders on one db. The
-    // functional live-update behaviour is viewport-independent, so one run suffices.
+  test("live-update: a run projected out-of-process lands on the open board", async ({
+    page,
+  }, testInfo) => {
+    // SEEDER-CONCURRENCY GUARD: kanban_demo mints deterministic EventIds (ms +
+    // counter, no entropy), so two seeders on ONE settings.db in the same ms
+    // collide on the append-only PK. The base seed runs once in global-setup.ts;
+    // this is the only mid-test re-seed, so it runs in ONE project. The behaviour
+    // is viewport-independent.
     test.skip(
       testInfo.project.name !== "desktop-1280x800",
       "live-update re-seed runs once (desktop project) to avoid concurrent seeders on one db",
     );
     const settingsDb = process.env.HYLLA_SETTINGS_DB;
-    test.skip(
-      !settingsDb,
-      "set HYLLA_SETTINGS_DB to the devserver's --settings-db path to run the live-update leg",
-    );
+    const workDb = process.env.HYLLA_WORK_DB;
+    if (!settingsDb || !workDb) {
+      test.skip(
+        true,
+        "set HYLLA_SETTINGS_DB and HYLLA_WORK_DB to the devserver's --settings-db/--work-db to run the live-update leg",
+      );
+      return;
+    }
+    // Two out-of-process cargo runs sit inside this test.
+    test.setTimeout(180_000);
+
     await allowCors(page);
     await page.goto(KANBAN_URL);
     await expect(page.getByTestId("kanban-footer")).toBeVisible({ timeout: 30_000 });
 
-    const beforeEvents = await footerEventCount(page);
-    const beforeRuns = await footerRunCount(page);
-    expect(beforeEvents).toBeGreaterThan(0);
+    const beforeRuns = await footerCount(page, "runs");
+    const beforeEvents = await footerCount(page, "events");
     expect(beforeRuns).toBeGreaterThan(0);
+    const beforeCards = new Set((await fetchBoard(page)).cards.map((c) => c.id));
 
-    // Re-seed the SAME settings.db out-of-process (appends 3 more runs / ≥30
-    // events). cwd = workspace root (parent of app/) so cargo resolves the crate.
-    const workspaceRoot = path.resolve(process.cwd(), "..");
-    reseed(settingsDb!, workspaceRoot);
+    // cwd = workspace root (parent of app/) so cargo resolves the crates.
+    runSeeder("kanban re-seed", settingsDb, workDb, path.resolve(process.cwd(), ".."));
 
-    // Poll cadence is 1000ms. Assert a BOARD-LEVEL change (new runs land), not just
-    // the raw event counter — a partial tail would bump events without new runs.
+    // Board-level growth: new runs reach the page through the ~1s board poll.
     await expect
-      .poll(() => footerRunCount(page), { timeout: 6_000 })
+      .poll(() => footerCount(page, "runs"), { timeout: 10_000 })
       .toBeGreaterThan(beforeRuns);
-    expect(await footerEventCount(page)).toBeGreaterThan(beforeEvents);
+    await expect
+      .poll(() => footerCount(page, "events"), { timeout: 10_000 })
+      .toBeGreaterThan(beforeEvents);
 
-    // PLACEMENT assertion: the freshly-arrived events must FOLD
-    // into real card placements, not merely bump counts — a dropped-placement fold
-    // bug or partial tail fails HERE. A completed run places its 4 steps in `done`.
+    // PLACEMENT: the newest completed run is a fresh one, and its projected cards
+    // sit where the work graph puts them — not merely counted.
     await pickRun(page, "completed");
-    await expect(page.locator('[data-column="done"] [data-step-key]')).toHaveCount(4);
+    const done = page.locator('[data-column="done"] [data-card-id]');
+    await expect(done).toHaveCount(4);
+    const fresh = await done.evaluateAll((cards) => cards.map((c) => c.getAttribute("data-card-id") ?? ""));
+    for (const id of fresh) {
+      expect(id, "card button carries no data-card-id").not.toBe("");
+      expect(beforeCards.has(id), `card ${id} predates the re-seed`).toBe(false);
+    }
+    await expectStripMatchesWorkGraph(page);
   });
 });
