@@ -15,7 +15,9 @@
 use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use hylla_config::{models, resolve_data_dirs, Cascade, Layer};
+use hylla_config::{
+    models, resolve_data_dirs, resolve_policy_root, Cascade, Layer, POLICY_ROOT_KEY,
+};
 use hylla_fe_api::card_answer::CardAnswerRunner;
 use hylla_fe_api::{
     resolve_content_embedding_runtime, ArtifactSummary, AuditDb, Author, CardAnswerOutcome,
@@ -24,12 +26,88 @@ use hylla_fe_api::{
 };
 use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
-use hylla_settings::{HarnessProfile, SettingsDb};
+use hylla_settings::{HarnessProfile, SettingsDb, SettingsError};
 use hylla_storage::{GraphHead, Storage};
 use hylla_storage_libsql::LibsqlStorage;
 use tauri::State;
 
-use crate::desktop_settings::DesktopSettings;
+use crate::desktop_settings::{chain, env_var, DesktopSettings};
+
+/// A store under the data root refused to open. The operator can only act on
+/// a refusal that names the file.
+#[derive(Debug)]
+pub struct StoreOpenError {
+    path: Utf8PathBuf,
+    source: Box<dyn std::error::Error>,
+}
+
+impl StoreOpenError {
+    fn at(path: &Utf8Path, source: impl Into<Box<dyn std::error::Error>>) -> Self {
+        Self {
+            path: path.to_owned(),
+            source: source.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for StoreOpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.source.downcast_ref::<SettingsError>() {
+            // Down-migration or reset would destroy what the newer build wrote.
+            Some(SettingsError::UnsupportedSchemaVersion { found, supported }) => write!(
+                f,
+                "{} was written by a newer Hylla build: its schema version {found} is newer than this build's supported version {supported}. Run the newer build; this build never migrates the file down or resets it.",
+                self.path
+            ),
+            _ => write!(f, "{} could not be opened: {}", self.path, chain(&*self.source)),
+        }
+    }
+}
+
+impl std::error::Error for StoreOpenError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.source.as_ref())
+    }
+}
+
+/// Why the desktop's own state did not construct at launch.
+#[derive(Debug)]
+pub struct StartupError(Box<dyn std::error::Error>);
+
+impl std::fmt::Display for StartupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.downcast_ref::<StoreOpenError>() {
+            Some(store) => write!(f, "Hylla could not start: {store}"),
+            None => write!(f, "Hylla could not start: {}", chain(&*self.0)),
+        }
+    }
+}
+
+impl std::error::Error for StartupError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
+/// Whether a card answer can resume its run, decided once at launch so the
+/// refusal precedes the answer rather than following a written one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnswerReadiness {
+    Configured,
+    /// The rendered refusal, naming the key to declare.
+    NotConfigured(String),
+}
+
+/// A resumed run spawns under the declared policy root; Hylla picks no default.
+fn answer_readiness(cascade: &Cascade) -> AnswerReadiness {
+    match resolve_policy_root(cascade) {
+        Ok(_) => AnswerReadiness::Configured,
+        Err(e) => AnswerReadiness::NotConfigured(format!(
+            "card answers are not configured: {POLICY_ROOT_KEY} did not resolve ({e}); declare it in the desktop settings file or as {} and relaunch",
+            env_var(POLICY_ROOT_KEY)
+        )),
+    }
+}
 
 /// Tauri-managed Hylla state: one shared `Arc<dyn FeApi>` plus the open
 /// `settings.db` handle, `manage()`d once at startup and injected into every
@@ -54,9 +132,15 @@ pub struct HyllaState {
     /// The desktop hosts the runner: a developer's answer on a card resumes the run waiting on
     /// it here.
     card_answer: CardAnswerRunner,
+    answers: AnswerReadiness,
 }
 
 impl HyllaState {
+    /// Whether the desktop answer path is configured, as resolved at launch.
+    pub fn answer_readiness(&self) -> &AnswerReadiness {
+        &self.answers
+    }
+
     /// Borrows the runner a card answer resumes through.
     pub(crate) fn card_answer(&self) -> &CardAnswerRunner {
         &self.card_answer
@@ -216,9 +300,15 @@ pub async fn hylla_enrichment_coverage(
 }
 
 async fn card_answer_impl(
+    readiness: &AnswerReadiness,
     runner: &CardAnswerRunner,
     request: CardAnswerRequest,
 ) -> Result<CardAnswerOutcome, String> {
+    // The runner writes the answer node before the resume that needs the
+    // policy root; refusing after would leave the gate holding an answer.
+    if let AnswerReadiness::NotConfigured(refusal) = readiness {
+        return Err(refusal.clone());
+    }
     runner
         .answer(&request.card_id, &request.question_id, &request.text)
         .await
@@ -232,7 +322,7 @@ pub async fn hylla_card_answer(
     state: State<'_, HyllaState>,
     request: CardAnswerRequest,
 ) -> Result<CardAnswerOutcome, String> {
-    card_answer_impl(state.card_answer(), request).await
+    card_answer_impl(state.answer_readiness(), state.card_answer(), request).await
 }
 
 /// The BOOTSTRAP cascade: shipped definitions < the desktop settings file <
@@ -330,7 +420,9 @@ async fn build_cascade_with_settings(
     let path = &dirs.settings_db.path;
 
     let settings_layer = if path.is_file() {
-        let db = SettingsDb::open(path).await?;
+        let db = SettingsDb::open(path)
+            .await
+            .map_err(|e| StoreOpenError::at(path, e))?;
         settings_model_layer(&db).await?
     } else {
         Layer::default()
@@ -408,20 +500,32 @@ async fn build_state_from(
     // Root may not exist yet; both dbs land under it. create_dir_all idempotent.
     std::fs::create_dir_all(dirs.root.path.as_std_path())?;
 
-    let storage: Arc<dyn Storage> =
-        Arc::new(open_corpus(&dirs, embedding_dim.as_ref(), write_contention).await?);
+    let storage: Arc<dyn Storage> = Arc::new(
+        open_corpus(&dirs, embedding_dim.as_ref(), write_contention)
+            .await
+            .map_err(|e| StoreOpenError::at(&dirs.corpus_db.path, e))?,
+    );
 
     // Open + migrate `settings.db` at the same persistent root; held for life.
-    let settings = SettingsDb::open(&dirs.settings_db.path).await?;
+    let settings = SettingsDb::open(&dirs.settings_db.path)
+        .await
+        .map_err(|e| StoreOpenError::at(&dirs.settings_db.path, e))?;
     let harness_ts_donor = seed_and_capture_donor(&settings).await?;
-    let work = WorkGraph::open(&dirs, cascade).await?;
+    let work_path = dirs.work_db().path;
+    let work = WorkGraph::open(&dirs, cascade)
+        .await
+        .map_err(|e| StoreOpenError::at(&work_path, e))?;
+    let answers = answer_readiness(cascade);
+    if let AnswerReadiness::NotConfigured(refusal) = &answers {
+        log::warn!("hylla: {refusal}");
+    }
 
     // Same cascade, same width the index was rendered at, and the SHARED
     // resolver reached through the fe-api seam — this shell never gains a
     // second definition of the embedding declaration.
     //
     // A route that does not resolve is CARRIED, never fatal here: `init_state`
-    // `expect`s this result, so an abort would take terax's unrelated terminal,
+    // refuses the launch on this result, so an abort would take terax's unrelated terminal,
     // editor and git surfaces down and print the cause only to stderr. The
     // typed error surfaces at the ingest that needs it.
     //
@@ -449,7 +553,10 @@ async fn build_state_from(
         None => api,
     };
     let api: Arc<dyn FeApi> = Arc::new(api);
-    let audit = AuditDb::open(&dirs.audit_db().path).await?;
+    let audit_path = dirs.audit_db().path;
+    let audit = AuditDb::open(&audit_path)
+        .await
+        .map_err(|e| StoreOpenError::at(&audit_path, e))?;
     let card_answer = CardAnswerRunner::open(
         settings.clone(),
         audit,
@@ -457,13 +564,15 @@ async fn build_state_from(
         owned,
         Author::new(DEVELOPER)?,
     )
-    .await?;
+    .await
+    .map_err(|e| StoreOpenError::at(&work_path, e))?;
     Ok(HyllaState {
         api,
         settings,
         harness_ts_donor,
         work,
         card_answer,
+        answers,
     })
 }
 
@@ -534,11 +643,11 @@ async fn seed_and_capture_donor(
 /// `hylla_config::HYLLA_APP_ID`, never the Tauri bundle identifier, so the
 /// desktop lands on the one root every other host resolves.
 ///
-/// Panics if a real libsql-backed `FeApi` can't construct at startup: the shell
-/// has no meaningful degraded mode without its graph backend.
-pub fn init_state(desktop: &DesktopSettings) -> HyllaState {
-    tauri::async_runtime::block_on(build_state_with(desktop, None))
-        .expect("a real on-disk libsql-backed FeApi state must construct at startup")
+/// The shell has no degraded mode without its graph backend, so a failure is a
+/// launch refusal — never a panic, which under `panic = "abort"` and a
+/// windowless subsystem leaves the operator a crash report and no text.
+pub fn init_state(desktop: &DesktopSettings) -> Result<HyllaState, StartupError> {
+    tauri::async_runtime::block_on(build_state_with(desktop, None)).map_err(StartupError)
 }
 
 #[cfg(test)]
@@ -589,10 +698,12 @@ mod tests {
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         let harness_ts_donor = seed_and_capture_donor(&settings).await.expect("donor");
         let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_str().expect("utf-8 tempdir");
         let cascade = explicit_cascade(&format!(
-            "data_dir = {:?}\n",
-            dir.path().to_str().expect("utf-8 tempdir")
+            "data_dir = {root:?}\n[lagom]\npolicy_root = {root:?}\n"
         ));
+        let answers = answer_readiness(&cascade);
+        assert_eq!(answers, AnswerReadiness::Configured);
         let dirs = resolve_data_dirs(&cascade, None).expect("resolve");
         assert!(dirs.root.path.as_std_path().starts_with(dir.path()));
         std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("root");
@@ -614,6 +725,7 @@ mod tests {
                     .await
                     .expect("work schema"),
                 card_answer,
+                answers,
             },
             storage,
             dir,
@@ -971,7 +1083,12 @@ mod tests {
             Err(err) => err,
             Ok(_) => panic!("a width-16 reopen of a width-8 corpus must be refused"),
         };
-        let storage_err = err
+        let store = err
+            .downcast_ref::<StoreOpenError>()
+            .expect("hop 0: the refusal names the store");
+        assert_eq!(store.path, dirs.corpus_db.path);
+        let storage_err = store
+            .source
             .downcast_ref::<hylla_storage::StorageError>()
             .expect("hop 1: typed StorageError");
         let source = match storage_err {
@@ -1312,6 +1429,7 @@ mod tests {
         let (state, _storage, _dir) = state().await;
         let card_id = "hylla.work@main/card/no-such-card";
         let err = card_answer_impl(
+            state.answer_readiness(),
             state.card_answer(),
             CardAnswerRequest {
                 card_id: card_id.to_owned(),
@@ -1322,6 +1440,74 @@ mod tests {
         .await
         .expect_err("no such card");
         assert!(err.contains("no card") && err.contains(card_id), "{err}");
+    }
+
+    /// An undeclared policy root is resolved at launch into a visible
+    /// not-configured state naming the key, and the answer path refuses with it
+    /// before the runner is reached — an unknown card would otherwise be the
+    /// refusal.
+    #[tokio::test]
+    async fn an_undeclared_policy_root_is_a_launch_time_not_configured_state() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let state = build_state_from(explicit_cascade(""), Some(base))
+            .await
+            .expect("an undeclared policy root does not stop the launch");
+        let AnswerReadiness::NotConfigured(refusal) = state.answer_readiness().clone() else {
+            panic!("an undeclared policy root read as configured");
+        };
+        assert!(
+            refusal.contains(POLICY_ROOT_KEY) && refusal.contains("HYLLA_LAGOM__POLICY_ROOT"),
+            "{refusal}"
+        );
+        let err = card_answer_impl(
+            state.answer_readiness(),
+            state.card_answer(),
+            CardAnswerRequest {
+                card_id: "hylla.work@main/card/no-such-card".to_owned(),
+                question_id: "hylla.work@main/question/q".to_owned(),
+                text: "yes".to_owned(),
+            },
+        )
+        .await
+        .expect_err("not configured");
+        assert_eq!(err, refusal);
+    }
+
+    /// A declared policy root reads as configured at launch.
+    #[tokio::test]
+    async fn a_declared_policy_root_is_configured_at_launch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let cascade = explicit_cascade(&format!(
+            "[lagom]\npolicy_root = {:?}\n",
+            dir.path().to_str().expect("utf-8 tempdir")
+        ));
+        let state = build_state_from(cascade, Some(base)).await.expect("open");
+        assert_eq!(state.answer_readiness(), &AnswerReadiness::Configured);
+    }
+
+    /// A settings.db from a newer build is refused naming the file and both
+    /// versions.
+    #[test]
+    fn a_newer_settings_db_refusal_names_the_file_and_both_versions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let err = StoreOpenError::at(
+            &path,
+            SettingsError::UnsupportedSchemaVersion {
+                found: 20,
+                supported: 18,
+            },
+        );
+        let text = StartupError(Box::new(err)).to_string();
+        assert!(
+            text.contains(path.as_str())
+                && text.contains("version 20")
+                && text.contains("version 18")
+                && text.contains("never migrates the file down or resets it"),
+            "{text}"
+        );
     }
 
     /// `enrichment_coverage_impl` on an empty scope never divides-by-zero and

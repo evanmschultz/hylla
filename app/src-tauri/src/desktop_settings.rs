@@ -64,7 +64,7 @@ impl std::error::Error for DesktopSettingsError {
 
 /// `ConfigError`'s own text names the file but not the fault; the operator
 /// needs both on one line.
-fn chain(e: &dyn std::error::Error) -> String {
+pub(crate) fn chain(e: &dyn std::error::Error) -> String {
     let mut text = e.to_string();
     let mut next = e.source();
     while let Some(cause) = next {
