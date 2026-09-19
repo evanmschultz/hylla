@@ -839,6 +839,127 @@ mod tests {
         );
     }
 
+    fn with_args(id: u32, cmd: &str, args: serde_json::Value) -> PhoneFrame {
+        let serde_json::Value::Object(args) = args else {
+            panic!("args are an object");
+        };
+        PhoneFrame::Call {
+            id,
+            cmd: cmd.to_owned(),
+            args,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_listened_desktop_emit_reaches_the_phone_and_stops_after_unlisten_and_after_disconnect(
+    ) {
+        use tauri::{Emitter, Manager};
+
+        const PROBE: &str = "hylla://probe";
+        let app = mock_app_handle();
+        let rpc = Dispatcher::declared(&declaration(Some("plugin:event|*")), &app)
+            .expect("a whole declaration builds");
+        let (addr, _epoch) = serve_bare(rpc).await;
+        let connect = || async {
+            tokio_tungstenite::connect_async(format!("ws://{addr}/rpc"))
+                .await
+                .expect("the upgrade")
+                .0
+        };
+        let live = || app.state::<Arc<super::events::Listeners>>().live();
+        let listen = |id, event: &str, handler: u32| {
+            with_args(
+                id,
+                "plugin:event|listen",
+                serde_json::json!({"event": event, "target": {"kind": "Any"}, "handler": handler}),
+            )
+        };
+        let unlisten = |id, event_id: &serde_json::Value| {
+            with_args(
+                id,
+                "plugin:event|unlisten",
+                serde_json::json!({"event": PROBE, "eventId": event_id}),
+            )
+        };
+        let listened = |answer: Answer, id: u32| match answer {
+            Answer::Frame(DesktopFrame::OkJson { id: got, value }) if got == id => value,
+            other => panic!("listen {id} answered {other:?}"),
+        };
+
+        let mut ws = connect().await;
+        let probe_id = listened(call(&mut ws, listen(1, PROBE, 41)).await, 1);
+        app.emit(PROBE, serde_json::json!({"n": 1}))
+            .expect("the emit");
+        let delivered = next(&mut ws).await;
+
+        let unlistened = call(&mut ws, unlisten(2, &probe_id)).await;
+        app.emit(PROBE, serde_json::json!({"n": 2}))
+            .expect("the emit");
+        // Emits run their listeners before returning, so an EVENT would precede this answer.
+        let fence_id = listened(call(&mut ws, listen(3, "hylla://fence", 42)).await, 3);
+        let twice = call(&mut ws, unlisten(4, &probe_id)).await;
+
+        let mut other = connect().await;
+        let foreign = call(
+            &mut other,
+            with_args(
+                1,
+                "plugin:event|unlisten",
+                serde_json::json!({"event": "hylla://fence", "eventId": fence_id}),
+            ),
+        )
+        .await;
+        let before_disconnect = live();
+
+        drop(ws);
+        let mut after_disconnect = live();
+        for _ in 0..200 {
+            if after_disconnect == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            after_disconnect = live();
+        }
+        crate::modules::remote::log_capture::install();
+        crate::modules::remote::log_capture::take();
+        app.emit("hylla://fence", serde_json::json!({"n": 3}))
+            .expect("the emit");
+        let reached_the_ended = crate::modules::remote::log_capture::take()
+            .iter()
+            .any(|line| line.contains("reached a connection that has ended"));
+
+        assert_eq!(
+            (
+                delivered,
+                unlistened,
+                err_naming(&twice, 4, &["not a listener this connection holds"]),
+                err_naming(&foreign, 1, &["not a listener this connection holds"]),
+                before_disconnect,
+                after_disconnect,
+                reached_the_ended,
+            ),
+            (
+                Answer::Frame(DesktopFrame::Event {
+                    handler: 41,
+                    event: PROBE.to_owned(),
+                    id: u32::try_from(probe_id.as_u64().expect("an event id"))
+                        .expect("a u32 event id"),
+                    payload: serde_json::json!({"n": 1}),
+                }),
+                Answer::Frame(DesktopFrame::OkJson {
+                    id: 2,
+                    value: serde_json::Value::Null,
+                }),
+                true,
+                true,
+                1,
+                0,
+                false,
+            ),
+            "twice {twice:?}\nforeign {foreign:?}"
+        );
+    }
+
     #[tokio::test]
     async fn a_declared_bind_without_the_rpc_bounds_refuses_the_launch_naming_them() {
         let refusal = |bounds: &[(&'static str, &'static str)]| {
