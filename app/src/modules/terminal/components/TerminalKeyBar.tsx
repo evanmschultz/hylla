@@ -36,6 +36,7 @@ import {
   writeTerminalClipboard,
 } from "../lib/terminalClipboard";
 import { writeToSession } from "../lib/useTerminalSession";
+import { NerdFontNotice } from "./NerdFontNotice";
 
 /** Apple's own hold-to-repeat cadence, which Blink also uses. */
 const REPEAT_DELAY_MS = 500;
@@ -72,11 +73,12 @@ function sendKey(leafId: number, key: BarKey): void {
   writeToSession(leafId, barKeyBytes(key, appCursor, ctrl, alt));
 }
 
-function sendPaste(leafId: number, text: string): void {
+/** Return rides in the same write so it can never overtake the paste. */
+function sendPaste(leafId: number, text: string, enter = false): void {
   if (text.length === 0) return;
   const bracketed =
     getSlotForLeaf(leafId)?.term.modes.bracketedPasteMode ?? false;
-  writeToSession(leafId, pasteBytes(text, bracketed));
+  writeToSession(leafId, pasteBytes(text, bracketed) + (enter ? "\r" : ""));
 }
 
 function useKeyboardBox(): ViewportBox | null {
@@ -239,8 +241,10 @@ export function TerminalKeyBar({ leafId }: Props) {
     setComposing(false);
     focusSlot(leafId);
   };
-  const sendCompose = () => {
-    sendPaste(leafId, draft);
+  // One paste, so a shell or an agent's prompt sees the draft whole; Send
+  // then presses Return, Insert leaves the line for editing.
+  const deliverCompose = (enter: boolean) => {
+    sendPaste(leafId, draft, enter);
     setDraft("");
     closeCompose();
   };
@@ -269,17 +273,30 @@ export function TerminalKeyBar({ leafId }: Props) {
             rows={3}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            // Dictation and autocorrect belong here, not in the raw terminal.
-            autoCorrect="on"
-            autoCapitalize="sentences"
-            spellCheck
+            // Commands must arrive as typed; the keyboard's dictation key is
+            // offered with these off, as xterm's own input already shows.
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
             className="w-full resize-none rounded-md border bg-background p-2 text-base"
           />
           <div className="flex justify-end gap-1">
             <Button variant="ghost" className="h-11" onClick={closeCompose}>
               Cancel
             </Button>
-            <Button className="h-11" onClick={sendCompose}>
+            <Button
+              variant="outline"
+              className="h-11"
+              title="Paste into the line without pressing Return"
+              onClick={() => deliverCompose(false)}
+            >
+              Insert
+            </Button>
+            <Button
+              className="h-11"
+              title="Paste and press Return"
+              onClick={() => deliverCompose(true)}
+            >
               Send
             </Button>
           </div>
@@ -535,6 +552,7 @@ function PhoneTerminalControls({
   const { at, dismiss } = useTerminalGestures(surface, leafId);
   return (
     <>
+      <NerdFontNotice />
       <TerminalKeyBar leafId={leafId} />
       {at ? <CopyWord leafId={leafId} at={at} dismiss={dismiss} /> : null}
     </>

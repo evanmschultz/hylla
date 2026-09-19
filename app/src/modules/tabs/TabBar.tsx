@@ -277,7 +277,81 @@ export function TabBar({
     active?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeId]);
 
-  return (
+  const newTabMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          title="New tab"
+        >
+          <HugeiconsIcon icon={PlusSignIcon} size={14} strokeWidth={2} />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="start"
+        className="min-w-44"
+        onCloseAutoFocus={(e) => e.preventDefault()}
+      >
+        <DropdownMenuItem onSelect={() => onNew()}>
+          <HugeiconsIcon
+            icon={ComputerTerminal02Icon}
+            size={14}
+            strokeWidth={1.75}
+          />
+          <span className="flex-1">Terminal</span>
+          <span className="text-xs text-muted-foreground">
+            {fmtShortcut(MOD_KEY, "T")}
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onNewBlock()}>
+          <HugeiconsIcon
+            icon={ComputerTerminal02Icon}
+            size={14}
+            strokeWidth={1.75}
+          />
+          <span className="flex-1">Blocks</span>
+          <span className="text-xs text-muted-foreground">
+            {fmtShortcut(MOD_KEY, SHIFT_KEY, "T")}
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onNewPrivate()}>
+          <HugeiconsIcon icon={IncognitoIcon} size={14} strokeWidth={1.75} />
+          <span className="flex-1">Privacy</span>
+          <span className="text-xs text-muted-foreground">
+            {fmtShortcut(MOD_KEY, "R")}
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onNewEditor()}>
+          <HugeiconsIcon
+            icon={PencilEdit02Icon}
+            size={14}
+            strokeWidth={1.75}
+          />
+          <span className="flex-1">Editor</span>
+          <span className="text-xs text-muted-foreground">
+            {fmtShortcut(MOD_KEY, "E")}
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onNewPreview()}>
+          <HugeiconsIcon icon={Globe02Icon} size={14} strokeWidth={1.75} />
+          <span className="flex-1">Preview</span>
+          <span className="text-xs text-muted-foreground">
+            {fmtShortcut(MOD_KEY, "P")}
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onNewGitGraph()}>
+          <HugeiconsIcon icon={GitBranchIcon} size={14} strokeWidth={1.75} />
+          <span className="flex-1">Git Graph</span>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  // A phone-width strip shows about one tab, so a long label would scroll the
+  // button out of reach; compact pins it beside the strip instead.
+  const strip = (
     <div
       ref={scrollRef}
       data-tauri-drag-region
@@ -648,85 +722,18 @@ export function TabBar({
             );
           })}
         </fieldset>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-              title="New tab"
-            >
-              <HugeiconsIcon icon={PlusSignIcon} size={14} strokeWidth={2} />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="start"
-            className="min-w-44"
-            onCloseAutoFocus={(e) => e.preventDefault()}
-          >
-            <DropdownMenuItem onSelect={() => onNew()}>
-              <HugeiconsIcon
-                icon={ComputerTerminal02Icon}
-                size={14}
-                strokeWidth={1.75}
-              />
-              <span className="flex-1">Terminal</span>
-              <span className="text-xs text-muted-foreground">
-                {fmtShortcut(MOD_KEY, "T")}
-              </span>
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => onNewBlock()}>
-              <HugeiconsIcon
-                icon={ComputerTerminal02Icon}
-                size={14}
-                strokeWidth={1.75}
-              />
-              <span className="flex-1">Blocks</span>
-              <span className="text-xs text-muted-foreground">
-                {fmtShortcut(MOD_KEY, SHIFT_KEY, "T")}
-              </span>
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => onNewPrivate()}>
-              <HugeiconsIcon
-                icon={IncognitoIcon}
-                size={14}
-                strokeWidth={1.75}
-              />
-              <span className="flex-1">Privacy</span>
-              <span className="text-xs text-muted-foreground">
-                {fmtShortcut(MOD_KEY, "R")}
-              </span>
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => onNewEditor()}>
-              <HugeiconsIcon
-                icon={PencilEdit02Icon}
-                size={14}
-                strokeWidth={1.75}
-              />
-              <span className="flex-1">Editor</span>
-              <span className="text-xs text-muted-foreground">
-                {fmtShortcut(MOD_KEY, "E")}
-              </span>
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => onNewPreview()}>
-              <HugeiconsIcon icon={Globe02Icon} size={14} strokeWidth={1.75} />
-              <span className="flex-1">Preview</span>
-              <span className="text-xs text-muted-foreground">
-                {fmtShortcut(MOD_KEY, "P")}
-              </span>
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => onNewGitGraph()}>
-              <HugeiconsIcon
-                icon={GitBranchIcon}
-                size={14}
-                strokeWidth={1.75}
-              />
-              <span className="flex-1">Git Graph</span>
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        {compact ? null : newTabMenu}
       </div>
     </div>
+  );
+
+  return compact ? (
+    <>
+      {strip}
+      {newTabMenu}
+    </>
+  ) : (
+    strip
   );
 }
 

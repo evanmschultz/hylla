@@ -1,5 +1,7 @@
 import type {
   EditorTab,
+  FeatureKind,
+  FeatureTab,
   MarkdownTab,
   PreviewTab,
   Tab,
@@ -10,6 +12,15 @@ import {
   type PaneNode,
   type SplitDir,
 } from "@/modules/terminal/lib/panes";
+import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
+
+/** Opens a fresh link to a desktop session; absent where no desktop is paired. */
+export type ReattachDesktopSession = (sessionId: number) => RemoteTarget | null;
+
+const FEATURE_TITLE: Record<FeatureKind, string> = {
+  graph: "Graph",
+  kanban: "Kanban",
+};
 
 export type SerializedNode =
   | { kind: "leaf"; cwd?: string; active?: boolean }
@@ -24,7 +35,10 @@ export type SerializedTab =
     }
   | { kind: "editor"; path: string }
   | { kind: "preview"; url: string }
-  | { kind: "markdown"; path: string };
+  | { kind: "markdown"; path: string }
+  | { kind: "feature"; feature: FeatureKind }
+  /** Only the session id: the link it rode is gone after a relaunch. */
+  | { kind: "desktop-session"; sessionId: number; customTitle?: string };
 
 function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
@@ -57,11 +71,12 @@ function serializeNode(node: PaneNode, activeLeafId: number): SerializedNode {
 export function isSerializableTab(tab: Tab): boolean {
   switch (tab.kind) {
     case "terminal":
-      // A mirrored desktop session would restore as a fresh local shell.
-      return !tab.private && tab.remote === undefined;
+      return !tab.private;
     case "editor":
     case "preview":
     case "markdown":
+    case "graph":
+    case "kanban":
       return true;
     default:
       return false;
@@ -72,6 +87,16 @@ function serializeTab(tab: Tab): SerializedTab | null {
   if (!isSerializableTab(tab)) return null;
   switch (tab.kind) {
     case "terminal":
+      // A mirrored session saved as a pane tree would restore as a local shell.
+      if (tab.remote) {
+        return {
+          kind: "desktop-session",
+          sessionId: tab.remote.sessionId,
+          ...(tab.customTitle !== undefined && {
+            customTitle: tab.customTitle,
+          }),
+        };
+      }
       return {
         kind: "terminal",
         tree: serializeNode(tab.paneTree, tab.activeLeafId),
@@ -84,6 +109,9 @@ function serializeTab(tab: Tab): SerializedTab | null {
       return { kind: "preview", url: tab.url };
     case "markdown":
       return { kind: "markdown", path: tab.path };
+    case "graph":
+    case "kanban":
+      return { kind: "feature", feature: tab.kind };
     default:
       return null;
   }
@@ -146,8 +174,38 @@ function hydrateTab(
   s: SerializedTab,
   spaceId: string,
   allocId: () => number,
+  reattach: ReattachDesktopSession | undefined,
 ): Tab | null {
   switch (s.kind) {
+    case "desktop-session": {
+      if (typeof s.sessionId !== "number") return null;
+      const remote = reattach?.(s.sessionId);
+      if (!remote) return null;
+      const leafId = allocId();
+      const title = s.customTitle ?? `desktop ${s.sessionId}`;
+      // Cold: the attach runs on activation, and a session the desktop has
+      // since closed reports its failure inside the tab.
+      return {
+        id: allocId(),
+        kind: "terminal",
+        spaceId,
+        cold: true,
+        title,
+        customTitle: title,
+        paneTree: { kind: "leaf", id: leafId },
+        activeLeafId: leafId,
+        remote,
+      } satisfies TerminalTab;
+    }
+    case "feature":
+      if (s.feature !== "graph" && s.feature !== "kanban") return null;
+      return {
+        id: allocId(),
+        kind: s.feature,
+        spaceId,
+        cold: true,
+        title: FEATURE_TITLE[s.feature],
+      } satisfies FeatureTab;
     case "terminal": {
       const { tree, activeLeafId, firstLeafCwd } = hydrateTree(s.tree, allocId);
       const title =
@@ -222,12 +280,13 @@ export function hydrateTabs(
   serialized: SerializedTab[],
   spaceId: string,
   allocId: () => number,
+  reattach?: ReattachDesktopSession,
 ): Tab[] {
   if (!Array.isArray(serialized)) return [];
   const out: Tab[] = [];
   for (const s of serialized) {
     try {
-      const tab = hydrateTab(s, spaceId, allocId);
+      const tab = hydrateTab(s, spaceId, allocId, reattach);
       if (tab) out.push(tab);
     } catch {
       // Skip corrupted entries rather than failing the whole restore.

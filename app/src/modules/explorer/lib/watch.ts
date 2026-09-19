@@ -601,8 +601,10 @@ export type WatchOperations = {
 const retryWatchOperation = () =>
   new Promise<void>((resolve) => setTimeout(resolve, 100));
 
-function isUnderRoot(path: string, root: string): boolean {
-  return path === root || path.startsWith(`${root}/`);
+/** A root that already ends in `/` (the filesystem root) is its own prefix. */
+export function isUnderRoot(path: string, root: string): boolean {
+  if (path === root) return true;
+  return path.startsWith(root.endsWith("/") ? root : `${root}/`);
 }
 
 function desiredWatchPaths(

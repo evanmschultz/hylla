@@ -1,5 +1,6 @@
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import type { PaneNode } from "@/modules/terminal/lib/panes";
+import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import { describe, expect, it } from "vitest";
 import { hydrateTabs, type SerializedTab, serializeTabs } from "./serialize";
 
@@ -23,6 +24,62 @@ function term(over: Partial<Extract<Tab, { kind: "terminal" }>>): Tab {
     ...over,
   } as Tab;
 }
+
+describe("relaunch keeps phone tabs", () => {
+  it("restore_keeps_graph_and_kanban_tabs", () => {
+    const tabs: Tab[] = [
+      { id: 1, kind: "graph", spaceId: "s1", title: "Graph" },
+      { id: 2, kind: "kanban", spaceId: "s1", title: "Kanban" },
+    ];
+    const saved = serializeTabs(tabs);
+    expect(saved).toEqual([
+      { kind: "feature", feature: "graph" },
+      { kind: "feature", feature: "kanban" },
+    ]);
+    const back = hydrateTabs(saved, "s1", counter());
+    expect(back.map((t) => [t.kind, t.title, t.cold])).toEqual([
+      ["graph", "Graph", true],
+      ["kanban", "Kanban", true],
+    ]);
+  });
+
+  it("restore_reattaches_desktop_session_tabs", () => {
+    const connection = {} as RemoteTarget["connection"];
+    const saved = serializeTabs([
+      term({
+        id: 1,
+        title: "desktop 7",
+        customTitle: "desktop 7",
+        remote: { connection, sessionId: 7 },
+      }),
+    ]);
+    expect(saved).toEqual([
+      { kind: "desktop-session", sessionId: 7, customTitle: "desktop 7" },
+    ]);
+    const asked: number[] = [];
+    const back = hydrateTabs(saved, "s1", counter(), (sessionId) => {
+      asked.push(sessionId);
+      return { connection, sessionId };
+    });
+    expect(asked).toEqual([7]);
+    expect(back).toHaveLength(1);
+    const tab = back[0];
+    expect(tab.kind).toBe("terminal");
+    if (tab.kind !== "terminal") return;
+    expect(tab.remote?.sessionId).toBe(7);
+    expect(tab.title).toBe("desktop 7");
+    expect(tab.cold).toBe(true);
+  });
+
+  it("restore_without_a_desktop_link_skips_session_tabs", () => {
+    const back = hydrateTabs(
+      [{ kind: "desktop-session", sessionId: 7 }],
+      "s1",
+      counter(),
+    );
+    expect(back).toEqual([]);
+  });
+});
 
 describe("serializeTabs", () => {
   it("drops private terminals and transient kinds", () => {

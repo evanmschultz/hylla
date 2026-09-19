@@ -12,7 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { listenFsChanged, WatchLeaseSession } from "./watch";
+import { isUnderRoot, listenFsChanged, WatchLeaseSession } from "./watch";
 
 export type DirEntry = {
   name: string;
@@ -67,9 +67,7 @@ function recallExpansion(root: string): string[] {
   return v;
 }
 
-function isUnder(key: string, root: string): boolean {
-  return key === root || key.startsWith(`${root}/`);
-}
+const isUnder = isUnderRoot;
 
 function cloneWorkspace(workspace: WorkspaceEnv): WorkspaceEnv {
   return workspace.kind === "wsl"

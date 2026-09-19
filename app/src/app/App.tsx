@@ -40,7 +40,11 @@ import { setLspNavigator } from "@/modules/lsp";
 import type { PreviewPaneHandle } from "@/modules/preview";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import { thisDevice } from "@/modules/sidebar/lib/desktopSession";
+import {
+  desktopSession,
+  thisDevice,
+} from "@/modules/sidebar/lib/desktopSession";
+import type { ReattachDesktopSession } from "@/modules/spaces/lib/serialize";
 import { SettingsSheet } from "@/settings/SettingsSheet";
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -108,6 +112,12 @@ import {
   useSidebarDrawer,
   WorkspaceLayout,
 } from "./WorkspaceLayout";
+
+/** Only the phone mirrors desktop sessions, so only it can bring one back. */
+const REATTACH_DESKTOP_SESSION: ReattachDesktopSession | undefined =
+  isPhoneBuild()
+    ? (sessionId) => ({ ...desktopSession(thisDevice()), sessionId })
+    : undefined;
 
 export default function App() {
   const {
@@ -231,6 +241,7 @@ export default function App() {
     markBooted,
     setActiveSpaceForNewTabs,
     adoptWorkspaceEnv,
+    reattachDesktopSession: REATTACH_DESKTOP_SESSION,
   });
 
   useSpacePersistence({

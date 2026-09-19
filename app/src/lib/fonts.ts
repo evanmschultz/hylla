@@ -43,6 +43,25 @@ export function resolveFontFamily(userInput: string): string {
   return `${head}, ${FALLBACK_CHAIN}`;
 }
 
+/**
+ * Nerd Fonts are installed per machine and none ships in the app, so a phone
+ * mirroring a desktop prompt usually has no font for its icon glyphs.
+ */
+export async function hasNerdFont(): Promise<boolean> {
+  // `document.fonts.check` answers true for a family that does not exist, so
+  // presence is asked by loading it: a `local()` face rejects when absent.
+  if (typeof FontFace === "undefined") return false;
+  const found = await Promise.all(
+    NERD_FONT_CANDIDATES.map((f) =>
+      new FontFace("hylla-nerd-probe", `local("${f}")`).load().then(
+        () => true,
+        () => false,
+      ),
+    ),
+  );
+  return found.includes(true);
+}
+
 export function detectMonoFontFamily(): string {
   if (detected) return detected;
   if (typeof document === "undefined" || !document.fonts) {
