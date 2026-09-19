@@ -267,8 +267,11 @@ async fn build_server(
     // `[weights]` config is dead. Fail-loud here (before serving a byte) on any
     // out-of-domain/missing/non-numeric value per weights.rs validation.
     let weights = common::resolve_weights(config_path)?;
-    // Exact unless declared; a malformed declaration refuses before serving.
-    let vector_search = common::resolve_vector_search(config_path)?;
+    // Exact unless declared. Resolved from the cascade the corpus was opened
+    // under, so the served mode and the index the open converged to are one
+    // declaration.
+    let vector_search = hylla_config::resolve_vector_search(&cascade)
+        .context("resolve the search.vector declaration")?;
     // The ONE production settings.db handle, opened ONCE and wired to BOTH
     // surfaces it feeds (below): the trust store (DL-1/DL-10/DL-12) every
     // GDD/edit leg consults before touching disk, AND the orch-only

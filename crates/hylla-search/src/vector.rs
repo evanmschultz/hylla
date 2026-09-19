@@ -133,6 +133,19 @@ mod tests {
         storage
             .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).unwrap())
             .expect("configure_embedding_dim");
+        let n = |v| NonZeroU32::new(v).expect("> 0");
+        storage
+            .configure_vector_index(hylla_storage_libsql::VectorIndexDeclaration::Approximate(
+                hylla_model::AnnIndexParams::new(
+                    n(200),
+                    n(70),
+                    n(24),
+                    1.2,
+                    hylla_model::NeighborCompression::Float32,
+                )
+                .expect("valid index parameters"),
+            ))
+            .expect("declare the index the approximate leg reads");
         storage.ensure_schema().await.expect("ensure_schema");
         let dyn_storage: &dyn Storage = &storage;
 

@@ -68,6 +68,21 @@ use tokio::sync::{Mutex, MutexGuard};
 
 pub use contention::WriteContention;
 
+/// Which vector index the operator declared for this corpus.
+///
+/// The ANN index costs tens of times the stored vectors and libsql maintains
+/// it on every embedding write, so it exists only where declared. A handle
+/// that never latches one leaves whatever index the corpus already has, since
+/// it has no declaration to enforce.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VectorIndexDeclaration {
+    /// No ANN index: the next schema pass drops one that exists.
+    Exact,
+    /// An ANN index built with exactly these parameters: an index built with
+    /// any others is rebuilt at the next schema pass, never served.
+    Approximate(hylla_model::AnnIndexParams),
+}
+
 /// Errors this crate's write-side operations can fail with.
 ///
 /// Mirrors [`hylla_storage::StorageError`]'s variant shapes (never
@@ -581,6 +596,25 @@ pub enum LibsqlError {
         requested: u32,
     },
 
+    /// [`LibsqlStorage::configure_vector_index`] was called again with a
+    /// DIFFERENT declaration; the index shape is shared by every clone.
+    #[error("vector index already declared as {existing:?}, cannot redeclare as {requested:?}")]
+    VectorIndexReconfigured {
+        /// The declaration already latched.
+        existing: VectorIndexDeclaration,
+        /// The conflicting declaration requested.
+        requested: VectorIndexDeclaration,
+    },
+
+    /// An approximate search reached a corpus with no ANN index: approximate
+    /// search is undeclared for it, or its declaring handle has not yet run
+    /// `ensure_schema`. Never answered by a silent exact scan.
+    #[error(
+        "approximate vector search needs the ANN index, which this corpus does not have: declare \
+         search.vector.mode = \"approximate\" with its index parameters and reopen"
+    )]
+    VectorIndexAbsent,
+
     /// Lock contention outlived the declared [`WriteContention`] budget. The
     /// write's outcome relative to its rivals is UNKNOWN, which is why this is
     /// not a `CasDrift`: drift is only reported once the gate has actually read
@@ -1010,6 +1044,9 @@ pub struct LibsqlStorage {
     /// wait and no retry, and contention is reported as
     /// [`LibsqlError::WriteContentionUndeclared`].
     pub(crate) write_contention: Arc<OnceLock<WriteContention>>,
+    /// The DECLARED vector index, shared by every clone. Unset = no index is
+    /// created and an existing one is left as found.
+    pub(crate) vector_index: Arc<OnceLock<VectorIndexDeclaration>>,
 }
 
 impl LibsqlStorage {
@@ -1032,6 +1069,7 @@ impl LibsqlStorage {
             write_gate: Arc::new(Mutex::new(())),
             embedding_dim: Arc::new(OnceLock::new()),
             write_contention: Arc::new(OnceLock::new()),
+            vector_index: Arc::new(OnceLock::new()),
         })
     }
 
@@ -1054,7 +1092,34 @@ impl LibsqlStorage {
             write_gate: Arc::new(Mutex::new(())),
             embedding_dim: Arc::new(OnceLock::new()),
             write_contention: Arc::new(OnceLock::new()),
+            vector_index: Arc::new(OnceLock::new()),
         })
+    }
+
+    /// Latches the DECLARED vector index, BEFORE
+    /// [`ensure_schema`](Self::ensure_schema) converges the corpus to it. Same
+    /// declaration again is idempotent.
+    ///
+    /// # Errors
+    /// [`LibsqlError::VectorIndexReconfigured`] for a different declaration.
+    pub fn configure_vector_index(
+        &self,
+        declared: VectorIndexDeclaration,
+    ) -> Result<(), LibsqlError> {
+        let latched = *self.vector_index.get_or_init(|| declared);
+        if latched != declared {
+            return Err(LibsqlError::VectorIndexReconfigured {
+                existing: latched,
+                requested: declared,
+            });
+        }
+        Ok(())
+    }
+
+    /// The declared vector index, or `None` when this handle declared none.
+    #[must_use]
+    pub fn vector_index(&self) -> Option<VectorIndexDeclaration> {
+        self.vector_index.get().copied()
     }
 
     /// Latches the DECLARED contention policy and sets the connection's busy

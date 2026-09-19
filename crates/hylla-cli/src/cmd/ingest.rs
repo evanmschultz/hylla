@@ -111,10 +111,12 @@ pub async fn abandon(
     let (dirs, cascade, embedding_dim) =
         common::resolve_dirs_and_embedding_dim(config_path).await?;
     let write_contention = common::resolve_write_contention(&cascade)?;
+    let vector_index = common::resolve_vector_index(&cascade)?;
     let storage = common::open_corpus_storage_at_dim(
         &dirs.corpus_db,
         embedding_dim.as_ref(),
         write_contention,
+        vector_index,
     )
     .await?;
     let artifact = ArtifactRef::new(args.artifact_id, args.branch)
@@ -336,10 +338,12 @@ pub async fn run(
         .context("read the declared language servers ingest detects")?;
     drop(settings);
     let write_contention = common::resolve_write_contention(&cascade)?;
+    let vector_index = common::resolve_vector_index(&cascade)?;
     let storage = common::open_corpus_storage_at_dim(
         &dirs.corpus_db,
         embedding_dim.as_ref(),
         write_contention,
+        vector_index,
     )
     .await?;
     let artifact = ArtifactRef::new(args.artifact_id, args.branch)
@@ -846,10 +850,13 @@ mod tests {
                 );
         let write_contention =
             common::resolve_write_contention(&cascade).expect("declared contention policy");
+        let vector_index =
+            common::resolve_vector_index(&cascade).expect("declared search.vector index");
         common::open_corpus_storage_at_dim(
             &dirs.corpus_db,
             embedding_dim.as_ref(),
             write_contention,
+            vector_index,
         )
         .await
         .expect("reopen the corpus the run under test owned")

@@ -575,7 +575,7 @@ impl HyllaServer {
     pub fn with_vector_search(mut self, declared: hylla_config::VectorSearchDeclaration) -> Self {
         self.vector_search = match declared {
             hylla_config::VectorSearchDeclaration::Exact => hylla_model::VectorSearchMode::Exact,
-            hylla_config::VectorSearchDeclaration::Approximate { candidates } => {
+            hylla_config::VectorSearchDeclaration::Approximate { candidates, .. } => {
                 hylla_model::VectorSearchMode::Approximate { candidates }
             }
         };
