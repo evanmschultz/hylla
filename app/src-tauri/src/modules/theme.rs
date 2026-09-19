@@ -23,7 +23,7 @@ use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tempfile::Builder as TempFileBuilder;
 
 const SCHEMA_VERSION: u32 = 1;
@@ -1628,9 +1628,11 @@ fn snapshot_locked(paths: &AuthorityPaths) -> Result<ThemeAuthoritySnapshot, Str
     })
 }
 
+// Both authority commands are runtime-generic: the remote dispatcher calls them
+// under whatever runtime hosts it, including the mock one in tests.
 #[tauri::command]
-pub async fn theme_authority_snapshot(
-    app: AppHandle,
+pub async fn theme_authority_snapshot<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, ThemeAuthorityState>,
 ) -> Result<ThemeAuthoritySnapshot, String> {
     let process_lock = Arc::clone(&state.process_lock);
@@ -1650,8 +1652,8 @@ pub async fn theme_authority_snapshot(
 
 /// Applies one durable CAS mutation and reports event delivery independently.
 #[tauri::command]
-pub async fn theme_authority_mutate(
-    app: AppHandle,
+pub async fn theme_authority_mutate<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, ThemeAuthorityState>,
     mut request: ThemeMutationRequest,
 ) -> Result<ThemeMutationResponse, String> {
