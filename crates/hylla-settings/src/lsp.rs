@@ -1,22 +1,28 @@
 //! The `lsp_servers` repo: the BYO Language Server registry (UNIT L1, DL-60
 //! fork 7 — settings.db is the ratified home).
 //!
-//! WHY it exists: the GDD-IDE stack (hover/goto/format/lint) launches a real
-//! language server per language, but Hylla ships NO defaults — different users
-//! run `rust-analyzer` vs a fork, `pyright` vs `pylsp`, custom flags, custom
-//! workspace-root sentinels. Each `(language)` maps to a launch [`LspServer`]:
-//! `command`, its `args`, and optional `root_markers` (workspace-root sentinel
-//! filenames like `Cargo.toml`; `None` = the L2 gate falls back to its own
-//! anchor).
+//! WHY it exists: code ingest builds cross-file edges from a real language
+//! server, and the GDD-IDE stack (hover/goto/format/lint) launches one too.
+//! Which server a language uses is a user DECLARATION — `rust-analyzer` vs a
+//! fork, `basedpyright` vs `pyright`, custom flags, custom workspace-root
+//! sentinels. Hylla ships SEEDED, EDITABLE defaults
+//! ([`SettingsDb::seed_default_lsp_servers`], data in `seed/lsp_servers.json`),
+//! never a compiled table: a seeded row is an ordinary row the user may edit or
+//! remove, and re-seeding never overwrites one.
 //!
-//! BYO-ONLY, fail-loud: an unregistered language is a typed
-//! [`SettingsError::LspNotRegistered`] from [`SettingsDb::lsp_get`], NEVER a
-//! silent built-in fallback — the L2 gate (next unit) branches on that variant
-//! to refuse or prompt. Keyed by `language` (PK), so [`SettingsDb::lsp_set`] is
-//! an upsert. Mirrors the [`crate::trust`] repo idiom
-//! (`set`/`remove`/`list`/`get`).
+//! Each `(language)` maps to an [`LspDeclaration`]: ORDERED candidates (the
+//! primary is `command`/`args`/`install_hint`, the rest `fallbacks`), each with
+//! the install hint a missing-server error points the user at, plus optional
+//! `root_markers` (`None` = the gate falls back to its own anchor).
+//! [`LspServer`] is the primary-candidate view older surfaces write through.
+//!
+//! Fail-loud: an unregistered language is a typed
+//! [`SettingsError::LspNotRegistered`], NEVER a silent built-in fallback — a
+//! compiled fallback would be a declaration the user cannot see or edit.
 
 use libsql::{Row, Value};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing};
@@ -45,9 +51,250 @@ pub struct LspServer {
     pub root_markers: Option<Vec<String>>,
 }
 
+/// One way to launch a language server, and how to install it when absent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LspCandidate {
+    /// Executable, looked up on `PATH` or absolute; stored verbatim.
+    pub command: String,
+    /// Launch arguments, in order.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// The command a user runs to install this server. `None` = the declarer
+    /// gave none, so an error can say only that the server is missing.
+    #[serde(default)]
+    pub install_hint: Option<String>,
+}
+
+/// A validated [`LspDeclaration`] could not be built.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum InvalidLspDeclaration {
+    /// The language key was empty.
+    #[error("lsp declaration has an empty language")]
+    EmptyLanguage,
+    /// No candidate server was declared; nothing could ever launch.
+    #[error("lsp declaration for `{language}` declares no candidate server")]
+    NoCandidates { language: String },
+    /// Candidate `position` (0 = primary) has an empty command.
+    #[error("lsp declaration for `{language}`: candidate {position} has an empty command")]
+    EmptyCommand { language: String, position: usize },
+    /// Candidate `position` declares an install hint that is empty; absence is
+    /// spelled `None`, so an empty string can only be a mistake.
+    #[error("lsp declaration for `{language}`: candidate {position} has an empty install hint")]
+    EmptyInstallHint { language: String, position: usize },
+}
+
+/// A language's full server declaration: ordered candidates, tried first to
+/// last, plus optional workspace-root sentinels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspDeclaration {
+    language: String,
+    candidates: Vec<LspCandidate>,
+    root_markers: Option<Vec<String>>,
+}
+
+impl LspDeclaration {
+    /// Validates and builds a declaration; `language` is canonicalized to
+    /// ASCII-lowercase exactly as [`SettingsDb::lsp_set`] keys it.
+    ///
+    /// # Errors
+    /// [`InvalidLspDeclaration`] for an empty language, no candidates, an empty
+    /// command, or an empty install hint.
+    pub fn new(
+        language: &str,
+        candidates: Vec<LspCandidate>,
+        root_markers: Option<Vec<String>>,
+    ) -> Result<Self, InvalidLspDeclaration> {
+        let language = language.to_ascii_lowercase();
+        if language.is_empty() {
+            return Err(InvalidLspDeclaration::EmptyLanguage);
+        }
+        if candidates.is_empty() {
+            return Err(InvalidLspDeclaration::NoCandidates { language });
+        }
+        for (position, c) in candidates.iter().enumerate() {
+            if c.command.is_empty() {
+                return Err(InvalidLspDeclaration::EmptyCommand { language, position });
+            }
+            if c.install_hint.as_deref() == Some("") {
+                return Err(InvalidLspDeclaration::EmptyInstallHint { language, position });
+            }
+        }
+        Ok(Self {
+            language,
+            candidates,
+            root_markers,
+        })
+    }
+
+    /// Canonical lowercase language key.
+    pub fn language(&self) -> &str {
+        &self.language
+    }
+
+    /// Every candidate, in the declared try order; never empty.
+    pub fn candidates(&self) -> &[LspCandidate] {
+        &self.candidates
+    }
+
+    /// Workspace-root sentinels, `None` when unspecified.
+    pub fn root_markers(&self) -> Option<&[String]> {
+        self.root_markers.as_deref()
+    }
+}
+
+/// The shipped defaults as data, so the declaration a user sees and edits is
+/// the same bytes a reviewer reads — nothing about a server is compiled logic.
+const SEED_LSP_SERVERS: &str = include_str!("../seed/lsp_servers.json");
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedLsp {
+    language: String,
+    candidates: Vec<LspCandidate>,
+    #[serde(default)]
+    root_markers: Option<Vec<String>>,
+}
+
+/// Parses and validates the shipped seed; a malformed seed is a build defect
+/// surfaced as a typed error, never a partially applied seed.
+fn seed_declarations() -> Result<Vec<LspDeclaration>, SettingsError> {
+    let seeds: Vec<SeedLsp> = serde_json::from_str(SEED_LSP_SERVERS)?;
+    seeds
+        .into_iter()
+        .map(|s| {
+            LspDeclaration::new(&s.language, s.candidates, s.root_markers)
+                .map_err(|e| SettingsError::CorruptRow(format!("shipped lsp seed: {e}")))
+        })
+        .collect()
+}
+
+/// Binds a declaration's columns in `(language, command, args, root_markers,
+/// install_hint, fallbacks, updated_at)` order.
+fn declaration_params(decl: &LspDeclaration, now: String) -> Result<Vec<Value>, SettingsError> {
+    let (primary, rest) = decl
+        .candidates
+        .split_first()
+        .expect("LspDeclaration::new refuses an empty candidate list");
+    let root_markers = match &decl.root_markers {
+        Some(m) => Value::Text(serde_json::to_string(m)?),
+        None => Value::Null,
+    };
+    Ok(vec![
+        Value::Text(decl.language.clone()),
+        Value::Text(primary.command.clone()),
+        Value::Text(serde_json::to_string(&primary.args)?),
+        root_markers,
+        primary
+            .install_hint
+            .clone()
+            .map_or(Value::Null, Value::Text),
+        Value::Text(serde_json::to_string(rest)?),
+        Value::Text(now),
+    ])
+}
+
+const DECLARATION_COLUMNS: &str =
+    "language, command, args, root_markers, install_hint, fallbacks, updated_at";
+
 impl SettingsDb {
+    /// Registers (upsert on `language`) a full declaration: primary plus
+    /// ordered fallbacks, each with its install hint.
+    ///
+    /// # Errors
+    /// JSON-serialization, timestamp, or driver failures.
+    pub async fn lsp_declare(&self, decl: &LspDeclaration) -> Result<(), SettingsError> {
+        let params = declaration_params(decl, util::now_rfc3339()?)?;
+        let sql = format!(
+            "INSERT INTO lsp_servers ({DECLARATION_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(language) DO UPDATE SET
+                command = excluded.command, args = excluded.args,
+                root_markers = excluded.root_markers,
+                install_hint = excluded.install_hint, fallbacks = excluded.fallbacks,
+                updated_at = excluded.updated_at"
+        );
+        execute_with_lock_retry(
+            || self.conn().execute(&sql, params.clone()),
+            |_| std::future::ready(()),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Writes every shipped server declaration that is ABSENT, leaving any
+    /// existing row — shipped or user-edited — byte-identical, so re-seeding
+    /// can never revert a user's edit. Returns the count inserted.
+    ///
+    /// # Errors
+    /// A malformed shipped seed ([`SettingsError::CorruptRow`] /
+    /// [`SettingsError::Json`]), timestamp, or driver failures.
+    pub async fn seed_default_lsp_servers(&self) -> Result<usize, SettingsError> {
+        let now = util::now_rfc3339()?;
+        let sql = format!(
+            "INSERT INTO lsp_servers ({DECLARATION_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(language) DO NOTHING"
+        );
+        let mut inserted = 0usize;
+        for decl in seed_declarations()? {
+            let params = declaration_params(&decl, now.clone())?;
+            let affected = execute_with_lock_retry(
+                || self.conn().execute(&sql, params.clone()),
+                |_| std::future::ready(()),
+            )
+            .await?;
+            inserted += usize::try_from(affected).unwrap_or(0);
+        }
+        Ok(inserted)
+    }
+
+    /// Fetches the full declaration for `language`.
+    ///
+    /// # Errors
+    /// [`SettingsError::LspNotRegistered`] if unregistered;
+    /// [`SettingsError::CorruptRow`] for a stored row no declaration admits;
+    /// reconstruction or driver failures otherwise.
+    pub async fn lsp_declaration(&self, language: &str) -> Result<LspDeclaration, SettingsError> {
+        let key = language.to_ascii_lowercase();
+        let mut rows = self
+            .conn()
+            .query(
+                "SELECT language, command, args, root_markers, install_hint, fallbacks \
+                 FROM lsp_servers WHERE language = ?1",
+                [Value::Text(key.clone())],
+            )
+            .await?;
+        match rows.next().await? {
+            Some(row) => row_to_declaration(&row),
+            None => Err(SettingsError::LspNotRegistered { language: key }),
+        }
+    }
+
+    /// Lists full declarations ordered by `language` (drain /
+    /// reported-truncation per SPEC §1.1.22).
+    ///
+    /// # Errors
+    /// Reconstruction or driver failures.
+    pub async fn lsp_declarations(
+        &self,
+        limit: Option<usize>,
+    ) -> Result<Listing<LspDeclaration>, SettingsError> {
+        util::list_drained(
+            self.conn(),
+            "SELECT language, command, args, root_markers, install_hint, fallbacks \
+             FROM lsp_servers ORDER BY language",
+            limit,
+            row_to_declaration,
+        )
+        .await
+    }
+
     /// Registers (upsert on `language`) the launch config for a language,
     /// stamping `updated_at = now()`.
+    ///
+    /// REPLACES the whole declaration with this single server: any stored
+    /// install hint and fallbacks are cleared, because they described a
+    /// different server and would point a user at the wrong install. Use
+    /// [`SettingsDb::lsp_declare`] to keep candidates and hints.
     ///
     /// ARRAY-SHAPE INVARIANT: the `Vec<String>` typed boundary IS the
     /// parse-boundary validation — `serde_json::to_string(&Vec<String>)`
@@ -90,6 +337,7 @@ impl SettingsDb {
                  ON CONFLICT(language) DO UPDATE SET
                     command = excluded.command, args = excluded.args,
                     root_markers = excluded.root_markers,
+                    install_hint = NULL, fallbacks = '[]',
                     updated_at = excluded.updated_at",
                     params.clone(),
                 )
@@ -140,8 +388,8 @@ impl SettingsDb {
     }
 
     /// Fetches the registration for `language`, or fails loud with
-    /// [`SettingsError::LspNotRegistered`] — BYO-ONLY, NEVER a silent default
-    /// (the L2 gate branches on the typed miss).
+    /// [`SettingsError::LspNotRegistered`] — NEVER a silent default (the L2
+    /// gate branches on the typed miss).
     ///
     /// # Errors
     /// [`SettingsError::LspNotRegistered`] if unregistered; reconstruction or
@@ -183,10 +431,168 @@ fn row_to_lsp(row: &Row) -> Result<LspServer, SettingsError> {
     })
 }
 
+/// Reconstructs an [`LspDeclaration`] from a `(language, command, args,
+/// root_markers, install_hint, fallbacks)` row. A row no declaration admits —
+/// e.g. an empty command written by a raw insert — is [`SettingsError::CorruptRow`],
+/// never a launchable value.
+fn row_to_declaration(row: &Row) -> Result<LspDeclaration, SettingsError> {
+    let server = row_to_lsp(row)?;
+    let install_hint: Option<String> = row.get(4)?;
+    let fallbacks_json: String = row.get(5)?;
+    let fallbacks: Vec<LspCandidate> = serde_json::from_str(&fallbacks_json)?;
+    let mut candidates = Vec::with_capacity(1 + fallbacks.len());
+    candidates.push(LspCandidate {
+        command: server.command,
+        args: server.args,
+        install_hint,
+    });
+    candidates.extend(fallbacks);
+    LspDeclaration::new(&server.language, candidates, server.root_markers)
+        .map_err(|e| SettingsError::CorruptRow(format!("lsp_servers row: {e}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::util::PREALLOC_CAP;
+
+    const CODE_LANGUAGES: [&str; 6] = ["go", "javascript", "python", "rust", "tsx", "typescript"];
+
+    /// A freshly seeded settings.db declares every code language with a
+    /// non-empty command and install hint on every candidate.
+    #[tokio::test]
+    async fn each_code_language_declares_command_and_install_hint() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        assert_eq!(
+            db.seed_default_lsp_servers().await.expect("seed"),
+            CODE_LANGUAGES.len()
+        );
+        let listing = db.lsp_declarations(None).await.expect("list");
+        let langs: Vec<&str> = listing.items.iter().map(LspDeclaration::language).collect();
+        assert_eq!(langs, CODE_LANGUAGES);
+        for decl in &listing.items {
+            assert!(!decl.candidates().is_empty(), "{}", decl.language());
+            for c in decl.candidates() {
+                assert!(!c.command.is_empty(), "{} empty command", decl.language());
+                assert!(
+                    c.install_hint.as_deref().is_some_and(|h| !h.is_empty()),
+                    "{} `{}` has no install hint",
+                    decl.language(),
+                    c.command
+                );
+            }
+        }
+        let python = db.lsp_declaration("python").await.expect("python");
+        let python: Vec<&str> = python
+            .candidates()
+            .iter()
+            .map(|c| c.command.as_str())
+            .collect();
+        assert_eq!(python, ["basedpyright-langserver", "pyright-langserver"]);
+    }
+
+    /// Re-seeding inserts nothing and leaves a user-edited row byte-identical;
+    /// a removed language is re-offered by the seed.
+    #[tokio::test]
+    async fn edited_row_survives_reseed() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        let edited = LspDeclaration::new(
+            "rust",
+            vec![LspCandidate {
+                command: "/opt/ra-fork".into(),
+                args: vec!["--log".into()],
+                install_hint: Some("build ra-fork".into()),
+            }],
+            Some(vec!["Cargo.toml".into()]),
+        )
+        .expect("valid");
+        db.lsp_declare(&edited).await.expect("edit");
+        assert_eq!(db.seed_default_lsp_servers().await.expect("re-seed"), 0);
+        assert_eq!(db.lsp_declaration("rust").await.expect("get"), edited);
+    }
+
+    /// The primary-candidate view reads a seeded row; `lsp_set` replaces the
+    /// whole declaration, clearing the hint and fallbacks it no longer owns.
+    #[tokio::test]
+    async fn lsp_set_over_a_declaration_clears_hint_and_fallbacks() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        assert_eq!(
+            db.lsp_get("python").await.expect("get").command,
+            "basedpyright-langserver"
+        );
+        db.lsp_set(&LspServer {
+            language: "python".into(),
+            command: "pylsp".into(),
+            args: vec![],
+            root_markers: None,
+        })
+        .await
+        .expect("set");
+        let decl = db.lsp_declaration("python").await.expect("decl");
+        assert_eq!(
+            decl.candidates(),
+            [LspCandidate {
+                command: "pylsp".into(),
+                args: vec![],
+                install_hint: None,
+            }]
+        );
+    }
+
+    /// A declaration no server could launch from is refused at construction.
+    #[test]
+    fn invalid_declarations_are_refused() {
+        let c = |cmd: &str, hint: Option<&str>| LspCandidate {
+            command: cmd.into(),
+            args: vec![],
+            install_hint: hint.map(Into::into),
+        };
+        assert_eq!(
+            LspDeclaration::new("", vec![c("x", None)], None),
+            Err(InvalidLspDeclaration::EmptyLanguage)
+        );
+        assert_eq!(
+            LspDeclaration::new("Go", vec![], None),
+            Err(InvalidLspDeclaration::NoCandidates {
+                language: "go".into()
+            })
+        );
+        assert_eq!(
+            LspDeclaration::new("go", vec![c("gopls", None), c("", None)], None),
+            Err(InvalidLspDeclaration::EmptyCommand {
+                language: "go".into(),
+                position: 1
+            })
+        );
+        assert_eq!(
+            LspDeclaration::new("go", vec![c("gopls", Some(""))], None),
+            Err(InvalidLspDeclaration::EmptyInstallHint {
+                language: "go".into(),
+                position: 0
+            })
+        );
+    }
+
+    /// A stored row with an empty command reads as a corrupt row, never as a
+    /// launchable declaration.
+    #[tokio::test]
+    async fn empty_command_row_reads_as_corrupt() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.conn()
+            .execute(
+                "INSERT INTO lsp_servers (language, command, args, root_markers, updated_at)
+                 VALUES ('go', '', '[]', NULL, 'now')",
+                (),
+            )
+            .await
+            .expect("raw insert");
+        assert!(matches!(
+            db.lsp_declaration("go").await,
+            Err(SettingsError::CorruptRow(_))
+        ));
+    }
 
     /// Round-trip: set then get returns the exact record, including `args` and
     /// `Some(root_markers)`.

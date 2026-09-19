@@ -26,6 +26,7 @@ pub mod scope;
 pub mod search_types;
 pub mod slug;
 pub mod snapshot;
+pub mod unit_rules;
 
 pub use artifact::ArtifactRef;
 pub use blob::{BlobError, BlobRef};
@@ -50,6 +51,7 @@ pub use scope::{EvictIdBounds, Scope, corpus_concept_namespace, evict_id_bounds}
 pub use search_types::{SearchHit, SearchQuery};
 pub use slug::{SlugDeduper, derive_slug};
 pub use snapshot::{Snapshot, SnapshotWindow};
+pub use unit_rules::{UnitClass, UnitRuleError, UnitRules};
 
 use thiserror::Error;
 

@@ -1,0 +1,227 @@
+{
+  "go": {
+    "unit": [
+      "function_declaration",
+      "method_declaration",
+      "method_elem",
+      "type_declaration"
+    ],
+    "container": [],
+    "graph_only": [
+      "const_declaration",
+      "field_declaration",
+      "import_declaration",
+      "short_var_declaration",
+      "var_declaration",
+      "allocation",
+      "resource_acquisition",
+      "resource_release",
+      "early_return",
+      "panic",
+      "defer",
+      "spawn",
+      "lock_acquire",
+      "lock_release"
+    ]
+  },
+  "javascript": {
+    "unit": [
+      "arrow_function",
+      "class_static_block",
+      "function_declaration",
+      "function_expression",
+      "generator_function",
+      "generator_function_declaration",
+      "method_definition"
+    ],
+    "container": [
+      "class",
+      "class_declaration"
+    ],
+    "graph_only": [
+      "class_body",
+      "class_heritage",
+      "field_definition",
+      "jsx_namespace_name",
+      "lexical_declaration",
+      "namespace_export",
+      "namespace_import",
+      "using_declaration",
+      "variable_declaration",
+      "allocation",
+      "resource_acquisition",
+      "resource_release",
+      "early_return",
+      "panic",
+      "defer",
+      "spawn",
+      "lock_acquire",
+      "lock_release"
+    ]
+  },
+  "python": {
+    "unit": [
+      "function_definition"
+    ],
+    "container": [
+      "class_definition",
+      "module"
+    ],
+    "graph_only": [
+      "class_pattern",
+      "decorated_definition",
+      "with_item",
+      "allocation",
+      "resource_acquisition",
+      "resource_release",
+      "early_return",
+      "panic",
+      "defer",
+      "spawn",
+      "lock_acquire",
+      "lock_release"
+    ]
+  },
+  "rust": {
+    "unit": [
+      "const_item",
+      "enum_item",
+      "function_item",
+      "function_signature_item",
+      "macro_definition",
+      "static_item",
+      "struct_item",
+      "type_item",
+      "union_item"
+    ],
+    "container": [
+      "foreign_mod_item",
+      "impl_item",
+      "mod_item",
+      "trait_item"
+    ],
+    "graph_only": [
+      "attribute_item",
+      "enum_variant",
+      "extern_crate_declaration",
+      "field_declaration",
+      "function_modifiers",
+      "generic_function",
+      "higher_ranked_trait_bound",
+      "inner_attribute_item",
+      "let_declaration",
+      "removed_trait_bound",
+      "struct_expression",
+      "struct_pattern",
+      "trait_bounds",
+      "tuple_struct_pattern",
+      "use_declaration",
+      "allocation",
+      "resource_acquisition",
+      "resource_release",
+      "early_return",
+      "panic",
+      "defer",
+      "spawn",
+      "lock_acquire",
+      "lock_release"
+    ]
+  },
+  "tsx": {
+    "unit": [
+      "abstract_method_signature",
+      "arrow_function",
+      "class_static_block",
+      "construct_signature",
+      "enum_declaration",
+      "function_declaration",
+      "function_expression",
+      "function_signature",
+      "generator_function",
+      "generator_function_declaration",
+      "method_definition",
+      "method_signature",
+      "type_alias_declaration"
+    ],
+    "container": [
+      "abstract_class_declaration",
+      "class",
+      "class_declaration",
+      "interface_declaration",
+      "internal_module",
+      "module"
+    ],
+    "graph_only": [
+      "ambient_declaration",
+      "class_body",
+      "class_heritage",
+      "enum_assignment",
+      "enum_body",
+      "implements_clause",
+      "interface_body",
+      "jsx_namespace_name",
+      "lexical_declaration",
+      "namespace_export",
+      "namespace_import",
+      "public_field_definition",
+      "variable_declaration",
+      "allocation",
+      "resource_acquisition",
+      "resource_release",
+      "early_return",
+      "panic",
+      "defer",
+      "spawn",
+      "lock_acquire",
+      "lock_release"
+    ]
+  },
+  "typescript": {
+    "unit": [
+      "abstract_method_signature",
+      "arrow_function",
+      "class_static_block",
+      "construct_signature",
+      "enum_declaration",
+      "function_declaration",
+      "function_expression",
+      "function_signature",
+      "generator_function",
+      "generator_function_declaration",
+      "method_definition",
+      "method_signature",
+      "type_alias_declaration"
+    ],
+    "container": [
+      "abstract_class_declaration",
+      "class",
+      "class_declaration",
+      "interface_declaration",
+      "internal_module",
+      "module"
+    ],
+    "graph_only": [
+      "ambient_declaration",
+      "class_body",
+      "class_heritage",
+      "enum_assignment",
+      "enum_body",
+      "implements_clause",
+      "interface_body",
+      "lexical_declaration",
+      "namespace_export",
+      "namespace_import",
+      "public_field_definition",
+      "variable_declaration",
+      "allocation",
+      "resource_acquisition",
+      "resource_release",
+      "early_return",
+      "panic",
+      "defer",
+      "spawn",
+      "lock_acquire",
+      "lock_release"
+    ]
+  }
+}

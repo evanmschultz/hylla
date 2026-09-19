@@ -1,0 +1,67 @@
+[
+  {
+    "language": "go",
+    "candidates": [
+      {
+        "command": "gopls",
+        "args": [],
+        "install_hint": "go install golang.org/x/tools/gopls@latest"
+      }
+    ]
+  },
+  {
+    "language": "javascript",
+    "candidates": [
+      {
+        "command": "typescript-language-server",
+        "args": ["--stdio"],
+        "install_hint": "npm install -g typescript-language-server typescript"
+      }
+    ]
+  },
+  {
+    "language": "python",
+    "candidates": [
+      {
+        "command": "basedpyright-langserver",
+        "args": ["--stdio"],
+        "install_hint": "uv tool install basedpyright"
+      },
+      {
+        "command": "pyright-langserver",
+        "args": ["--stdio"],
+        "install_hint": "npm install -g pyright"
+      }
+    ]
+  },
+  {
+    "language": "rust",
+    "candidates": [
+      {
+        "command": "rust-analyzer",
+        "args": [],
+        "install_hint": "rustup component add rust-analyzer"
+      }
+    ]
+  },
+  {
+    "language": "tsx",
+    "candidates": [
+      {
+        "command": "typescript-language-server",
+        "args": ["--stdio"],
+        "install_hint": "npm install -g typescript-language-server typescript"
+      }
+    ]
+  },
+  {
+    "language": "typescript",
+    "candidates": [
+      {
+        "command": "typescript-language-server",
+        "args": ["--stdio"],
+        "install_hint": "npm install -g typescript-language-server typescript"
+      }
+    ]
+  }
+]
