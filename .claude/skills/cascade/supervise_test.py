@@ -6,10 +6,19 @@ and "two mutators not serialized" are what keep this honest.
 
     python3 -B .claude/skills/cascade/supervise_test.py
 """
-import pathlib, sys
+import atexit, os, pathlib, shutil, sys, tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from supervise import suite_crates, mutated_crates, crate_conflict, ALL_CRATES, Job  # noqa: E402
+import reap as reap_mod  # noqa: E402
+
+# Copies, job temp dirs and the gate dir resolve under the declared scratch root: a throwaway,
+# initialised one here, so no case reads or writes the machine's real scratch.
+_SCRATCH_BOX = tempfile.mkdtemp(prefix="supervise-test-scratch-")
+atexit.register(shutil.rmtree, _SCRATCH_BOX, True)
+os.environ[reap_mod.SCRATCH_VAR] = _SCRATCH_BOX
+os.environ.pop(reap_mod.REQUIRE_MOUNT_VAR, None)
+reap_mod.init_root(_SCRATCH_BOX)
 
 
 class FakeProc:
@@ -329,6 +338,22 @@ _env = supervise.claude_env("claude-fable-5-1", base={"ANTHROPIC_API_KEY": "k", 
 checks.append(("claude env strips the API key and pins the helper model to the run's model",
                "ANTHROPIC_API_KEY" not in _env and _env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "claude-fable-5-1"
                and _env["ANTHROPIC_SMALL_FAST_MODEL"] == "claude-fable-5-1"))
+checks.append(("claude env pins CARGO_TARGET_DIR to the standing gate dir under the declared scratch root",
+               _env["CARGO_TARGET_DIR"] == os.path.join(os.path.realpath(_SCRATCH_BOX), "hylla-gate")
+               and supervise.claude_env("m", base={"CASCADE_GATE_DIR": "/g"})["CARGO_TARGET_DIR"] == "/g"))
+with tempfile.TemporaryDirectory() as _unmarked:
+    _saved_root = os.environ[reap_mod.SCRATCH_VAR]
+    os.environ[reap_mod.SCRATCH_VAR] = _unmarked
+    try:
+        try:
+            supervise.supervise([_unmarked], _unmarked, os.path.join(_unmarked, "s.json"), 1, set(), True, 1)
+            _code = None
+        except SystemExit as e:
+            _code = e.code
+    finally:
+        os.environ[reap_mod.SCRATCH_VAR] = _saved_root
+    checks.append(("the supervisor refuses an unmarked scratch root before starting anything",
+                   _code == 2 and not os.path.exists(os.path.join(_unmarked, "s.json"))))
 
 # A HEADLESS CLAUDE LOG YIELDS ITS REPORT THE SAME WAY A CODEX CAPTURE DOES.
 with tempfile.TemporaryDirectory() as _t:

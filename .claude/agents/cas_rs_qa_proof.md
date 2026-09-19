@@ -38,7 +38,8 @@ commands, verdict tokens. No filler, no restating, no hedging.
   each changed symbol → criterion. Out-of-scope shipped code = finding.
 - **Named tests green FOR REAL.** Re-run ONLY the node's `validation_plan` tests
   (`cargo nextest run -p <crate> -E <filter>`), pinning
-  `CARGO_TARGET_DIR=/private/tmp/hylla-gate`. **Paste actual output.** An unrun test is unverified,
+  `CARGO_TARGET_DIR=<scratch root>/hylla-gate` (`python3 -B .claude/skills/cascade/reap.py where`
+  prints it). **Paste actual output.** An unrun test is unverified,
   and unverified is not a pass. `cargo check` exit 0 says nothing about a trait-default runtime
   failure.
 - **RE-RUN THE BUILDER'S OWN LINT CLAIM, SCOPED.** `cargo fmt -p <crate> -- --check` and

@@ -560,7 +560,9 @@ superseded; `xtask/src/doc_foundation.rs`), `size`, `env-guard`, `test-doubles-g
 ```bash
 set -o pipefail
 export PATH="/Users/evanschultz/.cargo/bin:$PATH"
-export GATE_TARGET=/private/tmp/hylla-gate   # STANDING + REUSED. Never mktemp -d — DL-167.
+# The declared, initialised scratch root (DL-350 item 1); refuses loudly when undeclared.
+GATE_ROOT="$(python3 -B .claude/skills/cascade/reap.py root)" || exit 1
+export GATE_TARGET="$GATE_ROOT/hylla-gate"   # STANDING + REUSED. Never mktemp -d — DL-167.
 # CARGO_INCREMENTAL=0: a gate dir runs full-workspace suites where almost nothing is reused, so
 # incremental is pure cache cost here. Worth ~22 GB; see §11.
 export CARGO_INCREMENTAL=0
@@ -607,9 +609,9 @@ step foundation env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask foundation
 if [ "${GATE_BLIND_SURFACES:-1}" = 1 ]; then
   # `check` COMPILES test targets and never RUNS them: a green check over a red
   # suite is measured, so the run is what counts here.
-  step tauri-check env CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check \
+  step tauri-check env CARGO_TARGET_DIR="$GATE_ROOT/hylla-gate-tauri" cargo check \
     --manifest-path app/src-tauri/Cargo.toml --all-targets
-  step tauri-test  env CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run \
+  step tauri-test  env CARGO_TARGET_DIR="$GATE_ROOT/hylla-gate-tauri" cargo nextest run \
     --manifest-path app/src-tauri/Cargo.toml --no-fail-fast
   # The src project has no runtime consumer, so it is checked here by name (DL-335);
   # `test:e2e` below checks only the e2e project.
@@ -1195,14 +1197,14 @@ Normative detail: `SPEC.md`. Process: `docs/CASCADE_METHODOLOGY.md`.
 - Local nextest discovery/loader stall = old target-directory state (HK8/DL-100). Signature:
   `target/debug/deps` at `nlink=65535`, `size_bytes=28390560`; `hylla-* --list` children stuck
   at macOS `_dyld_start` after compilation. Fix: run against the ONE STABLE gate target dir
-  `/private/tmp/hylla-gate` — **REUSED, never `mktemp -d` (DL-167)**: a fresh `CARGO_TARGET_DIR` per
+  `<scratch root>/hylla-gate` (`reap.py where`) — **REUSED, never `mktemp -d` (DL-167)**: a fresh `CARGO_TARGET_DIR` per
   run orphans dirs until the volume fills and `git` breaks mid-commit. Cargo never GCs a
   target dir (rust-lang/cargo#13136, open), so only a human reclaims them; reuse is safe because
   `.cargo-lock` blocks concurrent Cargo rather than corrupting state. Mint a throwaway dir ONLY to
   diagnose an HK8 recurrence, and delete it that session. NEVER delete/rotate the old
   `<workspace>/target` cache without explicit approval.
 - **THE GATE DIRS ARE STANDING AND REUSED — there are exactly TWO, and churning them recreates DL-167
-  inverted.** `/private/tmp/hylla-gate` (workspace) and `/private/tmp/hylla-gate-tauri` (the `app/`
+  inverted.** `<scratch root>/hylla-gate` (workspace) and `<scratch root>/hylla-gate-tauri` (the `app/`
   gate — needed because `app/` is workspace-EXCLUDED, DL-168). **Never `mktemp -d`; never rotate
   these.** Mint a third ONLY to diagnose an HK8 recurrence, and delete it that session.
   Reuse bounds dir COUNT, not SIZE — **watch the size with `cargo xtask reclaim`.**

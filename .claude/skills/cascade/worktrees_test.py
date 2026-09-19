@@ -16,10 +16,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import worktrees as wt  # noqa: E402
 
 # Every scratch root lives in BOX, and reap refuses any root or delete outside it: a create that
-# forgets its scratch root fails loud rather than sweeping the real /private/tmp.
+# forgets its scratch root fails loud rather than sweeping the real scratch volume.
 BOX = tempfile.mkdtemp(dir="/private/tmp", prefix="wt-test-box-")
 atexit.register(shutil.rmtree, BOX, True)
 os.environ[wt.reap.CONFINE_VAR] = BOX
+for _v in (wt.reap.SESSION_ROOT_VAR, wt.reap.REQUIRE_MOUNT_VAR):
+    os.environ.pop(_v, None)
 
 checks = []
 
@@ -58,11 +60,31 @@ def mkdirs(*paths):
         os.makedirs(os.path.join(p, "debug"), exist_ok=True)
 
 
-# The scratch root must sit under /private/tmp (reap refuses any other), so it is a fresh dir in BOX.
+# The declared scratch root is a fresh dir in BOX (reap refuses any root outside the declared one).
 with tempfile.TemporaryDirectory() as tmp, \
         tempfile.TemporaryDirectory(dir=BOX, prefix="wt-test-") as scratch:
     repo = fresh_repo(tmp)
-    wt.reap.TMP_ROOT = scratch
+
+    # SCRATCH ROOT: undeclared refuses before any git write, naming the variable
+    os.environ.pop(wt.reap.SCRATCH_VAR, None)
+    _, err = attempt(lambda: wt.create(repo, "noroot", env={wt.reap.MIN_FREE_VAR: "0"}))
+    check("create refuses when the scratch root is undeclared, naming the variable",
+          isinstance(err, wt.WorktreeError) and wt.reap.SCRATCH_VAR in str(err)
+          and git(repo, "branch", "--list", "cas/noroot").strip() == "", repr(err))
+    os.environ[wt.reap.SCRATCH_VAR] = scratch
+    os.environ[wt.reap.REQUIRE_MOUNT_VAR] = "1"
+    try:
+        _, err = attempt(lambda: wt.create(repo, "unmounted", env={wt.reap.MIN_FREE_VAR: "0"}))
+    finally:
+        os.environ.pop(wt.reap.REQUIRE_MOUNT_VAR)
+    check("create refuses a scratch root that is not a mounted volume when the mount is required",
+          isinstance(err, wt.WorktreeError) and wt.reap.REQUIRE_MOUNT_VAR in str(err)
+          and git(repo, "branch", "--list", "cas/unmounted").strip() == "", repr(err))
+    _, err = attempt(lambda: wt.create(repo, "unmarked", env={wt.reap.MIN_FREE_VAR: "0"}))
+    check("create refuses a declared root with no init-root marker, before any git write",
+          isinstance(err, wt.WorktreeError) and wt.reap.MARKER in str(err)
+          and git(repo, "branch", "--list", "cas/unmarked").strip() == "", repr(err))
+    wt.reap.init_root(scratch)
 
     # DISK GUARD: runs before any git write
     os.environ.pop(wt.reap.MIN_FREE_VAR, None)
@@ -154,27 +176,34 @@ with tempfile.TemporaryDirectory() as tmp, \
     check("every automatic sweep ran on the test's own scratch root, never the default",
           sweeps and all(s.get("root") == scratch for s in sweeps), str(sweeps))
 
-    # GUARD: with the default root restored to the real /private/tmp and no root passed, create
-    # refuses before sweeping anything.
+    # GUARD: with the declared root pointing outside the box and no root passed, create refuses
+    # before sweeping anything. The outside root carries a valid marker, written by hand (init-root
+    # is itself confined to the box), so the confinement is the only guard left to refuse it.
+    outside_root = tempfile.mkdtemp(dir=os.path.dirname(BOX), prefix="wt-test-outside-root-")
+    atexit.register(shutil.rmtree, outside_root, True)
+    with open(os.path.join(outside_root, wt.reap.MARKER), "w") as fh:
+        fh.write(os.path.realpath(outside_root) + "\n")
     spied = []
-    wt.reap.TMP_ROOT = wt.reap.ALLOWED_ROOT
+    os.environ[wt.reap.SCRATCH_VAR] = outside_root
     try:
         _, err = attempt(lambda: wt.create(repo, "realroot", env=env, free=lambda p: 2**30,
                                            sweep=lambda **kw: spied.append(kw) or {}))
     finally:
-        wt.reap.TMP_ROOT = scratch
-    check("a create reaching the real scratch root refuses under the test confinement, unswept",
+        os.environ[wt.reap.SCRATCH_VAR] = scratch
+    check("a create reaching a marked root outside the box refuses under the test confinement, unswept",
           isinstance(err, wt.WorktreeError) and wt.reap.CONFINE_VAR in str(err) and spied == []
           and not os.path.exists(os.path.join(wt.lanes_root(repo), "cas-wt-realroot")), repr(err))
     # The deleter is a recorder here, so even a broken guard deletes nothing real.
     removed, real_remove = [], wt.reap._remove
     wt.reap._remove = removed.append
+    os.environ[wt.reap.SCRATCH_VAR] = outside_root
     try:
-        _, err = attempt(lambda: wt.reap.sweep(root=wt.reap.ALLOWED_ROOT, repo=repo, env=env,
+        _, err = attempt(lambda: wt.reap.sweep(root=None, repo=repo, env=env,
                                                lsof=lsof_text, registry=reg, dry_run=True))
     finally:
         wt.reap._remove = real_remove
-    check("reap.sweep of the real root refuses under the test confinement",
+        os.environ[wt.reap.SCRATCH_VAR] = scratch
+    check("reap.sweep of a marked root outside the box refuses under the test confinement",
           isinstance(err, wt.reap.ConfinementError) and removed == [], repr(err))
     _, err = attempt(lambda: wt.create(repo, "x-tauri", env={wt.reap.MIN_FREE_VAR: "0"}))
     check("a lane name ending -tauri is refused (it would alias another lane's tauri dir)",
@@ -273,7 +302,8 @@ def branches(repo):
 # STALE: every merged shape, every kept shape, and --delete removing exactly the merged set.
 with tempfile.TemporaryDirectory() as tmp, \
         tempfile.TemporaryDirectory(dir=BOX, prefix="wt-test-") as scratch:
-    wt.reap.TMP_ROOT = scratch
+    os.environ[wt.reap.SCRATCH_VAR] = scratch
+    wt.reap.init_root(scratch)
     os.environ[wt.reap.MIN_FREE_VAR] = "0"
     repo = fresh_repo(tmp)
     reg = os.path.join(tmp, "live.json")

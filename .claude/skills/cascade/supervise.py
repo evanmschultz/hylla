@@ -45,7 +45,13 @@ import routing  # noqa: E402
 HOOKS = os.path.join(REPO, ".claude", "hooks")
 POLL_SECONDS = 20
 DEFAULT_MAX = 12
-GATE_DIRS = ("/private/tmp/hylla-gate", "/private/tmp/hylla-gate-tauri")
+GATE_NAMES = ("hylla-gate", "hylla-gate-tauri")
+
+
+def gate_dirs():
+    """The standing gate dirs under the declared scratch root (`reap.py where`)."""
+    base = copies.root()
+    return tuple(os.path.join(base, n) for n in GATE_NAMES)
 
 
 def die(msg: str) -> None:
@@ -609,7 +615,7 @@ def claude_env(model_id, base=None):
     env.pop("ANTHROPIC_AUTH_TOKEN", None)
     # A LENS THAT CANNOT RUN THE SUITE IS A READING LENS. Pin the STANDING gate dir (DL-167: reused,
     # never `mktemp -d`) so no agent writes the workspace `target/` out from under anyone.
-    env["CARGO_TARGET_DIR"] = env.get("CASCADE_GATE_DIR", "/private/tmp/hylla-gate")
+    env["CARGO_TARGET_DIR"] = env.get("CASCADE_GATE_DIR") or gate_dirs()[0]
     # THE CLI'S BACKGROUND HELPER MODEL IS HAIKU UNLESS PINNED — measured: a Fable run's modelUsage
     # listed claude-haiku-4-5 beside it, and HYLLA §5 bans Haiku. Pinning the helper to the run's own
     # model leaves one model in the usage report, which is what the model check reads.
@@ -1288,6 +1294,10 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
     jobs = []
     global SLOT_POOL
     lock = None
+    try:
+        copies.root()
+    except copies.reap.ReapError as e:
+        die(f"slots, job temp dirs and CARGO_TARGET_DIR live under the scratch root: {e}")
     if not dry:
         # SLOT PATHS ARE FIXED, so a second supervisor on this temp root would share and sweep them.
         lock = copies.RunLock()
@@ -1360,7 +1370,7 @@ def clean_up(tmp_before):
     out["tmp_left_for_human"] = sorted(
         p for p in copies.tmp_entries() - tmp_before
         if not copies.is_copy(p) and os.path.basename(p) != "cas-supervisor.lock")
-    out["gate_dirs_gib"] = {d: copies.size_gib(d) for d in GATE_DIRS if os.path.isdir(d)}
+    out["gate_dirs_gib"] = {d: copies.size_gib(d) for d in gate_dirs() if os.path.isdir(d)}
     budget = float(os.environ.get("CASCADE_GATE_BUDGET_GIB", "40"))
     over = {d: s for d, s in out["gate_dirs_gib"].items() if s > budget}
     out["gate_over_budget"] = (f"{over} past CASCADE_GATE_BUDGET_GIB={budget:g}; reclaim deliberately "

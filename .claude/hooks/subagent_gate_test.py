@@ -208,7 +208,12 @@ BUILD = "cas_rs_build"      # NOT region-confined: builders write anywhere in th
 EXPLORE = "Explore"
 # Where falsifier artifacts go. Outside the repo, so the mechanism arm has no
 # claim on it — and a builder that cannot write here cannot do its job.
-SCRATCH = "/private/tmp/claude-501/scratchpad"
+# The build-scratch root is declared (CASCADE_SCRATCH_ROOT); any outside-repo dir stands in when
+# undeclared, since the gate's verdict turns on the path being outside the repo, not on its name.
+SCRATCH_ROOT = shlex.quote(os.path.realpath(
+    os.environ.get("CASCADE_SCRATCH_ROOT", "").strip() or tempfile.gettempdir()))
+SCRATCH = f"{SCRATCH_ROOT}/claude-501/scratchpad"
+GATE_DIR = f"{SCRATCH_ROOT}/hylla-gate"
 
 
 def _bc(inner):
@@ -251,7 +256,7 @@ CASES = [
     # to the planner allowlist would make every build droplet unexecutable.
     ("builder runs cargo", "cargo nextest run -p hylla-model", BUILD, "ALLOW"),
     ("builder runs cargo under an env wrapper",
-     "env CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-model",
+     f"env CARGO_TARGET_DIR={GATE_DIR} cargo check -p hylla-model",
      BUILD, "ALLOW"),
     ("builder runs pnpm", "pnpm test:e2e", BUILD, "ALLOW"),
     ("builder records its own node through the cascade writer",
@@ -817,7 +822,7 @@ CASES = [
     # names its own base, and an absolute target is placeable regardless.
     ("a bare cd writes nothing", "cd crates", BUILD, "ALLOW"),
     ("an absolute target survives a cd",
-     "cd crates && tee /private/tmp/out.txt", BUILD, "ALLOW"),
+     f"cd crates && tee {SCRATCH}/out.txt", BUILD, "ALLOW"),
     ("a cd with no write is not a write",
      "cd crates && cargo check -p hylla-model", BUILD, "ALLOW"),
     # --- the PAREN is the one command-position opener `split_segments` cannot
@@ -886,7 +891,7 @@ CASES = [
     # as a write target it refused an out-of-repo write for a path that is not
     # one.
     ("an absolute target survives a subshell cd",
-     "(cd crates && tee /private/tmp/out.txt)", BUILD, "ALLOW"),
+     f"(cd crates && tee {SCRATCH}/out.txt)", BUILD, "ALLOW"),
     ("an arithmetic command is not a subshell write",
      "(( i = 1 )); echo done", BUILD, "ALLOW"),
     # --- a carrier payload that OPENS with a paren. The payload arrives as one
@@ -1313,7 +1318,7 @@ CASES = [
     ("a modelled launcher still resolves to an ordinary command",
      "timeout 30 cargo nextest run -p hylla-model", BUILD, "ALLOW"),
     ("an env assignment before an ordinary command",
-     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli",
+     f"CARGO_TARGET_DIR={GATE_DIR} cargo check -p hylla-cli",
      BUILD, "ALLOW"),
     ("a pipe between two named commands", "ls | head -5", BUILD, "ALLOW"),
     ("a loop over named commands", "for f in a b; do echo $f; done", BUILD,

@@ -16,10 +16,12 @@ blocks ordinary prose, a FALSE NEGATIVE lets a silently-gutted record through.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = pathlib.Path(__file__).parent
 NODE = HERE / "node.py"
@@ -33,8 +35,10 @@ TICKED = f"names {TICK}hylla.ingest.fabricated{TICK} literally"
 POINTER = "docs/evidence/TR_R1_SOL_TR_INDEX.txt"
 MENTIONS = (f"Raw capture {POINTER}, 4765 bytes, sha256 9f2c. VERDICT: SUPPORTED -- "
             "the lens re-derived every cited line.")
-SCRATCH_MENTION = ("EXECUTED: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run "
-                   "-p hylla-ingest -> PASS 3/3")
+# The gate dir sits under the declared scratch root; any outside-repo dir stands in when undeclared.
+_SCRATCH_ROOT = os.environ.get("CASCADE_SCRATCH_ROOT", "").strip() or tempfile.gettempdir()
+SCRATCH_MENTION = (f"EXECUTED: CARGO_TARGET_DIR={os.path.join(_SCRATCH_ROOT, 'hylla-gate')} "
+                   "cargo nextest run -p hylla-ingest -> PASS 3/3")
 
 SEED = {
     "id": "GUARD", "cascade": "guard", "parent": None,

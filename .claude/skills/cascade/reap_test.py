@@ -1,8 +1,11 @@
-"""reap.py against a THROWAWAY scratch root under /private/tmp and a throwaway repository.
+"""reap.py against a THROWAWAY declared scratch root and a throwaway repository.
 
-The real scratch dirs are never candidates: every call passes the test root, and reap refuses any
-root outside /private/tmp. The falsifier section re-runs cases with one guard knocked out and requires
-them to go RED, so each guard is shown to be load-bearing on its own.
+The real scratch dirs are never candidates: CASCADE_SCRATCH_ROOT is declared as the test box (and
+initialised with its marker), every call passes a root inside it, and reap refuses any root outside
+the declared one. init-root is only ever run on dirs inside the box; real paths reach only the
+read-only `init_refusal`. The falsifier
+section re-runs cases with one guard knocked out and requires them to go RED, so each guard is shown
+to be load-bearing on its own.
 """
 
 import atexit
@@ -22,8 +25,29 @@ import reap  # noqa: E402
 BOX = tempfile.mkdtemp(dir="/private/tmp", prefix="reap-test-box-")
 atexit.register(shutil.rmtree, BOX, True)
 os.environ[reap.CONFINE_VAR] = BOX
+os.environ[reap.SCRATCH_VAR] = BOX
+for _v in (reap.SESSION_ROOT_VAR, reap.REQUIRE_MOUNT_VAR):
+    os.environ.pop(_v, None)
+reap.init_root(BOX)
 
 UID = 4242
+
+
+@contextlib.contextmanager
+def declared(var, value):
+    """`var` set to `value` (None = unset) for the block, restored after."""
+    saved = os.environ.get(var)
+    if value is None:
+        os.environ.pop(var, None)
+    else:
+        os.environ[var] = value
+    try:
+        yield
+    finally:
+        if saved is None:
+            os.environ.pop(var, None)
+        else:
+            os.environ[var] = saved
 # Spelled out, not read from reap.STANDING, so a falsifier emptying that set cannot empty the test.
 STANDING = ("hylla-gate", "hylla-gate-tauri", "hylla-gate-mobile")
 checks = []
@@ -67,7 +91,7 @@ def fresh_repo(tmp):
 
 def unit_world(root):
     """Scratch for U1 plus look-alikes that must survive a reap of U1."""
-    c = os.path.join(root, f"claude-{UID}")
+    c = root
     own = [os.path.join(root, "hylla-gate-mut-U1"), os.path.join(root, "hylla-gate-mut-U1-tauri"),
            os.path.join(c, "mut20-U1"), os.path.join(c, "mut3-U1")]
     keep = [os.path.join(root, n) for n in (
@@ -87,20 +111,20 @@ def run_cases(label):
     res = {}
     with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
         own, keep = unit_world(root)
-        rep = reap.reap_unit("U1", root=root, uid=UID)
+        rep = reap.reap_unit("U1", root=root)
         res["exact unit match: U1's scratch deleted"] = all(not os.path.exists(p) for p in own)
         res["exact unit match: U10/U1b/logs untouched"] = all(os.path.exists(p) for p in keep)
         res["reap_unit reports exactly what it deleted"] = sorted(rep["deleted"]) == sorted(own)
         res["standing dirs survive a unit reap"] = all(os.path.isdir(os.path.join(root, n))
                                                       for n in STANDING)
         res["a second reap is a no-op, not an error"] = reap.reap_unit(
-            "U1", root=root, uid=UID) == {"deleted": [], "refused": []}
+            "U1", root=root) == {"deleted": [], "refused": []}
 
     with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
         # APFS is case-insensitive: a joined path for u1 would OPEN U1's dir. Names are compared as
         # listed, so reaping u1 must leave U1 alone.
         own, keep = unit_world(root)
-        rep = reap.reap_unit("u1", root=root, uid=UID)
+        rep = reap.reap_unit("u1", root=root)
         mk(os.path.join(root, "hylla-gate-lane-AB"))
         rep_l = reap.reap_lane("ab", root=root)
         res["case-variant ids never reach each other's dirs"] = (
@@ -137,31 +161,21 @@ def run_cases(label):
         victim = os.path.join(root, "victim")
         mk(victim)
         os.symlink(victim, os.path.join(root, "hylla-gate-mut-S1"))
-        c = os.path.join(root, f"claude-{UID}")
-        os.makedirs(c)
-        os.symlink(victim, os.path.join(c, "mut1-S1"))
-        rep = reap.reap_unit("S1", root=root, uid=UID)
+        os.symlink(victim, os.path.join(root, "mut1-S1"))
+        rep = reap.reap_unit("S1", root=root)
         res["symlinks are refused, reported, and their targets survive"] = (
             not rep["deleted"] and len(rep["refused"]) == 2
             and all(why == "symlink" for _, why in rep["refused"])
             and os.path.isfile(os.path.join(victim, "debug", "deps", "x.rlib")))
 
-        real_c = os.path.join(root, "elsewhere")
-        mk(os.path.join(real_c, "mut1-S2"))
-        link_root = os.path.join(root, "linked")
-        os.makedirs(link_root)
-        os.symlink(real_c, os.path.join(link_root, f"claude-{UID}"))
-        rep = reap.reap_unit("S2", root=link_root, uid=UID)
-        res["a symlinked reviewer-copy dir is refused"] = (
-            not rep["deleted"] and os.path.isdir(os.path.join(real_c, "mut1-S2")))
-
-    for bad_root in ("/", "/Users", "/private/tmp/../../Users", "/private/tmpx", "/private"):
-        _, err = attempt(lambda r=bad_root: reap.reap_unit("U1", root=r, uid=UID))
-        # The confinement refusal is excluded, so this still falsifies the /private/tmp guard alone.
-        res[f"root {bad_root} outside /private/tmp is refused"] = (
+    for label, bad_root in (("/", "/"), ("/Users", "/Users"), ("box/../..", BOX + "/../.."),
+                            ("box-sibling", BOX + "x"), ("box parent", os.path.dirname(BOX))):
+        _, err = attempt(lambda r=bad_root: reap.reap_unit("U1", root=r))
+        # The confinement refusal is excluded, so this still falsifies the declared-root guard alone.
+        res[f"root {label} outside the declared scratch root is refused"] = (
             isinstance(err, reap.ReapError) and not isinstance(err, reap.ConfinementError))
     for bad in ("", "..", ".", "a/b", "U1-tauri", "-x", "U 1"):
-        _, err = attempt(lambda b=bad: reap.reap_unit(b, root="/private/tmp/nonexistent-reap", uid=UID))
+        _, err = attempt(lambda b=bad: reap.reap_unit(b, root=os.path.join(BOX, "nonexistent-reap")))
         res[f"unit id {bad!r} is refused"] = isinstance(err, reap.ReapError)
     return res
 
@@ -189,19 +203,15 @@ saved_re = reap._MUT_COPY
 saved_reap_unit = reap.reap_unit
 
 
-def prefix_unit(unit_id, root=None, uid=None):
+def prefix_unit(unit_id, root=None):
     """reap_unit with exact equality broken into a prefix match."""
     reap._check_id("unit", unit_id)
     root = reap._root(root)
     rep = reap._new_report()
     for name in sorted(os.listdir(root)):
-        if name.startswith(reap.MUT_PREFIX + unit_id):
-            reap._delete(os.path.join(root, name), root, rep)
-    c = reap._copies_dir(root, uid)
-    for name in sorted(os.listdir(c)) if os.path.isdir(c) else []:
         m = reap._MUT_COPY.match(name)
-        if m and m.group(2).startswith(unit_id):
-            reap._delete(os.path.join(c, name), c, rep)
+        if name.startswith(reap.MUT_PREFIX + unit_id) or (m and m.group(2).startswith(unit_id)):
+            reap._delete(os.path.join(root, name), root, rep)
     return rep
 
 
@@ -216,11 +226,12 @@ falsify("standing-dir exclusion removed",
         lambda: setattr(reap, "STANDING", saved_standing),
         ["standing dirs refused even when the pattern guard accepts everything"])
 
-saved_allowed = reap.ALLOWED_ROOT
-falsify("/private/tmp confinement removed",
-        lambda: setattr(reap, "ALLOWED_ROOT", "/"),
-        lambda: setattr(reap, "ALLOWED_ROOT", saved_allowed),
-        ["root /Users outside /private/tmp is refused"])
+saved_allowed = reap._allowed_root
+falsify("declared-root confinement removed",
+        lambda: setattr(reap, "_allowed_root", lambda: "/"),
+        lambda: setattr(reap, "_allowed_root", saved_allowed),
+        ["root /Users outside the declared scratch root is refused",
+         "root box parent outside the declared scratch root is refused"])
 
 saved_islink = os.path.islink
 falsify("symlink refusal removed",
@@ -234,16 +245,16 @@ with tempfile.TemporaryDirectory() as tmp, \
     repo = fresh_repo(tmp)
     lanes = os.path.join(tmp, "lanes")
     git(repo, "worktree", "add", "-q", "-b", "cas/u7-live", os.path.join(lanes, "cas-wt-u7-live"))
-    c = os.path.join(root, f"claude-{UID}")
+    c = root
     names = ["hylla-gate-lane-u7-live", "hylla-gate-lane-u7-live-tauri", "hylla-gate-lane-gone",
              "hylla-gate-lane-gone-tauri", "hylla-gate-mut-U7", "hylla-gate-mut-U70",
              "hylla-gate-mut-U9-tauri", "hylla-gate", "hylla-gate-tauri", "hylla-gate-mobile",
              "hylla-gate-lane", "hylla-gate-oneoff-proof"]
     mk(*(os.path.join(root, n) for n in names), os.path.join(c, "mut4-U7"), os.path.join(c, "mut4-U5"))
     os.symlink(os.path.join(root, "hylla-gate"), os.path.join(root, "hylla-gate-lane-sneaky"))
-    before = sorted(os.listdir(root)) + sorted(os.listdir(c))
-    orphans = reap.list_orphans(repo, root=root, uid=UID)
-    after = sorted(os.listdir(root)) + sorted(os.listdir(c))
+    before = sorted(os.listdir(root))
+    orphans = reap.list_orphans(repo, root=root)
+    after = sorted(os.listdir(root))
     check("list_orphans deletes nothing", before == after, str(after))
     check("list_orphans reports exactly the dead lanes and units",
           orphans == [("lane", "gone"), ("unit", "U5"), ("unit", "U70"), ("unit", "U9")], str(orphans))
@@ -252,13 +263,13 @@ with tempfile.TemporaryDirectory() as tmp, \
     ok = True
     for kind, ident in orphans:
         rep = (reap.reap_lane(ident, root=root) if kind == "lane"
-               else reap.reap_unit(ident, root=root, uid=UID))
+               else reap.reap_unit(ident, root=root))
         ok = ok and rep["deleted"] and not rep["refused"]
     check("every reported orphan reaps cleanly", ok, str(orphans))
     mk(os.path.join(root, "hylla-gate-lane-u7-live-mobile"))
     check("a live lane's suffixed dir (u7-live-mobile) is not misread as lane 'u7-live-mobile'",
-          not any(i.startswith("u7-live") for _, i in reap.list_orphans(repo, root=root, uid=UID)),
-          str(reap.list_orphans(repo, root=root, uid=UID)))
+          not any(i.startswith("u7-live") for _, i in reap.list_orphans(repo, root=root)),
+          str(reap.list_orphans(repo, root=root)))
     check("after reaping every orphan the standing and live dirs remain",
           all(os.path.isdir(os.path.join(root, n)) for n in
               ("hylla-gate", "hylla-gate-tauri", "hylla-gate-mobile", "hylla-gate-lane-u7-live",
@@ -277,11 +288,11 @@ check("declared GiB converts to bytes", reap.min_free_bytes({reap.MIN_FREE_VAR: 
 with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
     mk(os.path.join(root, "hylla-gate-lane-fat"))
     _, err = attempt(lambda: reap.check_free([root], env={reap.MIN_FREE_VAR: "10"}, root=root,
-                                             uid=UID, free=lambda p: 9 * 2**30))
+                                             free=lambda p: 9 * 2**30))
     check("below the minimum refuses and lists the largest scratch dir",
           isinstance(err, reap.DiskGuardError) and "hylla-gate-lane-fat" in str(err), repr(err))
     _, err = attempt(lambda: reap.check_free([root], env={reap.MIN_FREE_VAR: "10"}, root=root,
-                                             uid=UID, free=lambda p: 10 * 2**30))
+                                             free=lambda p: 10 * 2**30))
     check("at the minimum passes", err is None, repr(err))
     check("free_bytes reads the real volume", reap.free_bytes(root) > 0)
 
@@ -315,26 +326,33 @@ def lsof_render(path):
 UNSAFE = ("hylla-nl\nname", "hylla-tab\tname", "hylla-back\\slash", "hylla-caret^Aname", "hylla-é")
 
 
+def session_root_of(root):
+    """The session-scratch root a sweep world uses: inside the box, beside the scratch root's dirs."""
+    return os.path.join(root, "session-root")
+
+
 def sweep_world(root, outside):
     """Returns (repo, registry, {label: path}). Everything is 48h old unless a case says otherwise."""
     repo = fresh_repo(outside)
     git(repo, "worktree", "add", "-q", "-b", "cas/qr-phone",
         os.path.join(outside, "lanes", "cas-wt-qr-phone"))
-    c = os.path.join(root, f"claude-{UID}")
+    c = os.path.join(session_root_of(root), f"claude-{UID}")
     proj = os.path.join(c, "-Users-x-proj")
     p = {n: os.path.join(root, n) for n in (
         "hylla-gate-lane-qr-phone-mobile", "hylla-gate-lane-qr-phone-tauri", "hylla-gate-lane-qr-phone",
         "hylla-gate-lane-gone-mobile", "hylla-gate-lane-gone-anything", "hylla-gate-lane-gone",
         "hylla-gate-mut-LIVE1-mobile", "hylla-gate-mut-DEAD-tauri", "hylla-gate-mut-FRESH",
         "hylla-gate-mut-HELD", "hylla-scratch-fresh", "hylla-busy", "cas-old-target",
-        "bage-gate-lane-a", "other-dir", "cas-clean-esc", *UNSAFE, *STANDING)}
-    p.update({n: os.path.join(c, n) for n in ("mut1-LIVE1", "mut2-DEAD", "mut3-FRESH", "mut6-ESC\ty")})
+        "bage-gate-lane-a", "other-dir", "cas-clean-esc", *UNSAFE, *STANDING,
+        "mut1-LIVE1", "mut2-DEAD", "mut3-FRESH", "mut6-ESC\ty")}
+    # Reviewer copies from before the declared root, still under the session root's claude-<uid>/.
+    p.update({n: os.path.join(c, n) for n in ("mut8-LEGACYDEAD", "mut9-LIVE1")})
     p.update({n: os.path.join(proj, n) for n in (CUR, OLD, NEW)})
     mk(*p.values())
     for s in STANDING:
         for sub in ("debug/incremental", "release/incremental", "llvm-cov-target", "doc"):
             mk(os.path.join(p[s], sub))
-    for n, where in (("mut1-LIVE1.log", c), ("mut2-DEAD.clippy.log", c), ("hylla-file.log", root)):
+    for n, where in (("mut1-LIVE1.log", root), ("mut2-DEAD.clippy.log", root), ("hylla-file.log", root)):
         p[n] = os.path.join(where, n)
         with open(p[n], "w") as fh:
             fh.write("log\n")
@@ -362,14 +380,17 @@ def run_sweep(root, repo, registry, p, **kw):
         lsof_render(os.path.join(p["hylla-nl\nname"], "debug")),
         lsof_render(os.path.join(p["mut6-ESC\ty"], "debug")),
         os.path.join(p["cas-clean-esc"], "debug", "f\\x01g")))
-    return reap.sweep(root=root, repo=repo, uid=UID, now=NOW, registry=registry, **kw)
+    sroot = kw.pop("session_root", session_root_of(root))
+    with declared(reap.SESSION_ROOT_VAR, sroot):
+        return reap.sweep(root=root, repo=repo, uid=UID, now=NOW, registry=registry, **kw)
 
 
 REAPED = ("hylla-gate-lane-gone-mobile", "hylla-gate-lane-gone",
           "hylla-gate-mut-DEAD-tauri", "mut2-DEAD", "mut2-DEAD.clippy.log", "cas-old-target",
-          "bage-gate-lane-a", OLD)
+          "bage-gate-lane-a", "mut8-LEGACYDEAD", OLD)
 KEPT = ("hylla-gate-lane-qr-phone-mobile", "hylla-gate-lane-qr-phone-tauri", "hylla-gate-lane-qr-phone",
         "hylla-gate-lane-gone-anything", "hylla-gate-mut-LIVE1-mobile", "mut1-LIVE1", "mut1-LIVE1.log",
+        "mut9-LIVE1",
         "hylla-gate-mut-FRESH", "mut3-FRESH", "hylla-scratch-fresh", "hylla-busy", "hylla-gate-mut-HELD",
         CUR, NEW, "other-dir", "hylla-file.log", "cas-clean-esc", "mut6-ESC\ty", *UNSAFE, *STANDING)
 
@@ -454,6 +475,48 @@ def run_sweep_cases():
                 os.path.isdir(os.path.join(p[s], sub)) for s in STANDING
                 for sub in ("debug/incremental", "release/incremental", "llvm-cov-target", "doc"))
             and any("lsof" in n for n in rep["notes"]))
+        rep = run_sweep(root, repo, registry, p, session_root=None, dry_run=True)
+        planned = {x for x, _, _ in rep["deleted"]}
+        res["an undeclared session root sweeps no session dir or legacy copy, and says so"] = (
+            p[OLD] not in planned and p["mut8-LEGACYDEAD"] not in planned
+            and p["cas-old-target"] in planned
+            and any(reap.SESSION_ROOT_VAR in n for n in rep["notes"]))
+        _, err = attempt(lambda: run_sweep(root, repo, registry, p, session_root=outside))
+        res["a session root outside the box refuses before deleting anything"] = (
+            isinstance(err, reap.ReapError) and sorted(os.listdir(root)) == before)
+        with declared(reap.SESSION_ROOT_VAR, session_root_of(root)):
+            _, err = attempt(lambda: reap.sweep(
+                root=root, repo=repo, uid=UID, now=NOW, registry=registry, lsof=listing("/nowhere"),
+                env={reap.IDLE_VAR: "6"}, session_scratch=os.path.join(root, "other-dir")))
+        res["a session scratch dir outside the declared session root is refused"] = (
+            isinstance(err, reap.ReapError) and not isinstance(err, reap.ConfinementError)
+            and sorted(os.listdir(root)) == before)
+        with declared(reap.SCRATCH_VAR, None):
+            _, err = attempt(lambda: run_sweep(root, repo, registry, p))
+        res[f"an undeclared {reap.SCRATCH_VAR} refuses, naming it, deleting nothing"] = (
+            isinstance(err, reap.ReapError) and reap.SCRATCH_VAR in str(err)
+            and sorted(os.listdir(root)) == before)
+        for bad in ("relative/dir", os.path.join(BOX, "no-such-root"), "/"):
+            with declared(reap.SCRATCH_VAR, bad):
+                _, err = attempt(lambda: run_sweep(root, repo, registry, p))
+            res[f"{reap.SCRATCH_VAR}={bad!r} refuses, deleting nothing"] = (
+                isinstance(err, reap.ReapError) and not isinstance(err, reap.ConfinementError)
+                and sorted(os.listdir(root)) == before)
+        for flag in ("1", "yes", "true"):
+            with declared(reap.REQUIRE_MOUNT_VAR, flag):
+                _, err = attempt(lambda: run_sweep(root, repo, registry, p))
+            res[f"{reap.REQUIRE_MOUNT_VAR}={flag} on an unmounted root refuses, naming it"] = (
+                isinstance(err, reap.ReapError) and reap.REQUIRE_MOUNT_VAR in str(err)
+                and sorted(os.listdir(root)) == before)
+        # POSITIVE CONTROL: the same root passes the mount check once it reads as a mount point.
+        saved_ismount = reap.os.path.ismount
+        reap.os.path.ismount = lambda path: os.path.realpath(path) == os.path.realpath(BOX)
+        try:
+            with declared(reap.REQUIRE_MOUNT_VAR, "1"):
+                _, err = attempt(lambda: run_sweep(root, repo, registry, p, dry_run=True))
+        finally:
+            reap.os.path.ismount = saved_ismount
+        res["a declared root that is a mount point passes the required mount check"] = err is None
         rep = run_sweep(root, repo, registry, p, env={reap.IDLE_VAR: "6"})
         res["no session id keeps every session dir and says so"] = (
             all(os.path.isdir(p[s]) for s in (CUR, OLD, NEW))
@@ -643,7 +706,7 @@ with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
 # CONFINEMENT: no test can reach the real scratch root, whatever root it forgets to pass.
 def run_confine_cases():
     res = {}
-    absent = os.path.join(reap.ALLOWED_ROOT, f"reap-confine-probe-{os.getpid()}-absent")
+    absent = os.path.join(os.path.dirname(BOX), f"reap-confine-probe-{os.getpid()}-absent")
     _, err = attempt(lambda: reap._remove(absent))
     res["_remove outside the box refuses before touching the path"] = isinstance(
         err, reap.ConfinementError)
@@ -666,8 +729,8 @@ with tempfile.TemporaryDirectory() as outside:
     check("confine: a sweep of the default (real) root refuses before listing or deleting anything",
           isinstance(err, reap.ConfinementError) and removed == [], f"{err!r} {removed}")
 with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
-    outside_box = os.path.join(reap.ALLOWED_ROOT, "reap-confine-probe-elsewhere")
-    _, err = attempt(lambda: reap.reap_unit("U1", root=root, uid=UID))
+    outside_box = os.path.join(os.path.dirname(BOX), "reap-confine-probe-elsewhere")
+    _, err = attempt(lambda: reap.reap_unit("U1", root=root))
     check("confine: a root inside the box is accepted", err is None, repr(err))
     saved_box = os.environ.pop(reap.CONFINE_VAR)
     try:
@@ -687,6 +750,226 @@ finally:
     reap._confine = saved_confine
 check("FALSIFIER confinement removed turns RED",
       not any(confine_res.values()), str(confine_res))
+
+# DECLARED ROOTS AND `where`
+with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
+    real = os.path.realpath(root)
+    reap.init_root(root)
+    rows = dict(reap.where({reap.SCRATCH_VAR: root}))
+    check("where: every scratch path sits under the declared root",
+          rows["scratch root"] == real
+          and rows["lane target dirs"].startswith(os.path.join(real, "hylla-gate-lane-"))
+          and rows["reviewer target dirs"].startswith(os.path.join(real, "hylla-gate-mut-"))
+          and rows["reviewer copies"] == os.path.join(real, "mut<N>-<unit>")
+          and all(os.path.join(real, s) in rows["standing gate dirs"] for s in STANDING)
+          and reap.SESSION_ROOT_VAR in rows["session scratch"], str(rows))
+    rows = dict(reap.where({reap.SCRATCH_VAR: root, reap.SESSION_ROOT_VAR: root}))
+    check("where: a declared session root names claude-<uid>/<project>/<session> under it",
+          rows["session scratch"].startswith(os.path.join(real, f"claude-{os.getuid()}")), str(rows))
+    _, err = attempt(lambda: reap.where({}))
+    check("where: an undeclared scratch root refuses, naming the variable",
+          isinstance(err, reap.ReapError) and reap.SCRATCH_VAR in str(err), repr(err))
+    _, err = attempt(lambda: reap.scratch_root({reap.SCRATCH_VAR: "/dev",
+                                                 reap.REQUIRE_MOUNT_VAR: "1"}))
+    check("a real mount point (/dev) passes the required mount check, then refuses for no marker",
+          isinstance(err, reap.ReapError) and reap.MARKER in str(err)
+          and "mounted volume" not in str(err), repr(err))
+    _, err = attempt(lambda: reap.scratch_root({reap.SCRATCH_VAR: root, reap.REQUIRE_MOUNT_VAR: "1"}))
+    check("a plain dir fails the required mount check", isinstance(err, reap.ReapError), repr(err))
+    buf = io.StringIO()
+    with declared(reap.SCRATCH_VAR, root), contextlib.redirect_stdout(buf):
+        code = reap.main(["where"])
+    check("where: the CLI prints the resolved scratch root",
+          code == 0 and f"scratch root: {real}" in buf.getvalue(), buf.getvalue())
+
+    buf = io.StringIO()
+    with declared(reap.SCRATCH_VAR, root), contextlib.redirect_stdout(buf):
+        code = reap.main(["root"])
+    check("root: the CLI prints the marker-verified root", code == 0 and buf.getvalue() == real + "\n",
+          buf.getvalue())
+
+
+# ROOT MARKER: a mis-declared root (a projects dir) must never be swept, and only init-root makes a root.
+def projects_dir(parent):
+    """A dir laid out like ~/Developer/hylla: real repositories and notes under sweepable prefixes."""
+    dev = os.path.join(parent, "dev-projects")
+    os.makedirs(dev)
+    repo = os.path.join(dev, "hylla-planning")
+    os.makedirs(repo)
+    git(repo, "init", "-q", "-b", "main")
+    with open(os.path.join(repo, "PLAN.md"), "w") as fh:
+        fh.write("plan\n")
+    mk(os.path.join(dev, "hylla-notes"), os.path.join(dev, "cas-tools"), os.path.join(dev, "bage-gate-x"))
+    for n in os.listdir(dev):
+        age(os.path.join(dev, n), 48)
+    return dev
+
+
+def run_marker_cases():
+    res = {}
+    with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
+            tempfile.TemporaryDirectory() as outside:
+        dev = projects_dir(root)
+        before = sorted(os.listdir(dev))
+        repo = fresh_repo(outside)
+        reg = os.path.join(outside, "l.json")
+
+        def swept(dry):
+            with declared(reap.SCRATCH_VAR, dev):
+                return attempt(lambda: reap.sweep(root=None, repo=repo, uid=UID, now=NOW, registry=reg,
+                                                  env={reap.IDLE_VAR: "6"}, lsof=listing("/nowhere"),
+                                                  dry_run=dry))
+
+        for dry in (True, False):
+            rep, err = swept(dry)
+            res[f"a projects dir declared as the root is refused (dry_run={dry}), nothing deleted"] = (
+                isinstance(err, reap.ReapError) and reap.MARKER in str(err)
+                and sorted(os.listdir(dev)) == before
+                and os.path.isfile(os.path.join(dev, "hylla-planning", "PLAN.md")))
+        with declared(reap.SCRATCH_VAR, dev):
+            _, err_u = attempt(lambda: reap.reap_unit("U1"))
+            _, err_w = attempt(lambda: reap.where())
+        res["reap_unit and where refuse an unmarked declared root"] = (
+            isinstance(err_u, reap.ReapError) and isinstance(err_w, reap.ReapError))
+        _, err = attempt(lambda: reap.init_root(dev))
+        res["init-root refuses the projects dir, naming a foreign child, writing no marker"] = (
+            isinstance(err, reap.ReapError) and "hylla-planning" in str(err)
+            and not os.path.lexists(os.path.join(dev, reap.MARKER)))
+
+        shutil.copy(os.path.join(BOX, reap.MARKER), os.path.join(dev, reap.MARKER))
+        rep, err = swept(False)
+        res["a marker copied in from another root refuses, nothing deleted"] = (
+            isinstance(err, reap.ReapError) and "names" in str(err) and sorted(os.listdir(dev)) ==
+            sorted(before + [reap.MARKER]))
+        os.unlink(os.path.join(dev, reap.MARKER))
+        with open(os.path.join(outside, "m"), "w") as fh:
+            fh.write(os.path.realpath(dev) + "\n")
+        os.symlink(os.path.join(outside, "m"), os.path.join(dev, reap.MARKER))
+        rep, err = swept(False)
+        res["a symlinked marker, even naming the right path, refuses"] = (
+            isinstance(err, reap.ReapError) and sorted(os.listdir(dev)) == sorted(before + [reap.MARKER]))
+        os.unlink(os.path.join(dev, reap.MARKER))
+
+        moved_from = os.path.join(root, "was-root")
+        os.makedirs(moved_from)
+        reap.init_root(moved_from)
+        os.rename(moved_from, os.path.join(root, "now-root"))
+        with declared(reap.SCRATCH_VAR, os.path.join(root, "now-root")):
+            _, err = attempt(lambda: reap.scratch_root())
+        res["a root moved with its marker refuses at its new path"] = (
+            isinstance(err, reap.ReapError) and "names" in str(err))
+
+        stale = os.path.join(root, "stale")
+        os.makedirs(stale)
+        reap.init_root(stale)
+        foreign = os.path.join(root, "foreign")
+        os.makedirs(foreign)
+        shutil.copy(os.path.join(stale, reap.MARKER), os.path.join(foreign, reap.MARKER))
+        _, err = attempt(lambda: reap.init_root(foreign))
+        res["init-root refuses over a foreign marker"] = (
+            isinstance(err, reap.ReapError) and "names" in str(err))
+
+        # Marker removed after the sweep started: every delete re-checks it, so nothing goes.
+        live = os.path.join(root, "live-root")
+        os.makedirs(live)
+        reap.init_root(live)
+        victims = [os.path.join(live, n) for n in ("hylla-old", "cas-old", "hylla-gate-mut-DEAD")]
+        mk(*victims)
+        for v in victims:
+            age(v, 48)
+
+        def lsof_then_unmark():
+            os.unlink(os.path.join(live, reap.MARKER))
+            return "p1\nfcwd\nn/nowhere\n"
+
+        with declared(reap.SCRATCH_VAR, live):
+            rep, err = attempt(lambda: reap.sweep(root=None, repo=repo, uid=UID, now=NOW, registry=reg,
+                                                  env={reap.IDLE_VAR: "6"}, lsof=lsof_then_unmark))
+        res["a marker removed mid-sweep keeps every candidate, naming the marker"] = (
+            err is None and rep["deleted"] == [] and all(os.path.isdir(v) for v in victims)
+            and all(any(x == v and reap.MARKER in why for x, why in rep["kept"]) for v in victims))
+        # POSITIVE CONTROL: the same victims under a valid marker are swept. Written by hand, because
+        # init-root rightly refuses a dir already holding general hylla-*/cas-* names.
+        with open(os.path.join(live, reap.MARKER), "w") as fh:
+            fh.write(os.path.realpath(live) + "\n")
+        with declared(reap.SCRATCH_VAR, live):
+            rep, err = attempt(lambda: reap.sweep(root=None, repo=repo, uid=UID, now=NOW, registry=reg,
+                                                  env={reap.IDLE_VAR: "6"}, lsof=listing("/nowhere")))
+        res["control: under a valid marker the same idle scratch is swept"] = (
+            err is None and not any(os.path.lexists(v) for v in victims))
+    return res
+
+
+for name, ok in run_marker_cases().items():
+    check(f"marker: {name}", ok)
+
+saved_marker = reap._marker_refusal
+reap._marker_refusal = lambda real: None
+try:
+    marker_res = run_marker_cases()
+except Exception as e:  # noqa: BLE001
+    marker_res = {"exc": repr(e)}
+finally:
+    reap._marker_refusal = saved_marker
+check("FALSIFIER marker check removed turns the projects-dir case RED",
+      not marker_res.get("a projects dir declared as the root is refused (dry_run=False), nothing deleted"),
+      str(marker_res))
+
+# INIT-ROOT REFUSALS. Real paths are only ever passed to init_refusal, which reads and never writes.
+for label, path in (("/", "/"), ("/Users", "/Users"), ("/Volumes", "/Volumes"),
+                    ("case-variant /users", "/users"), ("$HOME", os.path.expanduser("~")),
+                    ("an ancestor of $HOME", os.path.dirname(os.path.expanduser("~"))),
+                    ("the repository", reap.REPO), ("an ancestor of the repository", os.path.dirname(reap.REPO)),
+                    ("a dir inside the repository", os.path.join(reap.REPO, ".claude")),
+                    ("a relative path", "scratch"), ("a missing dir", os.path.join(BOX, "no-such-dir"))):
+    check(f"init-root refuses {label}", reap.init_refusal(path) is not None, path)
+with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
+    home = os.path.join(root, "h", "u")
+    proj = os.path.join(root, "r", "proj")
+    os.makedirs(home)
+    os.makedirs(os.path.join(proj, ".git"))
+    gitfile = os.path.join(root, "worktree-like")
+    os.makedirs(gitfile)
+    with open(os.path.join(gitfile, ".git"), "w") as fh:
+        fh.write("gitdir: /elsewhere\n")
+    for label, path, kw, why in (
+            ("an injected $HOME", home, {"home": home}, "$HOME"),
+            ("an ancestor of an injected $HOME", os.path.dirname(home), {"home": home}, "$HOME"),
+            ("an injected repository", proj, {"repo": proj}, "repository"),
+            ("an ancestor of an injected repository", os.path.dirname(proj), {"repo": proj}, "repository"),
+            ("a dir inside an injected repository", os.path.join(proj, ".git"), {"repo": proj},
+             "repository"),
+            ("a dir holding a .git file", gitfile, {}, ".git")):
+        _, err = attempt(lambda p=path, k=kw: reap.init_root(p, **k))
+        check(f"init-root refuses {label}, for that reason, writing no marker",
+              isinstance(err, reap.ReapError) and why in str(err)
+              and not os.path.lexists(os.path.join(path, reap.MARKER)), repr(err))
+    scratchy = os.path.join(root, "scratchy")
+    mk(*(os.path.join(scratchy, n) for n in ("hylla-gate", "hylla-gate-lane-x", "hylla-gate-mut-U1-tauri",
+                                              "mut3-U1")))
+    with open(os.path.join(scratchy, ".DS_Store"), "w") as fh:
+        fh.write("")
+    got, err = attempt(lambda: reap.init_root(scratchy))
+    with open(os.path.join(scratchy, reap.MARKER)) as fh:
+        content = fh.read()
+    check("init-root accepts a dir holding only scratch names and volume metadata, recording its path",
+          err is None and got == os.path.realpath(scratchy)
+          and content == os.path.realpath(scratchy) + "\n", repr(err))
+    check("init-root is idempotent on its own marker", attempt(lambda: reap.init_root(scratchy))[1] is None)
+    with declared(reap.SCRATCH_VAR, scratchy):
+        check("an initialised root resolves", reap.scratch_root() == os.path.realpath(scratchy))
+    mixed = os.path.join(root, "mixed")
+    mk(os.path.join(mixed, "hylla-gate"), os.path.join(mixed, "hylla-scratch"))
+    _, err = attempt(lambda: reap.init_root(mixed))
+    check("init-root refuses a dir with one child a sweep would take but init does not own",
+          isinstance(err, reap.ReapError) and "hylla-scratch" in str(err), repr(err))
+    empty = os.path.join(root, "empty")
+    os.makedirs(empty)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = reap.main(["init-root", empty])
+    check("the init-root CLI initialises an empty dir",
+          code == 0 and os.path.isfile(os.path.join(empty, reap.MARKER)), buf.getvalue())
 
 # LIVE REGISTRY
 with tempfile.TemporaryDirectory() as tmp:

@@ -16,8 +16,16 @@
 
 set -o pipefail
 export PATH="/Users/evanschultz/.cargo/bin:$PATH"
-export GATE_TARGET="${GATE_TARGET:-/private/tmp/hylla-gate}"
-export GATE_TAURI_TARGET="${GATE_TAURI_TARGET:-/private/tmp/hylla-gate-tauri}"
+# The standing gate dirs live under the declared scratch root (CASCADE_SCRATCH_ROOT plus its
+# init-root marker; `reap.py where`). An explicit GATE_TARGET / GATE_TAURI_TARGET still wins.
+if [ -z "${GATE_TARGET:-}" ] || [ -z "${GATE_TAURI_TARGET:-}" ]; then
+  _SCRATCH_ROOT="$(python3 -B "$(dirname "$0")/reap.py" root)" || {
+    echo "GATE_RESULT: VOID — no valid scratch root: declare CASCADE_SCRATCH_ROOT (initialised by reap.py init-root), or GATE_TARGET and GATE_TAURI_TARGET"
+    exit 1
+  }
+fi
+export GATE_TARGET="${GATE_TARGET:-$_SCRATCH_ROOT/hylla-gate}"
+export GATE_TAURI_TARGET="${GATE_TAURI_TARGET:-$_SCRATCH_ROOT/hylla-gate-tauri}"
 # A gate dir runs full-workspace suites where almost nothing is reused, so incremental is pure
 # cache cost here — worth ~22 GB. TEST_DEBUG only: CARGO_PROFILE_DEV_DEBUG is a no-op because the
 # manifest's [profile.dev.package."*"] override outranks the env var.

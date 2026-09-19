@@ -8,7 +8,9 @@ repository's per-worktree state, so a copied `.git` would share the real index â
 copy can rewrite it. So `.git` is excluded, along with the build and graph caches a lens has no reason
 to clone: nothing about a copy touches git, and deleting the directory removes every trace.
 
-`cp -c` clones on APFS, so a copy costs metadata, not bytes.
+`cp -c` clones on APFS, so a copy costs metadata, not bytes. Copies, slots and the run lock live under
+the declared scratch root (`reap.py where`; CASCADE_SCRATCH_ROOT plus its init-root marker), and every
+command refuses when it is undeclared or unmarked.
 
 THE SUPERVISOR USES SLOTS, NOT FRESH COPIES. Cargo keys a workspace crate's artifacts on its source
 path, so every fresh random path rebuilds the workspace crates into the shared gate dir under new
@@ -38,6 +40,10 @@ import time
 
 SKILL = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(SKILL)))
+sys.path.insert(0, SKILL)
+
+import reap  # noqa: E402
+
 PREFIX = "cas-copy-"
 SLOT_PREFIX = PREFIX + "slot-"
 SLOT_EXHAUSTED = "no free mutation slot"
@@ -45,7 +51,10 @@ EXCLUDE = frozenset({".git", "target", "graphify-out"})
 
 
 def root():
-    return os.path.realpath(tempfile.gettempdir())
+    """The declared, marker-verified scratch root (`reap.scratch_root`): a copy is build scratch, so it
+    lives where the machine declared build scratch goes, never the system temp dir. `cp -c` clones
+    only within one volume; a root on another volume makes a copy cost bytes."""
+    return reap.scratch_root()
 
 
 def _clone_into(src, dest):
@@ -78,13 +87,17 @@ def _drop_nested(dest):
         _clear(os.path.join(dest, rel))
 
 
-TMP_ROOTS = ("/private/tmp",)
+def watched_roots():
+    """Where agents write temp files: the system temp dir, the declared session scratch root when
+    declared, and the scratch root."""
+    sess = reap.session_root()
+    return (tempfile.gettempdir(),) + ((sess,) if sess else ()) + (root(),)
 
 
 def tmp_entries(roots=None):
-    """Every top-level entry of the temp roots agents write to: the system temp dir and /private/tmp."""
+    """Every top-level entry of `roots`, default `watched_roots()`."""
     out = set()
-    for r in {os.path.realpath(x) for x in (roots or TMP_ROOTS + (root(),))}:
+    for r in {os.path.realpath(x) for x in (roots or watched_roots())}:
         try:
             out.update(os.path.join(r, e) for e in os.listdir(r))
         except OSError:
@@ -320,8 +333,7 @@ class RunLock:
             self.fh = None
 
 
-if __name__ == "__main__":
-    args = sys.argv[1:]
+def _main(args):
     if args[:1] == ["make"] and len(args) == 2:
         # A label names the temp directory and nothing else; rebuilt from its characters so it
         # carries no path identity from argv.
@@ -336,3 +348,11 @@ if __name__ == "__main__":
     else:
         print(__doc__)
         raise SystemExit(2)
+
+
+if __name__ == "__main__":
+    try:
+        _main(sys.argv[1:])
+    except reap.ReapError as e:
+        print(f"copies: {e}", file=sys.stderr)
+        raise SystemExit(1) from None

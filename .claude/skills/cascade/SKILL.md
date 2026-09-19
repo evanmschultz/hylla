@@ -119,8 +119,9 @@ Read those there. What you must ACT on here:
    sets the causing droplets back to in-progress. Green siblings do not rebuild.
    **Who may run what: the §5.1 role table is the authority — read it there, it is not copied
    here.** The one line you enforce: **`cargo xtask ci` is yours and closeout's alone, and only
-   with NO builder in flight.** Always pin `CARGO_TARGET_DIR=/private/tmp/hylla-gate` (DL-167 —
-   never `mktemp -d`). `BLOCKED-by-sibling-WIP` triage: §5.1.
+   with NO builder in flight.** Always pin `CARGO_TARGET_DIR=<scratch root>/hylla-gate`, the
+   standing gate dir under the declared `CASCADE_SCRATCH_ROOT` (`python3 -B
+   .claude/skills/cascade/reap.py where` prints it; DL-167 — never `mktemp -d`). `BLOCKED-by-sibling-WIP` triage: §5.1.
 5. **Droplet-level LLM QA on EVERY droplet (DL-213 repeals the RISKY-only tier).** Routine included.
    The deterministic gate is a FLOOR — it catches compile and test failure and nothing else, so it
    never substituted for the lens. **RISKY droplets additionally get an executed probe and a
@@ -227,8 +228,10 @@ run at xhigh with a brief that re-derives every anchor, edge, sizing figure and 
 **No trash, and nothing deleted that is not provably ours (DL-331–DL-333).** Supervised lenses and
 planners work in SLOTS (`copies.SlotPool`): one fixed path per concurrent job, resynced before each job
 so Cargo reuses that path's artifacts, deleted when the run ends — normally, on a signal, or on any
-exception. Every agent's `TMPDIR` is a per-job dir deleted when the job ends. **One supervisor per temp
-root**: it holds `cas-supervisor.lock`, refuses to start while another holds it, and sweeps only slots
+exception. Every agent's `TMPDIR` is a per-job dir deleted when the job ends. Slots, job temp dirs and
+the run lock live under the declared scratch root (`CASCADE_SCRATCH_ROOT`, valid only with the marker
+`reap.py init-root <path>` writes; the supervisor refuses to start without it). **One supervisor per
+scratch root**: it holds `cas-supervisor.lock`, refuses to start while another holds it, and sweeps only slots
 at start, never a manual `copies.py make` copy. Anything else that appeared in a temp root during the
 run is listed under `tmp_left_for_human` and never deleted — an in-use lane and trash look identical.
 Gate-dir sizes are reported against `CASCADE_GATE_BUDGET_GIB` (default 40).
@@ -267,7 +270,7 @@ the most expensive wrong answer this process produces.
 **A SOL-REPORTED TEST RED IS STILL RE-RUN LOCALLY BEFORE IT IS REPEATED.** The flag removes one
 cause of divergence; it does not make Sol's environment equal to yours.
 
-**`-s workspace-write --add-dir /private/tmp/hylla-gate` IS LOAD-BEARING — without it Sol CANNOT RUN
+**`-s workspace-write --add-dir <scratch root>/hylla-gate` IS LOAD-BEARING — without it Sol CANNOT RUN
 CARGO AT ALL.** Sol executes under its own OS sandbox, whose writable root is the workspace; the
 standing gate dir is outside it, so every cargo command dies on `EPERM` opening
 `.cargo-build-lock` — including when nothing holds the lock, which makes it read like contention and

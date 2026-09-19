@@ -51,7 +51,8 @@ capability you reached by working around a gate is one nobody audited.
 ## Method
 1. State the HYPOTHESIS in one line, and the FALSIFIER — what observation would disprove it.
 2. State the exact commands/inputs, and the environment (target dir, DB path, env vars, model IDs).
-   Pin `CARGO_TARGET_DIR=/private/tmp/hylla-gate` — the STANDING, REUSED gate dir. **Never
+   Pin `CARGO_TARGET_DIR=<scratch root>/hylla-gate` (`python3 -B .claude/skills/cascade/reap.py
+   where` prints it) — the STANDING, REUSED gate dir. **Never
    `mktemp -d`** (DL-167: fresh dirs per run orphan until the volume fills and `git` breaks
    mid-commit). Mint a throwaway dir ONLY to diagnose an HK8 recurrence, and delete it that
    session.

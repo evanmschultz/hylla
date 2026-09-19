@@ -69,42 +69,6 @@ doesn't fit the roadmap.
 - If you changed an MCP tool signature or a `#[tauri::command]`, call it out in the PR body so
   callers update in lockstep.
 
-## Scratch and disk
-
-Cargo never garbage-collects a target dir, and every lane and reviewer builds its own, so the scratch
-volume fills unless finished scratch is removed. `python3 -B .claude/skills/cascade/reap.py sweep`
-removes it; run `sweep --dry-run` first to see the plan.
-
-- **Deleted, and only when idle** (nothing touched in the top two levels for the declared window, and
-  no process holding a cwd or open file inside, per one `lsof` snapshot): lane target dirs no
-  registered `cas-wt-*` worktree owns, reviewer scratch of units not marked live, other
-  `hylla-*` / `cas-*` / `bage-gate-*` dirs under `/private/tmp`, and old session scratch.
-- **Always kept**: the standing gate dirs (`--trim-standing` removes only their rebuildable cache
-  subtrees), symlinks, the current session, and anything undecidable — no `lsof` snapshot, a failed
-  worktree listing, or a path `lsof` can only print escaped. A kept path is printed with its reason.
-- **Declared, never compiled in**: `CASCADE_REAP_IDLE_HOURS` (how long scratch must sit untouched)
-  and `CASCADE_MIN_FREE_GIB` (free space a new lane requires). An undeclared value refuses.
-- **Mark a unit live for the length of its review**: `reap.py live add <unit>` before, `reap.py live
-  rm <unit>` after. Reviewer scratch has no worktree to prove it in use and can sit untouched for
-  hours; the live registry is what keeps it.
-- **Lane creation sweeps before it refuses**: below `CASCADE_MIN_FREE_GIB`, `worktrees.create`
-  sweeps (never trimming the standing dirs) and refuses only if still short, naming what it kept.
-  The sweep holds the lock lanes register under, so a lane cannot appear mid-sweep and lose its dir.
-- A delete that fails is reported and the sweep carries on; the command then exits non-zero.
-- **Branches are trash once merged, LOCAL AND REMOTE** (HYLLA §6): a merged branch is removed
-  locally and from the remote; an open pull request is closed or merged, never left. Every sweep
-  ends with the `python3 -B .claude/skills/cascade/worktrees.py stale [--repo PATH]` report: each
-  local branch but the default one and each worktree, as MERGED (ancestor, squash-merged tree or
-  whitespace-exact patch, or no diff, against `refs/heads/<default>` — never a same-named tag),
-  LIVE (a locked `cas-wt-*` lane, or a branch in the live registry) or UNMERGED (with unique-commit
-  and uncommitted-file counts), plus the workflow tool's `.claude/worktrees/*` leftovers; then each
-  branch of the default remote but its default one, as MERGED, OPEN-PR, LIVE, UNMERGED, or
-  UNDECIDABLE (open-PR state unreadable through `gh`, or commits not fetched). `stale --delete`
-  removes local MERGED branches and their worktrees only; a worktree with uncommitted files, or
-  with ignored files outside `target/`, `node_modules/` and `graphify-out/`, is kept and reported,
-  never forced. `stale --delete-remote` fetches with `--prune`, then deletes remote MERGED branches
-  only, leased to the tip it classified; never the default branch, never a tag.
-
 ## Security issues
 
 Never as public issues — see [SECURITY.md](SECURITY.md).

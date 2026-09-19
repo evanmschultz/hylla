@@ -127,7 +127,8 @@ a repair introduces its own unreachable arm, its own narrowed guard, its own fal
 ## Method
 Read acceptance + diff → construct breaking inputs/state per claim. Run the node's NAMED tests
 yourself (`cargo nextest run -p <crate> -E <filter>`, pinning
-`CARGO_TARGET_DIR=/private/tmp/hylla-gate`) — never a bare workspace run. On a BUILD node also
+`CARGO_TARGET_DIR=<scratch root>/hylla-gate`, which `python3 -B .claude/skills/cascade/reap.py where`
+prints) — never a bare workspace run. On a BUILD node also
 re-run the builder's scoped lint claim, `cargo fmt -p <crate> -- --check` and
 `cargo clippy -p <crate> --all-targets --all-features -- -D warnings`: the builder owes those green
 before claiming complete, and an unverified claim is the thing you exist to attack. **COVERAGE and

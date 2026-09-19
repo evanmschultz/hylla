@@ -150,7 +150,8 @@ run.
 
 **COVERAGE and the aggregate `cargo xtask ci` remain the ORCHESTRATOR's** (METHODOLOGY §5.1) — they
 are whole-workspace and need a quiet tree. Missing xtask target → surface, never bypass.
-Always pin `CARGO_TARGET_DIR=/private/tmp/hylla-gate` (DL-167 — never `mktemp -d`).
+Always pin `CARGO_TARGET_DIR=<scratch root>/hylla-gate` (`python3 -B .claude/skills/cascade/reap.py
+where` prints it; DL-167 — never `mktemp -d`).
 
 **A red file you do NOT own → report `BLOCKED-by-sibling-WIP` with path, line and error text, then
 STOP.** Never edit outside your declared `paths` to go green — that destroys the attribution the

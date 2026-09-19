@@ -1,15 +1,35 @@
 """Reap build scratch the moment its lane or unit is finished, and refuse new lanes on a filling disk.
 
 Scratch this owns, by EXACT name and nothing else:
-    <tmp>/hylla-gate-lane-<lane>[-tauri]       a lane's cargo target dirs
-    <tmp>/hylla-gate-mut-<unit>[-tauri]        a reviewer's cargo target dirs
-    <tmp>/claude-<uid>/mut<N>-<unit>           a reviewer's `cp -c -R` repo copy
+    <root>/hylla-gate-lane-<lane>[-tauri]      a lane's cargo target dirs
+    <root>/hylla-gate-mut-<unit>[-tauri]       a reviewer's cargo target dirs
+    <root>/mut<N>-<unit>                       a reviewer's `cp -c -R` repo copy
+    <root>/hylla-gate, -tauri, -mobile         the standing gate dirs, never deleted
+
+WHY DECLARED ROOTS: where build scratch lives is the machine's choice (a capped volume, an external
+disk), never a compiled path. `<root>` is CASCADE_SCRATCH_ROOT, required by every command that
+creates, lists or deletes scratch; undeclared refuses naming it. CASCADE_SCRATCH_REQUIRE_MOUNT=1
+also refuses a root that is not a mounted volume, so an unmounted volume fails loud instead of
+filling the boot disk through its empty mount point. Claude's own session dirs,
+`claude-<uid>/<project>/<session>`, live where the harness puts them: CASCADE_SESSION_SCRATCH_ROOT
+(e.g. /private/tmp), swept only when declared. `reap.py where` prints the resolved paths.
+
+WHY A MARKER ON TOP OF THE DECLARATION: the sweep's general arm deletes idle `hylla-*` / `cas-*` /
+`bage-gate-*` children of the root, so a root declared one directory too high (a projects dir holding
+`hylla-planning`) would delete real repositories. A declaration is one typo away from that; the
+marker is not. A root is valid only while `<root>/.hylla-scratch-root` is a regular file whose content
+is that root's resolved path, written only by `reap.py init-root <path>`. A marker copied or moved
+elsewhere names the wrong path and refuses. Every create, sweep and delete re-reads it. `init-root`
+refuses `/`, `/Users`, `/Volumes`, $HOME and its ancestors, the repository, its ancestors and anything
+inside it, a dir holding `.git`, and a non-empty dir unless every child is a scratch name this owns or
+volume metadata (`.Spotlight-V100`, `.fseventsd`, ...): a fresh volume or an existing scratch root
+passes, a projects dir never does.
 
 WHY EXACT NAMES: an in-use lane and trash look identical from here (HYLLA §11), so this deletes only
 what a finished lane or unit provably owns. Reaping U1 compares the parsed id for equality, so U10,
 U1b and `mut20-U1-base.log` never match. The standing dirs are excluded by name as well as by pattern,
-so neither guard alone can reach them. Nothing outside /private/tmp is ever a candidate, symlinks are
-refused rather than followed, and a missing dir is simply not reported.
+so neither guard alone can reach them. Nothing outside the declared roots is ever a candidate,
+symlinks are refused rather than followed, and a missing dir is simply not reported.
 
 WHY AN ENV VAR FOR THE DISK MINIMUM: every cascade knob a run declares is already a `CASCADE_*`
 variable in the launching environment (`CASCADE_ROUTE`, `CASCADE_FABLE_SHARE`), which is read at the
@@ -19,10 +39,11 @@ No value is compiled in: an absent declaration refuses and names the variable.
 SWEEP deletes without asking, but only what is provably finished, and prints every deletion and
 every keep with its reason:
     hylla-gate-lane-<lane>[-<any suffix>]  when no registered `cas-wt-*` worktree owns the name
-    hylla-gate-mut-<unit>[-<suffix>], claude-<uid>/mut<N>-<unit>[<suffix>]
-                                           when the unit is not in the live registry AND idle
-    hylla-* / cas-* / bage-gate-* dirs, and claude-<uid>/<project>/<session-uuid>/ other than the
-    current session                        when idle
+    hylla-gate-mut-<unit>[-<suffix>], mut<N>-<unit>[<suffix>] (and legacy mut copies under the
+    session root's claude-<uid>/)          when the unit is not in the live registry AND idle
+    hylla-* / cas-* / bage-gate-* dirs under the scratch root, and
+    <session root>/claude-<uid>/<project>/<session-uuid>/ other than the current session
+                                           when idle
 IDLE = newest mtime in the top two levels older than the declared CASCADE_REAP_IDLE_HOURS AND no
 process holds a cwd or open file inside, per ONE `lsof` snapshot. Lane dirs must be idle too: a lane
 registered after the listing is invisible to it, and only its fresh mtime can speak for it. Every
@@ -57,6 +78,9 @@ unit mid-review can sit untouched for hours. The registry lives in the git commo
     python3 -B reap.py lane <lane>        delete a removed lane's target dirs; refuses a live lane
     python3 -B reap.py orphans            print `lane <x>` / `unit <y>` lines, each a valid reap argv
     python3 -B reap.py free               check the declared free-space minimum
+    python3 -B reap.py where              print the resolved scratch paths for agent briefs
+    python3 -B reap.py root               print the resolved, marker-verified scratch root
+    python3 -B reap.py init-root <path>   write the marker that makes <path> a valid scratch root
 
 Every sweep ends with the `worktrees.py stale` report (report only): merged branches and leftover
 worktrees are git trash, and a sweep is where someone is already looking at trash.
@@ -81,8 +105,9 @@ import time
 SKILL = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(SKILL)))
 
-ALLOWED_ROOT = "/private/tmp"
-TMP_ROOT = ALLOWED_ROOT
+SCRATCH_VAR = "CASCADE_SCRATCH_ROOT"
+SESSION_ROOT_VAR = "CASCADE_SESSION_SCRATCH_ROOT"
+REQUIRE_MOUNT_VAR = "CASCADE_SCRATCH_REQUIRE_MOUNT"
 STANDING = frozenset({"hylla-gate", "hylla-gate-tauri", "hylla-gate-mobile"})
 LANE_PREFIX = "hylla-gate-lane-"
 MUT_PREFIX = "hylla-gate-mut-"
@@ -92,6 +117,11 @@ MIN_FREE_VAR = "CASCADE_MIN_FREE_GIB"
 IDLE_VAR = "CASCADE_REAP_IDLE_HOURS"
 SESSION_VARS = ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")
 SWEEP_PREFIXES = ("hylla-", "cas-", "bage-gate-")
+MARKER = ".hylla-scratch-root"
+# Written by the OS on a volume root; never deleted here, since no sweep pattern matches them.
+VOLUME_METADATA = frozenset({".DS_Store", ".Spotlight-V100", ".fseventsd", ".Trashes",
+                             ".TemporaryItems", ".DocumentRevisions-V100", ".VolumeIcon.icns"})
+FORBIDDEN_ROOTS = ("/", "/Users", "/Volumes")
 REGISTRY_NAME = "cas-reap-live.json"
 WORKTREES_LOCK = "cas-worktrees.lock"
 # Printable ASCII minus `\` and `^`: exactly the paths lsof -Fn prints as themselves.
@@ -135,21 +165,177 @@ def _check_id(kind, ident):
     return ident
 
 
-def _inside_allowed(path):
-    real, allowed = os.path.realpath(path), os.path.realpath(ALLOWED_ROOT)
+def _declared_dir(var, env=None):
+    """The resolved dir `var` declares. Undeclared, relative, `/`, or not an existing dir refuses."""
+    env = os.environ if env is None else env
+    raw = (env.get(var) or "").strip()
+    if not raw:
+        raise ReapError(f"{var} is not declared: set the dir build scratch lives under "
+                        f"(e.g. {var}=/Volumes/HyllaBuild); refusing")
+    if not os.path.isabs(raw):
+        raise ReapError(f"{var}={raw!r} is not an absolute path; refusing")
+    real = os.path.realpath(raw)
+    if real == os.sep:
+        raise ReapError(f"{var}={raw!r} resolves to /; refusing")
+    if not os.path.isdir(real):
+        raise ReapError(f"{var}={raw!r} does not exist or is not a directory; refusing")
+    return real
+
+
+def _mount_required(env=None):
+    # Only 0/1: any other spelling would silently fall back to not checking, a fail-open typo.
+    env = os.environ if env is None else env
+    raw = (env.get(REQUIRE_MOUNT_VAR) or "").strip()
+    if raw in ("", "0"):
+        return False
+    if raw == "1":
+        return True
+    raise ReapError(f"{REQUIRE_MOUNT_VAR}={raw!r} must be 1 or 0; refusing")
+
+
+def scratch_root(env=None):
+    """The declared build-scratch root, resolved.
+
+    WHY THE MOUNT CHECK: an unmounted external volume leaves its mount point as a plain dir on the boot
+    disk (or no dir at all), and cargo would fill the boot disk through it without a word.
+    """
+    env = os.environ if env is None else env
+    real = _declared_dir(SCRATCH_VAR, env)
+    if _mount_required(env) and not os.path.ismount(real):
+        raise ReapError(f"{SCRATCH_VAR}={real!r} is not a mounted volume root and "
+                        f"{REQUIRE_MOUNT_VAR}=1: is the volume mounted? refusing")
+    why = _marker_refusal(real)
+    if why:
+        raise ReapError(f"{SCRATCH_VAR}={real!r}: {why}; refusing")
+    return real
+
+
+def _marker_refusal(real):
+    """Why `real` is not an initialised scratch root, or None."""
+    marker = os.path.join(real, MARKER)
+    if os.path.islink(marker) or not os.path.isfile(marker):
+        return (f"no {MARKER} marker file there: a scratch root must be initialised deliberately "
+                f"with `reap.py init-root {real}`")
+    try:
+        with open(marker, encoding="utf-8") as fh:
+            recorded = fh.read().strip()
+    except (OSError, UnicodeDecodeError) as e:
+        return f"{marker} is unreadable ({e})"
+    if recorded != real:
+        return (f"{marker} names {recorded!r}, not this dir: a moved or copied marker initialises "
+                "nothing")
+    return None
+
+
+def _fold(path):
+    # APFS is case-insensitive and realpath keeps the caller's case: fold, since over-matching only refuses.
+    return os.path.normpath(path).casefold()
+
+
+def _at_or_above(path, other):
+    """True when `path` is `other` or one of its ancestors."""
+    p, o = _fold(path), _fold(other)
+    return o == p or o.startswith(p.rstrip(os.sep) + os.sep)
+
+
+def _init_recognised(name):
+    return name in STANDING or name in VOLUME_METADATA or name == MARKER or _matches(name)
+
+
+def init_refusal(path, repo=REPO, home=None):
+    """Why `path` must not become a scratch root, or None. Reads only; writes nothing."""
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return f"{path!r} is not an absolute path"
+    real = os.path.realpath(path)
+    for forbidden in FORBIDDEN_ROOTS:
+        if _fold(real) == _fold(forbidden) or _fold(path) == _fold(forbidden):
+            return f"{path!r} is {forbidden}"
+    home = os.path.realpath(home or os.path.expanduser("~"))
+    if _at_or_above(real, home):
+        return f"{path!r} is $HOME ({home}) or one of its ancestors"
+    repo_real = os.path.realpath(repo)
+    if _at_or_above(real, repo_real) or _at_or_above(repo_real, real):
+        return f"{path!r} is the repository ({repo_real}), one of its ancestors, or inside it"
+    if not os.path.isdir(real) or os.path.islink(path.rstrip(os.sep) or os.sep):
+        return f"{path!r} is not an existing directory (or is a symlink)"
+    if os.path.lexists(os.path.join(real, ".git")):
+        return f"{path!r} holds .git: a repository is never scratch"
+    try:
+        children = sorted(os.listdir(real))
+    except OSError as e:
+        return f"{path!r} cannot be listed ({e})"
+    foreign = [c for c in children if not _init_recognised(c)]
+    if foreign:
+        shown = ", ".join(repr(c) for c in foreign[:8]) + (" ..." if len(foreign) > 8 else "")
+        return (f"{path!r} is not empty and holds names that are not scratch this owns: {shown}; "
+                "initialise an empty dir or a fresh volume")
+    return None
+
+
+def init_root(path, repo=REPO, home=None):
+    """Make `path` a valid scratch root by writing its marker; idempotent on a valid marker."""
+    why = init_refusal(path, repo, home)
+    if why:
+        raise ReapError(f"init-root: {why}; refusing")
+    real = os.path.realpath(path)
+    marker = os.path.join(real, MARKER)
+    if os.path.lexists(marker):
+        existing = _marker_refusal(real)
+        if existing:
+            raise ReapError(f"init-root: {existing}; delete that file deliberately first; refusing")
+        return real
+    _confine(marker)
+    fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(real + "\n")
+    return real
+
+
+def session_root(env=None):
+    """The declared root holding Claude's `claude-<uid>/<project>/<session>` dirs, or None."""
+    env = os.environ if env is None else env
+    if not (env.get(SESSION_ROOT_VAR) or "").strip():
+        return None
+    return _declared_dir(SESSION_ROOT_VAR, env)
+
+
+def _inside(path, allowed):
+    real, allowed = os.path.realpath(path), os.path.realpath(allowed)
     return real == allowed or real.startswith(allowed + os.sep)
 
 
+def _allowed_root():
+    return scratch_root()
+
+
 def _root(root):
-    root = TMP_ROOT if root is None else root
-    if not _inside_allowed(root):
-        raise ReapError(f"scratch root {root!r} resolves outside {ALLOWED_ROOT}; refusing")
+    allowed = _allowed_root()
+    root = allowed if root is None else root
+    if not _inside(root, allowed):
+        raise ReapError(f"scratch root {root!r} resolves outside {SCRATCH_VAR}={allowed}; refusing")
     _confine(root)
     return root
 
 
 def _copies_dir(root, uid=None):
     return os.path.join(root, f"claude-{os.getuid() if uid is None else uid}")
+
+
+def where(env=None):
+    """(label, path) pairs an agent brief should use; raises when the scratch root is undeclared."""
+    root = scratch_root(env)
+    sess = session_root(env)
+    return [
+        ("scratch root", root),
+        ("root marker", os.path.join(root, MARKER)),
+        ("standing gate dirs", ", ".join(os.path.join(root, n) for n in sorted(STANDING))),
+        ("lane target dirs", os.path.join(root, LANE_PREFIX + "<lane>") + "[" + TAURI + "]"),
+        ("reviewer target dirs", os.path.join(root, MUT_PREFIX + "<unit>") + "[" + TAURI + "]"),
+        ("reviewer copies", os.path.join(root, "mut<N>-<unit>")),
+        ("session scratch", os.path.join(sess, f"claude-{os.getuid()}", "<project>", "<session>")
+         if sess else f"{SESSION_ROOT_VAR} undeclared: session scratch is not swept"),
+        ("require mount", f"{REQUIRE_MOUNT_VAR}={'1' if _mount_required(env) else '0'}"),
+    ]
 
 
 def _matches(name):
@@ -164,8 +350,9 @@ def _matches(name):
 def _refusal(path, container):
     """Why `path` must not be deleted, or None. Each guard stands alone, so a bug in one is not a hole."""
     name = os.path.basename(path)
-    if not _inside_allowed(container) or os.path.islink(container):
-        return f"container {container} is a symlink or outside {ALLOWED_ROOT}"
+    allowed = _allowed_root()
+    if not _inside(container, allowed) or os.path.islink(container):
+        return f"container {container} is a symlink or outside {allowed}"
     if os.path.realpath(os.path.dirname(path)) != os.path.realpath(container):
         return f"not a direct child of {container}"
     if name in STANDING:
@@ -216,18 +403,17 @@ def reap_lane(lane, root=None):
     return report
 
 
-def reap_unit(unit_id, root=None, uid=None):
-    """Delete one finished unit's reviewer target dirs and every `mut<N>-<unit_id>` copy."""
+def reap_unit(unit_id, root=None):
+    """Delete one finished unit's reviewer target dirs and every `<root>/mut<N>-<unit_id>` copy."""
     _check_id("unit", unit_id)
     root = _root(root)
     report = _new_report()
     _delete_exact(root, (MUT_PREFIX + unit_id, MUT_PREFIX + unit_id + TAURI), report)
-    copies = _copies_dir(root, uid)
-    if os.path.isdir(copies):
-        for name in sorted(os.listdir(copies)):
+    with contextlib.suppress(FileNotFoundError):
+        for name in sorted(os.listdir(root)):
             m = _MUT_COPY.match(name)
             if m and m.group(2) == unit_id:
-                _delete(os.path.join(copies, name), copies, report)
+                _delete(os.path.join(root, name), root, report)
     return report
 
 
@@ -271,7 +457,7 @@ def _strip_tauri(ident):
     return ident[: -len(TAURI)] if ident.endswith(TAURI) else ident
 
 
-def list_orphans(repo=REPO, root=None, uid=None):
+def list_orphans(repo=REPO, root=None):
     """(kind, id) pairs whose scratch exists and whose lane/unit has no registered worktree.
 
     Reports only. Every pair passes `_check_id`, is not live, and names at least one dir `_refusal`
@@ -299,12 +485,10 @@ def list_orphans(repo=REPO, root=None, uid=None):
             unit = _strip_tauri(name[len(MUT_PREFIX):])
             if not _unit_live(unit, worktrees):
                 consider("unit", unit, path, root)
-    copies = _copies_dir(root, uid)
-    if os.path.isdir(copies) and not os.path.islink(copies):
-        for name in sorted(os.listdir(copies)):
-            m = _MUT_COPY.match(name)
-            if m and not _unit_live(m.group(2), worktrees):
-                consider("unit", m.group(2), os.path.join(copies, name), copies)
+        elif _MUT_COPY.match(name):
+            unit = _MUT_COPY.match(name).group(2)
+            if not _unit_live(unit, worktrees):
+                consider("unit", unit, path, root)
     return sorted(found)
 
 
@@ -336,28 +520,25 @@ def _du_bytes(path):
         return -1
 
 
-def largest_scratch(root=None, uid=None, top=15):
-    """The biggest dirs directly under the scratch root and the reviewer-copy dir, largest first."""
+def largest_scratch(root=None, top=15):
+    """The biggest dirs directly under the scratch root, largest first."""
     root = _root(root)
     cands = []
-    for container in (root, _copies_dir(root, uid)):
-        if not os.path.isdir(container) or os.path.islink(container):
-            continue
-        for name in os.listdir(container):
-            p = os.path.join(container, name)
-            if os.path.isdir(p) and not os.path.islink(p) and p != _copies_dir(root, uid):
-                cands.append((_du_bytes(p), p))
+    for name in os.listdir(root):
+        p = os.path.join(root, name)
+        if os.path.isdir(p) and not os.path.islink(p):
+            cands.append((_du_bytes(p), p))
     return sorted(cands, reverse=True)[:top]
 
 
-def check_free(paths, env=None, root=None, uid=None, free=free_bytes):
+def check_free(paths, env=None, root=None, free=free_bytes):
     """Raise DiskGuardError, naming the largest scratch, when any path's volume is under the minimum."""
     need = min_free_bytes(env)
     short = [(p, f) for p in paths for f in [free(p)] if f < need]
     if not short:
         return
     lines = [f"  {p}: {f / 2**30:.1f} GiB free < {MIN_FREE_VAR}={need / 2**30:g}" for p, f in short]
-    biggest = [f"  {b / 2**30:8.1f} GiB  {p}" for b, p in largest_scratch(root, uid)]
+    biggest = [f"  {b / 2**30:8.1f} GiB  {p}" for b, p in largest_scratch(root)]
     raise DiskGuardError("disk guard: free space below the declared minimum; refusing a new lane\n"
                          + "\n".join(lines) + "\nlargest scratch dirs:\n"
                          + ("\n".join(biggest) or "  (none found)")
@@ -519,18 +700,26 @@ def _newest_mtime(path):
     return newest
 
 
-def _sweep_guard(path, container):
-    """Why `path` must not be deleted by a sweep, or None. Re-checked at the moment of deletion."""
-    if not _inside_allowed(container) or os.path.islink(container):
-        return f"container {container} is a symlink or outside {ALLOWED_ROOT}"
+def _sweep_guard(path, container, allowed, marker_root=None):
+    """Why `path` must not be deleted by a sweep, or None. Re-checked at the moment of deletion.
+
+    `marker_root` is the declared scratch root whose marker must still be valid; None for the
+    session root, which the harness owns and whose arm deletes only session-uuid and mut-copy names.
+    """
+    if marker_root is not None:
+        why = _marker_refusal(marker_root)
+        if why:
+            return why
+    if not _inside(container, allowed) or os.path.islink(container):
+        return f"container {container} is a symlink or outside {allowed}"
     if os.path.realpath(os.path.dirname(path)) != os.path.realpath(container):
         return f"not a direct child of {container}"
     if os.path.basename(path) in STANDING:
         return "standing gate dir"
     if os.path.islink(path):
         return "symlink: refused, its target is never followed"
-    if not _inside_allowed(path):
-        return f"resolves outside {ALLOWED_ROOT}"
+    if not _inside(path, allowed):
+        return f"resolves outside {allowed}"
     return None
 
 
@@ -542,39 +731,67 @@ def _remove(path):
         os.unlink(path)
 
 
+def _session_base(sroot):
+    """The session-scratch root to sweep, or None when none is declared."""
+    allowed = session_root()
+    if allowed is None:
+        if sroot is not None:
+            raise ReapError(f"session scratch root {sroot!r} passed but {SESSION_ROOT_VAR} is not "
+                            "declared; refusing")
+        return None
+    sroot = allowed if sroot is None else sroot
+    if not _inside(sroot, allowed):
+        raise ReapError(f"session scratch root {sroot!r} resolves outside "
+                        f"{SESSION_ROOT_VAR}={allowed}; refusing")
+    _confine(sroot)
+    return os.path.realpath(sroot)
+
+
 def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registry=None,
-          keep_session=None, dry_run=False, trim_standing=False, du=None, hold_worktrees_lock=True):
+          keep_session=None, dry_run=False, trim_standing=False, du=None, hold_worktrees_lock=True,
+          session_scratch=None):
     """Delete finished scratch; returns {"deleted": [(path, bytes, why)], "kept": [(path, why)],
     "failed": [(path, error)], "notes": [...], "dry_run": bool}. Refuses before touching anything if
-    the idle window is undeclared. `hold_worktrees_lock=False` only for a caller already holding it."""
+    the idle window or the scratch root is undeclared. `hold_worktrees_lock=False` only for a caller
+    already holding it. Session dirs are swept only under a declared CASCADE_SESSION_SCRATCH_ROOT."""
     env = os.environ if env is None else env
     idle_s = idle_seconds(env)
+    declared = _allowed_root()
     root_real = os.path.realpath(_root(root))
+    sess_real = _session_base(session_scratch)
     now = time.time() if now is None else now
     du = du or _du_bytes
     report = {"deleted": [], "kept": [], "failed": [], "notes": [], "dry_run": dry_run}
     units = live_units(registry or registry_path(repo))
-    held = _held_paths((lsof or lsof_snapshot)(), root_real)
+    snap = (lsof or lsof_snapshot)()
+    held = _held_paths(snap, root_real)
+    held_by_base = {root_real: held}
+    if sess_real is not None:
+        held_by_base[sess_real] = _held_paths(snap, sess_real)
+    else:
+        report["notes"].append(f"{SESSION_ROOT_VAR} undeclared: session scratch not swept")
     if held is None:
         report["notes"].append("lsof snapshot unavailable or failed: in-use is undecidable, "
                                "keeping everything")
     session = keep_session or next((env.get(v) for v in SESSION_VARS if env.get(v)), None)
-    if not session:
+    if not session and sess_real is not None:
         report["notes"].append(f"current session undetermined (no {' / '.join(SESSION_VARS)}, no "
                                "--keep-session): keeping every session dir")
 
     def keep(path, why):
         report["kept"].append((path, why))
 
-    def consider(path, container, why, needs_idle):
-        refusal = _sweep_guard(path, container)
+    def consider(path, container, why, needs_idle, base=root_real):
+        marker_root = declared if base == root_real else None
+        refusal = _sweep_guard(path, container, base, marker_root)
         if refusal:
             return keep(path, refusal)
-        if held is None:
+        base_held = held_by_base[base]
+        if base_held is None:
             return keep(path, "lsof unavailable")
-        if _lsof_undecidable(path, root_real):
+        if _lsof_undecidable(path, base):
             return keep(path, "path holds a character lsof prints escaped: in-use undecidable")
-        if os.path.realpath(path) in held:
+        if os.path.realpath(path) in base_held:
             return keep(path, "a running process has its cwd or an open file inside")
         if needs_idle:
             try:
@@ -586,7 +803,7 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
                                   f"{idle_s / 3600:g}")
         size = du(path)
         if not dry_run:
-            refusal = _sweep_guard(path, container)
+            refusal = _sweep_guard(path, container, base, marker_root)
             if refusal:
                 return keep(path, refusal)
             try:
@@ -597,11 +814,11 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
         report["deleted"].append((path, size, why))
         return None
 
-    def unit_scratch(path, ident, container):
+    def unit_scratch(path, ident, container, base=root_real):
         if _owned_by(ident, units):
             keep(path, "unit is in the live registry")
         else:
-            consider(path, container, "unit not live, idle", True)
+            consider(path, container, "unit not live, idle", True, base)
 
     with contextlib.ExitStack() as lock:
         try:
@@ -623,30 +840,35 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
             else:
                 consider(path, root_real, "no registered lane worktree owns it, idle", True)
 
-    copies = _copies_dir(root_real, uid)
     for name in names:
         path = os.path.join(root_real, name)
+        m = _MUT_COPY.match(name)
         if name in STANDING:
             if trim_standing:
-                _trim_standing(path, held, report, dry_run, du)
+                _trim_standing(path, held, report, dry_run, du, declared)
             else:
                 keep(path, "standing gate dir")
         elif name.startswith(LANE_PREFIX):
             continue
         elif name.startswith(MUT_PREFIX):
             unit_scratch(path, name[len(MUT_PREFIX):], root_real)
-        elif path != copies and name.startswith(SWEEP_PREFIXES) and (
-                os.path.islink(path) or os.path.isdir(path)):
+        elif m:
+            unit_scratch(path, m.group(2), root_real)
+        elif name.startswith(SWEEP_PREFIXES) and (os.path.islink(path) or os.path.isdir(path)):
             consider(path, root_real, "idle scratch", True)
 
+    if sess_real is None:
+        return report
+    # Reviewer copies once lived here, beside the session dirs; any still here are swept as before.
+    copies = _copies_dir(sess_real, uid)
     if os.path.islink(copies):
-        keep(copies, "reviewer-copy dir is a symlink: not entered")
+        keep(copies, "session-scratch dir is a symlink: not entered")
     elif os.path.isdir(copies):
         for name in sorted(os.listdir(copies)):
             path = os.path.join(copies, name)
             m = _MUT_COPY.match(name)
             if m:
-                unit_scratch(path, m.group(2), copies)
+                unit_scratch(path, m.group(2), copies, sess_real)
             elif os.path.isdir(path) and not os.path.islink(path):
                 for sid in sorted(s for s in os.listdir(path) if _SESSION.match(s)):
                     spath = os.path.join(path, sid)
@@ -655,11 +877,15 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
                     elif sid.lower() == session.lower():
                         keep(spath, "current session")
                     else:
-                        consider(spath, path, "old session scratch, idle", True)
+                        consider(spath, path, "old session scratch, idle", True, sess_real)
     return report
 
 
-def _trim_standing(path, held, report, dry_run, du):
+def _trim_standing(path, held, report, dry_run, du, declared):
+    why = _marker_refusal(declared)
+    if why:
+        report["kept"].append((path, why))
+        return
     if os.path.islink(path) or not os.path.isdir(path):
         report["kept"].append((path, "standing name is not a plain dir: not trimmed"))
         return
@@ -775,8 +1001,18 @@ def main(argv):
             print(f"{kind} {ident}")
         return 0
     if argv == ["free"]:
-        check_free([TMP_ROOT])
+        check_free([_root(None)])
         print("free space above the declared minimum")
+        return 0
+    if argv == ["where"]:
+        for label, path in where():
+            print(f"{label}: {path}")
+        return 0
+    if argv == ["root"]:
+        print(scratch_root())
+        return 0
+    if len(argv) == 2 and argv[0] == "init-root":
+        print(f"initialised scratch root {init_root(argv[1])}")
         return 0
     print(__doc__, file=sys.stderr)
     return 2

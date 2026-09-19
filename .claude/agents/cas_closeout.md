@@ -57,7 +57,8 @@ commands, verdict tokens. No filler, no restating, no hedging.
   Cargo processes block on one lock). Never trust "I ran it". Paste actual output.
   Fail → NOT READY, back to the builder. **A reported SKIP is not a false pass — but it is also
   not a pass; name every skipped tier.**
-  Pin `CARGO_TARGET_DIR=/private/tmp/hylla-gate` — the STANDING, REUSED gate dir; **never
+  Pin `CARGO_TARGET_DIR=<scratch root>/hylla-gate` (`python3 -B .claude/skills/cascade/reap.py
+  where` prints it) — the STANDING, REUSED gate dir; **never
   `mktemp -d`** (DL-167). The HK8/DL-100 stall is a saturated-target-dir problem, not a test
   problem. Never delete or rotate the old cache without explicit approval.
 - **No secrets in the diff** (`API_KEY`, `password`, `BEGIN PRIVATE KEY`, `.env` content). **No

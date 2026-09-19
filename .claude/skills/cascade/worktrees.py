@@ -134,11 +134,16 @@ def create(repo, job, base="HEAD", pid=None, tmp_root=None, env=None, free=None,
     Before any git write, when the scratch volume or the repository's volume is under the declared
     `CASCADE_MIN_FREE_GIB`, sweeps finished scratch and refuses only if the volume is still short:
     a lane's cargo target dir is where the disk goes. The sweep runs inside the lock that registers
-    lanes, so no lane can register between the sweep's worktree listing and its deletions.
+    lanes, so no lane can register between the sweep's worktree listing and its deletions. The
+    scratch volume is the declared `CASCADE_SCRATCH_ROOT` (`reap.scratch_root`); undeclared, without
+    its `reap.py init-root` marker, or unmounted under `CASCADE_SCRATCH_REQUIRE_MOUNT=1`, refuses
+    before any git write, so a lane's
+    target dir `<root>/hylla-gate-lane-<job>` never lands on an undeclared disk.
     """
     _check_job(job)
     try:
         reap._check_id("lane", job)
+        scratch = reap._root(tmp_root)
     except reap.ReapError as e:
         raise WorktreeError(str(e)) from e
     sha = _git(repo, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
@@ -150,7 +155,7 @@ def create(repo, job, base="HEAD", pid=None, tmp_root=None, env=None, free=None,
     reason = f"cascade pid={pid or os.getpid()} job={job}"
     with _locked(repo):
         try:
-            _ensure_free(repo, [reap._root(tmp_root), common_dir(repo)], env, tmp_root,
+            _ensure_free(repo, [scratch, common_dir(repo)], env, tmp_root,
                          free or reap.free_bytes, sweep or reap.sweep)
         except (reap.ReapError, OSError) as e:
             raise WorktreeError(str(e)) from e
