@@ -1198,8 +1198,8 @@ mod tests {
             .expect("an over-cap rejection is a reported outcome, never a failure");
 
         let artifact = ArtifactRef::new(artifact_id, "main").expect("artifact");
-        let huge = format!("{repo_path}/huge.rs");
-        let small = format!("{repo_path}/small.rs");
+        let huge = "huge.rs";
+        let small = "small.rs";
         let node_id = |path: &str, decl: Option<&str>| {
             let builder = NodeIdBuilder::new(&artifact).segment(path.to_string());
             match decl {
@@ -1211,9 +1211,9 @@ mod tests {
         // The over-cap file's whole-file node AND its oversized const; its
         // under-cap sibling's two nodes embed instead.
         let expected: std::collections::BTreeSet<String> =
-            [node_id(&huge, None), node_id(&huge, Some("CORPUS"))].into();
+            [node_id(huge, None), node_id(huge, Some("CORPUS"))].into();
         let siblings: std::collections::BTreeSet<String> =
-            [node_id(&small, None), node_id(&small, Some("greet"))].into();
+            [node_id(small, None), node_id(small, Some("greet"))].into();
 
         let json = serde_json::to_value(&out).expect("serialize");
         let rejections = json["content_rejections"]
@@ -1713,13 +1713,14 @@ mod tests {
             .await
             .expect("an invalid-UTF-8 omission is a reported outcome, never a failure");
 
-        let broken = format!("{repo_path}/broken.rs");
+        let broken = "broken.rs";
         let artifact = ArtifactRef::new(artifact_id, "main").expect("artifact");
         let expected_node = NodeIdBuilder::new(&artifact)
-            .segment(broken.clone())
+            .segment(broken)
             .segment("tag")
             .build();
-        let source = std::fs::read(&broken).expect("the fixture the test itself wrote");
+        let source = std::fs::read(format!("{repo_path}/{broken}"))
+            .expect("the fixture the test itself wrote");
         let decl_start = source
             .windows(3)
             .position(|w| w == b"pub")
@@ -1752,7 +1753,7 @@ mod tests {
         );
         assert_eq!(
             omission["path"].as_str(),
-            Some(broken.as_str()),
+            Some(broken),
             "the reported path names the fixture file: {omission}"
         );
         let start = usize::try_from(omission["start_byte"].as_u64().expect("a start byte"))
@@ -1790,9 +1791,7 @@ mod tests {
         // above accounts for only one. The whole-file node carries no locator,
         // so it can never appear in `content_invalid_utf8`; counting only the
         // decl leaves it unaccounted while the report still looks complete.
-        let expected_file_node = NodeIdBuilder::new(&artifact)
-            .segment(broken.clone())
-            .build();
+        let expected_file_node = NodeIdBuilder::new(&artifact).segment(broken).build();
         let ineligible = json["content_ineligible"]
             .as_array()
             .expect("the configured arm reports a list, never null");

@@ -942,6 +942,7 @@ where
                 self.blobs.as_ref(),
                 &artifact,
                 version,
+                repo,
                 file,
             )
             .await?;
@@ -968,6 +969,7 @@ where
                 let parser = Arc::clone(&self.parser);
                 let artifact = artifact.clone();
                 let cancel = cancel.clone();
+                let root = repo.to_owned();
                 set.spawn(async move {
                     let mut out = Vec::new();
                     loop {
@@ -978,9 +980,15 @@ where
                         // the `.await` below (std `Mutex`, no async guard).
                         let next = queue.lock().expect("ingest work queue poisoned").next();
                         let Some((idx, file)) = next else { break };
-                        let res =
-                            run_bage_file(&parser, reader.as_ref(), &artifact, version, &file)
-                                .await;
+                        let res = run_bage_file(
+                            &parser,
+                            reader.as_ref(),
+                            &artifact,
+                            version,
+                            &root,
+                            &file,
+                        )
+                        .await;
                         // Cross-file FACTS (§8c imports/exports + §8d scopes)
                         // extracted in the SAME parallel worker (a second parse
                         // over the same bytes — the runner's `Send`-safe output
@@ -990,9 +998,11 @@ where
                         // re-read is cross-checked (mid-ingest edit = fail-loud,
                         // not a content/edge split-brain).
                         let facts = match &res {
-                            Ok(out) => {
-                                parser.extract_linkage(&file.path, out.file_raw_hash.as_ref())
-                            }
+                            Ok(out) => parser.extract_linkage_in(
+                                &root,
+                                &file.path,
+                                out.file_raw_hash.as_ref(),
+                            ),
                             Err(_) => Ok(None),
                         };
                         out.push((idx, file.path, res, facts));
@@ -1059,13 +1069,14 @@ where
         // config-only / unsupported-language tree still has unconsulted nested
         // `go.mod`/`tsconfig.json`. Scan UNCONDITIONALLY (NO SILENT CAPS) —
         // the cross-file pass below still gates on facts.
-        let ignored_project_configs = scan_ignored_project_configs(repo, &nodes);
+        let ignored_project_configs = scan_ignored_project_configs(&nodes);
         if per_file_facts.iter().any(Option::is_some) {
-            let cross = build_cross_file(repo, &artifact, version, &nodes, &per_file_facts)
-                .map_err(|source| IngestError::ResolveConfig {
+            let cross = build_cross_file(&artifact, version, &nodes, &per_file_facts).map_err(
+                |source| IngestError::ResolveConfig {
                     repo: repo.to_owned(),
                     source,
-                })?;
+                },
+            )?;
             nodes.extend(cross.nodes);
             edges.extend(cross.edges);
         }
@@ -1432,11 +1443,9 @@ type BageWorkerItem = (
 
 /// Reads one freshly assembled locator without depending on process CWD.
 ///
-/// The model contract is repo-relative. Current builders can also carry the
-/// walked spelling (absolute under an absolute `repo`, or `repo/path` under a
-/// relative root), so both in-repo forms are accepted during normalization.
-/// Parent traversal and paths which resolve outside `repo` fail before the
-/// source bytes are read.
+/// Locators are root-relative, so an absolute one is a builder defect and is
+/// refused, never read. Parent traversal and paths which resolve outside
+/// `repo` fail before the source bytes are read.
 fn read_embedding_source(repo: &Utf8Path, path: &Utf8Path) -> std::io::Result<Vec<u8>> {
     if path
         .components()
@@ -1447,15 +1456,13 @@ fn read_embedding_source(repo: &Utf8Path, path: &Utf8Path) -> std::io::Result<Ve
             format!("embedding locator `{path}` contains parent traversal"),
         ));
     }
-    let source = if path.is_absolute() {
-        path.to_owned()
-    } else {
-        if path.starts_with(repo) {
-            path.to_owned()
-        } else {
-            repo.join(path)
-        }
-    };
+    if path.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("embedding locator `{path}` is absolute; locators are root-relative"),
+        ));
+    }
+    let source = repo.join(path);
     let canonical_repo = std::fs::canonicalize(repo.as_std_path())?;
     let canonical_source = std::fs::canonicalize(source.as_std_path())?;
     if !canonical_source.starts_with(&canonical_repo) {
@@ -1482,28 +1489,6 @@ fn embedding_logical_run_id(artifact: &ArtifactRef, version: Snapshot) -> String
         artifact.branch,
         version.value()
     )
-}
-
-/// Repo-relative view of a walked path: the resolver + fact specifiers work in
-/// repo-relative space (a Rust `crate::api` binds `api.rs`), while node ids key
-/// on the walked string; this strips the root so the two meet. A path already
-/// relative (walk of a relative root) passes through unchanged.
-fn rel(repo: &Utf8Path, path: &Utf8Path) -> Utf8PathBuf {
-    match path.strip_prefix(repo) {
-        Ok(r) => r.to_owned(),
-        Err(_) => {
-            // The ONLY legit strip-failure is an already-relative `path` (walk of
-            // a relative root has no `repo` prefix to strip). An ABSOLUTE path
-            // that is not under `repo` means node ids would key on a path outside
-            // the repo — a walk/normalization bug; fail loud in debug builds
-            // rather than silently mis-key the resolver's file/decl indices.
-            debug_assert!(
-                path.is_relative(),
-                "rel(): absolute path `{path}` not under repo root `{repo}` — walk/normalization bug"
-            );
-            path.to_owned()
-        }
-    }
 }
 
 /// Whether decl span `outer` STRICTLY encloses span `inner` (byte-range
@@ -1537,7 +1522,6 @@ fn encloses(outer: (u64, u64), inner: (u64, u64)) -> bool {
 /// [`scan_ignored_project_configs`] (runs unconditionally, this fn only when
 /// linkage exists).
 fn build_cross_file(
-    repo: &Utf8Path,
     artifact: &ArtifactRef,
     version: Snapshot,
     nodes: &[Node],
@@ -1564,7 +1548,7 @@ fn build_cross_file(
     for node in nodes {
         let kind = node.core.kind.as_str();
         if kind == "code.File" {
-            let r = rel(repo, Utf8Path::new(node.core.name.as_str()));
+            let r = Utf8PathBuf::from(node.core.name.as_str());
             if r.as_str() == "go.mod" {
                 go_mod = node.core.content.as_deref();
             } else if r.as_str() == "tsconfig.json" {
@@ -1589,7 +1573,7 @@ fn build_cross_file(
             //   Excluded (File/ImportTarget/tier-2) → neither.
             match crate::builder::code::decl_index_role(kind) {
                 DeclIndexRole::CandidateAndSpan => {
-                    let r = rel(repo, &loc.file_path);
+                    let r = loc.file_path.clone();
                     ranges_by_file
                         .entry(r.clone())
                         .or_default()
@@ -1620,7 +1604,7 @@ fn build_cross_file(
                     ));
                 }
                 DeclIndexRole::SpanOnly => {
-                    let r = rel(repo, &loc.file_path);
+                    let r = loc.file_path.clone();
                     ranges_by_file
                         .entry(r)
                         .or_default()
@@ -1668,12 +1652,10 @@ fn build_cross_file(
         project = project.with_tsconfig(text)?;
     }
 
-    // Re-key each file's linkage + scope tree to repo-relative so they match the
-    // resolver + the `file_ids`/`decls`/`decl_spans` keys.
     let mut linkages: Vec<FileLinkage> = Vec::new();
     let mut scopes_by_file: HashMap<Utf8PathBuf, bage::inspect::ScopeTree> = HashMap::new();
     for facts in per_file_facts.iter().flatten() {
-        let r = rel(repo, &facts.linkage.file_path);
+        let r = facts.linkage.file_path.clone();
         if let Some(scopes) = &facts.scopes {
             scopes_by_file.insert(r.clone(), scopes.clone());
         }
@@ -1727,13 +1709,13 @@ fn build_cross_file(
 ///     a base/variant config is silently lost. Counted+reported here; per-config
 ///     Project scoping and `extends`-chain consultation are roadmap (a routed
 ///     known-gap). Until then the field is truthful, never silent.
-fn scan_ignored_project_configs(repo: &Utf8Path, nodes: &[Node]) -> Vec<Utf8PathBuf> {
+fn scan_ignored_project_configs(nodes: &[Node]) -> Vec<Utf8PathBuf> {
     let mut ignored: Vec<Utf8PathBuf> = Vec::new();
     for node in nodes {
         if node.core.kind.as_str() != "code.File" {
             continue;
         }
-        let r = rel(repo, Utf8Path::new(node.core.name.as_str()));
+        let r = Utf8PathBuf::from(node.core.name.as_str());
         // Root `go.mod`/`tsconfig.json` IS consulted — exclude only those two.
         if r.as_str() == "go.mod" || r.as_str() == "tsconfig.json" {
             continue;
@@ -1863,9 +1845,9 @@ mod tests {
             read_embedding_source(&repo, Utf8Path::new("src/lib.rs")).expect("relative read"),
             b"exact bytes"
         );
-        assert_eq!(
-            read_embedding_source(&repo, &repo.join("src/lib.rs")).expect("walked absolute read"),
-            b"exact bytes"
+        assert!(
+            read_embedding_source(&repo, &repo.join("src/lib.rs")).is_err(),
+            "an absolute locator is refused even inside the repo"
         );
         assert!(read_embedding_source(&repo, Utf8Path::new("../escape.rs")).is_err());
 

@@ -186,13 +186,13 @@ pub struct ParsedFile {
 /// contract stays byte-identical; facts are DISPOSABLE (re-derived per parse,
 /// never anchored) so this carries no locator/identity.
 ///
-/// `file_path` is the path as walked (the same string [`ParsedFile::file_path`]
-/// and the code builder's file-node id key on); the XH2 pass normalizes it to
-/// repo-relative before handing specifiers to the resolver. `lang` is retained
-/// so the pass can pick the resolver's per-language rules without re-routing.
+/// `file_path` is root-relative (the same string [`ParsedFile::file_path`] and
+/// the code builder's file-node id key on), which is also the space the XH2
+/// resolver works in. `lang` is retained so the pass can pick the resolver's
+/// per-language rules without re-routing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileLinkage {
-    /// Path as walked (matches [`ParsedFile::file_path`] / the file-node id key).
+    /// Root-relative path (matches [`ParsedFile::file_path`] / the file-node id key).
     pub file_path: Utf8PathBuf,
     /// The language whose module-resolution rules apply to these facts.
     pub lang: Lang,
@@ -252,8 +252,20 @@ impl FileParser {
     /// Reads the whole file exactly once so the raw bytes both feed the
     /// parser and the whole-file hashes — no separate re-read for hashing.
     pub fn parse_file(&self, file_path: &Utf8Path) -> Result<ParsedFile, ParseFileError> {
-        let src = std::fs::read(file_path).map_err(|source| ParseFileError::Read {
-            path: file_path.to_owned(),
+        self.parse_file_in(Utf8Path::new(""), file_path)
+    }
+
+    /// Parses `root/file_path`, keying every locator and the returned
+    /// [`ParsedFile::file_path`] on root-relative `file_path`. The root is
+    /// explicit so no read depends on the process working directory.
+    pub fn parse_file_in(
+        &self,
+        root: &Utf8Path,
+        file_path: &Utf8Path,
+    ) -> Result<ParsedFile, ParseFileError> {
+        let read_path = root.join(file_path);
+        let src = std::fs::read(&read_path).map_err(|source| ParseFileError::Read {
+            path: read_path.clone(),
             source,
         })?;
         // Content grounding (SPEC §6.2) needs a lossless `str` view of the
@@ -429,8 +441,23 @@ impl FileParser {
         file_path: &Utf8Path,
         expected_raw_hash: Option<&HashHex>,
     ) -> Result<Option<FileFacts>, ParseFileError> {
-        let src = std::fs::read(file_path).map_err(|source| ParseFileError::Read {
-            path: file_path.to_owned(),
+        self.extract_linkage_in(Utf8Path::new(""), file_path, expected_raw_hash)
+    }
+
+    /// [`Self::extract_linkage`] reading `root/file_path` and keying the facts
+    /// on root-relative `file_path`, like [`Self::parse_file_in`].
+    ///
+    /// # Errors
+    /// As [`Self::extract_linkage`].
+    pub fn extract_linkage_in(
+        &self,
+        root: &Utf8Path,
+        file_path: &Utf8Path,
+        expected_raw_hash: Option<&HashHex>,
+    ) -> Result<Option<FileFacts>, ParseFileError> {
+        let read_path = root.join(file_path);
+        let src = std::fs::read(&read_path).map_err(|source| ParseFileError::Read {
+            path: read_path.clone(),
             source,
         })?;
         if let Some(expected) = expected_raw_hash {

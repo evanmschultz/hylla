@@ -6,7 +6,7 @@
 //! bage-vs-markdown-vs-doc fork [`crate::router::route`] already decided.
 
 use bage::parser::Lang;
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use hylla_doc::DocLoader;
 use hylla_model::{ArtifactRef, Edge, HashHex, Node, Snapshot};
 use hylla_storage::BlobStore;
@@ -135,6 +135,9 @@ pub enum FileOutcome {
 /// it is not — so ingesting a code-only repo never needs the native pdfium
 /// library bound.
 ///
+/// `root` is the walk root `walked.path` is relative to; the file is read at
+/// `root/walked.path` and keyed on `walked.path`.
+///
 /// # Errors
 /// Propagates [`RunFileError`] from whichever builder this route dispatches
 /// to.
@@ -146,6 +149,7 @@ pub async fn run_file<R, L, B>(
     blobs: &B,
     artifact: &ArtifactRef,
     version: Snapshot,
+    root: &Utf8Path,
     walked: &WalkedFile,
 ) -> Result<FileOutcome, RunFileError<R::Error, L::Error>>
 where
@@ -162,7 +166,7 @@ where
                 }));
             };
             let out = DocLoadBuilder::new(loader)
-                .build_file(artifact, version, &walked.path, blobs)
+                .build_file_in(artifact, version, root, &walked.path, blobs)
                 .await?;
             let blobs_stored = u64::from(out.raw.is_some()) + out.pages.len() as u64;
             Ok(FileOutcome::Built(FileBuildOutput {
@@ -174,7 +178,7 @@ where
             }))
         }
         Route::Bage(_) => Ok(FileOutcome::Built(
-            run_bage_file(parser, code_reader, artifact, version, walked).await?,
+            run_bage_file(parser, code_reader, artifact, version, root, walked).await?,
         )),
     }
 }
@@ -200,6 +204,7 @@ pub async fn run_bage_file<R>(
     code_reader: &R,
     artifact: &ArtifactRef,
     version: Snapshot,
+    root: &Utf8Path,
     walked: &WalkedFile,
 ) -> Result<FileBuildOutput, BageBuildError<R::Error>>
 where
@@ -208,7 +213,7 @@ where
     match walked.route {
         Route::Bage(Lang::Markdown) => {
             let out = DocBuilder::new(code_reader)
-                .build_file(artifact, version, &walked.path)
+                .build_file_in(artifact, version, root, &walked.path)
                 .await?;
             Ok(FileBuildOutput {
                 nodes: out.nodes,
@@ -219,13 +224,12 @@ where
             })
         }
         Route::Bage(_) => {
-            let parsed =
-                parser
-                    .parse_file(&walked.path)
-                    .map_err(|source| BageBuildError::Parse {
-                        path: walked.path.clone(),
-                        source,
-                    })?;
+            let parsed = parser.parse_file_in(root, &walked.path).map_err(|source| {
+                BageBuildError::Parse {
+                    path: walked.path.clone(),
+                    source,
+                }
+            })?;
             // Captured BEFORE `parsed` is consumed — the linkage re-read is
             // cross-checked against these first-read bytes (TOCTOU guard).
             let file_raw_hash = Some(parsed.file_raw_hash.clone());
@@ -299,6 +303,14 @@ mod tests {
         ArtifactRef::new("github.com/me/foo", "main").unwrap()
     }
 
+    /// A walk root; tests key files on paths relative to it.
+    fn root() -> (TempDir, camino::Utf8PathBuf) {
+        let dir = TempDir::new().expect("tempdir");
+        let root =
+            camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        (dir, root)
+    }
+
     fn blob_store() -> (FsBlobStore, TempDir) {
         let dir = TempDir::new().expect("tempdir");
         let root =
@@ -308,10 +320,9 @@ mod tests {
 
     #[tokio::test]
     async fn bage_code_route_builds_via_code_builder() {
-        let dir = TempDir::new().unwrap();
-        let path =
-            camino::Utf8PathBuf::from_path_buf(dir.path().join("lib.rs")).expect("utf8 path");
-        std::fs::write(&path, "fn foo() -> i32 {\n    1\n}\n").unwrap();
+        let (dir, root) = root();
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n").unwrap();
+        let path = camino::Utf8PathBuf::from("lib.rs");
 
         let reader = SeededReader(Mutex::new(HashMap::new()));
         let parser = FileParser::new();
@@ -328,6 +339,7 @@ mod tests {
             &blobs,
             &artifact(),
             Snapshot::new(1),
+            &root,
             &walked,
         )
         .await
@@ -348,10 +360,9 @@ mod tests {
 
     #[tokio::test]
     async fn markdown_route_builds_via_doc_builder_not_code_builder() {
-        let dir = TempDir::new().unwrap();
-        let path =
-            camino::Utf8PathBuf::from_path_buf(dir.path().join("README.md")).expect("utf8 path");
-        std::fs::write(&path, "# Title\n\nBody.\n").unwrap();
+        let (dir, root) = root();
+        std::fs::write(dir.path().join("README.md"), "# Title\n\nBody.\n").unwrap();
+        let path = camino::Utf8PathBuf::from("README.md");
 
         let reader = SeededReader(Mutex::new(HashMap::new()));
         let parser = FileParser::new();
@@ -368,6 +379,7 @@ mod tests {
             &blobs,
             &artifact(),
             Snapshot::new(1),
+            &root,
             &walked,
         )
         .await
@@ -388,10 +400,9 @@ mod tests {
 
     #[tokio::test]
     async fn doc_route_without_a_configured_loader_is_skipped_not_errored() {
-        let dir = TempDir::new().unwrap();
-        let path =
-            camino::Utf8PathBuf::from_path_buf(dir.path().join("paper.pdf")).expect("utf8 path");
-        std::fs::write(&path, b"%PDF-1.4\n%%EOF").unwrap();
+        let (dir, root) = root();
+        std::fs::write(dir.path().join("paper.pdf"), b"%PDF-1.4\n%%EOF").unwrap();
+        let path = camino::Utf8PathBuf::from("paper.pdf");
 
         let reader = SeededReader(Mutex::new(HashMap::new()));
         let parser = FileParser::new();
@@ -409,6 +420,7 @@ mod tests {
             &blobs,
             &artifact(),
             Snapshot::new(1),
+            &root,
             &walked,
         )
         .await

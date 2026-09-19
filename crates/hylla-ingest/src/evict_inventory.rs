@@ -1,4 +1,5 @@
-//! HEAD inventory of the DECLARED file-root kinds, keyed on the walked path.
+//! HEAD inventory of the DECLARED file-root kinds, keyed on the root-relative
+//! walked path.
 //!
 //! A file root is minted `locator: None`, so the denormalized `file_path`
 //! column is null for it and a `file_path` query is structurally blind to the
@@ -137,13 +138,13 @@ pub enum EvictionScope {
     /// Every open path in the artifact is a candidate, with no prefix
     /// restriction at all.
     ///
-    /// The caller's EXPLICIT choice, never inferred. An ingest run under a
-    /// RELATIVE root stores names as walked, so those rows carry no root to
-    /// prefix and the artifact's rows ARE the walked tree — but no spelling can
-    /// tell that case from a caller that passed the wrong root, and the two
-    /// differ by the whole artifact. So the caller says which it means.
+    /// The caller's EXPLICIT choice, never inferred: stored paths carry no
+    /// root, so no spelling can tell "the whole artifact" from a caller that
+    /// passed the wrong subtree, and the two differ by the whole artifact. So
+    /// the caller says which it means.
     WholeArtifact,
-    /// Only the open paths sitting COMPONENT-WISE under this root.
+    /// Only the open paths sitting COMPONENT-WISE under this root-relative
+    /// sub-path of the artifact root.
     ///
     /// A sibling subtree merely sharing the root's string prefix is a different
     /// subtree, and its live rows survive.
@@ -189,11 +190,13 @@ pub enum EvictionRootError {
 /// list of spellings instead evicts the first live file whose extension or
 /// name the predicates accept and the list does not carry.
 ///
-/// Paths compare AS WALKED ([`crate::walker::WalkedFile::path`]): repo-relative
-/// under a relative root, absolute under an absolute one. A `Subtree` root must
-/// carry the spelling this artifact was ingested under. A mismatched spelling
-/// prefixes nothing and yields an empty list — under-eviction, never the
-/// retirement of live rows.
+/// Paths compare ROOT-RELATIVE ([`crate::walker::WalkedFile::path`]): walked
+/// paths, file-root names and located `file_path` values are all relative to
+/// the ingest root, and a `Subtree` root is a sub-path of that one artifact
+/// root. Separately rooted ingests under one artifact therefore share one path
+/// namespace. An absolute or otherwise mismatched `Subtree` spelling prefixes
+/// nothing and yields an empty list — under-eviction, never the retirement of
+/// live rows.
 ///
 /// # Errors
 /// [`EvictionRootError::DegenerateRoot`] when a [`EvictionScope::Subtree`] root
@@ -298,7 +301,7 @@ mod tests {
                 format!("/// Root {i}.\npub fn f{i}() -> u32 {{ {i} }}\n"),
             )
             .expect("write rust root");
-            code_paths.push(repo.join(&name));
+            code_paths.push(Utf8PathBuf::from(name));
         }
         code_paths.sort();
         std::fs::write(
@@ -327,7 +330,7 @@ mod tests {
             storage,
             scope: Scope::Artifact(artifact),
             code_paths,
-            doc_path: repo.join("README.md"),
+            doc_path: Utf8PathBuf::from("README.md"),
             _db: db_dir,
             _blobs: blob_dir,
             _repo: repo_dir,
@@ -437,11 +440,11 @@ mod tests {
             (located, kind_read),
             (
                 vec![
-                    repo.join(".github/workflows/ci.yml"),
-                    repo.join("Cargo.lock"),
-                    repo.join("lib.rs"),
+                    Utf8PathBuf::from(".github/workflows/ci.yml"),
+                    Utf8PathBuf::from("Cargo.lock"),
+                    Utf8PathBuf::from("lib.rs"),
                 ],
-                vec![repo.join("lib.rs")],
+                vec![Utf8PathBuf::from("lib.rs")],
             )
         );
     }
@@ -463,23 +466,25 @@ mod tests {
         _repo: TempDir,
     }
 
-    /// Three real ingests under ONE artifact seed subtree `alpha`, the
-    /// disjoint subtree `beta`, and `alpha2` — a sibling sharing `alpha`'s
-    /// STRING prefix but no component prefix, which is what tells a
-    /// component-wise restriction from a string one.
+    /// One real ingest of ONE artifact root seeds subtree `alpha`, the disjoint
+    /// subtree `beta`, and `alpha2` — a sibling sharing `alpha`'s STRING prefix
+    /// but no component prefix, which is what tells a component-wise
+    /// restriction from a string one. Every path is relative to that root.
     ///
-    /// `alpha` carries every build surface: a lockfile
-    /// [`crate::skiplist::is_skipped`] drops, and a `.yml` workflow, a `.yaml`
-    /// workflow and a Dockerfile
-    /// [`crate::surfaces::classify::is_surface_owned`] drops. The two workflow
-    /// spellings are both live, so a still-seen set composed from one spelling
-    /// rather than from the predicate returns the other as vanished. None
-    /// reaches the walk's built or skipped buckets, all are on disk, and all
-    /// are carried by the located arm — so the still-seen set adds them,
-    /// exactly as a production caller must.
+    /// The build surfaces: a lockfile [`crate::skiplist::is_skipped`] drops and
+    /// a Dockerfile [`crate::surfaces::classify::is_surface_owned`] drops, both
+    /// in `alpha`; and a `.yml` and a `.yaml` workflow at the root's own
+    /// `.github/workflows`, the one directory the workflow walker scans. The
+    /// two workflow spellings are both live, so a still-seen set composed from
+    /// one spelling rather than from the predicate returns the other as
+    /// vanished under the artifact-wide scope. None reaches the walk's built or
+    /// skipped buckets, all are on disk, and all are carried by the located arm
+    /// — so the still-seen set adds them, exactly as a production caller must.
     ///
-    /// Two `alpha` files are deleted before the re-walk, so the expected list
-    /// has two elements in a determinate order.
+    /// Two `alpha` files are deleted before the re-walk, which re-walks
+    /// `alpha` alone and prefixes its root-relative results with `alpha`, so
+    /// `beta` and `alpha2` are never re-walked. The expected list has two
+    /// elements in a determinate order.
     async fn vanished_fixture() -> VanishedFixture {
         let db_dir = TempDir::new().expect("db tempdir");
         let storage = LibsqlStorage::open_local(db_dir.path().join("hylla.db"))
@@ -495,7 +500,8 @@ mod tests {
         let alpha = root.join("alpha");
         let alpha2 = root.join("alpha2");
         let beta = root.join("beta");
-        std::fs::create_dir_all(alpha.join(".github/workflows")).expect("alpha workflows dir");
+        std::fs::create_dir_all(&alpha).expect("alpha dir");
+        std::fs::create_dir_all(root.join(".github/workflows")).expect("root workflows dir");
         std::fs::create_dir_all(&alpha2).expect("alpha2 dir");
         std::fs::create_dir_all(&beta).expect("beta dir");
         std::fs::write(alpha.join("a.rs"), "/// Stays.\npub fn a() -> u32 { 1 }\n")
@@ -521,12 +527,12 @@ mod tests {
         )
         .expect("write lockfile build surface");
         std::fs::write(
-            alpha.join(".github/workflows/ci.yml"),
+            root.join(".github/workflows/ci.yml"),
             "name: ci\non: push\n",
         )
         .expect("write workflow build surface");
         std::fs::write(
-            alpha.join(".github/workflows/release.yaml"),
+            root.join(".github/workflows/release.yaml"),
             "name: release\non: tag\n",
         )
         .expect("write yaml-spelled workflow build surface");
@@ -550,28 +556,31 @@ mod tests {
         let artifact =
             ArtifactRef::new("example/evict-inventory-vanished", "main").expect("artifact");
 
-        for (subtree, snapshot) in [(&alpha, 1), (&beta, 2), (&alpha2, 3)] {
-            IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs.clone())
-                .with_content_embedding(crate::testing::content_embedding_runtime())
-                .ingest(
-                    subtree,
-                    artifact.clone(),
-                    Snapshot::committed(snapshot).expect("committed snapshot"),
-                )
-                .await
-                .expect("real ingest through the production pipeline");
-        }
+        IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_content_embedding(crate::testing::content_embedding_runtime())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).expect("committed snapshot"),
+            )
+            .await
+            .expect("real ingest through the production pipeline");
 
         std::fs::remove_file(alpha.join("gone.rs")).expect("delete the first vanished file");
         std::fs::remove_file(alpha.join("vanished.rs")).expect("delete the second vanished file");
-        let mut still_seen: Vec<Utf8PathBuf> = crate::walker::walk(&alpha)
+        let (alpha, alpha2, beta) = (
+            Utf8PathBuf::from("alpha"),
+            Utf8PathBuf::from("alpha2"),
+            Utf8PathBuf::from("beta"),
+        );
+        let mut still_seen: Vec<Utf8PathBuf> = crate::walker::walk(&root.join(&alpha))
             .expect("re-walk alpha with the production walker")
             .into_iter()
-            .map(|walked| walked.path)
+            .map(|walked| alpha.join(walked.path))
             .collect();
         still_seen.push(alpha.join("Cargo.lock"));
-        still_seen.push(alpha.join(".github/workflows/ci.yml"));
-        still_seen.push(alpha.join(".github/workflows/release.yaml"));
+        still_seen.push(Utf8PathBuf::from(".github/workflows/ci.yml"));
+        still_seen.push(Utf8PathBuf::from(".github/workflows/release.yaml"));
         still_seen.push(alpha.join("Dockerfile"));
 
         let scope = Scope::Artifact(artifact);
