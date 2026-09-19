@@ -1,13 +1,95 @@
 //! Filesystem commands over RPC. Arguments are read the way Tauri's IPC reads
 //! them, so the phone's `invoke` resolves and rejects exactly as the desktop's.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
 use serde::de::{DeserializeOwned, Deserializer, Error as _, Visitor};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Manager, Runtime};
 
-use super::{Args, Reply, Table};
+use super::{Args, Ending, Outbound, Reply, Table};
+use crate::modules::fs::watch::{self, FsWatchState};
 use crate::modules::fs::{file, grep, mutate, search, tree};
+use crate::modules::workspace::WorkspaceRegistry;
+
+/// Process-wide, so two servers in one process never mint the same label.
+static NEXT_WATCH_LABEL: AtomicU64 = AtomicU64::new(0);
+
+type LiveLabels = Vec<(Arc<Ending>, String)>;
+
+/// One watch authority label per connection: a phone can then neither release
+/// nor reuse a desktop window's leases or another phone's, and everything it
+/// held goes when its connection does.
+#[derive(Clone, Default)]
+struct RemoteWatchers {
+    /// Keyed by the connection's `Ending`, held until that connection's
+    /// release has run, so the key cannot be reused by a later connection.
+    live: Arc<Mutex<LiveLabels>>,
+}
+
+impl RemoteWatchers {
+    fn label_for<R: Runtime>(&self, out: &Outbound, app: &AppHandle<R>) -> String {
+        let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, label)) = live
+            .iter()
+            .find(|(ending, _)| Arc::ptr_eq(ending, &out.ending))
+        {
+            return label.clone();
+        }
+        let label = format!(
+            "remote-rpc-{}",
+            NEXT_WATCH_LABEL.fetch_add(1, Ordering::Relaxed)
+        );
+        live.push((out.ending.clone(), label.clone()));
+        let (watchers, out, app, dropped) = (self.clone(), out.clone(), app.clone(), label.clone());
+        // The serve loop drops its receiver on every exit path, so this fires
+        // exactly once per connection however it ended.
+        tauri::async_runtime::spawn(async move {
+            out.frames.closed().await;
+            let released = blocking(move || {
+                release_watches(&app, &dropped);
+                Ok(())
+            })
+            .await;
+            if let Err(e) = released {
+                log::warn!("remote rpc: watch release did not run: {e}");
+            }
+            watchers
+                .live
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|(ending, _)| !Arc::ptr_eq(ending, &out.ending));
+        });
+        label
+    }
+}
+
+fn release_watches<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    let Some(state) = app.try_state::<FsWatchState>() else {
+        return;
+    };
+    if let Err(e) = watch::release_authority(state.inner(), label) {
+        log::warn!("remote rpc: {e}");
+    }
+}
+
+/// A call still running when its connection closed would otherwise acquire
+/// after the connection's release ran and hold that lease forever.
+fn release_if_closed<R: Runtime>(out: &Outbound, app: &AppHandle<R>, label: &str) {
+    if out.frames.is_closed() {
+        release_watches(app, label);
+    }
+}
+
+fn watch_state<'a, R: Runtime>(
+    app: &'a AppHandle<R>,
+    cmd: &str,
+) -> Result<tauri::State<'a, FsWatchState>, String> {
+    app.try_state::<FsWatchState>()
+        .ok_or_else(|| format!("{cmd}: FsWatchState is not managed"))
+}
 
 /// One named argument, looked up as Tauri's `CommandItem` does: an absent key
 /// is `None` for an `Option` and a refusal for anything else.
@@ -278,10 +360,74 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         let workspace = arg(CMD, &args, "workspace")?;
         reply(blocking(move || grep::fs_glob(pattern, root, max_results, workspace)).await)
     });
+    let watchers = RemoteWatchers::default();
+    let (adding, added) = (app.clone(), watchers.clone());
+    table.add("fs_watch_add", move |args, out| {
+        let (app, watchers) = (adding.clone(), added.clone());
+        async move {
+            const CMD: &str = "fs_watch_add";
+            let paths = arg(CMD, &args, "paths")?;
+            let owner = arg(CMD, &args, "owner")?;
+            let lease_requests = arg(CMD, &args, "leaseRequests")?;
+            let workspace = arg(CMD, &args, "workspace")?;
+            let label = watchers.label_for(&out, &app);
+            reply(
+                blocking(move || {
+                    let state = watch_state(&app, CMD)?;
+                    let registry = app
+                        .try_state::<WorkspaceRegistry>()
+                        .ok_or("fs_watch_add: WorkspaceRegistry is not managed")?;
+                    let outcome = watch::watch_add(
+                        &label,
+                        paths,
+                        owner,
+                        lease_requests,
+                        workspace,
+                        &app,
+                        state.inner(),
+                        registry.inner(),
+                    );
+                    release_if_closed(&out, &app, &label);
+                    outcome
+                })
+                .await,
+            )
+        }
+    });
+    let removing = app.clone();
+    table.add("fs_watch_remove", move |args, out| {
+        let (app, watchers) = (removing.clone(), watchers.clone());
+        async move {
+            const CMD: &str = "fs_watch_remove";
+            let paths = arg(CMD, &args, "paths")?;
+            let owner = arg(CMD, &args, "owner")?;
+            let lease_releases = arg(CMD, &args, "leaseReleases")?;
+            let close_owner = arg(CMD, &args, "closeOwner")?;
+            let workspace = arg(CMD, &args, "workspace")?;
+            let label = watchers.label_for(&out, &app);
+            reply(
+                blocking(move || {
+                    let state = watch_state(&app, CMD)?;
+                    watch::watch_remove(
+                        &label,
+                        paths,
+                        owner,
+                        lease_releases,
+                        close_owner,
+                        workspace,
+                        &app,
+                        state.inner(),
+                    )
+                })
+                .await,
+            )
+        }
+    });
 }
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::collections::HashSet;
     use std::net::SocketAddr;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -297,9 +443,10 @@ mod tests {
 
     use super::super::frames::{DesktopFrame, PhoneFrame};
     use super::super::{Allowlist, Table};
-    use crate::modules::fs::{file, grep, mutate, search, tree};
+    use crate::modules::fs::watch::FsWatchState;
+    use crate::modules::fs::{file, grep, mutate, search, tree, watch};
     use crate::modules::remote::{start_if_declared, RemoteAuth};
-    use crate::modules::workspace::WorkspaceEnv;
+    use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
     type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
     /// A labelled pair of answers: over RPC, then the direct call.
@@ -308,8 +455,7 @@ mod tests {
     const ORIGIN: &str = "tauri://localhost";
     const SECRET: [u8; 32] = [7; 32];
 
-    /// The group's commands; `fs_watch_*` need a remote watch authority first.
-    const GROUP: [&str; 16] = [
+    const GROUP: [&str; 18] = [
         "list_subdirs",
         "fs_read_dir",
         "fs_read_file",
@@ -326,8 +472,9 @@ mod tests {
         "fs_grep",
         "fs_grep_interactive",
         "fs_glob",
+        "fs_watch_add",
+        "fs_watch_remove",
     ];
-    const NOT_YET_REMOTABLE: [&str; 2] = ["fs_watch_add", "fs_watch_remove"];
 
     fn declaration() -> Cascade {
         let mut cascade = Cascade::new();
@@ -832,6 +979,128 @@ mod tests {
         );
     }
 
+    fn lease(request: &str, lease: &str, path: &str) -> Value {
+        json!({ "requestId": request, "leaseId": lease, "path": path })
+    }
+
+    fn statuses(answer: &Result<Value, String>) -> Vec<String> {
+        answer
+            .as_ref()
+            .ok()
+            .and_then(|v| v["outcomes"].as_array())
+            .map(|outcomes| {
+                outcomes
+                    .iter()
+                    .map(|o| o["status"].as_str().unwrap_or_default().to_owned())
+                    .collect()
+            })
+            .unwrap_or_else(|| vec![format!("{answer:?}")])
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn each_connection_holds_its_own_watch_leases_and_a_dropped_one_releases_them() {
+        const DESK_LEASE: &str = "10000000-0000-4000-8000-00000000000d";
+        const LEASE_ONE: &str = "10000000-0000-4000-8000-000000000001";
+        const LEASE_TWO: &str = "10000000-0000-4000-8000-000000000002";
+        let app = tauri::test::mock_app();
+        app.manage(FsWatchState::default());
+        let registry = WorkspaceRegistry::default();
+        let (_dir, root) = canonical_tempdir();
+        registry.authorize(&root).expect("the temp dir authorizes");
+        app.manage(registry);
+        let handle = app.handle().clone();
+        let server = start_if_declared(&declaration(), RemoteAuth::from_bytes(SECRET), &handle)
+            .await
+            .expect("the declaration starts")
+            .expect("a declared bind yields a server");
+        let mut one = Phone {
+            ws: phone(server.addr()).await,
+            next_id: 0,
+        };
+        let mut two = Phone {
+            ws: phone(server.addr()).await,
+            next_id: 0,
+        };
+        let r = s(&root);
+        let owner = "explorer:one";
+
+        let desk = watch::watch_add(
+            "main",
+            None,
+            Some(owner.into()),
+            serde_json::from_value(json!([lease(
+                "00000000-0000-4000-8000-00000000000d",
+                DESK_LEASE,
+                &r
+            )]))
+            .expect("a lease request"),
+            local(),
+            &handle,
+            handle.state::<FsWatchState>().inner(),
+            handle.state::<WorkspaceRegistry>().inner(),
+        );
+        let acquire = |request: &str, lease_id: &str| json!({ "owner": owner, "leaseRequests": [lease(request, lease_id, &r)], "workspace": { "kind": "local" } });
+        let release = |lease_id: &str| json!({ "owner": owner, "leaseReleases": [{ "leaseId": lease_id }], "workspace": { "kind": "local" } });
+        let first = one
+            .call(
+                "fs_watch_add",
+                acquire("00000000-0000-4000-8000-000000000001", LEASE_ONE),
+            )
+            .await;
+        // The same request id on another connection is another authority's.
+        let second = two
+            .call(
+                "fs_watch_add",
+                acquire("00000000-0000-4000-8000-000000000001", LEASE_TWO),
+            )
+            .await;
+        let foreign_phone = two.call("fs_watch_remove", release(LEASE_ONE)).await;
+        let foreign_desk = two.call("fs_watch_remove", release(DESK_LEASE)).await;
+        let holders = watch::held(&handle.state::<FsWatchState>());
+
+        one.ws.close(None).await.expect("the close is sent");
+        let mut after = Vec::new();
+        for _ in 0..500 {
+            after = watch::held(&handle.state::<FsWatchState>());
+            if after.len() < holders.len() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let labels: Vec<&str> = holders.iter().map(|(label, _)| label.as_str()).collect();
+        let remote_labels_distinct = labels.len() == 3
+            && labels
+                .iter()
+                .filter(|l| l.starts_with("remote-rpc-"))
+                .collect::<HashSet<_>>()
+                .len()
+                == 2;
+        let after_leases: Vec<&str> = after.iter().map(|(_, lease)| lease.as_str()).collect();
+        assert_eq!(
+            (
+                statuses(&direct(desk)),
+                statuses(&first),
+                statuses(&second),
+                statuses(&foreign_phone),
+                statuses(&foreign_desk),
+                remote_labels_distinct,
+                after_leases,
+            ),
+            (
+                vec!["accepted".to_owned()],
+                vec!["accepted".to_owned()],
+                vec!["accepted".to_owned()],
+                vec!["terminal".to_owned()],
+                vec!["terminal".to_owned()],
+                true,
+                // Sorted by holder: "main" before "remote-rpc-*".
+                vec![DESK_LEASE, LEASE_TWO],
+            ),
+            "holders before the drop {holders:?}"
+        );
+    }
+
     /// Per group, so each lane's guard names only its own missing arms.
     #[test]
     fn every_command_in_the_example_allowlist_has_a_dispatch_arm() {
@@ -848,7 +1117,6 @@ mod tests {
             .iter()
             .map(String::as_str)
             .filter(|cmd| *cmd == "list_subdirs" || cmd.starts_with("fs_"))
-            .filter(|cmd| !NOT_YET_REMOTABLE.contains(cmd))
             .filter(|cmd| !table.arms.contains_key(cmd))
             .collect();
         missing.sort_unstable();
