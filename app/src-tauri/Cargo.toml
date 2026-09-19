@@ -92,6 +92,7 @@ hylla-fe-api = { path = "../../crates/hylla-fe-api", features = ["test-doubles"]
 proptest = "1"
 tempfile = "3"
 tokio-tungstenite = "0.29"
+tauri = { version = "2", features = ["test"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
