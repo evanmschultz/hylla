@@ -1,12 +1,9 @@
-//! Gate: HYLLA.md §10's crate table must match the real workspace (DL-203,
-//! "generate what is generatable").
+//! Gate: HYLLA.md §10's crate table must match the real workspace.
 //!
-//! WHY: hand-written counts decay silently. Three doc-correction rounds found
-//! `crates[25]` against 27 real crates and similar drift — the table read as
-//! authoritative while being wrong. This makes that one class of drift
-//! mechanically impossible: both the declared `N` and the row keys are checked
-//! against the filesystem, and NOTHING here is hardcoded (no crate name, no
-//! count) — a new crate simply turns the gate red until §10 records it.
+//! WHY: hand-written counts decay silently while the table still reads as
+//! authoritative. Both the declared `N` and the row keys are checked against
+//! the filesystem, and no crate name or count is hardcoded here — a new crate
+//! turns the gate red until §10 records it.
 //!
 //! Fail-loud: an unfindable/unparseable table is an ERROR, never a skip. A
 //! check that passes when it cannot see its target is worse than no check.
@@ -16,10 +13,11 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 /// §10's toon header, split around the declared row count: the full line is
-/// `crates[N]{crate,role,invariants_gotchas}:`. Matching both ends anchors the
-/// parse to the real table instead of any prose mentioning "crates".
+/// `crates[N]{crate,role,invariants}:`. Matching both ends anchors the parse to
+/// the real table instead of any prose mentioning "crates", and a changed
+/// column list fails loud rather than being parsed under the wrong schema.
 const HEADER_PREFIX: &str = "crates[";
-const HEADER_SUFFIX: &str = "]{crate,role,invariants_gotchas}:";
+const HEADER_SUFFIX: &str = "]{crate,role,invariants}:";
 
 /// Non-`crates/` members §10 must also carry: `xtask` (workspace member) and
 /// the fork `app/` (workspace-EXCLUDED, keyed with its slash in the table).
@@ -90,7 +88,7 @@ fn parse_table(doc: &str) -> Result<(usize, Vec<String>)> {
     let mut lines = doc.lines().enumerate();
     let (idx, header) = lines
         .find(|(_, l)| l.starts_with(HEADER_PREFIX) && l.ends_with(HEADER_SUFFIX))
-        .context("no `crates[N]{crate,role,invariants_gotchas}:` header found in HYLLA.md §10")?;
+        .context("no `crates[N]{crate,role,invariants}:` header found in HYLLA.md §10")?;
     let n = &header[HEADER_PREFIX.len()..header.len() - HEADER_SUFFIX.len()];
     let declared: usize = n
         .parse()
@@ -150,9 +148,16 @@ fn expected_keys(workspace_root: &Path) -> Result<Vec<String>> {
 mod tests {
     use super::*;
 
-    const BLOCK: &str = "prose\n```toon\ncrates[3]{crate,role,invariants_gotchas}:\n  \
-                         hylla-model,\"role\",\"gotcha\"\n  xtask,\"role\",\"gotcha\"\n  \
-                         app/,\"role\",\"gotcha\"\n```\nmore prose\n";
+    const BLOCK: &str = "prose\n```toon\ncrates[3]{crate,role,invariants}:\n  \
+                         hylla-model,\"role\",\"rule\"\n  xtask,\"role\",\"rule\"\n  \
+                         app/,\"role\",\"rule\"\n```\nmore prose\n";
+
+    fn workspace_root() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask sits one level below the workspace root")
+            .to_path_buf()
+    }
 
     fn owned(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| (*s).to_string()).collect()
@@ -166,7 +171,7 @@ mod tests {
         assert_eq!(keys, owned(&["hylla-model", "xtask", "app/"]));
     }
 
-    /// Declared N ≠ row count is reported (the exact `crates[25]`-vs-27 drift).
+    /// Declared N ≠ row count is reported.
     #[test]
     fn count_mismatch_is_reported() {
         let rows = owned(&["a", "b"]);
@@ -205,10 +210,33 @@ mod tests {
         assert!(err.to_string().contains("no `crates[N]"), "{err}");
     }
 
+    /// A header whose column list differs from the one §10 uses is not the table:
+    /// matching it would let a renamed schema pass unread.
+    #[test]
+    fn mismatched_header_columns_error() {
+        let doc = "crates[1]{crate,role,invariants_gotchas}:\n  a,\"b\"\n```\n";
+        let err = parse_table(doc).expect_err("must error");
+        assert!(err.to_string().contains("no `crates[N]"), "{err}");
+    }
+
+    /// The real HYLLA.md carries the header this parser anchors on.
+    #[test]
+    fn real_hylla_md_header_parses() {
+        let doc =
+            std::fs::read_to_string(workspace_root().join("HYLLA.md")).expect("read HYLLA.md");
+        parse_table(&doc).expect("HYLLA.md §10 header parses");
+    }
+
+    /// The real §10 table matches the real workspace.
+    #[test]
+    fn real_table_matches_workspace() {
+        check(&workspace_root()).expect("HYLLA.md §10 matches the workspace");
+    }
+
     /// Non-numeric N ERRORS.
     #[test]
     fn malformed_count_errors() {
-        let doc = "crates[many]{crate,role,invariants_gotchas}:\n```\n";
+        let doc = "crates[many]{crate,role,invariants}:\n```\n";
         let err = parse_table(doc).expect_err("must error");
         assert!(err.to_string().contains("not a count"), "{err}");
     }
@@ -216,7 +244,7 @@ mod tests {
     /// A line inside the block that is not a row ERRORS rather than being skipped.
     #[test]
     fn non_row_line_inside_block_errors() {
-        let doc = "crates[1]{crate,role,invariants_gotchas}:\n  wrapped continuation text\n```\n";
+        let doc = "crates[1]{crate,role,invariants}:\n  wrapped continuation text\n```\n";
         let err = parse_table(doc).expect_err("must error");
         assert!(err.to_string().contains("not a `  <key>"), "{err}");
     }
@@ -224,7 +252,7 @@ mod tests {
     /// Unclosed fence ERRORS.
     #[test]
     fn unclosed_block_errors() {
-        let doc = "crates[1]{crate,role,invariants_gotchas}:\n  a,\"b\"\n";
+        let doc = "crates[1]{crate,role,invariants}:\n  a,\"b\"\n";
         let err = parse_table(doc).expect_err("must error");
         assert!(err.to_string().contains("never closed"), "{err}");
     }
