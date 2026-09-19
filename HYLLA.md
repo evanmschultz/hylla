@@ -569,6 +569,10 @@ done
 step doctests env CARGO_TARGET_DIR="$GATE_TARGET" cargo test --doc --workspace
 step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
 step size     env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
+# The partitions above skip crates/hylla-foundation (nextest default-filter): it is red BY DESIGN
+# until the founding behaviours exist (DL-348 item 10). This step is its gate — a listed test that
+# passes, or an unlisted one that fails, is red. Needs the declared language servers on PATH.
+step foundation env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask foundation
 
 # THE TWO BLIND SURFACES — inside the run, so a failure reaches the verdict.
 # Set GATE_BLIND_SURFACES=0 to skip, and NAME the skip; they are slow and a
