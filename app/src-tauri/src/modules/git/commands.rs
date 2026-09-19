@@ -1,4 +1,4 @@
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 
 use crate::modules::git::operations;
 use crate::modules::git::types::{
@@ -7,7 +7,9 @@ use crate::modules::git::types::{
 };
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
-async fn blocking<F, T>(app: AppHandle, f: F) -> Result<T, String>
+// Generic over the runtime so the remote dispatcher and its tests call the very
+// command the webview does.
+async fn blocking<R: Runtime, F, T>(app: AppHandle<R>, f: F) -> Result<T, String>
 where
     F: FnOnce(&WorkspaceRegistry) -> Result<T, String> + Send + 'static,
     T: Send + 'static,
@@ -21,10 +23,10 @@ where
 }
 
 #[tauri::command]
-pub async fn git_resolve_repo(
+pub async fn git_resolve_repo<R: Runtime>(
     cwd: String,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<Option<GitRepoInfo>, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
@@ -34,10 +36,10 @@ pub async fn git_resolve_repo(
 }
 
 #[tauri::command]
-pub async fn git_panel_snapshot(
+pub async fn git_panel_snapshot<R: Runtime>(
     cwd: String,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<GitPanelSnapshot, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
@@ -47,10 +49,10 @@ pub async fn git_panel_snapshot(
 }
 
 #[tauri::command]
-pub async fn git_status(
+pub async fn git_status<R: Runtime>(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<GitStatusSnapshot, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
@@ -60,12 +62,12 @@ pub async fn git_status(
 }
 
 #[tauri::command]
-pub async fn git_diff(
+pub async fn git_diff<R: Runtime>(
     repo_root: String,
     path: Option<String>,
     staged: bool,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<GitDiffResult, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
@@ -75,13 +77,13 @@ pub async fn git_diff(
 }
 
 #[tauri::command]
-pub async fn git_diff_content(
+pub async fn git_diff_content<R: Runtime>(
     repo_root: String,
     path: String,
     staged: bool,
     original_path: Option<String>,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<GitDiffContentResult, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
@@ -99,11 +101,11 @@ pub async fn git_diff_content(
 }
 
 #[tauri::command]
-pub async fn git_stage(
+pub async fn git_stage<R: Runtime>(
     repo_root: String,
     paths: Vec<String>,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<(), String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
@@ -113,11 +115,11 @@ pub async fn git_stage(
 }
 
 #[tauri::command]
-pub async fn git_unstage(
+pub async fn git_unstage<R: Runtime>(
     repo_root: String,
     paths: Vec<String>,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<(), String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
@@ -127,11 +129,11 @@ pub async fn git_unstage(
 }
 
 #[tauri::command]
-pub async fn git_discard(
+pub async fn git_discard<R: Runtime>(
     repo_root: String,
     entries: Vec<DiscardEntry>,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<(), String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
@@ -141,11 +143,11 @@ pub async fn git_discard(
 }
 
 #[tauri::command]
-pub async fn git_commit(
+pub async fn git_commit<R: Runtime>(
     repo_root: String,
     message: String,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<GitCommitResult, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
@@ -155,10 +157,10 @@ pub async fn git_commit(
 }
 
 #[tauri::command]
-pub async fn git_fetch(
+pub async fn git_fetch<R: Runtime>(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<(), String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
@@ -168,10 +170,10 @@ pub async fn git_fetch(
 }
 
 #[tauri::command]
-pub async fn git_pull_ff_only(
+pub async fn git_pull_ff_only<R: Runtime>(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<(), String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
@@ -181,10 +183,10 @@ pub async fn git_pull_ff_only(
 }
 
 #[tauri::command]
-pub async fn git_push(
+pub async fn git_push<R: Runtime>(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<GitPushResult, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
@@ -194,12 +196,12 @@ pub async fn git_push(
 }
 
 #[tauri::command]
-pub async fn git_log(
+pub async fn git_log<R: Runtime>(
     repo_root: String,
     limit: Option<u32>,
     before_sha: Option<String>,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<Vec<GitLogEntry>, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
@@ -216,11 +218,11 @@ pub async fn git_log(
 }
 
 #[tauri::command]
-pub async fn git_show_commit(
+pub async fn git_show_commit<R: Runtime>(
     repo_root: String,
     sha: String,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<GitDiffResult, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
@@ -230,11 +232,11 @@ pub async fn git_show_commit(
 }
 
 #[tauri::command]
-pub async fn git_commit_files(
+pub async fn git_commit_files<R: Runtime>(
     repo_root: String,
     sha: String,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<Vec<GitCommitFileChange>, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
@@ -244,13 +246,13 @@ pub async fn git_commit_files(
 }
 
 #[tauri::command]
-pub async fn git_commit_file_diff(
+pub async fn git_commit_file_diff<R: Runtime>(
     repo_root: String,
     sha: String,
     path: String,
     original_path: Option<String>,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<GitDiffContentResult, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
@@ -268,11 +270,11 @@ pub async fn git_commit_file_diff(
 }
 
 #[tauri::command]
-pub async fn git_remote_url(
+pub async fn git_remote_url<R: Runtime>(
     repo_root: String,
     name: Option<String>,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<Option<String>, String> {
     let remote = name.unwrap_or_else(|| "origin".to_string());
     let workspace = WorkspaceEnv::from_option(workspace);
@@ -283,10 +285,10 @@ pub async fn git_remote_url(
 }
 
 #[tauri::command]
-pub async fn git_list_branches(
+pub async fn git_list_branches<R: Runtime>(
     repo_root: String,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<GitBranchListResult, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
@@ -296,11 +298,11 @@ pub async fn git_list_branches(
 }
 
 #[tauri::command]
-pub async fn git_checkout_branch(
+pub async fn git_checkout_branch<R: Runtime>(
     repo_root: String,
     branch: String,
     workspace: Option<WorkspaceEnv>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<(), String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
