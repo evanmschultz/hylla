@@ -295,13 +295,6 @@ pub struct WorkGraph<S: Storage> {
     storage: S,
     artifact: ArtifactRef,
     scope: Scope,
-    /// One storage handle is one connection, and a read issued on it while
-    /// another caller's write transaction is open sees that transaction's
-    /// half-written rows: a revised node reads as absent between its window
-    /// closing and its successor landing. Every operation here holds this, so
-    /// callers sharing a handle only ever see committed state. Separate handles
-    /// are separate connections and need no such exclusion.
-    serial: futures::lock::Mutex<()>,
 }
 
 impl WorkGraph<LibsqlStorage> {
@@ -355,13 +348,10 @@ impl<S: Storage> WorkGraph<S> {
             storage,
             artifact,
             scope,
-            serial: futures::lock::Mutex::new(()),
         })
     }
 
-    /// The underlying storage port. Reads through it bypass this handle's
-    /// serialization and may observe a concurrent `create` or `revise` on the
-    /// same handle mid-write.
+    /// The underlying storage port.
     pub fn storage(&self) -> &S {
         &self.storage
     }
@@ -397,7 +387,6 @@ impl<S: Storage> WorkGraph<S> {
         links: &[(WorkEdgeKind, NodeId)],
     ) -> Result<WorkNode, WorkError> {
         let id = self.id_for(new.kind, &new.key)?;
-        let _serial = self.serial.lock().await;
         match self.storage.get_node(&self.scope, &id).await {
             Ok(_) => return Err(WorkError::AlreadyExists { id }),
             Err(StorageError::NodeNotFound { .. }) => {}
@@ -497,7 +486,6 @@ impl<S: Storage> WorkGraph<S> {
     /// # Errors
     /// Missing node, malformed row, or storage failure.
     pub async fn node(&self, id: &NodeId) -> Result<WorkNode, WorkError> {
-        let _serial = self.serial.lock().await;
         self.read_node(id).await
     }
 
@@ -526,7 +514,6 @@ impl<S: Storage> WorkGraph<S> {
             id: id.clone(),
             expected: expected.uuid,
         };
-        let _serial = self.serial.lock().await;
         let current = self.storage.get_node(&self.scope, id).await?;
         let read = decode(&current)?;
         if read.uuid != expected.uuid {
@@ -589,7 +576,6 @@ impl<S: Storage> WorkGraph<S> {
     /// # Errors
     /// Malformed row or storage failure.
     pub async fn nodes_of(&self, kind: WorkNodeKind) -> Result<Vec<WorkNode>, WorkError> {
-        let _serial = self.serial.lock().await;
         let rows: Vec<Node> = self
             .storage
             .nodes(NodeQuery {
@@ -607,7 +593,6 @@ impl<S: Storage> WorkGraph<S> {
     /// # Errors
     /// Missing node, malformed row, or storage failure.
     pub async fn history(&self, id: &NodeId) -> Result<Vec<WorkNodeVersion>, WorkError> {
-        let _serial = self.serial.lock().await;
         let kind = self.read_node(id).await?.kind;
         let rows: Vec<Node> = self
             .storage
@@ -638,7 +623,6 @@ impl<S: Storage> WorkGraph<S> {
     /// # Errors
     /// Malformed edge row or storage failure.
     pub async fn edges_from(&self, id: &NodeId) -> Result<Vec<WorkEdge>, WorkError> {
-        let _serial = self.serial.lock().await;
         let rows: Vec<Edge> = self
             .storage
             .edges(EdgeQuery {

@@ -214,6 +214,7 @@ impl LibsqlStorage {
         #[allow(clippy::cast_possible_wrap)]
         params.push(Value::Integer(offset as i64));
 
+        let _read_guard = self.lock_read().await;
         let mut rows = self.conn.query(&sql, params).await?;
         let mut items = Vec::new();
         while let Some(row) = rows.next().await? {

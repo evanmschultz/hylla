@@ -74,6 +74,7 @@ impl LibsqlStorage {
     /// # Errors
     /// [`LibsqlError::Backend`] on a libsql driver failure.
     pub async fn list_external_facts(&self, doi: &str) -> Result<Vec<ExternalFact>, LibsqlError> {
+        let _read_guard = self.lock_read().await;
         let mut rows = self
             .conn
             .query(
@@ -135,6 +136,7 @@ impl LibsqlStorage {
     ///   other than [`Self::record_doi_binding`]'s own writer.
     /// - [`LibsqlError::Backend`] on a libsql driver failure.
     pub async fn doi_bindings(&self, doi: &str) -> Result<Vec<DoiBinding>, LibsqlError> {
+        let _read_guard = self.lock_read().await;
         let mut rows = self
             .conn
             .query(

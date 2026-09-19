@@ -179,6 +179,7 @@ impl LibsqlStorage {
     /// never a silently-returned zero-value `ArtifactMeta` (identity-triple
     /// round-trip contract).
     pub async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, LibsqlError> {
+        let _read_guard = self.lock_read().await;
         let mut rows = self
             .conn
             .query(
@@ -241,6 +242,7 @@ impl LibsqlStorage {
     /// `NOT NULL` at the schema level, so this only fires if the row was
     /// written by something other than `upsert_artifact`).
     pub async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, LibsqlError> {
+        let _read_guard = self.lock_read().await;
         let mut rows = self
             .conn
             .query(

@@ -1043,6 +1043,9 @@ impl VectorIndex for LibsqlStorage {
         k: NonZeroU32,
         scope: Option<&Scope>,
     ) -> Result<Vec<SearchHit>, StorageError> {
+        // One guard over readiness, count and ranking: the count sizes the
+        // candidate pool, so a write landing between them could under-fill it.
+        let _read_guard = self.lock_read().await;
         let dim = self
             .require_vector_ready()
             .await
@@ -1192,12 +1195,13 @@ impl LibsqlStorage {
         scope: &Scope,
         writes: Vec<EmbeddingWrite>,
     ) -> Result<EmbeddingApplyReport, LibsqlError> {
-        self.prevalidate_embedding_outcomes(&writes).await?;
         if writes.is_empty() {
             return Ok(EmbeddingApplyReport::default());
         }
 
+        // Validation reads the schema, so it runs under the gate too.
         let _write_guard = self.lock_write().await;
+        self.prevalidate_embedding_outcomes(&writes).await?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)

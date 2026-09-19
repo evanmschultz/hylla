@@ -98,6 +98,7 @@ impl LibsqlStorage {
         &self,
         r: &ArtifactRef,
     ) -> Result<Vec<SnapshotVersion>, LibsqlError> {
+        let _read_guard = self.lock_read().await;
         let mut rows = self
             .conn
             .query(
