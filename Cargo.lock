@@ -2483,6 +2483,7 @@ dependencies = [
  "hylla-blob-fs",
  "hylla-ingest",
  "hylla-model",
+ "hylla-settings",
  "hylla-storage",
  "hylla-storage-libsql",
  "hylla-test-support",

@@ -280,6 +280,20 @@ async fn build_server(
     hylla_workflow::seed_shipped_defaults(&settings)
         .await
         .context("seed the shipped default workflow definitions and prompts")?;
+    // Same insert-if-absent seeding for the per-language unit rules; eligibility
+    // then reads whatever rows the user holds, edits included.
+    settings
+        .seed_default_unit_rules()
+        .await
+        .context("seed the shipped per-language unit rules")?;
+    let eligibility = hylla_enrich::DeclaredEligibilityPolicy::new(
+        settings
+            .unit_rules_all()
+            .await
+            .context("load the declared per-language unit rules")?,
+        hylla_ingest::router::node_language,
+    )
+    .context("hold one unit-rule declaration per language")?;
     // The config-resolved git commit identity (`gdd.commit_name`/`_email`).
     // `None` = unset: skip injection so boot never blocks non-GDD usage — the
     // GDD-commit leg ALONE then fail-loud rejects (`CommitIdentityUnset`) at call
@@ -300,6 +314,7 @@ async fn build_server(
     );
     let server = HyllaServer::with_gdd_wal(scope, Arc::new(storage), wal_dir, content_embedding)
         .with_weights(weights)
+        .with_eligibility(eligibility)
         .with_audit(audit)
         .with_work(work)
         .with_workflow_control(RuntimeWorkflowControl(workflow_host))

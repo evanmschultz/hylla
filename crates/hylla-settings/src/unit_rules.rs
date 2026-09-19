@@ -129,6 +129,39 @@ impl SettingsDb {
             .map_err(|e| SettingsError::CorruptRow(format!("unit_kind_rules: {e}")))
     }
 
+    /// Loads every language's declaration, one [`UnitRules`] per language that
+    /// has at least one row.
+    ///
+    /// # Errors
+    /// [`SettingsError::CorruptRow`] for a stored class no rule admits; driver
+    /// failures.
+    pub async fn unit_rules_all(&self) -> Result<Vec<UnitRules>, SettingsError> {
+        let mut rows = self
+            .conn()
+            .query(
+                "SELECT language, kind, class FROM unit_kind_rules ORDER BY language, kind",
+                (),
+            )
+            .await?;
+        let mut by_language: BTreeMap<String, Vec<(String, UnitClass)>> = BTreeMap::new();
+        while let Some(row) = rows.next().await? {
+            let language: String = row.get(0)?;
+            let kind: String = row.get(1)?;
+            let class: String = row.get(2)?;
+            let class = class.parse().map_err(|e| {
+                SettingsError::CorruptRow(format!("unit_kind_rules `{language}`/`{kind}`: {e}"))
+            })?;
+            by_language.entry(language).or_default().push((kind, class));
+        }
+        by_language
+            .into_iter()
+            .map(|(language, pairs)| {
+                UnitRules::new(language, pairs)
+                    .map_err(|e| SettingsError::CorruptRow(format!("unit_kind_rules: {e}")))
+            })
+            .collect()
+    }
+
     /// Writes every shipped `(language, kind)` declaration that is ABSENT,
     /// leaving any existing row — shipped or user-edited — byte-identical.
     /// Returns the count inserted.
@@ -266,6 +299,29 @@ mod tests {
                 kind: "paragraph".into(),
             })
         );
+    }
+
+    /// Loading every declaration returns each seeded language once, and
+    /// carries an edit the same as the per-language read.
+    #[tokio::test]
+    async fn every_declaration_loads_once_per_language_with_edits() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        assert!(db.unit_rules_all().await.expect("empty").is_empty());
+        db.seed_default_unit_rules().await.expect("seed");
+        db.unit_rule_set("rust", "let_declaration", UnitClass::Unit)
+            .await
+            .expect("edit");
+        let all = db.unit_rules_all().await.expect("load all");
+        let langs: Vec<&str> = all.iter().map(UnitRules::language).collect();
+        assert_eq!(langs, SEEDED_LANGUAGES);
+        for rules in &all {
+            assert_eq!(
+                rules,
+                &db.unit_rules(rules.language()).await.expect("load one")
+            );
+        }
+        let rust = all.iter().find(|r| r.language() == "rust").expect("rust");
+        assert_eq!(rust.classify("let_declaration"), Ok(UnitClass::Unit));
     }
 
     /// A raw row whose class no rule admits is refused by the table `CHECK`.

@@ -88,6 +88,24 @@ pub(crate) fn content_embedding_runtime() -> ContentEmbeddingRuntime {
     .expect("test runtime values are self-consistent")
 }
 
+/// A declaration for hand-built fixtures: every node routes to language
+/// `fixture`, whose kinds are spelled as the fixtures store them.
+pub(crate) fn eligibility_policy() -> hylla_enrich::DeclaredEligibilityPolicy {
+    use hylla_model::{UnitClass, UnitRules};
+    let unit = ["function", "method", "struct", "secret_child"];
+    let pairs = unit
+        .into_iter()
+        .map(|k| (k.to_string(), UnitClass::Unit))
+        .chain(
+            ["block", "lock_acquire"]
+                .into_iter()
+                .map(|k| (k.to_string(), UnitClass::GraphOnly)),
+        );
+    let rules = UnitRules::new("fixture", pairs).expect("fixture kinds are distinct");
+    hylla_enrich::DeclaredEligibilityPolicy::new([rules], |_| Some("fixture"))
+        .expect("one language")
+}
+
 #[cfg(test)]
 mod tests {
     use hylla_ingest::embedding::ContentFallback;

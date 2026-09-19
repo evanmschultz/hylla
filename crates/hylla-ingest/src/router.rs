@@ -50,6 +50,17 @@ pub fn route(path: &Utf8Path) -> Route {
     Route::Bage(Lang::for_path(path.as_str()))
 }
 
+/// The parser language `node`'s source file was routed to at ingest — the key
+/// its per-language unit rules are looked up under. `None` when the node has no
+/// source file or its file belongs to the doc pipeline, which no parser
+/// language declares.
+pub fn node_language(node: &hylla_model::NodeCore) -> Option<&'static str> {
+    match route(&node.locator.as_ref()?.file_path) {
+        Route::Bage(lang) => Some(lang.name()),
+        Route::Doc => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use camino::Utf8PathBuf;

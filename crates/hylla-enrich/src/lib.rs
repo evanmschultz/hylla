@@ -28,6 +28,9 @@ pub use handlers::context::{
 pub use handlers::ready::enrichment_ready;
 pub use handlers::submit::{SubmitOutcome, SummarySubmission, submit_summaries};
 pub use plan::{EnrichmentPlan, PlanError, Unit};
-pub use policy::{DefaultEligibilityPolicy, Eligibility, EligibilityPolicy, IneligibleReason};
+pub use policy::{
+    DeclaredEligibilityPolicy, Eligibility, EligibilityError, EligibilityPolicy, IneligibleReason,
+    LanguageOf,
+};
 pub use ready::{EnrichState, ReadyBatch, ReadyUnit};
 pub use scc::{Condensation, LevelError, condense};
