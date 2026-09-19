@@ -11,8 +11,11 @@ pub mod link_identity;
 /// caller to hand an error to.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_store::Builder::new().build())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_store::Builder::new().build());
+    // The scanner ships no desktop target, so the host build carries no camera.
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    builder
         .manage(link_identity::Secrets(std::sync::Arc::new(
             link_identity::Keychain,
         )))

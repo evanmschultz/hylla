@@ -80,6 +80,7 @@ describe("mobile invoke routing", () => {
       "plugin:app|version",
       "plugin:os|platform",
       "plugin:clipboard-manager|write_text",
+      "plugin:barcode-scanner|scan",
       "plugin:opener|open_url",
       "plugin:event|emit",
       "plugin:event|emit_to",
@@ -106,6 +107,35 @@ describe("mobile invoke routing", () => {
     ]) {
       expect(isPhoneLocal(cmd), cmd).toBe(false);
     }
+  });
+
+  it("a barcode-scanner scan stays on the phone and never reaches the desktop invoker", async () => {
+    const local: string[] = [];
+    mockIPC((cmd) => {
+      local.push(cmd);
+      return { content: "hylla-pair:x", format: "QR_CODE" };
+    });
+    const remote = vi.fn(async () => "remote");
+    setRemoteInvoker(remote as unknown as Invoker);
+
+    for (const cmd of [
+      "plugin:barcode-scanner|scan",
+      "plugin:barcode-scanner|cancel",
+      "plugin:barcode-scanner|check_permissions",
+      "plugin:barcode-scanner|request_permissions",
+      "plugin:barcode-scanner|open_app_settings",
+    ]) {
+      expect(isPhoneLocal(cmd), cmd).toBe(true);
+    }
+    expect(isPhoneLocal("plugin:barcode-scannerx|scan")).toBe(false);
+
+    expect(
+      await shim.invoke("plugin:barcode-scanner|scan", {
+        formats: ["QR_CODE"],
+      }),
+    ).toEqual({ content: "hylla-pair:x", format: "QR_CODE" });
+    expect(local).toEqual(["plugin:barcode-scanner|scan"]);
+    expect(remote).not.toHaveBeenCalled();
   });
 
   it("listens on the phone for events the phone itself emits and on the desktop for the rest", async () => {
