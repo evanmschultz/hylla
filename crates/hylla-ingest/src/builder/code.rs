@@ -343,9 +343,9 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
         }
 
         // Tier-2 analysis-substrate sites (DL-45 / SPEC §6.7.8). One node per
-        // bage `tier2_sites` site, kind `code.<Family>` (canonical taxonomy,
-        // matching `hylla-enrich`'s substrate denylist so each classifies
-        // `Ineligible(AnalysisSubstrate)`), contained by its innermost
+        // bage `tier2_sites` site, kind `code.<Family>` (canonical taxonomy;
+        // eligibility reads it as the declared snake_case family, which the
+        // shipped unit rules class `graph_only`), contained by its innermost
         // enclosing tier-1 decl (or the file node when no decl encloses it).
         //
         // Identity is DETERMINISTIC + DISPOSABLE: (enclosing decl segments +
@@ -728,9 +728,9 @@ fn import_target_node(id: &NodeId, scope: &Scope, target: &str, version: Snapsho
 
 /// The canonical PascalCase family name for a tier-2 site's kind
 /// (`code.<Family>`). Kept an EXPLICIT match (never `Debug`/derive) so the
-/// wire kind is a deliberate contract byte-for-byte in lockstep with
-/// `hylla-enrich`'s `TIER2_ANALYSIS_SUBSTRATE_SUBTYPES` denylist — a silent
-/// rename on either side would break enrichment eligibility classification.
+/// wire kind is a deliberate contract: its snake_case form must match the
+/// family a unit-rule declaration names, or eligibility refuses the site as
+/// undeclared.
 fn family_kind(family: Tier2Family) -> &'static str {
     match family {
         Tier2Family::Allocation => "Allocation",

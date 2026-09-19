@@ -18,7 +18,6 @@
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
-use hylla_enrich::EligibilityPolicy;
 use hylla_model::{ApplyReport, ChangeSet, Edge, EdgeQuery, Node, NodeId, NodeQuery, Scope};
 use hylla_storage::REMEDY_MARKER;
 use rmcp::handler::server::wrapper::{Json, Parameters};
@@ -76,6 +75,18 @@ pub(crate) enum EnrichToolError {
     /// storage diagnostic can otherwise disclose node identifiers.
     #[error("enrichment ready unavailable")]
     ReadyUnavailable,
+    /// No declaration is wired, so eligibility cannot be decided at all.
+    #[error(transparent)]
+    EligibilityNotConfigured(#[from] crate::EligibilityNotConfigured),
+    /// A node in view has a kind the declaration does not class. Carried
+    /// verbatim — it names the language and kind to declare — only when the
+    /// binding may see that kind.
+    #[error(transparent)]
+    Undeclared(hylla_enrich::EligibilityError),
+    /// As [`EnrichToolError::Undeclared`], for a kind this binding may not
+    /// see: the refusal must not disclose it.
+    #[error("a node kind hidden from this binding has no unit-rule declaration")]
+    UndeclaredHidden,
 }
 
 impl From<EnrichToolError> for rmcp::ErrorData {
@@ -107,6 +118,12 @@ impl From<EnrichToolError> for rmcp::ErrorData {
             }
             EnrichToolError::ReadyUnavailable => {
                 rmcp::ErrorData::internal_error(READY_UNAVAILABLE_ERROR, None)
+            }
+            EnrichToolError::Undeclared(_) | EnrichToolError::UndeclaredHidden => {
+                rmcp::ErrorData::internal_error(
+                    msg,
+                    Some(serde_json::json!({ "hylla_error": "undeclared-kind" })),
+                )
             }
             _ => rmcp::ErrorData::internal_error(msg, None),
         }
@@ -220,10 +237,9 @@ const READY_UNAVAILABLE_ERROR: &str = "enrichment ready unavailable";
 /// Maps an [`hylla_enrich::IneligibleReason`] to its stable wire tag.
 fn ineligible_reason_str(reason: hylla_enrich::IneligibleReason) -> &'static str {
     match reason {
-        hylla_enrich::IneligibleReason::AnonymousBlock => "anonymous_block",
+        hylla_enrich::IneligibleReason::GraphOnly => "graph_only",
         hylla_enrich::IneligibleReason::ExternalStub => "external_stub",
         hylla_enrich::IneligibleReason::NoContent => "no_content",
-        hylla_enrich::IneligibleReason::AnalysisSubstrate => "analysis_substrate",
         // DL-124 bookkeeping (`registry.SlotAnchor`). Exhaustive by design —
         // NO wildcard arm: a new reason must be given its own wire tag here,
         // never silently collapse into a neighbouring one.
@@ -535,6 +551,17 @@ impl HyllaServer {
 }
 
 impl HyllaServer {
+    /// An undeclared-kind refusal, disclosing the kind only to a binding that
+    /// may see it.
+    fn undeclared(&self, err: hylla_enrich::EligibilityError) -> EnrichToolError {
+        match err.node_kind() {
+            Some(kind) if !super::search::visible(self.scope(), kind, None) => {
+                EnrichToolError::UndeclaredHidden
+            }
+            _ => EnrichToolError::Undeclared(err),
+        }
+    }
+
     async fn run_enrichment_context(
         &self,
         params: EnrichmentContextParams,
@@ -554,7 +581,7 @@ impl HyllaServer {
         let scope = Scope::Artifact(bounded.artifact_ref.clone());
         let node_id = super::search::parse_node_id(params.node_id.clone());
         let adapter = StorageAdapter(self.storage());
-        let policy = hylla_enrich::DefaultEligibilityPolicy;
+        let policy = self.eligibility()?;
 
         // SPEC §1.1.16 precedes DL-124: the scope-visibility verdict is taken on
         // the SAME pinned row `enrichment_context` would read, BEFORE that call.
@@ -576,13 +603,16 @@ impl HyllaServer {
         // containment/child-resolution failure is a fixed public refusal so
         // its raw child/store detail cannot disclose hidden graph state.
         let ctx = match hylla_enrich::handlers::context::enrichment_context_from_pinned_target(
-            &adapter, &policy, &scope, target, bounded.at,
+            &adapter, policy, &scope, target, bounded.at,
         )
         .await
         {
             Ok(ctx) => ctx,
             Err(err @ hylla_enrich::HandlerError::TargetIneligible { .. }) => {
                 return Err(EnrichToolError::Handler(err));
+            }
+            Err(hylla_enrich::HandlerError::Eligibility(err)) => {
+                return Err(self.undeclared(err));
             }
             Err(_) => return Err(EnrichToolError::ContextUnavailable),
         };
@@ -665,7 +695,7 @@ impl HyllaServer {
         let ceiling = bounded.at;
         let scope = Scope::Artifact(bounded.artifact_ref);
         let adapter = StorageAdapter(self.storage());
-        let policy = hylla_enrich::DefaultEligibilityPolicy;
+        let policy = self.eligibility()?;
 
         // Each request item is a complete pinned read → authorization →
         // context → CAS write cycle. Do not preflight a whole batch and write
@@ -734,7 +764,17 @@ impl HyllaServer {
             // Classify the exact visible target before any containment scan.
             // Unlike the advisory context path, summary submission rejects
             // EVERY ineligible target reason with the stable wire tag.
-            if let hylla_enrich::Eligibility::Ineligible(reason) = policy.classify(&target.core) {
+            let eligibility = match policy.classify(&target.core) {
+                Ok(eligibility) => eligibility,
+                Err(err) => {
+                    outcomes.push(SubmitOutcomeDto::rejected(
+                        supplied_node_id,
+                        self.undeclared(err).to_string(),
+                    ));
+                    continue;
+                }
+            };
+            if let hylla_enrich::Eligibility::Ineligible(reason) = eligibility {
                 outcomes.push(SubmitOutcomeDto::rejected_tagged(
                     supplied_node_id,
                     TARGET_INELIGIBLE_REFUSAL.to_string(),
@@ -749,11 +789,18 @@ impl HyllaServer {
             // failure is fixed and content-free; a hidden child is fail-closed
             // before the handler's gate can disclose it.
             let ctx = match hylla_enrich::handlers::context::enrichment_context_from_pinned_target(
-                &adapter, &policy, &scope, target, ceiling,
+                &adapter, policy, &scope, target, ceiling,
             )
             .await
             {
                 Ok(ctx) => ctx,
+                Err(hylla_enrich::HandlerError::Eligibility(err)) => {
+                    outcomes.push(SubmitOutcomeDto::rejected(
+                        supplied_node_id,
+                        self.undeclared(err).to_string(),
+                    ));
+                    continue;
+                }
                 Err(_) => {
                     outcomes.push(SubmitOutcomeDto::rejected(
                         supplied_node_id,
@@ -814,13 +861,16 @@ impl HyllaServer {
             .await?;
         let scope = Scope::Artifact(bounded.artifact_ref.clone());
         let adapter = StorageAdapter(self.storage());
-        let policy = hylla_enrich::DefaultEligibilityPolicy;
+        let policy = self.eligibility()?;
 
         let snapshot = hylla_enrich::handlers::ready::enrichment_ready_snapshot(
-            &adapter, &policy, &scope, bounded.at,
+            &adapter, policy, &scope, bounded.at,
         )
         .await
-        .map_err(|_| EnrichToolError::ReadyUnavailable)?;
+        .map_err(|err| match err {
+            hylla_enrich::HandlerError::Eligibility(err) => self.undeclared(err),
+            _ => EnrichToolError::ReadyUnavailable,
+        })?;
         let hylla_enrich::handlers::ready::AuthorizationReadySnapshot {
             candidates,
             node_cores,

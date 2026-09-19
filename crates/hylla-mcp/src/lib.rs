@@ -266,6 +266,13 @@ impl TrustGate {
     }
 }
 
+/// No unit-rule declaration was wired into this server
+/// ([`HyllaServer::with_eligibility`]), so no node can be classed a summary
+/// target or not.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error("no unit-rule declaration is wired into this server; summary eligibility is undecidable")]
+pub struct EligibilityNotConfigured;
+
 /// The git author/committer identity `hylla_gdd_commit` stamps every promoted
 /// commit with, injected via [`HyllaServer::with_commit_identity`] (mirrors
 /// [`HyllaServer::with_trust`]). Load-bearing: `commit_as` takes an EXPLICIT
@@ -335,6 +342,10 @@ pub struct HyllaServer {
     /// trust; this one is the model-tiering admin surface. Cheap to clone (a
     /// pooled libsql handle), so it rides the per-connection `Clone`.
     settings: Option<hylla_settings::SettingsDb>,
+    /// Which nodes are summary targets, read from the declared unit rules.
+    /// `None` = the enrichment and extract-ready tools refuse by name: an
+    /// undeclared policy must never become a guessed one.
+    eligibility: Option<std::sync::Arc<dyn hylla_enrich::EligibilityPolicy>>,
     /// The work graph the card tools read and write. `None` = those tools
     /// refuse by name: an unwired board and an empty one are different states.
     work: Option<std::sync::Arc<tools::card::ServedWorkGraph>>,
@@ -491,6 +502,7 @@ impl HyllaServer {
             wal_dir,
             crate::testing::content_embedding_runtime(),
         )
+        .with_eligibility(crate::testing::eligibility_policy())
     }
 
     /// Builds a server whose GDD edit-session WAL lives at the durable
@@ -519,6 +531,7 @@ impl HyllaServer {
             audit: None,
             live_run: std::sync::Arc::new(tokio::sync::OnceCell::new()),
             settings: None,
+            eligibility: None,
             work: None,
             card_pin: None,
             workflow_control: None,
@@ -626,6 +639,24 @@ impl HyllaServer {
         self.settings
             .as_ref()
             .ok_or(tools::settings::SettingsModelToolError::SettingsNotConfigured)
+    }
+
+    /// Wires the declared summary eligibility the enrichment and extract-ready
+    /// tools classify nodes with.
+    #[must_use]
+    pub fn with_eligibility(
+        mut self,
+        policy: impl hylla_enrich::EligibilityPolicy + 'static,
+    ) -> Self {
+        self.eligibility = Some(std::sync::Arc::new(policy));
+        self
+    }
+
+    /// The wired eligibility policy, or [`EligibilityNotConfigured`].
+    pub(crate) fn eligibility(
+        &self,
+    ) -> Result<&dyn hylla_enrich::EligibilityPolicy, EligibilityNotConfigured> {
+        self.eligibility.as_deref().ok_or(EligibilityNotConfigured)
     }
 
     /// Wires the work graph the card tools read and write.

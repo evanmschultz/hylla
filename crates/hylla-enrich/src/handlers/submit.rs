@@ -206,7 +206,7 @@ async fn submit_one<S: EnrichmentSubmitStore>(
     // Keep target eligibility ahead of every containment read. The context
     // constructor intentionally permits non-bookkeeping ineligible targets so
     // this write authority, not an advisory read, rejects every reason.
-    let target_eligibility = policy.classify(&node.core);
+    let target_eligibility = policy.classify(&node.core)?;
     if let Eligibility::Ineligible(reason) = target_eligibility {
         return Err(HandlerError::TargetIneligible {
             id: item.node_id,
@@ -241,7 +241,7 @@ mod tests {
 
     use super::*;
     use crate::gate::GateError;
-    use crate::policy::DefaultEligibilityPolicy;
+    use crate::policy::fixture_policy;
 
     #[async_trait]
     impl EnrichmentSubmitStore for LibsqlStorage {
@@ -320,7 +320,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
 
         let parent = node(&artifact, "parent", "code.File", 1);
         let child = node(&artifact, "child", "code.Function", 1);
@@ -388,7 +388,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
 
         let leaf = node(&artifact, "leaf", "code.Function", 1);
         storage
@@ -416,7 +416,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
 
         let leaf = node(&artifact, "leaf", "code.Function", 1);
         storage
@@ -460,7 +460,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
 
         // (segment, kind, expected reason — `None` = must be accepted).
         let cases: [(&str, &str, Option<crate::policy::IneligibleReason>); 5] = [
@@ -477,7 +477,7 @@ mod tests {
             (
                 "lock",
                 "code.LockAcquire",
-                Some(crate::policy::IneligibleReason::AnalysisSubstrate),
+                Some(crate::policy::IneligibleReason::GraphOnly),
             ),
             ("book.pdf", "doc.Doc", None),
             ("near", "code.SlotAnchor", None),
@@ -554,7 +554,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
 
         let parent = node(&artifact, "parent", "code.File", 1);
         let child = node(&artifact, "child", "code.Function", 1);
@@ -591,7 +591,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
         let committed = Snapshot::committed(1).expect("committed fixture snapshot");
         let version = committed.value();
 

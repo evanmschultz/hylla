@@ -30,7 +30,7 @@ use thiserror::Error;
 
 use crate::gate::GateError;
 use crate::plan::PlanError;
-use crate::policy::{Eligibility, EligibilityPolicy, IneligibleReason};
+use crate::policy::{Eligibility, EligibilityError, EligibilityPolicy, IneligibleReason};
 
 /// The minimal store port every `hylla-enrich::handlers` function needs:
 /// read one node, cursor-drain nodes/edges (SPEC §1.1.22 NO SILENT CAPS —
@@ -82,6 +82,10 @@ where
     /// Building the dep-leveled plan failed.
     #[error(transparent)]
     Plan(#[from] PlanError),
+    /// A node's kind has no declared class, so whether to summarize it cannot
+    /// be decided — refused, never defaulted.
+    #[error(transparent)]
+    Eligibility(#[from] EligibilityError),
     /// A snapshot-bounded point read ([`read_node_at`]) found no COMMITTED row
     /// for `id` at the pin. Distinct from [`HandlerError::Store`]'s
     /// adapter-typed not-found: `read_node_at` drains the port's `nodes` stream
@@ -230,16 +234,19 @@ pub struct ChildStatus {
 /// view and a later atomic summary submit both need. In particular, keep the
 /// row-derived CAS anchors alongside the exact prior enrichment that the
 /// parent may quote; a later HEAD reread could observe a different child.
-fn child_status(policy: &dyn EligibilityPolicy, node: Node) -> ChildStatus {
-    ChildStatus {
+fn child_status(
+    policy: &dyn EligibilityPolicy,
+    node: Node,
+) -> Result<ChildStatus, EligibilityError> {
+    Ok(ChildStatus {
         id: node.core.id.clone(),
         name: node.core.name.clone(),
         kind: node.core.kind.clone(),
         version_start: node.version.version_start,
         content_fingerprint: node.core.content_fingerprint(),
-        eligibility: policy.classify(&node.core),
+        eligibility: policy.classify(&node.core)?,
         enrichment: node.enrichment,
-    }
+    })
 }
 
 /// Resolves each id in `children` to its full [`ChildStatus`], one
@@ -258,7 +265,7 @@ pub async fn resolve_children<S: EnrichmentStore>(
             .get_node(scope, id)
             .await
             .map_err(HandlerError::Store)?;
-        out.push(child_status(policy, node));
+        out.push(child_status(policy, node)?);
     }
     Ok(out)
 }
@@ -280,7 +287,7 @@ pub async fn resolve_children_at<S: EnrichmentStore>(
     let mut out = Vec::with_capacity(children.len());
     for id in children {
         let node = read_node_at(store, scope, id, at).await?;
-        out.push(child_status(policy, node));
+        out.push(child_status(policy, node)?);
     }
     Ok(out)
 }
@@ -385,7 +392,7 @@ pub async fn enrichment_context_from_pinned_target<S: EnrichmentStore>(
     // Classify the pinned target IMMEDIATELY, before any child query: a
     // bookkeeping row is refused without spending an edge scan on it, and the
     // verdict every later field reports is the one read at the same pin.
-    let target_eligibility = policy.classify(&node.core);
+    let target_eligibility = policy.classify(&node.core)?;
     if let Eligibility::Ineligible(reason @ IneligibleReason::Bookkeeping) = target_eligibility {
         return Err(HandlerError::TargetIneligible {
             id: node.core.id.clone(),
@@ -413,7 +420,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::policy::DefaultEligibilityPolicy;
+    use crate::policy::fixture_policy;
 
     /// `LibsqlStorage`'s inherent `get_node`/`nodes`/`edges`/`apply` methods
     /// already match this port's shape byte-for-byte (see that crate's
@@ -547,7 +554,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
 
         let parent = node(&artifact, "parent", "code.File", 1);
         let mut summarized_child = node(&artifact, "child_a", "code.Function", 1);
@@ -614,7 +621,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
         let parent = node(&artifact, "parent", "code.File", 1);
         let child = node(&artifact, "child", "code.Function", 1);
         storage
@@ -653,7 +660,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
         let anchor = node(&artifact, "anchor", hylla_model::node::SLOT_ANCHOR_KIND, 1);
         let ghost = NodeIdBuilder::new(&artifact)
             .segment("missing-child")
@@ -690,7 +697,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
 
         let mut page = node(&artifact, "doc.pdf/0", "doc.Page", 1);
         page.core.content = Some("layer2 extracted page text".to_string());
@@ -718,7 +725,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
 
         let parent = node(&artifact, "parent", "code.File", 1);
         let anon_block = node(&artifact, "block_0", "code.Block", 1);
@@ -749,7 +756,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
         let ghost = NodeIdBuilder::new(&artifact).segment("ghost").build();
 
         let err = enrichment_context(&storage, &policy, &scope, &ghost, pin1())
@@ -767,7 +774,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
 
         let anchor = node(&artifact, "anchor", hylla_model::node::SLOT_ANCHOR_KIND, 1);
         let doc_root = node(&artifact, "book.pdf", "doc.Doc", 1);
@@ -806,7 +813,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
 
         // Band 1 then band 2 (forward-only, own changesets).
         let n1 = node(&artifact, "one", "code.Function", 1);

@@ -185,7 +185,7 @@ mod tests {
     use hylla_model::{NodeCore, Scope};
 
     use crate::plan::EnrichmentPlan;
-    use crate::policy::{DefaultEligibilityPolicy, Eligibility, EligibilityPolicy};
+    use crate::policy::{Eligibility, EligibilityPolicy, fixture_policy};
     use crate::ready::EnrichState;
 
     fn node(seg: &str, kind: &str) -> NodeCore {
@@ -202,15 +202,18 @@ mod tests {
         }
     }
 
-    /// Drives the real [`DefaultEligibilityPolicy`] over `nodes`, returning the
-    /// ids it classifies `Ineligible` — the exact set the pipeline feeds the
-    /// gate/ready feed. Ties the S2c policy change to the gate assertions
-    /// rather than hand-listing an ineligible set that could silently drift.
+    /// Drives the declared policy over `nodes`, returning the ids it classifies
+    /// `Ineligible` — the exact set the pipeline feeds the gate/ready feed.
     fn ineligible_ids(nodes: &[NodeCore]) -> HashSet<NodeId> {
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
         nodes
             .iter()
-            .filter(|n| !matches!(policy.classify(n), Eligibility::Summarizable))
+            .filter(|n| {
+                matches!(
+                    policy.classify(n).expect("fixture kinds are declared"),
+                    Eligibility::Ineligible(_)
+                )
+            })
             .map(|n| n.id.clone())
             .collect()
     }

@@ -17,16 +17,15 @@
 //! record.
 //!
 //! **Why the marker is a CORPUS node, not an artifact node.** The marker MUST
-//! NOT pollute the per-artifact ENRICHMENT frontier: `hylla-enrich`'s policy
-//! defaults an unknown kind to `Summarizable`, so an artifact-scoped
-//! `concept.ExtractDone` node would surface forever as an unenriched summary
-//! target once written. Living at [`Scope::Corpus`] (like the concept nodes
+//! NOT enter the per-artifact ENRICHMENT frontier: no declaration classes
+//! `concept.ExtractDone`, so an artifact-scoped marker would stop that
+//! artifact's frontier with an undeclared-kind error. Living at [`Scope::Corpus`] (like the concept nodes
 //! themselves) keeps it structurally invisible to every artifact-scoped
 //! enrichment read, and its id encodes the artifact so it stays per-artifact.
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
-use hylla_enrich::{DefaultEligibilityPolicy, EnrichmentStore, HandlerError, enrichment_ready};
+use hylla_enrich::{EligibilityPolicy, EnrichmentStore, HandlerError, enrichment_ready};
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Edge, EdgeQuery, Node, NodeCore, NodeId, NodeIdBuilder,
     NodeQuery, Scope, SnapshotPredicate, SnapshotWindow, corpus_concept_namespace,
@@ -173,20 +172,24 @@ async fn marker_exists(
 /// reports ready (an extract pass over it simply finds no concepts, then marks
 /// done), which is the fail-safe direction (never a stuck queue).
 ///
+/// `policy` is the declared eligibility the summary frontier was built under,
+/// so "every eligible node is summarized" means the same thing here as there.
+///
 /// # Errors
 /// [`ExtractReadyError::Storage`] on a marker-lookup failure;
-/// [`ExtractReadyError::Enrich`] if the frontier computation fails.
+/// [`ExtractReadyError::Enrich`] if the frontier computation fails, including
+/// a node kind the declaration does not class.
 pub async fn extract_ready(
     store: &dyn Storage,
+    policy: &dyn EligibilityPolicy,
     artifact: &ArtifactRef,
     at: SnapshotPredicate,
 ) -> Result<ExtractReadyStatus, ExtractReadyError> {
     let already_marked = marker_exists(store, artifact).await?;
 
     let adapter = EnrichAdapter(store);
-    let policy = DefaultEligibilityPolicy;
     let scope = Scope::Artifact(artifact.clone());
-    let batch = enrichment_ready(&adapter, &policy, &scope, at).await?;
+    let batch = enrichment_ready(&adapter, policy, &scope, at).await?;
     let summary_frontier_remaining = batch.units.len() as u64;
 
     Ok(ExtractReadyStatus {

@@ -10,12 +10,22 @@
 use hylla_concept::handlers::{
     EXTRACT_DONE_KIND, extract_done_marker_id, extract_ready, mark_extract_done,
 };
+use hylla_enrich::DeclaredEligibilityPolicy;
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus, Node,
     NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
 };
+use hylla_model::{UnitClass, UnitRules};
 use hylla_storage_libsql::LibsqlStorage;
 use pretty_assertions::assert_eq;
+
+/// A declaration for these fixtures: every node routes to `fixture`, whose
+/// one kind is a unit.
+fn policy() -> DeclaredEligibilityPolicy {
+    let rules =
+        UnitRules::new("fixture", [("function".to_string(), UnitClass::Unit)]).expect("one kind");
+    DeclaredEligibilityPolicy::new([rules], |_| Some("fixture")).expect("one language")
+}
 
 async fn store() -> LibsqlStorage {
     let s = LibsqlStorage::open_in_memory().await.expect("open");
@@ -101,7 +111,7 @@ async fn not_ready_while_summary_frontier_is_nonempty() {
     )
     .await;
 
-    let status = extract_ready(&store, &a, pin())
+    let status = extract_ready(&store, &policy(), &a, pin())
         .await
         .expect("extract_ready");
     assert!(
@@ -130,7 +140,7 @@ async fn ready_once_every_eligible_node_is_summarized() {
     )
     .await;
 
-    let status = extract_ready(&store, &a, pin())
+    let status = extract_ready(&store, &policy(), &a, pin())
         .await
         .expect("extract_ready");
     assert_eq!(status.summary_frontier_remaining, 0);
@@ -156,13 +166,18 @@ async fn mark_done_is_idempotent_flips_ready_and_never_pollutes_the_frontier() {
     )
     .await;
 
-    assert!(extract_ready(&store, &a, pin()).await.unwrap().ready);
+    assert!(
+        extract_ready(&store, &policy(), &a, pin())
+            .await
+            .unwrap()
+            .ready
+    );
 
     let first = mark_extract_done(&store, &a).await.expect("mark");
     assert!(first.newly_marked, "first mark mints the marker");
     assert_eq!(first.marker_id, extract_done_marker_id(&a));
 
-    let after = extract_ready(&store, &a, pin())
+    let after = extract_ready(&store, &policy(), &a, pin())
         .await
         .expect("extract_ready");
     assert!(after.already_marked);
@@ -229,7 +244,7 @@ async fn wrong_kind_node_squatting_the_marker_id_fails_loud_never_silent_done() 
         .await
         .expect("seed squatter node at the marker id");
 
-    let ready_err = extract_ready(&store, &a, pin())
+    let ready_err = extract_ready(&store, &policy(), &a, pin())
         .await
         .expect_err("a corrupt marker must fail the readiness gate loud");
     assert!(
@@ -282,11 +297,17 @@ async fn reopen_reemits_only_unmarked_artifacts() {
 
     let store = LibsqlStorage::open_local(&db_path).await.expect("reopen");
     assert!(
-        !extract_ready(&store, &marked, pin()).await.unwrap().ready,
+        !extract_ready(&store, &policy(), &marked, pin())
+            .await
+            .unwrap()
+            .ready,
         "the marked artifact stays done across a reopen"
     );
     assert!(
-        extract_ready(&store, &unmarked, pin()).await.unwrap().ready,
+        extract_ready(&store, &policy(), &unmarked, pin())
+            .await
+            .unwrap()
+            .ready,
         "the unmarked artifact is re-emitted after a reopen"
     );
 }

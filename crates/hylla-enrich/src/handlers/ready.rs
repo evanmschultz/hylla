@@ -91,7 +91,7 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
         if node.version.version_start.is_working() {
             continue;
         }
-        let ineligible = matches!(policy.classify(&node.core), Eligibility::Ineligible(_));
+        let ineligible = matches!(policy.classify(&node.core)?, Eligibility::Ineligible(_));
         let enriched = node.enrichment.is_some();
         // Retained (never dropped from `cores`): a satisfied node must keep its
         // graph position so the plan's SCC/level derivation stays identical,
@@ -207,7 +207,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::policy::DefaultEligibilityPolicy;
+    use crate::policy::fixture_policy;
 
     async fn store() -> LibsqlStorage {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
@@ -334,7 +334,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
 
         // `importer` imports `target`; both are real summarizable decls (a
         // cross-file import resolving to a real node, not a stub).
@@ -401,7 +401,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
 
         let importer = node(&artifact, "importer", "code.Function", 1);
         let stub = node(&artifact, "std::io", "code.ImportTarget", 1);
@@ -438,7 +438,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
 
         let parent = node(&artifact, "parent", "code.File", 1);
         let child = node(&artifact, "child", "code.Function", 1);
@@ -503,7 +503,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
 
         let parent = node(&artifact, "parent", "code.File", 1);
         let anon_block = node(&artifact, "block_0", "code.Block", 1);
@@ -541,7 +541,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
 
         let anchor = node(&artifact, "anchor", hylla_model::node::SLOT_ANCHOR_KIND, 1);
         let decl = node(&artifact, "decl", "code.Function", 1);
@@ -584,7 +584,7 @@ mod tests {
     async fn dangling_edge_quarantines_its_visible_unit_but_keeps_independent_unit() {
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
         let affected = node(&artifact, "affected", "code.Function", 1);
         let independent = node(&artifact, "independent", "code.Function", 1);
         let ghost = NodeIdBuilder::new(&artifact).segment("ghost").build();
@@ -614,7 +614,7 @@ mod tests {
     async fn authorization_snapshot_drains_one_pinned_node_stream() {
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
         let only = node(&artifact, "only", "code.Function", 1);
         let store = RecorderStore::new(vec![only], Vec::new());
 
@@ -631,7 +631,7 @@ mod tests {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let policy = DefaultEligibilityPolicy;
+        let policy = fixture_policy();
 
         let mut leaf = node(&artifact, "leaf", "code.Function", 1);
         leaf.enrichment = Some(Enrichment {

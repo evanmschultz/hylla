@@ -17,13 +17,10 @@ use hylla_model::{
 use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
 use tempfile::TempDir;
 
-/// The frozen tier-2 substrate subtype set — kept a private copy of
-/// `hylla_enrich::policy::TIER2_ANALYSIS_SUBSTRATE_SUBTYPES`, NOT a dep import:
-/// `hylla-enrich` already dev-deps `hylla-ingest`, so importing it here would
-/// form a dev-dependency cycle. Asserting the emitted `code.<Family>` subtypes
-/// are EXACTLY this set locks the S2b↔S2c wire contract at the seam; the real
-/// policy-classifies-Ineligible end-to-end assert lives in `hylla-enrich`
-/// (which can depend both ways). A drift on either side breaks this test.
+/// The frozen tier-2 substrate subtype set. Asserting the emitted
+/// `code.<Family>` subtypes are EXACTLY this set locks the emitter's spelling;
+/// that the shipped declaration classes them graph-only is asserted in
+/// `hylla-enrich`, which can depend on both sides.
 const TIER2_SUBSTRATE_SUBTYPES: [&str; 9] = [
     "Allocation",
     "ResourceAcquisition",
@@ -925,10 +922,8 @@ async fn builder_code_tier2_sites_emit_nodes_with_extracted_containment_and_no_i
 }
 
 /// S2b acceptance (7, in-crate seam proxy): every emitted `code.<Family>`
-/// tier-2 node's subtype is EXACTLY one of the frozen substrate taxonomy the
-/// enrichment policy classifies `Ineligible(AnalysisSubstrate)`. The true
-/// end-to-end policy assert lives in `hylla-enrich` (a dev-dep cycle blocks
-/// importing it here — see `TIER2_SUBSTRATE_SUBTYPES`).
+/// tier-2 node's subtype is EXACTLY one of the frozen substrate taxonomy. The
+/// end-to-end eligibility assert lives in `hylla-enrich`.
 #[tokio::test]
 async fn builder_code_tier2_node_kinds_match_the_enrichment_substrate_taxonomy() {
     let storage = store().await;

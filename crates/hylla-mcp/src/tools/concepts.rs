@@ -46,6 +46,10 @@ pub(crate) enum ConceptToolError {
     /// a summary-frontier computation error).
     #[error(transparent)]
     ExtractReady(#[from] hylla_concept::handlers::ExtractReadyError),
+    /// No unit-rule declaration is wired, so the summary frontier the extract
+    /// gate reads cannot be computed.
+    #[error(transparent)]
+    EligibilityNotConfigured(#[from] crate::EligibilityNotConfigured),
     /// Authority resolution (`resolve_authority`) rejected
     /// `hylla_concept_extract_ready`'s artifact/branch/pin tuple — carries the
     /// shared [`super::search::ToolError`] so the typed [`crate::McpError`] tag
@@ -906,6 +910,7 @@ impl HyllaServer {
             .await?;
         let status = hylla_concept::handlers::extract_ready(
             self.storage(),
+            self.eligibility()?,
             &bounded.artifact_ref,
             bounded.at,
         )

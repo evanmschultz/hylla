@@ -213,7 +213,7 @@ mod durable_completion_survives_restart {
     use pretty_assertions::assert_eq;
 
     use crate::handlers::ready::enrichment_ready;
-    use crate::policy::DefaultEligibilityPolicy;
+    use crate::policy::fixture_policy;
 
     const PIN: i64 = 1;
 
@@ -281,7 +281,7 @@ mod durable_completion_survives_restart {
     async fn ready_ids(storage: &LibsqlStorage, scope: &Scope) -> BTreeSet<NodeId> {
         enrichment_ready(
             storage,
-            &DefaultEligibilityPolicy,
+            &fixture_policy(),
             scope,
             SnapshotPredicate::at(Snapshot::committed(PIN).unwrap()),
         )
