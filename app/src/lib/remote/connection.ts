@@ -28,16 +28,10 @@ export interface WebSocketLike {
   close(code?: number, reason?: string): void;
 }
 
-export interface PairedEndpoint {
-  wsUrl: string;
-  token: string;
-}
-
 /** The desktop's terminal endpoint; the sealed handshake binds it. */
 export const TERMINAL_PATH = "/ws";
 
 export type ConnectionErrorKind =
-  | "bad-link"
   | "closed-before-auth"
   | "rejected"
   | "protocol"
@@ -72,27 +66,6 @@ export interface ConnectionEvents {
 export interface ConnectOptions {
   /** Test seam: opens the link at a desktop endpoint path in place of the native link. */
   openLink?: (path: string) => WebSocketLike;
-}
-
-/** `http://host:port/#t=<hex>` -> ws endpoint; the token comes from the fragment and never enters a URL. */
-export function parsePairingLink(link: string): PairedEndpoint {
-  let url: URL;
-  try {
-    url = new URL(link);
-  } catch {
-    throw new ConnectionError("bad-link", "pairing link is not a URL");
-  }
-  if (url.protocol !== "http:") {
-    throw new ConnectionError("bad-link", "pairing link must be http:");
-  }
-  const token = new URLSearchParams(url.hash.slice(1)).get("t") ?? "";
-  if (!/^[0-9a-f]{64}$/.test(token)) {
-    throw new ConnectionError(
-      "bad-link",
-      "pairing link fragment carries no 64-hex token",
-    );
-  }
-  return { wsUrl: `ws://${url.host}/ws`, token };
 }
 
 type Listener<K extends keyof ConnectionEvents> = (

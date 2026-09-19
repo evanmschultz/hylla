@@ -128,13 +128,6 @@ export function PairingPanel({
         title="Pair a phone"
         description="Open this link in the phone app to reach this desktop's terminals."
       />
-      <p
-        data-testid="pairing-insecure"
-        className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-[12px] text-destructive"
-      >
-        <strong>INSECURE</strong>: plaintext LAN link. Anyone on this network
-        who can see the traffic can read and type into the terminal.
-      </p>
       {state.kind === "loading" && (
         <div role="status" className="text-sm text-muted-foreground">
           Loading pairing code…

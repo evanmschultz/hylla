@@ -1,14 +1,12 @@
 /**
- * Wire contract v1 between the desktop terminal server and a phone viewer.
- * Tag spaces are per direction: 0x00 is Input client-to-server and Output
- * server-to-client, so a decoder must know which side sent the frame.
+ * Terminal frames between the desktop server and a phone viewer, carried
+ * inside the sealed link, which is the admission; no frame carries a
+ * credential. Tag spaces are per direction: 0x00 is Input client-to-server
+ * and Output server-to-client, so a decoder must know which side sent it.
  */
-
-export const PROTO_V1 = 0x01;
 
 export const CLIENT_TAG = {
   INPUT: 0x00,
-  AUTH: 0x01,
   ATTACH: 0x02,
 } as const;
 
@@ -34,7 +32,6 @@ export const CLOSE = {
   UNSUPPORTED: 1003,
 } as const;
 
-const TOKEN_HEX_LEN = 64;
 const U16_MAX = 0xffff;
 const U32_MAX = 0xffffffff;
 // RFC 6455 5.5: control payload <= 125 bytes, two of which are the code.
@@ -52,7 +49,6 @@ export interface SessionInfo {
 }
 
 export type ClientFrame =
-  | { kind: "auth"; token: string }
   | { kind: "attach"; sessionId: number }
   | { kind: "input"; data: Uint8Array };
 
@@ -93,14 +89,6 @@ function frame(tag: number, payload: Uint8Array): Uint8Array<ArrayBuffer> {
 
 function isUint(n: unknown, max: number): n is number {
   return typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= max;
-}
-
-function checkToken(token: string): void {
-  if (!/^[0-9a-f]+$/.test(token) || token.length !== TOKEN_HEX_LEN) {
-    throw new FrameError(
-      `auth token must be ${TOKEN_HEX_LEN} lowercase hex chars`,
-    );
-  }
 }
 
 // Canonical decimal only, so decode(encode(x)) and encode(decode(b)) are both identity.
@@ -159,14 +147,6 @@ function sizeJson(cols: number, rows: number): string {
 
 export function encodeClientFrame(f: ClientFrame): Uint8Array<ArrayBuffer> {
   switch (f.kind) {
-    case "auth": {
-      checkToken(f.token);
-      const out = new Uint8Array(2 + TOKEN_HEX_LEN);
-      out[0] = CLIENT_TAG.AUTH;
-      out[1] = PROTO_V1;
-      out.set(utf8.encode(f.token), 2);
-      return out;
-    }
     case "attach":
       if (!isUint(f.sessionId, U32_MAX)) {
         throw new FrameError("attach session id must be u32");
@@ -183,19 +163,6 @@ export function decodeClientFrame(b: Uint8Array): ClientFrame {
   if (b.length === 0) throw new FrameError("empty client frame");
   const payload = b.subarray(1);
   switch (b[0]) {
-    case CLIENT_TAG.AUTH: {
-      if (payload[0] !== PROTO_V1) {
-        throw new FrameError(`auth protocol version ${payload[0]} != 1`);
-      }
-      let token: string;
-      try {
-        token = utf8Strict.decode(payload.subarray(1));
-      } catch {
-        throw new FrameError("auth token is not ASCII");
-      }
-      checkToken(token);
-      return { kind: "auth", token };
-    }
     case CLIENT_TAG.ATTACH: {
       let text: string;
       try {

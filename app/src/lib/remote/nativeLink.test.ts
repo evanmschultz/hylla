@@ -8,7 +8,6 @@ import {
   connect,
 } from "@/lib/remote/connection";
 import {
-  CLIENT_TAG,
   CLOSE,
   decodeClientFrame,
   encodeServerFrame,
@@ -71,7 +70,6 @@ describe("native link", () => {
 
     const kinds = link.sent.map((f) => decodeClientFrame(f).kind);
     expect(kinds).toEqual(["attach", "input"]);
-    expect(link.sent.some((f) => f[0] === CLIENT_TAG.AUTH)).toBe(false);
 
     link.end({
       kind: "close",

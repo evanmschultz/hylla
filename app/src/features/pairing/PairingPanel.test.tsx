@@ -99,6 +99,23 @@ describe("PairingPanel", () => {
     }).toEqual({ code: LINK, selectable: true, fingerprint: DESKTOP_FP });
   });
 
+  it("labels no link as plaintext: the sealed link is the only one served", async () => {
+    await act(async () => {
+      render(<PairingPanel client={client()} />);
+    });
+    const onText = document.body.textContent;
+    cleanup();
+    await act(async () => {
+      render(<PairingPanel client={client(OFF)} />);
+    });
+
+    expect({
+      banner: screen.queryByTestId("pairing-insecure"),
+      on: /insecure|plaintext/i.test(onText ?? ""),
+      off: /insecure|plaintext/i.test(document.body.textContent ?? ""),
+    }).toEqual({ banner: null, on: false, off: false });
+  });
+
   it("lists every paired device with its label and fingerprint, or says none is paired", async () => {
     await act(async () => {
       render(<PairingPanel client={client()} />);

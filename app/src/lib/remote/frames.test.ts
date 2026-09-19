@@ -16,13 +16,12 @@ import {
 const ascii = (s: string): number[] => [...s].map((c) => c.charCodeAt(0));
 const bytes = (xs: number[]): Uint8Array => Uint8Array.from(xs);
 
-// Fixtures are the literal wire bytes the cascade-64 server and page records specify.
+// Fixtures are the literal wire bytes the desktop terminal server speaks.
 const TOKEN = "0123456789abcdef".repeat(4);
 const SESSIONS_JSON =
   '[{"id":3,"cols":80,"rows":24,"shell_pid":101},{"id":5,"cols":80,"rows":24,"shell_pid":102}]';
 
 const CLIENT_FIXTURES: Array<[string, ClientFrame, number[]]> = [
-  ["AUTH", { kind: "auth", token: TOKEN }, [0x01, 0x01, ...ascii(TOKEN)]],
   ["ATTACH 3", { kind: "attach", sessionId: 3 }, [0x02, 0x33]],
   ["ATTACH 12", { kind: "attach", sessionId: 12 }, [0x02, 0x31, 0x32]],
   [
@@ -89,7 +88,7 @@ const CLOSE_FIXTURES: Array<[number, string, string]> = [
   [1003, "unsupported data", "unsupported"],
 ];
 
-describe("wire contract v1 frame codec", () => {
+describe("terminal frame codec", () => {
   it.each(
     CLIENT_FIXTURES,
   )("client %s round-trips byte-exactly", (_name, frame, wire) => {
@@ -161,9 +160,8 @@ describe("wire contract v1 frame codec", () => {
     ["empty frame", []],
     ["unknown tag", [0x07, 0x41]],
     ["empty input", [0x00]],
-    ["auth wrong version", [0x01, 0x02, ...ascii(TOKEN)]],
-    ["auth short token", [0x01, 0x01, ...ascii(TOKEN.slice(1))]],
-    ["auth non-hex token", [0x01, 0x01, ...ascii(`${TOKEN.slice(1)}g`)]],
+    // The Noise handshake admits the phone; a plaintext AUTH is no frame at all.
+    ["a well-formed v1 AUTH", [0x01, 0x01, ...ascii(TOKEN)]],
     ["attach empty id", [0x02]],
     ["attach non-digit", [0x02, ...ascii("3a")]],
     ["attach leading zero", [0x02, ...ascii("03")]],
@@ -174,9 +172,6 @@ describe("wire contract v1 frame codec", () => {
   });
 
   it("refuses to encode frames the server would reject", () => {
-    expect(() =>
-      encodeClientFrame({ kind: "auth", token: TOKEN.toUpperCase() }),
-    ).toThrow(FrameError);
     expect(() => encodeClientFrame({ kind: "attach", sessionId: 1.5 })).toThrow(
       FrameError,
     );
