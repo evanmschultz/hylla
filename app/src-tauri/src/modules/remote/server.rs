@@ -30,7 +30,8 @@ pub const ORIGINS_KEY: &str = "remote_terminal.origins";
 pub const EXPIRY_RECHECK_KEY: &str = "remote_terminal.expiry_recheck_secs";
 
 /// Backpressure for a phone that stops reading; axum's default is unbounded.
-const MAX_WRITE_BUFFER: usize = 4 * 1024 * 1024;
+/// Also the largest RPC frame, so no single frame can overrun it.
+pub(super) const MAX_WRITE_BUFFER: usize = 4 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum RemoteError {
