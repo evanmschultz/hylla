@@ -17,23 +17,64 @@ import type { FullConfig } from "@playwright/test";
 const SEED_CAPTURE_LIMIT_BYTES = 8 * 1024 * 1024;
 
 /**
- * Runs the `kanban_demo` seeder against `settingsDb`, out-of-process.
+ * Seeds kanban runs out-of-process: `kanban_demo` drives real engine runs into
+ * `settingsDb`'s event log, then the devserver's `--project-logged-runs` projects
+ * every run `workDb` lacks through the runtime's own projection. The board reads
+ * only the work graph, so a run logged but not projected never shows.
  *
  * ONE implementation for both seed sites — globalSetup's base seed and the
  * spec's mid-test re-seed — so the capture bound and its truncation notice
  * cannot drift apart between them; a per-site copy drops the bound on one side.
+ *
+ * @param label - failure-message prefix; the only caller-supplied text.
+ * @throws Error from the first step that fails, per {@link runCargo}.
+ */
+export function runSeeder(
+  label: string,
+  settingsDb: string,
+  workDb: string,
+  cwd: string,
+): void {
+  runCargo(
+    `${label} (kanban_demo)`,
+    ["run", "-p", "hylla-workflow", "--example", "kanban_demo", "--", settingsDb],
+    cwd,
+  );
+  // Same package, features and bin as the webServer entry, so the running
+  // server's binary is reused rather than rebuilt under it.
+  runCargo(
+    `${label} (project)`,
+    [
+      "run",
+      "-p",
+      "hylla-fe-api",
+      "--features",
+      "devserver",
+      "--bin",
+      "devserver",
+      "--",
+      "--project-logged-runs",
+      "--settings-db",
+      settingsDb,
+      "--work-db",
+      workDb,
+    ],
+    cwd,
+  );
+}
+
+/**
+ * Runs one cargo child to completion.
  *
  * Captures the child's streams so a FAILURE carries what the child actually
  * said: a discarded stderr is unrecoverable afterwards, and without it a red
  * cannot distinguish a build error from a panic from a timeout. Captured, NEVER
  * printed: a green run stays as quiet as it was.
  *
- * @param label - failure-message prefix; the only caller-supplied text.
  * @throws Error naming the exit status and the child's own bytes, plus an
  * explicit truncation notice when — and only when — the bound bit.
  */
-export function runSeeder(label: string, settingsDb: string, cwd: string): void {
-  const argv = ["run", "-p", "hylla-workflow", "--example", "kanban_demo", "--", settingsDb];
+function runCargo(label: string, argv: string[], cwd: string): void {
   try {
     execFileSync("cargo", argv, {
       cwd,
@@ -75,17 +116,19 @@ export function runSeeder(label: string, settingsDb: string, cwd: string): void 
  * db — a latent CI-flake by construction. globalSetup runs in a SINGLE node
  * process before the workers fork, so the base seed can never race itself.
  *
- * Gated on `HYLLA_SETTINGS_DB`: set = this owns the single authoritative seed of
- * the live devserver's db; unset = the orch pre-seeded out-of-band and the
- * kanban live-update leg self-skips, so seeding here would be a no-op target.
- * `cwd` = workspace root (parent of `app/`) so cargo resolves the crate.
+ * Gated on `HYLLA_SETTINGS_DB` and `HYLLA_WORK_DB`: both set = this owns the
+ * single authoritative seed of the live devserver's dbs; either unset = the orch
+ * pre-seeded out-of-band and the kanban live-update leg self-skips, so seeding
+ * here would have no target. `cwd` = workspace root (parent of `app/`) so cargo
+ * resolves the crates.
  *
  * This seeds the base corpus for EVERY project, so a discarded stderr fails the
- * whole run with no diagnostic and nothing can recover it — {@link runSeeder}
+ * whole run with no diagnostic and nothing can recover it — {@link runCargo}
  * owns that capture and its bound.
  */
 export default function globalSetup(_config: FullConfig): void {
   const settingsDb = process.env.HYLLA_SETTINGS_DB;
-  if (!settingsDb) return;
-  runSeeder("kanban_demo seed", settingsDb, path.resolve(process.cwd(), ".."));
+  const workDb = process.env.HYLLA_WORK_DB;
+  if (!settingsDb || !workDb) return;
+  runSeeder("kanban seed", settingsDb, workDb, path.resolve(process.cwd(), ".."));
 }

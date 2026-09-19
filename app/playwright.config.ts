@@ -153,6 +153,14 @@ const settingsDbPath = path.join(runDir, "e2e-settings.db");
 process.env.HYLLA_SETTINGS_DB = settingsDbPath;
 
 /**
+ * The `work.db` the kanban board reads. Without it the devserver's work graph
+ * is in-memory, so no out-of-process projection could ever reach the board.
+ * Beside the settings db for the same per-run isolation.
+ */
+const workDbPath = path.join(runDir, "e2e-work.db");
+process.env.HYLLA_WORK_DB = workDbPath;
+
+/**
  * Playwright e2e harness (FE0e). Starts its own embeddings fixture, Rust
  * devserver (:4952) and Vite dev server (:1420, strictPort per
  * vite.config.ts), so the tier gates with no operator setup — never a
@@ -167,10 +175,10 @@ process.env.HYLLA_SETTINGS_DB = settingsDbPath;
 export default defineConfig({
   testDir: "./tests/e2e",
   outputDir: isFe3bCanonicalRun ? "../.hylla/fe3b-evidence" : runDir,
-  // Seeds the kanban corpus ONCE before all projects fork — kanban_demo mints
+  // Seeds the kanban runs ONCE before all projects fork — kanban_demo mints
   // deterministic EventIds, so concurrent seeders on one settings.db collide on
   // the append-only PK (see tests/global-setup.ts). Runs after the devserver is
-  // up, so it seeds the db that server already serves.
+  // up, so it seeds and projects into the dbs that server already serves.
   globalSetup: "./tests/global-setup.ts",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
@@ -212,7 +220,7 @@ export default defineConfig({
     {
       command:
         "cargo run -p hylla-fe-api --features devserver --bin devserver -- " +
-        `--seed-fixture --settings-db "${settingsDbPath}"`,
+        `--seed-fixture --settings-db "${settingsDbPath}" --work-db "${workDbPath}"`,
       cwd: "..",
       // Corpus-scope stats: 200 only once the seeding ingest has landed, so
       // readiness means POPULATED, never merely bound.
