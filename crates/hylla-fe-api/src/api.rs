@@ -337,7 +337,8 @@ enum ContentEmbedding {
 /// restart.
 #[async_trait]
 pub trait LanguageServerSource: Send + Sync {
-    /// Every declared server, keyed by language, candidates in try order.
+    /// Every declared server, keyed by language, candidates in try order, plus
+    /// the languages declared as requiring one.
     async fn language_servers(&self) -> Result<hylla_ingest::LanguageServers, FeError>;
 }
 
@@ -350,8 +351,14 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
             .lsp_declarations(None)
             .await
             .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
-        Ok(hylla_ingest::LanguageServers::new(
-            declarations.items.into_iter().map(|decl| {
+        let requiring = self
+            .unit_language_requirements()
+            .await
+            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?
+            .into_iter()
+            .filter_map(|(language, requires)| requires.then_some(language));
+        Ok(
+            hylla_ingest::LanguageServers::new(declarations.items.into_iter().map(|decl| {
                 let candidates = decl
                     .candidates()
                     .iter()
@@ -362,8 +369,9 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
                     })
                     .collect();
                 (decl.language().to_owned(), candidates)
-            }),
-        ))
+            }))
+            .requiring_server(requiring),
+        )
     }
 }
 

@@ -1,6 +1,8 @@
 //! The `unit_kind_rules` repo: per language, which parser node kinds are
 //! function-level UNITS (content + summary embedded), CONTAINERS (summary
-//! embedded only) or GRAPH-ONLY (never summarized, never embedded).
+//! embedded only) or GRAPH-ONLY (never summarized, never embedded); and, in
+//! `unit_language_rules`, whether a language's code is ingested only with a
+//! runnable language server.
 //!
 //! A DECLARATION, never a compiled table: the shipped defaults are data
 //! (`seed/unit_kind_rules.json`) written by
@@ -23,22 +25,33 @@ use crate::{SettingsDb, SettingsError, util};
 const SEED_UNIT_RULES: &str = include_str!("../seed/unit_kind_rules.json");
 
 /// One language in the seed file: `class → kinds`, plus a one-line `why` per
-/// class so a reviewer can contest each classification where it is made.
+/// class so a reviewer can contest each classification where it is made, and
+/// whether its code needs a language server. `requires_server` has no default:
+/// a language shipped without it would silently decide whether its code may
+/// ingest without edges.
 #[derive(serde::Deserialize)]
 struct SeedLanguage {
+    requires_server: bool,
     why: BTreeMap<String, String>,
     #[serde(flatten)]
     classes: BTreeMap<String, Vec<String>>,
 }
 
-/// Parses and validates the shipped seed into one [`UnitRules`] per language:
-/// an unknown class spelling, a kind under two classes, or a class with kinds
-/// but no `why` is refused here, so a malformed seed never partially lands.
-fn seed_rules() -> Result<Vec<UnitRules>, SettingsError> {
+/// One language's shipped declaration.
+struct SeedDeclaration {
+    rules: UnitRules,
+    requires_server: bool,
+}
+
+/// Parses and validates the shipped seed into one declaration per language:
+/// an unknown class spelling, a kind under two classes, a class with kinds but
+/// no `why`, or a missing `requires_server` is refused here, so a malformed
+/// seed never partially lands.
+fn seed_rules() -> Result<Vec<SeedDeclaration>, SettingsError> {
     parse_seed(SEED_UNIT_RULES)
 }
 
-fn parse_seed(src: &str) -> Result<Vec<UnitRules>, SettingsError> {
+fn parse_seed(src: &str) -> Result<Vec<SeedDeclaration>, SettingsError> {
     let corrupt = |msg: String| SettingsError::CorruptRow(format!("shipped unit-rule seed: {msg}"));
     let seed: BTreeMap<String, SeedLanguage> = serde_json::from_str(src)?;
     let mut out = Vec::with_capacity(seed.len());
@@ -60,7 +73,10 @@ fn parse_seed(src: &str) -> Result<Vec<UnitRules>, SettingsError> {
         }
         let rules = UnitRules::new(language.to_ascii_lowercase(), pairs)
             .map_err(|e| SettingsError::CorruptRow(format!("shipped unit-rule seed: {e}")))?;
-        out.push(rules);
+        out.push(SeedDeclaration {
+            rules,
+            requires_server: declared.requires_server,
+        });
     }
     Ok(out)
 }
@@ -182,9 +198,76 @@ impl SettingsDb {
             .collect()
     }
 
-    /// Writes every shipped `(language, kind)` declaration never seeded before.
-    /// A row the user edited or removed stays as the user left it; a kind a
-    /// newer seed adds is inserted. Returns the count inserted.
+    /// Declares (upsert on `language`) whether `language`'s code is ingested
+    /// only with a runnable language server.
+    ///
+    /// # Errors
+    /// Timestamp or driver failures (an empty language violates the table's
+    /// `CHECK`).
+    pub async fn unit_language_set_requires_server(
+        &self,
+        language: &str,
+        requires_server: bool,
+    ) -> Result<(), SettingsError> {
+        let params = vec![
+            Value::Text(language.to_ascii_lowercase()),
+            Value::Integer(i64::from(requires_server)),
+            Value::Text(util::now_rfc3339()?),
+        ];
+        execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "INSERT INTO unit_language_rules (language, requires_server, updated_at)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(language) DO UPDATE SET
+                        requires_server = excluded.requires_server,
+                        updated_at = excluded.updated_at",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Every language's declared `requires_server`, keyed by language.
+    ///
+    /// # Errors
+    /// [`SettingsError::CorruptRow`] for a stored flag the table `CHECK`
+    /// should have refused; driver failures.
+    pub async fn unit_language_requirements(
+        &self,
+    ) -> Result<BTreeMap<String, bool>, SettingsError> {
+        let mut rows = self
+            .conn()
+            .query(
+                "SELECT language, requires_server FROM unit_language_rules ORDER BY language",
+                (),
+            )
+            .await?;
+        let mut out = BTreeMap::new();
+        while let Some(row) = rows.next().await? {
+            let language: String = row.get(0)?;
+            let flag: i64 = row.get(1)?;
+            let requires_server = match flag {
+                0 => false,
+                1 => true,
+                other => {
+                    return Err(SettingsError::CorruptRow(format!(
+                        "unit_language_rules `{language}`: requires_server {other} is neither 0 nor 1"
+                    )));
+                }
+            };
+            out.insert(language, requires_server);
+        }
+        Ok(out)
+    }
+
+    /// Writes every shipped `(language, kind)` declaration and every shipped
+    /// language's `requires_server` never seeded before. A row the user edited
+    /// or removed stays as the user left it; a row a newer seed adds is
+    /// inserted. Returns the count inserted.
     ///
     /// # Errors
     /// A malformed shipped seed, timestamp, or driver failures.
@@ -192,11 +275,15 @@ impl SettingsDb {
         self.seed_unit_rules_from(seed_rules()?).await
     }
 
-    async fn seed_unit_rules_from(&self, seed: Vec<UnitRules>) -> Result<usize, SettingsError> {
+    async fn seed_unit_rules_from(
+        &self,
+        seed: Vec<SeedDeclaration>,
+    ) -> Result<usize, SettingsError> {
         let now = util::now_rfc3339()?;
-        let rows = seed
+        let kind_rows = seed
             .iter()
-            .flat_map(|rules| {
+            .flat_map(|declared| {
+                let rules = &declared.rules;
                 rules.iter().map(|(kind, class)| SeedRow {
                     key: format!("{}/{kind}", rules.language()),
                     params: vec![
@@ -208,16 +295,38 @@ impl SettingsDb {
                 })
             })
             .collect();
-        seed_set(
+        let language_rows = seed
+            .iter()
+            .map(|declared| SeedRow {
+                key: declared.rules.language().to_string(),
+                params: vec![
+                    Value::Text(declared.rules.language().to_string()),
+                    Value::Integer(i64::from(declared.requires_server)),
+                    Value::Text(now.clone()),
+                ],
+            })
+            .collect();
+        let kinds = seed_set(
             self.conn(),
             "unit_kind_rules",
             "INSERT INTO unit_kind_rules (language, kind, class, updated_at)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(language, kind) DO NOTHING",
-            rows,
+            kind_rows,
             &now,
         )
-        .await
+        .await?;
+        let languages = seed_set(
+            self.conn(),
+            "unit_language_rules",
+            "INSERT INTO unit_language_rules (language, requires_server, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(language) DO NOTHING",
+            language_rows,
+            &now,
+        )
+        .await?;
+        Ok(kinds + languages)
     }
 
     /// Seeds every shipped declaration ingest and enrichment read — unit rules
@@ -396,8 +505,71 @@ mod tests {
     #[test]
     fn shipped_seed_declares_each_kind_once() {
         let rules = seed_rules().expect("seed parses with no duplicate kind");
-        let langs: Vec<&str> = rules.iter().map(UnitRules::language).collect();
+        let langs: Vec<&str> = rules.iter().map(|d| d.rules.language()).collect();
         assert_eq!(langs, SEEDED_LANGUAGES);
+    }
+
+    /// Exactly the code languages ship as requiring a language server.
+    #[tokio::test]
+    async fn shipped_requires_server_is_true_for_code_languages_only() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_unit_rules().await.expect("seed");
+        let requirements = db.unit_language_requirements().await.expect("load");
+        let languages: Vec<&str> = requirements.keys().map(String::as_str).collect();
+        assert_eq!(languages, SEEDED_LANGUAGES);
+        let requiring: Vec<&str> = requirements
+            .iter()
+            .filter(|(_, requires)| **requires)
+            .map(|(language, _)| language.as_str())
+            .collect();
+        assert_eq!(requiring, CODE_LANGUAGES);
+    }
+
+    /// An edited `requires_server` survives a reopen and re-seed.
+    #[tokio::test]
+    async fn edited_requires_server_survives_reopen_and_reseed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open(&path).await.expect("open");
+        db.seed_default_unit_rules().await.expect("seed");
+        db.unit_language_set_requires_server("Markdown", true)
+            .await
+            .expect("edit markdown");
+        db.unit_language_set_requires_server("rust", false)
+            .await
+            .expect("edit rust");
+        drop(db);
+        let db = SettingsDb::open(&path).await.expect("reopen");
+        assert_eq!(db.seed_default_unit_rules().await.expect("re-seed"), 0);
+        let requirements = db.unit_language_requirements().await.expect("load");
+        assert_eq!(requirements.get("markdown"), Some(&true));
+        assert_eq!(requirements.get("rust"), Some(&false));
+    }
+
+    /// A shipped language with no `requires_server` is a malformed seed.
+    #[test]
+    fn seed_language_without_requires_server_is_refused() {
+        assert!(matches!(
+            parse_seed(r#"{"text": {"why": {"graph_only": "x"}, "graph_only": ["line"]}}"#),
+            Err(SettingsError::Json(_))
+        ));
+    }
+
+    /// A raw row whose flag is neither 0 nor 1 is refused by the table `CHECK`.
+    #[tokio::test]
+    async fn check_constraint_rejects_non_boolean_requires_server() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        assert!(
+            db.conn()
+                .execute(
+                    "INSERT INTO unit_language_rules (language, requires_server, updated_at)
+                     VALUES ('rust', 2, 'now')",
+                    (),
+                )
+                .await
+                .is_err()
+        );
     }
 
     /// A class carrying kinds with no stated reason is refused, as is a reason
@@ -405,15 +577,22 @@ mod tests {
     #[test]
     fn seed_class_without_why_is_refused() {
         assert!(matches!(
-            parse_seed(r#"{"text": {"why": {}, "graph_only": ["line"]}}"#),
+            parse_seed(
+                r#"{"text": {"requires_server": false, "why": {}, "graph_only": ["line"]}}"#
+            ),
             Err(SettingsError::CorruptRow(m)) if m.contains("text/graph_only")
         ));
         assert!(matches!(
-            parse_seed(r#"{"text": {"why": {"leaf": "x"}, "graph_only": []}}"#),
+            parse_seed(
+                r#"{"text": {"requires_server": false, "why": {"leaf": "x"}, "graph_only": []}}"#
+            ),
             Err(SettingsError::CorruptRow(m)) if m.contains("leaf")
         ));
         assert!(
-            parse_seed(r#"{"text": {"why": {"graph_only": "x"}, "graph_only": ["line"]}}"#).is_ok()
+            parse_seed(
+                r#"{"text": {"requires_server": false, "why": {"graph_only": "x"}, "graph_only": ["line"]}}"#
+            )
+            .is_ok()
         );
     }
 
@@ -454,15 +633,23 @@ mod tests {
     #[tokio::test]
     async fn new_seed_row_appears_on_upgrade() {
         let db = SettingsDb::open_in_memory().await.expect("open");
-        let older: Vec<UnitRules> = seed_rules()
+        let older: Vec<SeedDeclaration> = seed_rules()
             .expect("seed")
             .into_iter()
-            .filter(|r| r.language() != "yaml")
+            .filter(|d| d.rules.language() != "yaml")
             .collect();
         db.seed_unit_rules_from(older).await.expect("older seed");
         assert!(db.unit_rules("yaml").await.expect("load").is_empty());
         assert!(db.unit_rule_remove("text", "line").await.expect("rm"));
-        assert_eq!(db.seed_default_unit_rules().await.expect("upgrade"), 1);
+        // yaml's one kind row plus its `requires_server` row.
+        assert_eq!(db.seed_default_unit_rules().await.expect("upgrade"), 2);
+        assert_eq!(
+            db.unit_language_requirements()
+                .await
+                .expect("load")
+                .get("yaml"),
+            Some(&false)
+        );
         assert_eq!(
             db.unit_rules("yaml")
                 .await

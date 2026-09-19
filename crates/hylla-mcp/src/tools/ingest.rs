@@ -119,9 +119,10 @@ pub(crate) enum IngestToolError {
     LanguageServerDeclarations(#[source] hylla_settings::SettingsError),
 }
 
-/// Every server declaration in settings.db, in declared candidate order, as the
-/// ingest crate's own type: ingest reads no settings itself, so each host that
-/// runs an ingest resolves its declarations through this one mapping.
+/// Every server declaration in settings.db, in declared candidate order, plus
+/// the languages declared as requiring a server, as the ingest crate's own
+/// type: ingest reads no settings itself, so each host that runs an ingest
+/// resolves its declarations through this one mapping.
 ///
 /// # Errors
 /// The settings read failed.
@@ -129,8 +130,13 @@ pub async fn declared_language_servers(
     settings: &hylla_settings::SettingsDb,
 ) -> Result<LanguageServers, hylla_settings::SettingsError> {
     let declarations = settings.lsp_declarations(None).await?;
-    Ok(LanguageServers::new(declarations.items.into_iter().map(
-        |decl| {
+    let requiring = settings
+        .unit_language_requirements()
+        .await?
+        .into_iter()
+        .filter_map(|(language, requires)| requires.then_some(language));
+    Ok(
+        LanguageServers::new(declarations.items.into_iter().map(|decl| {
             let candidates = decl
                 .candidates()
                 .iter()
@@ -141,8 +147,9 @@ pub async fn declared_language_servers(
                 })
                 .collect();
             (decl.language().to_owned(), candidates)
-        },
-    )))
+        }))
+        .requiring_server(requiring),
+    )
 }
 
 /// The typed refusal as JSON-RPC error `data`, so a client reads the install
