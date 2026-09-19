@@ -13,7 +13,6 @@ import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CLIENT_TAG } from "@/lib/remote/frames";
 import { FakeNativeLink } from "@/lib/remote/nativeLinkFake.test-support";
 import {
   decodePhoneFrame,
@@ -340,7 +339,7 @@ describe("mobile entry", () => {
 
 /**
  * The desktop's `/rpc` as the phone sees it through its native sealed link:
- * CALL frames each answered by id, and no AUTH. Like the running desktop today,
+ * CALL frames each answered by id; any other frame fails its decode. Like the running desktop today,
  * it answers `get_launch_dir` and refuses the rest as undeclared.
  */
 class NativeDesktop {
@@ -349,9 +348,6 @@ class NativeDesktop {
 
   constructor() {
     this.link.onSend = (frame) => {
-      if (frame[0] === CLIENT_TAG.AUTH) {
-        throw new Error("an AUTH frame crossed the native link");
-      }
       const call = decodePhoneFrame(frame);
       this.calls.push(call);
       const reply =

@@ -3,15 +3,11 @@ import {
   connect,
   ConnectionError,
   type ConnectionEvents,
-  parsePairingLink,
   type SocketEventMap,
   TERMINAL_PATH,
   type WebSocketLike,
 } from "@/lib/remote/connection";
 import { encodeServerFrame } from "@/lib/remote/frames";
-
-const TOKEN = "0123456789abcdef".repeat(4);
-const LINK = `http://192.168.1.20:8787/#t=${TOKEN}`;
 
 class FakeSocket implements WebSocketLike {
   binaryType: BinaryType = "blob";
@@ -69,16 +65,6 @@ function open() {
 }
 
 describe("remote connection", () => {
-  it("parses a pairing link into a token-free ws endpoint", () => {
-    const ep = parsePairingLink(LINK);
-    expect(ep.wsUrl).toBe("ws://192.168.1.20:8787/ws");
-    expect(ep.token).toBe(TOKEN);
-    expect(() => parsePairingLink("http://h:1/")).toThrow(ConnectionError);
-    expect(() => parsePairingLink("http://h:1/#t=abc")).toThrow(
-      ConnectionError,
-    );
-  });
-
   it("opens the terminal endpoint and labels the transport sealed", () => {
     const { conn, socket } = open();
     expect(socket.url).toBe(TERMINAL_PATH);
