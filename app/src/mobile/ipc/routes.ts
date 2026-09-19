@@ -36,7 +36,22 @@ const LOCAL_PREFIXES = [
   "plugin:event|emit",
 ];
 
-export function isPhoneLocal(cmd: string): boolean {
+// Events only the phone emits (its store plugin, its settings writes): a desktop
+// listener never hears them, and the desktop's same-named events are not the phone's state.
+const PHONE_EMITTED_EVENTS: ReadonlySet<string> = new Set([
+  "store://change",
+  "terax://prefs-changed",
+]);
+const LISTEN_COMMANDS = new Set([
+  "plugin:event|listen",
+  "plugin:event|unlisten",
+]);
+
+export function isPhoneLocal(cmd: string, args?: InvokeArgs): boolean {
+  if (LISTEN_COMMANDS.has(cmd)) {
+    const event = (args as { event?: unknown } | undefined)?.event;
+    return typeof event === "string" && PHONE_EMITTED_EVENTS.has(event);
+  }
   return (
     LOCAL_COMMANDS.has(cmd) || LOCAL_PREFIXES.some((p) => cmd.startsWith(p))
   );
@@ -88,5 +103,5 @@ export function route<T>(
 ): Promise<T> {
   const why = refusal(cmd);
   if (why !== undefined) return Promise.reject(new PhoneRefused(cmd, why));
-  return (isPhoneLocal(cmd) ? local : remote)<T>(cmd, args, options);
+  return (isPhoneLocal(cmd, args) ? local : remote)<T>(cmd, args, options);
 }

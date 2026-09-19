@@ -3,6 +3,7 @@ import { WindowControls } from "@/components/WindowControls";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/lib/platform";
 import type { SettingsTab } from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { visibleSettingsTabs } from "@/modules/settings/settingsSheet";
 import {
   AiScanIcon,
   CommandLineIcon,
@@ -113,18 +114,8 @@ const TABS: {
   },
 ];
 
-const VALID_TABS: SettingsTab[] = [
-  "general",
-  "editor",
-  "themes",
-  "shortcuts",
-  "models",
-  "agents",
-  "harness",
-  "prompts",
-  "pairing",
-  "about",
-];
+const VALID_TABS: SettingsTab[] = visibleSettingsTabs();
+const VISIBLE_TABS = TABS.filter((t) => VALID_TABS.includes(t.id));
 
 function readInitialTab(): SettingsTab {
   if (typeof window === "undefined") return "general";
@@ -136,16 +127,29 @@ function readInitialTab(): SettingsTab {
   return "general";
 }
 
-export function SettingsApp() {
-  const [active, setActive] = useState<SettingsTab>(readInitialTab);
+type SettingsAppProps = {
+  /** Hosted inside the main window (compact sheet): no window chrome, no window events. */
+  embedded?: boolean;
+  initialTab?: SettingsTab;
+};
+
+export function SettingsApp({
+  embedded = false,
+  initialTab,
+}: SettingsAppProps) {
+  const [active, setActive] = useState<SettingsTab>(
+    () => initialTab ?? readInitialTab(),
+  );
   const init = usePreferencesStore((s) => s.init);
-  const ActiveSection = TABS.find((t) => t.id === active)?.component;
+  const ActiveSection = VISIBLE_TABS.find((t) => t.id === active)?.component;
 
   useEffect(() => {
     void init();
   }, [init]);
 
   useEffect(() => {
+    // The tab event targets the settings WINDOW; an embedded host has none.
+    if (embedded) return;
     const apply = (detail: string) => {
       if (detail === "ai" || detail === "connections") {
         setActive("models");
@@ -162,7 +166,38 @@ export function SettingsApp() {
     return () => {
       void unlistenPromise.then((un) => un());
     };
-  }, []);
+  }, [embedded]);
+
+  if (embedded) {
+    return (
+      <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background text-foreground select-none">
+        <header className="flex h-12 shrink-0 items-center border-b border-border/60 bg-card/60 pr-14 pl-3">
+          <Tabs
+            value={active}
+            onValueChange={(v) => setActive(v as SettingsTab)}
+            orientation="horizontal"
+            className="min-w-0 flex-1 items-center"
+          >
+            <TabsList className="h-8 max-w-full justify-start overflow-x-auto bg-muted/40 px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {VISIBLE_TABS.map((t) => (
+                <TabsTrigger
+                  key={t.id}
+                  value={t.id}
+                  className="h-7 shrink-0 grow-0 gap-1.5 px-2.5 text-[12px]"
+                >
+                  <HugeiconsIcon icon={t.icon} size={13} strokeWidth={1.75} />
+                  <span>{t.label}</span>
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+        </header>
+        <main className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-[max(1.75rem,env(safe-area-inset-bottom))]">
+          {ActiveSection && <ActiveSection />}
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground select-none">
@@ -180,7 +215,7 @@ export function SettingsApp() {
           data-tauri-drag-region
         >
           <TabsList className="mx-auto h-7 bg-muted/40 px-2">
-            {TABS.map((t) => (
+            {VISIBLE_TABS.map((t) => (
               <TabsTrigger
                 key={t.id}
                 value={t.id}

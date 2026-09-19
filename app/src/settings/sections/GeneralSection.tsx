@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import type { ThemePref } from "@/modules/settings/store";
 import {
   setAgentNotifications,
@@ -74,6 +75,8 @@ const ZOOM_STEP = 0.05;
 
 export function GeneralSection() {
   const { mode, setMode } = useTheme();
+  // Login launch and window restore describe the desktop process, not the phone.
+  const phone = isPhoneBuild();
 
   const autostart = usePreferencesStore((s) => s.autostart);
   const restoreWindowState = usePreferencesStore((s) => s.restoreWindowState);
@@ -100,6 +103,7 @@ export function GeneralSection() {
   const agentNotifications = usePreferencesStore((s) => s.agentNotifications);
 
   useEffect(() => {
+    if (phone) return;
     let alive = true;
     void isEnabled()
       .then((on) => {
@@ -112,7 +116,7 @@ export function GeneralSection() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [phone]);
 
   useEffect(() => {
     void invoke<ShellInfo[]>("pty_list_shells")
@@ -443,29 +447,31 @@ export function GeneralSection() {
         </SettingRow>
       </div>
 
-      <div className="flex flex-col gap-2">
-        <Label>Startup</Label>
+      {!phone && (
         <div className="flex flex-col gap-2">
-          <SettingRow
-            title="Launch at login"
-            description="Open Hylla automatically when you sign in."
-          >
-            <Switch
-              checked={autostart}
-              onCheckedChange={(v) => void onToggleAutostart(v)}
-            />
-          </SettingRow>
-          <SettingRow
-            title="Restore window position & size"
-            description="Reopen the main window where you left it. Applies on next launch."
-          >
-            <Switch
-              checked={restoreWindowState}
-              onCheckedChange={(v) => void setRestoreWindowState(v)}
-            />
-          </SettingRow>
+          <Label>Startup</Label>
+          <div className="flex flex-col gap-2">
+            <SettingRow
+              title="Launch at login"
+              description="Open Hylla automatically when you sign in."
+            >
+              <Switch
+                checked={autostart}
+                onCheckedChange={(v) => void onToggleAutostart(v)}
+              />
+            </SettingRow>
+            <SettingRow
+              title="Restore window position & size"
+              description="Reopen the main window where you left it. Applies on next launch."
+            >
+              <Switch
+                checked={restoreWindowState}
+                onCheckedChange={(v) => void setRestoreWindowState(v)}
+              />
+            </SettingRow>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

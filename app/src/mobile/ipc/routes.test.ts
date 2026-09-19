@@ -100,6 +100,35 @@ describe("mobile invoke routing", () => {
     }
   });
 
+  it("listens on the phone for events the phone itself emits and on the desktop for the rest", async () => {
+    const local: string[] = [];
+    mockIPC((cmd, args) => {
+      local.push(`${cmd}:${(args as { event: string }).event}`);
+      return 1;
+    });
+    const remote = vi.fn(async () => 2);
+    setRemoteInvoker(remote as unknown as Invoker);
+
+    for (const event of ["store://change", "terax://prefs-changed"]) {
+      await shim.invoke("plugin:event|listen", { event, handler: 0 });
+      await shim.invoke("plugin:event|unlisten", { event, eventId: 1 });
+    }
+    await shim.invoke("plugin:event|listen", { event: "pty://x", handler: 0 });
+
+    expect(local).toEqual([
+      "plugin:event|listen:store://change",
+      "plugin:event|unlisten:store://change",
+      "plugin:event|listen:terax://prefs-changed",
+      "plugin:event|unlisten:terax://prefs-changed",
+    ]);
+    expect(remote).toHaveBeenCalledTimes(1);
+    expect(remote).toHaveBeenCalledWith(
+      "plugin:event|listen",
+      { event: "pty://x", handler: 0 },
+      undefined,
+    );
+  });
+
   it("re-exports every runtime export of the real core", () => {
     const shimExports: Record<string, unknown> = { ...shim };
     const realExports: Record<string, unknown> = { ...real };
