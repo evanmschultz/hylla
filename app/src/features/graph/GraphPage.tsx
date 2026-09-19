@@ -26,12 +26,17 @@ function basename(p: string): string {
  * BEFORE any `/ingest` call. Fixed-position so it is reachable over every graph
  * lifecycle state (empty AND the live canvas). Errors (deny / trust-check /
  * ingest failure) surface as a `[role="alert"]`/`[data-tone="error"]`, never
- * console-only (HYLLA.md §9).
+ * console-only (HYLLA.md §9). A refusal's own text is the alert body, so a
+ * missing language server reaches the user naming the language and its fix.
  */
-function IngestLauncher(): React.ReactElement {
+export function IngestLauncher({
+  client: injected,
+}: {
+  client?: HyllaClient;
+} = {}): React.ReactElement {
   // ONE client for the launcher's lifetime (trust + ingest wire). `useGraphData`
   // owns its own — a second here is harmless (both are stateless transports).
-  const clientRef = React.useRef<HyllaClient | null>(null);
+  const clientRef = React.useRef<HyllaClient | null>(injected ?? null);
   clientRef.current ??= createHyllaClient();
   const client = clientRef.current;
 

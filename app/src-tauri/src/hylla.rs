@@ -262,8 +262,8 @@ pub async fn hylla_graph_head(
 async fn ingest_start_impl(
     state: &HyllaState,
     request: IngestRequest,
-) -> Result<IngestSummary, String> {
-    state.api.ingest_start(request).await.map_err(to_wire_err)
+) -> Result<IngestSummary, FeError> {
+    state.api.ingest_start(request).await
 }
 
 /// Runs a code-only ingest SYNCHRONOUSLY, returning its terminal
@@ -275,7 +275,9 @@ pub async fn hylla_ingest_start(
     state: State<'_, HyllaState>,
     request: IngestRequest,
 ) -> Result<IngestSummary, String> {
-    ingest_start_impl(&state, request).await
+    ingest_start_impl(&state, request)
+        .await
+        .map_err(to_wire_err)
 }
 
 async fn enrichment_coverage_impl(
@@ -1439,6 +1441,69 @@ mod tests {
         assert!(
             after.max_snapshot > before.max_snapshot,
             "ingest strictly advanced max_snapshot"
+        );
+    }
+
+    /// Desktop ingest reads the server declarations from the settings.db the
+    /// production startup opened: with rust's row removed, Rust code is refused
+    /// naming rust before any write, and the IPC text carries the same refusal.
+    ///
+    /// Built through [`build_state_from`], never [`test_state`], because the
+    /// wiring under test is the startup's; the route is authless and resolves
+    /// without a request, so the only refusal left to reach is the server's.
+    #[tokio::test]
+    async fn desktop_ingest_with_the_rust_server_row_removed_refuses_naming_rust() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let mut cascade = Cascade::new();
+        push_shipped_defaults(&mut cascade);
+        cascade.push(Layer::defaults(ROUTE_WITHOUT_A_BATCH_BOUND).expect("valid route toml"));
+        let state = build_state_from(cascade, Some(base))
+            .await
+            .expect("open through the production path");
+        assert!(
+            state
+                .settings()
+                .lsp_remove("rust")
+                .await
+                .expect("remove the rust row"),
+            "startup seeds a rust server row, or removing it proves nothing"
+        );
+
+        let repo_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            repo_dir.path().join("lib.rs"),
+            "fn foo() -> i32 {\n    1\n}\n",
+        )
+        .expect("write fixture");
+        let repo = Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).expect("utf8");
+        let error = ingest_start_impl(
+            &state,
+            IngestRequest {
+                repo,
+                artifact: ArtifactRef::new("github.com/hylla-io/desktop-no-server", "main")
+                    .unwrap(),
+                version: "0.0.1".into(),
+            },
+        )
+        .await
+        .expect_err("rust code with no declared server must refuse");
+        let FeError::LanguageServerMissing(missing) = &error else {
+            panic!("expected FeError::LanguageServerMissing, got {error:?}");
+        };
+        assert_eq!(missing.language, "rust");
+        assert!(
+            missing.expected.is_empty(),
+            "a removed row leaves no candidate to try: {missing:?}"
+        );
+        let wire = to_wire_err(error);
+        assert!(
+            wire.contains("`rust`") && wire.contains("hylla lsp add rust"),
+            "{wire}"
+        );
+        assert!(
+            list_artifacts_impl(&state).await.expect("list").is_empty(),
+            "a refused ingest wrote an artifact"
         );
     }
 
