@@ -25,6 +25,7 @@ use smol_str::SmolStr;
 use thiserror::Error;
 
 use crate::builder::BuildOutput;
+use crate::source::SourceTree;
 use crate::surfaces::gh_actions::SurfaceWalker;
 use crate::surfaces::locator::whole_file_locator;
 
@@ -222,6 +223,39 @@ impl LockfileWalker {
         Ok(found)
     }
 
+    /// [`Self::discover`] over an ingest's [`SourceTree`]: a git source matches
+    /// the declared head's tracked lockfiles and reads their blobs, so an
+    /// untracked lockfile is not part of the branch and is not read.
+    fn discover_source(
+        &self,
+        source: &SourceTree,
+    ) -> Result<Vec<DiscoveredLockfile>, LockfileError> {
+        let Some(tracked) = source.tracked_files() else {
+            return self.discover(source.root());
+        };
+        let matched: Vec<(Utf8PathBuf, &'static str)> = tracked
+            .filter(|path| !crate::walker::is_hidden(path))
+            .filter_map(|path| {
+                let ecosystem = ecosystem_for(path.file_name()?)?;
+                Some((path.to_owned(), ecosystem))
+            })
+            .collect();
+        matched
+            .into_iter()
+            .map(|(path, ecosystem)| {
+                let src = source.read(&path).map_err(|source| LockfileError::Read {
+                    path: path.clone(),
+                    source,
+                })?;
+                Ok(DiscoveredLockfile {
+                    path,
+                    ecosystem,
+                    src,
+                })
+            })
+            .collect()
+    }
+
     /// Mints the flat `build.Lockfile.<Ecosystem>` whole-file node for one
     /// discovered lockfile.
     fn lockfile_node(
@@ -278,6 +312,29 @@ impl LockfileWalker {
         artifact: &ArtifactRef,
         version: Snapshot,
     ) -> Result<LockfileSurface, LockfileError> {
+        self.fold_surface(self.discover(root)?, artifact, version)
+    }
+
+    /// [`Self::walk_surface`] over an ingest's [`SourceTree`]; a git source
+    /// reads the declared head's tracked lockfiles only.
+    ///
+    /// # Errors
+    /// As [`Self::walk_surface`].
+    pub fn walk_surface_source(
+        &self,
+        source: &SourceTree,
+        artifact: &ArtifactRef,
+        version: Snapshot,
+    ) -> Result<LockfileSurface, LockfileError> {
+        self.fold_surface(self.discover_source(source)?, artifact, version)
+    }
+
+    fn fold_surface(
+        &self,
+        discovered: Vec<DiscoveredLockfile>,
+        artifact: &ArtifactRef,
+        version: Snapshot,
+    ) -> Result<LockfileSurface, LockfileError> {
         let mut surface = LockfileSurface::default();
         // Cross-lockfile dedup accumulators, single-sourced HERE at the fold
         // point (never scattered): repos with more than one lockfile — this
@@ -293,7 +350,7 @@ impl LockfileWalker {
         // is a real producer conflict → fail loud naming both lockfiles.
         let mut node_origin: HashMap<NodeId, NodeOrigin> = HashMap::new();
         let mut edge_origin: HashMap<EdgeIdentity, EdgeOrigin> = HashMap::new();
-        for lockfile in self.discover(root)? {
+        for lockfile in discovered {
             let lockfile_node = self.lockfile_node(artifact, version, &lockfile)?;
             fold_node(
                 &mut surface.output.nodes,
@@ -474,6 +531,20 @@ impl SurfaceWalker for LockfileWalker {
     ) -> Result<BuildOutput, LockfileError> {
         let mut out = BuildOutput::default();
         for lockfile in self.discover(root)? {
+            out.nodes
+                .push(self.lockfile_node(artifact, version, &lockfile)?);
+        }
+        Ok(out)
+    }
+
+    fn walk_source(
+        &self,
+        source: &SourceTree,
+        artifact: &ArtifactRef,
+        version: Snapshot,
+    ) -> Result<BuildOutput, LockfileError> {
+        let mut out = BuildOutput::default();
+        for lockfile in self.discover_source(source)? {
             out.nodes
                 .push(self.lockfile_node(artifact, version, &lockfile)?);
         }

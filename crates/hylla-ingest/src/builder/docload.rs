@@ -150,6 +150,23 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
             path: read_path.clone(),
             source,
         })?;
+        self.build_bytes(artifact, version, file_path, bytes, blobs)
+            .await
+    }
+
+    /// [`Self::build_file`] over `bytes`, the content of root-relative
+    /// `file_path`.
+    ///
+    /// # Errors
+    /// See [`DocLoadBuildError`]'s variants.
+    pub async fn build_bytes<B: BlobStore>(
+        &self,
+        artifact: &ArtifactRef,
+        version: Snapshot,
+        file_path: &Utf8Path,
+        bytes: Vec<u8>,
+        blobs: &B,
+    ) -> Result<DocLoadOutput, DocLoadBuildError<L::Error>> {
         let loaded =
             self.loader
                 .load(bytes, blobs)
@@ -384,7 +401,7 @@ mod file_root_kind_lockstep_tests {
                 &blobs,
                 &artifact,
                 version,
-                root,
+                &crate::source::SourceTree::dir(root),
                 file,
             )
             .await
