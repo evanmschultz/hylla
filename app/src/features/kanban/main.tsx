@@ -21,7 +21,7 @@ import ReactDOM from "react-dom/client";
  *
  * WHY lazy import: keeps the board + its poll stack out of this window's eager
  * modulepreload — it loads on demand once KanbanBoard mounts, proving the eager
- * budget stays free of the sigma/xterm stacks.
+ * budget stays free of the graph/xterm stacks.
  */
 
 const KanbanBoard = React.lazy(() => import("./KanbanPage"));

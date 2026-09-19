@@ -11,19 +11,16 @@ import ReactDOM from "react-dom/client";
  * it runs under Playwright in a plain browser AND ships as its own eager bundle
  * (vite rolldownOptions.input.graph) distinct from the main window.
  *
- * StrictMode ON (unlike the spike): the eventual Sigma mount MUST survive React
- * 19 strict double-invoke (terax-inherited), so FE1b/c inherit a strict shell
- * from unit one rather than retrofitting it. This shell only proves the
- * Suspense/error-boundary scaffold double-mounts clean; the Sigma renderer's own
- * double-mount safety is FE1b/c's to establish once it actually mounts.
+ * StrictMode ON: the WebGL renderer mount MUST survive React 19 strict
+ * double-invoke (terax-inherited). This shell proves the Suspense/error-boundary
+ * scaffold double-mounts clean; GraphCanvas owns its renderer's own safety.
  *
- * NO ThemeProvider here (spike idiom): its store bootstrap calls Tauri `invoke`,
- * which throws in a plain browser (vite dev / Playwright). Theme class + bg are
- * set by graph.html's inline pre-hydration script instead.
+ * NO ThemeProvider here: its store bootstrap calls Tauri `invoke`, which throws
+ * in a plain browser (vite dev / Playwright). Theme class + bg are set by
+ * graph.html's inline pre-hydration script instead.
  *
- * WHY lazy: sigma/graphology/@react-sigma are heavy; React.lazy + the 'graph'
- * manualChunk keep them out of this window's eager modulepreload — they load
- * on demand when GraphPage mounts.
+ * WHY lazy: cosmos.gl/luma.gl/graphology are heavy; React.lazy keeps them out
+ * of this window's eager modulepreload — they load when GraphPage mounts.
  */
 const GraphPage = React.lazy(() =>
   // `?__forceGraphError` = deterministic chunk-load-failure injection for the
