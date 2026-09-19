@@ -9,6 +9,7 @@ use grep_searcher::{BinaryDetection, SearcherBuilder};
 use ignore::{WalkBuilder, WalkState};
 use serde::Serialize;
 
+use super::protected::{ProtectedSet, WalkGuard};
 use super::to_canon;
 use crate::modules::workspace::{resolve_path, WorkspaceEnv};
 
@@ -38,6 +39,7 @@ pub struct GrepResponse {
     pub hits: Vec<GrepHit>,
     pub truncated: bool,
     pub files_scanned: usize,
+    pub skipped_protected: Vec<String>,
 }
 
 fn build_globset(patterns: &[String]) -> Result<Option<GlobSet>, String> {
@@ -64,8 +66,10 @@ fn escape_literal(s: &str) -> String {
     out
 }
 
+/// Content search over a resolved, existing root; declared protected folders
+/// are neither entered nor read, and are named in the response.
 #[allow(clippy::too_many_arguments)]
-fn search_tree(
+pub fn search_tree(
     root_path: &Path,
     root_display: &str,
     workspace: &WorkspaceEnv,
@@ -73,7 +77,10 @@ fn search_tree(
     globs: &Option<GlobSet>,
     cap: usize,
     cancel: &(dyn Fn() -> bool + Sync),
+    protected: Arc<ProtectedSet>,
 ) -> GrepResponse {
+    let guard = WalkGuard::new(protected, root_path);
+    let filter = guard.clone();
     let walker = WalkBuilder::new(root_path)
         .hidden(true)
         .git_ignore(true)
@@ -82,6 +89,7 @@ fn search_tree(
         .ignore(true)
         .parents(true)
         .follow_links(false)
+        .filter_entry(move |dent| dent.depth() == 0 || filter.admits(dent.path()))
         .build_parallel();
 
     let hits: Arc<Mutex<Vec<GrepHit>>> = Arc::new(Mutex::new(Vec::new()));
@@ -166,6 +174,7 @@ fn search_tree(
         hits: final_hits,
         truncated: truncated.load(Ordering::Relaxed),
         files_scanned: scanned.load(Ordering::Relaxed),
+        skipped_protected: guard.skipped(),
     }
 }
 
@@ -197,6 +206,7 @@ pub fn fs_grep(
         .map_err(|e| format!("bad regex: {e}"))?;
 
     let globs = build_globset(glob.as_deref().unwrap_or(&[]))?;
+    let protected = super::protected::current()?;
 
     Ok(search_tree(
         &root_path,
@@ -206,6 +216,7 @@ pub fn fs_grep(
         &globs,
         cap,
         &|| false,
+        protected,
     ))
 }
 
@@ -239,9 +250,10 @@ pub fn fs_grep_interactive(
         .build(&escape_literal(&pattern))
         .map_err(|e| format!("bad pattern: {e}"))?;
 
+    let protected = super::protected::current()?;
     let cancel = || state.generation.load(Ordering::SeqCst) != my_gen;
     Ok(search_tree(
-        &root_path, &root, &workspace, &matcher, &None, cap, &cancel,
+        &root_path, &root, &workspace, &matcher, &None, cap, &cancel, protected,
     ))
 }
 
@@ -255,6 +267,7 @@ pub struct GlobHit {
 pub struct GlobResponse {
     pub hits: Vec<GlobHit>,
     pub truncated: bool,
+    pub skipped_protected: Vec<String>,
 }
 
 #[tauri::command]
@@ -273,13 +286,27 @@ pub fn fs_glob(
         return Err(format!("not a directory: {root}"));
     }
     let cap = max_results.unwrap_or(500).clamp(1, HARD_MAX_RESULTS);
+    let protected = super::protected::current()?;
+    glob_in(&root_path, &root, &workspace, &pattern, cap, protected)
+}
 
-    let glob = Glob::new(&pattern).map_err(|e| format!("bad glob: {e}"))?;
+/// [`fs_glob`] over a resolved, existing root.
+pub fn glob_in(
+    root_path: &Path,
+    root_display: &str,
+    workspace: &WorkspaceEnv,
+    pattern: &str,
+    cap: usize,
+    protected: Arc<ProtectedSet>,
+) -> Result<GlobResponse, String> {
+    let glob = Glob::new(pattern).map_err(|e| format!("bad glob: {e}"))?;
     let mut gb = GlobSetBuilder::new();
     gb.add(glob);
     let set = gb.build().map_err(|e| format!("globset build: {e}"))?;
 
-    let walker = WalkBuilder::new(&root_path)
+    let guard = WalkGuard::new(protected, root_path);
+    let filter = guard.clone();
+    let walker = WalkBuilder::new(root_path)
         .hidden(true)
         .git_ignore(true)
         .git_global(true)
@@ -287,6 +314,7 @@ pub fn fs_glob(
         .ignore(true)
         .parents(true)
         .follow_links(false)
+        .filter_entry(move |dent| dent.depth() == 0 || filter.admits(dent.path()))
         .build();
 
     let mut hits: Vec<GlobHit> = Vec::new();
@@ -300,7 +328,7 @@ pub fn fs_glob(
             continue;
         }
         let path = dent.path();
-        let rel = match path.strip_prefix(&root_path) {
+        let rel = match path.strip_prefix(root_path) {
             Ok(r) => to_canon(r),
             Err(_) => continue,
         };
@@ -308,12 +336,16 @@ pub fn fs_glob(
             continue;
         }
         hits.push(GlobHit {
-            path: display_path(path, &root_path, &root, &workspace),
+            path: display_path(path, root_path, root_display, workspace),
             rel,
         });
     }
 
-    Ok(GlobResponse { hits, truncated })
+    Ok(GlobResponse {
+        hits,
+        truncated,
+        skipped_protected: guard.skipped(),
+    })
 }
 
 fn display_path(
@@ -363,6 +395,7 @@ mod tests {
             &None,
             100,
             &|| false,
+            Arc::default(),
         );
         assert_eq!(live.hits.len(), 1, "uncancelled search finds the match");
 
@@ -374,6 +407,7 @@ mod tests {
             &None,
             100,
             &|| true,
+            Arc::default(),
         );
         assert!(stopped.hits.is_empty(), "cancelled search yields nothing");
     }

@@ -5,6 +5,7 @@ use std::time::UNIX_EPOCH;
 use ignore::WalkBuilder;
 use serde::Serialize;
 
+use super::protected::ProtectedSet;
 use crate::modules::workspace::{resolve_path, WorkspaceEnv};
 
 #[derive(Serialize)]
@@ -23,6 +24,9 @@ pub struct DirEntry {
     /// Milliseconds since UNIX epoch; 0 if unavailable.
     pub mtime: u64,
     pub gitignored: bool,
+    /// A declared privacy-guarded location: named, never statted, so its
+    /// size and mtime are 0.
+    pub protected: bool,
 }
 
 // Whether `dir` is inside a git repo. Walks up only; never descends into
@@ -71,16 +75,35 @@ pub fn fs_read_dir(
 ) -> Result<Vec<DirEntry>, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let root = resolve_path(&path, &workspace);
-    let read = std::fs::read_dir(&root).map_err(|e| {
+    let protected = super::protected::current()?;
+    read_dir_with(
+        &root,
+        show_hidden,
+        git_decorations.unwrap_or(false),
+        &protected,
+        &mut |p| std::fs::metadata(p),
+    )
+}
+
+/// [`fs_read_dir`] over a resolved root. `stat` is the only per-child
+/// metadata call, so a caller can observe exactly which paths were touched.
+pub fn read_dir_with(
+    root: &Path,
+    show_hidden: bool,
+    git_decorations: bool,
+    protected: &ProtectedSet,
+    stat: &mut dyn FnMut(&Path) -> std::io::Result<std::fs::Metadata>,
+) -> Result<Vec<DirEntry>, String> {
+    let read = std::fs::read_dir(root).map_err(|e| {
         log::debug!("fs_read_dir({}) failed: {e}", root.display());
         e.to_string()
     })?;
 
     // Gate on a real repo: outside one the walk is pointless and would probe
     // each child for a nested `.git`, which trips macOS folder-access prompts.
-    let git_decorations = git_decorations.unwrap_or(false) && in_git_repo(&root);
+    let git_decorations = git_decorations && in_git_repo(root);
     let git_visible = if git_decorations {
-        git_non_ignored_names(&root, show_hidden)
+        git_non_ignored_names(root, show_hidden)
     } else {
         HashSet::new()
     };
@@ -89,12 +112,35 @@ pub fn fs_read_dir(
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
+            if name.starts_with('.') && !show_hidden {
+                return None;
+            }
+
+            let path = entry.path();
+            if protected.is_protected(&path) {
+                // readdir's d_type, not a stat: statting a guarded bundle or
+                // following a link into one is what raises the OS prompt.
+                let kind = match entry.file_type() {
+                    Ok(t) if t.is_symlink() => EntryKind::Symlink,
+                    Ok(t) if t.is_file() => EntryKind::File,
+                    _ => EntryKind::Dir,
+                };
+                let gitignored = git_decorations && !git_visible.contains(&name);
+                return Some(DirEntry {
+                    name,
+                    kind,
+                    size: 0,
+                    mtime: 0,
+                    gitignored,
+                    protected: true,
+                });
+            }
 
             // `metadata()` follows symlinks → it returns the target's stat in
             // one syscall (file_type + size + mtime all derived from it). We
             // fall back to `symlink_metadata` for broken symlinks so we don't
             // silently drop them from the listing.
-            let (meta, was_symlink) = match std::fs::metadata(entry.path()) {
+            let (meta, was_symlink) = match stat(&path) {
                 Ok(m) => (Some(m), false),
                 Err(_) => (entry.metadata().ok(), true),
             };
@@ -107,10 +153,6 @@ pub fn fs_read_dir(
             } else {
                 EntryKind::File
             };
-
-            if name.starts_with('.') && !show_hidden {
-                return None;
-            }
 
             let size = meta.len();
             let mtime = meta
@@ -127,6 +169,7 @@ pub fn fs_read_dir(
                 size,
                 mtime,
                 gitignored,
+                protected: false,
             })
         })
         .collect();

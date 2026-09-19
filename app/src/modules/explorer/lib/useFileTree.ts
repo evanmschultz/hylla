@@ -20,6 +20,8 @@ export type DirEntry = {
   size: number;
   mtime: number;
   gitignored: boolean;
+  /** OS privacy-guarded location: named only, never read until opened. */
+  protected: boolean;
 };
 
 type ChildrenState =

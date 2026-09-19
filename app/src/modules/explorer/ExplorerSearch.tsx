@@ -38,6 +38,8 @@ type SearchHit = {
 type SearchResult = {
   hits: SearchHit[];
   truncated: boolean;
+  /** OS privacy-guarded folders the walk declined to enter. */
+  skipped_protected: string[];
 };
 
 const MIN_QUERY_LEN = 2;
@@ -77,6 +79,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
     const [selectedIndex, setSelectedIndex] = useState(0);
     const [searching, setSearching] = useState(false);
     const [truncated, setTruncated] = useState(false);
+    const [skippedProtected, setSkippedProtected] = useState<string[]>([]);
     const inputRef = useRef<HTMLInputElement>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
     const lastKeyboardNavAt = useRef(0);
@@ -96,6 +99,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
         setSelectedIndex(0);
         setSearching(false);
         setTruncated(false);
+        setSkippedProtected([]);
       }
     }, [open]);
 
@@ -106,6 +110,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
         setSelectedIndex(0);
         setSearching(false);
         setTruncated(false);
+        setSkippedProtected([]);
         return;
       }
       setSearching(true);
@@ -122,6 +127,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
           if (alive) {
             setResults(res.hits);
             setTruncated(res.truncated);
+            setSkippedProtected(res.skipped_protected);
             setSelectedIndex(0);
           }
         } catch (e) {
@@ -129,6 +135,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
             console.error("fs_search failed:", e);
             setResults([]);
             setTruncated(false);
+            setSkippedProtected([]);
             setSelectedIndex(0);
           }
         } finally {
@@ -324,6 +331,17 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
               {truncated && results.length > 0 ? (
                 <div className="px-3 py-1.5 text-[10px] text-muted-foreground">
                   Showing partial results — refine your query.
+                </div>
+              ) : null}
+              {skippedProtected.length > 0 ? (
+                <div
+                  className="px-3 py-1.5 text-[10px] text-muted-foreground"
+                  title={skippedProtected.join("\n")}
+                  data-testid="explorer-search-skipped-protected"
+                >
+                  Skipped {skippedProtected.length} protected folder
+                  {skippedProtected.length === 1 ? "" : "s"} — open one to
+                  search inside it.
                 </div>
               ) : null}
             </div>
