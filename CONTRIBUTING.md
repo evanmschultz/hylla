@@ -66,6 +66,45 @@ doesn't fit the roadmap.
   permanent veto on required capability.
 - FE changes: Playwright against a real backend is required evidence; screenshots for anything
   visual.
+
+## Run CI locally
+
+Every hosted CI job is a `cargo xtask ci-job <job>` entry point, and the workflow calls that same
+command, so a local green is the CI result without spending runner minutes. Run it before you push.
+
+- `cargo xtask install-hooks` — once per clone. Sets this clone's `core.hooksPath` to `.githooks`.
+- `cargo xtask ci-job list` — the jobs: `lint`, `frontend-static`, `test`, `tauri-suites`, and
+  `coverage` (nightly, by name only).
+- `cargo xtask ci-job all` — every per-push job. Prints PASS/FAIL per job, ends with a
+  `CI_JOB_RESULT:` line, and exits non-zero on any failure.
+- `cargo xtask ci-job changed [--base <rev>]` — only the jobs whose path filters match your
+  changes against `<rev>` (default: the upstream merge-base, or `origin/main`), on your working
+  tree. `tauri-suites` is skipped only when every changed path is on the short list of paths known
+  not to affect it (`TAURI_UNAFFECTED` in `xtask/src/ci_job.rs`); anything else runs it.
+- The pre-push hook runs `cargo xtask ci-job pre-push`. It checks out exactly the commit being
+  pushed into a temporary git worktree (under the cascade scratch root when one is declared,
+  otherwise the system temp dir), installs the frontend dependencies there, runs `ci-job changed`
+  from that checkout, and removes the checkout afterwards, pass or fail. Untracked, ignored and
+  uncommitted files never reach it, so they cannot make a push look green.
+- Linux-only changes also run the Linux jobs (`lint`, `test`, `frontend-static`) in
+  [act](https://nektos.github.io/act/) from the hook: any change under `.github/`, any path with a
+  `linux` directory component, and any file containing `target_os = "linux"`. Each job runs as
+  `act push -j <job> -W .github/workflows/ci.yml --container-architecture linux/amd64
+  -P ubuntu-latest=catthehacker/ubuntu:act-latest`; the architecture flag matches the x86_64
+  hosted runners on an Apple silicon Mac. If act or a running Docker daemon is missing, the hook
+  STOPS and says so — it never skips. Install act with `brew install act` on macOS (other hosts:
+  the act installation page).
+- `cargo xtask ci-job release-check` — every per-push job locally, plus every Linux job in act.
+  It fails before running anything if act or Docker is missing. Run it before a release.
+- Missing tools (cargo-nextest, pnpm dependencies, the language servers — including TypeScript 7,
+  whose `tsc` must be first on PATH) are reported before anything runs, each with its install
+  command.
+- The lint job fails if two tracked paths differ only by letter case: a case-insensitive checkout
+  (the macOS and Windows default) keeps only one of them.
+- `tauri-suites` needs macOS. On another OS it prints a SKIP that names why, and hosted CI still
+  runs it.
+- `git push --no-verify` skips the hook. CI still runs every job, so a skipped check still fails
+  the pull request, just later.
 - If you changed an MCP tool signature or a `#[tauri::command]`, call it out in the PR body so
   callers update in lockstep.
 
@@ -90,10 +129,9 @@ each property. When you change it:
 - **`snow` is pinned exactly.** Bump it only in a reviewed change, and only with
   `our_pair_and_resume_handshakes_interoperate_with_noise_protocol_and_derive_the_same_handshake_hash`
   green.
-- **Where the tests run.** Hosted CI runs the crate's suite (`--all-features --workspace`).
-  `app/src-tauri` and `mobile/src-tauri` are outside the workspace, so hosted CI does not run them:
-  run `cargo nextest run --manifest-path app/src-tauri/Cargo.toml` and
-  `cargo nextest run --manifest-path mobile/src-tauri/Cargo.toml` yourself.
+- **Where the tests run.** The `test` job runs the crate's suite (`--all-features --workspace`).
+  `app/src-tauri` and `mobile/src-tauri` are outside the workspace; the macOS `tauri-suites` job
+  runs both. Run it locally with `cargo xtask ci-job tauri-suites`.
 - **Tailscale is guidance, not a dependency.** Documentation recommends binding to the Tailscale
   address; the link never relies on Tailscale for its security.
 

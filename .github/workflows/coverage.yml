@@ -29,8 +29,6 @@ concurrency:
 env:
     CARGO_TERM_COLOR: always
     RUST_BACKTRACE: 1
-    # Coverage floor mirroring xtask's gate (xtask/src/main.rs coverage()).
-    COVERAGE_FLOOR: "70"
     # No incremental/debuginfo in CI: useless in a fresh checkout, inflates
     # memory/disk on the 2-core/7GB runner.
     CARGO_INCREMENTAL: "0"
@@ -78,27 +76,15 @@ jobs:
               with:
                   tool: cargo-nextest,cargo-llvm-cov
 
-            # BEFORE the instrumented run: the workspace suite includes tests
-            # that spawn the declared language servers. Same pins as ci.yml.
+            # BEFORE the entry point: the workspace suite includes tests that
+            # spawn the declared language servers. Same pins as ci.yml.
             - name: Language servers
               uses: ./.github/actions/language-servers
 
-            # Mirrors xtask coverage(): llvm-cov + nextest + floor. Build+run
-            # is ONE step by tool constraint: `--no-report` may not combine
-            # with `--no-run` (llvm-cov rejects it — verified on the first
-            # cold run, 29350146594), so the build/run phase split used in
-            # ci.yml's plain-nextest job is not available here. The report
-            # step stays separate; nextest's slow-timeout + global-timeout
-            # still name/bound a test-phase hang inside this step.
-            - name: Build + run tests (instrumented)
-              run: cargo llvm-cov --no-report --locked --all-features --workspace nextest --no-fail-fast
-
-            - name: Coverage report + floor
-              run: |
-                  set -euo pipefail
-                  echo "coverage floor: ${COVERAGE_FLOOR}%"
-                  cargo llvm-cov report --lcov --output-path lcov.info
-                  cargo llvm-cov report --fail-under-lines "${COVERAGE_FLOOR}"
+            # Instrumented build + run, lcov report, then the floor — the same
+            # commands `cargo xtask ci-job coverage` runs locally.
+            - name: Checks
+              run: cargo xtask ci-job coverage
 
             - name: Upload coverage report
               if: always()

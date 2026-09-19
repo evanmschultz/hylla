@@ -1,0 +1,1346 @@
+//! `cargo xtask ci-job <name>`: every hosted CI job's checks as a local entry point.
+//!
+//! The workflow YAML keeps only runner setup and calls these entry points, so a contributor runs
+//! byte-for-byte what GitHub runs before spending runner minutes on it. `workflow_drift` fails the
+//! lint job if a workflow job stops calling its entry point or runs checks of its own.
+//!
+//! Path filters live here and nowhere else. The pre-push hook evaluates them against the local
+//! change set; the workflow's `changes` job evaluates them against the PR by calling
+//! `ci-job select`, so neither side holds a second copy of the list.
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+#[cfg(test)]
+use std::path::Component;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+
+use crate::{
+    COVERAGE_FLOOR, act, case_guard, env_guard, foundation, prepush, test_doubles_guard,
+    workflow_drift,
+};
+
+pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
+pub const COVERAGE_WORKFLOW: &str = ".github/workflows/coverage.yml";
+/// The workflow job that evaluates path filters for a PR. A meta job, not a check.
+pub const SELECTOR_JOB: &str = "changes";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Host {
+    Any,
+    /// Tauri's Apple WebKit targets: the job's `runs-on` is macOS and it cannot run elsewhere.
+    MacOs,
+}
+
+pub enum Filter {
+    Always,
+    /// On a PR the job is skipped only when EVERY changed path is on this list. A path nobody
+    /// listed runs it: an allowlist of what matters misses files read at run time (measured: an
+    /// example config under `docs/` that six Tauri tests read), a denylist of what cannot matter
+    /// only costs runner minutes when it is incomplete.
+    SkipOnlyIf(&'static [Unaffected]),
+}
+
+/// A path shape known not to affect a job.
+pub enum Unaffected {
+    /// Everything under this directory (ends in `/`).
+    Under(&'static str),
+    /// Files under this directory (ends in `/`) with this extension.
+    UnderWithExt(&'static str, &'static str),
+    /// This one root-relative file.
+    File(&'static str),
+}
+
+impl Unaffected {
+    pub fn matches(&self, path: &str) -> bool {
+        match self {
+            Unaffected::Under(dir) => path.starts_with(dir),
+            Unaffected::UnderWithExt(dir, ext) => path.starts_with(dir) && path.ends_with(ext),
+            Unaffected::File(f) => path == *f,
+        }
+    }
+}
+
+pub enum Probe {
+    /// Any one of these executables on PATH.
+    OnPath(&'static [&'static str]),
+    /// This command exits zero.
+    Runs(&'static str, &'static [&'static str]),
+    /// This command exits zero and its trimmed stdout starts with the prefix.
+    Reports(&'static str, &'static [&'static str], &'static str),
+    /// A file relative to the workspace root.
+    File(&'static str),
+    /// An absolute directory the job's scripts require.
+    Dir(&'static str),
+}
+
+pub struct Tool {
+    pub what: &'static str,
+    pub probe: Probe,
+    pub hint: &'static str,
+}
+
+pub struct Job {
+    pub name: &'static str,
+    pub workflow: &'static str,
+    pub host: Host,
+    /// Part of `all` and `changed`. Nightly coverage is run by name only: an instrumented build is
+    /// a third artifact tree nobody should pay for on every push.
+    pub per_push: bool,
+    pub filter: Filter,
+    pub tools: &'static [Tool],
+}
+
+impl Job {
+    /// The `GITHUB_OUTPUT` key: expressions cannot dereference a hyphenated output with `.`.
+    pub fn output_key(&self) -> String {
+        self.name.replace('-', "_")
+    }
+}
+
+const NEXTEST: Tool = Tool {
+    what: "cargo-nextest",
+    probe: Probe::Runs("cargo", &["nextest", "--version"]),
+    hint: "cargo install --locked cargo-nextest",
+};
+
+/// What cannot reach the Tauri suites. Each entry is prose or process state that no build
+/// compiles and no test reads — `out_of_tree_reads_are_never_on_the_unaffected_list` scans every
+/// crate those suites build for manifest-relative and `include*!` reads and fails if one lands
+/// here. Deliberately absent: every crate, lockfile, toolchain file, `xtask/` (it defines the
+/// job), `docs/examples/` (read by tests), and root prose a test might check (`SECURITY.md`,
+/// `README.md`).
+pub const TAURI_UNAFFECTED: &[Unaffected] = &[
+    // Markdown prose under docs/; `docs/examples/*.toml` and other data stay selected.
+    Unaffected::UnderWithExt("docs/", ".md"),
+    // Measured evidence and captured transcripts, written after the fact.
+    Unaffected::Under("docs/evidence/"),
+    // Agent personas, cascade Python, hooks: nothing a Tauri build or test runs.
+    Unaffected::Under(".claude/"),
+    // The code-graph index, regenerated from the tree.
+    Unaffected::Under("graphify-out/"),
+    // Governance prose.
+    Unaffected::File("HYLLA.md"),
+    Unaffected::File("CLAUDE.md"),
+    Unaffected::File("SPEC.md"),
+    Unaffected::File("CONTRIBUTING.md"),
+    // The nightly workflow; ci.yml itself stays selected.
+    Unaffected::File(".github/workflows/coverage.yml"),
+];
+/// The crates the Tauri suites build; their path-dependency closure is what the read scan covers.
+#[cfg(test)]
+pub const TAURI_MANIFESTS: &[&str] = &["app/src-tauri/Cargo.toml", "mobile/src-tauri/Cargo.toml"];
+
+pub const JOBS: &[Job] = &[
+    Job {
+        name: "lint",
+        workflow: CI_WORKFLOW,
+        host: Host::Any,
+        per_push: true,
+        filter: Filter::Always,
+        tools: &[
+            Tool {
+                what: "rustfmt",
+                probe: Probe::Runs("cargo", &["fmt", "--version"]),
+                hint: "rustup component add rustfmt",
+            },
+            Tool {
+                what: "clippy",
+                probe: Probe::Runs("cargo", &["clippy", "--version"]),
+                hint: "rustup component add clippy",
+            },
+            Tool {
+                what: "python3",
+                probe: Probe::OnPath(&["python3"]),
+                hint: "install Python 3 (python.org or your package manager)",
+            },
+            Tool {
+                what: "/private/tmp",
+                probe: Probe::Dir("/private/tmp"),
+                hint: "sudo mkdir -p /private/tmp && sudo chmod 1777 /private/tmp \
+                       (the cascade scratch tests confine themselves under it)",
+            },
+        ],
+    },
+    Job {
+        name: "frontend-static",
+        workflow: CI_WORKFLOW,
+        host: Host::Any,
+        per_push: true,
+        filter: Filter::Always,
+        tools: &[
+            Tool {
+                what: "node",
+                probe: Probe::OnPath(&["node"]),
+                hint: "install the Node version app/package.json's engines declare",
+            },
+            Tool {
+                what: "pnpm",
+                probe: Probe::OnPath(&["pnpm"]),
+                hint: "corepack enable (app/package.json's packageManager pins the version)",
+            },
+            Tool {
+                what: "app/node_modules/.bin/tsc",
+                probe: Probe::File("app/node_modules/.bin/tsc"),
+                hint: "cd app && pnpm install --frozen-lockfile",
+            },
+            Tool {
+                what: "app/node_modules/.bin/biome",
+                probe: Probe::File("app/node_modules/.bin/biome"),
+                hint: "cd app && pnpm install --frozen-lockfile",
+            },
+        ],
+    },
+    Job {
+        name: "test",
+        workflow: CI_WORKFLOW,
+        host: Host::Any,
+        per_push: true,
+        filter: Filter::Always,
+        tools: &[
+            NEXTEST,
+            Tool {
+                what: "rust-analyzer",
+                probe: Probe::Runs("rust-analyzer", &["--version"]),
+                hint: "rustup component add rust-analyzer",
+            },
+            Tool {
+                what: "gopls",
+                probe: Probe::OnPath(&["gopls"]),
+                hint: "go install golang.org/x/tools/gopls@latest",
+            },
+            // The seeded TS/JS server is `tsc --lsp --stdio`, which only TypeScript 7 serves; an
+            // older `tsc` first on PATH starts, rejects `--lsp`, and every ingest fails.
+            Tool {
+                what: "TypeScript 7 (`tsc --version` reporting Version 7.x)",
+                probe: Probe::Reports("tsc", &["--version"], "Version 7."),
+                hint: "npm install -g typescript@7 (the version .github/actions/language-servers \
+                       installs), and put it ahead of any older tsc on PATH",
+            },
+            Tool {
+                what: "a Python language server",
+                probe: Probe::OnPath(&["basedpyright-langserver", "pyright-langserver"]),
+                hint: "uv tool install basedpyright (or: npm install -g pyright)",
+            },
+        ],
+    },
+    Job {
+        name: "tauri-suites",
+        workflow: CI_WORKFLOW,
+        host: Host::MacOs,
+        per_push: true,
+        filter: Filter::SkipOnlyIf(TAURI_UNAFFECTED),
+        tools: &[NEXTEST],
+    },
+    Job {
+        name: "coverage",
+        workflow: COVERAGE_WORKFLOW,
+        host: Host::Any,
+        per_push: false,
+        filter: Filter::Always,
+        tools: &[
+            NEXTEST,
+            Tool {
+                what: "cargo-llvm-cov",
+                probe: Probe::Runs("cargo", &["llvm-cov", "--version"]),
+                hint: "cargo install --locked cargo-llvm-cov",
+            },
+        ],
+    },
+];
+
+pub fn job(name: &str) -> Option<&'static Job> {
+    JOBS.iter().find(|j| j.name == name)
+}
+
+enum Action {
+    Cmd {
+        program: PathBuf,
+        args: Vec<String>,
+        cwd: PathBuf,
+        target_dir: Option<PathBuf>,
+    },
+    Task(fn(&Path) -> Result<()>),
+}
+
+struct Step {
+    label: String,
+    action: Action,
+}
+
+fn cmd(root: &Path, program: impl Into<PathBuf>, args: &[&str]) -> Step {
+    let program = program.into();
+    Step {
+        label: format!("{} {}", program.display(), args.join(" ")),
+        action: Action::Cmd {
+            program,
+            args: args.iter().map(|a| a.to_string()).collect(),
+            cwd: root.to_path_buf(),
+            target_dir: None,
+        },
+    }
+}
+
+fn task(label: &str, f: fn(&Path) -> Result<()>) -> Step {
+    Step {
+        label: label.to_owned(),
+        action: Action::Task(f),
+    }
+}
+
+fn in_dir(mut step: Step, cwd: PathBuf) -> Step {
+    if let Action::Cmd { cwd: c, .. } = &mut step.action {
+        *c = cwd;
+    }
+    step
+}
+
+/// The Tauri crates are separate workspaces. A declared `CARGO_TARGET_DIR` gets a per-crate
+/// sibling so they never share a lock or artifact set with the workspace; undeclared, each uses
+/// its own `target/`, which is what hosted CI caches.
+fn with_sibling_target(mut step: Step, suffix: &str) -> Step {
+    if let (Action::Cmd { target_dir, .. }, Some(base)) =
+        (&mut step.action, std::env::var_os("CARGO_TARGET_DIR"))
+    {
+        let mut dir: OsString = base;
+        dir.push(suffix);
+        *target_dir = Some(PathBuf::from(dir));
+    }
+    step
+}
+
+fn foundation_locked(root: &Path) -> Result<()> {
+    foundation::check(root, &["--locked".to_owned()])
+}
+
+fn steps(job: &Job, root: &Path) -> Vec<Step> {
+    match job.name {
+        "lint" => vec![
+            task("workflow drift", workflow_drift::check),
+            task("case collisions", case_guard::check),
+            task("env-guard", env_guard::check),
+            task("test-doubles-guard", test_doubles_guard::check),
+            cmd(root, "cargo", &["fmt", "--all", "--", "--check"]),
+            cmd(
+                root,
+                "cargo",
+                &[
+                    "clippy",
+                    "--all-targets",
+                    "--all-features",
+                    "--workspace",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
+            ),
+            // The sweep deletes scratch without asking, so its guards need a test nothing skips.
+            cmd(
+                root,
+                "python3",
+                &["-B", ".claude/skills/cascade/reap_test.py"],
+            ),
+            cmd(
+                root,
+                "python3",
+                &["-B", ".claude/skills/cascade/worktrees_test.py"],
+            ),
+        ],
+        // Binaries run from node_modules/.bin, never through a pnpm script: the script
+        // indirection has masked an exit status. Absolute, because a relative program path is
+        // resolved against xtask's cwd or the child's depending on the platform.
+        "frontend-static" => {
+            let app = root.join("app");
+            let bin = app.join("node_modules/.bin");
+            vec![
+                in_dir(
+                    cmd(root, bin.join("tsc"), &["--noEmit", "-p", "tsconfig.json"]),
+                    app.clone(),
+                ),
+                in_dir(
+                    cmd(
+                        root,
+                        bin.join("tsc"),
+                        &["--noEmit", "-p", "tsconfig.e2e.json"],
+                    ),
+                    app.clone(),
+                ),
+                in_dir(
+                    cmd(root, bin.join("biome"), &["lint", "./src", "./tests"]),
+                    app,
+                ),
+            ]
+        }
+        // Build and run are separate steps so a log localizes a build-phase death from a hang.
+        "test" => vec![
+            cmd(
+                root,
+                "cargo",
+                &[
+                    "nextest",
+                    "run",
+                    "--locked",
+                    "--all-features",
+                    "--workspace",
+                    "--no-run",
+                ],
+            ),
+            cmd(
+                root,
+                "cargo",
+                &[
+                    "nextest",
+                    "run",
+                    "--locked",
+                    "--all-features",
+                    "--workspace",
+                    "--exclude",
+                    foundation::PACKAGE,
+                    "--no-fail-fast",
+                ],
+            ),
+            // Red by design until the founding ingest lands; the verdict is the known-red ratchet.
+            task("foundation known-red ratchet", foundation_locked),
+        ],
+        "tauri-suites" => {
+            let mut out = Vec::new();
+            for (manifest, suffix) in [
+                ("mobile/src-tauri/Cargo.toml", "-mobile"),
+                ("app/src-tauri/Cargo.toml", "-tauri"),
+            ] {
+                for tail in [&["--no-run"][..], &["--no-fail-fast"][..]] {
+                    let mut args = vec!["nextest", "run", "--locked", "--manifest-path", manifest];
+                    args.extend_from_slice(tail);
+                    out.push(with_sibling_target(cmd(root, "cargo", &args), suffix));
+                }
+            }
+            out
+        }
+        "coverage" => {
+            let floor = COVERAGE_FLOOR.to_string();
+            vec![
+                // One step by tool constraint: llvm-cov rejects `--no-report` with `--no-run`.
+                cmd(
+                    root,
+                    "cargo",
+                    &[
+                        "llvm-cov",
+                        "--no-report",
+                        "--locked",
+                        "--all-features",
+                        "--workspace",
+                        "nextest",
+                        "--no-fail-fast",
+                    ],
+                ),
+                cmd(
+                    root,
+                    "cargo",
+                    &["llvm-cov", "report", "--lcov", "--output-path", "lcov.info"],
+                ),
+                cmd(
+                    root,
+                    "cargo",
+                    &["llvm-cov", "report", "--fail-under-lines", &floor],
+                ),
+            ]
+        }
+        other => unreachable!("job {other} is registered without steps"),
+    }
+}
+
+/// Entry point for `cargo xtask ci-job <args>`.
+pub fn run(root: &Path, args: &[String]) -> Result<()> {
+    match args.first().map(String::as_str) {
+        Some("all") => run_jobs(root, &per_push_jobs(), &[]),
+        Some("changed") => changed(root, &args[1..]),
+        Some("pre-push") => prepush::run(root),
+        Some("release-check") => release_check(root),
+        Some("select") => select_for_workflow(root, &args[1..]),
+        Some("list") => {
+            for j in JOBS {
+                println!(
+                    "{:<16} {}{}",
+                    j.name,
+                    j.workflow,
+                    if j.per_push { "" } else { "  (by name only)" }
+                );
+            }
+            Ok(())
+        }
+        Some(name) => match job(name) {
+            Some(j) => run_jobs(root, &[j], &[]),
+            None => bail!("unknown ci-job '{name}'.\n{}", usage()),
+        },
+        None => bail!("{}", usage()),
+    }
+}
+
+fn usage() -> String {
+    let names: Vec<_> = JOBS.iter().map(|j| j.name).collect();
+    format!(
+        "usage: cargo xtask ci-job <{}|all|changed [--base <rev>] [--with-act]|pre-push\
+         |release-check|list|select --event <e> --base <sha>>",
+        names.join("|")
+    )
+}
+
+pub(crate) fn per_push_jobs() -> Vec<&'static Job> {
+    JOBS.iter().filter(|j| j.per_push).collect()
+}
+
+fn host_skip(job: &Job) -> Option<String> {
+    match job.host {
+        Host::MacOs if std::env::consts::OS != "macos" => Some(format!(
+            "needs macOS (Tauri's Apple WebKit targets); this host is {}. \
+             Hosted CI still runs it",
+            std::env::consts::OS
+        )),
+        _ => None,
+    }
+}
+
+enum Verdict {
+    Pass,
+    Fail(String),
+    Skip(String),
+    NotSelected(String),
+}
+
+/// Runs `jobs` in order: prerequisites for every runnable job first, then each job's steps, a
+/// job stopping at its first failed step as a hosted job does. Jobs continue past a failed job so
+/// one run reports every red, and the summary's `CI_JOB_RESULT` token is the verdict.
+fn run_jobs(
+    root: &Path,
+    jobs: &[&'static Job],
+    not_selected: &[(&'static Job, String)],
+) -> Result<()> {
+    let mut plan: Vec<(&Job, Option<String>)> = jobs.iter().map(|j| (*j, host_skip(j))).collect();
+    plan.sort_by_key(|(j, _)| JOBS.iter().position(|k| k.name == j.name));
+
+    let mut missing: Vec<String> = Vec::new();
+    let mut probed: BTreeSet<&str> = BTreeSet::new();
+    for (j, skip) in &plan {
+        if skip.is_some() {
+            continue;
+        }
+        for tool in j.tools {
+            if probed.insert(tool.what) && !probe(root, &tool.probe) {
+                let users: Vec<_> = plan
+                    .iter()
+                    .filter(|(k, s)| s.is_none() && k.tools.iter().any(|t| t.what == tool.what))
+                    .map(|(k, _)| k.name)
+                    .collect();
+                missing.push(format!(
+                    "  missing {} (needed by {})\n      install: {}",
+                    tool.what,
+                    users.join(", "),
+                    tool.hint
+                ));
+            }
+        }
+    }
+    if !missing.is_empty() {
+        eprintln!("\x1b[31mci-job: prerequisites missing; nothing was run:\x1b[0m");
+        for m in &missing {
+            eprintln!("{m}");
+        }
+        println!("CI_JOB_RESULT: FAIL (prerequisites)");
+        bail!("{} ci-job prerequisite(s) missing", missing.len());
+    }
+
+    let mut results: Vec<(&str, Verdict)> = Vec::new();
+    for (j, skip) in plan {
+        if let Some(why) = skip {
+            println!("\n\x1b[33m■ ci-job {}: SKIP — {why}\x1b[0m", j.name);
+            results.push((j.name, Verdict::Skip(why)));
+            continue;
+        }
+        println!("\n\x1b[1m■ ci-job {}\x1b[0m", j.name);
+        let verdict = match run_steps(root, &steps(j, root)) {
+            Ok(()) => Verdict::Pass,
+            Err(e) => Verdict::Fail(format!("{e:#}")),
+        };
+        results.push((j.name, verdict));
+    }
+    for (j, why) in not_selected {
+        results.push((j.name, Verdict::NotSelected(why.clone())));
+    }
+
+    println!("\nci-job summary:");
+    let mut failed = 0;
+    for (name, v) in &results {
+        match v {
+            Verdict::Pass => println!("  PASS          {name}"),
+            Verdict::Fail(e) => {
+                failed += 1;
+                println!(
+                    "  FAIL          {name} — {}",
+                    e.lines().next().unwrap_or("")
+                );
+            }
+            Verdict::Skip(why) => println!("  SKIP          {name} — {why}"),
+            Verdict::NotSelected(why) => println!("  NOT SELECTED  {name} — {why}"),
+        }
+    }
+    let skipped = results
+        .iter()
+        .filter(|(_, v)| matches!(v, Verdict::Skip(_)))
+        .count();
+    if failed > 0 {
+        println!("CI_JOB_RESULT: FAIL ({failed} failed)");
+        bail!("{failed} ci-job(s) failed");
+    }
+    if skipped > 0 {
+        println!("CI_JOB_RESULT: PASS ({skipped} SKIPPED — named above; not a pass for those)");
+    } else {
+        println!("CI_JOB_RESULT: PASS");
+    }
+    Ok(())
+}
+
+fn run_steps(root: &Path, steps: &[Step]) -> Result<()> {
+    for step in steps {
+        println!("\n\x1b[1m▶ {}\x1b[0m", step.label);
+        match &step.action {
+            Action::Task(f) => f(root).with_context(|| format!("step failed: {}", step.label))?,
+            Action::Cmd {
+                program,
+                args,
+                cwd,
+                target_dir,
+            } => {
+                let mut c = Command::new(program);
+                c.args(args).current_dir(cwd);
+                if let Some(dir) = target_dir {
+                    println!("  CARGO_TARGET_DIR={}", dir.display());
+                    c.env("CARGO_TARGET_DIR", dir);
+                }
+                let status = c
+                    .status()
+                    .with_context(|| format!("failed to spawn `{}`", step.label))?;
+                if !status.success() {
+                    bail!("step failed: `{}` exited with {status}", step.label);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn probe(root: &Path, p: &Probe) -> bool {
+    match p {
+        Probe::OnPath(names) => names.iter().any(|n| on_path(n)),
+        Probe::Runs(program, args) => Command::new(program)
+            .args(*args)
+            .current_dir(root)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false),
+        Probe::Reports(program, args, prefix) => Command::new(program)
+            .args(*args)
+            .current_dir(root)
+            .stderr(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|o| {
+                o.status.success()
+                    && String::from_utf8_lossy(&o.stdout)
+                        .trim()
+                        .starts_with(prefix)
+            }),
+        Probe::File(rel) => root.join(rel).is_file(),
+        Probe::Dir(abs) => Path::new(abs).is_dir(),
+    }
+}
+
+fn on_path(name: &str) -> bool {
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path).any(|dir| is_executable(&dir.join(name)))
+}
+
+#[cfg(unix)]
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    p.metadata()
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(p: &Path) -> bool {
+    p.is_file() || p.with_extension("exe").is_file() || p.with_extension("cmd").is_file()
+}
+
+/// Whether `job` runs for `changed`: `Err` carries why it does not.
+pub fn selection(job: &Job, changed: &[String]) -> Result<(), String> {
+    match &job.filter {
+        Filter::Always => Ok(()),
+        Filter::SkipOnlyIf(unaffected) => {
+            if changed
+                .iter()
+                .any(|f| !unaffected.iter().any(|u| u.matches(f)))
+            {
+                Ok(())
+            } else {
+                Err("every changed path is on its known-unaffected list".to_owned())
+            }
+        }
+    }
+}
+
+/// Every directory `manifests` reach through `path` dependencies, transitively, as
+/// root-relative prefixes ending in `/`.
+#[cfg(test)]
+pub fn path_dep_closure(root: &Path, manifests: &[&str]) -> Result<BTreeSet<String>> {
+    use std::collections::VecDeque;
+    let workspace_deps = read_toml(&root.join("Cargo.toml"))?
+        .get("workspace")
+        .and_then(|w| w.get("dependencies"))
+        .and_then(|d| d.as_table())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut queue: VecDeque<PathBuf> = VecDeque::new();
+    for m in manifests {
+        let dir = Path::new(m)
+            .parent()
+            .with_context(|| format!("manifest {m} has no parent directory"))?
+            .to_path_buf();
+        if seen.insert(dir.clone()) {
+            queue.push_back(dir);
+        }
+    }
+    while let Some(dir) = queue.pop_front() {
+        let manifest = read_toml(&root.join(&dir).join("Cargo.toml"))?;
+        let mut tables: Vec<&toml::Table> = Vec::new();
+        collect_dep_tables(&manifest, &mut tables);
+        if let Some(targets) = manifest.get("target").and_then(|t| t.as_table()) {
+            for cfg in targets.values().filter_map(|v| v.as_table()) {
+                collect_dep_tables(cfg, &mut tables);
+            }
+        }
+        for table in tables {
+            for (name, spec) in table {
+                let rel = if let Some(p) = spec.get("path").and_then(|p| p.as_str()) {
+                    Some(dir.join(p))
+                } else if spec.get("workspace").and_then(|w| w.as_bool()) == Some(true) {
+                    workspace_deps
+                        .get(name)
+                        .and_then(|d| d.get("path"))
+                        .and_then(|p| p.as_str())
+                        .map(PathBuf::from)
+                } else {
+                    None
+                };
+                if let Some(rel) = rel {
+                    let norm = normalize(&rel).with_context(|| {
+                        format!(
+                            "{}: path dependency {name} leaves the workspace",
+                            dir.display()
+                        )
+                    })?;
+                    if seen.insert(norm.clone()) {
+                        queue.push_back(norm);
+                    }
+                }
+            }
+        }
+    }
+    Ok(seen
+        .into_iter()
+        .map(|p| format!("{}/", p.to_string_lossy().replace('\\', "/")))
+        .collect())
+}
+
+#[cfg(test)]
+fn collect_dep_tables<'a>(t: &'a toml::Table, out: &mut Vec<&'a toml::Table>) {
+    for key in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        if let Some(d) = t.get(key).and_then(|d| d.as_table()) {
+            out.push(d);
+        }
+    }
+}
+
+#[cfg(test)]
+fn read_toml(path: &Path) -> Result<toml::Table> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    text.parse::<toml::Table>()
+        .with_context(|| format!("parsing {}", path.display()))
+}
+
+#[cfg(test)]
+fn normalize(p: &Path) -> Result<PathBuf> {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    bail!("{} escapes the workspace root", p.display());
+                }
+            }
+            Component::Normal(s) => out.push(s),
+            Component::RootDir | Component::Prefix(_) => {
+                bail!("{} is absolute", p.display())
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<Option<String>> {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .with_context(|| format!("failed to spawn `git {}`", args.join(" ")))?;
+    Ok(out
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned()))
+}
+
+pub(crate) fn changed_files(root: &Path, args: &[&str]) -> Result<Vec<String>> {
+    let mut full = vec!["diff", "--name-only", "--no-renames"];
+    full.extend_from_slice(args);
+    let out = git(root, &full)?.with_context(|| format!("`git {}` failed", full.join(" ")))?;
+    Ok(out
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The merge-base a local run compares against: the upstream if one is set, else
+/// `origin/main`. `None` when neither resolves.
+pub(crate) fn local_base(root: &Path) -> Result<Option<(String, String)>> {
+    for (label, rev) in [
+        ("@{upstream}", "@{upstream}"),
+        ("origin/main", "origin/main"),
+    ] {
+        if git(root, &["rev-parse", "--verify", "--quiet", rev])?.is_some()
+            && let Some(base) = git(root, &["merge-base", "HEAD", rev])?
+        {
+            return Ok(Some((label.to_owned(), base)));
+        }
+    }
+    Ok(None)
+}
+
+/// `ci-job changed [--base <rev>] [--with-act]`: per-push jobs whose filters match the change
+/// set against `<rev>` (default: the upstream or `origin/main` merge-base). The working tree is
+/// compared, not only commits, because the checks run on the working tree. `--with-act` also
+/// runs the Linux jobs in act when [`act::reasons`] finds a Linux-only change; the pre-push hook
+/// passes it.
+fn changed(root: &Path, args: &[String]) -> Result<()> {
+    let mut explicit_base = None;
+    let mut with_act = false;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--base" => {
+                explicit_base = Some(
+                    it.next()
+                        .filter(|b| !b.is_empty())
+                        .context("ci-job changed: --base needs a revision")?
+                        .clone(),
+                )
+            }
+            "--with-act" => with_act = true,
+            other => bail!("ci-job changed: unexpected argument '{other}'"),
+        }
+    }
+    let base = match explicit_base {
+        Some(b) => Some(("--base".to_owned(), b)),
+        None => local_base(root)?,
+    };
+    let Some((label, base)) = base else {
+        eprintln!(
+            "\x1b[33mci-job changed: no upstream and no origin/main, so no change set can be \
+             computed. Running every per-push job{}.\x1b[0m",
+            if with_act {
+                " and every Linux job in act"
+            } else {
+                ""
+            }
+        );
+        if with_act {
+            act::preflight()?;
+        }
+        let local = run_jobs(root, &per_push_jobs(), &[]);
+        let linux = if with_act {
+            act::run_jobs(root, &act::linux_jobs())
+        } else {
+            Ok(())
+        };
+        return both(local, linux);
+    };
+    let files = changed_files(root, &[&base])?;
+    println!(
+        "ci-job changed: {} file(s) differ from {} ({label})",
+        files.len(),
+        &base[..base.len().min(12)]
+    );
+    let why_act = if with_act {
+        act::reasons(&files, |f| std::fs::read_to_string(root.join(f)).ok())
+    } else {
+        Vec::new()
+    };
+    if !why_act.is_empty() {
+        println!("ci-job changed: the Linux jobs also run in act, because:");
+        for r in &why_act {
+            println!("  {r}");
+        }
+        act::preflight()?;
+    }
+    if files.is_empty() {
+        println!(
+            "ci-job summary:\n  no changed files; no job selected\nCI_JOB_RESULT: PASS (nothing to run)"
+        );
+        return Ok(());
+    }
+    let (run, skip) = partition(&files);
+    let local = run_jobs(root, &run, &skip);
+    let linux = if why_act.is_empty() {
+        Ok(())
+    } else {
+        act::run_jobs(root, &act::linux_jobs())
+    };
+    both(local, linux)
+}
+
+/// Both halves always run, so one invocation reports every red; either failing fails the whole.
+fn both(local: Result<()>, linux: Result<()>) -> Result<()> {
+    match (local, linux) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
+        (Err(l), Err(a)) => bail!("{l:#}; {a:#}"),
+    }
+}
+
+/// `ci-job release-check`: every per-push job locally AND every Linux job in act. A host
+/// without act or Docker fails before anything runs: a release check that skipped Linux is not one.
+fn release_check(root: &Path) -> Result<()> {
+    act::preflight().context("release-check runs every Linux job in act")?;
+    let local = run_jobs(root, &per_push_jobs(), &[]);
+    let linux = act::run_jobs(root, &act::linux_jobs());
+    let result = both(local, linux);
+    println!(
+        "RELEASE_CHECK_RESULT: {}",
+        if result.is_ok() { "PASS" } else { "FAIL" }
+    );
+    result
+}
+
+type Partition = (Vec<&'static Job>, Vec<(&'static Job, String)>);
+
+fn partition(files: &[String]) -> Partition {
+    let mut run = Vec::new();
+    let mut skip = Vec::new();
+    for j in per_push_jobs() {
+        match selection(j, files) {
+            Ok(()) => run.push(j),
+            Err(why) => skip.push((j, why)),
+        }
+    }
+    (run, skip)
+}
+
+/// `ci-job select --event <e> --base <sha>`: the hosted `changes` job's decision, as
+/// `GITHUB_OUTPUT` lines on stdout. Anything but a pull request selects every job, so a push to
+/// main always runs them all.
+fn select_for_workflow(root: &Path, args: &[String]) -> Result<()> {
+    let mut event = None;
+    let mut base = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--event" => event = it.next().cloned(),
+            "--base" => base = it.next().cloned(),
+            other => bail!("ci-job select: unexpected argument '{other}'"),
+        }
+    }
+    let event = event.context("ci-job select: --event <github.event_name> is required")?;
+    let filtered: Vec<&Job> = per_push_jobs()
+        .into_iter()
+        .filter(|j| matches!(j.filter, Filter::SkipOnlyIf(_)))
+        .collect();
+    let decisions: Vec<(&Job, bool, String)> = if event != "pull_request" {
+        filtered
+            .into_iter()
+            .map(|j| (j, true, format!("event {event} runs every job")))
+            .collect()
+    } else {
+        let base = base
+            .filter(|b| !b.is_empty())
+            .context("ci-job select: a pull_request needs --base <base sha>")?;
+        let files = changed_files(root, &[&base, "HEAD"])?;
+        eprintln!(
+            "ci-job select: {} file(s) changed since {base}",
+            files.len()
+        );
+        filtered
+            .into_iter()
+            .map(|j| match selection(j, &files) {
+                Ok(()) => (
+                    j,
+                    true,
+                    "a changed path is not known to be unaffected".to_owned(),
+                ),
+                Err(why) => (j, false, why),
+            })
+            .collect()
+    };
+    for (j, on, why) in decisions {
+        eprintln!("ci-job select: {} = {on} ({why})", j.name);
+        println!("{}={on}", j.output_key());
+    }
+    Ok(())
+}
+
+/// `cargo xtask install-hooks`: point this clone's git at the tracked `.githooks/`.
+pub fn install_hooks(root: &Path) -> Result<()> {
+    let hook = root.join(".githooks/pre-push");
+    if !hook.is_file() {
+        bail!("{} is missing", hook.display());
+    }
+    // Git skips a non-executable hook with only a hint, which would silently disable the check.
+    if !is_executable(&hook) {
+        bail!(
+            "{} is not executable; git would skip it. Run: chmod +x .githooks/pre-push",
+            hook.display()
+        );
+    }
+    let status = Command::new("git")
+        .args(["config", "--local", "core.hooksPath", ".githooks"])
+        .current_dir(root)
+        .status()
+        .context("failed to spawn git")?;
+    if !status.success() {
+        bail!("`git config --local core.hooksPath .githooks` exited with {status}");
+    }
+    println!(
+        "core.hooksPath = .githooks (this clone only). `git push` now runs \
+         `cargo xtask ci-job pre-push`: the selected jobs, on a clean checkout of the pushed \
+         commit. `git push --no-verify` bypasses it; CI does not."
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root() -> PathBuf {
+        crate::workspace_root()
+    }
+
+    fn names(_root: &Path, files: &[&str]) -> Vec<&'static str> {
+        let files: Vec<String> = files.iter().map(|s| s.to_string()).collect();
+        let (run, _) = partition(&files);
+        run.into_iter().map(|j| j.name).collect()
+    }
+
+    fn tauri(files: &[&str]) -> bool {
+        names(&root(), files).contains(&"tauri-suites")
+    }
+
+    /// `run`'s selection modes; a job named after one would be unreachable.
+    const MODES: [&str; 6] = [
+        "all",
+        "changed",
+        "pre-push",
+        "release-check",
+        "select",
+        "list",
+    ];
+
+    #[test]
+    fn job_names_are_unique_and_never_a_mode() {
+        let mut seen = BTreeSet::new();
+        for j in JOBS {
+            assert!(seen.insert(j.name), "duplicate job {}", j.name);
+            assert!(!MODES.contains(&j.name), "job {} shadows a mode", j.name);
+            assert!(!steps(j, &root()).is_empty(), "job {} runs nothing", j.name);
+        }
+    }
+
+    #[test]
+    fn a_docs_only_change_selects_every_job_but_tauri_suites() {
+        assert_eq!(
+            names(&root(), &["docs/HANDOFF.md"]),
+            ["lint", "frontend-static", "test"]
+        );
+    }
+
+    #[test]
+    fn a_remote_link_change_selects_tauri_suites() {
+        assert_eq!(
+            names(&root(), &["crates/hylla-remote-link/src/lib.rs"]),
+            ["lint", "frontend-static", "test", "tauri-suites"]
+        );
+    }
+
+    #[test]
+    fn app_and_mobile_changes_select_tauri_suites() {
+        for f in ["app/src/App.tsx", "mobile/src-tauri/src/lib.rs"] {
+            assert!(names(&root(), &[f]).contains(&"tauri-suites"), "{f}");
+        }
+    }
+
+    #[test]
+    fn a_shared_path_dependency_selects_tauri_suites() {
+        assert!(tauri(&["crates/hylla-model/src/lib.rs"]));
+    }
+
+    #[test]
+    fn the_example_config_the_tauri_tests_read_selects_tauri_suites() {
+        assert!(tauri(&["docs/examples/desktop-settings.toml"]));
+    }
+
+    #[test]
+    fn any_path_nobody_listed_selects_tauri_suites() {
+        for f in [
+            "crates/hylla-foundation/src/lib.rs",
+            "Cargo.lock",
+            "some/new/dir/file.txt",
+            "SECURITY.md",
+            "README.md",
+            "xtask/src/ci_job.rs",
+            ".github/workflows/ci.yml",
+            ".github/actions/language-servers/action.yml",
+        ] {
+            assert!(tauri(&[f]), "{f}");
+        }
+    }
+
+    #[test]
+    fn tauri_suites_is_skipped_only_when_every_path_is_unaffected() {
+        let unaffected = [
+            "docs/HANDOFF.md",
+            "docs/evidence/run.json",
+            ".claude/skills/cascade/node.py",
+            "graphify-out/graph.json",
+            "HYLLA.md",
+            ".github/workflows/coverage.yml",
+        ];
+        assert!(!tauri(&unaffected));
+        let mut mixed = unaffected.to_vec();
+        mixed.push("docs/examples/desktop-settings.toml");
+        assert!(tauri(&mixed));
+    }
+
+    #[test]
+    fn unaffected_shapes_match_only_their_paths() {
+        let md = Unaffected::UnderWithExt("docs/", ".md");
+        assert!(md.matches("docs/a/b.md"));
+        assert!(!md.matches("docs/a/b.toml"));
+        assert!(!md.matches("app/docs/x.md"));
+        let dir = Unaffected::Under("docs/evidence/");
+        assert!(dir.matches("docs/evidence/x"));
+        assert!(!dir.matches("docs/evidence-old/x"));
+        let file = Unaffected::File("HYLLA.md");
+        assert!(file.matches("HYLLA.md"));
+        assert!(!file.matches("crates/x/HYLLA.md"));
+        assert!(!file.matches("HYLLA.md.bak"));
+    }
+
+    /// A read a Tauri-built crate performs outside its own directory, found in source.
+    #[derive(Debug)]
+    struct OutOfTreeRead {
+        at: String,
+        target: String,
+    }
+
+    /// String literal contents in `src`, in order. Skips char literals like `'"'`; enough for
+    /// the literal paths the scan resolves, and the positive controls below prove it finds them.
+    fn string_literals(src: &str) -> Vec<(usize, String)> {
+        let b = src.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'"' && !(i > 0 && b[i - 1] == b'\'' && b.get(i + 1) == Some(&b'\'')) {
+                let start = i + 1;
+                let mut j = start;
+                while j < b.len() && b[j] != b'"' {
+                    j += if b[j] == b'\\' { 2 } else { 1 };
+                }
+                out.push((i, src[start..j.min(b.len())].to_owned()));
+                i = j + 1;
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            let name = e.file_name();
+            if p.is_dir() {
+                if !["target", "node_modules", "gen", ".git"].contains(&name.to_str().unwrap_or(""))
+                {
+                    rs_files(&p, out);
+                }
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    /// Reads that leave their crate: `include_str!`/`include_bytes!`/`include!` literals resolved
+    /// against the file, `env!("CARGO_MANIFEST_DIR")` joined with the statement's literals, and
+    /// any other `../` literal resolved against the crate (a test's cwd).
+    fn out_of_tree_reads(root: &Path, crate_dirs: &BTreeSet<String>) -> Vec<OutOfTreeRead> {
+        let mut out = Vec::new();
+        for dir in crate_dirs {
+            let crate_rel = Path::new(dir.trim_end_matches('/'));
+            let mut files = Vec::new();
+            rs_files(&root.join(crate_rel), &mut files);
+            for file in files {
+                let src = std::fs::read_to_string(&file).unwrap();
+                let file_rel = file.strip_prefix(root).unwrap();
+                let file_dir = file_rel.parent().unwrap();
+                let lits = string_literals(&src);
+                let line_of = |pos: usize| src[..pos].matches('\n').count() + 1;
+                let mut consumed = BTreeSet::new();
+                let mut candidates: Vec<(usize, PathBuf)> = Vec::new();
+                for (k, (pos, lit)) in lits.iter().enumerate() {
+                    let before = &src[..*pos];
+                    let t = before.trim_end();
+                    if ["include_str!(", "include_bytes!(", "include!("]
+                        .iter()
+                        .any(|m| t.ends_with(m))
+                    {
+                        consumed.insert(k);
+                        candidates.push((*pos, file_dir.join(lit)));
+                    } else if lit == "CARGO_MANIFEST_DIR" && t.ends_with("env!(") {
+                        consumed.insert(k);
+                        let stmt_end = src[*pos..].find(';').map_or(src.len(), |e| pos + e);
+                        let mut joined = crate_rel.to_path_buf();
+                        for (m, (p2, seg)) in lits.iter().enumerate().skip(k + 1) {
+                            if *p2 >= stmt_end {
+                                break;
+                            }
+                            consumed.insert(m);
+                            joined.push(seg.trim_start_matches('/'));
+                        }
+                        candidates.push((*pos, joined));
+                    }
+                }
+                for (k, (pos, lit)) in lits.iter().enumerate() {
+                    if !consumed.contains(&k) && lit.starts_with("../") {
+                        candidates.push((*pos, crate_rel.join(lit)));
+                    }
+                }
+                for (pos, path) in candidates {
+                    let Ok(norm) = normalize(&path) else {
+                        continue;
+                    };
+                    if !norm.starts_with(crate_rel) {
+                        out.push(OutOfTreeRead {
+                            at: format!("{}:{}", file_rel.display(), line_of(pos)),
+                            target: norm.to_string_lossy().replace('\\', "/"),
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn reads_skipped_by(unaffected: &[Unaffected]) -> Vec<String> {
+        let dirs = path_dep_closure(&root(), TAURI_MANIFESTS).unwrap();
+        out_of_tree_reads(&root(), &dirs)
+            .into_iter()
+            .filter(|r| unaffected.iter().any(|u| u.matches(&r.target)))
+            .map(|r| format!("{} reads {}", r.at, r.target))
+            .collect()
+    }
+
+    #[test]
+    fn out_of_tree_reads_are_never_on_the_unaffected_list() {
+        let dirs = path_dep_closure(&root(), TAURI_MANIFESTS).unwrap();
+        let reads = out_of_tree_reads(&root(), &dirs);
+        // Positive controls: the scan sees the manifest-relative config read and the include.
+        for want in [
+            "docs/examples/desktop-settings.toml",
+            "app/src/lib/remote/rpc-vectors.json",
+        ] {
+            assert!(
+                reads.iter().any(|r| r.target == want),
+                "scan missed {want}: {reads:#?}"
+            );
+        }
+        let job = job("tauri-suites").unwrap();
+        for r in &reads {
+            assert!(
+                selection(job, std::slice::from_ref(&r.target)).is_ok(),
+                "{} reads {}, which tauri-suites' unaffected list would skip",
+                r.at,
+                r.target
+            );
+        }
+    }
+
+    #[test]
+    fn the_read_scan_catches_a_list_that_skips_what_a_test_reads() {
+        let hit = reads_skipped_by(&[Unaffected::Under("docs/")]);
+        assert!(
+            hit.iter()
+                .any(|h| h.ends_with("reads docs/examples/desktop-settings.toml")),
+            "{hit:?}"
+        );
+        assert!(reads_skipped_by(TAURI_UNAFFECTED).is_empty());
+    }
+
+    #[test]
+    fn string_literals_skip_char_quotes_and_keep_escapes() {
+        let lits: Vec<String> = string_literals(r#"let c = '"'; let s = "a\"b"; f("../x");"#)
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect();
+        assert_eq!(lits, [r#"a\"b"#, "../x"]);
+    }
+
+    #[test]
+    fn closure_reaches_the_link_crate_and_its_shared_deps() {
+        let closure = path_dep_closure(&root(), TAURI_MANIFESTS).unwrap();
+        for d in [
+            "app/src-tauri/",
+            "mobile/src-tauri/",
+            "crates/hylla-remote-link/",
+            "crates/hylla-fe-api/",
+            "crates/hylla-model/",
+        ] {
+            assert!(closure.contains(d), "{d} missing from {closure:?}");
+        }
+    }
+
+    #[test]
+    fn nightly_coverage_is_not_per_push() {
+        assert!(!per_push_jobs().iter().any(|j| j.name == "coverage"));
+        assert!(job("coverage").is_some());
+    }
+
+    #[test]
+    fn normalize_refuses_escape() {
+        assert_eq!(
+            normalize(Path::new("app/src-tauri/../../crates/x")).unwrap(),
+            PathBuf::from("crates/x")
+        );
+        assert!(normalize(Path::new("../outside")).is_err());
+    }
+}
