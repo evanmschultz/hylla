@@ -339,7 +339,7 @@ impl SettingsDb {
     }
 
     /// Seeds every shipped declaration ingest and enrichment read — unit rules,
-    /// language-server declarations and their session bounds — writing only keys never seeded
+    /// language-server declarations, their session bounds and pool policy — writing only keys never seeded
     /// before, so removals and edits survive. One entry point so
     /// no startup path can seed one half and forget the other. Returns the
     /// count inserted.
@@ -349,7 +349,8 @@ impl SettingsDb {
     pub async fn seed_default_ingest_declarations(&self) -> Result<usize, SettingsError> {
         Ok(self.seed_default_unit_rules().await?
             + self.seed_default_lsp_servers().await?
-            + self.seed_default_lsp_session_bounds().await?)
+            + self.seed_default_lsp_session_bounds().await?
+            + self.seed_default_lsp_session_pool().await?)
     }
 }
 

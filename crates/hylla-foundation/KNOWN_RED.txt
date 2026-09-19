@@ -18,7 +18,6 @@ levels::level_zero_is_function_with_no_internal_deps | U11 | levels are nesting 
 levels::caller_level_exceeds_callee_level | U11 | caller `report` and callee `square_area` share level 1; calls do not feed levels
 levels::artifact_node_is_highest_level | U10, U11 | no artifact node exists
 levels::container_level_follows_ruled_rule | U11b (Q1 unruled) | no package container exists; assertion encodes the Q1 recommendation pending the developer's ruling
-lsp::calls_edge_cross_file_rust | U8 | no `calls` edges are built
 lsp::calls_edge_cross_file_python | U8p | no `calls` edges are built
 lsp::calls_edge_cross_file_typescript | U8t | no `calls` edges are built
 lsp::calls_edge_cross_file_javascript | U8j | no `calls` edges are built

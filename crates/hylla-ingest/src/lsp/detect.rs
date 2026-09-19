@@ -18,6 +18,7 @@ use std::process::{Command, Stdio};
 
 use thiserror::Error;
 
+use crate::lsp::pool::SessionPoolPolicy;
 use crate::lsp::session::SessionBounds;
 
 /// One declared way to launch a language server.
@@ -39,6 +40,7 @@ pub struct LanguageServers {
     by_language: BTreeMap<String, Vec<ServerCandidate>>,
     requires_server: BTreeSet<String>,
     session_bounds: Option<SessionBounds>,
+    session_pool_policy: Option<SessionPoolPolicy>,
 }
 
 impl LanguageServers {
@@ -53,7 +55,22 @@ impl LanguageServers {
                 .collect(),
             requires_server: BTreeSet::new(),
             session_bounds: None,
+            session_pool_policy: None,
         }
+    }
+
+    /// How long an ingest's sessions stay warm for the next ingest of the
+    /// same branch. Without it an ingest that needs a session refuses rather
+    /// than pick a lifetime.
+    #[must_use]
+    pub fn with_session_pool_policy(mut self, policy: SessionPoolPolicy) -> Self {
+        self.session_pool_policy = Some(policy);
+        self
+    }
+
+    /// The declared session pool policy, if any.
+    pub fn session_pool_policy(&self) -> Option<SessionPoolPolicy> {
+        self.session_pool_policy
     }
 
     /// The bounds every server session of an ingest observes. Without them an

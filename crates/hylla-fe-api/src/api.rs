@@ -374,13 +374,30 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
                 (decl.language().to_owned(), candidates)
             }))
             .requiring_server(requiring);
-        // Absent bounds stay absent: ingest refuses only when a session is needed.
+        // Absent bounds and policy stay absent: ingest refuses only when a
+        // session is needed.
         let bounds = self
             .lsp_session_bounds()
             .await
             .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
-        Ok(match bounds {
+        let servers = match bounds {
             Some(b) => servers.with_session_bounds(session_bounds(&b)),
+            None => servers,
+        };
+        let policy = self
+            .lsp_session_pool()
+            .await
+            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
+        Ok(match policy {
+            Some(hylla_settings::LspSessionPoolPolicy {
+                idle_timeout_ms,
+                max_idle_sessions,
+                query_parallelism,
+            }) => servers.with_session_pool_policy(hylla_ingest::SessionPoolPolicy {
+                idle_timeout: std::time::Duration::from_millis(idle_timeout_ms),
+                max_idle: max_idle_sessions as usize,
+                query_parallelism,
+            }),
             None => servers,
         })
     }
@@ -439,6 +456,9 @@ pub struct LiveFeApi {
     content_embedding: ContentEmbedding,
     weights: hylla_search::BlendWeights,
     language_servers: Option<Arc<dyn LanguageServerSource>>,
+    /// Shared by every ingest this host starts, so a branch's servers stay
+    /// warm between ingests for as long as the declared pool policy allows.
+    lsp_session_pool: Arc<hylla_ingest::LspSessionPool>,
 }
 
 impl LiveFeApi {
@@ -450,6 +470,7 @@ impl LiveFeApi {
             content_embedding: ContentEmbedding::NotDeclared,
             weights: *SEARCH_BLEND_WEIGHTS,
             language_servers: None,
+            lsp_session_pool: hylla_ingest::LspSessionPool::new(),
         }
     }
 
@@ -597,6 +618,7 @@ impl LiveFeApi {
         };
         let report = code_only_pipeline(self.storage.clone(), runtime)
             .with_language_servers(language_servers)
+            .with_session_pool(self.lsp_session_pool.clone())
             .with_embedding_units(embedding_units)
             .ingest_with_publication(&req.repo, req.artifact.clone(), snapshot, Some(mapping))
             .await

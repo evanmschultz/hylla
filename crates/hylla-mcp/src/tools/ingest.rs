@@ -176,12 +176,32 @@ pub async fn declared_language_servers(
         (decl.language().to_owned(), candidates)
     }))
     .requiring_server(requiring);
-    // Undeclared bounds are left absent: ingest refuses only when it must open
-    // a session, so an ingest with no server-backed language still runs.
-    Ok(match settings.lsp_session_bounds().await? {
+    // Undeclared bounds and policy are left absent: ingest refuses only when it
+    // must open a session, so an ingest with no server-backed language still runs.
+    let servers = match settings.lsp_session_bounds().await? {
         Some(bounds) => servers.with_session_bounds(session_bounds(&bounds)),
         None => servers,
+    };
+    Ok(match settings.lsp_session_pool().await? {
+        Some(policy) => servers.with_session_pool_policy(session_pool_policy(&policy)),
+        None => servers,
     })
+}
+
+/// The declared pool policy as the one ingest observes.
+pub fn session_pool_policy(
+    declared: &hylla_settings::LspSessionPoolPolicy,
+) -> hylla_ingest::SessionPoolPolicy {
+    let hylla_settings::LspSessionPoolPolicy {
+        idle_timeout_ms,
+        max_idle_sessions,
+        query_parallelism,
+    } = *declared;
+    hylla_ingest::SessionPoolPolicy {
+        idle_timeout: std::time::Duration::from_millis(idle_timeout_ms),
+        max_idle: max_idle_sessions as usize,
+        query_parallelism,
+    }
 }
 
 /// The declared milliseconds as the bounds a session observes. Every field is
@@ -857,6 +877,7 @@ impl HyllaServer {
         };
         let mut pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(adapter, doc_loader, blobs)
             .with_language_servers(language_servers)
+            .with_session_pool(self.lsp_session_pool.clone())
             .with_embedding_units(embedding_units);
         // Withholding the embedder is what makes `structural` structural; the
         // pipeline still fail-louds on eligible content rather than publishing
@@ -959,6 +980,42 @@ mod tests {
 
     use super::*;
     use crate::ScopeBinding;
+
+    /// The pool policy an ingest observes is the one settings.db declares,
+    /// and absent when the row is removed.
+    #[tokio::test]
+    async fn declared_pool_policy_reaches_the_ingest_declaration() {
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        settings
+            .seed_default_ingest_declarations()
+            .await
+            .expect("seed");
+        settings
+            .lsp_session_pool_set(&hylla_settings::LspSessionPoolPolicy {
+                idle_timeout_ms: 1234,
+                max_idle_sessions: 3,
+                query_parallelism: std::num::NonZeroUsize::new(5).expect("nonzero"),
+            })
+            .await
+            .expect("declare");
+        let declared = declared_language_servers(&settings).await.expect("read");
+        assert_eq!(
+            declared.session_pool_policy(),
+            Some(hylla_ingest::SessionPoolPolicy {
+                idle_timeout: std::time::Duration::from_millis(1234),
+                max_idle: 3,
+                query_parallelism: std::num::NonZeroUsize::new(5).expect("nonzero"),
+            })
+        );
+        settings
+            .setting_delete(hylla_settings::LSP_SESSION_POOL_KEY)
+            .await
+            .expect("remove");
+        let declared = declared_language_servers(&settings).await.expect("read");
+        assert_eq!(declared.session_pool_policy(), None);
+    }
 
     /// A small, real single-language fixture repo — enough to exercise the
     /// bage-routed code builder without needing the native pdfium library.

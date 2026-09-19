@@ -1,16 +1,17 @@
-//! One language-server session per (declared root, language) for the length of
-//! one ingest.
+//! One language-server session per (root, language); how long a set of them
+//! lives is [`crate::lsp::pool`]'s declaration.
 //!
 //! A server that never finishes `initialize` within the declared bound refuses
 //! the ingest: edges built without it would be a static guess published as the
 //! graph. Every bound is the caller's declaration ([`SessionBounds`]); nothing
-//! here picks a timeout. Sessions always close through the declared shutdown
-//! bounds, including when opening or the ingest itself fails, so no server
-//! outlives the ingest that started it.
+//! here picks a timeout. Sessions close through the declared shutdown bounds,
+//! including when opening fails, so no server outlives its owner.
 //!
 //! bage's client is synchronous, so every handshake and close runs on the
 //! blocking pool, one task per session.
 
+use std::num::NonZeroUsize;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bage::lsp::{Client, LspError};
@@ -42,6 +43,38 @@ pub enum LanguageServerSessionError {
         /// The root as given.
         root: Utf8PathBuf,
         /// The OS refusal, verbatim.
+        cause: String,
+    },
+    /// A server session is needed and no session pool policy is declared, so
+    /// nothing says how long a session may outlive its ingest.
+    #[error(
+        "ingest refused: `{language}` code needs a language server session and no session \
+         pool policy is declared; declare it (settings key `lsp.session_pool`)"
+    )]
+    PoolPolicyUndeclared {
+        /// Parser language name.
+        language: String,
+    },
+    /// Another ingest of the same artifact branch and source root holds its
+    /// session; one server never serves two ingests at once.
+    #[error(
+        "ingest refused: the language server session of `{artifact_id}@{branch}` at {root} \
+         is held by another ingest"
+    )]
+    SessionInUse {
+        /// The artifact id.
+        artifact_id: String,
+        /// The declared branch.
+        branch: String,
+        /// The source root the session was keyed by.
+        root: Utf8PathBuf,
+    },
+    /// The declared branch could not be checked out for its servers.
+    #[error("ingest refused: check out `{branch}` for its language servers: {cause}")]
+    Checkout {
+        /// The declared branch.
+        branch: String,
+        /// The cause, verbatim.
         cause: String,
     },
     /// One or more servers did not start, or did not complete `initialize`
@@ -89,6 +122,16 @@ pub struct SessionCloseFailure {
     pub command: String,
     /// bage's refusal, verbatim.
     pub cause: String,
+}
+
+/// What [`LspSessions::run_each`] produced on one session.
+pub(crate) struct SessionOutput<T> {
+    /// Parser language name.
+    pub(crate) language: String,
+    /// Executable as declared.
+    pub(crate) command: String,
+    /// The work's result.
+    pub(crate) output: T,
 }
 
 struct Session {
@@ -155,6 +198,16 @@ impl LspSessions {
         Ok(started)
     }
 
+    /// The absolute root every server was opened at.
+    pub fn root(&self) -> &Utf8Path {
+        &self.root
+    }
+
+    /// The parser language of every session, in language order.
+    pub fn languages(&self) -> impl Iterator<Item = &str> {
+        self.sessions.iter().map(|s| s.language.as_str())
+    }
+
     /// OS process ids of the running servers, in language order.
     pub fn server_pids(&self) -> Vec<u32> {
         self.sessions
@@ -206,6 +259,54 @@ impl LspSessions {
                 servers,
             })
         }
+    }
+
+    /// Runs `work` once per session on the blocking pool, at most
+    /// `parallelism` sessions at once: bage's client is synchronous, so a
+    /// session is the unit of concurrency. Results come back in language
+    /// order, each with its language and server command, and every session
+    /// stays owned by `self`.
+    pub(crate) async fn run_each<T, F>(
+        &mut self,
+        parallelism: NonZeroUsize,
+        work: F,
+    ) -> Vec<SessionOutput<T>>
+    where
+        T: Send + 'static,
+        F: Fn(&str, &mut Client) -> T + Send + Sync + 'static,
+    {
+        let work = Arc::new(work);
+        let sessions = std::mem::take(&mut self.sessions);
+        let mut finished: Vec<Option<(Session, T)>> = sessions.iter().map(|_| None).collect();
+        let mut pending = sessions.into_iter().enumerate();
+        let mut running = tokio::task::JoinSet::new();
+        loop {
+            while running.len() < parallelism.get() {
+                let Some((index, mut session)) = pending.next() else {
+                    break;
+                };
+                let work = Arc::clone(&work);
+                running.spawn_blocking(move || {
+                    let output = work(&session.language, &mut session.client);
+                    (index, session, output)
+                });
+            }
+            let Some(joined) = running.join_next().await else {
+                break;
+            };
+            let (index, session, output) = joined.expect("a language server query task panicked");
+            finished[index] = Some((session, output));
+        }
+        let mut outputs = Vec::with_capacity(finished.len());
+        for (session, output) in finished.into_iter().flatten() {
+            outputs.push(SessionOutput {
+                language: session.language.clone(),
+                command: session.server.command.clone(),
+                output,
+            });
+            self.sessions.push(session);
+        }
+        outputs
     }
 
     /// Shuts every session down concurrently through its declared
@@ -367,6 +468,47 @@ mod tests {
                 ("rust", &["3601".to_owned()][..])
             ]
         );
+    }
+
+    /// The declared parallelism is the most sessions ever worked at once, and
+    /// every session is worked and kept, in language order.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn run_each_never_exceeds_the_declared_parallelism() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = Utf8Path::from_path(dir.path()).expect("utf8 tempdir");
+        let languages = ["go", "python", "rust", "typescript"];
+        let detected: Vec<DetectedServer> = languages
+            .iter()
+            .map(|l| detected(l, "sleep", &["3600"]))
+            .collect();
+        for (declared, peak_expected) in [(1, 1), (2, 2), (8, 4)] {
+            let mut sessions = LspSessions::start(root, &detected, short_bounds(Duration::MAX))
+                .await
+                .expect("sleep spawns");
+            let active = Arc::new(AtomicUsize::new(0));
+            let peak = Arc::new(AtomicUsize::new(0));
+            let (a, p) = (Arc::clone(&active), Arc::clone(&peak));
+            let outputs = sessions
+                .run_each(NonZeroUsize::new(declared).unwrap(), move |language, _| {
+                    let now = a.fetch_add(1, Ordering::SeqCst) + 1;
+                    p.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(150));
+                    a.fetch_sub(1, Ordering::SeqCst);
+                    language.to_owned()
+                })
+                .await;
+            let order: Vec<&str> = outputs.iter().map(|o| o.output.as_str()).collect();
+            assert_eq!(order, languages);
+            assert_eq!(sessions.server_pids().len(), languages.len());
+            assert_eq!(
+                peak.load(Ordering::SeqCst),
+                peak_expected,
+                "declared parallelism {declared}"
+            );
+            sessions.close().await;
+        }
     }
 
     /// A spawn failure after other servers started closes those servers.

@@ -1020,6 +1020,15 @@ impl EmbeddingUnits {
         Ok(Self { rules })
     }
 
+    /// Whether `node`'s kind is declared a function-level `unit`.
+    ///
+    /// # Errors
+    /// The refusals of [`Self::class_of`]: a parser kind its language does not
+    /// classify, or a parser node with no file to route a language from.
+    pub(crate) fn is_unit(&self, node: &NodeCore) -> Result<bool, EmbeddingPlanError> {
+        Ok(self.class_of(node)? == Some(UnitClass::Unit))
+    }
+
     /// The declared class of a parser-kind node; `None` for kinds Hylla's own
     /// builders mint, whose embedding follows structure alone because no
     /// parser declaration can speak for them.

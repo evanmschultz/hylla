@@ -12,7 +12,9 @@ pub mod git;
 pub mod lsp {
     //! Language servers a code ingest builds its edges from.
 
+    pub mod calls;
     pub mod detect;
+    pub mod pool;
     pub mod session;
 }
 pub mod parser;
@@ -59,6 +61,7 @@ pub use git::{
 pub use lsp::detect::{
     DetectedServer, LanguageServerMissing, LanguageServers, ServerCandidate, UnrunnableServer,
 };
+pub use lsp::pool::{LspSessionPool, SessionKey, SessionLease, SessionPoolPolicy};
 pub use lsp::session::{
     LanguageServerSessionError, LspSessions, ServerNotReady, SessionBounds, SessionCloseFailure,
 };
