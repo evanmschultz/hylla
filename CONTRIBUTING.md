@@ -92,8 +92,9 @@ command, so a local green is the CI result without spending runner minutes. Run 
   `act push -j <job> -W .github/workflows/ci.yml --container-architecture linux/amd64
   -P ubuntu-latest=catthehacker/ubuntu:act-latest`; the architecture flag matches the x86_64
   hosted runners on an Apple silicon Mac. If act or a running Docker daemon is missing, the hook
-  STOPS and says so — it never skips. Install act with `brew install act` on macOS (other hosts:
-  the act installation page).
+  STOPS and says so — it never skips. The hook uses a standalone `act` on PATH, else the GitHub CLI
+  extension `gh act` with the same arguments. Install either: `brew install act` (other hosts: the
+  act installation page) or `gh extension install nektos/gh-act`.
 - `cargo xtask ci-job release-check` — every per-push job locally, plus every Linux job in act.
   It fails before running anything if act or Docker is missing. Run it before a release.
 - Missing tools (cargo-nextest, pnpm dependencies, the language servers — including TypeScript 7,

@@ -872,14 +872,15 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
                 ""
             }
         );
-        if with_act {
-            act::preflight()?;
-        }
-        let local = run_jobs(root, &per_push_jobs(), &[]);
-        let linux = if with_act {
-            act::run_jobs(root, &act::linux_jobs())
+        let runner = if with_act {
+            Some(act::preflight()?)
         } else {
-            Ok(())
+            None
+        };
+        let local = run_jobs(root, &per_push_jobs(), &[]);
+        let linux = match runner {
+            Some(r) => act::run_jobs(root, r, &act::linux_jobs()),
+            None => Ok(()),
         };
         return both(local, linux);
     };
@@ -894,13 +895,15 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
     } else {
         Vec::new()
     };
-    if !why_act.is_empty() {
+    let runner = if why_act.is_empty() {
+        None
+    } else {
         println!("ci-job changed: the Linux jobs also run in act, because:");
         for r in &why_act {
             println!("  {r}");
         }
-        act::preflight()?;
-    }
+        Some(act::preflight()?)
+    };
     if files.is_empty() {
         println!(
             "ci-job summary:\n  no changed files; no job selected\nCI_JOB_RESULT: PASS (nothing to run)"
@@ -909,10 +912,9 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
     }
     let (run, skip) = partition(&files);
     let local = run_jobs(root, &run, &skip);
-    let linux = if why_act.is_empty() {
-        Ok(())
-    } else {
-        act::run_jobs(root, &act::linux_jobs())
+    let linux = match runner {
+        Some(r) => act::run_jobs(root, r, &act::linux_jobs()),
+        None => Ok(()),
     };
     both(local, linux)
 }
@@ -929,9 +931,9 @@ fn both(local: Result<()>, linux: Result<()>) -> Result<()> {
 /// `ci-job release-check`: every per-push job locally AND every Linux job in act. A host
 /// without act or Docker fails before anything runs: a release check that skipped Linux is not one.
 fn release_check(root: &Path) -> Result<()> {
-    act::preflight().context("release-check runs every Linux job in act")?;
+    let runner = act::preflight().context("release-check runs every Linux job in act")?;
     let local = run_jobs(root, &per_push_jobs(), &[]);
-    let linux = act::run_jobs(root, &act::linux_jobs());
+    let linux = act::run_jobs(root, runner, &act::linux_jobs());
     let result = both(local, linux);
     println!(
         "RELEASE_CHECK_RESULT: {}",

@@ -19,8 +19,53 @@ pub const CONTAINER_ARCH: &str = "linux/amd64";
 /// the workflows' setup steps assume; naming this one also skips act's interactive first-run
 /// image prompt, which would hang a hook.
 pub const UBUNTU_IMAGE: &str = "ubuntu-latest=catthehacker/ubuntu:act-latest";
-pub const INSTALL_HINT: &str = "brew install act (macOS; other hosts: \
-     https://nektos.github.io/act/installation/), plus a running Docker daemon";
+pub const INSTALL_HINT: &str = "either `brew install act` (standalone; other hosts: \
+     https://nektos.github.io/act/installation/) or `gh extension install nektos/gh-act` \
+     (GitHub CLI extension), plus a running Docker daemon";
+
+/// Which act binary runs the jobs. Both take the same arguments; the extension only prefixes
+/// them with `act`, so a host with either is equally able to judge a Linux change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Runner {
+    Standalone,
+    GhExtension,
+}
+
+impl Runner {
+    /// Program plus the argv prefix that precedes act's own arguments.
+    pub fn program(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            Runner::Standalone => ("act", &[]),
+            Runner::GhExtension => ("gh", &["act"]),
+        }
+    }
+
+    pub fn command(self, args: &[String]) -> Command {
+        let (prog, prefix) = self.program();
+        let mut c = Command::new(prog);
+        c.args(prefix).args(args);
+        c
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Runner::Standalone => "act",
+            Runner::GhExtension => "gh act",
+        }
+    }
+}
+
+/// Standalone first: it is what the docs and hosted-runner parity notes name, and it needs no
+/// GitHub CLI to be present.
+pub fn select_runner(standalone: bool, gh_extension: bool) -> Option<Runner> {
+    if standalone {
+        Some(Runner::Standalone)
+    } else if gh_extension {
+        Some(Runner::GhExtension)
+    } else {
+        None
+    }
+}
 
 /// The per-push jobs that run on a Linux hosted runner.
 pub fn linux_jobs() -> Vec<&'static Job> {
@@ -49,39 +94,41 @@ pub fn reasons(files: &[String], read: impl Fn(&str) -> Option<String>) -> Vec<S
 
 /// What is missing for an act run, as one message naming each gap. Pure so the refusal is
 /// testable on a host that has both.
-pub fn preflight_verdict(act_on_path: bool, docker_daemon: bool) -> Result<()> {
+pub fn preflight_verdict(runner: Option<Runner>, docker_daemon: bool) -> Result<Runner> {
     let mut missing = Vec::new();
-    if !act_on_path {
-        missing.push("`act` is not on PATH");
+    if runner.is_none() {
+        missing.push("neither `act` on PATH nor the `gh act` extension answers `--version`");
     }
     if !docker_daemon {
         missing.push("no Docker daemon answers `docker info`");
     }
-    if missing.is_empty() {
-        return Ok(());
+    match runner {
+        Some(r) if missing.is_empty() => Ok(r),
+        _ => bail!(
+            "STOP: these changes need the Linux CI jobs run in act, and {}. Nothing was skipped \
+             silently; nothing passed. Install: {INSTALL_HINT}. Or push with --no-verify and let \
+             hosted CI judge it.",
+            missing.join(" and ")
+        ),
     }
-    bail!(
-        "STOP: these changes need the Linux CI jobs run in act, and {}. Nothing was skipped \
-         silently; nothing passed. Install: {INSTALL_HINT}. Or push with --no-verify and let \
-         hosted CI judge it.",
-        missing.join(" and ")
-    )
 }
 
-pub fn preflight() -> Result<()> {
-    let act = Command::new("act")
-        .arg("--version")
+fn answers(prog: &str, args: &[&str]) -> bool {
+    Command::new(prog)
+        .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .is_ok_and(|s| s.success());
-    let docker = Command::new("docker")
-        .arg("info")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    preflight_verdict(act, docker)
+        .is_ok_and(|s| s.success())
+}
+
+pub fn preflight() -> Result<Runner> {
+    let standalone = answers("act", &["--version"]);
+    let gh_extension = !standalone && answers("gh", &["act", "--version"]);
+    preflight_verdict(
+        select_runner(standalone, gh_extension),
+        answers("docker", &["info"]),
+    )
 }
 
 pub fn act_args(job: &str) -> Vec<String> {
@@ -101,13 +148,13 @@ pub fn act_args(job: &str) -> Vec<String> {
 }
 
 /// Runs each job in act, continuing past a failure so one run reports every red.
-pub fn run_jobs(root: &Path, jobs: &[&Job]) -> Result<()> {
+pub fn run_jobs(root: &Path, runner: Runner, jobs: &[&Job]) -> Result<()> {
     let mut failed = Vec::new();
     for j in jobs {
         let args = act_args(j.name);
-        println!("\n\x1b[1m■ act {}\x1b[0m", args.join(" "));
-        let ok = Command::new("act")
-            .args(&args)
+        println!("\n\x1b[1m■ {} {}\x1b[0m", runner.label(), args.join(" "));
+        let ok = runner
+            .command(&args)
             .current_dir(root)
             .status()
             .is_ok_and(|s| s.success());
@@ -192,23 +239,64 @@ mod tests {
 
     #[test]
     fn a_missing_act_or_docker_stops_and_names_each_gap() {
-        assert!(preflight_verdict(true, true).is_ok());
-        for (act, docker, want) in [
-            (false, true, vec!["`act` is not on PATH"]),
-            (true, false, vec!["no Docker daemon"]),
-            (
-                false,
-                false,
-                vec!["`act` is not on PATH", "no Docker daemon"],
-            ),
+        let some = Some(Runner::Standalone);
+        assert_eq!(preflight_verdict(some, true).unwrap(), Runner::Standalone);
+        let no_act = "neither `act` on PATH nor the `gh act` extension";
+        for (runner, docker, want) in [
+            (None, true, vec![no_act]),
+            (some, false, vec!["no Docker daemon"]),
+            (None, false, vec![no_act, "no Docker daemon"]),
         ] {
-            let e = format!("{:#}", preflight_verdict(act, docker).unwrap_err());
+            let e = format!("{:#}", preflight_verdict(runner, docker).unwrap_err());
             assert!(e.starts_with("STOP"), "{e}");
             assert!(e.contains("brew install act"), "{e}");
+            assert!(e.contains("gh extension install nektos/gh-act"), "{e}");
             for w in want {
                 assert!(e.contains(w), "{e}");
             }
         }
+    }
+
+    #[test]
+    fn a_standalone_act_wins_over_the_gh_extension() {
+        assert_eq!(select_runner(true, true), Some(Runner::Standalone));
+        assert_eq!(select_runner(true, false), Some(Runner::Standalone));
+    }
+
+    #[test]
+    fn only_the_gh_extension_selects_gh_act() {
+        let r = select_runner(false, true);
+        assert_eq!(r, Some(Runner::GhExtension));
+        assert_eq!(preflight_verdict(r, true).unwrap(), Runner::GhExtension);
+    }
+
+    #[test]
+    fn neither_act_nor_the_extension_stops_naming_both_installs() {
+        let r = select_runner(false, false);
+        assert_eq!(r, None);
+        let e = format!("{:#}", preflight_verdict(r, true).unwrap_err());
+        assert!(e.starts_with("STOP"), "{e}");
+        assert!(e.contains("brew install act"), "{e}");
+        assert!(e.contains("gh extension install nektos/gh-act"), "{e}");
+    }
+
+    #[test]
+    fn both_runners_pass_act_the_identical_arguments() {
+        let args = act_args("lint");
+        let argv = |r: Runner| {
+            let c = r.command(&args);
+            let a: Vec<String> = c
+                .get_args()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect();
+            (c.get_program().to_string_lossy().into_owned(), a)
+        };
+        let (p, a) = argv(Runner::Standalone);
+        assert_eq!((p.as_str(), &a), ("act", &args));
+        let (p, a) = argv(Runner::GhExtension);
+        assert_eq!(p, "gh");
+        assert_eq!(a[0], "act");
+        assert_eq!(&a[1..], &args[..]);
     }
 
     #[test]
