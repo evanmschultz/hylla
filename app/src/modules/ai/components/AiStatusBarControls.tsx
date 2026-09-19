@@ -57,6 +57,7 @@ import {
   providerNeedsKey,
   STT_PROVIDER_LABELS,
 } from "../config";
+import { AI_CHAT_ON_THIS_BUILD } from "../lib/availability";
 import { ACCEPTED_FILES, useComposer } from "../lib/composer";
 import { toggleFavoriteModel } from "../lib/modelPrefs";
 import { useChatStore } from "../store/chatStore";
@@ -78,6 +79,7 @@ const PROVIDER_ICON = {
 } as const satisfies Record<ProviderId, typeof ChatGptIcon>;
 
 export function AiOpenButton({ onOpen }: { onOpen: () => void }) {
+  if (!AI_CHAT_ON_THIS_BUILD) return null;
   return (
     <button
       type="button"
@@ -96,6 +98,10 @@ export function AiOpenButton({ onOpen }: { onOpen: () => void }) {
 }
 
 export function AiStatusBarControls() {
+  return AI_CHAT_ON_THIS_BUILD ? <ComposerControls /> : null;
+}
+
+function ComposerControls() {
   const c = useComposer();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const toggleMini = useChatStore((s) => s.toggleMini);

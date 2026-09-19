@@ -1,0 +1,171 @@
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { initLaunchDir } from "@/lib/launchDir";
+import type { RpcClient } from "@/lib/remote/rpcClient";
+import * as React from "react";
+import { type DialOptions, dialDesktop } from "./desktopLink";
+import { installRpcLink } from "./ipc/link";
+
+type Link =
+  | { kind: "connecting" }
+  | { kind: "live" }
+  | { kind: "lost"; reason: string };
+
+type Props = {
+  link: string;
+  onForget?: () => void;
+  dialOptions?: DialOptions;
+};
+
+function message(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** A desktop App that throws on the phone shows why, never a blank screen. */
+class AppCrash extends React.Component<
+  { children: React.ReactNode },
+  { error: unknown }
+> {
+  override state: { error: unknown } = { error: null };
+
+  static getDerivedStateFromError(error: unknown) {
+    return { error };
+  }
+
+  override render() {
+    if (this.state.error === null) return this.props.children;
+    return (
+      <div className="p-4">
+        <Alert variant="destructive" data-tone="error">
+          <AlertTitle>The desktop app failed on the phone</AlertTitle>
+          <AlertDescription>{message(this.state.error)}</AlertDescription>
+        </Alert>
+      </div>
+    );
+  }
+}
+
+/** `host:port` only: the token in the fragment never reaches the screen. */
+function desktopOf(link: string): string {
+  try {
+    return new URL(link).host;
+  } catch {
+    return "desktop";
+  }
+}
+
+/**
+ * The phone's boot after pairing: every desktop command rides the paired link,
+ * and the desktop's own App is what renders. It mounts once, on the first live
+ * link, and stays mounted across drops so a reconnect keeps the phone's tabs.
+ * Reconnecting is the user's act or the return to foreground, never a timer.
+ */
+export function PhoneDesktop({
+  link,
+  onForget,
+  dialOptions,
+}: Props): React.ReactElement {
+  const [state, setState] = React.useState<Link>({ kind: "connecting" });
+  const [App, setApp] = React.useState<React.ComponentType | null>(null);
+  const [generation, setGeneration] = React.useState(0);
+  const options = React.useRef(dialOptions);
+  options.current = dialOptions;
+  const mounted = App !== null;
+  const mountedRef = React.useRef(mounted);
+  mountedRef.current = mounted;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: generation is the reconnect trigger.
+  React.useEffect(() => {
+    let live = true;
+    let client: RpcClient | null = null;
+    setState({ kind: "connecting" });
+    (async () => {
+      client = await dialDesktop(link, options.current);
+      if (!live) {
+        client.close();
+        return;
+      }
+      installRpcLink(client);
+      client.onClose((reason) => {
+        if (live) setState({ kind: "lost", reason: reason.message });
+      });
+      if (!mountedRef.current) {
+        // Seeded before the first paint, as the desktop entry does, so the
+        // first tab opens in the desktop's launch directory.
+        await initLaunchDir();
+        const { default: DesktopApp } = await import("@/app/App");
+        if (!live) return;
+        setApp(() => DesktopApp);
+      }
+      if (live && !client.closed) setState({ kind: "live" });
+    })().catch((e: unknown) => {
+      if (live) setState({ kind: "lost", reason: message(e) });
+    });
+    return () => {
+      live = false;
+      client?.close();
+    };
+  }, [link, generation]);
+
+  const reconnect = React.useCallback(() => setGeneration((g) => g + 1), []);
+
+  const lost = state.kind === "lost";
+  React.useEffect(() => {
+    if (!lost) return;
+    const onVisible = () => {
+      if (document.visibilityState === "visible") reconnect();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [lost, reconnect]);
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <p
+        role="status"
+        className="shrink-0 bg-destructive/80 px-3 py-0.5 text-center text-[11px] font-medium text-white"
+      >
+        Insecure: plaintext link over the local network
+      </p>
+      {state.kind === "lost" ? (
+        <div
+          role="alert"
+          data-tone="error"
+          className="flex shrink-0 items-center gap-2 bg-destructive/15 px-3 py-1 text-xs"
+        >
+          <span className="min-w-0 flex-1 truncate">
+            Lost {desktopOf(link)}: {state.reason}
+          </span>
+          <Button size="xs" onClick={reconnect}>
+            Reconnect
+          </Button>
+          {!mounted && onForget ? (
+            <Button size="xs" variant="outline" onClick={onForget}>
+              Pair again
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {App ? (
+        <div className="relative min-h-0 flex-1 overflow-hidden">
+          <AppCrash>
+            <App />
+          </AppCrash>
+        </div>
+      ) : state.kind === "connecting" ? (
+        <p className="p-4 text-sm text-muted-foreground">
+          Connecting to desktop...
+        </p>
+      ) : (
+        <div className="p-4">
+          <Alert variant="destructive" data-tone="error">
+            <AlertTitle>Desktop not reachable</AlertTitle>
+            <AlertDescription>
+              The phone could not reach {desktopOf(link)}.
+            </AlertDescription>
+          </Alert>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { type InvokeArgs, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import {
   type CustomEndpoint,
   getProvider,
@@ -7,6 +7,12 @@ import {
   type ProviderId,
   providerSupportsKey,
 } from "../config";
+import { AI_CHAT_ON_THIS_BUILD, AiChatUnavailable } from "./availability";
+
+function invoke<T>(cmd: string, args: InvokeArgs): Promise<T> {
+  if (!AI_CHAT_ON_THIS_BUILD) return Promise.reject(new AiChatUnavailable(cmd));
+  return tauriInvoke<T>(cmd, args);
+}
 
 export type ProviderKeys = Record<ProviderId, string | null>;
 export type CustomEndpointKeys = Record<string, string | null>;
