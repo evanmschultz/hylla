@@ -38,6 +38,8 @@ import {
 import { setLspNavigator } from "@/modules/lsp";
 import type { PreviewPaneHandle } from "@/modules/preview";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import { thisDevice } from "@/modules/sidebar/lib/desktopSession";
 import { SettingsSheet } from "@/settings/SettingsSheet";
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -47,6 +49,7 @@ import {
   useGlobalShortcuts,
 } from "@/modules/shortcuts";
 import {
+  PhoneDrawerSection,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
   SidebarRail,
@@ -64,6 +67,8 @@ import {
 } from "@/modules/spaces";
 import { StatusBar } from "@/modules/statusbar";
 import {
+  type FeatureKind,
+  openFeature,
   TabSwitcherHud,
   useTabSwitcher,
   useTabs,
@@ -87,6 +92,7 @@ import { useWorkspaceEnvStore, type WorkspaceEnv } from "@/modules/workspace";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { SearchAddon } from "@xterm/addon-search";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { CloseDialogs } from "./components/CloseDialogs";
 import {
   TOGGLE_BLOCK_INPUT_EVENT,
@@ -124,6 +130,8 @@ export default function App() {
     pinTab,
     newPreviewTab,
     newMarkdownTab,
+    openFeatureTab,
+    attachDesktopSessionTab,
     setMarkdownView,
     setOverrideLanguage,
     openAiDiffTab,
@@ -280,6 +288,26 @@ export default function App() {
   const compact = useCompactLayout();
   const { drawerOpen, setDrawerOpen, toggleSidebar, closeDrawerAfter } =
     useSidebarDrawer(compact, toggleDockedSidebar);
+
+  const openFeatureFromDrawer = useMemo(
+    () =>
+      closeDrawerAfter((kind: FeatureKind) => {
+        openFeature(kind, openFeatureTab).catch((e: unknown) =>
+          toast.error(e instanceof Error ? e.message : String(e)),
+        );
+      }),
+    [closeDrawerAfter, openFeatureTab],
+  );
+  const desktopSessions = useMemo(
+    () =>
+      isPhoneBuild()
+        ? {
+            device: thisDevice(),
+            onAttach: closeDrawerAfter(attachDesktopSessionTab),
+          }
+        : null,
+    [closeDrawerAfter, attachDesktopSessionTab],
+  );
 
   const [newEditorOpen, setNewEditorOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -1192,6 +1220,12 @@ export default function App() {
                       />
                     )}
                   </div>
+                  {compact ? (
+                    <PhoneDrawerSection
+                      onOpenFeature={openFeatureFromDrawer}
+                      desktop={desktopSessions}
+                    />
+                  ) : null}
                   <SidebarRail
                     activeView={sidebarView}
                     onSelectView={persistSidebarView}

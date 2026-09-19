@@ -24,11 +24,14 @@ import { fileIconUrl } from "@/modules/explorer/lib/iconResolver";
 import {
   Cancel01Icon,
   Clock01Icon,
+  ComputerDesk01Icon,
   ComputerTerminal02Icon,
   GitBranchIcon,
   GitCompareIcon,
   Globe02Icon,
+  HierarchyCircle01Icon,
   IncognitoIcon,
+  KanbanIcon,
   PencilEdit02Icon,
   PlusSignIcon,
   Tick02Icon,
@@ -801,6 +804,26 @@ export function TabIcon({ tab }: { tab: Tab }) {
     return (
       <HugeiconsIcon
         icon={Clock01Icon}
+        size={14}
+        strokeWidth={2}
+        className="shrink-0"
+      />
+    );
+  }
+  if (tab.kind === "graph" || tab.kind === "kanban") {
+    return (
+      <HugeiconsIcon
+        icon={tab.kind === "graph" ? HierarchyCircle01Icon : KanbanIcon}
+        size={14}
+        strokeWidth={2}
+        className="shrink-0"
+      />
+    );
+  }
+  if (tab.kind === "terminal" && tab.remote) {
+    return (
+      <HugeiconsIcon
+        icon={ComputerDesk01Icon}
         size={14}
         strokeWidth={2}
         className="shrink-0"
