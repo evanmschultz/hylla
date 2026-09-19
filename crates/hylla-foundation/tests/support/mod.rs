@@ -319,6 +319,7 @@ impl Foundation {
             command: command.to_owned(),
             args: args.iter().map(|a| (*a).to_owned()).collect(),
             root_markers: None,
+            install_hint: None,
         })
         .await
         .expect("setup: declare language server");

@@ -3718,7 +3718,8 @@ impl HyllaServer {
     /// config files being writable.
     ///
     /// CODE TARGETS (genuine programming/markup languages the GDD-IDE stack serves)
-    /// require a configured server: Hylla ships zero LSP defaults (fail-closed), so
+    /// require a registered server: startup seeds editable defaults for the shipped
+    /// languages, and any other (or a user-removed one) is fail-closed, so
     /// a code language with no [`hylla_settings::SettingsDb::lsp_get`] row refuses
     /// LOUD with [`McpError::LspUnavailable`] (wire tag `lsp-unavailable`) rather
     /// than editing code the stack cannot format/lint/serve. A driver failure on
@@ -5956,6 +5957,7 @@ mod tests {
                 command: "srv".into(),
                 args: vec![],
                 root_markers: None,
+                install_hint: None,
             })
             .await
             .expect("register fixture lsp");

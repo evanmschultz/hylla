@@ -1,5 +1,19 @@
 {
+  "css": {
+    "why": {
+      "unit": "a rule set is one selector's self-contained declaration block, the stylesheet's function-level unit"
+    },
+    "unit": [
+      "rule_set"
+    ],
+    "container": [],
+    "graph_only": []
+  },
   "go": {
+    "why": {
+      "unit": "functions, methods and type declarations are the function-level units a summary describes",
+      "graph_only": "statement-level declarations and analysis sites are structure, never summarized"
+    },
     "unit": [
       "function_declaration",
       "method_declaration",
@@ -24,7 +38,22 @@
       "lock_release"
     ]
   },
+  "html": {
+    "why": {
+      "graph_only": "elements nest to any depth with no function-level boundary; the file node is the embedded and summarized unit"
+    },
+    "unit": [],
+    "container": [],
+    "graph_only": [
+      "element"
+    ]
+  },
   "javascript": {
+    "why": {
+      "unit": "functions and methods are the function-level units a summary describes",
+      "container": "classes hold methods and are summarized from them",
+      "graph_only": "bodies, fields, statement-level declarations and analysis sites are structure, never summarized"
+    },
     "unit": [
       "arrow_function",
       "class_static_block",
@@ -59,7 +88,33 @@
       "lock_release"
     ]
   },
+  "json": {
+    "why": {
+      "graph_only": "pairs nest to any depth with no function-level boundary; the file node is the embedded and summarized unit"
+    },
+    "unit": [],
+    "container": [],
+    "graph_only": [
+      "pair"
+    ]
+  },
+  "markdown": {
+    "why": {
+      "graph_only": "list items and link definitions are sub-paragraph fragments; the file node carries the prose as content plus summary"
+    },
+    "unit": [],
+    "container": [],
+    "graph_only": [
+      "link_reference_definition",
+      "list_item"
+    ]
+  },
   "python": {
+    "why": {
+      "unit": "functions are the function-level units a summary describes",
+      "container": "classes and modules hold functions and are summarized from them",
+      "graph_only": "decorators, patterns, with-items and analysis sites are structure, never summarized"
+    },
     "unit": [
       "function_definition"
     ],
@@ -83,6 +138,11 @@
     ]
   },
   "rust": {
+    "why": {
+      "unit": "functions and type-level items are the function-level units a summary describes",
+      "container": "impls, traits and modules hold items and are summarized from them",
+      "graph_only": "attributes, fields, statements, patterns and analysis sites are structure, never summarized"
+    },
     "unit": [
       "const_item",
       "enum_item",
@@ -127,7 +187,35 @@
       "lock_release"
     ]
   },
+  "text": {
+    "why": {
+      "graph_only": "a line is the grammar-free fallback's only kind and is statement-sized; the file node carries the text as content plus summary"
+    },
+    "unit": [],
+    "container": [],
+    "graph_only": [
+      "line"
+    ]
+  },
+  "toml": {
+    "why": {
+      "unit": "a table is a named configuration section, the file's function-level unit",
+      "graph_only": "a top-level bare pair is one key, statement-sized"
+    },
+    "unit": [
+      "table"
+    ],
+    "container": [],
+    "graph_only": [
+      "pair"
+    ]
+  },
   "tsx": {
+    "why": {
+      "unit": "functions, methods, signatures, enums and type aliases are the function-level units a summary describes",
+      "container": "classes, interfaces and modules hold units and are summarized from them",
+      "graph_only": "bodies, clauses, fields, statement-level declarations and analysis sites are structure, never summarized"
+    },
     "unit": [
       "abstract_method_signature",
       "arrow_function",
@@ -177,6 +265,11 @@
     ]
   },
   "typescript": {
+    "why": {
+      "unit": "functions, methods, signatures, enums and type aliases are the function-level units a summary describes",
+      "container": "classes, interfaces and modules hold units and are summarized from them",
+      "graph_only": "bodies, clauses, fields, statement-level declarations and analysis sites are structure, never summarized"
+    },
     "unit": [
       "abstract_method_signature",
       "arrow_function",
@@ -222,6 +315,26 @@
       "spawn",
       "lock_acquire",
       "lock_release"
+    ]
+  },
+  "xml": {
+    "why": {
+      "graph_only": "elements nest to any depth with no function-level boundary; the file node is the embedded and summarized unit"
+    },
+    "unit": [],
+    "container": [],
+    "graph_only": [
+      "element"
+    ]
+  },
+  "yaml": {
+    "why": {
+      "graph_only": "mapping pairs nest to any depth with no function-level boundary; the file node is the embedded and summarized unit"
+    },
+    "unit": [],
+    "container": [],
+    "graph_only": [
+      "block_mapping_pair"
     ]
   }
 }

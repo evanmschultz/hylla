@@ -515,6 +515,7 @@ mod tests {
                         command: "rust-analyzer".into(),
                         args: vec![],
                         root_markers: None,
+                        install_hint: None,
                     })
                     .await
                 })

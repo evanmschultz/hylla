@@ -327,6 +327,9 @@ pub async fn run(
     // reuses this exact resolved set rather than rebuilding a second cascade.
     let (dirs, cascade, embedding_dim) =
         common::resolve_dirs_and_embedding_dim(config_path).await?;
+    // Opening seeds the shipped unit rules and server declarations, so the data
+    // dir an ingest writes never lacks the declarations its graph is read by.
+    drop(common::open_settings_db(config_path).await?);
     let write_contention = common::resolve_write_contention(&cascade)?;
     let storage = common::open_corpus_storage_at_dim(
         &dirs.corpus_db,

@@ -53,6 +53,10 @@ pub enum LspAction {
         /// `--root-marker` declares none.
         #[arg(long = "root-marker", required = true, num_args = 0..=1)]
         root_markers: Vec<String>,
+        /// The command that installs this server, shown when it is missing.
+        /// Omit to declare none.
+        #[arg(long = "install-hint")]
+        install_hint: Option<String>,
     },
     /// Removes the registration for a language.
     Remove {
@@ -73,6 +77,8 @@ pub struct LspEntry {
     pub args: Vec<String>,
     /// Declared root markers; `null` only for a row this CLI did not write.
     pub root_markers: Option<Vec<String>>,
+    /// Declared install command; `null` when none was declared.
+    pub install_hint: Option<String>,
 }
 
 /// `hylla lsp`'s typed result, tagged by `action` so `--json` self-describes.
@@ -113,6 +119,10 @@ pub async fn run(config_path: Option<&Utf8Path>, args: LspArgs) -> anyhow::Resul
     let db = SettingsDb::open(&settings.path)
         .await
         .with_context(|| format!("open settings.db at {}", settings.path))?;
+    // A listing on a fresh data dir must show what ingest will use.
+    db.seed_default_ingest_declarations()
+        .await
+        .context("seed the shipped unit rules and language servers")?;
     dispatch(&db, args.action).await
 }
 
@@ -131,12 +141,14 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
             command,
             args,
             root_markers,
+            install_hint,
         } => {
             let server = LspServer {
                 language,
                 command,
                 args,
                 root_markers: Some(root_markers),
+                install_hint,
             };
             db.lsp_set(&server)
                 .await
@@ -164,6 +176,7 @@ fn to_entry(s: LspServer) -> LspEntry {
         command: s.command,
         args: s.args,
         root_markers: s.root_markers,
+        install_hint: s.install_hint,
     }
 }
 
@@ -187,6 +200,7 @@ mod tests {
                 command: "rust-analyzer".into(),
                 args: vec!["--stdio".into()],
                 root_markers: vec!["Cargo.toml".into()],
+                install_hint: Some("rustup component add rust-analyzer".into()),
             },
         )
         .await
@@ -197,6 +211,10 @@ mod tests {
                 assert_eq!(e.command, "rust-analyzer");
                 assert_eq!(e.args, vec!["--stdio".to_string()]);
                 assert_eq!(e.root_markers, Some(vec!["Cargo.toml".to_string()]));
+                assert_eq!(
+                    e.install_hint.as_deref(),
+                    Some("rustup component add rust-analyzer")
+                );
             }
             other => panic!("expected Registered, got {other:?}"),
         }
@@ -249,6 +267,7 @@ mod tests {
                 command: "rust-analyzer".into(),
                 args: vec![],
                 root_markers: vec![],
+                install_hint: None,
             },
         )
         .await
@@ -271,6 +290,7 @@ mod tests {
                 command: "gopls".into(),
                 args: vec![],
                 root_markers: vec![],
+                install_hint: None,
             },
         )
         .await
@@ -303,8 +323,10 @@ mod tests {
                         command,
                         args,
                         root_markers,
+                        install_hint,
                     },
             }) => {
+                assert_eq!(install_hint, None);
                 assert_eq!(language, "rust");
                 assert_eq!(command, "rust-analyzer");
                 assert_eq!(args, vec!["--stdio".to_string()]);

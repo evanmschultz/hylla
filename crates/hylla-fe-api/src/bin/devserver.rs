@@ -480,6 +480,7 @@ async fn main() -> Result<(), BoxError> {
     settings.seed_default_harness_profiles().await?;
     // Insert-if-absent: a user's edit to a shipped default survives every restart.
     hylla_workflow::seed_shipped_defaults(&settings).await?;
+    settings.seed_default_ingest_declarations().await?;
     let work = open_work(dirs.as_ref(), &cascade).await?;
 
     let state = hylla_fe_api::router::RouterState::new(api, settings.clone(), work).await?;

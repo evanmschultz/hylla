@@ -1,0 +1,7 @@
+body {
+  margin: 0;
+}
+
+.shape > p {
+  color: #333;
+}

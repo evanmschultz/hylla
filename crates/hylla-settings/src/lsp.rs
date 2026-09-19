@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::retry::execute_with_lock_retry;
+use crate::seed::{SeedRow, seed_set};
 use crate::util::{self, Listing};
 use crate::{SettingsDb, SettingsError};
 
@@ -49,6 +50,9 @@ pub struct LspServer {
     /// JSON array — an empty `Vec` is DISTINCT from `None` (explicit "no
     /// markers" vs "unspecified") and round-trips as `[]`.
     pub root_markers: Option<Vec<String>>,
+    /// The command a user runs to install `command`; `None` = none declared,
+    /// so a missing-server error can only say the server is missing.
+    pub install_hint: Option<String>,
 }
 
 /// One way to launch a language server, and how to install it when absent.
@@ -221,30 +225,36 @@ impl SettingsDb {
         Ok(())
     }
 
-    /// Writes every shipped server declaration that is ABSENT, leaving any
-    /// existing row — shipped or user-edited — byte-identical, so re-seeding
-    /// can never revert a user's edit. Returns the count inserted.
+    /// Writes every shipped server declaration never seeded before. A row the
+    /// user edited or removed stays as the user left it; a language a newer
+    /// seed adds is inserted. Returns the count inserted.
     ///
     /// # Errors
     /// A malformed shipped seed ([`SettingsError::CorruptRow`] /
     /// [`SettingsError::Json`]), timestamp, or driver failures.
     pub async fn seed_default_lsp_servers(&self) -> Result<usize, SettingsError> {
+        self.seed_lsp_servers_from(seed_declarations()?).await
+    }
+
+    async fn seed_lsp_servers_from(
+        &self,
+        seed: Vec<LspDeclaration>,
+    ) -> Result<usize, SettingsError> {
         let now = util::now_rfc3339()?;
         let sql = format!(
             "INSERT INTO lsp_servers ({DECLARATION_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(language) DO NOTHING"
         );
-        let mut inserted = 0usize;
-        for decl in seed_declarations()? {
-            let params = declaration_params(&decl, now.clone())?;
-            let affected = execute_with_lock_retry(
-                || self.conn().execute(&sql, params.clone()),
-                |_| std::future::ready(()),
-            )
-            .await?;
-            inserted += usize::try_from(affected).unwrap_or(0);
-        }
-        Ok(inserted)
+        let rows = seed
+            .iter()
+            .map(|decl| {
+                Ok(SeedRow {
+                    key: decl.language.clone(),
+                    params: declaration_params(decl, now.clone())?,
+                })
+            })
+            .collect::<Result<Vec<_>, SettingsError>>()?;
+        seed_set(self.conn(), "lsp_servers", &sql, rows, &now).await
     }
 
     /// Fetches the full declaration for `language`.
@@ -291,8 +301,8 @@ impl SettingsDb {
     /// Registers (upsert on `language`) the launch config for a language,
     /// stamping `updated_at = now()`.
     ///
-    /// REPLACES the whole declaration with this single server: any stored
-    /// install hint and fallbacks are cleared, because they described a
+    /// REPLACES the whole declaration with this single server and its own
+    /// `install_hint`: stored fallbacks are cleared, because they described a
     /// different server and would point a user at the wrong install. Use
     /// [`SettingsDb::lsp_declare`] to keep candidates and hints.
     ///
@@ -328,16 +338,17 @@ impl SettingsDb {
             Value::Text(args_json),
             root_markers_json,
             Value::Text(now),
+            server.install_hint.clone().map_or(Value::Null, Value::Text),
         ];
         execute_with_lock_retry(
             || {
                 self.conn().execute(
-                    "INSERT INTO lsp_servers (language, command, args, root_markers, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                    "INSERT INTO lsp_servers (language, command, args, root_markers, updated_at, install_hint)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(language) DO UPDATE SET
                     command = excluded.command, args = excluded.args,
                     root_markers = excluded.root_markers,
-                    install_hint = NULL, fallbacks = '[]',
+                    install_hint = excluded.install_hint, fallbacks = '[]',
                     updated_at = excluded.updated_at",
                     params.clone(),
                 )
@@ -380,7 +391,8 @@ impl SettingsDb {
     ) -> Result<Listing<LspServer>, SettingsError> {
         util::list_drained(
             self.conn(),
-            "SELECT language, command, args, root_markers FROM lsp_servers ORDER BY language",
+            "SELECT language, command, args, root_markers, install_hint FROM lsp_servers \
+             ORDER BY language",
             limit,
             row_to_lsp,
         )
@@ -401,7 +413,7 @@ impl SettingsDb {
         let mut rows = self
             .conn()
             .query(
-                "SELECT language, command, args, root_markers FROM lsp_servers \
+                "SELECT language, command, args, root_markers, install_hint FROM lsp_servers \
                  WHERE language = ?1",
                 [Value::Text(key.clone())],
             )
@@ -414,8 +426,8 @@ impl SettingsDb {
 }
 
 /// Reconstructs an [`LspServer`] from a
-/// `(language, command, args, root_markers)` row. A NULL `root_markers` column
-/// yields `None`; a present JSON array yields `Some(vec)`.
+/// `(language, command, args, root_markers, install_hint)` row. A NULL
+/// `root_markers` column yields `None`; a present JSON array yields `Some(vec)`.
 fn row_to_lsp(row: &Row) -> Result<LspServer, SettingsError> {
     let language: String = row.get(0)?;
     let command: String = row.get(1)?;
@@ -428,6 +440,7 @@ fn row_to_lsp(row: &Row) -> Result<LspServer, SettingsError> {
         root_markers: root_markers_json
             .map(|s| serde_json::from_str(&s))
             .transpose()?,
+        install_hint: row.get(4)?,
     })
 }
 
@@ -437,7 +450,7 @@ fn row_to_lsp(row: &Row) -> Result<LspServer, SettingsError> {
 /// never a launchable value.
 fn row_to_declaration(row: &Row) -> Result<LspDeclaration, SettingsError> {
     let server = row_to_lsp(row)?;
-    let install_hint: Option<String> = row.get(4)?;
+    let install_hint = server.install_hint;
     let fallbacks_json: String = row.get(5)?;
     let fallbacks: Vec<LspCandidate> = serde_json::from_str(&fallbacks_json)?;
     let mut candidates = Vec::with_capacity(1 + fallbacks.len());
@@ -491,8 +504,7 @@ mod tests {
         assert_eq!(python, ["basedpyright-langserver", "pyright-langserver"]);
     }
 
-    /// Re-seeding inserts nothing and leaves a user-edited row byte-identical;
-    /// a removed language is re-offered by the seed.
+    /// Re-seeding inserts nothing and leaves a user-edited row byte-identical.
     #[tokio::test]
     async fn edited_row_survives_reseed() {
         let db = SettingsDb::open_in_memory().await.expect("open");
@@ -512,6 +524,62 @@ mod tests {
         assert_eq!(db.lsp_declaration("rust").await.expect("get"), edited);
     }
 
+    /// A removed shipped server stays removed across a reopen and re-seed:
+    /// `lsp_remove` reporting success is never silently undone.
+    #[tokio::test]
+    async fn removed_server_stays_gone_after_reopen_and_reseed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open(&path).await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        assert!(db.lsp_remove("rust").await.expect("rm"));
+        drop(db);
+        let db = SettingsDb::open(&path).await.expect("reopen");
+        assert_eq!(db.seed_default_lsp_servers().await.expect("re-seed"), 0);
+        assert!(matches!(
+            db.lsp_get("rust").await,
+            Err(SettingsError::LspNotRegistered { .. })
+        ));
+    }
+
+    /// A language a newer seed adds is inserted on upgrade; one removed under
+    /// the older seed stays removed.
+    #[tokio::test]
+    async fn new_seed_server_appears_on_upgrade() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let older: Vec<LspDeclaration> = seed_declarations()
+            .expect("seed")
+            .into_iter()
+            .filter(|d| d.language() != "go")
+            .collect();
+        db.seed_lsp_servers_from(older).await.expect("older seed");
+        assert!(db.lsp_remove("rust").await.expect("rm"));
+        assert_eq!(db.seed_default_lsp_servers().await.expect("upgrade"), 1);
+        assert_eq!(db.lsp_get("go").await.expect("go").command, "gopls");
+        assert!(matches!(
+            db.lsp_get("rust").await,
+            Err(SettingsError::LspNotRegistered { .. })
+        ));
+    }
+
+    /// The listed record carries the seeded install hint.
+    #[tokio::test]
+    async fn listed_server_carries_install_hint() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        for server in db.lsp_list(None).await.expect("list").items {
+            assert!(
+                server
+                    .install_hint
+                    .as_deref()
+                    .is_some_and(|h| !h.is_empty()),
+                "{} lists no install hint",
+                server.language
+            );
+        }
+    }
+
     /// The primary-candidate view reads a seeded row; `lsp_set` replaces the
     /// whole declaration, clearing the hint and fallbacks it no longer owns.
     #[tokio::test]
@@ -527,6 +595,7 @@ mod tests {
             command: "pylsp".into(),
             args: vec![],
             root_markers: None,
+            install_hint: None,
         })
         .await
         .expect("set");
@@ -604,6 +673,7 @@ mod tests {
             command: "rust-analyzer".into(),
             args: vec!["--stdio".into()],
             root_markers: Some(vec!["Cargo.toml".into(), "Cargo.lock".into()]),
+            install_hint: Some("rustup component add rust-analyzer".into()),
         };
         db.lsp_set(&server).await.expect("set");
         assert_eq!(db.lsp_get("rust").await.expect("get"), server);
@@ -619,12 +689,14 @@ mod tests {
             command: "gopls".into(),
             args: vec![],
             root_markers: None,
+            install_hint: None,
         };
         let empty = LspServer {
             language: "py".into(),
             command: "pyright-langserver".into(),
             args: vec!["--stdio".into()],
             root_markers: Some(vec![]),
+            install_hint: None,
         };
         db.lsp_set(&none).await.expect("set none");
         db.lsp_set(&empty).await.expect("set empty");
@@ -646,6 +718,7 @@ mod tests {
             command: "pyright-langserver".into(),
             args: vec!["--stdio".into()],
             root_markers: None,
+            install_hint: None,
         })
         .await
         .expect("set mixed-case");
@@ -671,6 +744,7 @@ mod tests {
             command: "rust-analyzer".into(),
             args: vec!["--stdio".into()],
             root_markers: None,
+            install_hint: None,
         })
         .await
         .expect("s1");
@@ -679,6 +753,7 @@ mod tests {
             command: "ra-fork".into(),
             args: vec!["-v".into()],
             root_markers: Some(vec!["Cargo.toml".into()]),
+            install_hint: None,
         })
         .await
         .expect("s2");
@@ -713,6 +788,7 @@ mod tests {
             command: "rust-analyzer".into(),
             args: vec![],
             root_markers: None,
+            install_hint: None,
         })
         .await
         .expect("set");
@@ -735,6 +811,7 @@ mod tests {
                 command: "srv".into(),
                 args: vec![],
                 root_markers: None,
+                install_hint: None,
             })
             .await
             .expect("set");
@@ -843,6 +920,7 @@ mod tests {
                 command: "srv".into(),
                 args: vec![],
                 root_markers: None,
+                install_hint: None,
             })
             .await
             .expect("set");

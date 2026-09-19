@@ -40,6 +40,7 @@ mod prompt;
 mod prompt_group;
 mod retry;
 mod routes;
+mod seed;
 mod session;
 mod settings;
 mod skills;
@@ -169,7 +170,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 22);
+        assert_eq!(v, 23);
 
         for table in [
             "settings",
@@ -284,6 +285,7 @@ mod tests {
             command: "rust-analyzer".into(),
             args: vec!["--stdio".into()],
             root_markers: Some(vec!["Cargo.toml".into()]),
+            install_hint: None,
         };
         db.lsp_set(&server).await.expect("lsp_set after migrate");
         assert_eq!(

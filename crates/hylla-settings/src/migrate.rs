@@ -50,7 +50,7 @@ use serde_json::Value as JsonValue;
 use crate::{SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 22;
+pub const SCHEMA_VERSION: i64 = 23;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -819,6 +819,24 @@ CREATE TABLE IF NOT EXISTS unit_kind_rules (
 );
 "#;
 
+/// The v23 table: `shipped_seed_rows`, one row per shipped-default key ever
+/// written, per seed set (`unit_kind_rules`, `lsp_servers`).
+///
+/// Insert-if-absent alone cannot tell "never seeded" from "the user removed
+/// it", so a removal would be undone on the next open. A per-key record, not a
+/// per-set version, because a later release adding one row must insert exactly
+/// that row and nothing the user already removed. Additive and
+/// self-idempotent. FROZEN once shipped.
+const DDL_V23_SEEDED: &str = r#"
+CREATE TABLE IF NOT EXISTS shipped_seed_rows (
+    seed_set   TEXT NOT NULL CHECK(length(seed_set) > 0),
+    seed_key   TEXT NOT NULL CHECK(length(seed_key) > 0),
+    seeded_at  TEXT NOT NULL,
+    uuid       TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6)))),
+    PRIMARY KEY (seed_set, seed_key)
+);
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -1135,7 +1153,7 @@ pub(crate) async fn begin_migration_tx(conn: &Connection) -> Result<Transaction,
 /// # Errors
 /// Driver failures, or [`SettingsError::LockRetryExhausted`] when another
 /// connection holds a lock refusing the upgrade for the whole budget.
-async fn commit_migration_tx(tx: Transaction) -> Result<(), SettingsError> {
+pub(crate) async fn commit_migration_tx(tx: Transaction) -> Result<(), SettingsError> {
     execute_with_lock_retry(|| tx.execute("COMMIT", ()), |_| std::future::ready(())).await?;
     Ok(())
 }
@@ -1418,7 +1436,11 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             }
             tx.execute_batch(DDL_V22_UNIT_RULES).await?;
         }
-        // Unreachable while SCHEMA_VERSION == 22: every gap has a step above.
+        22 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(DDL_V23_SEEDED).await?;
+        }
+        // Unreachable while SCHEMA_VERSION == 23: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
@@ -4014,6 +4036,7 @@ mod tests {
             command: "ra-fork".into(),
             args: vec!["-v".into()],
             root_markers: None,
+            install_hint: None,
         })
         .await
         .expect("set");

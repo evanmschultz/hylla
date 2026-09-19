@@ -280,12 +280,8 @@ async fn build_server(
     hylla_workflow::seed_shipped_defaults(&settings)
         .await
         .context("seed the shipped default workflow definitions and prompts")?;
-    // Same insert-if-absent seeding for the per-language unit rules; eligibility
-    // then reads whatever rows the user holds, edits included.
-    settings
-        .seed_default_unit_rules()
-        .await
-        .context("seed the shipped per-language unit rules")?;
+    // Unit rules were seeded by `open_settings_db`; eligibility reads whatever
+    // rows the user holds, edits included.
     let eligibility = hylla_enrich::DeclaredEligibilityPolicy::new(
         settings
             .unit_rules_all()

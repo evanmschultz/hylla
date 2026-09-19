@@ -292,9 +292,16 @@ pub async fn open_settings_db(config_path: Option<&Utf8Path>) -> anyhow::Result<
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create parent directory for settings db {path}"))?;
     }
-    SettingsDb::open(path)
+    let db = SettingsDb::open(path)
         .await
-        .with_context(|| format!("open settings db at {path}"))
+        .with_context(|| format!("open settings db at {path}"))?;
+    // Seeded here, not per command: every CLI path that reads unit rules or
+    // server declarations opens through this function, so a fresh data dir can
+    // never be read empty. Insert-if-absent, so a user's edit survives.
+    db.seed_default_ingest_declarations()
+        .await
+        .with_context(|| format!("seed the shipped unit rules and language servers into {path}"))?;
+    Ok(db)
 }
 
 /// Opens the persisted-trust store — the real settings.db `trusted_paths`

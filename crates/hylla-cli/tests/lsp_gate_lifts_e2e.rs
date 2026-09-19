@@ -1,6 +1,7 @@
 //! Integration test: the L2 LSP gate over `hylla_graph_edit` is REFUSING a
-//! Rust-language write only because the BYO registry is empty, and `hylla lsp
-//! add` — the shipped operator door — is what LIFTS it.
+//! Java write only because the registry declares no Java server, and `hylla
+//! lsp add` — the shipped operator door — is what LIFTS it. Java because every
+//! startup seeds the shipped servers, and no shipped server declares Java.
 //!
 //! In-process assertion is impossible: the GDD tool surface is `pub(crate)` to
 //! `hylla-mcp`, and rmcp's `RequestContext`/`Peer<RoleServer>` cannot be
@@ -8,7 +9,7 @@
 //! through the real binary over MCP stdio, the harness shape
 //! `serve_settings_wired.rs` establishes.
 //!
-//! Two serve sessions differ in EXACTLY one fact — whether `hylla lsp add rust`
+//! Two serve sessions differ in EXACTLY one fact — whether `hylla lsp add java`
 //! has run against the shared `settings.db`. Trust is granted before either, so
 //! the post-trust gate is the only thing left that can move.
 
@@ -110,10 +111,10 @@ fn graph_edit_create(config: &str, artifact: &str, path: &str, content: &str) ->
         .unwrap_or_else(|| panic!("no id=2 response; stdout={stdout:?} stderr={stderr:?}"))
 }
 
-/// Both directions of the gate, over real serve sessions: a `.rs` create_file
-/// refuses with the typed `lsp-unavailable` tag while the registry is empty,
-/// and the SAME call succeeds once `hylla lsp add rust` has registered a
-/// server. Nothing else about the two calls differs.
+/// Both directions of the gate, over real serve sessions: a `.java`
+/// create_file refuses with the typed `lsp-unavailable` tag while no Java
+/// server is declared, and the SAME call succeeds once `hylla lsp add java`
+/// has registered one. Nothing else about the two calls differs.
 #[test]
 fn hylla_lsp_add_lifts_the_code_language_gdd_gate() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -121,10 +122,10 @@ fn hylla_lsp_add_lifts_the_code_language_gdd_gate() {
     let repo = tmp.path().join("repo");
     std::fs::create_dir_all(&repo).expect("create repo dir");
     let repo_str = repo.to_str().expect("utf8 repo").to_string();
-    let target = repo.join("gate_probe.rs");
+    let target = repo.join("GateProbe.java");
     let target_str = target.to_str().expect("utf8 target").to_string();
     let artifact = "github.com/hylla/lsp-gate-probe";
-    let content = "pub fn probe() {}\n";
+    let content = "class GateProbe {}\n";
 
     // The gate under test sits AFTER the trust gate, so trust must already pass
     // in BOTH sessions or the refusal would be the wrong one.
@@ -149,19 +150,19 @@ fn hylla_lsp_add_lifts_the_code_language_gdd_gate() {
         &[
             "lsp",
             "add",
-            "rust",
+            "java",
             "--command",
-            "rust-analyzer",
-            "--arg=--stdio",
+            "jdtls",
+            "--arg=-data",
             "--root-marker",
-            "Cargo.toml",
+            "pom.xml",
         ],
     );
 
     let landed = graph_edit_create(&config, artifact, &target_str, content);
     assert!(
         landed.get("error").is_none(),
-        "gate did not lift after `hylla lsp add rust`: {landed}"
+        "gate did not lift after `hylla lsp add java`: {landed}"
     );
     let result = landed
         .get("result")

@@ -9,7 +9,24 @@ use bage::inspect::{open_file, read_blocks};
 use bage::tier2::tier2_sites;
 use hylla_settings::SettingsDb;
 
-const CODE_LANGUAGES: [&str; 6] = ["go", "javascript", "python", "rust", "tsx", "typescript"];
+/// Every seeded language, code and non-code alike: a repo's `go.mod`, README
+/// and manifests reach the frontier just as its source does.
+const SEEDED_LANGUAGES: [&str; 14] = [
+    "css",
+    "go",
+    "html",
+    "javascript",
+    "json",
+    "markdown",
+    "python",
+    "rust",
+    "text",
+    "toml",
+    "tsx",
+    "typescript",
+    "xml",
+    "yaml",
+];
 
 fn sample_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("read fixture dir") {
@@ -53,8 +70,8 @@ async fn every_bage_kind_in_foundation_fixture_classifies_once() {
     }
     let langs: Vec<&str> = seen.keys().map(String::as_str).collect();
     assert_eq!(
-        langs, CODE_LANGUAGES,
-        "every code language has a parsed sample"
+        langs, SEEDED_LANGUAGES,
+        "every seeded language has a parsed sample"
     );
 
     let mut undeclared = Vec::new();
