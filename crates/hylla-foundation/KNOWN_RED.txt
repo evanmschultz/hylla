@@ -2,13 +2,13 @@
 # One line per test: <target>::<test> | <owning unit> | <why it is red>.
 # This list only shrinks. A listed test that passes must be removed here in the
 # same change that makes it pass; nothing is ever added back or skipped.
-branch::ingest_reads_declared_branch_objects_not_worktree | U6 | an uncommitted worktree function reaches the graph; ingest walks the worktree, not git objects
+branch::ingest_reads_declared_branch_objects_not_worktree | U6 | ingest refuses the checkout because a tracked file differs from declared branch `main`, so the branch's committed objects are never ingested; Q3 ruling pending
 containers_ids::container_tier_node_contains_units | U10 | no node above the file: Go package `geometry` (two files) has no container
 containers_ids::no_code_file_nodes | U10 | ingest mints one `code.File` node per file
 content::file_bytes_reproduce_exactly_from_graph | U18b | ordered leaf segments drop interstitial bytes; files do not reproduce from the graph
 content::content_stored_once | U18b | file nodes duplicate their children's content (5294 bytes stored for a 2468-byte artifact)
 content::span_edges_round_trip_order_and_offsets | U18a (Q2) | `contains` edges carry no (ordinal, start, end) span
-embedding::function_node_holds_content_and_summary_vectors_independently | U15 | node_embeddings has no facet column; one vector per node
+embedding::function_node_holds_content_and_summary_vectors_independently | U15 | only the `content` facet is written for `area_sum`; its summary vector waits on U17 (summaries embedded on submit)
 embedding::statement_node_has_no_vector | U16 | the `let` statement inside `total_area` holds a content vector
 embedding::embedding_rule_traceable_to_language_declaration | U16 | the ingest report names no per-language embedding-rule declaration
 embedding::function_unit_has_content_and_summary_vectors | U17 | summaries are not embedded on submit; no facet column
