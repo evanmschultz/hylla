@@ -78,6 +78,11 @@ jobs:
               with:
                   tool: cargo-nextest,cargo-llvm-cov
 
+            # BEFORE the instrumented run: the workspace suite includes tests
+            # that spawn the declared language servers. Same pins as ci.yml.
+            - name: Language servers
+              uses: ./.github/actions/language-servers
+
             # Mirrors xtask coverage(): llvm-cov + nextest + floor. Build+run
             # is ONE step by tool constraint: `--no-report` may not combine
             # with `--no-run` (llvm-cov rejects it — verified on the first

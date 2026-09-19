@@ -41,8 +41,8 @@ pub const FIXTURE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtur
 pub const SERVERS: &[(&str, &str)] = &[
     ("rust", "rust-analyzer"),
     ("python", "pyright-langserver"),
-    ("typescript", "typescript-language-server"),
-    ("javascript", "typescript-language-server"),
+    ("typescript", "tsc"),
+    ("javascript", "tsc"),
     ("go", "gopls"),
 ];
 

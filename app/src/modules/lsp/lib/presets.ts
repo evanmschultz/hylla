@@ -19,8 +19,10 @@ export const LSP_PRESETS: LspPreset[] = [
   {
     id: "typescript",
     name: "TypeScript",
-    command: "typescript-language-server",
-    args: ["--stdio"],
+    // TypeScript 7 serves LSP itself and ships no tsserver, so
+    // typescript-language-server cannot drive it.
+    command: "tsc",
+    args: ["--lsp", "--stdio"],
     languages: {
       ts: "typescript",
       tsx: "typescriptreact",
@@ -28,11 +30,9 @@ export const LSP_PRESETS: LspPreset[] = [
       jsx: "javascriptreact",
     },
     rootMarkers: ["tsconfig.json", "jsconfig.json", "package.json"],
-    initializationOptions: { maxTsServerMemory: 3072 },
     install: {
-      command: "npm install -g typescript-language-server typescript",
-      docsUrl:
-        "https://github.com/typescript-language-server/typescript-language-server",
+      command: "npm install -g typescript@7",
+      docsUrl: "https://github.com/microsoft/TypeScript",
     },
   },
   {
