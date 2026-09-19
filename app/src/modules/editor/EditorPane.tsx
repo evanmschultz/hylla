@@ -1,5 +1,9 @@
 import { endpointIdFromCompatModel } from "@/modules/ai/config";
-import { getCustomEndpointKey, getKey } from "@/modules/ai/lib/keyring";
+import {
+  getCustomEndpointKey,
+  getKey,
+  reportKeyringError,
+} from "@/modules/ai/lib/keyring";
 import { lspFormatDocument, useLspExtension } from "@/modules/lsp";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
@@ -150,7 +154,7 @@ export const EditorPane = memo(
 
     useEffect(() => {
       let cancelled = false;
-      const refresh = async () => {
+      const load = async () => {
         const s = usePreferencesStore.getState();
         const provider = s.autocompleteProvider;
         if (
@@ -171,6 +175,7 @@ export const EditorPane = memo(
         const k = await getKey(provider);
         if (!cancelled) apiKeyRef.current = k;
       };
+      const refresh = () => load().catch(reportKeyringError);
       void refresh();
       let unlistenKeys: (() => void) | undefined;
       void onKeysChanged(() => void refresh()).then((un) => {

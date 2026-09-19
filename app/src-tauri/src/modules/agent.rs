@@ -72,29 +72,32 @@ fn find(agent: &str) -> Result<&'static AgentSpec, String> {
         .ok_or_else(|| format!("unknown agent {agent}"))
 }
 
-fn hook_command(spec: &AgentSpec, event: &str) -> String {
+fn hook_command(spec: &AgentSpec, event: &str) -> Result<String, String> {
     match spec.delivery {
-        Delivery::TerminalSequence => format!(
+        Delivery::TerminalSequence => Ok(format!(
             r#"[ -n "$TERAX_TERMINAL" ] && printf '{{"terminalSequence":"\\u001b]777;notify;Terax;{event}\\u0007"}}' || true"#
-        ),
+        )),
         Delivery::Osc => osc_command(spec.agent, event),
     }
 }
 
 // Marker to the tty, then `{}` on stdout: Codex/Gemini require a JSON no-op.
 #[cfg(unix)]
-fn osc_command(agent: &str, event: &str) -> String {
-    format!(
+fn osc_command(agent: &str, event: &str) -> Result<String, String> {
+    Ok(format!(
         r#"[ -n "$TERAX_TERMINAL" ] && printf '\033]777;notify;Terax;{agent};{event}\007' > /dev/tty; printf '{{}}'"#
-    )
+    ))
 }
 
+// A guessed executable name would install a hook that silently never fires.
 #[cfg(windows)]
-fn osc_command(agent: &str, event: &str) -> String {
+fn osc_command(agent: &str, event: &str) -> Result<String, String> {
     let exe = std::env::current_exe()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "terax.exe".to_string());
-    format!(r#""{exe}" __terax_notify {agent} {event}"#)
+        .map_err(|e| format!("cannot resolve this app's executable for the {agent} hook: {e}"))?;
+    Ok(format!(
+        r#""{}" __terax_notify {agent} {event}"#,
+        exe.display()
+    ))
 }
 
 // The stable substring that proves a given (agent, event) hook is installed.
@@ -137,7 +140,7 @@ fn is_empty_group(group: &Value) -> bool {
         .is_none_or(|hs| hs.is_empty())
 }
 
-fn merge_hooks(mut root: Value, spec: &AgentSpec) -> Value {
+fn merge_hooks(mut root: Value, spec: &AgentSpec) -> Result<Value, String> {
     if !root.is_object() {
         root = json!({});
     }
@@ -156,14 +159,14 @@ fn merge_hooks(mut root: Value, spec: &AgentSpec) -> Value {
         let arr = arr.as_array_mut().unwrap();
         arr.retain(|group| !is_ours(group) && !is_empty_group(group));
         let mut group = json!({
-            "hooks": [ { "type": "command", "command": hook_command(spec, marker) } ]
+            "hooks": [ { "type": "command", "command": hook_command(spec, marker)? } ]
         });
         if spec.matcher {
             group["matcher"] = json!("*");
         }
         arr.push(group);
     }
-    root
+    Ok(root)
 }
 
 fn existing_config(contents: Option<&str>, path: &std::path::Path) -> Result<Value, String> {
@@ -198,7 +201,7 @@ pub fn agent_enable_hooks(agent: String) -> Result<(), String> {
         Err(e) => return Err(format!("read {}: {e}", path.display())),
     };
 
-    let merged = merge_hooks(existing, spec);
+    let merged = merge_hooks(existing, spec)?;
     let out = serde_json::to_string_pretty(&merged).map_err(|e| e.to_string())?;
 
     // Write to a sibling temp file then rename so a crash mid-write can't leave
@@ -279,7 +282,7 @@ mod tests {
 
     #[test]
     fn claude_adds_all_event_hooks_to_empty_config() {
-        let out = merge_hooks(json!({}), spec("claude"));
+        let out = merge_hooks(json!({}), spec("claude")).unwrap();
         assert_eq!(hook_count(&out, "UserPromptSubmit"), 1);
         assert_eq!(hook_count(&out, "Notification"), 1);
         assert_eq!(hook_count(&out, "Stop"), 1);
@@ -294,8 +297,8 @@ mod tests {
     fn is_idempotent_per_agent() {
         for agent in ["claude", "codex", "gemini"] {
             let s = spec(agent);
-            let once = merge_hooks(json!({}), s);
-            let twice = merge_hooks(once.clone(), s);
+            let once = merge_hooks(json!({}), s).unwrap();
+            let twice = merge_hooks(once.clone(), s).unwrap();
             assert_eq!(once, twice, "{agent} not idempotent");
         }
     }
@@ -312,7 +315,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn codex_emits_four_field_dev_tty_marker() {
-        let out = merge_hooks(json!({}), spec("codex"));
+        let out = merge_hooks(json!({}), spec("codex")).unwrap();
         assert_eq!(hook_count(&out, "UserPromptSubmit"), 1);
         assert_eq!(hook_count(&out, "PermissionRequest"), 1);
         assert_eq!(hook_count(&out, "Stop"), 1);
@@ -327,7 +330,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn gemini_uses_matcher_and_named_marker() {
-        let out = merge_hooks(json!({}), spec("gemini"));
+        let out = merge_hooks(json!({}), spec("gemini")).unwrap();
         assert_eq!(out["hooks"]["BeforeAgent"][0]["matcher"], "*");
         assert!(command(&out, "AfterAgent", 0).contains("notify;Terax;gemini;finished"));
         assert!(command(&out, "Notification", 0).contains("notify;Terax;gemini;attention"));
@@ -345,7 +348,7 @@ mod tests {
                 ]
             }
         });
-        let out = merge_hooks(legacy, spec("claude"));
+        let out = merge_hooks(legacy, spec("claude")).unwrap();
         assert_eq!(hook_count(&out, "Notification"), 1);
         assert!(command(&out, "Notification", 0).contains("terminalSequence"));
         assert!(!command(&out, "Notification", 0).contains("/dev/tty"));
@@ -361,7 +364,7 @@ mod tests {
                 ]
             }
         });
-        let out = merge_hooks(input, spec("claude"));
+        let out = merge_hooks(input, spec("claude")).unwrap();
         assert_eq!(out["permissions"]["allow"][0], "Bash");
         assert_eq!(hook_count(&out, "Notification"), 2);
         assert_eq!(command(&out, "Notification", 0), "say hi");
@@ -369,7 +372,7 @@ mod tests {
 
     #[test]
     fn replaces_non_object_root() {
-        let out = merge_hooks(json!("garbage"), spec("codex"));
+        let out = merge_hooks(json!("garbage"), spec("codex")).unwrap();
         assert_eq!(hook_count(&out, "Stop"), 1);
     }
 
@@ -379,11 +382,11 @@ mod tests {
             "hooks": {
                 "Notification": [
                     { "hooks": [] },
-                    { "hooks": [ { "type": "command", "command": hook_command(spec("claude"), "attention") } ] }
+                    { "hooks": [ { "type": "command", "command": hook_command(spec("claude"), "attention").unwrap() } ] }
                 ]
             }
         });
-        let out = merge_hooks(input, spec("claude"));
+        let out = merge_hooks(input, spec("claude")).unwrap();
         assert_eq!(hook_count(&out, "Notification"), 1);
         assert!(command(&out, "Notification", 0).contains("notify;Terax;attention"));
     }

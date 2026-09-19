@@ -1,6 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Hylla",
+  "mainBinaryName": "Hylla",
   "version": "0.8.5",
   "identifier": "app.hylla",
   "build": {
@@ -13,7 +14,6 @@
   "app": {
     "windows": [
       {
-        "title": "Hylla",
         "width": 800,
         "height": 600,
         "minWidth": 420,

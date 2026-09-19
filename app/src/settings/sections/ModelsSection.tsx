@@ -42,6 +42,7 @@ import {
   clearKey,
   getAllCustomEndpointKeys,
   getAllKeys,
+  reportKeyringError,
   setCustomEndpointKey,
   setKey,
 } from "@/modules/ai/lib/keyring";
@@ -167,11 +168,14 @@ export function ModelsSection() {
   const customEndpoints = usePreferencesStore((s) => s.customEndpoints);
 
   useEffect(() => {
-    void getAllKeys().then(setKeys);
+    void getAllKeys().then(setKeys, reportKeyringError);
   }, []);
 
   useEffect(() => {
-    void getAllCustomEndpointKeys(customEndpoints).then(setEpKeys);
+    void getAllCustomEndpointKeys(customEndpoints).then(
+      setEpKeys,
+      reportKeyringError,
+    );
   }, [customEndpoints]);
 
   const onSaveKey = async (provider: ProviderId, value: string) => {

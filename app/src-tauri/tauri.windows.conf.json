@@ -4,7 +4,6 @@
     "windows": [
       {
         "label": "main",
-        "title": "Hylla",
         "decorations": false,
         "transparent": true,
         "visible": false,

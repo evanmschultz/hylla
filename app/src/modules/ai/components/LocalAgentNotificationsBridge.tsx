@@ -5,7 +5,7 @@ import { useAgentStore } from "@/modules/agents/store/agentStore";
 import { useEffect, useRef } from "react";
 import { useChatStore } from "../store/chatStore";
 
-const AGENT = "Terax";
+const AGENT = "Hylla";
 
 type RunStatus =
   | "idle"

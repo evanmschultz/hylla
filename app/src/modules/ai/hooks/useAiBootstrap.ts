@@ -7,6 +7,7 @@ import {
   getAllCustomEndpointKeys,
   getAllKeys,
   hasAnyKey,
+  reportKeyringError,
 } from "../lib/keyring";
 import { useAgentsStore } from "../store/agentsStore";
 import { useChatStore } from "../store/chatStore";
@@ -64,18 +65,32 @@ export function useAiBootstrap(): {
     if (!AI_CHAT_ON_THIS_BUILD) return;
     let alive = true;
     const reload = () => {
-      void getAllKeys().then((keys) => {
-        if (!alive) return;
-        setApiKeys(keys);
-        setKeysLoaded(true);
-      });
+      // A failed read still marks keys loaded: the input bar stays usable
+      // for the shell and local models while the error is shown.
+      void getAllKeys().then(
+        (keys) => {
+          if (!alive) return;
+          setApiKeys(keys);
+          setKeysLoaded(true);
+        },
+        (error: unknown) => {
+          if (!alive) return;
+          reportKeyringError(error);
+          setKeysLoaded(true);
+        },
+      );
       if (!prefsHydrated) return;
       void getAllCustomEndpointKeys(
         usePreferencesStore.getState().customEndpoints,
-      ).then((epKeys) => {
-        if (!alive) return;
-        setCustomEndpointKeys(epKeys);
-      });
+      ).then(
+        (epKeys) => {
+          if (!alive) return;
+          setCustomEndpointKeys(epKeys);
+        },
+        (error: unknown) => {
+          if (alive) reportKeyringError(error);
+        },
+      );
     };
     reload();
     const unlistenP = onKeysChanged(reload);
