@@ -15,6 +15,8 @@ afterEach(cleanup);
 
 const LINK = `http://192.168.1.20:4960/#v=2&k=${"cd".repeat(32)}&t=${"ab".repeat(32)}`;
 const DESKTOP_FP = "aaaa:bbbb:cccc:dddd:eeee:ffff:0000:1111";
+const QR_SVG =
+  '<?xml version="1.0" standalone="yes"?><svg xmlns="http://www.w3.org/2000/svg" width="29" height="29"><path d="M4 4h7v7H4z"/></svg>';
 
 const IPAD: PairedDevice = {
   id: "0a".repeat(16),
@@ -36,6 +38,7 @@ function on(devices: PairedDevice[] = [IPAD, IPHONE]): PairingView {
   return {
     state: "on",
     link: LINK,
+    qrSvg: QR_SVG,
     expiresAtUnix: 1_900_000_000,
     fingerprint: DESKTOP_FP,
     devices,
@@ -97,6 +100,42 @@ describe("PairingPanel", () => {
       selectable: code.className.includes("select-text"),
       fingerprint: screen.getByTestId("pairing-fingerprint").textContent,
     }).toEqual({ code: LINK, selectable: true, fingerprint: DESKTOP_FP });
+  });
+
+  it("the pairing QR stays hidden until revealed and renders beside the desktop fingerprint", async () => {
+    await act(async () => {
+      render(<PairingPanel client={client()} />);
+    });
+    const hidden = {
+      img: screen.queryByRole("img"),
+      markup: document.body.innerHTML.includes("svg+xml"),
+    };
+
+    await click("Show QR code");
+    const qr = screen.getByRole("img", {
+      name: "QR code of the pairing link",
+    });
+    const block = screen.getByTestId("pairing-qr-block");
+
+    expect({
+      hidden,
+      src: qr.getAttribute("src"),
+      beside: block.contains(qr),
+      fingerprint: block.contains(screen.getByTestId("pairing-fingerprint")),
+      hint: block.textContent?.includes(
+        "Scan with the Hylla app, not the Camera app",
+      ),
+      link: screen.getByTestId("pairing-code").textContent,
+      reveal: screen.queryByRole("button", { name: "Show QR code" }),
+    }).toEqual({
+      hidden: { img: null, markup: false },
+      src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(QR_SVG)}`,
+      beside: true,
+      fingerprint: true,
+      hint: true,
+      link: LINK,
+      reveal: null,
+    });
   });
 
   it("labels no link as plaintext: the sealed link is the only one served", async () => {

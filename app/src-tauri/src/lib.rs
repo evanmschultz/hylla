@@ -293,6 +293,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         let pairing = pairing.map_err(|e| e.to_string())?;
         Ok(PairingView::On {
             link: pairing.link(),
+            qr_svg: pairing.qr_svg().to_owned(),
             expires_at_unix: unix_secs(pairing.expires_at())?,
             fingerprint: pairing.fingerprint().to_owned(),
             devices: pairing
@@ -391,6 +392,8 @@ enum PairingView {
     On {
         link: String,
         expires_at_unix: u64,
+        /// `link` as a QR code, SVG markup.
+        qr_svg: String,
         /// The desktop key's fingerprint, as a paired phone shows it.
         fingerprint: String,
         devices: Vec<DeviceView>,
@@ -1059,6 +1062,75 @@ mod remote_host_tests {
                 Auth::Refused,
                 Auth::Admitted,
             ),
+        );
+    }
+
+    /// Reads the panel's QR back from the SVG it ships, not from the encoder,
+    /// so the oracle sees exactly what a camera would.
+    fn scanned(view: &PairingView) -> String {
+        let PairingView::On { qr_svg, .. } = view else {
+            panic!("the server is off: {view:?}");
+        };
+        let attr = |name: &str| -> usize {
+            let at = qr_svg.find(name).expect("the attribute") + name.len();
+            qr_svg[at..]
+                .split('"')
+                .next()
+                .and_then(|v| v.parse().ok())
+                .expect("a whole-module size")
+        };
+        let side = attr("width=\"");
+        let path = qr_svg
+            .split("d=\"")
+            .nth(1)
+            .and_then(|d| d.split('"').next())
+            .expect("the module path");
+        let mut dark = vec![false; side * side];
+        for rect in path.split('M').filter(|r| !r.is_empty()) {
+            let (origin, rest) = rect.split_once('h').expect("M x yhW");
+            let (left, top) = origin.split_once(' ').expect("M x y");
+            let (w, rest) = rest.split_once('v').expect("hWvH");
+            let h = rest.split_once('H').expect("vHH").0;
+            let [left, top, w, h] =
+                [left, top, w, h].map(|n| n.parse::<usize>().expect("a module count"));
+            for y in top..top + h {
+                for x in left..left + w {
+                    dark[y * side + x] = true;
+                }
+            }
+        }
+        // Several pixels per module, as a camera frame of the panel has.
+        const SCALE: usize = 4;
+        let mut image =
+            rqrr::PreparedImage::prepare_from_bitmap(side * SCALE, side * SCALE, |x, y| {
+                dark[(y / SCALE) * side + x / SCALE]
+            });
+        let grids = image.detect_grids();
+        assert_eq!(grids.len(), 1, "exactly one code in the panel's QR");
+        grids[0].decode().expect("the QR decodes").1
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_pairing_qr_decodes_to_exactly_the_link_the_panel_shows() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let host = host(dir.path(), "3600");
+        host.start().await.expect("the server starts");
+        let first_view = host.view().await.expect("a pairing");
+        let first_scan = scanned(&first_view);
+        let (open, _) = pair(&parsed(&first_view)).await;
+        open.expect("the pairing admits");
+        let after_view = host.view().await.expect("a fresh pairing");
+        let after_scan = scanned(&after_view);
+        let first_link = link(first_view);
+        let after_link = link(after_view);
+
+        assert_eq!(
+            (
+                first_scan.as_bytes(),
+                after_scan.as_bytes(),
+                after_scan != first_scan,
+            ),
+            (first_link.as_bytes(), after_link.as_bytes(), true),
         );
     }
 

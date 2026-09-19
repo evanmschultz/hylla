@@ -8,6 +8,9 @@ use std::time::SystemTime;
 use axum::http::StatusCode;
 use hylla_remote_link::handshake::{fingerprint, LinkError};
 use hylla_remote_link::link::LinkFormatError;
+use qrcode::render::svg;
+use qrcode::types::QrError;
+use qrcode::{EcLevel, QrCode};
 
 use super::link_store::{Device, LinkStoreError};
 
@@ -27,6 +30,9 @@ pub enum PairingError {
     /// A value the link cannot carry exactly, such as an admission bound that is not whole
     /// milliseconds.
     Link(LinkFormatError),
+    /// The link does not fit a QR code; the panel would otherwise show a link
+    /// with no code beside it.
+    Qr(QrError),
 }
 
 impl fmt::Display for PairingError {
@@ -39,6 +45,7 @@ impl fmt::Display for PairingError {
                 "remote terminal is bound to {addr}, which a phone cannot dial; declare an explicit address to show a pairing link"
             ),
             Self::Fingerprint(e) => write!(f, "no key fingerprint to show: {e}"),
+            Self::Qr(e) => write!(f, "no pairing QR code to show: {e}"),
         }
     }
 }
@@ -49,7 +56,7 @@ impl PairingError {
     pub fn is_state(&self) -> bool {
         match self {
             Self::Store(e) => e.is_state(),
-            Self::UnspecifiedHost(_) | Self::Link(_) => false,
+            Self::UnspecifiedHost(_) | Self::Link(_) | Self::Qr(_) => false,
             Self::Fingerprint(_) => true,
         }
     }
@@ -61,6 +68,7 @@ impl std::error::Error for PairingError {
             Self::Store(e) => Some(e),
             Self::Fingerprint(e) => Some(e),
             Self::Link(e) => Some(e),
+            Self::Qr(e) => Some(e),
             Self::UnspecifiedHost(_) => None,
         }
     }
@@ -93,6 +101,8 @@ impl PairedDevice {
 /// secret, so rendering it is an explicit call.
 pub struct Pairing {
     link: hylla_remote_link::link::PairingLink,
+    /// Holds the same one-time secret as `link`.
+    qr_svg: String,
     expires_at: SystemTime,
     fingerprint: String,
     devices: Vec<PairedDevice>,
@@ -106,8 +116,15 @@ impl Pairing {
         expires_at: SystemTime,
         devices: Vec<PairedDevice>,
     ) -> Result<Self, PairingError> {
+        // M, not Q or H: the code is read off a screen, which has glare but
+        // no smudge or tear; the extra recovery would grow the version and
+        // shrink each module at the same panel size, which is what makes a
+        // camera miss a screen.
+        let qr = QrCode::with_error_correction_level(link.to_link_string(), EcLevel::M)
+            .map_err(PairingError::Qr)?;
         Ok(Self {
             fingerprint: fingerprint(link.desktop_key()).map_err(PairingError::Fingerprint)?,
+            qr_svg: qr.render::<svg::Color>().build(),
             link,
             expires_at,
             devices,
@@ -116,6 +133,12 @@ impl Pairing {
 
     pub fn link(&self) -> String {
         self.link.to_link_string()
+    }
+
+    /// `link()` as a QR code in SVG, quiet zone included: the camera needs it to
+    /// find the code against whatever surrounds the panel.
+    pub fn qr_svg(&self) -> &str {
+        &self.qr_svg
     }
 
     pub fn expires_at(&self) -> SystemTime {
