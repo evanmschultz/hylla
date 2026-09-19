@@ -209,7 +209,11 @@ impl LibsqlStorage {
         // as `CasDrift` on this path (a stale-anchor-class fault callers already
         // branch on for the CAS surface).
         if let Some((id, detail)) = find_duplicate_identity(&cs) {
-            return Err(LibsqlError::CasDrift { id, detail });
+            return Err(LibsqlError::CasDrift {
+                id,
+                cause: CasDriftCause::MalformedIntent,
+                detail,
+            });
         }
 
         // AF32: InitializeContent is a one-node CAS. Its only permitted side
@@ -222,12 +226,14 @@ impl LibsqlStorage {
             if !cs.evict_file_paths.is_empty() {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "InitializeContent batch carries evict_file_paths".to_string(),
                 });
             }
             if !cs.edges.is_empty() && *expected != InitializeContentExpected::Missing {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "InitializeContent carries edges only when creating (expected Missing)"
                         .to_string(),
                 });
@@ -235,6 +241,7 @@ impl LibsqlStorage {
             if cs.nodes.len() != 1 || cs.nodes[0].core.id != expect.node_id {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "InitializeContent batch must contain exactly the one CAS-target node"
                         .to_string(),
                 });
@@ -247,18 +254,21 @@ impl LibsqlStorage {
             {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "InitializeContent target content must be non-blank".to_string(),
                 });
             }
             if cs.nodes[0].version.version_end.is_some() {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "InitializeContent target payload must be open".to_string(),
                 });
             }
             if is_gdd_working_band(cs.nodes[0].version.version_start) {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "InitializeContent target payload must use a committed version_start"
                         .to_string(),
                 });
@@ -271,6 +281,7 @@ impl LibsqlStorage {
             }) {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: format!(
                         "InitializeContent edge {} -> {} must be an open edge FROM the created node at its version_start",
                         edge.from.as_str(),
@@ -302,12 +313,14 @@ impl LibsqlStorage {
             if anchors.is_empty() {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "VeracityWrite anchors map is empty (gates no node)".to_string(),
                 });
             }
             if !anchors.contains_key(&expect.node_id) {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "VeracityWrite anchors map omits the gated node_id (its veracity would be ungated / silently grafted away)".to_string(),
                 });
             }
@@ -319,6 +332,7 @@ impl LibsqlStorage {
             if !cs.evict_file_paths.is_empty() {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "VeracityWrite batch carries evict_file_paths (unanchored destructive close has no place in a veracity CAS)".to_string(),
                 });
             }
@@ -385,6 +399,7 @@ impl LibsqlStorage {
         {
             return Err(LibsqlError::CasDrift {
                 id: expect.node_id,
+                cause: CasDriftCause::MalformedIntent,
                 detail: "changeset does not contain the CAS-expected node".to_string(),
             });
         }
@@ -605,7 +620,7 @@ pub(crate) fn is_gdd_working_band(s: Snapshot) -> bool {
 /// the same items. [`WindowBound`] is here for the same reason its siblings
 /// are — the bound label is asserted against BOTH backends, so an adapter-local
 /// spelling would be a second source for one contract.
-pub(crate) use hylla_storage::{ClobberRemedy, REMEDY_MARKER, error::WindowBound};
+pub(crate) use hylla_storage::{CasDriftCause, ClobberRemedy, REMEDY_MARKER, error::WindowBound};
 
 /// Rejects LOUD when `offender` names a LIVE GDD working row that a COMMITTED
 /// write would destroy. Two shapes reach it: an existing working OPEN row a
@@ -632,6 +647,7 @@ fn reject_working_clobber(
     if is_gdd_working_band(Snapshot::new(offender)) {
         return Err(LibsqlError::CasDrift {
             id: crate::reads::parse_node_id(id_raw)?,
+            cause: CasDriftCause::WorkingBandClobber { remedy },
             detail: format!(
                 "{kind} would close a LIVE GDD working open row ({end} {offender}) into the \
                  committed band — a committed apply must not clobber an in-flight edit \
@@ -659,6 +675,7 @@ fn reject_working_frontier(
     if is_gdd_working_band(Snapshot::new(edge_start)) {
         return Err(LibsqlError::CasDrift {
             id: crate::reads::parse_node_id(id_raw)?,
+            cause: CasDriftCause::FrontierMidEdit { remedy },
             detail: format!(
                 "the grounding frontier is mid-edit: a live contains edge sits in a GDD working \
                  band ({} {edge_start}), so no committed grounding claim can be made \
@@ -800,6 +817,7 @@ fn reject_structural_pre_closed_working_end(cs: &ChangeSet) -> Result<(), Libsql
     {
         return Err(LibsqlError::CasDrift {
             id: n.core.id.clone(),
+            cause: CasDriftCause::WorkingBandAuthority,
             detail: format!(
                 "Structural CAS carries a caller NODE closed into a GDD working band \
                  ({} {}) — a working-band close is minted only by the coordinator's \
@@ -836,6 +854,7 @@ fn reject_corpus_scope_working_band(cs: &ChangeSet) -> Result<(), LibsqlError> {
     if let Some(n) = offender {
         return Err(LibsqlError::CasDrift {
             id: n.core.id.clone(),
+            cause: CasDriftCause::WorkingBandAuthority,
             detail: "Structural CAS mints a GDD working-band node at non-artifact (corpus) scope \
                      — working bands are artifact-keyed (a session pins one ArtifactRef); a corpus \
                      working write has no session band and strands reconcile residue"
@@ -914,6 +933,7 @@ async fn reject_structural_working_band_authority(
             if is_gdd_working_band(snap) && snap.band() != session_band {
                 return Err(LibsqlError::CasDrift {
                     id: n.core.id.clone(),
+                    cause: CasDriftCause::WorkingBandAuthority,
                     detail: format!(
                         "Structural CAS mints working-band node {id} at band {band}, but the \
                          artifact session band is max(head_committed_band {head}, 1) = \
@@ -939,6 +959,7 @@ async fn reject_structural_working_band_authority(
             if !is_gdd_working_band(snap) && snap.band() > session_band {
                 return Err(LibsqlError::CasDrift {
                     id: n.core.id.clone(),
+                    cause: CasDriftCause::WorkingBandAuthority,
                     detail: format!(
                         "Structural CAS batch carries a working mint AND a committed node {id} at \
                          band {band} above the session base max(head {head}, 1) = {session_band} \
@@ -959,6 +980,7 @@ async fn reject_structural_working_band_authority(
             if !is_gdd_working_band(snap) && snap.band() > session_band {
                 return Err(LibsqlError::CasDrift {
                     id: e.from.clone(),
+                    cause: CasDriftCause::WorkingBandAuthority,
                     detail: format!(
                         "Structural CAS batch carries a working mint AND a committed edge \
                          {from}->{to} at band {band} above the session base max(head {head}, 1) = \
@@ -1061,6 +1083,7 @@ fn reject_non_advancing_veracity(
         let Some(node) = cs.nodes.iter().find(|n| &n.core.id == id) else {
             return Err(LibsqlError::CasDrift {
                 id: id.clone(),
+                cause: CasDriftCause::MalformedIntent,
                 detail: "veracity anchor names a node absent from the batch".to_string(),
             });
         };
@@ -1072,12 +1095,14 @@ fn reject_non_advancing_veracity(
         if node.version.version_end.is_some() {
             return Err(LibsqlError::CasDrift {
                 id: id.clone(),
+                cause: CasDriftCause::MalformedIntent,
                 detail: "veracity write batch row is closed (version_end set) but must land open at HEAD".to_string(),
             });
         }
         if node.version.version_start <= anchor.expected_version_start {
             return Err(LibsqlError::CasDrift {
                 id: id.clone(),
+                cause: CasDriftCause::MalformedIntent,
                 detail: format!(
                     "veracity write must advance version_start past {} but batch row is {} \
                      (same-version in-place write / competing writer)",
@@ -1104,24 +1129,27 @@ fn validate_enrichment_submit_batch(
     expected_content_fingerprint: &hylla_model::HashHex,
     expected_prior_enrichment: Option<&Enrichment>,
 ) -> Result<(), LibsqlError> {
-    let drift = |detail: &str| LibsqlError::CasDrift {
+    let malformed = |detail: &str| LibsqlError::CasDrift {
         id: gated_id.clone(),
+        cause: CasDriftCause::MalformedIntent,
         detail: detail.to_string(),
     };
     // Artifact-only: containment children and the enrichment frontier are an
     // artifact concept; a corpus-scoped submit has no `contains` frontier to
     // ground against and would gate nothing.
     if !matches!(cs.scope, Scope::Artifact(_)) {
-        return Err(drift("EnrichmentSubmit requires an artifact-scoped batch"));
+        return Err(malformed(
+            "EnrichmentSubmit requires an artifact-scoped batch",
+        ));
     }
     if !cs.evict_file_paths.is_empty() {
-        return Err(drift("EnrichmentSubmit batch carries evict_file_paths"));
+        return Err(malformed("EnrichmentSubmit batch carries evict_file_paths"));
     }
     if !cs.edges.is_empty() {
-        return Err(drift("EnrichmentSubmit batch carries edges"));
+        return Err(malformed("EnrichmentSubmit batch carries edges"));
     }
     if cs.nodes.len() != 1 || cs.nodes[0].core.id != *gated_id {
-        return Err(drift(
+        return Err(malformed(
             "EnrichmentSubmit batch must contain exactly the one CAS-target node",
         ));
     }
@@ -1149,30 +1177,30 @@ fn validate_enrichment_submit_batch(
         )?;
     }
     if target.version.version_end.is_some() {
-        return Err(drift(
+        return Err(malformed(
             "EnrichmentSubmit target payload must be an open window",
         ));
     }
     // In-place by construction: an enrichment submit never advances lineage, so
     // a payload at any other `version_start` is a mis-routed structural write.
     if target.version.version_start != expected_version_start {
-        return Err(drift(
+        return Err(malformed(
             "EnrichmentSubmit target payload must write in place at expect.expected_version_start",
         ));
     }
     if target.core.content_fingerprint() != *expected_content_fingerprint {
-        return Err(drift(
+        return Err(malformed(
             "EnrichmentSubmit target payload content_fingerprint does not match the expected anchor",
         ));
     }
 
     let Some(enrichment) = target.enrichment.as_ref() else {
-        return Err(drift(
+        return Err(malformed(
             "EnrichmentSubmit target must carry the submitted enrichment",
         ));
     };
     if enrichment.status != EnrichmentStatus::Enriched {
-        return Err(drift(
+        return Err(malformed(
             "EnrichmentSubmit target enrichment must have status Enriched",
         ));
     }
@@ -1180,18 +1208,18 @@ fn validate_enrichment_submit_batch(
     // declare itself stale — accepting `review_due` would immediately re-queue the
     // node the submit just satisfied.
     if enrichment.review_due {
-        return Err(drift(
+        return Err(malformed(
             "EnrichmentSubmit target enrichment must not be review_due",
         ));
     }
     let prior_pass = expected_prior_enrichment.map_or(0, |prior| prior.review_pass);
     let Some(expected_pass) = prior_pass.checked_add(1) else {
-        return Err(drift(
+        return Err(malformed(
             "EnrichmentSubmit review_pass would overflow past the prior pass",
         ));
     };
     if enrichment.review_pass != expected_pass {
-        return Err(drift(
+        return Err(malformed(
             "EnrichmentSubmit review_pass must be exactly one past the expected prior pass",
         ));
     }
@@ -1208,30 +1236,31 @@ fn validate_concept_mutation_batch(
     anchors: &BTreeMap<NodeId, hylla_storage::traits::ConceptMutationAnchor>,
     retirements: &BTreeSet<NodeId>,
 ) -> Result<(), LibsqlError> {
-    let drift = |id: NodeId, detail: &str| LibsqlError::CasDrift {
+    let malformed = |id: NodeId, detail: &str| LibsqlError::CasDrift {
         id,
+        cause: CasDriftCause::MalformedIntent,
         detail: detail.to_string(),
     };
     if anchors.is_empty() {
-        return Err(drift(
+        return Err(malformed(
             gated_id.clone(),
             "ConceptMutation anchors map is empty",
         ));
     }
     if !anchors.contains_key(gated_id) {
-        return Err(drift(
+        return Err(malformed(
             gated_id.clone(),
             "ConceptMutation anchors map omits the gated node_id",
         ));
     }
     if let Some(id) = retirements.iter().find(|id| !anchors.contains_key(*id)) {
-        return Err(drift(
+        return Err(malformed(
             id.clone(),
             "ConceptMutation retirement is not an anchored exact concept",
         ));
     }
     if !cs.evict_file_paths.is_empty() {
-        return Err(drift(
+        return Err(malformed(
             gated_id.clone(),
             "ConceptMutation batch carries evict_file_paths",
         ));
@@ -1245,7 +1274,7 @@ fn validate_concept_mutation_batch(
             }))
             .find(|snapshot| is_gdd_working_band(*snapshot));
     if let Some(snapshot) = working_offender {
-        return Err(drift(
+        return Err(malformed(
             gated_id.clone(),
             &format!(
                 "ConceptMutation batch carries GDD working-band snapshot {}",
@@ -1254,19 +1283,22 @@ fn validate_concept_mutation_batch(
         ));
     }
     if cs.nodes.is_empty() && cs.edges.is_empty() {
-        return Err(drift(gated_id.clone(), "ConceptMutation batch is empty"));
+        return Err(malformed(
+            gated_id.clone(),
+            "ConceptMutation batch is empty",
+        ));
     }
 
     match &cs.scope {
         Scope::Artifact(_) => {
             if !retirements.is_empty() {
-                return Err(drift(
+                return Err(malformed(
                     gated_id.clone(),
                     "artifact-scoped ConceptMutation cannot retire corpus concepts",
                 ));
             }
             if !cs.nodes.is_empty() {
-                return Err(drift(
+                return Err(malformed(
                     gated_id.clone(),
                     "artifact-scoped ConceptMutation must be edge-only",
                 ));
@@ -1275,13 +1307,13 @@ fn validate_concept_mutation_batch(
                 if edge.edge_family != EdgeFamily::DependsOn
                     || edge.relation_kind.as_deref() != Some("expresses")
                 {
-                    return Err(drift(
+                    return Err(malformed(
                         edge.from.clone(),
                         "artifact-scoped ConceptMutation may carry only depends_on/expresses edges",
                     ));
                 }
                 if !anchors.contains_key(&edge.to) {
-                    return Err(drift(
+                    return Err(malformed(
                         edge.to.clone(),
                         "expresses edge targets an unanchored exact concept",
                     ));
@@ -1295,7 +1327,7 @@ fn validate_concept_mutation_batch(
                     if let Some(first) = alias_owners.insert(alias.clone(), target.clone())
                         && first != *target
                     {
-                        return Err(drift(
+                        return Err(malformed(
                             alias.clone(),
                             "one expected live alias appears under multiple anchored targets",
                         ));
@@ -1312,13 +1344,13 @@ fn validate_concept_mutation_batch(
                         .iter()
                         .any(|target| node.core.content.as_deref() == Some(target.as_str()))
                 {
-                    return Err(drift(
+                    return Err(malformed(
                         node.core.id.clone(),
                         "open concept alias cannot target a concept retiring in the same mutation",
                     ));
                 }
                 if !retired && !expected_alias {
-                    return Err(drift(
+                    return Err(malformed(
                         node.core.id.clone(),
                         "corpus ConceptMutation carries an unanchored concept/alias node",
                     ));
@@ -1329,7 +1361,7 @@ fn validate_concept_mutation_batch(
                     let replaces_with_alias = node.core.kind.as_str() == "concept.ConceptAlias"
                         && node.version.version_end.is_none();
                     if !closes_concept && !replaces_with_alias {
-                        return Err(drift(
+                        return Err(malformed(
                             node.core.id.clone(),
                             "retirement row must close concept.Concept or replace it with an open concept.ConceptAlias",
                         ));
@@ -1339,14 +1371,14 @@ fn validate_concept_mutation_batch(
                             .get(&node.core.id)
                             .expect("retirement subset was validated");
                         if node.version.version_start <= anchor.expected_version_start {
-                            return Err(drift(
+                            return Err(malformed(
                                 node.core.id.clone(),
                                 "canonical-to-alias replacement must advance version_start past the concept anchor",
                             ));
                         }
                     }
                 } else if node.core.kind.as_str() != "concept.ConceptAlias" {
-                    return Err(drift(
+                    return Err(malformed(
                         node.core.id.clone(),
                         "expected alias mutation must carry concept.ConceptAlias",
                     ));
@@ -1354,7 +1386,7 @@ fn validate_concept_mutation_batch(
             }
             for retirement in retirements {
                 if !cs.nodes.iter().any(|node| &node.core.id == retirement) {
-                    return Err(drift(
+                    return Err(malformed(
                         retirement.clone(),
                         "ConceptMutation retirement has no matching corpus node mutation",
                     ));
@@ -1379,7 +1411,7 @@ fn validate_concept_mutation_batch(
                     .iter()
                     .find(|alias| !batch_alias_nodes.contains(*alias))
                 {
-                    return Err(drift(
+                    return Err(malformed(
                         unpaired.clone(),
                         "retiring a concept requires a paired mutation for every expected live alias",
                     ));
@@ -1389,7 +1421,7 @@ fn validate_concept_mutation_batch(
                 if edge.edge_family != EdgeFamily::DependsOn
                     || edge.relation_kind.as_deref() != Some("alias-of")
                 {
-                    return Err(drift(
+                    return Err(malformed(
                         edge.from.clone(),
                         "corpus ConceptMutation may carry only depends_on/alias-of edges",
                     ));
@@ -1398,13 +1430,13 @@ fn validate_concept_mutation_batch(
                     || !batch_alias_nodes.contains(&edge.from)
                     || !anchors.contains_key(&edge.to)
                 {
-                    return Err(drift(
+                    return Err(malformed(
                         edge.from.clone(),
                         "alias-of edge endpoints are outside the anchored concept/alias inventory or lack a paired alias node",
                     ));
                 }
                 if edge.version.version_end.is_none() && retirements.contains(&edge.to) {
-                    return Err(drift(
+                    return Err(malformed(
                         edge.from.clone(),
                         "open alias-of edge cannot target a concept retiring in the same mutation",
                     ));
@@ -2298,6 +2330,7 @@ async fn reject_existing_edges_from(
     let version_end: Option<i64> = row.get(4)?;
     Err(LibsqlError::CasDrift {
         id: expect.node_id.clone(),
+        cause: CasDriftCause::AnchorDrift,
         detail: format!(
             "InitializeContent expected no edge sourced at the created node but found {} -> {to_id} family={edge_family} relation={} window=[{version_start}, {})",
             expect.node_id.as_str(),
@@ -2386,6 +2419,7 @@ async fn cas_gate(
                     if open_row.is_some() {
                         return Err(LibsqlError::CasDrift {
                             id: expect.node_id.clone(),
+                            cause: CasDriftCause::CorruptHistory,
                             detail: "multiple open rows for identity (corrupt version lineage)"
                                 .to_string(),
                         });
@@ -2398,6 +2432,7 @@ async fn cas_gate(
                 if physical_rows != 0 {
                     return Err(LibsqlError::CasDrift {
                         id: expect.node_id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
                         detail: format!(
                             "InitializeContent expected physical absence but found {physical_rows} physical row(s), including closed history"
                         ),
@@ -2415,6 +2450,7 @@ async fn cas_gate(
             let Some((version_start, content)) = open_row else {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::TargetAbsent,
                     detail: "InitializeContent expected a blank open row but found only closed history or physical absence"
                         .to_string(),
                 });
@@ -2429,6 +2465,7 @@ async fn cas_gate(
             if version_start != expect.expected_version_start.value() {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::AnchorDrift,
                     detail: format!(
                         "blank open row version_start expected {} but is {} (lineage drift / ABA)",
                         expect.expected_version_start.value(),
@@ -2442,6 +2479,7 @@ async fn cas_gate(
             {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::AnchorDrift,
                     detail: "open row already has non-blank content".to_string(),
                 });
             }
@@ -2468,6 +2506,7 @@ async fn cas_gate(
             if row.version_start != expect.expected_version_start.value() {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::AnchorDrift,
                     detail: format!(
                         "version_start expected {} but open row is {} (concurrent write / ABA)",
                         expect.expected_version_start.value(),
@@ -2478,6 +2517,7 @@ async fn cas_gate(
             let Some(json) = row.locator_json else {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail:
                         "open row has no locator (not byte-addressable) to anchor a CAS against"
                             .to_string(),
@@ -2487,6 +2527,7 @@ async fn cas_gate(
             if locator.region_hash != *expected_region_hash {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::AnchorDrift,
                     detail: format!(
                         "region_hash expected {} but open row is {} (concurrent edit to this node)",
                         expected_region_hash.as_str(),
@@ -2521,6 +2562,7 @@ async fn cas_gate(
                 if row.version_start != anchor.expected_version_start.value() {
                     return Err(LibsqlError::CasDrift {
                         id: id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
                         detail: format!(
                             "version_start expected {} but open row is {} (concurrent write / ABA)",
                             anchor.expected_version_start.value(),
@@ -2546,6 +2588,7 @@ async fn cas_gate(
                 if open_hash != anchor.expected_content_hash {
                     return Err(LibsqlError::CasDrift {
                         id: id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
                         detail: format!(
                             "content_hash expected {} but open row is {} (concurrent in-place content re-apply)",
                             anchor.expected_content_hash.as_str(),
@@ -2591,6 +2634,7 @@ async fn cas_gate(
                 if row.kind != "concept.Concept" {
                     return Err(LibsqlError::CasDrift {
                         id: id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
                         detail: format!(
                             "exact concept target has live kind {}, expected concept.Concept",
                             row.kind
@@ -2600,6 +2644,7 @@ async fn cas_gate(
                 if row.version_start != anchor.expected_version_start.value() {
                     return Err(LibsqlError::CasDrift {
                         id: id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
                         detail: format!(
                             "concept version_start expected {} but open row is {}",
                             anchor.expected_version_start.value(),
@@ -2611,6 +2656,7 @@ async fn cas_gate(
                 if actual_aliases != anchor.expected_aliases {
                     return Err(LibsqlError::CasDrift {
                         id: id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
                         detail: format!(
                             "live alias inventory drifted: expected {:?}, actual {:?}",
                             anchor.expected_aliases, actual_aliases
@@ -2623,6 +2669,7 @@ async fn cas_gate(
                 if let Some(member) = first_live_expresses_member(tx, id).await? {
                     return Err(LibsqlError::CasDrift {
                         id: id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
                         detail: format!(
                             "cannot retire concept with live expresses membership from {member}"
                         ),
@@ -2651,6 +2698,7 @@ async fn cas_gate(
             if row.version_start != expect.expected_version_start.value() {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::AnchorDrift,
                     detail: format!(
                         "version_start expected {} but open row is {} (concurrent write / ABA)",
                         expect.expected_version_start.value(),
@@ -2662,6 +2710,7 @@ async fn cas_gate(
             if open_hash != *expected_content_fingerprint {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::AnchorDrift,
                     detail: format!(
                         "content_hash expected {} but open row is {} (concurrent in-place content re-apply)",
                         expected_content_fingerprint.as_str(),
@@ -2677,6 +2726,7 @@ async fn cas_gate(
             if row.enrichment()? != *expected_prior_enrichment {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::AnchorDrift,
                     detail: "prior enrichment drifted (a competing summary submit landed first)"
                         .to_string(),
                 });
@@ -2710,6 +2760,7 @@ async fn cas_gate(
                     // this detail can reach an agent-facing boundary.
                     return Err(LibsqlError::CasDrift {
                         id: expect.node_id.clone(),
+                        cause: CasDriftCause::CorruptHistory,
                         detail: "duplicate live contains child identity in containment frontier (corrupt edge lineage)".to_string(),
                     });
                 }
@@ -2724,6 +2775,7 @@ async fn cas_gate(
                 let removed = anchored.difference(&live_ref).count();
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
+                    cause: CasDriftCause::AnchorDrift,
                     detail: format!(
                         "containment child set drifted: {} anchored, {} live, {added} unanchored live child(ren), {removed} anchored child(ren) absent",
                         anchored.len(),
@@ -2745,6 +2797,7 @@ async fn cas_gate(
                 if child.version_start != anchor.expected_version_start.value() {
                     return Err(LibsqlError::CasDrift {
                         id: child_id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
                         detail: format!(
                             "child version_start expected {} but open row is {} (child re-ingested since grounding)",
                             anchor.expected_version_start.value(),
@@ -2756,6 +2809,7 @@ async fn cas_gate(
                 if child_hash != anchor.expected_content_hash {
                     return Err(LibsqlError::CasDrift {
                         id: child_id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
                         detail: format!(
                             "child content_hash expected {} but open row is {} (in-place child rewrite since grounding)",
                             anchor.expected_content_hash.as_str(),
@@ -2766,6 +2820,7 @@ async fn cas_gate(
                 if child.enrichment()? != anchor.expected_prior_enrichment {
                     return Err(LibsqlError::CasDrift {
                         id: child_id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
                         detail: "child enrichment drifted (the summary was grounded in a superseded child summary)"
                             .to_string(),
                     });
@@ -2815,14 +2870,25 @@ async fn validate_alias_transitions(
     batch_nodes: &[Node],
     batch_edges: &[Edge],
 ) -> Result<(), LibsqlError> {
-    let drift = |id: NodeId, detail: String| LibsqlError::CasDrift { id, detail };
+    // The request alone decides a `malformed` refusal; `drifted` is reserved
+    // for a check that read live state the caller's view no longer matches.
+    let malformed = |id: NodeId, detail: String| LibsqlError::CasDrift {
+        id,
+        cause: CasDriftCause::MalformedIntent,
+        detail,
+    };
+    let drifted = |id: NodeId, detail: String| LibsqlError::CasDrift {
+        id,
+        cause: CasDriftCause::AnchorDrift,
+        detail,
+    };
     let mut old_targets = BTreeMap::<NodeId, NodeId>::new();
     for (target, anchor) in anchors {
         for alias in &anchor.expected_aliases {
             if let Some(first) = old_targets.insert(alias.clone(), target.clone())
                 && first != *target
             {
-                return Err(drift(
+                return Err(malformed(
                     alias.clone(),
                     "one expected live alias appears under multiple anchored targets".to_string(),
                 ));
@@ -2840,19 +2906,19 @@ async fn validate_alias_transitions(
                 .keys()
                 .find(|candidate| candidate.as_str() == content)
         }) else {
-            return Err(drift(
+            return Err(malformed(
                 source.clone(),
                 "concept.ConceptAlias content must equal one exact anchored target id".to_string(),
             ));
         };
         if source == target {
-            return Err(drift(
+            return Err(malformed(
                 source.clone(),
                 "concept.ConceptAlias cannot target itself".to_string(),
             ));
         }
         if node.version.version_end.is_none() && retirements.contains(target) {
-            return Err(drift(
+            return Err(malformed(
                 source.clone(),
                 "open concept alias cannot target a concept retiring in the same mutation"
                     .to_string(),
@@ -2873,24 +2939,25 @@ async fn validate_alias_transitions(
                 .get(source)
                 .expect("retirement subset was validated");
             if node.version.version_start <= anchor.expected_version_start {
-                return Err(drift(
+                return Err(malformed(
                     source.clone(),
                     "canonical-to-alias replacement must advance version_start past the concept anchor"
                         .to_string(),
                 ));
             }
-            if !live.is_empty() || !closed_batch.is_empty() {
-                return Err(drift(
-                    source.clone(),
-                    "canonical-to-alias replacement cannot carry or inherit an old alias projection"
-                        .to_string(),
-                ));
+            const NO_OLD_PROJECTION: &str =
+                "canonical-to-alias replacement cannot carry or inherit an old alias projection";
+            if !closed_batch.is_empty() {
+                return Err(malformed(source.clone(), NO_OLD_PROJECTION.to_string()));
+            }
+            if !live.is_empty() {
+                return Err(drifted(source.clone(), NO_OLD_PROJECTION.to_string()));
             }
             if open_batch.len() != 1
                 || open_batch[0].to != *target
                 || open_batch[0].version.version_start != node.version.version_start
             {
-                return Err(drift(
+                return Err(malformed(
                     source.clone(),
                     "canonical-to-alias replacement must open exactly one paired alias-of projection at the replacement version"
                         .to_string(),
@@ -2900,7 +2967,7 @@ async fn validate_alias_transitions(
         }
 
         let Some(old_target) = old_targets.get(source) else {
-            return Err(drift(
+            return Err(malformed(
                 source.clone(),
                 "alias mutation source is absent from the expected live alias inventory"
                     .to_string(),
@@ -2910,7 +2977,7 @@ async fn validate_alias_transitions(
         if current.kind != "concept.ConceptAlias"
             || current.content.as_deref() != Some(old_target.as_str())
         {
-            return Err(drift(
+            return Err(drifted(
                 source.clone(),
                 "live alias node kind/content does not match its expected anchored target"
                     .to_string(),
@@ -2934,7 +3001,7 @@ async fn validate_alias_transitions(
                 })
             });
         if !every_live_closed_once {
-            return Err(drift(
+            return Err(drifted(
                 source.clone(),
                 "alias retarget/close must close every old live alias-of projection exactly once"
                     .to_string(),
@@ -2942,33 +3009,33 @@ async fn validate_alias_transitions(
         }
 
         if let Some(node_end) = node.version.version_end {
-            if node.version.version_start != Snapshot::new(current.version_start)
-                || target != old_target
+            const CLOSE_ONLY: &str = "close-only alias mutation must pair the exact live alias node and every old projection at one close version";
+            if target != old_target
                 || !open_batch.is_empty()
                 || closed_batch
                     .iter()
                     .any(|edge| edge.version.version_end != Some(node_end))
             {
-                return Err(drift(
-                    source.clone(),
-                    "close-only alias mutation must pair the exact live alias node and every old projection at one close version"
-                        .to_string(),
-                ));
+                return Err(malformed(source.clone(), CLOSE_ONLY.to_string()));
             }
-        } else if node.version.version_start <= Snapshot::new(current.version_start)
-            || target == old_target
-            || open_batch.len() != 1
-            || open_batch[0].to != *target
-            || open_batch[0].version.version_start != node.version.version_start
-            || closed_batch
-                .iter()
-                .any(|edge| edge.version.version_end != Some(node.version.version_start))
-        {
-            return Err(drift(
-                source.clone(),
-                "alias retarget must advance the alias node, close every old projection at that version, and open exactly one projection matching node content"
-                    .to_string(),
-            ));
+            if node.version.version_start != Snapshot::new(current.version_start) {
+                return Err(drifted(source.clone(), CLOSE_ONLY.to_string()));
+            }
+        } else {
+            const RETARGET: &str = "alias retarget must advance the alias node, close every old projection at that version, and open exactly one projection matching node content";
+            if target == old_target
+                || open_batch.len() != 1
+                || open_batch[0].to != *target
+                || open_batch[0].version.version_start != node.version.version_start
+                || closed_batch
+                    .iter()
+                    .any(|edge| edge.version.version_end != Some(node.version.version_start))
+            {
+                return Err(malformed(source.clone(), RETARGET.to_string()));
+            }
+            if node.version.version_start <= Snapshot::new(current.version_start) {
+                return Err(drifted(source.clone(), RETARGET.to_string()));
+            }
         }
     }
     Ok(())
@@ -3133,6 +3200,7 @@ async fn open_cas_row(
     let Some(row) = rows.next().await? else {
         return Err(LibsqlError::CasDrift {
             id: node_id.clone(),
+            cause: CasDriftCause::TargetAbsent,
             detail: "no open row for node identity (evicted or never ingested)".to_string(),
         });
     };
@@ -3155,6 +3223,7 @@ async fn open_cas_row(
     if rows.next().await?.is_some() {
         return Err(LibsqlError::CasDrift {
             id: node_id.clone(),
+            cause: CasDriftCause::CorruptHistory,
             detail: "multiple open rows for identity (corrupt version lineage)".to_string(),
         });
     }
@@ -3225,6 +3294,7 @@ async fn reject_closed_window_overlap(
     let prior_end: Option<i64> = row.get(1)?;
     Err(LibsqlError::CasDrift {
         id: node_id.clone(),
+        cause: CasDriftCause::WindowOverlap,
         detail: format!(
             "incoming node window {} overlaps the closed window {}",
             describe_window(new_start, new_end),
@@ -3412,6 +3482,7 @@ async fn reject_closed_edge_window_overlap(
     let prior_end: Option<i64> = row.get(1)?;
     Err(LibsqlError::CasDrift {
         id: edge.from.clone(),
+        cause: CasDriftCause::WindowOverlap,
         detail: format!(
             "incoming edge window {} to {} ({}/{}) overlaps the closed window {}",
             describe_window(new_start, new_end),
@@ -4040,7 +4111,7 @@ mod tests {
         let err = outcome.expect_err("an apply inside a closed window must be refused");
         let id = NodeIdBuilder::new(&artifact()).segment("thing").build();
         assert!(
-            matches!(&err, LibsqlError::CasDrift { id: got, detail }
+            matches!(&err, LibsqlError::CasDrift { id: got, cause: CasDriftCause::WindowOverlap, detail }
                 if *got == id
                     && detail.contains("[3,HEAD)")
                     && detail.contains("[1,5)")),
@@ -4157,7 +4228,7 @@ mod tests {
 
         let err = outcome.expect_err("an edge apply inside a closed window must be refused");
         assert!(
-            matches!(&err, LibsqlError::CasDrift { id: got, detail }
+            matches!(&err, LibsqlError::CasDrift { id: got, cause: CasDriftCause::WindowOverlap, detail }
                 if *got == located_id()
                     && detail.contains("[3,HEAD)")
                     && detail.contains("[1,5)")),
@@ -8190,14 +8261,26 @@ mod tests {
             .await
             .expect("move the containment frontier edge into a live working band");
 
-        let rendered = storage
+        let err = storage
             .apply_cas(
                 enrichment_submit_cs(&parent, submit_enrichment(1, "grounded summary")),
                 enrichment_expectation(&parent, &child, None),
             )
             .await
-            .expect_err("a submit grounded on a live working frontier edge must be rejected")
-            .to_string();
+            .expect_err("a submit grounded on a live working frontier edge must be rejected");
+        assert!(
+            matches!(
+                err,
+                LibsqlError::CasDrift {
+                    cause: CasDriftCause::FrontierMidEdit {
+                        remedy: ClobberRemedy::EnrichmentSubmit
+                    },
+                    ..
+                }
+            ),
+            "a mid-edit frontier is typed apart from a clobber, got {err:?}"
+        );
+        let rendered = err.to_string();
 
         assert!(
             rendered.contains("To proceed:"),
@@ -8528,7 +8611,7 @@ mod tests {
             .await
             .expect_err("a duplicated open child row must be rejected");
         assert!(
-            matches!(&err, LibsqlError::CasDrift { id, detail }
+            matches!(&err, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if *id == child.core.id && detail.contains("multiple open rows")),
             "typed CasDrift naming the corrupt child lineage, got {err:?}"
         );
@@ -8593,7 +8676,7 @@ mod tests {
             .await
             .expect_err("duplicated live containment child must reject");
         assert!(
-            matches!(&err, LibsqlError::CasDrift { id, detail }
+            matches!(&err, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if *id == parent.core.id
                     && detail.contains("duplicate live contains child identity")
                     && !detail.contains(child.core.id.as_str())),

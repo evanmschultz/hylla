@@ -60,14 +60,14 @@ pub fn abandon_ingest_remedy(artifact: &ArtifactRef, candidate: i64) -> String {
 /// Opens the remedy clause that closes a working-clobber refusal's detail.
 ///
 /// ONE definition in the PORT, because three layers read it: the adapter
-/// renders it, the double must render the same vocabulary to stay a faithful
-/// mirror, and the MCP boundary slices the tail off to hand an agent something
-/// actionable. A second spelling anywhere makes the tail-carry silently miss.
+/// renders it into the detail, the double must render the same vocabulary to
+/// stay a faithful mirror, and [`CasDriftCause::remedy_clause`] renders the
+/// same clause from the typed remedy for a boundary that must not carry the
+/// detail itself.
 ///
-/// What follows the marker is closed-enum fixed prose ([`ClobberRemedy`]) plus
-/// a static kind label and an `i64` band snapshot — never a node id, never a
-/// content fingerprint. That is what makes a tail-only carry safe to hand an
-/// agent whose scope gate forbids the head.
+/// What follows the marker is closed-enum fixed prose ([`ClobberRemedy`]) —
+/// never a node id, never a content fingerprint — which is what makes the
+/// clause safe to hand an agent whose scope gate forbids the detail.
 pub const REMEDY_MARKER: &str = "To proceed:";
 
 /// Which window bound a refusal's offending snapshot came from.
@@ -194,6 +194,112 @@ impl std::fmt::Display for ClobberRemedy {
                  abandoned",
             ),
         }
+    }
+}
+
+/// Why a [`StorageError::CasDrift`] refused its write.
+///
+/// One variant, many causes: the refusals share zero-write semantics, but a
+/// caller — and a user-declared workflow routing on the outcome — must tell
+/// them apart without reading prose. Each cause answers "what would change the
+/// outcome": a fresh read, a different request, the GDD session resolving, or
+/// nothing short of repairing stored state.
+///
+/// Matched exhaustively by design; a new cause is a compile error at every
+/// branching caller rather than a silent fall-through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CasDriftCause {
+    /// Live state read inside the write transaction no longer matches what the
+    /// caller anchored (version, region/content hash, prior enrichment, alias
+    /// inventory, containment frontier, a row appearing where absence was
+    /// expected). A fresh read and a rebuilt request may land.
+    AnchorDrift,
+    /// The anchored identity has no open row: evicted, or never written. A
+    /// fresh read shows whether it came back.
+    TargetAbsent,
+    /// The request itself breaks its intent's contract. Resubmitting it
+    /// unchanged fails identically, whatever the live state.
+    MalformedIntent,
+    /// A committed write would close a LIVE GDD working row into the committed
+    /// band. Stays refused until the session promotes or is abandoned.
+    WorkingBandClobber {
+        /// What the refused writer can do next.
+        remedy: ClobberRemedy,
+    },
+    /// A grounding frontier carries a live GDD working `contains` edge, so no
+    /// committed grounding claim can be made about it yet.
+    FrontierMidEdit {
+        /// What the refused writer can do next.
+        remedy: ClobberRemedy,
+    },
+    /// A working-band row the request writes is not one a GDD session owns:
+    /// corpus scope, a band other than the session band, a caller-stamped
+    /// working close, or a working mint sharing its batch with head-advancing
+    /// committed rows.
+    WorkingBandAuthority,
+    /// An incoming window overlaps an already-closed window of the same
+    /// identity; two windows covering one snapshot would break every temporal
+    /// read.
+    WindowOverlap,
+    /// Stored rows violate a storage invariant (duplicate open rows, an
+    /// embedding bounded by no or several node windows, a corrupt close). No
+    /// retry fixes it.
+    CorruptHistory,
+}
+
+impl CasDriftCause {
+    /// Every cause, remedy-bearing ones at one representative remedy — the
+    /// vocabulary a test ranges over instead of re-listing it.
+    pub const ALL: [Self; 8] = [
+        Self::AnchorDrift,
+        Self::TargetAbsent,
+        Self::MalformedIntent,
+        Self::WorkingBandClobber {
+            remedy: ClobberRemedy::Ingest,
+        },
+        Self::FrontierMidEdit {
+            remedy: ClobberRemedy::EnrichmentSubmit,
+        },
+        Self::WorkingBandAuthority,
+        Self::WindowOverlap,
+        Self::CorruptHistory,
+    ];
+
+    /// The caller-supplied next step, for the causes that carry one.
+    #[must_use]
+    pub const fn remedy(self) -> Option<ClobberRemedy> {
+        match self {
+            Self::WorkingBandClobber { remedy } | Self::FrontierMidEdit { remedy } => Some(remedy),
+            Self::AnchorDrift
+            | Self::TargetAbsent
+            | Self::MalformedIntent
+            | Self::WorkingBandAuthority
+            | Self::WindowOverlap
+            | Self::CorruptHistory => None,
+        }
+    }
+
+    /// The remedy rendered as the [`REMEDY_MARKER`]-led clause an agent-facing
+    /// boundary may carry: fixed prose only, never a node id or fingerprint.
+    #[must_use]
+    pub fn remedy_clause(self) -> Option<String> {
+        self.remedy()
+            .map(|remedy| format!("{REMEDY_MARKER} {remedy}."))
+    }
+}
+
+impl std::fmt::Display for CasDriftCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::AnchorDrift => "anchor-drift",
+            Self::TargetAbsent => "target-absent",
+            Self::MalformedIntent => "malformed-intent",
+            Self::WorkingBandClobber { .. } => "working-band-clobber",
+            Self::FrontierMidEdit { .. } => "frontier-mid-edit",
+            Self::WorkingBandAuthority => "working-band-authority",
+            Self::WindowOverlap => "window-overlap",
+            Self::CorruptHistory => "corrupt-history",
+        })
     }
 }
 
@@ -436,18 +542,19 @@ pub enum StorageError {
     #[error("changeset failed validation, no writes performed: {0}")]
     Validation(#[from] hylla_model::ChangeSetError),
 
-    /// `apply_cas` found the target node's open row no longer matches its
-    /// [`crate::CasExpectation`] (SPEC §6.7.6.2): it was concurrently mutated,
-    /// evicted, or returned to a prior content value (ABA, caught by
-    /// `version_start`) between the GDD file-edit resolve and the graph-leg
-    /// write. A LOUD failure with zero writes — never a silent no-op that
-    /// would leave the landed file edit orphaned from its graph projection.
-    #[error("CAS drift on node {id}: {detail}")]
+    /// A guarded or invariant-checked write was refused with zero writes: the
+    /// `apply_cas` compare-and-set predicate failed (concurrent mutation,
+    /// eviction, ABA caught by `version_start`), or a write — CAS or plain —
+    /// would break a window, working-band or stored-history invariant. Never a
+    /// silent no-op that would leave a landed file edit orphaned from its
+    /// graph projection.
+    #[error("CAS refusal on node {id} ({cause}): {detail}")]
     CasDrift {
-        /// The node whose open row failed the compare-and-set.
+        /// The node (or edge `from`) the refusal names.
         id: NodeId,
-        /// Which field drifted (version_start / region_hash / no open row),
-        /// for diagnostics — callers branch on the VARIANT, never this text.
+        /// Why the write was refused — the field callers branch on.
+        cause: CasDriftCause,
+        /// Human diagnostics only; never parsed.
         detail: String,
     },
 
@@ -1190,8 +1297,8 @@ mod tests {
 
     /// The clobber vocabulary is a wire contract in practice: an adapter renders
     /// it, the double mirrors it, the shared contract suite asserts it against
-    /// both, and the MCP boundary SLICES the tail off at the marker to hand an
-    /// agent something actionable.
+    /// both, and the MCP boundary renders the typed cause's remedy clause to
+    /// hand an agent something actionable.
     ///
     /// Downstream readers DO hold the port to a spelling, unevenly, which is
     /// why the bytes are pinned here rather than left to them.
@@ -1202,8 +1309,7 @@ mod tests {
     /// asserted verbatim by hylla-cli and hylla-mcp over details their own
     /// fixtures build, which pins the spelling but not the producer;
     /// [`ClobberRemedy::GddSession`] is pinned NOWHERE but here. So a reworded
-    /// arm must be a deliberate edit to this test, never a silent drift that
-    /// leaves the tail-carry cutting at a marker nobody emits.
+    /// arm must be a deliberate edit to this test, never a silent drift.
     ///
     /// Ranges over [`ClobberRemedy::ALL`] and [`WindowBound::ALL`] through a
     /// total match: a new variant must SUPPLY its spelling here to compile, so
@@ -1264,6 +1370,64 @@ mod tests {
             seen.push(rendered);
         }
         assert_eq!(seen.len(), ClobberRemedy::ALL.len());
+    }
+
+    /// The cause is the branch point, so it must survive rendering: a caller
+    /// reading only the message still learns which refusal it hit, and the
+    /// remedy an agent is handed comes from the typed field, never the detail.
+    #[test]
+    fn cas_drift_renders_its_cause_and_exposes_the_remedy_typed() {
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let id = NodeIdBuilder::new(&artifact).segment("f").build();
+        let err = StorageError::CasDrift {
+            id: id.clone(),
+            cause: CasDriftCause::WindowOverlap,
+            detail: "incoming node window [3,HEAD) overlaps the closed window [1,5)".into(),
+        };
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "CAS refusal on node {id} (window-overlap): incoming node window [3,HEAD) \
+                 overlaps the closed window [1,5)"
+            )
+        );
+        for cause in CasDriftCause::ALL {
+            let expected = match cause {
+                CasDriftCause::WorkingBandClobber { remedy }
+                | CasDriftCause::FrontierMidEdit { remedy } => Some(remedy),
+                CasDriftCause::AnchorDrift
+                | CasDriftCause::TargetAbsent
+                | CasDriftCause::MalformedIntent
+                | CasDriftCause::WorkingBandAuthority
+                | CasDriftCause::WindowOverlap
+                | CasDriftCause::CorruptHistory => None,
+            };
+            assert_eq!(cause.remedy(), expected, "{cause:?}");
+        }
+        assert_eq!(
+            CasDriftCause::FrontierMidEdit {
+                remedy: ClobberRemedy::EnrichmentSubmit
+            }
+            .remedy_clause()
+            .as_deref(),
+            Some(
+                "To proceed: re-request enrichment context once the GDD session has promoted, \
+                 then resubmit against the fresh anchors."
+            )
+        );
+        assert_eq!(CasDriftCause::AnchorDrift.remedy_clause(), None);
+    }
+
+    /// Two causes rendering one tag would collapse the distinction a log reader
+    /// or a declared workflow routes on.
+    #[test]
+    fn every_cas_drift_cause_renders_a_distinct_tag() {
+        let mut seen: Vec<String> = Vec::new();
+        for cause in CasDriftCause::ALL {
+            let tag = cause.to_string();
+            assert!(!seen.contains(&tag), "{cause:?} reuses tag {tag}");
+            seen.push(tag);
+        }
     }
 
     #[test]

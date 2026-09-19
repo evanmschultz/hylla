@@ -15,7 +15,7 @@ use hylla_model::{
     NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
 };
 use hylla_storage::traits::{InitializeContentExpected, VeracityAnchor};
-use hylla_storage::{CasExpectation, CasIntent, Storage, StorageError};
+use hylla_storage::{CasDriftCause, CasExpectation, CasIntent, Storage, StorageError};
 use hylla_storage_libsql::{LibsqlStorage, WriteContention};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -462,11 +462,13 @@ impl<S: Storage> WorkGraph<S> {
             .await;
         match claimed {
             Ok(_) => {}
-            // Only a row the gate found makes this AlreadyExists; any other drift
-            // is a malformed batch and surfaces as itself.
-            Err(StorageError::CasDrift { id: drifted, .. })
-                if drifted == id && self.storage.get_node(&self.scope, &id).await.is_ok() =>
-            {
+            // Only a row the gate found makes this AlreadyExists; any other
+            // refusal surfaces as itself.
+            Err(StorageError::CasDrift {
+                id: drifted,
+                cause: CasDriftCause::AnchorDrift,
+                ..
+            }) if drifted == id && self.storage.get_node(&self.scope, &id).await.is_ok() => {
                 return Err(WorkError::AlreadyExists { id });
             }
             Err(other) => return Err(other.into()),
@@ -556,7 +558,13 @@ impl<S: Storage> WorkGraph<S> {
             .await;
         match landed {
             Ok(_) => {}
-            Err(StorageError::CasDrift { id: drifted, .. }) if drifted == *id => {
+            // Only a lost race is Drift: a moved or vanished row. A malformed
+            // write is our own bug and surfaces as itself.
+            Err(StorageError::CasDrift {
+                id: drifted,
+                cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
+                ..
+            }) if drifted == *id => {
                 return Err(drift());
             }
             Err(other) => return Err(other.into()),

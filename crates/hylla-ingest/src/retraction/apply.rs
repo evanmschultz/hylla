@@ -46,7 +46,7 @@ use hylla_model::{
     NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage::{
-    CasExpectation, CasIntent, ExternalFact, Storage, StorageError, VeracityAnchor,
+    CasDriftCause, CasExpectation, CasIntent, ExternalFact, Storage, StorageError, VeracityAnchor,
 };
 use smol_str::SmolStr;
 use thiserror::Error;
@@ -67,16 +67,6 @@ const RETRACTION_ALGO: &str = "retraction-ingest@0.1.0";
 /// retry (`CAS_BUSY_MAX_ATTEMPTS`): this counts genuine DRIFT rebuilds, that
 /// counts transient `BUSY`/`LOCKED`.
 const MAX_CAS_ATTEMPTS: u32 = 8;
-
-/// The leading clause the adapter's working-band clobber guard holds fixed in
-/// every refusal it raises. Matched as TEXT under protest: `StorageError::CasDrift`
-/// carries no field separating "a concurrent writer advanced the paper" from "the
-/// row moved under a live GDD session", yet the two demand OPPOSITE handling — a
-/// race clears on a re-read, a live session never does. Anchored on this clause
-/// rather than the variable write-path prefix or the caller-supplied `To proceed:`
-/// remedy, so a reworded remedy cannot silently reclassify a standing refusal as
-/// a race and reinstate the retry storm.
-const WORKING_BAND_REFUSAL_CLAUSE: &str = "would close a LIVE GDD working open row";
 
 /// The `veracity` a retraction lifecycle state asserts on the paper node
 /// (INV-217's fixed three-value map over retraction kinds).
@@ -908,7 +898,7 @@ where
 /// advance (DL-51.1), else anchors on `version_start` +
 /// [`NodeCore::content_fingerprint`] and writes forward under
 /// [`CasIntent::VeracityWrite`]. A [`StorageError::CasDrift`] splits two ways: a
-/// working-band refusal ([`WORKING_BAND_REFUSAL_CLAUSE`]) is a live GDD session
+/// working-band refusal ([`CasDriftCause::WorkingBandClobber`]) is a live GDD session
 /// holding the row, so it is recorded ONCE in `working_band_refused` with its
 /// remedy and never re-issued; any other drift is a concurrent writer winning the
 /// race and triggers a bounded RE-READ + re-anchor + re-issue up to
@@ -1003,9 +993,11 @@ where
             // win it. Record once, with the adapter's remedy intact — a retry
             // here burns MAX_CAS_ATTEMPTS re-reads, ends in a remedy-less
             // report entry, and tells the operator nothing they can act on.
-            Err(StorageError::CasDrift { detail, .. })
-                if detail.contains(WORKING_BAND_REFUSAL_CLAUSE) =>
-            {
+            Err(StorageError::CasDrift {
+                cause: CasDriftCause::WorkingBandClobber { .. },
+                detail,
+                ..
+            }) => {
                 report
                     .working_band_refused
                     .push(RetractionWorkingBandRefusal {
@@ -1922,6 +1914,10 @@ mod tests {
         /// `reject_working_clobber` gate exists for. Unlike the two drift modes
         /// this is PERMANENT: no re-read clears it while the session is live.
         WorkingBand,
+        /// The same standing refusal, typed by its cause but worded in prose
+        /// sharing nothing with any producer's sentence — so classification can
+        /// only have come from the typed field.
+        RewordedClobber,
     }
 
     /// A REAL-libsql [`Storage`] decorator that injects a concurrent write into
@@ -2000,6 +1996,9 @@ mod tests {
                         .await?;
                     return Ok(());
                 }
+                DriftMode::RewordedClobber => {
+                    unreachable!("a reworded clobber is answered by apply_cas, never drifted")
+                }
             }
             Storage::apply(
                 self.inner,
@@ -2031,6 +2030,15 @@ mod tests {
             if expect.node_id == self.target {
                 self.cas_calls.fetch_add(1, Ordering::SeqCst);
                 if self.budget.fetch_sub(1, Ordering::SeqCst) > 0 {
+                    if matches!(self.mode, DriftMode::RewordedClobber) {
+                        return Err(StorageError::CasDrift {
+                            id: expect.node_id,
+                            cause: hylla_storage::CasDriftCause::WorkingBandClobber {
+                                remedy: hylla_storage::ClobberRemedy::Ingest,
+                            },
+                            detail: "session holds this row. To proceed: wait".to_string(),
+                        });
+                    }
                     self.drift().await?;
                 }
             }
@@ -2233,6 +2241,40 @@ mod tests {
         let head = head_paper(&store).await;
         assert!(head.version.version_start.is_working());
         assert_eq!(head.core.veracity, None);
+    }
+
+    /// The classification rests on the TYPED cause, never the producer's prose:
+    /// a working-band clobber worded in text sharing no clause with the adapter's
+    /// sentence is still recorded once and never retried. A text match would
+    /// read it as a race and burn the retry budget.
+    #[tokio::test]
+    async fn working_band_refusal_is_classified_by_its_typed_cause_not_its_prose() {
+        let store = seed("10.1/x").await;
+        let injector = DriftInjector::new(
+            &store,
+            Scope::Artifact(artifact()),
+            paper_id(),
+            DriftMode::RewordedClobber,
+            i64::MAX,
+        );
+        let report = apply_retractions(
+            &injector,
+            &[event("10.1/x", RetractionKind::Retracted)],
+            Snapshot::committed(3).unwrap(),
+            1,
+            &artifact(),
+        )
+        .await
+        .expect("run Ok: a refused root never aborts the run");
+
+        assert_eq!(injector.cas_calls(), 1, "a typed refusal was retried");
+        assert_eq!(report.cas_retries, 0);
+        assert!(report.retry_exhausted.is_empty());
+        assert_eq!(report.working_band_refused.len(), 1);
+        assert_eq!(
+            report.working_band_refused[0].detail,
+            "session holds this row. To proceed: wait"
+        );
     }
 
     /// W1 exhaustion: a persistently-drifting paper loses every bounded retry →
