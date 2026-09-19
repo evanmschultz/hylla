@@ -12,16 +12,23 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use hylla_remote_link::handshake::{Mode, PSK_LEN};
-use hylla_remote_link::record::LinkBounds;
+use hylla_remote_link::pacing::KeystrokePolicy;
+use hylla_remote_link::record::{LinkBounds, RecordBuckets};
 use hylla_remote_link::test_responder::InProcessDesktop;
 use tauri::async_runtime::block_on;
 
 /// The endpoint the phone app names (`app/src/mobile/desktopLink.ts` `RPC_PATH`).
 const PATH: &str = "/rpc";
-const BOUNDS: LinkBounds = LinkBounds {
-    max_frame: 2 * 1024 * 1024,
-    handshake_timeout: Duration::from_secs(10),
-};
+/// The probe desktop's declaration; the phone learns every value from the link and ADMIT.
+fn bounds() -> LinkBounds {
+    let buckets = RecordBuckets::new(vec![256, 4096, 16_384]).expect("buckets");
+    LinkBounds {
+        max_frame: 2 * 1024 * 1024,
+        handshake_timeout: Duration::from_secs(10),
+        keystrokes: KeystrokePolicy::from_millis(20, 200, 1000, 256, &buckets).expect("pacing"),
+        buckets,
+    }
+}
 /// Loopback-only probe desktop; the offer is consumed by the one pairing below.
 const PSK: [u8; PSK_LEN] = [0x5a; PSK_LEN];
 
@@ -253,7 +260,7 @@ fn write(out: &Path, name: &str, body: &str) {
 fn faceid_nomatch_keeps_the_link_closed_and_match_opens_it() {
     let d = Declared::from_env();
     let sim = Sim { d: &d };
-    let mut desktop = block_on(InProcessDesktop::start(PATH, BOUNDS, Some(PSK)));
+    let mut desktop = block_on(InProcessDesktop::start(PATH, bounds(), Some(PSK)));
     let link = desktop.link(*desktop.public(), PSK).to_link_string();
     println!("probe desktop {}", desktop.addr());
 

@@ -500,10 +500,19 @@ mod tests {
         let store = Arc::new(MemoryStore::default());
         // `keep`: the link stays open across the lock, so only the gate can stop the frame.
         let (app, webview, _frames) = link_app(store.clone(), lock_with("keep"));
-        let mut desktop = block_on(InProcessDesktop::start(PATH, BOUNDS, Some(PSK)));
+        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
         pair(&webview, &desktop);
         block_on(desktop.next_admitted());
         let locked = json!(LinkCommandError::Locked.to_string());
+        // Both send paths must meet the gate: a keystroke-sized frame is queued on the pacer, a
+        // larger one leaves as bulk.
+        let record_body = declared_bounds().keystrokes.record_body();
+        let paced = b"while locked".to_vec();
+        let bulk = vec![0x5a; record_body + 1];
+        assert!(
+            paced.len() <= record_body,
+            "the locked frame would not be paced"
+        );
 
         // Cold start is locked: no RESUME, and the device key is not even read.
         let reads = store.ops().len();
@@ -524,16 +533,16 @@ mod tests {
         background_and_return(&app);
         assert!(app.state::<PhoneLock>().is_locked());
         assert_eq!(
-            refusal(invoke(
-                &webview,
-                "link_send",
-                InvokeBody::Raw(b"while locked".to_vec())
-            )),
+            refusal(invoke(&webview, "link_send", InvokeBody::Raw(paced))),
+            locked
+        );
+        assert_eq!(
+            refusal(invoke(&webview, "link_send", InvokeBody::Raw(bulk))),
             locked
         );
 
         // The link stayed open, so the next frame the desktop sees is the first one sent after
-        // unlocking: the locked one never arrived.
+        // unlocking: neither locked one arrived, not even as a queued paced record.
         invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock again");
         invoke(
             &webview,
@@ -551,7 +560,7 @@ mod tests {
     fn locking_closes_the_link_and_unlock_resumes_it() {
         let store = Arc::new(MemoryStore::default());
         let (app, webview, _frames) = link_app(store.clone(), shipped_lock());
-        let mut desktop = block_on(InProcessDesktop::start(PATH, BOUNDS, Some(PSK)));
+        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
         pair(&webview, &desktop);
         block_on(desktop.next_admitted());
         invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
