@@ -56,7 +56,7 @@ async fn calls_edge_cross_file_python() {
 #[tokio::test(flavor = "multi_thread")]
 async fn calls_edge_cross_file_typescript() {
     assert_cross_file_call(
-        "typescript-language-server",
+        "tsc",
         "typescript/report.ts",
         "report",
         "typescript/geometry.ts",
@@ -68,7 +68,7 @@ async fn calls_edge_cross_file_typescript() {
 #[tokio::test(flavor = "multi_thread")]
 async fn calls_edge_cross_file_javascript() {
     assert_cross_file_call(
-        "typescript-language-server",
+        "tsc",
         "javascript/report.js",
         "volumeReport",
         "javascript/geometry.js",
