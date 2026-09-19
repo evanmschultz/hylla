@@ -88,6 +88,21 @@ describe("phone: every focusable text field renders >= 16px", () => {
     expect(MAIN).not.toMatch(/maximum-scale|user-scalable/);
   });
 
+  // A zoomable page holds a tap while WebKit waits for a second one; the
+  // first tap on a button can then be spent on that wait and never click.
+  it("taps dispatch at once while pinch zoom stays on", () => {
+    const html = document.documentElement;
+    expect(getComputedStyle(html).touchAction).toBe("manipulation");
+    expect(CSS).not.toMatch(/touch-action:\s*none/);
+  });
+
+  it("control: without the phone sheet taps keep the double-tap wait", () => {
+    style.remove();
+    expect(getComputedStyle(document.documentElement).touchAction).not.toBe(
+      "manipulation",
+    );
+  });
+
   it("is loaded only by the phone entry", () => {
     expect(MAIN).toMatch(/import "\.\/phoneInputs\.css";/);
   });

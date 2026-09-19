@@ -22,17 +22,21 @@ use crate::provenance::Resolved;
 
 /// Shipped definition carrying the ONLY batch numbers in the crate.
 ///
-/// Both bounds are required and independent: the token budget binds on large
-/// items, the item count binds on small ones, so neither subsumes the other and
-/// a token-only planner emits over-long arrays on small chunks. Both values are
-/// the OpenAI embeddings per-request limits measured accept-vs-control and
-/// recorded in `docs/cascades/03-2026-08-10-emb-batch/EB-R1.json`, relayed
-/// unchanged by OpenRouter, which documents neither. Operators on other routes
-/// are expected to edit them.
+/// The three bounds are independent: the token budget binds on large items, the
+/// item count on small ones, and the byte total on text whose true token count
+/// sits below the provider's own figure. Token and item values are the OpenAI
+/// embeddings per-request limits measured accept-vs-control and recorded in
+/// `docs/cascades/03-2026-08-10-emb-batch/EB-R1.json`, relayed unchanged by
+/// OpenRouter, which documents neither. The byte value is four times the token
+/// value: OpenAI enforces its token cap as `sum(utf8_bytes) / 4`, reproduced exactly from a
+/// refused request in `docs/evidence/benchmarks/fd-b3-b4/README.md` (finding 4:
+/// 1,406,064 bytes reported as 351,516 tokens against a true cl100k 299,830).
+/// Operators on other routes are expected to edit them.
 pub const EMBED_BATCH_DEFAULTS_TOML: &str = "\
 [embeddings.batch]
 max_batch_tokens = 300000
 max_batch_items = 2048
+max_batch_bytes = 1200000
 ";
 
 /// Cascade key for the algo-independent token-budget definition.
@@ -117,6 +121,17 @@ mod tests {
             .expect("item bound is part of the definition");
         assert_eq!(items.value, 2048);
         assert_eq!(items.provenance, Provenance::Default);
+    }
+
+    #[test]
+    fn definition_carries_a_byte_bound_matching_the_providers_byte_estimate() {
+        // 300,000 × 4: the provider refuses when summed UTF-8 bytes / 4 exceeds
+        // its 300,000 cap, so this is the largest byte total it accepts.
+        let bytes: Resolved<i64> = definition_cascade()
+            .resolve("embeddings.batch.max_batch_bytes")
+            .expect("byte bound is part of the definition");
+        assert_eq!(bytes.value, 1_200_000);
+        assert_eq!(bytes.provenance, Provenance::Default);
     }
 
     #[test]
@@ -219,5 +234,6 @@ mod tests {
         let rust_only = prod.replace(EMBED_BATCH_DEFAULTS_TOML, "");
         assert!(!rust_only.contains("300000"));
         assert!(!rust_only.contains("2048"));
+        assert!(!rust_only.contains("1200000"));
     }
 }

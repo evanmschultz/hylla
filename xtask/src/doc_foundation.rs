@@ -1,10 +1,10 @@
 //! Gate: the normative docs state the founding ingest model as DL-348 rules it,
 //! credit where it comes from, and carry none of the wording it superseded.
 //!
-//! WHY: HYLLA.md summarizes rulings and a summary loses clauses silently; the
-//! founding model was lost from the docs more than once while every other gate
-//! stayed green. Each clause below is pinned to the record that owns it, so a
-//! rewrite that drops one, or restores a superseded one, fails here by name.
+//! WHY: HYLLA.md summarizes rulings, and a summary loses clauses silently while
+//! every other gate stays green. Each clause below is pinned to the record that
+//! owns it, so a rewrite that drops one, or restores a superseded one, fails
+//! here by name.
 //!
 //! Matching runs on whitespace-collapsed text: a re-wrap of a paragraph must
 //! not read as a deleted clause, and a clause split across lines must match.

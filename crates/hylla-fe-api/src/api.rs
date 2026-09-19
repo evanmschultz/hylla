@@ -989,10 +989,15 @@ mod tests {
 
     /// The FE api a host wires when it HAS a declaration — the shared
     /// `hylla-ingest` fixture runtime, so every fe-api site embeds at one
-    /// declared width with one declared model.
+    /// declared width with one declared model — and the shipped unit
+    /// declaration a seeded settings.db holds, because without one an
+    /// embedding ingest refuses every parser node.
     fn embedding_api(storage: Arc<dyn Storage>) -> LiveFeApi {
         LiveFeApi::new(storage)
             .with_content_embedding(Ok(hylla_ingest::testing::content_embedding_runtime()))
+            .with_language_server_source(Arc::new(FixedServers(
+                hylla_ingest::LanguageServers::default(),
+            )))
     }
 
     /// Persisted vectors, read back through the REAL index rather than a
@@ -3125,6 +3130,7 @@ mod tests {
             storage.clone(),
             Some(hylla_ingest::testing::content_embedding_runtime()),
         )
+        .with_embedding_units(hylla_ingest::testing::shipped_embedding_units())
         .ingest(&repo, artifact.clone(), snapshot)
         .await
         .expect("legacy no-publication ingest finalizes");

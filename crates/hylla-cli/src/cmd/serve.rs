@@ -267,8 +267,11 @@ async fn build_server(
     // `[weights]` config is dead. Fail-loud here (before serving a byte) on any
     // out-of-domain/missing/non-numeric value per weights.rs validation.
     let weights = common::resolve_weights(config_path)?;
-    // Exact unless declared; a malformed declaration refuses before serving.
-    let vector_search = common::resolve_vector_search(config_path)?;
+    // Exact unless declared. Resolved from the cascade the corpus was opened
+    // under, so the served mode and the index the open converged to are one
+    // declaration.
+    let vector_search = hylla_config::resolve_vector_search(&cascade)
+        .context("resolve the search.vector declaration")?;
     // The ONE production settings.db handle, opened ONCE and wired to BOTH
     // surfaces it feeds (below): the trust store (DL-1/DL-10/DL-12) every
     // GDD/edit leg consults before touching disk, AND the orch-only
@@ -282,13 +285,17 @@ async fn build_server(
     hylla_workflow::seed_shipped_defaults(&settings)
         .await
         .context("seed the shipped default workflow definitions and prompts")?;
-    // Unit rules were seeded by `open_settings_db`; eligibility reads whatever
-    // rows the user holds, edits included.
+    // Unit rules were seeded by `open_settings_db`; eligibility and the tier-2
+    // pairing scopes read whatever rows the user holds, edits included.
+    let unit_rules = settings
+        .unit_rules_all()
+        .await
+        .context("load the declared per-language unit rules")?;
+    let pairing_units =
+        hylla_checks::DeclaredUnits::new(unit_rules.clone(), hylla_ingest::router::node_language)
+            .context("hold one unit-rule declaration per language for pairing scopes")?;
     let eligibility = hylla_enrich::DeclaredEligibilityPolicy::new(
-        settings
-            .unit_rules_all()
-            .await
-            .context("load the declared per-language unit rules")?,
+        unit_rules,
         hylla_ingest::router::node_language,
     )
     .context("hold one unit-rule declaration per language")?;
@@ -314,6 +321,7 @@ async fn build_server(
         .with_weights(weights)
         .with_vector_search(vector_search.mode)
         .with_eligibility(eligibility)
+        .with_pairing_units(pairing_units)
         .with_audit(audit)
         .with_work(work)
         .with_workflow_control(RuntimeWorkflowControl(workflow_host))

@@ -12,10 +12,13 @@
 
 mod support;
 
-use hylla_checks::{GraphCheck, LockBalanceCheck, ResourceLeakCheck, SpawnHygieneCheck};
+use hylla_checks::{
+    CheckError, DeclaredUnits, GraphCheck, LockBalanceCheck, ResourceLeakCheck, SpawnHygieneCheck,
+    UnitScopeError,
+};
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, HashHex, Locator, Node, NodeCore,
-    NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
+    NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotWindow, UnitClass, UnitRuleError, UnitRules,
 };
 use hylla_storage::Storage;
 use pretty_assertions::assert_eq;
@@ -23,6 +26,33 @@ use support::TestStore;
 
 fn artifact() -> ArtifactRef {
     ArtifactRef::new("github.com/hylla-io/tier2-fixture", "main").unwrap()
+}
+
+/// The fixture's declaration: every node routes to `rust`, whose kinds are
+/// spelled as the fixture stores them.
+fn units() -> DeclaredUnits {
+    let rules = UnitRules::new(
+        "rust",
+        [
+            ("function_item".to_string(), UnitClass::Unit),
+            ("impl_item".to_string(), UnitClass::Container),
+            ("let_declaration".to_string(), UnitClass::GraphOnly),
+        ],
+    )
+    .expect("distinct kinds");
+    DeclaredUnits::new([rules], |_| Some("rust")).expect("one language")
+}
+
+fn resource_leak() -> ResourceLeakCheck {
+    ResourceLeakCheck::declared(units())
+}
+
+fn lock_balance() -> LockBalanceCheck {
+    LockBalanceCheck::declared(units())
+}
+
+fn spawn_hygiene() -> SpawnHygieneCheck {
+    SpawnHygieneCheck::declared(units())
 }
 
 /// A byte-addressable locator at `line` — tier-2 sites always carry one, so the
@@ -112,7 +142,7 @@ async fn unpaired_resource_acquisition_is_flagged_at_the_acquire_site() {
     let artifact = artifact();
     seed_scope(&store, &artifact, &[("open_f", "code.ResourceAcquisition")]).await;
 
-    let findings = ResourceLeakCheck
+    let findings = resource_leak()
         .run(&store, &artifact)
         .await
         .expect("resource-leak check run");
@@ -147,7 +177,7 @@ async fn resource_acquire_with_release_sibling_yields_no_finding() {
     )
     .await;
 
-    let findings = ResourceLeakCheck.run(&store, &artifact).await.expect("run");
+    let findings = resource_leak().run(&store, &artifact).await.expect("run");
     assert!(findings.is_empty(), "release sibling clears the scope");
 }
 
@@ -166,7 +196,7 @@ async fn resource_acquire_with_defer_sibling_yields_no_finding() {
     )
     .await;
 
-    let findings = ResourceLeakCheck.run(&store, &artifact).await.expect("run");
+    let findings = resource_leak().run(&store, &artifact).await.expect("run");
     assert!(findings.is_empty(), "defer sibling clears the scope");
 }
 
@@ -178,7 +208,7 @@ async fn unpaired_lock_acquire_is_flagged_with_raii_nuance() {
     let artifact = artifact();
     seed_scope(&store, &artifact, &[("lock_m", "code.LockAcquire")]).await;
 
-    let findings = LockBalanceCheck.run(&store, &artifact).await.expect("run");
+    let findings = lock_balance().run(&store, &artifact).await.expect("run");
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].rule_id, "tier2/lock-acquire-without-release");
     assert!(
@@ -200,7 +230,7 @@ async fn spawn_hygiene_flags_every_spawn_KNOWN_FP_no_join_family_yet() {
     let artifact = artifact();
     seed_scope(&store, &artifact, &[("spawn_t", "code.Spawn")]).await;
 
-    let findings = SpawnHygieneCheck.run(&store, &artifact).await.expect("run");
+    let findings = spawn_hygiene().run(&store, &artifact).await.expect("run");
     assert_eq!(findings.len(), 1, "every spawn is flagged (heuristic)");
     assert_eq!(findings[0].rule_id, "tier2/spawn-without-join");
     assert!(
@@ -210,7 +240,7 @@ async fn spawn_hygiene_flags_every_spawn_KNOWN_FP_no_join_family_yet() {
 }
 
 /// File-scope (process-lifetime) acquisitions are NOT flagged: the check honors
-/// SPEC's "under a tier-1 function parent" by excluding `code.File` parents.
+/// SPEC's "under a tier-1 function parent": no declared unit encloses them.
 #[tokio::test]
 async fn file_scope_acquisition_is_not_flagged() {
     let store = TestStore::open().await;
@@ -235,9 +265,187 @@ async fn file_scope_acquisition_is_not_flagged() {
         .await
         .expect("seed file-scope acquisition");
 
-    let findings = ResourceLeakCheck.run(&store, &artifact).await.expect("run");
+    let findings = resource_leak().run(&store, &artifact).await.expect("run");
     assert!(
         findings.is_empty(),
         "file/module-scope acquisition is process-lifetime, not flagged"
+    );
+}
+
+/// Applies `nodes` plus a `Contains` edge for every `(parent, child)` index pair.
+async fn seed_tree(
+    store: &TestStore,
+    artifact: &ArtifactRef,
+    nodes: &[Node],
+    tree: &[(usize, usize)],
+) {
+    let scope = Scope::Artifact(artifact.clone());
+    let edges = tree
+        .iter()
+        .map(|&(p, c)| contains(&nodes[p].core.id, &nodes[c].core.id, &scope))
+        .collect();
+    store
+        .apply(ChangeSet {
+            scope,
+            evict_file_paths: Vec::new(),
+            nodes: nodes.to_vec(),
+            edges,
+        })
+        .await
+        .expect("seed containment tree");
+}
+
+/// A `let` statement is graph-only structure, so an acquisition bound by it
+/// pairs with a release anywhere else in the enclosing declared unit.
+#[tokio::test]
+async fn acquisition_under_a_graph_only_statement_pairs_within_its_unit() {
+    let store = TestStore::open().await;
+    let artifact = artifact();
+    let nodes = [
+        node(&artifact, "config_len", "code.function_item", None),
+        node(&artifact, "let_file", "code.let_declaration", None),
+        node(
+            &artifact,
+            "open_f",
+            "code.ResourceAcquisition",
+            Some(locator(3)),
+        ),
+        node(
+            &artifact,
+            "drop_f",
+            "code.ResourceRelease",
+            Some(locator(5)),
+        ),
+    ];
+    seed_tree(&store, &artifact, &nodes, &[(0, 1), (1, 2), (0, 3)]).await;
+
+    let findings = resource_leak().run(&store, &artifact).await.expect("run");
+    assert!(
+        findings.is_empty(),
+        "the release in the same function pairs the statement-bound acquisition: {findings:?}"
+    );
+}
+
+/// Scope is the NEAREST declared unit: a release in an outer function does not
+/// pair an acquisition inside a nested function.
+#[tokio::test]
+async fn nested_unit_is_its_own_pairing_scope() {
+    let store = TestStore::open().await;
+    let artifact = artifact();
+    let nodes = [
+        node(&artifact, "outer", "code.function_item", None),
+        node(&artifact, "inner", "code.function_item", None),
+        node(
+            &artifact,
+            "open_f",
+            "code.ResourceAcquisition",
+            Some(locator(3)),
+        ),
+        node(
+            &artifact,
+            "drop_f",
+            "code.ResourceRelease",
+            Some(locator(9)),
+        ),
+    ];
+    seed_tree(&store, &artifact, &nodes, &[(0, 1), (1, 2), (0, 3)]).await;
+
+    let findings = resource_leak().run(&store, &artifact).await.expect("run");
+    let lines: Vec<_> = findings
+        .iter()
+        .map(|f| f.source_location.as_ref().and_then(|l| l.start_line))
+        .collect();
+    assert_eq!(
+        lines,
+        vec![Some(3)],
+        "the inner function's acquisition is unpaired"
+    );
+}
+
+/// An enclosing kind no rule declares is refused by name, never guessed into
+/// or out of a scope — for every check that groups by unit.
+#[tokio::test]
+async fn undeclared_enclosing_kind_fails_loud() {
+    let store = TestStore::open().await;
+    let artifact = artifact();
+    let nodes = [
+        node(&artifact, "closure", "code.closure_expression", None),
+        node(
+            &artifact,
+            "open_f",
+            "code.ResourceAcquisition",
+            Some(locator(3)),
+        ),
+        node(&artifact, "lock_m", "code.LockAcquire", Some(locator(4))),
+        node(&artifact, "spawn_t", "code.Spawn", Some(locator(5))),
+    ];
+    seed_tree(&store, &artifact, &nodes, &[(0, 1), (0, 2), (0, 3)]).await;
+
+    let checks: [Box<dyn GraphCheck>; 3] = [
+        Box::new(resource_leak()),
+        Box::new(lock_balance()),
+        Box::new(spawn_hygiene()),
+    ];
+    for check in checks {
+        let err = check
+            .run(&store, &artifact)
+            .await
+            .expect_err("an undeclared enclosing kind must refuse");
+        match err {
+            CheckError::UnitScope(UnitScopeError::Undeclared { kind, source, .. }) => {
+                assert_eq!(kind, "code.closure_expression", "{}", check.name());
+                assert_eq!(
+                    source,
+                    UnitRuleError::UndeclaredKind {
+                        language: "rust".into(),
+                        kind: "closure_expression".into(),
+                    }
+                );
+            }
+            other => panic!(
+                "{}: expected an undeclared-kind refusal, got {other:?}",
+                check.name()
+            ),
+        }
+    }
+}
+
+/// A node whose language nothing routes is refused, not treated as unscoped.
+#[tokio::test]
+async fn unroutable_enclosing_node_fails_loud() {
+    let store = TestStore::open().await;
+    let artifact = artifact();
+    let nodes = [
+        node(&artifact, "do_work", "code.function_item", None),
+        node(
+            &artifact,
+            "open_f",
+            "code.ResourceAcquisition",
+            Some(locator(3)),
+        ),
+    ];
+    seed_tree(&store, &artifact, &nodes, &[(0, 1)]).await;
+
+    let unrouted = DeclaredUnits::new(Vec::<UnitRules>::new(), |_| None).expect("no languages");
+    let err = ResourceLeakCheck::declared(unrouted)
+        .run(&store, &artifact)
+        .await
+        .expect_err("an unroutable enclosing node must refuse");
+    assert!(
+        matches!(err, CheckError::UnitScope(UnitScopeError::Unroutable { ref kind, .. }) if kind == "code.function_item"),
+        "{err:?}"
+    );
+}
+
+/// Two declarations for one language are refused at construction.
+#[test]
+fn duplicate_language_declaration_is_refused() {
+    let rules = || UnitRules::new("rust", Vec::new()).expect("empty");
+    let err = DeclaredUnits::new([rules(), rules()], |_| Some("rust")).expect_err("duplicate");
+    assert_eq!(
+        err,
+        UnitScopeError::DuplicateLanguage {
+            language: "rust".into()
+        }
     );
 }

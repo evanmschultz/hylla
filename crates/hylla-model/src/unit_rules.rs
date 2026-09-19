@@ -93,8 +93,8 @@ pub enum UnitRuleError {
 /// The spelling a declaration uses for a stored parser kind (the part after
 /// `code.`). Ingest stores analysis sites as PascalCase families while the
 /// declaration uses the parser's snake_case family name; grammar kinds are
-/// already snake_case and pass through. One shared reading, so embedding and
-/// enrichment cannot classify the same node two ways.
+/// already snake_case and pass through. One shared reading, so embedding,
+/// enrichment and the pairing checks cannot classify the same node two ways.
 pub fn declared_spelling(stored: &str) -> String {
     if !stored.starts_with(|c: char| c.is_ascii_uppercase()) {
         return stored.to_string();

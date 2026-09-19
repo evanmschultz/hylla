@@ -751,14 +751,83 @@ pub enum EmbeddingLowerError {
         /// Reported over-cap inputs that require the structural split operation.
         events: Vec<FallbackEvent>,
     },
+    /// Declared `reject` refuses the whole ingest: a graph missing an eligible
+    /// node's vector is invalid, so a parked over-cap row is never a success.
+    #[error("content embedding refused under fallback `reject`: {}", over_cap_summary(.events))]
+    OverCapRefused {
+        /// Every over-cap input, named by node.
+        events: Vec<FallbackEvent>,
+    },
+}
+
+/// Counts, the largest known size, and every offending node — the operator
+/// needs all of them to decide whether to raise the cap or split the content.
+fn over_cap_summary(events: &[FallbackEvent]) -> String {
+    let cap = events.first().map_or(0, |event| event.cap);
+    let largest = events.iter().filter_map(|event| event.tokens).max();
+    let nodes = events
+        .iter()
+        .map(|event| match event.tokens {
+            Some(tokens) => format!("{} ({tokens} tokens)", event.node),
+            None => format!("{} (provider-reported)", event.node),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let largest = largest.map_or_else(|| "unknown".to_owned(), |tokens| tokens.to_string());
+    format!(
+        "{} input(s) over the model's {cap}-token cap (largest {largest} tokens): {nodes}",
+        events.len()
+    )
+}
+
+/// Over-cap inputs found by the local counter before any provider call.
+///
+/// Both content policies end in a refusal when any input is over cap, so
+/// detecting it here spends nothing on the siblings a refusal would discard.
+///
+/// # Errors
+/// [`EmbeddingLowerError::OverCapRefused`] under `reject`,
+/// [`EmbeddingLowerError::SplitDeferred`] under `split`, each carrying one
+/// event per offender in prepared order.
+pub fn refuse_over_cap_preflight(
+    runtime: &ContentEmbeddingRuntime,
+    prepared: &PreparedEmbeddingBatch,
+    run_id: &str,
+) -> Result<(), EmbeddingLowerError> {
+    let cap = runtime.guard().effective_cap();
+    let fallback = runtime.fallback();
+    let events: Vec<FallbackEvent> = prepared
+        .inputs()
+        .iter()
+        .filter_map(|input| {
+            let tokens = runtime.token_counter().count(input.text());
+            (tokens > cap).then(|| FallbackEvent {
+                node: input.target().node_id.to_string(),
+                field: FallbackField::Content,
+                model: runtime.model().to_owned(),
+                tokens: Some(u64::try_from(tokens).expect("usize token counts fit in u64")),
+                cap,
+                policy: fallback.policy_token().to_owned(),
+                outcome: fallback.action(),
+                run_id: run_id.to_owned(),
+            })
+        })
+        .collect();
+    if events.is_empty() {
+        return Ok(());
+    }
+    Err(match fallback {
+        ContentFallback::Reject => EmbeddingLowerError::OverCapRefused { events },
+        ContentFallback::Split => EmbeddingLowerError::SplitDeferred { events },
+    })
 }
 
 impl EmbeddingLowerError {
-    /// Reported split events when lowering deferred the complete batch.
+    /// Reported over-cap events when lowering deferred or refused the batch.
     #[must_use]
     pub fn fallback_events(&self) -> Option<&[FallbackEvent]> {
         match self {
-            Self::SplitDeferred { events } => Some(events),
+            Self::SplitDeferred { events } | Self::OverCapRefused { events } => Some(events),
             Self::OutcomeCountMismatch { .. }
             | Self::VectorDimensionMismatch { .. }
             | Self::BlankModel

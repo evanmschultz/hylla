@@ -1106,3 +1106,45 @@ async fn reexported_inline_module_member_never_binds_unrelated_top_level_fn() {
         "inline-module re-export hop must still record a file→file edge to the origin: {edges:?}"
     );
 }
+
+/// A Rust `use` with no path prefix — `use Kind as K;` inside a fn, or a root
+/// brace group `use {alpha, beta};` — carries an EMPTY bage `source_specifier`:
+/// the items themselves are the module paths. Each must reach the graph as an
+/// `ImportTarget` named by its module, never one shared empty-named target that
+/// fails `ChangeSet` validation and aborts the whole ingest.
+#[tokio::test]
+async fn prefixless_rust_use_mints_import_targets_named_by_module() {
+    let (nodes, edges, artifact) = ingest_probe(
+        &[(
+            "k.rs",
+            "pub enum Kind { A }\n\
+             pub fn f() -> u8 {\n    use Kind as K;\n    match K::A { K::A => 0 }\n}\n\
+             use {alpha, beta};\n",
+        )],
+        "github.com/me/prefixless",
+    )
+    .await;
+
+    let mut targets: Vec<&str> = nodes
+        .iter()
+        .filter(|n| n.core.kind.as_str() == "code.ImportTarget")
+        .map(|n| n.core.name.as_str())
+        .collect();
+    targets.sort_unstable();
+    assert_eq!(
+        targets,
+        vec!["Kind", "alpha", "beta"],
+        "each prefixless use item names its own ImportTarget"
+    );
+    let from = file_node_id(&artifact, "k.rs");
+    for n in nodes
+        .iter()
+        .filter(|n| n.core.kind.as_str() == "code.ImportTarget")
+    {
+        assert!(
+            has_edge(&edges, &from, &n.core.id),
+            "k.rs must import {}: {edges:?}",
+            n.core.id
+        );
+    }
+}

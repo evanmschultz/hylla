@@ -9,7 +9,6 @@ content::file_bytes_reproduce_exactly_from_graph | U18b | ordered leaf segments 
 content::content_stored_once | U18b | file nodes duplicate their children's content (5294 bytes stored for a 2468-byte artifact)
 content::span_edges_round_trip_order_and_offsets | U18a (Q2) | `contains` edges carry no (ordinal, start, end) span
 embedding::function_node_holds_content_and_summary_vectors_independently | U15 | only the `content` facet is written for `area_sum`; its summary vector waits on U17 (summaries embedded on submit)
-embedding::statement_node_has_no_vector | U16 | the `let` statement inside `total_area` holds a content vector
 embedding::embedding_rule_traceable_to_language_declaration | U16 | the ingest report names no per-language embedding-rule declaration
 embedding::function_unit_has_content_and_summary_vectors | U17 | summaries are not embedded on submit; no facet column
 embedding::container_has_summary_vector_only | U17 | containers hold a content vector; no facet column to tell summary from content
@@ -27,7 +26,6 @@ lsp::calls_edge_cross_file_javascript | U8j | no `calls` edges are built
 lsp::calls_edge_cross_file_go | U8g | no `calls` edges are built
 lsp::no_cross_file_edge_has_static_provenance | U9 | 10 cross-file edges come from static xfile_imports / xfile_references resolution
 lsp::implements_edge_from_server_rust | U9c | no `implements` edges are built
-pairing::pairing_not_false_positive_across_statement_node | U20 | `File::open` bound by `let file` is paired within the `let` statement node, not the function, so the `drop(file)` in the same function is missed
 summaries::callee_change_marks_callers_containers_and_artifact_for_resummary | U14 | no artifact node to mark (callers read as stale only because re-ingest drops every summary)
 summaries::unrelated_function_keeps_summary | U14 | re-ingest drops every summary, including unrelated `trimmed_len`
 summaries::caller_enrichment_context_contains_callee_summary | U12 | enrichment context carries containment children only, never callee summaries

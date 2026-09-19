@@ -123,6 +123,28 @@ pub fn resolve_write_contention(
     .context("build the declared storage.write contention policy")
 }
 
+/// The ANN index `cascade`'s `search.vector` declaration calls for: none for
+/// exact, the declared build parameters for approximate. Every CLI process
+/// opening the corpus latches it, so ingest and serve converge the corpus to
+/// the same declaration instead of undoing each other's index.
+///
+/// # Errors
+/// The typed `hylla-config` refusal naming the offending key.
+pub fn resolve_vector_index(
+    cascade: &Cascade,
+) -> anyhow::Result<hylla_storage_libsql::VectorIndexDeclaration> {
+    let declared = hylla_config::resolve_vector_search(cascade)
+        .context("resolve the search.vector declaration")?;
+    Ok(match declared.mode {
+        hylla_config::VectorSearchDeclaration::Exact => {
+            hylla_storage_libsql::VectorIndexDeclaration::Exact
+        }
+        hylla_config::VectorSearchDeclaration::Approximate { index, .. } => {
+            hylla_storage_libsql::VectorIndexDeclaration::Approximate(index)
+        }
+    })
+}
+
 /// Opens the `settings.db` at `path` under the `storage.write.*` budget
 /// `cascade` declares: the desktop app, `hylla serve` and a devserver may hold
 /// the same file mid-write, and a CLI command meeting that is contention, not a
@@ -255,15 +277,6 @@ async fn compose_with_settings(
 pub fn resolve_weights(config_path: Option<&Utf8Path>) -> anyhow::Result<WeightsConfig> {
     let cascade = build_cascade(config_path)?;
     resolve_weights_config(&cascade).context("resolve weighted-graph rerank tuning")
-}
-
-/// Resolves the `search.vector.*` declaration `hylla serve` hands the MCP
-/// search tool; absent = exact.
-pub fn resolve_vector_search(
-    config_path: Option<&Utf8Path>,
-) -> anyhow::Result<hylla_config::VectorSearchConfig> {
-    let cascade = build_cascade(config_path)?;
-    hylla_config::resolve_vector_search(&cascade).context("resolve the search.vector declaration")
 }
 
 /// Resolves `gdd.wal_dir` — the durable home the server-owned GDD
@@ -452,11 +465,13 @@ pub async fn resolve_dirs_and_embedding_dim(
 ///
 /// `write_contention` arrives resolved for the same reason: an incoherent
 /// declaration refuses before any directory or file exists, and the store never
-/// writes under a policy nobody declared.
+/// writes under a policy nobody declared. So does `vector_index`, latched
+/// before `ensure_schema` converges the ANN index to it.
 pub async fn open_corpus_storage_at_dim(
     corpus: &ResolvedPath,
     embedding_dim: Option<&Resolved<NonZeroU32>>,
     write_contention: hylla_storage_libsql::WriteContention,
+    vector_index: hylla_storage_libsql::VectorIndexDeclaration,
 ) -> anyhow::Result<LibsqlStorage> {
     let storage = if corpus.provenance == PathProvenance::Memory {
         LibsqlStorage::open_in_memory()
@@ -478,6 +493,9 @@ pub async fn open_corpus_storage_at_dim(
     storage
         .configure_write_contention(write_contention)
         .context("configure the declared storage.write contention policy")?;
+    storage
+        .configure_vector_index(vector_index)
+        .context("configure the declared search.vector index")?;
     // Width BEFORE schema: `ensure_vector_schema` (run by `ensure_schema`
     // below) renders `F32_BLOB(dim)` from the configured width, so configuring
     // after it would leave the store in the typed configure-after-ensure
@@ -541,9 +559,14 @@ pub async fn open_corpus_with_cascade(
     let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
     let embedding_dim = resolve_embed_content_dim(&cascade)?;
     let write_contention = resolve_write_contention(&cascade)?;
-    let storage =
-        open_corpus_storage_at_dim(&dirs.corpus_db, embedding_dim.as_ref(), write_contention)
-            .await?;
+    let vector_index = resolve_vector_index(&cascade)?;
+    let storage = open_corpus_storage_at_dim(
+        &dirs.corpus_db,
+        embedding_dim.as_ref(),
+        write_contention,
+        vector_index,
+    )
+    .await?;
     Ok((storage, cascade, embedding_dim))
 }
 
@@ -1627,30 +1650,40 @@ mod tests {
     }
 
     /// The binary's own cascade ships no `search.vector` definition: with
-    /// nothing declared `hylla serve` runs exact, and only a `--config`
-    /// declaration selects the approximate index.
+    /// nothing declared the corpus keeps no ANN index, and only a `--config`
+    /// declaration names one, with exactly its declared parameters.
     #[test]
-    fn resolve_vector_search_is_exact_until_declared() {
-        let undeclared = resolve_vector_search(None).expect("resolves with nothing declared");
+    fn resolve_vector_index_is_exact_until_declared() {
+        let undeclared = resolve_vector_index(&build_cascade(None).unwrap())
+            .expect("resolves with nothing declared");
         assert_eq!(
-            undeclared.mode,
-            hylla_config::VectorSearchDeclaration::Exact
+            undeclared,
+            hylla_storage_libsql::VectorIndexDeclaration::Exact
         );
-        assert_eq!(undeclared.declared_by, None);
 
         let dir = tempfile::tempdir().unwrap();
         let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
         std::fs::write(
             &path,
-            "[search.vector]\nmode = \"approximate\"\ncandidates = 128\n",
+            "[search.vector]\nmode = \"approximate\"\ncandidates = 128\nsearch_l = 300\n\
+             insert_l = 90\nmax_neighbors = 40\nalpha = 1.3\ncompress_neighbors = \"float1bit\"\n",
         )
         .unwrap();
-        let declared = resolve_vector_search(Some(&path)).expect("declared approximate");
+        let declared = resolve_vector_index(&build_cascade(Some(&path)).unwrap())
+            .expect("declared approximate");
+        let n = |v| NonZeroU32::new(v).unwrap();
         assert_eq!(
-            declared.mode,
-            hylla_config::VectorSearchDeclaration::Approximate {
-                candidates: NonZeroU32::new(128).unwrap()
-            }
+            declared,
+            hylla_storage_libsql::VectorIndexDeclaration::Approximate(
+                hylla_model::AnnIndexParams::new(
+                    n(300),
+                    n(90),
+                    n(40),
+                    1.3,
+                    hylla_model::NeighborCompression::Float1bit,
+                )
+                .unwrap()
+            )
         );
     }
 

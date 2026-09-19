@@ -182,6 +182,58 @@ async function barFor(leafId: number) {
   );
 }
 
+// First in the file, so it pays the cold import of the session module.
+describe("key bar with the soft keyboard up", { timeout: 60_000 }, () => {
+  const realViewport = window.visualViewport;
+  const realInner = window.innerHeight;
+  function keyboardUp(pinnedFrame: boolean) {
+    Object.defineProperty(window, "innerHeight", {
+      configurable: true,
+      value: 874,
+    });
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      value: {
+        height: 500,
+        offsetTop: 0,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+    });
+    if (pinnedFrame) document.documentElement.dataset.keyboard = "open";
+  }
+  afterEach(() => {
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      value: realViewport,
+    });
+    Object.defineProperty(window, "innerHeight", {
+      configurable: true,
+      value: realInner,
+    });
+    delete document.documentElement.dataset.keyboard;
+  });
+  const barRow = () =>
+    screen.getByRole("toolbar", { name: "Terminal keys" }).parentElement;
+
+  // The phone frame already ends at the keyboard; floating the row there
+  // leaves its in-flow spacer as a blank strip above the row.
+  it("stays in flow when the frame is pinned to the visual viewport", async () => {
+    keyboardUp(true);
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    expect(barRow()?.className).not.toMatch(/\bfixed\b/);
+    expect(barRow()?.parentElement?.className).not.toMatch(/h-\[52px\]/);
+  });
+
+  it("floats onto the keyboard when nothing pins the frame", async () => {
+    keyboardUp(false);
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    expect(barRow()?.className).toMatch(/\bfixed\b/);
+  });
+});
+
 describe("TerminalKeyBar", () => {
   it("shown for an active terminal tab in compact only; Ctrl then c sends \\x03 via pty_write", async () => {
     const leafId = await liveLeaf();

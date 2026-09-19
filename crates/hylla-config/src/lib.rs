@@ -67,7 +67,7 @@ pub use storage_write::{
 };
 pub use thresholds::{ModelThresholds, ThresholdTable};
 pub use vector_search::{
-    VECTOR_SEARCH_CANDIDATES_KEY, VECTOR_SEARCH_MODE_KEY, VectorSearchConfig,
+    VECTOR_INDEX_KEYS, VECTOR_SEARCH_CANDIDATES_KEY, VECTOR_SEARCH_MODE_KEY, VectorSearchConfig,
     VectorSearchDeclaration, resolve_vector_search,
 };
 pub use weights::{WEIGHTS_DEFAULTS_TOML, WeightsConfig, resolve_weights_config};
@@ -234,6 +234,16 @@ pub enum ConfigError {
          does not declare `approximate`; nothing would read it"
     )]
     VectorSearchParameterWithoutApproximate { key: String },
+
+    /// An approximate index parameter the index engine would refuse or
+    /// misread: a non-positive `alpha`, which the engine takes as "unset", or
+    /// an unknown neighbour compression.
+    #[error("vector index parameter `{key}` = {value} refused: {reason}")]
+    InvalidVectorIndexParameter {
+        key: String,
+        value: String,
+        reason: String,
+    },
 
     /// The git commit identity was PARTIALLY configured — exactly one of
     /// `gdd.commit_name` / `gdd.commit_email` was set. The GDD-commit signature

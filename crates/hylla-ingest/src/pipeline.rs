@@ -48,7 +48,8 @@ use crate::cancel::CancelToken;
 use crate::embedding::{
     ContentEmbeddingRuntime, EmbeddingCapability, EmbeddingLowerError, EmbeddingPlan,
     EmbeddingPlanError, EmbeddingResolveError, EmbeddingUnits, eligible_content_count,
-    lower_content_outcomes, plan_content_embeddings, resolve_embedding_inputs,
+    lower_content_outcomes, plan_content_embeddings, refuse_over_cap_preflight,
+    resolve_embedding_inputs,
 };
 use crate::lsp::detect::{self as lsp_detect, LanguageServerMissing, LanguageServers};
 use crate::parser::{FileFacts, FileLinkage, FileParser};
@@ -451,6 +452,9 @@ pub enum EmbeddingExecutionError {
     /// Exact locator-backed source resolution failed.
     #[error("resolve content embedding inputs: {0}")]
     Resolve(#[source] Box<EmbeddingResolveError>),
+    /// The local counter found over-cap content before any provider call.
+    #[error("preflight content embedding inputs: {0}")]
+    Preflight(#[source] Box<EmbeddingLowerError>),
     /// The guarded provider failed with a batch-fatal error.
     #[error("embed content inputs: {0}")]
     Provider(#[source] Box<hylla_llm::LlmError>),
@@ -1300,6 +1304,22 @@ where
             }
         };
 
+        // Deterministic and provider-free, so it runs before checkpoint replay
+        // and before any request: an over-cap refusal costs no tokens.
+        if let (Some(runtime), Some(prepared)) =
+            (self.content_embedding.as_ref(), prepared.as_ref())
+        {
+            refuse_over_cap_preflight(
+                runtime,
+                prepared,
+                &embedding_logical_run_id(&artifact, version),
+            )
+            .map_err(|source| IngestError::EmbeddingAfterReconcile {
+                reconcile: Box::new(reconcile.clone()),
+                source: EmbeddingExecutionError::Preflight(Box::new(source)),
+            })?;
+        }
+
         let expected_base = request_base;
         // Mutation epoch is deliberately NOT part of logical request identity.
         // It is a first-physical-application concurrency precondition: an exact
@@ -1386,6 +1406,19 @@ where
                     source: EmbeddingExecutionError::Lower(Box::new(source)),
                 })?;
                 let (_scope, writes, fallback_events, preparation_report) = plan.into_parts();
+                // The provider is the authority the local counter can disagree
+                // with; an offender it isolates is refused exactly like one the
+                // preflight caught, never parked as a terminal row.
+                if !fallback_events.is_empty() {
+                    return Err(IngestError::EmbeddingAfterReconcile {
+                        reconcile: Box::new(reconcile.clone()),
+                        source: EmbeddingExecutionError::Lower(Box::new(
+                            EmbeddingLowerError::OverCapRefused {
+                                events: fallback_events,
+                            },
+                        )),
+                    });
+                }
                 let seed = EmbeddingReceiptSeed::completed(&preparation_report, &fallback_events)
                     .map_err(|source| IngestError::EmbeddingAfterReconcile {
                     reconcile: Box::new(reconcile.clone()),

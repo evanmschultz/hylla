@@ -2503,6 +2503,7 @@ dependencies = [
  "clap",
  "hylla-audit",
  "hylla-blob-fs",
+ "hylla-checks",
  "hylla-concept",
  "hylla-config",
  "hylla-doc",
@@ -2564,6 +2565,7 @@ version = "0.1.0"
 dependencies = [
  "camino",
  "dirs",
+ "hylla-model",
  "pretty_assertions",
  "serde",
  "serde_json",

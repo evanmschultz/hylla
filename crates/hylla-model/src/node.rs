@@ -254,13 +254,23 @@ where
 #[derive(Debug, Error, PartialEq)]
 pub enum NodeError {
     /// `kind` names the node's structural role (e.g. `code.Function`,
-    /// `doc.Page`) and is required for every node.
-    #[error("node kind must not be empty")]
-    EmptyKind,
+    /// `doc.Page`) and is required for every node. Carries the id so a
+    /// batch-level failure points at the offending source, not just the rule.
+    #[error("node {id} kind must not be empty")]
+    EmptyKind {
+        /// The offending node id.
+        id: NodeId,
+    },
     /// A human-readable display name is required (distinct from `id`, which
-    /// is a path-shaped identifier, not a display string).
-    #[error("node name must not be empty")]
-    EmptyName,
+    /// is a path-shaped identifier, not a display string). Carries id and kind
+    /// so a batch-level failure points at the builder that minted it.
+    #[error("node {id} (kind {kind}) name must not be empty")]
+    EmptyName {
+        /// The offending node id.
+        id: NodeId,
+        /// The offending node's kind.
+        kind: SmolStr,
+    },
     /// Propagated from the node's optional [`Locator`], if present.
     #[error("node locator invalid: {0}")]
     InvalidLocator(#[from] LocatorError),
@@ -516,10 +526,15 @@ impl Validate for NodeCore {
 
     fn validate(&self) -> Result<(), NodeError> {
         if self.kind.is_empty() {
-            return Err(NodeError::EmptyKind);
+            return Err(NodeError::EmptyKind {
+                id: self.id.clone(),
+            });
         }
         if self.name.is_empty() {
-            return Err(NodeError::EmptyName);
+            return Err(NodeError::EmptyName {
+                id: self.id.clone(),
+                kind: self.kind.clone(),
+            });
         }
         // Scope-ref non-emptiness PRECEDES the AF8 prefix check below: AF8
         // renders `expected_prefix` FROM this scope, and an empty-field
@@ -720,14 +735,49 @@ mod tests {
     fn empty_kind_is_rejected() {
         let mut n = node_core();
         n.kind = SmolStr::default();
-        assert_eq!(n.validate().unwrap_err(), NodeError::EmptyKind);
+        assert_eq!(
+            n.validate().unwrap_err(),
+            NodeError::EmptyKind { id: n.id.clone() }
+        );
     }
 
     #[test]
     fn empty_name_is_rejected() {
         let mut n = node_core();
         n.name = SmolStr::default();
-        assert_eq!(n.validate().unwrap_err(), NodeError::EmptyName);
+        assert_eq!(
+            n.validate().unwrap_err(),
+            NodeError::EmptyName {
+                id: n.id.clone(),
+                kind: n.kind.clone(),
+            }
+        );
+    }
+
+    #[test]
+    fn empty_name_error_names_the_offending_node_and_kind() {
+        let mut n = node_core();
+        n.name = SmolStr::default();
+        let rendered = n.validate().unwrap_err().to_string();
+        assert!(
+            rendered.contains(n.id.as_str()),
+            "error must name the node id, got: {rendered}"
+        );
+        assert!(
+            rendered.contains(n.kind.as_str()),
+            "error must name the node kind, got: {rendered}"
+        );
+    }
+
+    #[test]
+    fn empty_kind_error_names_the_offending_node() {
+        let mut n = node_core();
+        n.kind = SmolStr::default();
+        let rendered = n.validate().unwrap_err().to_string();
+        assert!(
+            rendered.contains(n.id.as_str()),
+            "error must name the node id, got: {rendered}"
+        );
     }
 
     #[test]
@@ -861,12 +911,13 @@ mod tests {
 
         let mut invalid_core = node_core();
         invalid_core.kind = SmolStr::default();
+        let id = invalid_core.id.clone();
         let node = Node {
             core: invalid_core,
             version: SnapshotWindow::open(crate::snapshot::Snapshot::new(1)),
             enrichment: None,
         };
-        assert_eq!(node.validate().unwrap_err(), NodeError::EmptyKind);
+        assert_eq!(node.validate().unwrap_err(), NodeError::EmptyKind { id });
     }
 
     #[test]
@@ -874,13 +925,17 @@ mod tests {
         let good = node_core();
         let mut bad = node_core();
         bad.name = SmolStr::default();
+        let expected = NodeError::EmptyName {
+            id: bad.id.clone(),
+            kind: bad.kind.clone(),
+        };
         let items = [good, bad];
 
         // The point of this helper: a caller iterating to perform writes
         // must check this BEFORE writing anything, so a batch with any
         // invalid item yields zero writes.
         let err = validate_all(items.iter()).unwrap_err();
-        assert_eq!(err, NodeError::EmptyName);
+        assert_eq!(err, expected);
     }
 
     #[test]
@@ -952,7 +1007,9 @@ mod tests {
         // placeholder. E4C-0 relies on Default only as a construction base.
         assert_eq!(
             NodeCore::default().validate().unwrap_err(),
-            NodeError::EmptyKind
+            NodeError::EmptyKind {
+                id: af8_incoherent_default_id()
+            }
         );
     }
 

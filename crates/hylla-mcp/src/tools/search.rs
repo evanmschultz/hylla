@@ -1336,7 +1336,8 @@ mod tests {
                 camino::Utf8PathBuf::from_path_buf(blobs.path().to_path_buf()).expect("utf8"),
             ),
         )
-        .with_content_embedding(crate::testing::content_embedding_runtime());
+        .with_content_embedding(crate::testing::content_embedding_runtime())
+        .with_embedding_units(crate::testing::shipped_embedding_units());
         let report = pipeline
             .ingest(
                 &camino::Utf8PathBuf::from_path_buf(repo.path().to_path_buf()).expect("utf8"),
@@ -1420,7 +1421,7 @@ mod tests {
     async fn hylla_search_vector_mode_is_approximate_only_by_declaration() {
         let artifact =
             ArtifactRef::new("github.com/hylla-io/mcp-vector-ann", "main").expect("artifact");
-        let (server, _storage, _blobs) = ingested_server(&artifact).await;
+        let (server, storage, _blobs) = ingested_server(&artifact).await;
         let params = || SearchParams {
             mode: Some(VectorMode { k: 64 }),
             ..params_at("anything", &artifact, "@LATEST")
@@ -1428,6 +1429,25 @@ mod tests {
 
         let undeclared = server.run_search(params()).await.expect("exact search");
         assert!(!undeclared.approximate);
+
+        let n = |v| std::num::NonZeroU32::new(v).expect("> 0");
+        let index = hylla_model::AnnIndexParams::new(
+            n(200),
+            n(70),
+            n(24),
+            1.2,
+            hylla_model::NeighborCompression::Float32,
+        )
+        .expect("valid index parameters");
+        storage
+            .configure_vector_index(hylla_storage_libsql::VectorIndexDeclaration::Approximate(
+                index,
+            ))
+            .expect("declare the index the server's declaration names");
+        storage
+            .ensure_schema()
+            .await
+            .expect("build the declared index over the ingested vectors");
 
         let exact_declared = server
             .clone()
@@ -1439,7 +1459,8 @@ mod tests {
 
         let declared = server
             .with_vector_search(hylla_config::VectorSearchDeclaration::Approximate {
-                candidates: std::num::NonZeroU32::new(64).expect("64"),
+                candidates: n(64),
+                index,
             })
             .run_search(params())
             .await

@@ -2205,6 +2205,7 @@ fn permissive_guard() -> EmbedGuard {
             batch: BatchLimits {
                 max_batch_tokens: NonZeroUsize::new(usize::MAX).expect("non-zero"),
                 max_batch_items: None,
+                max_batch_bytes: None,
             },
         },
         counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),

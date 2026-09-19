@@ -24,7 +24,7 @@ use hylla_config::{
 };
 use hylla_model::{ArtifactRef, Scope, VectorSearchMode};
 use hylla_storage::Storage;
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_libsql::{LibsqlStorage, VectorIndexDeclaration};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -138,11 +138,12 @@ async fn run(a: Args) -> Result<()> {
     .context("resolve models.embed_content width")?
     .context("config declares no models.embed_content width")?;
     let declared = hylla_config::resolve_vector_search(&cascade).context("search.vector")?;
-    let mode = match declared.mode {
-        VectorSearchDeclaration::Exact => VectorSearchMode::Exact,
-        VectorSearchDeclaration::Approximate { candidates } => {
-            VectorSearchMode::Approximate { candidates }
-        }
+    let (mode, index) = match declared.mode {
+        VectorSearchDeclaration::Exact => (VectorSearchMode::Exact, VectorIndexDeclaration::Exact),
+        VectorSearchDeclaration::Approximate { candidates, index } => (
+            VectorSearchMode::Approximate { candidates },
+            VectorIndexDeclaration::Approximate(index),
+        ),
     };
     let model: String = cascade
         .resolve_optional::<String>("models.embed_content.model")
@@ -160,6 +161,9 @@ async fn run(a: Args) -> Result<()> {
     storage
         .configure_embedding_dim(dim.value)
         .context("configure corpus width")?;
+    storage
+        .configure_vector_index(index)
+        .context("configure the declared vector index")?;
     Storage::ensure_schema(&storage)
         .await
         .context("ensure schema")?;

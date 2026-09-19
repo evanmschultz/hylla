@@ -17,16 +17,16 @@ use thiserror::Error;
 
 /// Errors a [`GraphCheck::run`] can fail with.
 ///
-/// Kept as a typed, single-variant-for-now enum (never string-matched)
-/// rather than reusing `StorageError` directly, so a future check that adds
-/// its own failure mode (e.g. a malformed graph shape it cannot judge) has
-/// somewhere to put it without every existing caller's `match` needing to
-/// change shape.
+/// Typed (never string-matched) rather than reusing `StorageError` directly,
+/// so a check's own failure modes have somewhere to live.
 #[derive(Debug, Error)]
 pub enum CheckError {
     /// The underlying graph read failed.
     #[error("graph check storage read failed: {0}")]
     Storage(#[from] StorageError),
+    /// A site's pairing scope could not be decided from the declared unit rules.
+    #[error("graph check pairing scope undecidable: {0}")]
+    UnitScope(#[from] crate::unit_scope::UnitScopeError),
 }
 
 /// A native, graph-query-driven check.
