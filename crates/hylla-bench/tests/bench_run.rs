@@ -248,6 +248,89 @@ fn undeclared_retriever_kind_is_refused() {
     );
 }
 
+/// The trec-run retriever scores a ranked list another program produced, over a JSONL
+/// query set. By hand, qrels q1: alpha 0, beta 2, delta 1; q2: alpha 1.
+/// q1 ranked delta, gamma, beta: DCG@10 = 1/1 + 0 + 2/log2(4) = 2;
+///   IDCG@10 = 2/1 + 1/log2(3); nDCG@10 = 2/(2 + 1/log2(3)) = 0.7601875...; MRR@10 = 1.
+/// q2 absent from the run retrieved nothing: every metric 0, and it still counts.
+#[test]
+fn trec_run_retriever_scores_a_declared_run_over_jsonl_queries() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let run_text =
+        "q1 Q0 delta.txt 1 0.9 sys\nq1 Q0 gamma.txt 2 0.5 sys\nq1 Q0 beta.txt 3 0.25 sys\n";
+    let run_path = tmp.path().join("sys.trec");
+    std::fs::write(&run_path, run_text).expect("write run");
+    let queries = tmp.path().join("queries.jsonl");
+    std::fs::write(
+        &queries,
+        "{\"_id\":\"q1\",\"text\":\"apple\\nwith a newline\"}\n{\"_id\":\"q2\",\"text\":\"banana\\tcherry\"}\n",
+    )
+    .expect("write queries");
+    let decl = declaration_with(tmp.path(), |v| {
+        v["queries"] = queries.to_str().expect("utf8").into();
+        v["retriever"] = serde_json::json!({
+            "kind": "trec-run",
+            "run": run_path.to_str().expect("utf8"),
+            "run_sha256": hylla_bench::sha256_hex(run_text.as_bytes()),
+        });
+    });
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).expect("mkdir repo");
+    git_repo(&repo);
+    let run_dir = tmp.path().join("run");
+    let record = hylla_bench::run(&decl, &run_dir, &repo).expect("bench run");
+
+    let q1 = 2.0 / (2.0 + 1.0 / 3f64.log2());
+    close(q1, 0.760_187_533_4, "q1 ndcg decimal");
+    close(record.metrics.per_query["q1"]["ndcg@10"], q1, "q1 ndcg@10");
+    close(record.metrics.per_query["q1"]["mrr@10"], 1.0, "q1 mrr@10");
+    close(
+        record.metrics.per_query["q1"]["recall@100"],
+        1.0,
+        "q1 recall@100",
+    );
+    close(record.metrics.per_query["q2"]["ndcg@10"], 0.0, "q2 ndcg@10");
+    close(record.metrics.mean["ndcg@10"], q1 / 2.0, "mean ndcg@10");
+    assert_eq!(
+        record.manifest.retriever.run.as_deref(),
+        Some(run_path.as_path())
+    );
+    assert_eq!(
+        std::fs::read_to_string(run_dir.join("run.trec")).expect("read"),
+        run_text.replace("sys", "trec-run")
+    );
+}
+
+#[test]
+fn trec_run_hash_mismatch_and_foreign_documents_are_refused() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let run_path = tmp.path().join("sys.trec");
+    std::fs::write(&run_path, "q1 Q0 nowhere.txt 1 1 sys\n").expect("write run");
+    let with = |sha: String| {
+        let run_path = run_path.clone();
+        declaration_with(tmp.path(), move |v| {
+            v["retriever"] = serde_json::json!({
+                "kind": "trec-run", "run": run_path.to_str().expect("utf8"), "run_sha256": sha,
+            });
+        })
+    };
+    let err = hylla_bench::run(&with("0".repeat(64)), &tmp.path().join("r1"), tmp.path())
+        .expect_err("hash mismatch");
+    assert!(matches!(err, BenchError::RunHashMismatch { .. }), "{err:?}");
+    let good = hylla_bench::sha256_hex(b"q1 Q0 nowhere.txt 1 1 sys\n");
+    let err = hylla_bench::run(&with(good), &tmp.path().join("r2"), tmp.path())
+        .expect_err("undeclared doc");
+    assert!(
+        matches!(&err, BenchError::RunUnknownDoc { doc, .. } if doc == "nowhere.txt"),
+        "{err:?}"
+    );
+    let decl = declaration_with(tmp.path(), |v| {
+        v["retriever"] = serde_json::json!({ "kind": "trec-run" });
+    });
+    let err = hylla_bench::run(&decl, &tmp.path().join("r3"), tmp.path()).expect_err("no run");
+    assert!(matches!(err, BenchError::RunFileRequired), "{err:?}");
+}
+
 #[test]
 fn existing_run_dir_is_never_overwritten() {
     let tmp = tempfile::tempdir().expect("tempdir");

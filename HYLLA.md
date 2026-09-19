@@ -78,21 +78,37 @@ Decided, load-bearing every wave:
   *The open conformance defects against this rule are inventoried in `docs/HANDOFF.md`, except the
   translation half above, whose state is derived from the code.*
 - **CODE INGEST IS LSP-FIRST, LEVEL-BUILT, ROOT-RELATIVE, BRANCH-TRUE AND SUMMARY-EMBEDDED (DL-345,
-  DL-346). THESE ARE THE FOUNDATION; EVERYTHING ELSE IN THE CORPUS STANDS ON THEM.** Measured
-  2026-09-17 as NOT BUILT, after being raised four-plus times and once deferred by an orchestrator
-  against the developer's ruling — read `docs/evidence/LSP_INGEST_ROOT_CAUSE_2026-09-17.md` before
-  touching ingest. (1) Cross-file edges, including `calls`, come from the language server; ingest
-  detects each language's server and FAILS LOUDLY when one is absent — static resolution is never a
-  complete graph. (2) Ingest is per language and builds nodes BY LEVEL, including above the file as
-  the language defines it (a Go package is a directory). (3) Path ids are relative to the project
-  root, never absolute. (4) Ingest reads the DECLARED branch, never an unverified directory. (5)
-  Summaries build bottom-up; containers embed ONLY their summary; functions and equivalents and above
-  are the embedded and summarized units, and statement-level nodes are graph-only by declared rule.
-  (6) Vector search is exact by default and never silently under-returns; the approximate index is a
-  declared, tested, benchmarked mode for large corpora. (7) Every retrieval claim is benchmarked
-  against known-good baselines. (8) Every agent uses Context7 as evidence (§8). **Only the developer
-  may defer any of these;** an orchestrator or planner deferral is void. *Falsifiable: the clauses of
-  DL-345 and DL-346.*
+  DL-346, DL-348 items 1-10). THESE ARE THE FOUNDATION; EVERYTHING ELSE IN THE CORPUS STANDS ON
+  THEM.** The model is the developer's own 2023 fenec/python_parser work and his 2025 PLAN.md
+  (`d726cd0f`), given its vocabulary by Code-Craft / HCGS (Sounthiraraj et al., Cisco,
+  arXiv:2504.08975) — credit both wherever the model is described (DL-348). Read
+  `docs/evidence/LSP_INGEST_ROOT_CAUSE_2026-09-17.md` before touching ingest.
+  (1) Cross-file edges, including `calls`, come from the LANGUAGE SERVER, with tree-sitter. **A code
+  language whose server is not on the system is NOT ingested**: the typed error reaches the user
+  naming the server and how to install it, and static resolution is NEVER a fallback. Code with no
+  language server, and non-code formats (ebooks, PDF, docx), follow their own DECLARED rules (DL-348
+  item 1). (2) **LEVEL MEANS DEPENDENCY LEVEL, never nesting**: level 0 relies on no code defined
+  inside the artifact (stdlib and third-party do not count), and level n is ALWAYS the artifact
+  itself — the same for code, papers and ebooks. Code nodes are language units, never file nodes;
+  containers above the file are built as the language defines them (a Go package is a directory).
+  How a container receives its level is an OPEN question owed to the developer (DL-348 item 2).
+  (3) **A change re-summarises everything above it**: a node whose dependency changed gets a new
+  summary even when its own bytes did not, all the way up to the artifact (DL-348 item 3).
+  (4) Path ids are relative to the ARTIFACT root — a code base, a paper or an ebook — never absolute
+  (DL-348 item 4). (5) Ingest reads ONE DECLARED branch, default `main`, never an unverified
+  directory (DL-348 item 5). (6) **EMBEDDING UNITS ARE PER-LANGUAGE DECLARED RULES**: function-level
+  units embed their CONTENT, containers (modules, crates, packages and above) embed ONLY their
+  summary, a summary is always embedded, and statement-level nodes are graph-only (DL-348 item 6).
+  (7) **CONTENT IS STORED ONCE**: a higher node holds a specific edge to the content below it, and the
+  full raw content is reproducible from the graph alone (DL-348 item 7). (8) Vector search is EXACT
+  by default and never silently under-returns; the approximate index is a declared, tested,
+  benchmarked mode for large corpora (DL-348 item 8). (9) Every retrieval claim is benchmarked
+  against known-good baselines, including a graphify head-to-head (DL-348 item 9). (10) Foundation
+  tests on a real sample artifact stay red until the founding behaviour exists, and no one may mark
+  them done or skip them (DL-348 item 10). (11) Every agent uses Context7 as evidence (§8).
+  **Only the developer defers or drops a ruled requirement, project-wide (DL-348 item 11);** an
+  orchestrator or planner deferral is void. *Falsifiable: the clauses of DL-345, DL-346 and DL-348
+  items 1-10.*
 - **Provider-not-decider CORE (SPEC §1.1.20, amended 2026-07-12).** Core crates supply grounded
   graph context; skills return graph-group + findings + `suggested_next` + UNKNOWNS — NEVER
   verdicts. HARNESS LAYER (workflow engine, harness runner, fusion, audit) = separate crates ON
@@ -199,7 +215,8 @@ Decided, load-bearing every wave:
   matching branch in a temp dir for code, a temp dir of copies for non-code. **Agents act ONLY on the
   copy.** What shares a copy is the USER'S DECLARED grouping, never a compiled workflow concept. Merge
   is FILES FIRST: git merges and fails loud on conflict, then ingest of the merged commit updates the
-  live graph, carrying over unchanged nodes' summaries by path id + content hash; non-code merge fails
+  live graph, carrying over a summary by path id + content hash ONLY where neither the node nor
+  anything it depends on changed — a dependant of a changed node re-summarises (DL-348 item 3); non-code merge fails
   loud if an original changed since the copy. Copy history retention is a DECLARED, DOCUMENTED setting.
   **⚠ THE MECHANISM BELOW IS WHAT SHIPS TODAY AND IT EDITS IN PLACE ON LIVE STATE — the defect DL-322
   corrects. DL-323 item 4 RULED which parts survive: KEEP-PART. KEPT — bage integration and the
@@ -296,13 +313,16 @@ Decided, load-bearing every wave:
   conformance and the bounded residuals: derive from the code; `docs/HANDOFF.md` carries no entry.
   Embeddings = own openai-compat adapter (user-configured); everything customizable.
 - **Agent tool-call audit (SPEC §1.1.31, §14.5)**: every hylla-spawned agent's full tool-call stream
-  → durable `audit.db` (third db, distinct from corpus + settings), settable retention window,
+  → durable `audit.db` (its own db, distinct from corpus, settings and work), settable retention window,
   queryable per workflow/agent/run; ground truth for honesty checks. Rundir transcript promotes to
   audit.db on completion before GC.
-- **Persistence split**: corpus `hylla.db` + separate `settings.db` (settings, harness tuples,
-  prompt templates, workflow defs) in platform `app_data_dir`, resolved through hylla-config (sole
-  path authority); dev mode = `-dev` suffix via `cfg!(debug_assertions)` + `HYLLA_DATA_DIR` escape
-  hatch.
+- **Persistence split — FOUR databases**: corpus `hylla.db` + separate `settings.db` (settings,
+  harness tuples, prompt templates, workflow defs) + `audit.db` (agent tool-call streams, below) +
+  `work.db` (the WORK graph: runs, cards, comments, questions, answers, outcomes — its own file so no
+  corpus query can return a work node, DL-336, DL-348 item 18), all in platform `app_data_dir`,
+  resolved through hylla-config (sole path authority; `settings.db`, `audit.db` and `work.db` always
+  under the data root, never moved by a corpus `storage.db_path` override); dev mode = `-dev` suffix
+  via `cfg!(debug_assertions)` + `HYLLA_DATA_DIR` escape hatch.
 - **Crash recovery universal**: GDD sessions = WAL + stale-seq detect → resume/abandon; structural
   ingest = atomic apply + run journal → wipe+redo; enrichment = per-node durable completion → ready
   feed re-emits ONLY incomplete nodes on restart (never re-spend tokens on done summaries).
@@ -330,12 +350,17 @@ Decided, load-bearing every wave:
   USER-DECLARED size in CHARACTERS, set in settings.db through BOTH Tauri and MCP, globally AND per
   ingest — never a compiled limit. A size the embedding model cannot take is a LOUD failure, never a
   clamp. An oversized unit splits into NEW nodes carrying the same deterministic path id enumerated
-  `_N`; the split size IS node parsing size, so edges attach to those nodes. **In FULL mode CODE embeds
-  its SUMMARY, never its raw content; in ENRICHMENT mode (no summaries by declaration) code embeds its
-  own content; STRUCTURAL mode embeds nothing and says so (DL-328). A code node in a mode that promised a summary
-  and carrying none HARD-FAILS naming the node — never degrades, never generates a summary inside
-  ingest. NON-CODE content embeds each chunk's CONTENT AND its SUMMARY when one exists. A SUMMARY IS
-  ALWAYS EMBEDDED — a deliberate, developer-ruled fixed rule.** No eligible byte may be absent from
+  `_N`; the split size IS node parsing size, so edges attach to those nodes. **WHAT CODE EMBEDS FOLLOWS
+  THE LANGUAGE'S DECLARED UNIT RULE (DL-348 item 6): a FUNCTION-LEVEL unit embeds its CONTENT, and its
+  SUMMARY once one exists; a CONTAINER (module, crate, package and above) embeds ONLY its summary;
+  statement-level nodes embed nothing. In ENRICHMENT mode (no summaries by declaration) a function-level
+  unit embeds its content; what a CONTAINER embeds in that mode is UNRULED — DL-328 says its own
+  content, DL-348 item 6 says only a summary — and is owed to the developer, never settled by an
+  implementer. STRUCTURAL mode embeds nothing and says so (DL-328). A container
+  reaching the embedding path in a mode that promised it a summary, and carrying none, HARD-FAILS
+  naming the node — never degrades, never generates a summary inside ingest (DL-328). NON-CODE content
+  embeds each chunk's CONTENT AND its SUMMARY when one exists. A SUMMARY IS ALWAYS EMBEDDED — a
+  deliberate, developer-ruled fixed rule.** No eligible byte may be absent from
   every node. **Structural-only ingest is an MVP mode only when honestly LABELLED**: nodes and artifact
   metadata state that embeddings and summaries are absent, and docs and tool docstrings say so.
 - **EVERY ROW IN EVERY HYLLA DATABASE CARRIES A UUID; code and content nodes also carry a deterministic
@@ -348,7 +373,7 @@ Decided, load-bearing every wave:
   an explicitly declared structural-only ingest instead MUST label its nodes and artifact metadata as
   carrying no embeddings and no summaries (DL-320 item 4). Outside that labelled mode, an oversized
   unit SPLITS losslessly into `_N` nodes rather than being rejected (DL-320 item 2), code embeds by
-  declared mode (DL-328) and non-code chunks embed content and their summary when one exists (DL-319), and an embedding-enabled ingest
+  declared mode and the language's declared unit rule (DL-328, DL-348 item 6) and non-code chunks embed content and their summary when one exists (DL-319), and an embedding-enabled ingest
   containing eligible content MUST HARD-FAIL rather than publish a wholly vector-less result.
   **Contentless nodes and zero-eligible ingests may legitimately produce zero embedding rows** — the
   invariant is about eligible content, never a raw row count.
@@ -431,7 +456,8 @@ ONE `hylla-config` crate = sole reader of env/config (fail-loud, provenance-trac
 
 ```bash
 cargo xtask ci      # merge gate, in the order xtask/src/main.rs:74-102 runs them:
-                    #   env-guard · test-doubles-guard · doc-counts · fmt --check · clippy -D warnings ·
+                    #   env-guard · test-doubles-guard · doc-counts · doc-foundation · fmt --check ·
+                    #   clippy -D warnings ·
                     #   test + coverage (70% floor) · doctests · size regression tripwire
                     #   Coverage floor is NOT hard — degrades to a REPORTED SKIP when
                     #   cargo-llvm-cov is absent, xtask/src/main.rs:157-164. Nightly
@@ -527,7 +553,8 @@ REUSED — never `mktemp -d` (DL-167, §11).** Reclaim the coverage dir explicit
 
 **`cargo xtask --help` DOES NOT WORK** — `xtask/src/main.rs:38` is a hand-rolled
 `std::env::args().nth(1)` match with no clap. Valid tasks: `ci`, `fmt`, `lint`, `test`, `coverage`, `doctests`, `doc-counts`,
-`size`, `env-guard`, `test-doubles-guard` (no production dependency edge may enable the
+`doc-foundation` (HYLLA/SPEC/plan carry DL-348's clauses and its credit, and none of the wording it
+superseded; `xtask/src/doc_foundation.rs`), `size`, `env-guard`, `test-doubles-guard` (no production dependency edge may enable the
 `test-doubles` feature; `xtask/src/test_doubles_guard.rs`), `reclaim`.
 
 ```bash
@@ -854,7 +881,9 @@ BANNED[1]: "NEVER haiku or luna, including as the CLI's background helper model 
   destructive/outward action outside the approved flow · QA verdict needing human ruling. WF-4
   G12 = mandatory stop + major handoff; NEVER auto-advance past it. **A fork the orchestrator can
   state a recommendation on is the ORCHESTRATOR'S to rule, marked on the record; it reaches the
-  developer only when options exist and no recommendation does (DL-337 item 10).**
+  developer only when options exist and no recommendation does (DL-337 item 10). A fork touching the
+  SCOPE of a ruled requirement is NEVER the orchestrator's to rule: orchestrator and planners choose
+  the ORDER of work, never the scope, and silence is never consent (DL-348 item 11).**
 - Adversarial review = parallel pair (proof ∥ falsification) after EVERY dispatch. Self-reported
   "pass" is not authoritative: parent verifies real bytes, diffs, named test/probe output;
   missing required edits/tests = did not happen → re-dispatch. Zero graphify-first calls =
@@ -1109,7 +1138,7 @@ A cell that states a fact about the current tree is a DEFECT in this file, not i
 §1/§3/§8 rules are not restated here.
 
 ```toon
-crates[28]{crate,role,invariants}:
+crates[30]{crate,role,invariants}:
   hylla-runtime,"THE ASSEMBLY LAYER: joins settings + harness + workflow + audit into a spawnable run; ADMISSION and RUN belong here","the SOLE assembly layer — no other crate may join these four. **ADMISSION MUST BE STRUCTURALLY ORDERED BEFORE ASSEMBLY, never conventionally: the composition argument MUST be an opaque proof type whose only constructor is `admit`, so that an unadmitted run cannot be EXPRESSED rather than merely being rejected (DL-283).** A declared api key resolves at SPAWN time onto a clone — never persisted, never rendered. Admission refusals name the offending COLUMN and never either value. **This crate MUST NOT take an `hylla-mcp` edge**: the caller supplies the sealed policy and the pinned tool inventory, and the runtime ENFORCES them (DL-286)"
   hylla-model,"NodeCore/Edge/ChangeSet/SnapshotWindow/search types (leaf, no hylla deps)","ChangeSet = validate-all-before-any-write, single scope; windows half-open, end=None=HEAD; forward-only per (artifact,branch); TWO ids on every node AND edge — a path-derived id shared across versions, plus a uuid bound to one version range (DL-217)"
   hylla-config,"SOLE env/config reader; layered cascade (defaults < TOML < env)","fail-loud, provenance-tracked; ALL db paths resolve HERE (§1 persistence ruling)"
@@ -1117,7 +1146,7 @@ crates[28]{crate,role,invariants}:
   hylla-storage-libsql,"the ONE adapter","FTS5 vtable + triggers; native ANN with dimension RESOLVED FROM DECLARATION, never a compiled constant; bound params + fts5_phrase quote-doubling = injection-safe; the port contract suite must stay green"
   hylla-ingest,"structural ingest: surfaces (gh_actions/dockerfile/lockfile), pipeline/runner, tier-2 emission, cross-file import edges, retraction pipeline","**BOUNDED PARALLELISM AT EVERY PHASE, single-writer apply — and every concurrency bound MUST be DECLARED, never a compiled constant a user cannot override, per §1's first rule as applied by DL-196/DL-197.** Independent per-file work fans out; independent network requests fan out; only the WRITE is serial. Results MUST reassemble deterministically, so that changing a bound cannot change the output. Forward-only reject is typed; recovery is run-journal → wipe+redo. Decl-index candidacy is DENY-by-default, spans conservative-by-default, whole-module imports are a file-edge only — false decl binds are designed out. **INGEST ASSUMES ITS INPUT IS TRUSTED and builds no trust machinery at MVP (DL-250); every ingest surface SAYS SO.** Non-LSP ingest is static: no subprocess, no code-executing git ops"
   hylla-doc,"lossless doc ingestion: BlobStore CONSUMER (trait = hylla-storage, fs impl = hylla-blob-fs), pdfium page render + per-page text, pure-Rust pre-parse PDF gate, node-split","the pure-Rust gate runs on RAW BYTES before any document reaches pdfium, so a hostile PDF is never PARSED; binding the library is not parsing, and the gate does not claim to prevent global initialisation. **GATE CAPS ARE RESOLVED FROM DECLARATION, never defaulted at the call site.** Node-split is user- and orchestrator-decidable, never automatic. Paper CHUNKING is not in this crate — it belongs to the ingest builder"
-  hylla-enrich,"ready-NOW per-node feed, child-completeness gate, eligibility policy","**DISPATCH IS A PER-UNIT DEPENDENCY PREDICATE, NEVER A GLOBAL LEVEL COUNTER** — a unit is offered when every node it depends on is satisfied, so two independent chains proceed on their own schedules and a fast chain is never held behind an unrelated slow one. `level` MUST remain agent-facing presentation and MUST NOT re-enter the dispatch decision. The dependency set is {containment, imports}: a node waits for the summaries of what it CONTAINS and what it IMPORTS, which is what makes accumulation bottom-up. **WHAT THE AGENT RECEIVES AS GROUNDING MUST MATCH WHAT THE FRONTIER WAITED ON** — waiting on a dependency and then withholding its summary is pure cost. Ineligible counts as satisfied (deadlock guard). COMPLETION MUST BE DURABLE ON THE NODE ITSELF, never a side store, and readiness state MUST be rebuilt from a store read rather than cached — a second store would duplicate the indexed status column and create a rival source of truth, and caching would re-spend tokens on written summaries after a restart"
+  hylla-enrich,"ready-NOW per-node feed, child-completeness gate, eligibility policy","**DISPATCH IS A PER-UNIT DEPENDENCY PREDICATE, NEVER A GLOBAL LEVEL COUNTER** — a unit is offered when every node it depends on is satisfied, so two independent chains proceed on their own schedules and a fast chain is never held behind an unrelated slow one. **`level` IS DEPENDENCY LEVEL, NEVER NESTING (DL-348 item 2)**: level 0 relies on no code defined inside the artifact, and the artifact node is ALWAYS the highest level; it derives from the same dependency edges the predicate reads, so it can never disagree with dispatch, and a container's level rule is OPEN pending the developer. The dependency set is what a node CONTAINS plus every internal node it DEPENDS ON through language-server edges (calls, imports, references), which is what makes accumulation bottom-up. **A CHANGE RE-SUMMARISES EVERY DEPENDANT UP TO THE ARTIFACT, even one whose own bytes did not change; a node that depends on nothing changed keeps its summary (DL-348 item 3).** Eligibility follows the language's DECLARED unit rule, never the parser: statement-level nodes are never summarised (DL-346 item 3, DL-348 item 6). **WHAT THE AGENT RECEIVES AS GROUNDING MUST MATCH WHAT THE FRONTIER WAITED ON** — waiting on a dependency and then withholding its summary is pure cost. Ineligible counts as satisfied (deadlock guard). COMPLETION MUST BE DURABLE ON THE NODE ITSELF, never a side store, and readiness state MUST be rebuilt from a store read rather than cached — a second store would duplicate the indexed status column and create a rival source of truth, and caching would re-spend tokens on written summaries after a restart"
   hylla-concept,"concept extract/refine/cross-artifact, analogy prefilter + verdict","exact-sense identity + CAS lane per §1 concept mapping; atomic refine lowering is ONE typed multi-scope transaction — partial per-scope lowering is FORBIDDEN; zero/one/many lookup NEVER guesses"
   hylla-llm,"Embedder/ChatModel/AnalogyJudge traits + openai-compat adapter; fence + prompt registry","outbound clients MUST set timeout AND connect_timeout; auth = {auth_mode,key_env_var,base_url}; fence clause-before-fence ⟪HYLLA_DATA⟫. Templates resolve per node-type × action × PROFILE with NO generic fallback — a missing type FAILS LOUD and a profile NEVER silently falls back to another profile's body (DL-253). **`ChatModel` IS NOT THE GENERATION PATH: all summary and concept GENERATION runs as spawned harness agents (DL-193).** Embedding batches are token-guarded pre-flight; a per-item overflow is typed, isolates the offender, and its fallback is REPORTED, never silent — oversized CONTENT splits into `_N` nodes, never a rejection-as-success (DL-320)"
   hylla-search,"FTS/vector/concept-group projections, batched-BFS shortest_path, rerank","**A CONCEPT GROUP IS NOT A COMMUNITY**: membership is a concept plus its expresses-members, decided by embeddings prefilter + LLM verdict, and members may share NO edges. The name 'community' stays RESERVED for genuine topological detection (DL-173, DL-254). SearchHit.score is adapter-defined. **EVERY RANKING PATH MUST USE THE SAME BLEND** — veracity · trust · activation, with the UCB exploration bonus GATED BY veracity rather than added outside it; a path that cannot supply veracity must not silently rank without it (SPEC INV-006). OLD and REFUTED are different axes: a closed window is temporal, a refuted node has an OPEN window and is suppressed BY RANK, never excluded (DL-245). This crate owns activation DECAY/BLEND SEMANTICS only — the table and its reads/writes live in the adapter and NEVER go through apply(). Token budgeting here serves NO-SILENT-CAPS; WHERE it binds is an open fork and is not settled by this file"
@@ -1133,7 +1162,9 @@ crates[28]{crate,role,invariants}:
   hylla-settings,"settings.db: settings, harness profiles, prompt templates, workflow defs, trusted_paths, event_log, sessions, LSP registry, skills","**A DECLARED ENV VALUE IS REFUSED, NEVER STORED.** Key NAMES persist; values are supplied at spawn time from the environment, so a profile read back carries an EMPTY env BY DESIGN — that is DL-164 working, and it must not be 'fixed'. Every write path rejects BEFORE serialization, naming the offending VARIABLES only and never their values, under a permanent never-ignored CI lock. `argv` is stored AS DECLARED and never content-screened — the refusal is an ENV-MAP rule (DL-289). **TWO DISTINCT UNICODE RULES LIVE HERE AND MUST NOT BE MERGED. (1) TRUSTED-PATH matching NFC-normalizes BOTH components and applies real Unicode simple case-fold TO THE DENIED SIDE — this closes an APFS false-trust hole where an NFD query escapes an NFC-denied subtree, and it is a SAFETY constraint (DL-14). (2) A PROFILE NAME compares EXACTLY after NFC, never case-folded (DL-266).** Prompt templates key on node-type × action × PROFILE (DL-253)"
   hylla-harness,"harness runner: declared `argv[]` + env/cwd/config-seed/output-mode/timeout/api declaration, isolated RunDir spawns, lagom gate","isolation contract per §1; **the spawner MUST read NEITHER settings NOR the environment** — the caller resolves everything up front and hands the route in whole (DL-283); orphan reap = killpg"
   hylla-workflow,"DAG engine + rquickjs hooks + kanban events","Node PRIMITIVES = agent|parallel|pipeline|conditional|loop. **`reduce` IS A HookKind, NEVER A Node VARIANT.** **`judge` AND `fusion` ARE NOT PRIMITIVES — they MUST be shipped DEFINITIONS composed from the primitives, exactly as a user composes their own, so a new composite needs no recompile. Hook kinds MUST be an OPEN registry supplied by the definition, and the audit failure taxonomy MUST be the DECLARED one (MAST ships as a user-replaceable default).** A compiled variant where §1 requires a definition is a violation even when its value is the one we want (DL-196). Hooks are capability-scoped to injected hylla ops with ops/memory/timeout caps; QJS MUST fail-loud reject the proven quickjs host-crash band until an audited upstream fix removes it. The schemars schema is a GENERATED artifact only — serde + validate() is the runtime gate"
-  hylla-audit,"audit.db store: agent tool-call streams, per workflow/agent/run query","the THIRD db, distinct from corpus and settings; retention is settable and 'forever' is allowed; the rundir transcript promotes to durable rows on completion BEFORE GC. Ground truth for honesty checks — a missing, truncated or unmatched stream FAILS CLOSED and supplies no acceptance evidence"
+  hylla-work,"work.db store: the WORK graph — runs, cards, comments, questions, answers, outcomes — through the hylla-storage port","its own FILE, so a corpus query cannot return a work node by construction, never by a filter someone can forget (DL-336, DL-348 item 18); the path resolves through hylla-config under the data root, never moved by a corpus db override; a question to the developer is a record here, never an untraceable chat line (DL-348 item 12)"
+  hylla-foundation,"foundation tests: the founding ingest model asserted end to end over a real multi-language sample artifact","RED BY DESIGN until the founding behaviour exists; no one marks a test done or skips it, and the known-red list only shrinks (DL-348 item 10). Excluded from the workspace partitions by nextest default-filter; `cargo xtask foundation` is its gate"
+  hylla-audit,"audit.db store: agent tool-call streams, per workflow/agent/run query","its own db, distinct from corpus, settings and work; retention is settable and 'forever' is allowed; the rundir transcript promotes to durable rows on completion BEFORE GC. Ground truth for honesty checks — a missing, truncated or unmatched stream FAILS CLOSED and supplies no acceptance evidence"
   hylla-blob-fs,"content-addressed BlobStore filesystem impl","lossless doc bytes"
   hylla-skill,"graph-pull/graph-nav primitive","skills traverse the static graph and return graph-group + findings + suggested_next + UNKNOWNS — NEVER verdicts (§1 provider-not-decider)"
   xtask,"gate runner: ci, size, reclaim (report-only), env-guard (denies std::env::var outside hylla-config), test-doubles-guard (denies any non-dev dependency edge enabling the `test-doubles` feature), doc-counts","**NEVER SILENTLY SKIP A MEASUREMENT — a skipped tier is a REPORTED SKIP, which is neither a pass nor a false pass, and it MUST be named.** `reclaim` is report-only BY DESIGN and deletes nothing: scratch holds acceptance evidence until it is promoted, and an over-broad reaper costs evidence silently. Explicit measured rebaseline follows DL-111"

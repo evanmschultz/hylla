@@ -120,6 +120,107 @@ pub(crate) fn hylla_hit_file(
         .find(|candidate| is_file(candidate))
 }
 
+/// One page of `hylla_search` node ids.
+pub(crate) struct Page {
+    pub ids: Vec<String>,
+    pub next_cursor: Option<String>,
+}
+
+/// One Hylla answer filled toward `depth` distinct files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Fill {
+    pub projected: Projected,
+    pub requests: usize,
+    /// Vector arm's final `k`; `None` for the keyword arm.
+    pub k: Option<usize>,
+    /// The system ran out of results before `depth` distinct files.
+    pub exhausted: bool,
+}
+
+/// `depth` counts FILES after projection, the unit graphify's answer is scored in, so
+/// keyword results page until that many distinct files or the system has no more.
+pub(crate) fn fill_keyword(
+    depth: usize,
+    resolve: impl Fn(&str) -> Option<String>,
+    mut fetch: impl FnMut(Option<&str>) -> Result<Page, String>,
+) -> Result<Fill, String> {
+    let mut hits: Vec<Option<String>> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut requests = 0;
+    loop {
+        let page = fetch(cursor.as_deref())?;
+        requests += 1;
+        hits.extend(page.ids.iter().map(|i| resolve(i)));
+        let projected = project(&hits);
+        let exhausted = page.next_cursor.is_none() || page.ids.is_empty();
+        if projected.files.len() >= depth || exhausted {
+            return Ok(Fill {
+                exhausted: exhausted && projected.files.len() < depth,
+                projected: ranked_to_depth(projected, depth),
+                requests,
+                k: None,
+            });
+        }
+        // A cursor that does not advance would page forever over the same results.
+        if page.next_cursor == cursor {
+            return Err(format!(
+                "hylla_search returned next_cursor {:?} equal to the cursor it was given",
+                page.next_cursor.unwrap_or_default()
+            ));
+        }
+        cursor = page.next_cursor;
+    }
+}
+
+/// The last page or grown `k` can overshoot; the answer is the first `depth` files, and
+/// `hits`/`unresolved` still count everything fetched.
+fn ranked_to_depth(mut p: Projected, depth: usize) -> Projected {
+    p.files.truncate(depth);
+    p
+}
+
+/// Vector top-k is unpaged, so `k` grows until the answer holds `depth` distinct files or
+/// the index returns fewer than `k` (every in-scope node already ranked).
+pub(crate) fn fill_vector(
+    depth: usize,
+    resolve: impl Fn(&str) -> Option<String>,
+    mut fetch: impl FnMut(usize) -> Result<Vec<String>, String>,
+) -> Result<Fill, String> {
+    let mut k = depth;
+    let mut requests = 0;
+    loop {
+        let ids = fetch(k)?;
+        requests += 1;
+        if ids.len() > k {
+            return Err(format!(
+                "hylla_search vector mode returned {} results for k={k}",
+                ids.len()
+            ));
+        }
+        let hits: Vec<Option<String>> = ids.iter().map(|i| resolve(i)).collect();
+        let projected = project(&hits);
+        let exhausted = ids.len() < k;
+        if projected.files.len() >= depth || exhausted {
+            return Ok(Fill {
+                exhausted: exhausted && projected.files.len() < depth,
+                projected: ranked_to_depth(projected, depth),
+                requests,
+                k: Some(k),
+            });
+        }
+        // The tool's k is a u32; past it no larger request exists to make.
+        k = match k.checked_mul(2).filter(|&n| u32::try_from(n).is_ok()) {
+            Some(n) => n,
+            None => {
+                return Err(format!(
+                    "k={k} holds {} distinct files, short of depth {depth}, and cannot grow",
+                    projected.files.len()
+                ));
+            }
+        };
+    }
+}
+
 pub(crate) fn parse_metrics(specs: &[String], depth: usize) -> Result<Vec<Metric>, BenchError> {
     if depth == 0 {
         return Err(BenchError::ZeroDepth);
@@ -193,6 +294,8 @@ pub(crate) enum ArmOutcome {
     Scored {
         scores: ArmScores,
         answers: BTreeMap<String, Projected>,
+        /// Queries answered short of depth, or needing a grown `k`.
+        notes: Vec<String>,
     },
     /// The arm could not run; the reason is the real error, verbatim.
     Blocked { reason: String },
@@ -261,8 +364,15 @@ pub(crate) fn render_table(
     }
 
     for (name, outcome) in arms {
-        if let ArmOutcome::Blocked { reason } = outcome {
-            let _ = write!(out, "\nBLOCKED {name}: {reason}\n");
+        match outcome {
+            ArmOutcome::Blocked { reason } => {
+                let _ = write!(out, "\nBLOCKED {name}: {reason}\n");
+            }
+            ArmOutcome::Scored { notes, .. } => {
+                for note in notes {
+                    let _ = write!(out, "\nNOTE {name}: {note}\n");
+                }
+            }
         }
     }
     out
@@ -382,6 +492,7 @@ mod tests {
                     ArmOutcome::Scored {
                         scores: s,
                         answers: answers.clone(),
+                        notes: vec!["q1: short".into()],
                     },
                 ),
                 (
@@ -405,6 +516,7 @@ mod tests {
             "{table}"
         );
         assert!(table.contains("BLOCKED hylla-vector: no route"), "{table}");
+        assert!(table.contains("NOTE graphify: q1: short"), "{table}");
     }
 
     #[test]
@@ -414,6 +526,112 @@ mod tests {
         let answers = BTreeMap::from([("q1".to_string(), project(&[]))]);
         let err = score_arm(&key, &answers, &metric_specs).unwrap_err();
         assert!(err.contains("q2"), "{err}");
+    }
+
+    /// Six nodes over three files, three of them in `src/a.rs`: depth counts FILES, so a
+    /// node-count stop would hand back fewer ranked files than the depth promises.
+    const NODES: [&str; 6] = [
+        "repo@main/src/a.rs/f1",
+        "repo@main/src/a.rs/f2",
+        "repo@main/src/a.rs/f3",
+        "repo@main/src/b.rs/g",
+        "repo@main/docs/c.md/s",
+        "repo@main/src/deep/d.rs/h",
+    ];
+
+    fn resolve(id: &str) -> Option<String> {
+        hylla_hit_file(id, "repo@main/", "", is_file)
+    }
+
+    #[test]
+    fn keyword_fill_pages_until_depth_distinct_files_not_depth_nodes() {
+        let mut calls = Vec::new();
+        let fill = fill_keyword(3, resolve, |cursor| {
+            calls.push(cursor.map(str::to_string));
+            let start: usize = cursor.map_or(0, |c| c.parse().unwrap());
+            let end = (start + 3).min(NODES.len());
+            Ok(Page {
+                ids: NODES[start..end].iter().map(|s| s.to_string()).collect(),
+                next_cursor: (end < NODES.len()).then(|| end.to_string()),
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            fill.projected.files,
+            vec!["src/a.rs", "src/b.rs", "docs/c.md"]
+        );
+        assert_eq!(calls, vec![None, Some("3".to_string())]);
+        assert_eq!(fill.requests, 2);
+        assert!(!fill.exhausted);
+        assert_eq!(fill.k, None);
+    }
+
+    #[test]
+    fn keyword_fill_reports_exhaustion_short_of_depth() {
+        let fill = fill_keyword(4, resolve, |_| {
+            Ok(Page {
+                ids: NODES[..4].iter().map(|s| s.to_string()).collect(),
+                next_cursor: None,
+            })
+        })
+        .unwrap();
+        assert_eq!(fill.projected.files, vec!["src/a.rs", "src/b.rs"]);
+        assert!(fill.exhausted);
+    }
+
+    #[test]
+    fn keyword_fill_refuses_a_cursor_that_does_not_advance() {
+        let err = fill_keyword(5, resolve, |_| {
+            Ok(Page {
+                ids: vec![NODES[0].to_string()],
+                next_cursor: Some("same".into()),
+            })
+        })
+        .unwrap_err();
+        assert!(err.contains("same"), "{err}");
+    }
+
+    #[test]
+    fn vector_fill_grows_k_until_depth_distinct_files() {
+        let mut ks = Vec::new();
+        let fill = fill_vector(3, resolve, |k| {
+            ks.push(k);
+            Ok(NODES[..k.min(NODES.len())]
+                .iter()
+                .map(|s| s.to_string())
+                .collect())
+        })
+        .unwrap();
+        assert_eq!(ks, vec![3, 6]);
+        assert_eq!(
+            fill.projected.files,
+            vec!["src/a.rs", "src/b.rs", "docs/c.md"]
+        );
+        assert_eq!(fill.k, Some(6));
+        assert_eq!(fill.requests, 2);
+        assert!(!fill.exhausted);
+    }
+
+    #[test]
+    fn vector_fill_reports_exhaustion_when_the_index_returns_fewer_than_k() {
+        let mut ks = Vec::new();
+        let fill = fill_vector(4, resolve, |k| {
+            ks.push(k);
+            Ok(NODES[..k.min(3)].iter().map(|s| s.to_string()).collect())
+        })
+        .unwrap();
+        assert_eq!(ks, vec![4]);
+        assert_eq!(fill.projected.files, vec!["src/a.rs"]);
+        assert!(fill.exhausted);
+    }
+
+    #[test]
+    fn vector_fill_refuses_more_than_k_results() {
+        let err = fill_vector(2, resolve, |_| {
+            Ok(NODES.iter().map(|s| s.to_string()).collect())
+        })
+        .unwrap_err();
+        assert!(err.contains("k=2"), "{err}");
     }
 
     #[test]

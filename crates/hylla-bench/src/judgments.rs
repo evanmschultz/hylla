@@ -1,11 +1,16 @@
-//! Query set (`qid<TAB>text`) and TREC qrels (`qid iter docid rel`) parsing.
+//! Query set and TREC qrels (`qid iter docid rel`) parsing. A query set is either
+//! `qid<TAB>text` lines or, for a `.jsonl` path, BEIR-style `{"_id", "text"}` objects —
+//! the only form that carries a query holding newlines or tabs (code queries do) verbatim.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use serde::Deserialize;
+
 use crate::BenchError;
 
-pub(crate) struct Query {
+#[derive(Debug, Clone)]
+pub struct Query {
     pub id: String,
     pub text: String,
 }
@@ -13,7 +18,16 @@ pub(crate) struct Query {
 /// qid -> docid -> graded relevance.
 pub(crate) type Qrels = HashMap<String, HashMap<String, i32>>;
 
-pub(crate) fn parse_queries(path: &Path, text: &str) -> Result<Vec<Query>, BenchError> {
+#[derive(Deserialize)]
+struct JsonlQuery {
+    #[serde(rename = "_id")]
+    id: String,
+    text: String,
+}
+
+/// Parses a query set, choosing the format from the path's extension.
+pub fn parse_queries(path: &Path, text: &str) -> Result<Vec<Query>, BenchError> {
+    let jsonl = path.extension().is_some_and(|e| e == "jsonl");
     let bad = |line: usize, reason: &str| BenchError::MalformedQueries {
         path: path.to_path_buf(),
         line,
@@ -23,9 +37,17 @@ pub(crate) fn parse_queries(path: &Path, text: &str) -> Result<Vec<Query>, Bench
     let mut out = Vec::new();
     for (i, raw) in text.lines().enumerate() {
         let line = i + 1;
-        let (id, q) = raw
-            .split_once('\t')
-            .ok_or_else(|| bad(line, "expected `qid<TAB>text`"))?;
+        let (id, q) = if jsonl {
+            let parsed: JsonlQuery = serde_json::from_str(raw)
+                .map_err(|e| bad(line, &format!("expected {{\"_id\", \"text\"}}: {e}")))?;
+            (parsed.id, parsed.text)
+        } else {
+            let (id, q) = raw
+                .split_once('\t')
+                .ok_or_else(|| bad(line, "expected `qid<TAB>text`"))?;
+            (id.to_string(), q.to_string())
+        };
+        let (id, q) = (id.as_str(), q.as_str());
         if id.is_empty() || id.chars().any(char::is_whitespace) {
             return Err(bad(line, "qid is empty or contains whitespace"));
         }

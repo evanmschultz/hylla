@@ -17,7 +17,10 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use super::{ArmOutcome, Key, Projected, graphify_hits, hylla_hit_file, project};
+use super::{
+    ArmOutcome, Key, Page, Projected, fill_keyword, fill_vector, graphify_hits, hylla_hit_file,
+    project,
+};
 use crate::{BenchError, GitRecord, Hardware, InputRecord, provenance, sha256_hex};
 
 pub const MANIFEST_FILE: &str = "manifest.json";
@@ -367,10 +370,16 @@ pub fn run(config: &H2hConfig) -> Result<H2hOutcome, H2hError> {
     .into_iter()
     .map(|(name, answers)| {
         let outcome = match answers {
-            Ok(answers) => match super::score_arm(&key, &answers, &metric_specs) {
-                Ok(scores) => ArmOutcome::Scored { scores, answers },
-                Err(reason) => ArmOutcome::Blocked { reason },
-            },
+            Ok(Answered { answers, notes }) => {
+                match super::score_arm(&key, &answers, &metric_specs) {
+                    Ok(scores) => ArmOutcome::Scored {
+                        scores,
+                        answers,
+                        notes,
+                    },
+                    Err(reason) => ArmOutcome::Blocked { reason },
+                }
+            }
             Err(reason) => ArmOutcome::Blocked { reason },
         };
         (name.to_string(), outcome)
@@ -394,7 +403,14 @@ pub fn run(config: &H2hConfig) -> Result<H2hOutcome, H2hError> {
     })
 }
 
-type Answers = Result<BTreeMap<String, Projected>, String>;
+/// An arm's answers plus the per-query facts a score alone would hide.
+#[derive(Default)]
+struct Answered {
+    answers: BTreeMap<String, Projected>,
+    notes: Vec<String>,
+}
+
+type Answers = Result<Answered, String>;
 
 fn graphify_arm(
     config: &H2hConfig,
@@ -404,7 +420,7 @@ fn graphify_arm(
 ) -> Answers {
     let dir = raw.join(GRAPHIFY);
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let mut answers = BTreeMap::new();
+    let mut answered = Answered::default();
     for q in &key.queries {
         let c = run_bounded(
             Command::new(&config.graphify_bin)
@@ -424,9 +440,19 @@ fn graphify_arm(
             return Err(c.failure(&format!("graphify query {}", q.id), config.step_timeout));
         }
         let hits = graphify_hits(&String::from_utf8_lossy(&c.stdout), is_file);
-        answers.insert(q.id.clone(), project(&hits));
+        let projected = project(&hits);
+        if projected.files.len() < config.depth {
+            answered.notes.push(format!(
+                "{}: printed {} distinct files under --budget {}, short of depth {}",
+                q.id,
+                projected.files.len(),
+                config.graphify_budget,
+                config.depth
+            ));
+        }
+        answered.answers.insert(q.id.clone(), projected);
     }
-    Ok(answers)
+    Ok(answered)
 }
 
 fn hylla_arms(
@@ -661,16 +687,14 @@ fn hylla_search_all(
     };
     let prefix = format!("{}@{HYLLA_BRANCH}/", config.artifact_id);
     let is_file = |f: &str| files.contains(f);
+    let resolve = |id: &str| hylla_hit_file(id, &prefix, &p.tree_root, is_file);
     let mut run_arm = |arm: &str, vector: bool| -> Answers {
         let dir = raw.join(arm);
         std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        let mut answers = BTreeMap::new();
+        let mut answered = Answered::default();
         for q in &key.queries {
-            let mut ids: Vec<String> = Vec::new();
             let mut pages = Vec::new();
-            let mut cursor: Option<String> = None;
-            // Keyword search pages; the vector arm answers once with exactly k.
-            loop {
+            let mut call = |mode: Option<usize>, cursor: Option<&str>| {
                 let mut args = json!({
                     "query": q.text,
                     "artifact_id": config.artifact_id,
@@ -678,10 +702,10 @@ fn hylla_search_all(
                     "version_pin": "@LATEST",
                     "reinforce": false,
                 });
-                if vector {
-                    args["mode"] = json!({"k": config.depth});
+                if let Some(k) = mode {
+                    args["mode"] = json!({ "k": k });
                 }
-                if let Some(c) = &cursor {
+                if let Some(c) = cursor {
                     args["cursor"] = json!(c);
                 }
                 let (out, result) = serve.search(args)?;
@@ -689,26 +713,47 @@ fn hylla_search_all(
                 let items = out["items"]
                     .as_array()
                     .ok_or_else(|| format!("hylla_search output has no items array: {out}"))?;
-                ids.extend(
-                    items
+                Ok::<_, String>(Page {
+                    ids: items
                         .iter()
-                        .filter_map(|i| i["id"].as_str().map(str::to_string)),
-                );
-                cursor = out["next_cursor"].as_str().map(str::to_string);
-                if vector || ids.len() >= config.depth || cursor.is_none() || items.is_empty() {
-                    break;
-                }
-            }
+                        .filter_map(|i| i["id"].as_str().map(str::to_string))
+                        .collect(),
+                    next_cursor: out["next_cursor"].as_str().map(str::to_string),
+                })
+            };
+            let fill = if vector {
+                fill_vector(config.depth, resolve, |k| {
+                    call(Some(k), None).map(|p| p.ids)
+                })
+            } else {
+                fill_keyword(config.depth, resolve, |c| call(None, c))
+            };
             let path = dir.join(format!("{}.json", q.id));
-            std::fs::write(&path, pretty(&pages))
+            let record = match &fill {
+                Ok(f) => json!({"fill": f, "pages": pages}),
+                Err(e) => json!({"error": e, "pages": pages}),
+            };
+            std::fs::write(&path, pretty(&record))
                 .map_err(|e| format!("write {}: {e}", path.display()))?;
-            let hits: Vec<Option<String>> = ids
-                .iter()
-                .map(|id| hylla_hit_file(id, &prefix, &p.tree_root, is_file))
-                .collect();
-            answers.insert(q.id.clone(), project(&hits));
+            let fill = fill.map_err(|e| format!("query {}: {e}", q.id))?;
+            if fill.exhausted {
+                answered.notes.push(format!(
+                    "{}: results exhausted at {} distinct files, short of depth {}",
+                    q.id,
+                    fill.projected.files.len(),
+                    config.depth
+                ));
+            }
+            if let Some(k) = fill.k.filter(|&k| k > config.depth) {
+                answered.notes.push(format!(
+                    "{}: k grown to {k} to reach {} distinct files",
+                    q.id,
+                    fill.projected.files.len()
+                ));
+            }
+            answered.answers.insert(q.id.clone(), fill.projected);
         }
-        Ok(answers)
+        Ok(answered)
     };
     let keyword = run_arm(HYLLA_KEYWORD, false);
     let vector = run_arm(HYLLA_VECTOR, true);

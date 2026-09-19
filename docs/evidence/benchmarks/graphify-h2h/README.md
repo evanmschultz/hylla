@@ -19,9 +19,19 @@ Same questions over this repo, answered by `graphify query` and by Hylla `hylla_
   and counted per query as `unresolved` in `results.json`.
 - **Graphify ranking** = the order `graphify query` prints `NODE` lines, at a declared
   `--budget` (tokens; graphify truncates the node list past it).
-- **Hylla arms.** `hylla-keyword`: `hylla_search` with no `mode`, pages followed until
-  `depth` ids or no cursor. `hylla-vector`: `mode: {k: depth}`. Both pin
+- **Depth = distinct FILES after projection, for every arm.** Several Hylla nodes share a
+  file, so a node count would hand Hylla fewer ranked files than graphify.
+  `hylla-keyword`: `hylla_search` with no `mode`, cursor pages followed until `depth`
+  distinct files or the cursor ends (a non-advancing cursor is an error).
+  `hylla-vector`: `mode: {k}` starting at `k = depth`, `k` doubled and re-asked until the
+  answer holds `depth` distinct files or the index returns fewer than `k` (exhausted). Both
+  keep the first `depth` files. Exhaustion short of depth and any grown `k` are printed as
+  `NOTE` lines in `table.md`, and each query's `raw/<arm>/<qid>.json` holds the fill record
+  (`requests`, final `k`, `exhausted`) beside every raw page. Graphify queries printing
+  fewer than `depth` files under the budget get the same `NOTE`. Both Hylla arms pin
   `version_pin: @LATEST`, `reinforce: false` (no activation feedback between queries).
+  Harness logic: `fill_keyword` / `fill_vector` in `headtohead.rs`, unit-tested on a
+  fixture where three nodes share one file.
   Ingest: `hylla ingest repo --mode embeddings`. The embedding route comes ONLY from the
   TOML passed as `--hylla-embed-config`; the harness supplies none.
 - **Metrics.** trec_eval conventions from B1 (`crates/hylla-bench/src/metrics.rs`), at
@@ -77,6 +87,46 @@ CARGO_TARGET_DIR=<dir> cargo build --locked -p hylla-cli --bin hylla -p hylla-be
 ```
 
 Exit is non-zero when any arm is BLOCKED; the run directory and table are still written.
+
+## Run 2026-09-19-8b3fb8ce
+
+Tree = graph `built_at_commit` `8b3fb8ceeafb9c0708530d15f55041324eefc575`; every key
+definition re-verified there with the `git grep` above (same files, same lines). Route:
+`hylla-embed.toml` in this directory — `openrouter/openai/text-embedding-3-small`, 1536
+dims, `fallback_policy = "reject"`, key variable NAME `OPENROUTER_API_KEY`, exact vector
+search. Work/data dir `/private/tmp/hylla-fd-b2-data/2026-09-19-8b3fb8ce` (never the app
+data dir). Command: the Reproduce block with `--repo main/`, `--graph
+main/graphify-out/graph.json`, `--hylla-embed-config
+docs/evidence/benchmarks/graphify-h2h/hylla-embed.toml`.
+
+| arm | status | recall@1 | recall@5 | recall@10 | mrr@10 | ndcg@10 |
+|---|---|---|---|---|---|---|
+| graphify | scored | 0.5000 | 0.6000 | 0.7000 | 0.5446 | 0.5810 |
+| hylla-keyword | BLOCKED | — | — | — | — | — |
+| hylla-vector | BLOCKED | — | — | — | — | — |
+
+**Hylla arms BLOCKED by an ingest defect, not by the harness or the route.** The route
+worked: `hylla ingest repo --mode embeddings` embedded the whole tree through OpenRouter
+(62 sub-requests under the 200000-token batch budget, `raw/hylla/ingest.stderr`), then
+failed at apply with ZERO writes:
+`apply ingest checkpoint candidate: changeset failed validation, no writes performed:
+changeset node invalid: node name must not be empty` (`raw/hylla/ingest.stdout`). The check
+is `NodeCore::validate` (`crates/hylla-model/src/node.rs:516`); the error does not name the
+offending node or file, so the producer is not identified. `rg` finds no empty Markdown
+ATX heading in the tree. The same stderr also reports 208 inputs over the model's
+8191-token cap at preflight (up to 281467 tokens) under `fallback_policy = "reject"`, and
+ingest still proceeded to apply rather than failing there. Both are ingest findings for the
+orchestrator; the head-to-head cannot score Hylla until a whole-repo embedding ingest
+publishes.
+
+**Graphify, measured again, identical to the prior run.** Lexical: 9/9 in top 10 (8 at
+rank 1, L08 at 6). Semantic: 5/11 (S02 3, S03 4, S07 7, S08 1, S09 1); S01, S04, S05, S06,
+S10, S11 missed. Graphify printed fewer than 10 files under `--budget 2000` for L02 (9),
+L05 (1), L06 (4), L09 (9) — all four already rank the answer first, so the short lists cost
+nothing here. **Where graphify wins honestly: exact identifiers.** Its start-node match on
+a symbol name puts the defining file at rank 1 for 8 of 9 lexical queries; that is the bar
+the Hylla keyword arm must match. Its weakness is behaviour-described queries (6 of 11
+missed), which is the axis the Hylla vector arm exists for — still unmeasured.
 
 ## Run 2026-09-19-39972155
 
