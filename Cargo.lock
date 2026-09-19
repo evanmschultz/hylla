@@ -2503,6 +2503,7 @@ dependencies = [
  "clap",
  "hylla-audit",
  "hylla-blob-fs",
+ "hylla-checks",
  "hylla-concept",
  "hylla-config",
  "hylla-doc",

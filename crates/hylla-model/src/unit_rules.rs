@@ -90,6 +90,28 @@ pub enum UnitRuleError {
     UnknownClass { value: String },
 }
 
+/// The spelling the declaration uses for a stored parser kind (the part after
+/// `code.`). Ingest stores analysis sites as `<PascalFamily>` while the
+/// declaration uses the parser's snake_case family name; grammar kinds are
+/// already snake_case and pass through unchanged.
+pub fn declared_spelling(kind: &str) -> String {
+    if !kind.starts_with(|c: char| c.is_ascii_uppercase()) {
+        return kind.to_string();
+    }
+    let mut out = String::with_capacity(kind.len() + 4);
+    for (i, c) in kind.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// One language's declared kind → class map.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitRules {

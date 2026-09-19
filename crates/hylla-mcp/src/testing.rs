@@ -106,6 +106,15 @@ pub(crate) fn eligibility_policy() -> hylla_enrich::DeclaredEligibilityPolicy {
         .expect("one language")
 }
 
+/// The pairing declaration for hand-built fixtures: every node routes to
+/// language `fixture`, whose tier-2 sites sit under a `function_item` unit.
+pub(crate) fn pairing_units() -> hylla_checks::DeclaredUnits {
+    use hylla_model::{UnitClass, UnitRules};
+    let rules = UnitRules::new("fixture", [("function_item".to_string(), UnitClass::Unit)])
+        .expect("fixture kinds are distinct");
+    hylla_checks::DeclaredUnits::new([rules], |_| Some("fixture")).expect("one language")
+}
+
 #[cfg(test)]
 mod tests {
     use hylla_ingest::embedding::ContentFallback;

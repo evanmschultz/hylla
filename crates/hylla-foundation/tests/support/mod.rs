@@ -385,17 +385,28 @@ impl Foundation {
     /// rules insert-if-absent into this world's settings.db, then declare from
     /// whatever rows it holds, routed by ingest's own language rule.
     pub async fn eligibility(&self) -> DeclaredEligibilityPolicy {
+        DeclaredEligibilityPolicy::new(self.unit_rules().await, hylla_ingest::router::node_language)
+            .expect("setup: one unit-rule declaration per language")
+    }
+
+    /// Tier-2 pairing scopes exactly as `hylla serve` builds them, from the
+    /// same rows [`Self::eligibility`] reads.
+    pub async fn pairing_units(&self) -> hylla_checks::DeclaredUnits {
+        hylla_checks::DeclaredUnits::new(
+            self.unit_rules().await,
+            hylla_ingest::router::node_language,
+        )
+        .expect("setup: one unit-rule declaration per language")
+    }
+
+    async fn unit_rules(&self) -> Vec<hylla_model::UnitRules> {
         let db = common::open_settings_db(Some(&self.config))
             .await
             .expect("setup: open settings.db");
         db.seed_default_unit_rules()
             .await
             .expect("setup: seed shipped unit rules");
-        DeclaredEligibilityPolicy::new(
-            db.unit_rules_all().await.expect("setup: load unit rules"),
-            hylla_ingest::router::node_language,
-        )
-        .expect("setup: one unit-rule declaration per language")
+        db.unit_rules_all().await.expect("setup: load unit rules")
     }
 
     /// Drives the production ready frontier to exhaustion, submitting a
