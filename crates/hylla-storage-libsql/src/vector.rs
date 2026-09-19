@@ -11,7 +11,8 @@
 //! index expression, and `vector_top_k('idx', vector(...), k)` as the
 //! ANN query — a table-valued function whose output column is literally
 //! named `rowid`, joined back here to `node_embeddings` to recover which
-//! node it belongs to.
+//! node it belongs to. The ANN query is approximate and held off the default
+//! path; [`VectorIndex::top_k`] is an exact `vector_distance_cos` scan.
 //!
 //! `node_embeddings` is deliberately a standalone table (not a column added
 //! to `nodes`, which lives in `crate::schema` — out of this unit's file
@@ -1178,29 +1179,113 @@ pub(crate) async fn sweep_orphan_embedding_windows(
     Ok(retired)
 }
 
-#[async_trait]
-impl VectorIndex for LibsqlStorage {
-    /// The CONFIGURED `F32_BLOB(n)` width. The `Storage::vector` probe only
-    /// yields this `VectorIndex` once a width is set, so the configured value
-    /// is always present here.
-    fn dim(&self) -> NonZeroU32 {
-        self.embedding_dim()
-            .expect("vector() returns Some(&dyn VectorIndex) only when a width is configured")
+impl LibsqlStorage {
+    /// Exact nearest neighbours: every open row in scope is scored, so the
+    /// answer never depends on how much of the ANN graph a search visited.
+    async fn exact_top_k(
+        &self,
+        embedding: &[f32],
+        k: NonZeroU32,
+        scope: Option<&Scope>,
+    ) -> Result<Vec<SearchHit>, StorageError> {
+        let _read_guard = self.lock_read().await;
+        let (literal, where_clause, scope_params) = self
+            .vector_query_parts(embedding, scope)
+            .await
+            .map_err(StorageError::from)?;
+
+        // A plain scan, never `vector_top_k`: the DiskANN search visits at most
+        // `search_l` candidates (default 200), so its output is approximate and
+        // capped however large a `k` it is asked for, and that loss is silent.
+        // The documented exact form is `ORDER BY vector_distance_cos(..) LIMIT k`
+        // (libsql `benchmark/README.md`, the exact half of its recall test).
+        //
+        // A node holding a content AND a summary vector is ranked once, at its
+        // nearer facet, so the `LIMIT` counts nodes rather than rows. `facet`
+        // then identity break distance ties so equal distances order the same
+        // on every run.
+        let sql = format!(
+            "SELECT node_id, distance, facet, scope_kind, artifact_id, branch
+             FROM (
+                 SELECT node_id, facet, scope_kind, artifact_id, branch, distance,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY scope_kind, artifact_id, branch, node_id
+                            ORDER BY distance ASC NULLS LAST, facet ASC
+                        ) AS facet_rank
+                 FROM (
+                     SELECT n.node_id, n.facet, n.scope_kind, n.artifact_id, n.branch,
+                            vector_distance_cos(n.embedding, vector(?1)) AS distance
+                     FROM node_embeddings n
+                     WHERE {where_clause}
+                 )
+             ) AS scored
+             WHERE facet_rank = 1
+             ORDER BY distance ASC NULLS LAST, facet ASC,
+                      scope_kind ASC, artifact_id ASC, branch ASC, node_id ASC
+             LIMIT ?2"
+        );
+        let mut params: Vec<Value> = vec![Value::Text(literal), Value::Integer(i64::from(k.get()))];
+        params.extend(scope_params);
+
+        let mut rows = self
+            .conn
+            .query(&sql, params)
+            .await
+            .map_err(LibsqlError::from)?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.map_err(LibsqlError::from)? {
+            out.push(embedding_row_to_hit(&row).map_err(StorageError::from)?);
+        }
+        Ok(out)
     }
 
-    /// Returns the `k` nearest [`SearchHit`]s to `embedding` via
-    /// `vector_top_k`, optionally restricted to `scope`.
-    ///
-    /// # Errors
-    /// Returns [`StorageError::Backend`] wrapping the typed, downcastable
-    /// [`LibsqlError`] cause in every case: [`LibsqlError::EmbeddingDimensionMismatch`]
-    /// if `embedding.len() !=` the configured width — rejected loudly rather than
-    /// silently padded or truncated, which would corrupt cosine-distance
-    /// semantics; [`LibsqlError::VectorNotConfigured`] if no width is set;
-    /// [`LibsqlError::VectorSchemaMissing`] if the width is configured but the
-    /// index DDL never ran (configure-after-ensure); or [`LibsqlError::Backend`]
-    /// on a libsql/vector query failure.
-    async fn top_k(
+    /// Validates the query width and renders the HEAD + scope filter shared by
+    /// the exact and approximate searches.
+    async fn vector_query_parts(
+        &self,
+        embedding: &[f32],
+        scope: Option<&Scope>,
+    ) -> Result<(String, String, Vec<Value>), LibsqlError> {
+        let dim = self.require_vector_ready().await?;
+        if embedding.len() != dim {
+            return Err(LibsqlError::EmbeddingDimensionMismatch {
+                expected: dim,
+                actual: embedding.len(),
+            });
+        }
+
+        // HEAD-only (WG6): a superseded vector never surfaces at HEAD.
+        // Scope binds explicitly at `?3..=?5` because `?1` (query) and `?2`
+        // (`k`) may appear after this clause in the SQL, where an anonymous `?`
+        // would be numbered onto them.
+        let mut clauses = vec!["n.version_end IS NULL".to_string()];
+        let mut scope_params: Vec<Value> = Vec::new();
+        if let Some(scope) = scope {
+            let (scope_kind, artifact_id, branch) = scope_columns(scope);
+            clauses.push("n.scope_kind = ?3".to_string());
+            scope_params.push(Value::Text(scope_kind.to_string()));
+            clauses.push("n.artifact_id = ?4".to_string());
+            scope_params.push(Value::Text(artifact_id.to_string()));
+            clauses.push("n.branch = ?5".to_string());
+            scope_params.push(Value::Text(branch.to_string()));
+        }
+        Ok((
+            vector_literal(embedding),
+            clauses.join(" AND "),
+            scope_params,
+        ))
+    }
+
+    /// APPROXIMATE nearest neighbours through the `libsql_vector_idx` DiskANN
+    /// index. Not the default: a search visits at most the index's `search_l`
+    /// candidates, so recall is below 1 and results cap near `search_l`. It is
+    /// reachable only once a declared approximate mode selects it and reports
+    /// itself approximate.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "held for the declared approximate mode")
+    )]
+    pub(crate) async fn approximate_top_k(
         &self,
         embedding: &[f32],
         k: NonZeroU32,
@@ -1209,68 +1294,20 @@ impl VectorIndex for LibsqlStorage {
         // One guard over readiness, count and ranking: the count sizes the
         // candidate pool, so a write landing between them could under-fill it.
         let _read_guard = self.lock_read().await;
-        let dim = self
-            .require_vector_ready()
+        let (literal, where_clause, scope_params) = self
+            .vector_query_parts(embedding, scope)
             .await
             .map_err(StorageError::from)?;
-        if embedding.len() != dim {
-            return Err(LibsqlError::EmbeddingDimensionMismatch {
-                expected: dim,
-                actual: embedding.len(),
-            }
-            .into());
-        }
 
-        let literal = vector_literal(embedding);
-
-        // HEAD-only (WG6): `version_end IS NULL` filters out every
-        // stale-window (closed) embedding, so a superseded vector never
-        // surfaces at HEAD — this predicate is ALWAYS applied, scoped or not.
-        let mut clauses = vec!["n.version_end IS NULL".to_string()];
-        let mut scope_params: Vec<Value> = Vec::new();
-
-        if let Some(scope) = scope {
-            let (scope_kind, artifact_id, branch) = scope_columns(scope);
-            clauses.push("n.scope_kind = ?".to_string());
-            scope_params.push(Value::Text(scope_kind.to_string()));
-            clauses.push("n.artifact_id = ?".to_string());
-            scope_params.push(Value::Text(artifact_id.to_string()));
-            clauses.push("n.branch = ?".to_string());
-            scope_params.push(Value::Text(branch.to_string()));
-        }
-
-        let where_clause = clauses.join(" AND ");
-
-        // `vector_top_k`'s own `k` argument bounds how many of the GLOBALLY
-        // nearest rows the ANN index returns, computed BEFORE the `WHERE`
-        // below (the HEAD filter, plus any scope filter) ever runs —
-        // post-filtering that already-globally-truncated candidate set can
-        // silently under-return the true top-k (a candidate ranking outside
-        // the global top-`k` but IS the true at-HEAD/in-scope top-`k` would
-        // never reach the WHERE to be counted). Neither predicate can be
-        // pushed into `vector_top_k` (the table-valued function takes no
-        // filter args), so the candidate pool is ALWAYS widened to every row
-        // in `node_embeddings` — guaranteeing the WHERE-filtered,
-        // distance-ordered first-`k` is the TRUE result, never a silent
-        // undercount (SPEC §1.1.22). WG6 makes this unconditional even for
-        // UNSCOPED calls: closed-window rows occupy ANN slots that would
-        // otherwise crowd out open rows.
+        // `vector_top_k` takes no filter, so HEAD and scope filter its output.
+        // Asking for every row keeps closed or out-of-scope rows from taking
+        // the requested slots — it does NOT make the result exact: the index
+        // still stops at `search_l` candidates.
         //
-        // `COUNT(node_id)` — NOT `COUNT(*)` — DELIBERATELY, do not "simplify".
-        // `node_embeddings_vec_idx` is an EXPRESSION index on
-        // `libsql_vector_idx(embedding)` whose b-tree is EMPTY BY DESIGN (the
-        // ANN payload lives in `node_embeddings_vec_idx_shadow`), yet the
-        // planner still treats it as a covering index for a bare `COUNT(*)`:
-        // `EXPLAIN QUERY PLAN` shows `SCAN node_embeddings USING COVERING INDEX
-        // node_embeddings_vec_idx` → 0 on a fully populated table (stock
-        // sqlite3 does exactly this; libsql 0.9.30 currently does not).
-        // Naming a real non-null column forces the plan onto
-        // `sqlite_autoindex_node_embeddings_1` (the PK), so the count cannot
-        // depend on planner whim across `ANALYZE`, `PRAGMA optimize`, or a
-        // libsql bump. The failure this prevents is SILENT and total: `total ==
-        // 0` early-returns `Ok(vec![])`, i.e. EVERY vector search reports "no
-        // results" with no error, and any non-zero undercount silently shrinks
-        // the ANN candidate pool (SPEC §1.1.22 NO SILENT CAPS).
+        // `COUNT(node_id)`, never `COUNT(*)`: the vector expression index has an
+        // empty b-tree yet can be planned as covering for a bare `COUNT(*)`,
+        // reading 0 on a populated table depending on `ANALYZE` state. A zero
+        // here would silently empty every search.
         let mut count_rows = self
             .conn
             .query("SELECT COUNT(node_id) FROM node_embeddings", ())
@@ -1288,19 +1325,9 @@ impl VectorIndex for LibsqlStorage {
         let mut params: Vec<Value> = vec![Value::Text(literal), Value::Integer(fetch_k)];
         params.extend(scope_params);
 
-        // `vector_top_k` ranks its OWN output by ascending distance, but that
-        // order is NOT preserved across the `JOIN` (SQLite is free to reorder
-        // join output) — so we must RE-DERIVE the distance and `ORDER BY` it
-        // explicitly, or `LIMIT ?k` would keep an ARBITRARY k of the candidate
-        // pool, not the nearest k (the pre-fix bug: an exact-match query
-        // returned a non-matching id first). `vector_top_k` exposes only
-        // `rowid`, no distance column, so distance is recomputed from the
-        // joined row's stored `embedding` against the query via libsql's native
-        // `vector_distance_cos` — the metric the `libsql_vector_idx(embedding)`
-        // ANN index is built on (its default is cosine), so this ordering
-        // AGREES with the ANN candidate ranking rather than fighting it. `?1`
-        // (the query vector) is REUSED here, adding no new bound parameter, so
-        // the positional binding below is unchanged.
+        // `vector_top_k` exposes only `rowid` and its order does not survive
+        // the `JOIN`, so distance is recomputed with the index's own metric
+        // (cosine) and ordered explicitly.
         //
         // No SQL `LIMIT`: one node may hold several open facets, and a limit
         // counted in ROWS would let a node's second facet take the slot of
@@ -1340,6 +1367,38 @@ impl VectorIndex for LibsqlStorage {
             out.push(embedding_row_to_hit(&row).map_err(StorageError::from)?);
         }
         Ok(out)
+    }
+}
+
+#[async_trait]
+impl VectorIndex for LibsqlStorage {
+    /// The CONFIGURED `F32_BLOB(n)` width. The `Storage::vector` probe only
+    /// yields this `VectorIndex` once a width is set, so the configured value
+    /// is always present here.
+    fn dim(&self) -> NonZeroU32 {
+        self.embedding_dim()
+            .expect("vector() returns Some(&dyn VectorIndex) only when a width is configured")
+    }
+
+    /// Returns the EXACT `k` nearest [`SearchHit`]s to `embedding`, optionally
+    /// restricted to `scope`, each node once at its nearer facet.
+    ///
+    /// # Errors
+    /// Returns [`StorageError::Backend`] wrapping the typed, downcastable
+    /// [`LibsqlError`] cause in every case: [`LibsqlError::EmbeddingDimensionMismatch`]
+    /// if `embedding.len() !=` the configured width — rejected loudly rather than
+    /// silently padded or truncated, which would corrupt cosine-distance
+    /// semantics; [`LibsqlError::VectorNotConfigured`] if no width is set;
+    /// [`LibsqlError::VectorSchemaMissing`] if the width is configured but the
+    /// index DDL never ran (configure-after-ensure); or [`LibsqlError::Backend`]
+    /// on a libsql/vector query failure.
+    async fn top_k(
+        &self,
+        embedding: &[f32],
+        k: NonZeroU32,
+        scope: Option<&Scope>,
+    ) -> Result<Vec<SearchHit>, StorageError> {
+        self.exact_top_k(embedding, k, scope).await
     }
 
     /// Exact, all-or-none terminal embedding batch through the public port.
@@ -2485,6 +2544,100 @@ mod tests {
             hits.iter().all(|h| target_ids.contains(&h.id)),
             "no decoy from the other scope may leak into a scope-filtered result"
         );
+    }
+
+    /// The default search is exact: more open rows than the ANN index's default
+    /// `search_l` (200), and `k` beyond it, must return the true top-`k`.
+    /// Row `rank` sits at angle `rank * STEP` from the query, so cosine distance
+    /// rises strictly with `rank` and the brute-force answer is known by
+    /// construction; rows go in permuted so rowid order is not the answer.
+    #[tokio::test]
+    async fn exact_vector_search_returns_true_top_k_beyond_search_l() {
+        let storage = store().await;
+        let (query, brute_force) = seed_ranked_arc(&storage).await;
+
+        let hits = storage
+            .top_k(&query, NonZeroU32::new(ARC_K as u32).expect("k > 0"), None)
+            .await
+            .expect("top_k");
+        let got: Vec<NodeId> = hits.into_iter().map(|h| h.id).collect();
+        assert_eq!(got.len(), ARC_K, "exact search must return all k hits");
+        assert_eq!(got, brute_force, "exact search must equal brute force");
+    }
+
+    /// Why the index path is not the default: on the same fixture it returns
+    /// fewer than `k`, with no error.
+    #[tokio::test]
+    async fn approximate_top_k_under_returns_past_search_l() {
+        let storage = store().await;
+        let (query, _) = seed_ranked_arc(&storage).await;
+
+        let hits = storage
+            .approximate_top_k(&query, NonZeroU32::new(ARC_K as u32).expect("k > 0"), None)
+            .await
+            .expect("approximate_top_k");
+        assert!(
+            hits.len() < ARC_K,
+            "index search is expected to stop near search_l; got {}",
+            hits.len()
+        );
+    }
+
+    const ARC_ROWS: usize = 700;
+    const ARC_K: usize = 675;
+
+    /// Seeds `ARC_ROWS` open vectors whose cosine distance from the returned
+    /// query rises strictly with rank; returns the query and the brute-force
+    /// top-`ARC_K` ids.
+    async fn seed_ranked_arc(storage: &LibsqlStorage) -> ([f32; TEST_DIM], Vec<NodeId>) {
+        const ROWS: usize = ARC_ROWS;
+        const K: usize = ARC_K;
+        const STEP: f64 = std::f64::consts::PI / 1000.0;
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/vector-exact", "main").expect("artifact ref");
+        let scope = Scope::Artifact(artifact.clone());
+        let id_at = |rank: usize| {
+            NodeIdBuilder::new(&artifact)
+                .segment(format!("n{rank:04}"))
+                .build()
+        };
+        let vector_at = |rank: usize| {
+            let theta = rank as f64 * STEP;
+            let mut e = [0.0_f32; TEST_DIM];
+            e[0] = theta.cos() as f32;
+            e[1] = theta.sin() as f32;
+            e
+        };
+
+        for i in 0..ROWS {
+            let rank = (i * 337) % ROWS;
+            let id = id_at(rank);
+            seed_node(storage, &scope, &id).await;
+            storage
+                .upsert_node_embedding(&scope, &id, s1(), &vector_at(rank))
+                .await
+                .expect("upsert embedding");
+        }
+
+        let mut query = [0.0_f32; TEST_DIM];
+        query[0] = 1.0;
+        let brute_force: Vec<NodeId> = {
+            let cos_distance = |e: &[f32; TEST_DIM]| {
+                let dot: f64 = e.iter().zip(&query).map(|(a, b)| f64::from(a * b)).sum();
+                let norm = |v: &[f32]| v.iter().map(|x| f64::from(x * x)).sum::<f64>().sqrt();
+                1.0 - dot / (norm(e) * norm(&query))
+            };
+            let mut ranked: Vec<(f64, usize)> = (0..ROWS)
+                .map(|r| (cos_distance(&vector_at(r)), r))
+                .collect();
+            ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert!(
+                ranked.iter().enumerate().all(|(i, (_, r))| i == *r),
+                "fixture must rank rows by construction"
+            );
+            ranked.iter().take(K).map(|(_, r)| id_at(*r)).collect()
+        };
+        (query, brute_force)
     }
 
     /// Acceptance (b): the width is a PARAMETER — a store configured at an
