@@ -37,7 +37,8 @@ use tokio::task::JoinSet;
 
 use super::auth::{CLOSE_REJECTED, REJECTED_REASON};
 use super::server::{upgrade, RemoteError, Shared};
-use super::terminal::{close, finish_close, positive, revoked};
+use super::share::{next_connection, positive, SessionLimits};
+use super::terminal::{close, finish_close, revoked};
 use frames::{DesktopFrame, FrameError, PhoneFrame};
 
 /// Commands a paired phone may invoke: exact names, or `prefix|*` for every
@@ -92,6 +93,8 @@ impl CallLimits {
 pub(super) struct Outbound {
     frames: mpsc::Sender<Vec<u8>>,
     ending: Arc<Ending>,
+    /// Names this connection wherever it holds something another may ask about.
+    connection: u64,
 }
 
 #[derive(Default)]
@@ -112,7 +115,15 @@ impl Outbound {
     fn new(bound: usize) -> (Self, mpsc::Receiver<Vec<u8>>) {
         let (frames, queued) = mpsc::channel(bound);
         let ending = Arc::default();
-        (Self { frames, ending }, queued)
+        let connection = next_connection();
+        (
+            Self {
+                frames,
+                ending,
+                connection,
+            },
+            queued,
+        )
     }
 
     pub(super) fn push(&self, frame: &DesktopFrame) -> Result<(), PushError> {
@@ -294,6 +305,7 @@ impl Dispatcher {
     ) -> Result<Self, RemoteError> {
         let allow = Allowlist::declared(cascade)?;
         let limits = CallLimits::declared(cascade)?;
+        let session_limits = SessionLimits::declared(cascade)?;
         let mut table = Table::default();
         channel::register(&mut table, app);
         cmd_fs::register(&mut table, app);
@@ -301,7 +313,7 @@ impl Dispatcher {
         cmd_hylla::register(&mut table, app);
         cmd_misc::register(&mut table, app);
         events::register(&mut table, app);
-        pty::register(&mut table, app);
+        pty::register(&mut table, app, session_limits);
         Ok(Self {
             allow,
             arms: table.arms,
@@ -1236,6 +1248,399 @@ mod tests {
                 false,
             ),
             "twice {twice:?}\nforeign {foreign:?}"
+        );
+    }
+
+    const ATTACH_COMMANDS: &str =
+        "pty_write,pty_resize,remote_sessions,remote_pty_attach,remote_pty_take_over,plugin:event|*";
+    const LEASE_HANDLER: u32 = 77;
+
+    enum Piece {
+        Json(serde_json::Value),
+        Raw(Vec<u8>),
+    }
+
+    /// One phone's view of an attached session: the `onData` stream in order,
+    /// every call's answer, and every EVENT.
+    #[derive(Default)]
+    struct Viewer {
+        pieces: Vec<Piece>,
+        answers: Vec<DesktopFrame>,
+        events: Vec<DesktopFrame>,
+        stray: Vec<Answer>,
+    }
+
+    impl Viewer {
+        fn answered(&self, id: u32) -> Option<&DesktopFrame> {
+            self.answers.iter().find(|f| {
+                matches!(f, DesktopFrame::OkJson { id: got, .. } | DesktopFrame::Error { id: got, .. } if *got == id)
+            })
+        }
+
+        fn output(&self) -> Vec<u8> {
+            self.pieces
+                .iter()
+                .filter_map(|p| match p {
+                    Piece::Raw(b) => Some(b.as_slice()),
+                    Piece::Json(_) => None,
+                })
+                .flatten()
+                .copied()
+                .collect()
+        }
+
+        fn saw(&self, json: &serde_json::Value) -> bool {
+            self.pieces
+                .iter()
+                .any(|p| matches!(p, Piece::Json(v) if v == json))
+        }
+    }
+
+    async fn watch_until(ws: &mut Ws, got: &mut Viewer, done: impl Fn(&Viewer) -> bool) {
+        while !done(got) {
+            match next(ws).await {
+                Answer::Frame(DesktopFrame::ChRaw {
+                    channel: ON_DATA,
+                    bytes,
+                    ..
+                }) => got.pieces.push(Piece::Raw(bytes)),
+                Answer::Frame(DesktopFrame::ChJson {
+                    channel: ON_DATA,
+                    payload,
+                    ..
+                }) => got.pieces.push(Piece::Json(payload)),
+                Answer::Frame(
+                    answer @ (DesktopFrame::OkJson { .. } | DesktopFrame::Error { .. }),
+                ) => got.answers.push(answer),
+                Answer::Frame(event @ DesktopFrame::Event { .. }) => got.events.push(event),
+                stray => {
+                    got.stray.push(stray);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn attach_to(id: u32, pty: u32, device: &str) -> PhoneFrame {
+        with_args(
+            id,
+            "remote_pty_attach",
+            serde_json::json!({"id": pty, "onData": format!("__CHANNEL__:{ON_DATA}"), "device": device}),
+        )
+    }
+
+    fn typed(id: u32, pty: u32, bytes: &[u8]) -> PhoneFrame {
+        PhoneFrame::CallRaw {
+            id,
+            cmd: "pty_write".to_owned(),
+            headers: vec![("x-pty-id".to_owned(), pty.to_string())],
+            body: bytes.to_vec(),
+        }
+    }
+
+    fn replay_end() -> serde_json::Value {
+        serde_json::json!({"replay": "end"})
+    }
+
+    /// Sends `frame` and watches until its answer arrives.
+    async fn ask(ws: &mut Ws, got: &mut Viewer, frame: PhoneFrame) -> DesktopFrame {
+        let id = match &frame {
+            PhoneFrame::Call { id, .. } | PhoneFrame::CallRaw { id, .. } => *id,
+        };
+        send(ws, frame).await;
+        watch_until(ws, got, |g| g.answered(id).is_some()).await;
+        got.answered(id)
+            .cloned()
+            .unwrap_or_else(|| panic!("call {id} unanswered; stray {:?}", got.stray))
+    }
+
+    type Screen = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
+
+    fn desktop_cat(id: u32) -> (crate::modules::pty::test_support::Spawned, Screen) {
+        let screen: Screen = Screen::default();
+        let into = screen.clone();
+        let channel = tauri::ipc::Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Raw(bytes) = body {
+                into.lock().unwrap().extend_from_slice(&bytes);
+            }
+            Ok(())
+        });
+        let spawned = crate::modules::pty::test_support::spawn(
+            id,
+            portable_pty::CommandBuilder::new("/bin/cat"),
+            channel,
+        );
+        (spawned, screen)
+    }
+
+    async fn shows(screen: &Screen, needle: &[u8], times: usize) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while occurrences(&screen.lock().unwrap(), needle) < times {
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        true
+    }
+
+    fn held_by(answer: &DesktopFrame, device: &str) -> bool {
+        matches!(answer, DesktopFrame::Error { message, .. }
+            if message.starts_with("session_held:") && message.contains(&format!("{device:?}")))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_attached_desktop_session_over_rpc_is_sanitized_absorbed_and_single_typist() {
+        const PTY: u32 = 9201;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (spawned, desktop) = desktop_cat(PTY);
+        crate::modules::pty::test_support::desktop_write(PTY, b"\x1b]52;c;aGk=\x07before\n")
+            .expect("the desktop writes");
+        let before_in_ring = shows(&desktop, b"before\r\n", 2).await;
+        let server = start_if_declared(
+            &declaration(Some(ATTACH_COMMANDS)),
+            RemoteAuth::from_bytes(SECRET),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+
+        let mut a = phone(server.addr(), ORIGIN, SECRET).await;
+        let mut seen_a = Viewer::default();
+        let sessions = ask(&mut a, &mut seen_a, plain(1, "remote_sessions")).await;
+        let listed = matches!(&sessions, DesktopFrame::OkJson { value, .. }
+            if value.as_array().is_some_and(|all| all.iter().any(|s| s["id"] == PTY && s["cols"] == 80 && s["rows"] == 24)));
+        let attached = ask(&mut a, &mut seen_a, attach_to(2, PTY, "phone-a")).await;
+        watch_until(&mut a, &mut seen_a, |g| g.saw(&replay_end())).await;
+        let head: Vec<serde_json::Value> = seen_a
+            .pieces
+            .iter()
+            .filter_map(|p| match p {
+                Piece::Json(v) => Some(v.clone()),
+                Piece::Raw(_) => None,
+            })
+            .collect();
+        let replayed = seen_a.output();
+
+        let wrote = ask(&mut a, &mut seen_a, typed(3, PTY, b"a\x1b[24;80Rb\n")).await;
+        let absorbed = shows(&desktop, b"ab\r\n", 2).await;
+        crate::modules::pty::test_support::desktop_write(PTY, b"\x1b]52;c;aGk=\x07Z\nend-marker\n")
+            .expect("the desktop writes");
+        watch_until(&mut a, &mut seen_a, |g| {
+            occurrences(&g.output(), b"end-marker\r\n") >= 2
+        })
+        .await;
+        let resized = ask(
+            &mut a,
+            &mut seen_a,
+            with_args(
+                4,
+                "pty_resize",
+                serde_json::json!({"id": PTY, "cols": 10, "rows": 5}),
+            ),
+        )
+        .await;
+
+        let mut b = phone(server.addr(), ORIGIN, SECRET).await;
+        let mut seen_b = Viewer::default();
+        let b_attached = ask(&mut b, &mut seen_b, attach_to(1, PTY, "phone-b")).await;
+        let b_refused = ask(&mut b, &mut seen_b, typed(2, PTY, b"x-from-b\n")).await;
+
+        drop(a);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut call = 3;
+        let b_after = loop {
+            let answer = ask(&mut b, &mut seen_b, typed(call, PTY, b"b-after\n")).await;
+            call += 1;
+            if matches!(answer, DesktopFrame::OkJson { .. })
+                || tokio::time::Instant::now() >= deadline
+            {
+                break answer;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let b_typed = shows(&desktop, b"b-after\r\n", 2).await;
+
+        let desktop = desktop.lock().unwrap().clone();
+        let phone_a = seen_a.output();
+        assert_eq!(
+            (
+                (
+                    before_in_ring,
+                    listed,
+                    attached,
+                    head.first().cloned(),
+                    head.get(1).cloned(),
+                    occurrences(&replayed, b"before\r\n") >= 2,
+                ),
+                (
+                    occurrences(&phone_a, b"\x1b]52"),
+                    wrote,
+                    absorbed,
+                    occurrences(&desktop, b"24;80R"),
+                    matches!(&resized, DesktopFrame::Error { message, .. }
+                        if message.contains("pty_resize") && message.contains("the desktop owns its size")),
+                ),
+                (
+                    b_attached,
+                    held_by(&b_refused, "phone-a"),
+                    occurrences(&desktop, b"x-from-b"),
+                    b_after,
+                    b_typed,
+                    spawned.alive(),
+                ),
+            ),
+            (
+                (
+                    true,
+                    true,
+                    DesktopFrame::OkJson {
+                        id: 2,
+                        value: serde_json::json!({"cols": 80, "rows": 24}),
+                    },
+                    Some(serde_json::json!({"size": {"cols": 80, "rows": 24}})),
+                    Some(serde_json::json!({"replay": "begin", "truncated": false})),
+                    true,
+                ),
+                (
+                    0,
+                    DesktopFrame::OkJson {
+                        id: 3,
+                        value: serde_json::Value::Null,
+                    },
+                    true,
+                    0,
+                    true,
+                ),
+                (
+                    DesktopFrame::OkJson {
+                        id: 1,
+                        value: serde_json::json!({"cols": 80, "rows": 24}),
+                    },
+                    true,
+                    0,
+                    DesktopFrame::OkJson {
+                        id: call - 1,
+                        value: serde_json::Value::Null,
+                    },
+                    true,
+                    true,
+                ),
+            ),
+            "sessions {sessions:?}\nresized {resized:?}\nrefused {b_refused:?}\nphone a {:?}\ndesktop {:?}\nstray a {:?} b {:?}",
+            String::from_utf8_lossy(&phone_a),
+            String::from_utf8_lossy(&desktop),
+            seen_a.stray,
+            seen_b.stray,
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_typist_is_told_who_holds_the_session_and_take_over_moves_the_lease() {
+        const PTY: u32 = 9202;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (spawned, desktop) = desktop_cat(PTY);
+        let server = start_if_declared(
+            &declaration(Some(ATTACH_COMMANDS)),
+            RemoteAuth::from_bytes(SECRET),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+
+        let mut sim = phone(server.addr(), ORIGIN, SECRET).await;
+        let mut seen_sim = Viewer::default();
+        ask(&mut sim, &mut seen_sim, attach_to(1, PTY, "simulator")).await;
+        let listened = ask(
+            &mut sim,
+            &mut seen_sim,
+            with_args(
+                2,
+                "plugin:event|listen",
+                serde_json::json!({"event": super::pty::LEASE_EVENT, "target": {"kind": "Any"}, "handler": LEASE_HANDLER}),
+            ),
+        )
+        .await;
+        let sim_typed = ask(&mut sim, &mut seen_sim, typed(3, PTY, b"one\n")).await;
+
+        let mut iphone = phone(server.addr(), ORIGIN, SECRET).await;
+        let mut seen_iphone = Viewer::default();
+        ask(&mut iphone, &mut seen_iphone, attach_to(1, PTY, "iphone")).await;
+        let refused = ask(&mut iphone, &mut seen_iphone, typed(2, PTY, b"two\n")).await;
+        let taken = ask(
+            &mut iphone,
+            &mut seen_iphone,
+            with_args(3, "remote_pty_take_over", serde_json::json!({"id": PTY})),
+        )
+        .await;
+        watch_until(&mut sim, &mut seen_sim, |g| !g.events.is_empty()).await;
+        let told = seen_sim.events.first().cloned();
+        let sim_after = ask(&mut sim, &mut seen_sim, typed(4, PTY, b"three\n")).await;
+        let iphone_typed = ask(&mut iphone, &mut seen_iphone, typed(4, PTY, b"four\n")).await;
+        let four_landed = shows(&desktop, b"four\r\n", 2).await;
+
+        let device = |value: &serde_json::Value, side: &str| value[side]["device"].clone();
+        let desktop = desktop.lock().unwrap().clone();
+        assert_eq!(
+            (
+                matches!(listened, DesktopFrame::OkJson { .. }),
+                sim_typed,
+                held_by(&refused, "simulator"),
+                match &taken {
+                    DesktopFrame::OkJson { value, .. } =>
+                        (device(value, "holder"), device(value, "previous")),
+                    other => panic!("take over answered {other:?}"),
+                },
+                match &told {
+                    Some(DesktopFrame::Event {
+                        handler: LEASE_HANDLER,
+                        event,
+                        payload,
+                        ..
+                    }) if event == super::pty::LEASE_EVENT => (
+                        payload["id"].clone(),
+                        device(payload, "holder"),
+                        device(payload, "previous")
+                    ),
+                    other => panic!("the previous holder was told {other:?}"),
+                },
+                held_by(&sim_after, "iphone"),
+                iphone_typed,
+                four_landed,
+                (
+                    occurrences(&desktop, b"two"),
+                    occurrences(&desktop, b"three")
+                ),
+                spawned.alive(),
+            ),
+            (
+                true,
+                DesktopFrame::OkJson {
+                    id: 3,
+                    value: serde_json::Value::Null,
+                },
+                true,
+                (serde_json::json!("iphone"), serde_json::json!("simulator")),
+                (
+                    serde_json::json!(PTY),
+                    serde_json::json!("iphone"),
+                    serde_json::json!("simulator")
+                ),
+                true,
+                DesktopFrame::OkJson {
+                    id: 4,
+                    value: serde_json::Value::Null,
+                },
+                true,
+                (0, 0),
+                true,
+            ),
+            "refused {refused:?}\ntaken {taken:?}\nsim after {sim_after:?}\ndesktop {:?}",
+            String::from_utf8_lossy(&desktop),
         );
     }
 
