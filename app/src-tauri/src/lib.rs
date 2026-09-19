@@ -376,6 +376,7 @@ async fn remote_pairing_revoke(host: State<'_, RemoteHost>) -> Result<PairingVie
 /// state lives.
 const LOG_REFUSAL_FILE: &str = "log-refusal.txt";
 const SETTINGS_REFUSAL_FILE: &str = "desktop-settings-refusal.txt";
+const STARTUP_REFUSAL_FILE: &str = "startup-refusal.txt";
 
 /// Only the environment can say where the data directory is: the desktop
 /// settings file lives inside it.
@@ -453,7 +454,10 @@ pub fn run() {
     let cli_dir = parse_launch_dir();
     workspace::init_launch_cwd(cli_dir.as_deref());
 
-    let hylla_state = hylla::init_state(&desktop);
+    let hylla_state = match hylla::init_state(&desktop) {
+        Ok(state) => state,
+        Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
+    };
     let remote_desktop = desktop.clone();
 
     let builder = tauri::Builder::default();
@@ -499,12 +503,20 @@ pub fn run() {
                     }
                 });
             }
-            // An undeclared bind leaves the server off with no socket.
-            let host = RemoteHost::new(
+            // An undeclared bind leaves the server off with no socket. A setup
+            // `Err` becomes Tauri's own panic, so a refusal exits here instead.
+            let host = match RemoteHost::new(
                 remote_desktop.cascade(hylla_config::Layer::from_env()),
                 remote_desktop.path().to_owned(),
-            )?;
-            tauri::async_runtime::block_on(host.start())?;
+            ) {
+                Ok(host) => host,
+                Err(e) => {
+                    refuse_launch(&format!("Hylla could not start: {e}"), STARTUP_REFUSAL_FILE)
+                }
+            };
+            if let Err(e) = tauri::async_runtime::block_on(host.start()) {
+                refuse_launch(&format!("Hylla could not start: {e}"), STARTUP_REFUSAL_FILE);
+            }
             _app.manage(host);
             let handle = _app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -659,7 +671,11 @@ pub fn run() {
             settings_cmds::hylla_routes_list,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building tauri application")
+        // Plugin initialisation reads per-user state files; its failure is the
+        // operator's to fix, so it gets the same refusal as ours.
+        .unwrap_or_else(|e| {
+            refuse_launch(&format!("Hylla could not start: {e}"), STARTUP_REFUSAL_FILE)
+        })
         .run(|app, event| {
             // Servers exit on stdin EOF, but destructors are not guaranteed
             // on process exit; kill explicitly.
