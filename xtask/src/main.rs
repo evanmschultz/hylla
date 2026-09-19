@@ -23,6 +23,8 @@
 //!   doc-counts HYLLA.md §10's crate table must match the real workspace (DL-203)
 //!   owned-pins deny a git dep we own being pinned behind its newest upstream release tag.
 //!              NETWORK-BOUND, so it is deliberately not part of `ci`.
+//!   foundation run hylla-foundation; fail unless its failures are exactly KNOWN_RED.txt.
+//!              Needs the declared language servers on PATH, so it is not part of `ci`.
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims (DL-167)
 //!   bench      --declaration <file> --run-dir <dir>: declared retrieval benchmark into a
 //!              fresh run directory (hashes, hardware, commit, raw TREC run, metrics)
@@ -30,6 +32,7 @@
 mod bench;
 mod doc_counts;
 mod env_guard;
+mod foundation;
 mod owned_pins;
 mod reclaim;
 mod size;
@@ -60,6 +63,10 @@ fn main() -> Result<()> {
         Some("test-doubles-guard") => test_doubles_guard::check(&workspace_root()),
         Some("doc-counts") => doc_counts::check(&workspace_root()),
         Some("owned-pins") => owned_pins::check(&workspace_root()),
+        Some("foundation") => foundation::check(
+            &workspace_root(),
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         // Report-only unless `--execute`; even then it deletes nothing (see reclaim docs).
         Some("reclaim") => reclaim::reclaim(
             &workspace_root(),
@@ -73,7 +80,7 @@ fn main() -> Result<()> {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
                  <ci|fmt|lint|test|coverage|doctests|size|env-guard|test-doubles-guard\
-                 |doc-counts|owned-pins|reclaim [--execute]\
+                 |doc-counts|owned-pins|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>>",
                 other.unwrap_or("<none>")
             );
