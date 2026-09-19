@@ -323,6 +323,26 @@ const PAIRS: &[(&str, Option<&str>)] = &[
         None,
     ),
     (
+        "github.com/me/rootrel@main/src/lib.rs/#interstitial:0",
+        Some("src/lib.rs"),
+    ),
+    (
+        "github.com/me/rootrel@main/src/lib.rs/#interstitial:1",
+        Some("src/lib.rs"),
+    ),
+    (
+        "github.com/me/rootrel@main/src/lib.rs/#interstitial:2",
+        Some("src/lib.rs"),
+    ),
+    (
+        "github.com/me/rootrel@main/src/lib.rs/#interstitial:3",
+        Some("src/lib.rs"),
+    ),
+    (
+        "github.com/me/rootrel@main/src/util.rs/#interstitial:0",
+        Some("src/util.rs"),
+    ),
+    (
         "github.com/me/rootrel@main/src/lib.rs/a",
         Some("src/lib.rs"),
     ),
@@ -353,6 +373,10 @@ const EDGES: &[&str] = &[
     "github.com/me/rootrel@main/docs/guide.md-[contains:-]->github.com/me/rootrel@main/docs/guide.md/guide",
     "github.com/me/rootrel@main/docs/guide.md/guide-[contains:-]->github.com/me/rootrel@main/docs/guide.md/guide/setup",
     "github.com/me/rootrel@main/docs/notes.md-[contains:-]->github.com/me/rootrel@main/docs/notes.md/notes",
+    "github.com/me/rootrel@main/src/lib.rs-[contains:-]->github.com/me/rootrel@main/src/lib.rs/#interstitial:0",
+    "github.com/me/rootrel@main/src/lib.rs-[contains:-]->github.com/me/rootrel@main/src/lib.rs/#interstitial:1",
+    "github.com/me/rootrel@main/src/lib.rs-[contains:-]->github.com/me/rootrel@main/src/lib.rs/#interstitial:2",
+    "github.com/me/rootrel@main/src/lib.rs-[contains:-]->github.com/me/rootrel@main/src/lib.rs/#interstitial:3",
     "github.com/me/rootrel@main/src/lib.rs-[contains:-]->github.com/me/rootrel@main/src/lib.rs/a",
     "github.com/me/rootrel@main/src/lib.rs-[contains:-]->github.com/me/rootrel@main/src/lib.rs/b",
     "github.com/me/rootrel@main/src/lib.rs-[contains:-]->github.com/me/rootrel@main/src/lib.rs/crate::util::helper",
@@ -360,6 +384,7 @@ const EDGES: &[&str] = &[
     "github.com/me/rootrel@main/src/lib.rs-[depends_on:imports]->github.com/me/rootrel@main/src/util.rs",
     "github.com/me/rootrel@main/src/lib.rs-[depends_on:imports]->github.com/me/rootrel@main/src/util.rs/helper",
     "github.com/me/rootrel@main/src/lib.rs/a-[depends_on:references]->github.com/me/rootrel@main/src/util.rs/helper",
+    "github.com/me/rootrel@main/src/util.rs-[contains:-]->github.com/me/rootrel@main/src/util.rs/#interstitial:0",
     "github.com/me/rootrel@main/src/util.rs-[contains:-]->github.com/me/rootrel@main/src/util.rs/helper",
 ];
 

@@ -21,6 +21,7 @@ use bage::inspect::{
     self, ExportFact, Facts, ImportFact, OpenedFile, ScopeTree, Scopes, Tier2Family,
 };
 use bage::parser::{Adapter, Lang, ParseError, ParserPort as BageParserPort};
+use bage::region::hash_region;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{HashHex, Locator, LocatorError};
 use thiserror::Error;
@@ -91,6 +92,19 @@ pub enum ParseFileError {
     /// [`ContentChanged`]: ParseFileError::ContentChanged
     #[error("malformed raw digest {digest:?} from bage on re-read of {path}")]
     MalformedDigest { path: Utf8PathBuf, digest: String },
+    /// Two blocks under one container overlap, or a block runs past its
+    /// container's end, so no ordered cut of the container's bytes exists.
+    #[error(
+        "blocks in {path} do not nest: [{first_start}, {first_end}) and \
+         [{second_start}, {second_end}) overlap"
+    )]
+    BlocksOverlap {
+        path: Utf8PathBuf,
+        first_start: u64,
+        first_end: u64,
+        second_start: u64,
+        second_end: u64,
+    },
 }
 
 /// One declaration-level block of a parsed file: the grammar node kind
@@ -150,6 +164,21 @@ pub struct ParsedSite {
     pub content: String,
 }
 
+/// One run of bytes between the declaration blocks of a container — imports,
+/// comments, punctuation, blank lines. With the blocks themselves these tile
+/// every container that has blocks, so every byte of the file sits in exactly
+/// one leaf piece.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedGap {
+    /// Index of the containing block in [`ParsedFile::blocks`], or `None`
+    /// when the file itself is the container.
+    pub parent: Option<usize>,
+    /// Byte/line range + region/file hashes of the run.
+    pub locator: Locator,
+    /// EXACT source slice of the run; `None` iff the file is not UTF-8.
+    pub content: Option<String>,
+}
+
 /// The result of parsing one file: its routed language, the whole-file
 /// hashes (raw + normalized — the GDD drift-classification pair), every
 /// declaration-level block bage's outline found, and every tier-2 site bage's
@@ -177,6 +206,9 @@ pub struct ParsedFile {
     /// content-duplication (DL-45: file node content == full file text).
     /// `None` iff the file is not valid UTF-8 (see [`ParsedBlock::content`]).
     pub content: Option<String>,
+    /// Runs between blocks, per container, in source order; empty when the
+    /// file has no blocks (the file is then its own single piece).
+    pub gaps: Vec<ParsedGap>,
 }
 
 /// One file's cross-file linkage FACTS (bage `extract_facts`, §8c / XB1): the
@@ -409,6 +441,15 @@ impl FileParser {
             })
             .collect::<Result<Vec<_>, ParseFileError>>()?;
 
+        let gaps = gaps_between_blocks(
+            file_path,
+            src,
+            text,
+            &blocks,
+            &file_raw_hash,
+            &file_norm_hash,
+        )?;
+
         Ok(ParsedFile {
             file_path: file_path.to_owned(),
             lang,
@@ -417,8 +458,124 @@ impl FileParser {
             blocks,
             sites,
             content: text.map(str::to_owned),
+            gaps,
         })
     }
+}
+
+/// Cuts every container that holds blocks into its child blocks plus the
+/// runs between them. A container without blocks is itself a leaf piece and
+/// yields nothing.
+///
+/// # Errors
+/// [`ParseFileError::BlocksOverlap`] when siblings overlap or a child
+/// outruns its container; [`ParseFileError::BlockSlice`] when a run falls off
+/// a UTF-8 boundary.
+fn gaps_between_blocks(
+    file_path: &Utf8Path,
+    src: &[u8],
+    text: Option<&str>,
+    blocks: &[ParsedBlock],
+    file_raw_hash: &HashHex,
+    file_norm_hash: &HashHex,
+) -> Result<Vec<ParsedGap>, ParseFileError> {
+    if blocks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let positions = crate::builder::ids::nest(blocks);
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); blocks.len() + 1];
+    // Slot 0 is the file; slot i + 1 is block i.
+    for (i, pos) in positions.iter().enumerate() {
+        children[pos.parent.map_or(0, |p| p + 1)].push(i);
+    }
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(
+            src.iter()
+                .enumerate()
+                .filter(|(_, b)| **b == b'\n')
+                .map(|(i, _)| i + 1),
+        )
+        .collect();
+    let line_of = |offset: usize| line_starts.partition_point(|&s| s <= offset) as u32;
+
+    let mut out = Vec::new();
+    for (slot, kids) in children.iter().enumerate() {
+        if kids.is_empty() {
+            continue;
+        }
+        let (parent, start, end) = match slot.checked_sub(1) {
+            None => (None, 0, src.len()),
+            Some(p) => (
+                Some(p),
+                blocks[p].locator.start_byte as usize,
+                blocks[p].locator.end_byte as usize,
+            ),
+        };
+        let mut ranges = Vec::with_capacity(kids.len() + 1);
+        let mut cursor = start;
+        let mut previous = (start as u64, start as u64);
+        for &k in kids {
+            let (ks, ke) = (blocks[k].locator.start_byte, blocks[k].locator.end_byte);
+            let clash = if (ks as usize) < cursor {
+                Some(previous)
+            } else if ke as usize > end {
+                Some((start as u64, end as u64))
+            } else {
+                None
+            };
+            if let Some((first_start, first_end)) = clash {
+                return Err(ParseFileError::BlocksOverlap {
+                    path: file_path.to_owned(),
+                    first_start,
+                    first_end,
+                    second_start: ks,
+                    second_end: ke,
+                });
+            }
+            if ks as usize > cursor {
+                ranges.push((cursor, ks as usize));
+            }
+            cursor = ke as usize;
+            previous = (ks, ke);
+        }
+        if cursor < end {
+            ranges.push((cursor, end));
+        }
+        for (s, e) in ranges {
+            let content = match text {
+                Some(t) => Some(
+                    t.get(s..e)
+                        .ok_or_else(|| ParseFileError::BlockSlice {
+                            path: file_path.to_owned(),
+                            kind: "interstitial".to_owned(),
+                            name: String::new(),
+                            start_byte: s,
+                            end_byte: e,
+                        })?
+                        .to_owned(),
+                ),
+                None => None,
+            };
+            out.push(ParsedGap {
+                parent,
+                locator: Locator {
+                    file_path: file_path.to_owned(),
+                    start_byte: s as u64,
+                    end_byte: e as u64,
+                    start_line: line_of(s),
+                    start_col: byte_col(src, s),
+                    end_line: line_of(e),
+                    end_col: byte_col(src, e),
+                    region_hash: HashHex::parse(hash_region(src, s, e))
+                        .expect("bage region_hash is always a well-formed 16-char hex digest"),
+                    file_raw_hash: file_raw_hash.clone(),
+                    file_norm_hash: file_norm_hash.clone(),
+                },
+                content,
+            });
+        }
+    }
+    Ok(out)
 }
 
 impl FileParser {
@@ -633,6 +790,97 @@ mod tests {
         let h = XxHasher;
         assert_eq!(parsed.file_raw_hash.as_str(), raw_hash(&h, &bytes));
         assert_eq!(parsed.file_norm_hash.as_str(), norm_hash(&h, &bytes));
+    }
+
+    /// Leaf pieces of `parsed` in byte order: childless blocks plus gaps.
+    fn leaf_pieces(parsed: &ParsedFile) -> Vec<(u64, u64, String)> {
+        let positions = crate::builder::ids::nest(&parsed.blocks);
+        let has_child: Vec<bool> = (0..parsed.blocks.len())
+            .map(|i| positions.iter().any(|p| p.parent == Some(i)))
+            .collect();
+        let mut out: Vec<(u64, u64, String)> = parsed
+            .blocks
+            .iter()
+            .zip(&has_child)
+            .filter(|(_, has)| !**has)
+            .map(|(b, _)| {
+                (
+                    b.locator.start_byte,
+                    b.locator.end_byte,
+                    b.content.clone().unwrap(),
+                )
+            })
+            .chain(parsed.gaps.iter().map(|g| {
+                (
+                    g.locator.start_byte,
+                    g.locator.end_byte,
+                    g.content.clone().unwrap(),
+                )
+            }))
+            .collect();
+        out.sort_by_key(|p| (p.0, p.1));
+        out
+    }
+
+    #[test]
+    fn gaps_and_leaf_blocks_tile_each_file_exactly() {
+        let cases = [
+            (
+                "lib.rs",
+                "//! doc\nuse std::fmt;\n\n// lead\npub struct A { x: u8 }\n\nimpl A {\n    // inner\n    fn f(&self) {}\n\n    fn g() {}\n}\n",
+            ),
+            (
+                "m.py",
+                "import os\n\n# c\nclass K:\n    x = 1\n\n    def f(self):\n        pass\n",
+            ),
+            (
+                "m.go",
+                "package m\n\nimport \"fmt\"\n\n// F does\nfunc F() { fmt.Println() }\n",
+            ),
+            (
+                "m.ts",
+                "import { x } from './x';\n\nexport class C {\n  m(): void {}\n}\n",
+            ),
+            ("c.json", "{\n  \"a\": {\"b\": 1},\n  \"c\": [1]\n}\n"),
+            ("notes.txt", "one\n\ntwo\n"),
+        ];
+        let dir = TempDir::new().expect("create temp dir");
+        for (name, src) in cases {
+            let path = write_fixture(&dir, name, src);
+            let parsed = FileParser::new().parse_file(&path).expect("parse");
+            assert!(
+                !parsed.gaps.is_empty(),
+                "{name}: expected interstitial runs"
+            );
+            let pieces = leaf_pieces(&parsed);
+            let mut cursor = 0;
+            for (s, e, _) in &pieces {
+                assert_eq!(
+                    *s, cursor,
+                    "{name}: gap or overlap at byte {cursor}: {pieces:#?}"
+                );
+                cursor = *e;
+            }
+            assert_eq!(cursor as usize, src.len(), "{name}: tail uncovered");
+            let rebuilt: String = pieces.iter().map(|p| p.2.as_str()).collect();
+            assert_eq!(rebuilt, src, "{name}");
+            for gap in &parsed.gaps {
+                gap.locator.validate().expect("gap locator well-formed");
+                let s = gap.locator.start_byte as usize;
+                assert_eq!(
+                    gap.locator.start_line as usize,
+                    src[..s].matches('\n').count() + 1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_without_blocks_has_no_gaps() {
+        let dir = TempDir::new().expect("create temp dir");
+        let path = write_fixture(&dir, "empty.json", "");
+        let parsed = FileParser::new().parse_file(&path).expect("parse");
+        assert!(parsed.blocks.is_empty() && parsed.gaps.is_empty());
     }
 
     /// SPEC §6.2 / DL-45 FULL conformance: every block's `content` is the

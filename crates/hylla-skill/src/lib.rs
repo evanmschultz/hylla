@@ -411,6 +411,7 @@ mod tests {
             confidence: 0.9,
             confidence_tier: hylla_model::ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: hylla_model::SnapshotWindow::open(hylla_model::Snapshot::new(1)),
         }];
         storage.apply(cs).await.expect("apply");
@@ -458,6 +459,7 @@ mod tests {
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(version_start),
         }
     }
@@ -1027,6 +1029,7 @@ mod tests {
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }

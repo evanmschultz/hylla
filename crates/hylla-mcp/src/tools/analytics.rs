@@ -516,6 +516,7 @@ mod tests {
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(snap),
         }
     }
@@ -1176,6 +1177,7 @@ mod tests {
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         };
 
@@ -1255,6 +1257,7 @@ mod tests {
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(snap),
         };
         let one = Snapshot::committed(1).unwrap();
@@ -1374,6 +1377,7 @@ mod tests {
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         };
         storage

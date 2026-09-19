@@ -435,6 +435,7 @@ impl<S: Storage> WorkGraph<S> {
                 confidence: 1.0,
                 confidence_tier: ConfidenceTier::Extracted,
                 veracity: None,
+                span: None,
                 version: window,
             })
             .collect();

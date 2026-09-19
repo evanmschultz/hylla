@@ -45,6 +45,8 @@
 //! through `apply()`, so a reinforce mints no snapshot and leaves temporal
 //! reads byte-identical.
 
+use std::collections::BTreeSet;
+
 use crate::{LibsqlError, LibsqlStorage};
 
 /// The full schema DDL, run as one `execute_batch` call so table + index
@@ -110,6 +112,10 @@ CREATE TABLE IF NOT EXISTS edges (
     veracity REAL,
     version_start INTEGER NOT NULL,
     version_end INTEGER,
+    span_ordinal INTEGER,
+    span_start INTEGER,
+    span_end INTEGER,
+    CHECK ((span_ordinal IS NULL) = (span_start IS NULL) AND (span_start IS NULL) = (span_end IS NULL)),
     PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
 );
 
@@ -322,6 +328,9 @@ const INGEST_CHECKPOINT_PUBLICATION_COLUMNS: &[(&str, &str)] = &[
     ("publication_mapping_git_hash", "TEXT"),
 ];
 
+/// The `edges` columns placing a piece inside its container.
+const EDGE_SPAN_COLUMNS: &[&str] = &["span_ordinal", "span_start", "span_end"];
+
 /// Creates the index over the promoted `enrichment_status` column. Run
 /// AFTER [`LibsqlStorage::ensure_enrichment_columns`] — a database created
 /// before those columns existed only grows them via `ALTER TABLE`, so the
@@ -370,6 +379,7 @@ impl LibsqlStorage {
         self.ensure_snapshot_version_scheme_column().await?;
         self.ensure_ingest_checkpoint_publication_columns().await?;
         self.ensure_veracity_columns().await?;
+        self.ensure_edge_span_columns().await?;
         self.ensure_embedding_rejected_column().await?;
         self.conn.execute_batch(ENRICHMENT_INDEX_SQL).await?;
         self.ensure_search_schema_ungated().await?;
@@ -500,6 +510,37 @@ impl LibsqlStorage {
             if !present {
                 self.conn
                     .execute(&format!("ALTER TABLE {table} ADD COLUMN veracity REAL"), ())
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Additively grows a pre-existing `edges` table with the nullable
+    /// `span_ordinal` / `span_start` / `span_end` columns. Touches zero rows:
+    /// a legacy edge placed no piece, and NULL is exactly that. The fresh
+    /// table's all-or-none CHECK cannot be added by `ALTER TABLE`, so
+    /// `row_to_edge` refuses a partial triple on read instead.
+    ///
+    /// # Errors
+    /// [`LibsqlError::Backend`] if a `pragma_table_info` query or an
+    /// `ALTER TABLE` fails.
+    async fn ensure_edge_span_columns(&self) -> Result<(), LibsqlError> {
+        let mut present = BTreeSet::new();
+        let mut rows = self
+            .conn
+            .query("SELECT name FROM pragma_table_info('edges')", ())
+            .await?;
+        while let Some(row) = rows.next().await? {
+            present.insert(row.get::<String>(0)?);
+        }
+        for column in EDGE_SPAN_COLUMNS {
+            if !present.contains(*column) {
+                self.conn
+                    .execute(
+                        &format!("ALTER TABLE edges ADD COLUMN {column} INTEGER"),
+                        (),
+                    )
                     .await?;
             }
         }
@@ -1140,6 +1181,7 @@ mod tests {
             .expect("read legacy edge");
         let edge = edge_page.items.first().expect("legacy edge hydrates");
         assert_eq!(edge.veracity, None, "edge hydrates None veracity");
+        assert_eq!(edge.span, None, "pre-span edge hydrates no span");
     }
 
     /// E4C-0 AC(b) upgrade-path proof: a `nodes` table shaped BEFORE

@@ -26,9 +26,9 @@ use std::num::NonZeroU32;
 
 use futures::stream::{BoxStream, try_unfold};
 use hylla_model::{
-    ArtifactRef, ConfidenceTier, Cursor, Edge, EdgeFamily, EdgeQuery, Enrichment, Locator, Node,
-    NodeCore, NodeId, NodeIdBuilder, NodeQuery, Page, Scope, Snapshot, SnapshotPredicate,
-    SnapshotWindow, Validate,
+    ArtifactRef, ConfidenceTier, ContainsSpan, Cursor, Edge, EdgeFamily, EdgeQuery, Enrichment,
+    Locator, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Page, Scope, Snapshot,
+    SnapshotPredicate, SnapshotWindow, Validate,
 };
 use libsql::{Connection, Row, Value};
 
@@ -53,7 +53,7 @@ const NODE_ID_COLUMN: &str = "node_id";
 
 const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, edge_family, \
      relation_kind, algo_provenance, confidence, confidence_tier, version_start, version_end, \
-     veracity";
+     veracity, span_ordinal, span_start, span_end";
 
 impl LibsqlStorage {
     /// Reads one node by `id` within `scope`, at HEAD (the currently-open
@@ -1049,6 +1049,33 @@ fn row_to_node_id(row: &Row) -> Result<NodeId, LibsqlError> {
     parse_node_id(&node_id)
 }
 
+/// The stored span columns as one [`ContainsSpan`]: all three NULL is no
+/// span; a partial or negative triple is a corrupt row, never a guessed span.
+fn span_from_columns(
+    ordinal: Option<i64>,
+    start: Option<i64>,
+    end: Option<i64>,
+) -> Result<Option<ContainsSpan>, LibsqlError> {
+    match (ordinal, start, end) {
+        (None, None, None) => Ok(None),
+        (Some(o), Some(s), Some(e)) => {
+            let corrupt = || {
+                LibsqlError::CorruptRow(format!(
+                    "stored edge span out of range: ordinal={o} start={s} end={e}"
+                ))
+            };
+            Ok(Some(ContainsSpan {
+                ordinal: u32::try_from(o).map_err(|_| corrupt())?,
+                start: u64::try_from(s).map_err(|_| corrupt())?,
+                end: u64::try_from(e).map_err(|_| corrupt())?,
+            }))
+        }
+        (o, s, e) => Err(LibsqlError::CorruptRow(format!(
+            "stored edge span is partial: ordinal={o:?} start={s:?} end={e:?}"
+        ))),
+    }
+}
+
 /// Reconstructs an [`Edge`] from one row of an `EDGE_COLUMNS`-shaped
 /// `SELECT`.
 fn row_to_edge(row: &Row) -> Result<Edge, LibsqlError> {
@@ -1067,6 +1094,7 @@ fn row_to_edge(row: &Row) -> Result<Edge, LibsqlError> {
     // NULL veracity → `None`; production never writes `Some` on edges yet
     // (DL-33 OQ2, EG1-gated), but the column round-trips faithfully regardless.
     let veracity: Option<f64> = row.get(12)?;
+    let span = span_from_columns(row.get(13)?, row.get(14)?, row.get(15)?)?;
 
     let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
     let from = parse_node_id(&from_id)?;
@@ -1095,6 +1123,7 @@ fn row_to_edge(row: &Row) -> Result<Edge, LibsqlError> {
             version_start: Snapshot::new(version_start),
             version_end: version_end.map(Snapshot::new),
         },
+        span,
     };
     // Fail loud: never yield a family/relation_kind combo the model rejects —
     // a corrupt row (e.g. relation_kind stored on a `contains` edge) surfaces
@@ -1144,6 +1173,7 @@ mod tests {
             confidence: 0.9,
             confidence_tier: Tier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(version)),
         }
     }
@@ -2109,6 +2139,7 @@ mod tests {
             confidence: 1.0,
             confidence_tier: Tier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         };
         // Same (from, to) as `contains` but a distinct family+verb — must
@@ -2160,6 +2191,7 @@ mod tests {
             confidence: 1.0,
             confidence_tier: Tier::Extracted,
             veracity: Some(0.7),
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         };
         with_verac.validate().expect("valid edge");
@@ -2209,6 +2241,7 @@ mod tests {
             confidence: 1.0,
             confidence_tier: Tier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         };
         let mut cs = make_changeset(Scope::Artifact(artifact.clone()), vec![a, b]);
@@ -2236,6 +2269,121 @@ mod tests {
             .await
             .expect("one stream item");
         assert!(matches!(err, LibsqlError::CorruptRow(_)));
+    }
+
+    fn spanned_contains(
+        artifact: &ArtifactRef,
+        to: &str,
+        ordinal: u32,
+        start: u64,
+        end: u64,
+    ) -> Edge {
+        Edge {
+            from: NodeIdBuilder::new(artifact).segment("a").build(),
+            to: NodeIdBuilder::new(artifact).segment(to).build(),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "structural-ingest@v1".into(),
+            confidence: 1.0,
+            confidence_tier: Tier::Extracted,
+            veracity: None,
+            span: Some(ContainsSpan {
+                ordinal,
+                start,
+                end,
+            }),
+            version: SnapshotWindow::open(Snapshot::new(1)),
+        }
+    }
+
+    /// A contains edge's (ordinal, start, end) survives real libsql exactly,
+    /// alongside a spanless sibling that reads back spanless.
+    #[tokio::test]
+    async fn contains_span_round_trips_through_libsql() {
+        let storage = store().await;
+        let artifact = artifact();
+        let nodes = ["a", "b", "c"]
+            .iter()
+            .map(|s| make_node(&artifact, s, 1))
+            .collect();
+        let spanned = spanned_contains(&artifact, "b", 1, 7, 42);
+        let mut spanless = spanned_contains(&artifact, "c", 0, 0, 0);
+        spanless.span = None;
+        let mut cs = make_changeset(Scope::Artifact(artifact.clone()), nodes);
+        cs.edges = vec![spanned.clone(), spanless.clone()];
+        apply(&storage, cs).await;
+
+        let mut got: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("stream item"))
+            .collect()
+            .await;
+        got.sort_by(|l, r| l.to.as_str().cmp(r.to.as_str()));
+        assert_eq!(got, vec![spanned, spanless]);
+    }
+
+    /// An upgraded table carries no all-or-none CHECK, so the reader itself
+    /// must refuse a partial triple.
+    #[test]
+    fn span_columns_refuse_a_partial_triple() {
+        assert!(matches!(span_from_columns(None, None, None), Ok(None)));
+        for (o, s, e) in [
+            (Some(0), Some(1), None),
+            (Some(0), None, Some(1)),
+            (None, Some(0), Some(1)),
+        ] {
+            assert!(
+                matches!(span_from_columns(o, s, e), Err(LibsqlError::CorruptRow(_))),
+                "{o:?} {s:?} {e:?}"
+            );
+        }
+    }
+
+    /// A partial or negative stored span is corruption, never a guessed span.
+    #[tokio::test]
+    async fn read_rejects_partial_or_negative_span() {
+        for corruption in [
+            "UPDATE edges SET span_end = NULL",
+            "UPDATE edges SET span_start = -1",
+            "UPDATE edges SET span_ordinal = 4294967296",
+        ] {
+            let storage = store().await;
+            let artifact = artifact();
+            let mut cs = make_changeset(
+                Scope::Artifact(artifact.clone()),
+                vec![make_node(&artifact, "a", 1), make_node(&artifact, "b", 1)],
+            );
+            cs.edges = vec![spanned_contains(&artifact, "b", 0, 0, 5)];
+            apply(&storage, cs).await;
+            match storage.conn.execute(corruption, ()).await {
+                // The fresh table's all-or-none CHECK refuses a partial write
+                // outright; that is the stronger outcome.
+                Err(e) if corruption.contains("NULL") => {
+                    assert!(e.to_string().contains("CHECK"), "{e}");
+                    continue;
+                }
+                other => {
+                    other.expect("raw corrupt update");
+                }
+            }
+            let err = storage
+                .edges(EdgeQuery {
+                    scope: Some(Scope::Artifact(artifact)),
+                    ..Default::default()
+                })
+                .map(|r| r.expect_err("corrupt span must reject"))
+                .next()
+                .await
+                .expect("one stream item");
+            assert!(
+                matches!(err, LibsqlError::CorruptRow(_)),
+                "{corruption}: {err:?}"
+            );
+        }
     }
 
     /// Forward-only versioning is keyed on the new

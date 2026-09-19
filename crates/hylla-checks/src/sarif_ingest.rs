@@ -175,6 +175,7 @@ pub async fn land_findings(
                 confidence: 0.7,
                 confidence_tier: ConfidenceTier::Inferred,
                 veracity: None,
+                span: None,
                 version: SnapshotWindow::open(version),
             });
             edged += 1;

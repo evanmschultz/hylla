@@ -79,6 +79,7 @@ fn contains_edge(artifact: &ArtifactRef, from: &str, to: &str) -> Edge {
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
     }
 }

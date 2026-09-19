@@ -68,6 +68,30 @@ fn confidence_tier_str(tier: ConfidenceTier) -> &'static str {
     }
 }
 
+/// `(span_ordinal, span_start, span_end)` column values.
+pub(crate) type SpanColumns = (Option<i64>, Option<i64>, Option<i64>);
+
+/// An edge's span as the three nullable `edges.span_*` columns. Refuses an
+/// offset SQLite's signed INTEGER cannot hold rather than wrapping it.
+pub(crate) fn span_columns(edge: &Edge) -> Result<SpanColumns, LibsqlError> {
+    let Some(span) = edge.span else {
+        return Ok((None, None, None));
+    };
+    let out_of_range = || {
+        LibsqlError::Validation(hylla_model::ChangeSetError::Edge(
+            hylla_model::EdgeError::SpanOutOfRange {
+                start: span.start,
+                end: span.end,
+            },
+        ))
+    };
+    Ok((
+        Some(i64::from(span.ordinal)),
+        Some(i64::try_from(span.start).map_err(|_| out_of_range())?),
+        Some(i64::try_from(span.end).map_err(|_| out_of_range())?),
+    ))
+}
+
 /// Renders an [`EnrichmentStatus`] as the string stored in the promoted
 /// `nodes.enrichment_status` column — byte-identical to the value's own
 /// `snake_case` serde rename inside `enrichment_json`, so the queryable
@@ -3548,20 +3572,25 @@ async fn apply_edge(
     // column + wire shape are fixed, but production code leaves it `None`
     // (stored SQL NULL) until EG1 — round-tripped faithfully regardless.
     let veracity = edge.veracity.map(f64::from);
+    let (span_ordinal, span_start, span_end) = span_columns(edge)?;
 
     tx.execute(
         "INSERT INTO edges
             (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
-             algo_provenance, confidence, confidence_tier, veracity, version_start, version_end)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             algo_provenance, confidence, confidence_tier, veracity, version_start, version_end,
+             span_ordinal, span_start, span_end)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
          DO UPDATE SET
             algo_provenance = excluded.algo_provenance,
             confidence = excluded.confidence,
             confidence_tier = excluded.confidence_tier,
             veracity = excluded.veracity,
-            version_end = excluded.version_end",
-        (
+            version_end = excluded.version_end,
+            span_ordinal = excluded.span_ordinal,
+            span_start = excluded.span_start,
+            span_end = excluded.span_end",
+        libsql::params![
             scope_kind,
             artifact_id,
             branch,
@@ -3575,7 +3604,10 @@ async fn apply_edge(
             veracity,
             new_start,
             version_end,
-        ),
+            span_ordinal,
+            span_start,
+            span_end,
+        ],
     )
     .await?;
 
@@ -4934,6 +4966,7 @@ mod tests {
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version,
         }
     }
@@ -5429,6 +5462,7 @@ mod tests {
                 confidence: 1.0,
                 confidence_tier: ConfidenceTier::Extracted,
                 veracity: None,
+                span: None,
                 version: SnapshotWindow::open(version),
             }],
         };
@@ -7670,6 +7704,7 @@ mod tests {
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version,
         }
     }
@@ -7825,6 +7860,7 @@ mod tests {
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(working)),
         };
         storage
@@ -8192,6 +8228,7 @@ mod tests {
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(version)),
         };
         (parent, child, edge)

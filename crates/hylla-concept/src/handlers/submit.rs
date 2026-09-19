@@ -557,6 +557,7 @@ async fn execute_plan(
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(edge_version),
         })
         .collect();

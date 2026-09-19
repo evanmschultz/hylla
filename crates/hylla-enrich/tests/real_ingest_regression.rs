@@ -461,8 +461,20 @@ async fn containment_children_recalls_real_ingested_children_and_gate_rejects_be
     // real storage CAS sees each preceding child enrichment before grounding
     // the parent against the real emitted `contains` frontier — without
     // constructing replacement edges in the test.
-    let child_ids: Vec<_> = children.clone();
-    let mut ordered_submissions: Vec<_> = children
+    // Graph-only children (interstitial pieces) are refused a summary and
+    // count as satisfied; only summarizable children are submitted.
+    let mut child_ids = Vec::new();
+    for id in &children {
+        let node = store.get_node(&scope, id).await.expect("read child");
+        if policy.classify(&node.core).expect("child classifies") == Eligibility::Summarizable {
+            child_ids.push(id.clone());
+        }
+    }
+    assert!(
+        child_ids.len() < children.len(),
+        "precondition: the parent holds graph-only pieces beside its units"
+    );
+    let mut ordered_submissions: Vec<_> = child_ids
         .iter()
         .map(|child_id| {
             submission(

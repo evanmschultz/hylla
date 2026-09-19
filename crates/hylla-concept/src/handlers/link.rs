@@ -170,6 +170,7 @@ pub async fn link_corpus(
             confidence: accepted.verdict.confidence,
             confidence_tier: hylla_model::ConfidenceTier::Inferred,
             veracity: None,
+            span: None,
             version: hylla_model::SnapshotWindow::open(ANALOGY_VERSION),
         };
         let existing = lookup_existing_edge(store, &from, &to).await?;

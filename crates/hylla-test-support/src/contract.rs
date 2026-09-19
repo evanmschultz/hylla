@@ -536,6 +536,7 @@ fn contract_contains(scope: Scope, from: NodeId, to: NodeId, version: Snapshot) 
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(version),
     }
 }
@@ -1494,6 +1495,7 @@ fn contract_expresses(scope: Scope, from: NodeId, to: NodeId, version: Snapshot)
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(version),
     }
 }
@@ -1580,6 +1582,7 @@ fn contract_alias_edge(from: NodeId, to: NodeId, version: Snapshot, end: Option<
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow {
             version_start: version,
             version_end: end,
@@ -1698,6 +1701,7 @@ where
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(version),
     };
     let mut seed = make_changeset(Scope::Corpus, vec![concept.clone(), alias.clone()]);
@@ -2890,6 +2894,7 @@ where
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(working)),
     });
     let mut anchors = std::collections::BTreeMap::new();
@@ -3328,6 +3333,7 @@ where
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version,
     };
     let open_edge = mk_edge(SnapshotWindow::open(working));
@@ -3615,6 +3621,7 @@ where
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: {
             let open = SnapshotWindow::open(Snapshot::new(2));
             match close_at {
@@ -3767,6 +3774,7 @@ where
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(version)),
     };
 
@@ -3833,6 +3841,7 @@ where
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(version)),
     };
 
@@ -4349,6 +4358,7 @@ where
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(committed))
             .close(Snapshot::new(working))
             .expect("close forward into the working band"),
@@ -4645,6 +4655,7 @@ where
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         // Otherwise well-formed — the ONLY fault is the backward window.
         version: SnapshotWindow {
             version_start: Snapshot::new(5),
@@ -4873,6 +4884,7 @@ where
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
     });
     let err = store
@@ -5915,6 +5927,7 @@ where
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(v1)),
     });
     store.apply(seed).await.expect("seed under+ext+edge");
@@ -6010,6 +6023,7 @@ where
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(c1)),
     });
     store.apply(seed).await.expect("seed victim+ext+edge");
@@ -6160,6 +6174,7 @@ where
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(version)),
     };
     let mut seed = make_changeset(scope.clone(), vec![under.clone(), ext.clone()]);
@@ -6242,6 +6257,7 @@ async fn eviction_reingest_readded_node_drops_outbound_edge_closes_it_through_th
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(version)),
     };
     let inbound = Edge {
@@ -6254,6 +6270,7 @@ async fn eviction_reingest_readded_node_drops_outbound_edge_closes_it_through_th
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(v2)),
     };
     let mut seed = make_changeset(scope.clone(), vec![kept.clone(), ext.clone()]);
@@ -6382,6 +6399,7 @@ async fn eviction_reingest_locatorless_file_node_drops_imports_edge_closes_it_th
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(version)),
     };
     // XH2 `imports` shape (code.rs `imports_edge`, Resolved tier).
@@ -6395,6 +6413,7 @@ async fn eviction_reingest_locatorless_file_node_drops_imports_edge_closes_it_th
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(v2)),
     };
     let mut seed = make_changeset(
@@ -6506,6 +6525,7 @@ async fn eviction_reingest_readded_node_keeps_cross_surface_outbound_edge_throug
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(v2)),
     };
     // CROSS-SURFACE outbound edge (hylla-concept `expresses`, artifact-scope,
@@ -6520,6 +6540,7 @@ async fn eviction_reingest_readded_node_keeps_cross_surface_outbound_edge_throug
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(v2)),
     };
     let mut seed = make_changeset(scope.clone(), vec![kept.clone(), ext, cpt.clone()]);
@@ -6621,6 +6642,7 @@ async fn eviction_reingest_deps_package_drops_depends_on_edge_closes_it_through_
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(version)),
         }
     };
@@ -6816,6 +6838,7 @@ where
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version,
     };
     let mut cs = make_changeset(scope.clone(), vec![from.clone(), to.clone()]);
@@ -6956,6 +6979,7 @@ where
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version,
     };
     let mut seed = make_changeset(scope.clone(), vec![endpoint.clone(), ext.clone()]);
@@ -7035,6 +7059,7 @@ where
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version,
     };
     let mut seed = make_changeset(scope.clone(), vec![victim, ext.clone()]);
@@ -7282,6 +7307,7 @@ where
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(working)),
     });
     let expect = CasExpectation {
@@ -7353,6 +7379,7 @@ where
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(start))
             .close(Snapshot::new(working_end))
             .expect("close forward into the working band"),
@@ -7786,6 +7813,7 @@ where
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version,
     };
 
@@ -8111,6 +8139,7 @@ async fn structural_cas_compound_working_end_node_and_edge_is_casdrift_through_t
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(working_end)),
     });
     let expect = CasExpectation {
