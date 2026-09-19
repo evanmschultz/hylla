@@ -504,6 +504,27 @@ mod tests {
         assert_eq!(python, ["basedpyright-langserver", "pyright-langserver"]);
     }
 
+    /// JavaScript, TSX and TypeScript declare TypeScript 7's own server as their
+    /// ONLY candidate: detection takes the first candidate that spawns, so any
+    /// second candidate would be unreachable behind a `tsc` that spawns.
+    #[tokio::test]
+    async fn typescript_family_declares_tsc_lsp_only() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        for language in ["javascript", "tsx", "typescript"] {
+            let decl = db.lsp_declaration(language).await.expect("declared");
+            assert_eq!(
+                decl.candidates(),
+                [LspCandidate {
+                    command: "tsc".into(),
+                    args: vec!["--lsp".into(), "--stdio".into()],
+                    install_hint: Some("npm install -g typescript@7".into()),
+                }],
+                "{language}"
+            );
+        }
+    }
+
     /// Re-seeding inserts nothing and leaves a user-edited row byte-identical.
     #[tokio::test]
     async fn edited_row_survives_reseed() {

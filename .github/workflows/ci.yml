@@ -18,9 +18,10 @@
 #
 # Tool versions are intentionally NOT pinned here: dtolnay/rust-toolchain@stable
 # tracks the current stable Rust, and taiki-e/install-action fetches the latest
-# cargo-nextest / cargo-llvm-cov. The foundation language servers ARE pinned,
-# with a WHY beside each, because their behaviour is what those tests assert,
-# and so is the tauri-suites nextest install, which the 72h rule caught.
+# cargo-nextest / cargo-llvm-cov. The language servers ARE pinned, in
+# .github/actions/language-servers with a WHY beside each, because their
+# behaviour is what those tests assert, and so is the tauri-suites nextest
+# install, which the 72h rule caught.
 # Verified dependency pins live in
 # docs/DEPENDENCIES.md (owned by a separate research pass), not in this file.
 
@@ -56,10 +57,44 @@ env:
     CARGO_PROFILE_DEV_DEBUG: "0"
     CARGO_PROFILE_TEST_DEBUG: "0"
 
+# Every job's CHECKS live in `cargo xtask ci-job <job>` (xtask/src/ci_job.rs);
+# a job here keeps only runner setup and one call to its entry point, so a
+# contributor runs exactly what CI runs before pushing (`cargo xtask ci-job all`,
+# or the pre-push hook's `ci-job changed`). `ci-job lint` fails on any drift
+# between this file and those entry points (xtask/src/workflow_drift.rs).
 jobs:
-    # Lint tier: the static guards + fmt + clippy (deny warnings). Debug build
-    # graph only. The guards run here, not only in `cargo xtask ci`, because
-    # nothing on the push path invokes that aggregate command.
+    # Path-filter decision for PRs. The filters live in xtask, not here, so the
+    # pre-push hook and this job read ONE list. Any other event selects every job.
+    changes:
+        name: changes (path filters)
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        outputs:
+            tauri_suites: ${{ steps.select.outputs.tauri_suites }}
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v5
+              with:
+                  fetch-depth: 0
+
+            - name: Install stable Rust toolchain
+              uses: dtolnay/rust-toolchain@stable
+
+            - name: Cache cargo build artifacts
+              uses: Swatinem/rust-cache@v2
+              with:
+                  key: changes
+                  cache-on-failure: true
+
+            - name: Select jobs
+              id: select
+              env:
+                  EVENT_NAME: ${{ github.event_name }}
+                  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+              run: cargo xtask ci-job select --event "$EVENT_NAME" --base "$BASE_SHA" >> "$GITHUB_OUTPUT"
+
+    # Lint tier: workflow drift, the static guards, fmt, clippy (deny warnings),
+    # and the cascade scratch tests. Debug build graph only.
     lint:
         name: lint (guards · fmt · clippy)
         runs-on: ubuntu-latest
@@ -90,26 +125,15 @@ jobs:
                   # enlarging it. Hard runner loss can also skip the save.
                   cache-on-failure: true
 
-            - name: env-guard
-              run: cargo run -p xtask -- env-guard
-
-            - name: test-doubles-guard
-              run: cargo run -p xtask -- test-doubles-guard
-
-            - name: cargo fmt --check
-              run: cargo fmt --all -- --check
-
-            - name: cargo clippy (deny warnings)
-              run: cargo clippy --all-targets --all-features --workspace -- -D warnings
-
-            # The sweep deletes scratch without asking, so its guards need a test nothing can skip.
-            # reap refuses any scratch root outside /private/tmp, the macOS temp root Linux lacks.
-            - name: cascade scratch sweep + worktree tests
+            # The cascade scratch tests confine themselves under /private/tmp, the macOS
+            # temp root Linux lacks.
+            - name: Prepare /private/tmp
               run: |
                   sudo mkdir -p /private/tmp
                   sudo chmod 1777 /private/tmp
-                  python3 -B .claude/skills/cascade/reap_test.py
-                  python3 -B .claude/skills/cascade/worktrees_test.py
+
+            - name: Checks
+              run: cargo xtask ci-job lint
 
     # Test tier: plain nextest, no coverage instrumentation — the BLOCKING
     # correctness gate. Light enough (one debug graph, no profraw) for the
@@ -146,86 +170,17 @@ jobs:
               with:
                   tool: cargo-nextest
 
-            # Split build from run so a step-level conclusion localizes any
-            # runner death: an empty/failed "Build test binaries" = build-phase
-            # OOM/timeout; a green build + dead "Run tests" = a test-phase hang
-            # or OOM. (Diagnostic for the ~58min mid-nextest death, 2026-07-14.)
-            - name: Build test binaries
-              run: cargo nextest run --locked --all-features --workspace --no-run
+            # BEFORE the entry point: a test that needs a server must run where
+            # the server is installed. Pins live in the action, shared with
+            # coverage.yml.
+            - name: Language servers
+              uses: ./.github/actions/language-servers
 
-            # hylla-foundation is red by design until the founding ingest lands;
-            # its verdict is the known-red ratchet below, not a plain pass/fail.
-            - name: Run tests
-              run: cargo nextest run --locked --all-features --workspace --exclude hylla-foundation --no-fail-fast
-
-            # Language servers the foundation fixture needs, installed with the
-            # commands the seeded declarations advertise
-            # (crates/hylla-settings/seed/lsp_servers.json), version-pinned.
-            # Pins follow the 72h rule: newest stable release older than 72h,
-            # release date recorded beside each.
-
-            # WHY: rust-analyzer is a toolchain component, so its version is the
-            # toolchain's — rust-toolchain.toml's `stable`, the same Rust every
-            # other step here builds with.
-            - name: Install rust-analyzer
-              run: rustup component add rust-analyzer
-
-            # WHY v7.0.0: newest setup-go release (2026-07-16).
-            # WHY go 1.27.1: newest Go (2026-08-28); gopls v0.23.0's go.mod
-            # requires go >= 1.26.0. cache off: no go.sum at the repo root.
-            - name: Install Go
-              uses: actions/setup-go@v7.0.0
-              with:
-                  go-version: "1.27.1"
-                  cache: false
-
-            # WHY v0.23.0: newest gopls release (proxy.golang.org, 2026-07-07).
-            - name: Install gopls
-              run: |
-                  go install golang.org/x/tools/gopls@v0.23.0
-                  echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-
-            # WHY v7.0.0: newest setup-node release (2026-07-14).
-            # WHY node 26.8.2: the version frontend-static already runs; one
-            # Node per workflow.
-            - name: Install Node
-              uses: actions/setup-node@v7.0.0
-              with:
-                  node-version: 26.8.2
-
-            # WHY typescript-language-server 6.0.0: newest release (npm,
-            # 2026-08-20; engines node >= 22.22.2).
-            # WHY typescript 6.0.3 (npm, 2026-04-16), not the newer 7.0.2
-            # (2026-07-08): the 7.x package ships no tsserver, which the
-            # language server drives; 6.0.3 is also what app/package.json pins.
-            - name: Install typescript-language-server
-              run: npm install -g typescript-language-server@6.0.0 typescript@6.0.3
-
-            # WHY setup-uv pinned by commit: the action publishes no floating
-            # major tag. v10.1.0 = newest release (2026-09-10).
-            # WHY uv 0.12.15: newest uv older than 72h (2026-09-15); 0.12.16
-            # and 0.12.17 landed 2026-09-18.
-            - name: Install uv
-              uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
-              with:
-                  version: "0.12.15"
-
-            # WHY basedpyright 1.40.1: newest release (PyPI, 2026-09-10); the
-            # seeded primary Python server, pyright being its fallback.
-            - name: Install basedpyright
-              run: uv tool install basedpyright==1.40.1
-
-            - name: Language servers on PATH
-              run: |
-                  rust-analyzer --version
-                  command -v gopls
-                  command -v typescript-language-server
-                  command -v basedpyright-langserver
-
-            # Fails if a KNOWN_RED.txt test now passes (shrink the list) or an
-            # unlisted foundation test fails (regression).
-            - name: Foundation known-red ratchet
-              run: cargo run -p xtask -- foundation --locked
+            # Build, run (foundation excluded), then the foundation known-red
+            # ratchet, each its own banner in the log. The language servers are
+            # a checked prerequisite of this entry point.
+            - name: Checks
+              run: cargo xtask ci-job test
 
     # The two Tauri crates are EXCLUDED from the workspace (root Cargo.toml), so
     # the `test` job's `--workspace` never builds them: without this job hosted
@@ -235,8 +190,15 @@ jobs:
     # leaves every other workspace-blind test (§2.1 `tauri-test`) unguarded.
     # macOS: both shells target Apple WebKit, and Tauri needs no extra system
     # packages there, where Linux needs webkit2gtk and friends.
+    # PRs skip it only when `changes` finds EVERY changed path on a short list
+    # known not to affect it (macOS minutes bill at a multiple); pushes to main
+    # always run it. A job skipped by `if:` reports
+    # success to a required check, so the condition runs the job unless the
+    # selector said an explicit 'false' — a failed selector never skips it.
     tauri-suites:
         name: tauri suites (mobile/src-tauri · app/src-tauri nextest)
+        needs: changes
+        if: ${{ !cancelled() && needs.changes.outputs.tauri_suites != 'false' }}
         runs-on: macos-latest
         # Same cold-build ceiling reasoning as `test`: cache-on-failure makes
         # only the first cold run pay it.
@@ -266,17 +228,8 @@ jobs:
               with:
                   tool: cargo-nextest@0.9.144
 
-            - name: Build mobile test binaries
-              run: cargo nextest run --locked --manifest-path mobile/src-tauri/Cargo.toml --no-run
-
-            - name: Run mobile tests
-              run: cargo nextest run --locked --manifest-path mobile/src-tauri/Cargo.toml --no-fail-fast
-
-            - name: Build app test binaries
-              run: cargo nextest run --locked --manifest-path app/src-tauri/Cargo.toml --no-run
-
-            - name: Run app tests
-              run: cargo nextest run --locked --manifest-path app/src-tauri/Cargo.toml --no-fail-fast
+            - name: Checks
+              run: cargo xtask ci-job tauri-suites
 
     # Frontend static tier: both TypeScript projects (src + e2e) + the biome lint
     # over the linted directories. The src project is checked here because no
@@ -285,17 +238,13 @@ jobs:
     # corpus, no secret — those need three processes and a fixture and are a
     # separate decision (§2.1 GATE_BLIND_SURFACES).
     #
-    # The binaries are invoked directly from node_modules/.bin rather than through
-    # `pnpm <script>`: the script indirection has been observed to mask an exit
-    # status, and the job's whole value is that a non-zero status reaches the
-    # workflow conclusion.
+    # `ci-job frontend-static` invokes the binaries from app/node_modules/.bin
+    # rather than through `pnpm <script>`: the script indirection has been
+    # observed to mask an exit status.
     frontend-static:
         name: frontend (src type-check · e2e type-check · biome lint)
         runs-on: ubuntu-latest
         timeout-minutes: 15
-        defaults:
-            run:
-                working-directory: app
         steps:
             - name: Checkout
               uses: actions/checkout@v5
@@ -316,16 +265,22 @@ jobs:
                   cache-dependency-path: app/pnpm-lock.yaml
 
             - name: Install frontend dependencies
+              working-directory: app
               run: pnpm install --frozen-lockfile
 
-            - name: src type-check
-              run: node_modules/.bin/tsc --noEmit -p tsconfig.json
+            # The entry point is Rust, so this job now needs a toolchain; the
+            # cache keeps xtask's own build to a restore.
+            - name: Install stable Rust toolchain
+              uses: dtolnay/rust-toolchain@stable
 
-            - name: e2e type-check
-              run: node_modules/.bin/tsc --noEmit -p tsconfig.e2e.json
+            - name: Cache cargo build artifacts
+              uses: Swatinem/rust-cache@v2
+              with:
+                  key: frontend-static
+                  cache-on-failure: true
 
-            - name: biome lint
-              run: node_modules/.bin/biome lint ./src ./tests
+            - name: Checks
+              run: cargo xtask ci-job frontend-static
 
     # The cascade-records tier is GONE. docs/cascades/ is no longer version
     # controlled, so a checkout has zero record directories and the job failed on

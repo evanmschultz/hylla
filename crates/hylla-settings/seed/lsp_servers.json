@@ -13,9 +13,9 @@
     "language": "javascript",
     "candidates": [
       {
-        "command": "typescript-language-server",
-        "args": ["--stdio"],
-        "install_hint": "npm install -g typescript-language-server typescript"
+        "command": "tsc",
+        "args": ["--lsp", "--stdio"],
+        "install_hint": "npm install -g typescript@7"
       }
     ]
   },
@@ -48,9 +48,9 @@
     "language": "tsx",
     "candidates": [
       {
-        "command": "typescript-language-server",
-        "args": ["--stdio"],
-        "install_hint": "npm install -g typescript-language-server typescript"
+        "command": "tsc",
+        "args": ["--lsp", "--stdio"],
+        "install_hint": "npm install -g typescript@7"
       }
     ]
   },
@@ -58,9 +58,9 @@
     "language": "typescript",
     "candidates": [
       {
-        "command": "typescript-language-server",
-        "args": ["--stdio"],
-        "install_hint": "npm install -g typescript-language-server typescript"
+        "command": "tsc",
+        "args": ["--lsp", "--stdio"],
+        "install_hint": "npm install -g typescript@7"
       }
     ]
   }
