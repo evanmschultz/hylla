@@ -52,6 +52,59 @@ beforeAll(() => {
 
 afterEach(cleanup);
 
+function dirtyEditorBar(compact: boolean) {
+  const editor = {
+    id: 3,
+    kind: "editor",
+    spaceId: "default",
+    title: "a-long-file-name-that-the-phone-strip-clips.txt",
+    path: "/w/a-long-file-name-that-the-phone-strip-clips.txt",
+    dirty: true,
+    preview: false,
+  } as unknown as Tab;
+  return render(
+    <TabBar
+      tabs={[editor]}
+      activeId={3}
+      onSelect={noop}
+      onNew={noop}
+      onNewBlock={noop}
+      onNewPrivate={noop}
+      onNewPreview={noop}
+      onNewEditor={noop}
+      onNewGitGraph={noop}
+      onClose={noop}
+      onPin={noop}
+      onRename={noop}
+      onReorder={noop}
+      compact={compact}
+    />,
+  );
+}
+
+/** True when the unsaved marker sits before the tab's label text. */
+function markerLeadsLabel(): boolean {
+  const marker = screen.getByText("Unsaved changes");
+  const label = screen.getByText(/a-long-file-name/);
+  return Boolean(
+    marker.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+}
+
+describe("TabBar unsaved marker", () => {
+  // The phone strip is narrower than one long label, so a trailing marker is
+  // scrolled out of view exactly when it matters.
+  it("compact_unsaved_marker_leads_the_label", () => {
+    dirtyEditorBar(true);
+    expect(markerLeadsLabel()).toBe(true);
+  });
+
+  it("desktop_unsaved_marker_trails_the_label", () => {
+    dirtyEditorBar(false);
+    expect(markerLeadsLabel()).toBe(false);
+  });
+});
+
 describe("TabBar new-tab button", () => {
   it("compact_new_tab_button_stays_outside_the_scrolling_strip", () => {
     bar(true);

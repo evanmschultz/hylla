@@ -1,6 +1,10 @@
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { type ViewportBox, viewportBox } from "@/mobile/viewport";
+import {
+  shellPinnedToVisualViewport,
+  type ViewportBox,
+  viewportBox,
+} from "@/mobile/viewport";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   setTerminalFontSize,
@@ -224,7 +228,9 @@ type Props = { leafId: number };
  */
 export function TerminalKeyBar({ leafId }: Props) {
   const box = useKeyboardBox();
-  const floating = box?.keyboard === true;
+  // Inside a pinned shell the row already sits on the keyboard; floating it
+  // would strand its spacer as a blank strip above it.
+  const floating = box?.keyboard === true && !shellPinnedToVisualViewport();
   const [composing, setComposing] = useState(false);
   const [draft, setDraft] = useState("");
   const composeRef = useRef<HTMLTextAreaElement>(null);

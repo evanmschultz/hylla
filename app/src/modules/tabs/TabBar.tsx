@@ -634,20 +634,15 @@ export function TabBar({
                   )}
                 >
                   {t.kind !== "editor" && <TabIcon tab={t} />}
+                  {/* The phone strip clips a long label, so there the marker
+                      leads or it is cut off with the text it follows. */}
+                  {compact ? unsavedMarker(t) : null}
                   {/* Preview tabs use italic to signal the transient state,
                         matching the visual convention from VSCode. */}
                   <span className={cn("truncate", isPreview && "italic")}>
                     {labelFor(t)}
                   </span>
-                  {t.kind === "editor" && t.dirty ? (
-                    <>
-                      <span
-                        aria-hidden
-                        className="size-1.5 shrink-0 rounded-full bg-foreground/70"
-                      />
-                      <span className="sr-only">Unsaved changes</span>
-                    </>
-                  ) : null}
+                  {compact ? null : unsavedMarker(t)}
                 </button>
                 {tabs.length > 1 && (
                   <button
@@ -734,6 +729,19 @@ export function TabBar({
     </>
   ) : (
     strip
+  );
+}
+
+function unsavedMarker(tab: Tab) {
+  if (tab.kind !== "editor" || !tab.dirty) return null;
+  return (
+    <>
+      <span
+        aria-hidden
+        className="size-1.5 shrink-0 rounded-full bg-foreground/70"
+      />
+      <span className="sr-only">Unsaved changes</span>
+    </>
   );
 }
 
