@@ -13614,3 +13614,34 @@ and his 2025 PLAN.md (`d726cd0f`).
 path in an id; a dependant not re-summarised after its callee changed; a container embedding raw content; raw
 content not reproducible from the graph; a mobile build that asks for a URL; an orchestrator or planner
 ruling that narrows a developer requirement; a question to the developer that is not a traceable record.*
+
+## DL-349 · THE PHONE IS THE FULL APP, ITS LINK IS ENCRYPTED NOW, AND AI STAYS HARNESS-BASED (dev-ruled 2026-09-18)
+
+The developer's own words are quoted. **[ORCH]** marks orchestrator rulings under DL-337 item 10.
+
+1. **The phone runs the full Hylla app and controls the desktop.** "it is supposed to be the hylla app, not just
+   one terminal instance. It is supposed to connect to hylla desktop and allow you to run and control everything
+   from the phone" — sidebar, panels, settings, "all the normal app shit and the stuff we have on the desktop
+   app". A separate mini phone UI is the wrong shape. [ORCH] Design: the same React app with a compact layout;
+   Tauri IPC transported to the desktop over the paired link (`docs/evidence/PHONE_FULL_APP_PLAN_2026-09-18.md`).
+2. **Nobody on the network may control the computer.** "I don't want anyone on the network to be able to control
+   my computer." End-to-end encryption moves from DL-348 item 14's "next slice" to now. [ORCH] Noise
+   (`Noise_IKpsk1` for pairing, `Noise_IK` to resume, 25519/ChaChaPoly/BLAKE2s) through the `snow` crate,
+   native on both ends, keys never in the webview, plaintext refused with no fallback
+   (`docs/evidence/PHONE_LINK_ENCRYPTION_PLAN_2026-09-18.md`).
+3. **Dependency pin (DL-305 record).** `snow = "=0.10.0"` (released 2025-07-19, Apache-2.0 OR MIT, not yanked,
+   latest stable; RUSTSEC-2024-0011 affects < 0.9.5 only; its curve25519-dalek resolves to 4.1.3, which fixes
+   RUSTSEC-2024-0344). Pinned exactly because the library is unaudited by its own README. Rejected: TLS with a
+   pinned self-signed certificate (WKWebView cannot pin certificates for WebSockets, so it needs native code
+   anyway, plus custom certificate verifiers). Accepted risk: an unaudited Noise implementation, mitigated by
+   handshake, replay, tamper and sniffed-transcript tests. Re-evaluate when snow publishes an audit or a new
+   release, or on any RustSec advisory against snow or its RustCrypto dependencies.
+4. **AI in Hylla is harness-based.** "Remember, ai stuff is meant to be harness based in hylla. Roadmap we will
+   have OpenAI company api as an option." and "The api based api chat isn't important." The terax API-key chat is
+   hidden on the phone; no provider key crosses the link; an OpenAI-company API route is roadmap.
+5. **Phone input follows current practice** ("We want current best practices!"): the key row, modifiers,
+   gestures, Compose field and hardware-keyboard behaviour in
+   `docs/evidence/PHONE_TERMINAL_INPUT_RESEARCH_2026-09-18.md`.
+
+*Falsifiable: a phone build without the desktop app's sidebar, settings or tabs; a secret, key or typed input
+readable in a capture of the link; a plaintext client admitted; a provider API key sent to the phone.*

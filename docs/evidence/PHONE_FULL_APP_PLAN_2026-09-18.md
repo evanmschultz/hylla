@@ -36,6 +36,7 @@ Compact mode below 768 px. Sidebar = left drawer (existing Explorer, Source Cont
 | U3 | `/rpc` endpoint, dispatcher skeleton, declared allowlist | `an_undeclared_command_is_refused_naming_remote_terminal_commands_and_a_declared_pty_shell_name_answers` | R0, U1 |
 | U4 | remote Channel + `pty_open` | `pty_open_over_rpc_streams_output_in_index_order_and_a_dropped_phone_leaves_the_fanout_fed` | U3 |
 | U5 | attach + raw input for desktop sessions | `an_attached_desktop_session_over_rpc_is_sanitized_absorbed_and_single_typist` | U4 |
+| U5b | the one-typist lock is visible and transferable: a refused typist sees which device holds the session and a Take over action moves the lease (developer hit a silent refusal 2026-09-18 when a simulator held the lease) | `a_refused_typist_is_told_who_holds_the_session_and_take_over_moves_the_lease` | U5 |
 | U6 | events | `a_listened_desktop_emit_reaches_the_phone_and_stops_after_unlisten_and_after_disconnect` | U3 |
 | U7a-d | command groups fs, git, hylla/settings, misc | `<group>_over_rpc_equals_the_direct_call`; guard `every_command_in_the_example_allowlist_has_a_dispatch_arm` | U3 |
 | U7w | fs_watch authority core | `a_remote_authority_label_acquires_and_releases_its_own_lease` | U7a |
