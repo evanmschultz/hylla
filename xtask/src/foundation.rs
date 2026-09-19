@@ -19,7 +19,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-const PACKAGE: &str = "hylla-foundation";
+pub(crate) const PACKAGE: &str = "hylla-foundation";
 
 /// `cargo xtask foundation [nextest args…]`: run the suite, then hold it to
 /// the known-red list. Extra args pass through to `cargo nextest run`.
@@ -43,6 +43,8 @@ pub fn check(workspace_root: &Path, extra_args: &[String]) -> Result<()> {
             PACKAGE,
             "--all-features",
             "--no-fail-fast",
+            // The workspace default-filter drops this package from plain runs.
+            "--ignore-default-filter",
             "--message-format",
             "libtest-json",
         ])

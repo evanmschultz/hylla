@@ -159,7 +159,18 @@ fn test() -> Result<bool> {
             "\x1b[33m⚠ cargo-nextest not installed — falling back to `cargo test`. \
              Install with `cargo install cargo-nextest` for the real gate.\x1b[0m"
         );
-        run("cargo", &["test", "--workspace", "--all-features"])?;
+        // `cargo test` does not read nextest's default-filter; the foundation
+        // suite's verdict is `cargo xtask foundation`, never a plain pass/fail.
+        run(
+            "cargo",
+            &[
+                "test",
+                "--workspace",
+                "--exclude",
+                foundation::PACKAGE,
+                "--all-features",
+            ],
+        )?;
         Ok(false)
     }
 }
@@ -188,12 +199,16 @@ fn coverage() -> Result<()> {
         "test"
     };
     // Collect coverage across the workspace, then enforce the floor on line coverage.
+    // Foundation is excluded for both runners: `cargo test` ignores nextest's
+    // default-filter, and its designed reds would fail this step either way.
     run(
         "cargo",
         &[
             "llvm-cov",
             "--no-report",
             "--workspace",
+            "--exclude",
+            foundation::PACKAGE,
             "--all-features",
             runner,
         ],
