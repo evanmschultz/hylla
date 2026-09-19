@@ -1,109 +1,12 @@
 //! The authenticated session surface (SESSIONS, ATTACH, output, input).
 
-#[path = "absorb.rs"]
-mod absorb;
-#[path = "sanitize.rs"]
-mod sanitize;
-
-use std::collections::HashSet;
-use std::sync::{LazyLock, Mutex, PoisonError};
-
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use hylla_config::Cascade;
 use tokio::sync::watch;
 
 use super::auth::{CLOSE_REJECTED, REJECTED_REASON};
-use super::server::RemoteError;
+use super::share::{self, Holder, Live, SessionLimits};
 use crate::modules::pty::fanout::{Delivery, Replay};
-use crate::modules::pty::{remote_attach, remote_sessions, RemoteSession, RemoteWriteError};
-use absorb::absorb_terminal_replies;
-use sanitize::{OscPolicy, OutputSanitizer};
-
-/// OSC selectors a phone may receive: comma-separated decimals.
-pub const OSC_SELECTORS_KEY: &str = "remote_terminal.osc_selectors";
-/// Bytes an OSC may run before it is discarded unforwarded.
-pub const OSC_MAX_BYTES_KEY: &str = "remote_terminal.osc_max_bytes";
-/// CSI parameter bytes scanned for a terminal reply in phone input.
-pub const REPLY_HOLD_MAX_KEY: &str = "remote_terminal.reply_hold_max";
-
-/// The declared filters every authenticated session runs through.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct SessionLimits {
-    osc: OscPolicy,
-    hold_max: usize,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum Selectors {
-    One(u32),
-    Many(Vec<u32>),
-    Listed(String),
-}
-
-impl SessionLimits {
-    /// Every key is required once a bind is declared: an absent bound would
-    /// be a compiled one.
-    pub(super) fn declared(cascade: &Cascade) -> Result<Self, RemoteError> {
-        let selectors: Vec<u32> = match required::<Selectors>(cascade, OSC_SELECTORS_KEY)? {
-            Selectors::One(n) => vec![n],
-            Selectors::Many(list) => list,
-            Selectors::Listed(text) => text
-                .split(',')
-                .map(|entry| {
-                    let entry = entry.trim();
-                    let canonical = entry == "0"
-                        || (entry.starts_with(|c: char| ('1'..='9').contains(&c))
-                            && entry.bytes().all(|b| b.is_ascii_digit()));
-                    canonical
-                        .then(|| entry.parse::<u32>().ok())
-                        .flatten()
-                        .ok_or_else(|| RemoteError::InvalidLimit {
-                            key: OSC_SELECTORS_KEY,
-                            value: text.clone(),
-                            reason: "every entry must be a decimal OSC selector",
-                        })
-                })
-                .collect::<Result<_, _>>()?,
-        };
-        if selectors.is_empty() {
-            return Err(RemoteError::InvalidLimit {
-                key: OSC_SELECTORS_KEY,
-                value: String::new(),
-                reason: "no selector declared",
-            });
-        }
-        Ok(Self {
-            osc: OscPolicy {
-                selectors: selectors.into(),
-                max_bytes: positive(cascade, OSC_MAX_BYTES_KEY)?,
-            },
-            hold_max: positive(cascade, REPLY_HOLD_MAX_KEY)?,
-        })
-    }
-}
-
-fn required<T: serde::de::DeserializeOwned>(
-    cascade: &Cascade,
-    key: &'static str,
-) -> Result<T, RemoteError> {
-    cascade
-        .resolve_optional::<T>(key)
-        .map_err(RemoteError::Config)?
-        .map(|r| r.value)
-        .ok_or(RemoteError::Undeclared { key })
-}
-
-pub(super) fn positive(cascade: &Cascade, key: &'static str) -> Result<usize, RemoteError> {
-    match required::<usize>(cascade, key)? {
-        0 => Err(RemoteError::InvalidLimit {
-            key,
-            value: "0".to_owned(),
-            reason: "must be at least 1",
-        }),
-        n => Ok(n),
-    }
-}
+use crate::modules::pty::{remote_attach, remote_sessions};
 
 const TAG_INPUT: u8 = 0x00;
 const TAG_ATTACH: u8 = 0x02;
@@ -123,36 +26,36 @@ const CLOSE_UNKNOWN_SESSION: (u16, &str) = (4004, "unknown_session");
 const CLOSE_SESSION_ENDED: (u16, &str) = (1001, "session_ended");
 const CLOSE_UNSUPPORTED: (u16, &str) = (1003, "unsupported");
 
-/// Sessions with a remote typist attached. Per session, so two phones can
-/// drive two different terminals but never fight over one.
-static TYPISTS: LazyLock<Mutex<HashSet<u32>>> = LazyLock::new(Mutex::default);
+/// `/ws` carries no device label; the path itself is what a refused phone is
+/// told holds the session.
+const WS_DEVICE: &str = "a /ws viewer";
 
 /// The only release path, so every way a connection ends frees the session.
-struct TypistLease(u32);
+struct TypistLease {
+    id: u32,
+    connection: u64,
+}
 
 impl TypistLease {
-    fn take(id: u32) -> Option<Self> {
-        let fresh = TYPISTS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id);
-        // Built only once the guard is released: a lease dropped under the
-        // lock would deadlock on its own Drop, and one built for a refusal
-        // would free the holder's slot.
-        if fresh {
-            Some(Self(id))
-        } else {
-            None
-        }
+    fn take(id: u32) -> Result<Self, share::Held> {
+        let connection = share::next_connection();
+        let me = Holder {
+            device: WS_DEVICE.to_owned(),
+            connection,
+        };
+        share::claim(id, &me)?;
+        Ok(Self { id, connection })
+    }
+
+    /// False once another connection took the session over.
+    fn held(&self) -> bool {
+        share::holds(self.id, self.connection)
     }
 }
 
 impl Drop for TypistLease {
     fn drop(&mut self) {
-        TYPISTS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.0);
+        share::release(self.id, self.connection);
     }
 }
 
@@ -245,9 +148,10 @@ async fn await_attach(socket: &mut WebSocket, epoch: &mut watch::Receiver<u64>) 
 async fn send_replay(
     socket: &mut WebSocket,
     replay: &Replay,
-    osc: &OscPolicy,
-) -> Result<OutputSanitizer, ()> {
-    let marker = if replay.truncated {
+    limits: &SessionLimits,
+) -> Result<Live, ()> {
+    let clean = limits.replay(replay);
+    let marker = if clean.truncated {
         REPLAY_BEGIN_TRUNCATED
     } else {
         REPLAY_BEGIN_COMPLETE
@@ -256,12 +160,9 @@ async fn send_replay(
         .send(tagged(TAG_REPLAY, &[marker]))
         .await
         .map_err(drop)?;
-    let mut sanitizer = OutputSanitizer::new(osc.clone());
-    let mut clean = Vec::with_capacity(replay.bytes.len());
-    sanitizer.process(&replay.bytes, &mut clean);
-    if !clean.is_empty() {
+    if !clean.bytes.is_empty() {
         socket
-            .send(tagged(TAG_OUTPUT, &clean))
+            .send(tagged(TAG_OUTPUT, &clean.bytes))
             .await
             .map_err(drop)?;
     }
@@ -269,7 +170,7 @@ async fn send_replay(
         .send(tagged(TAG_REPLAY, &[REPLAY_END]))
         .await
         .map_err(drop)?;
-    Ok(sanitizer)
+    Ok(clean.live)
 }
 
 /// `epoch` must have been subscribed while the admitting secret was current,
@@ -298,12 +199,15 @@ pub(super) async fn serve_authenticated(
         log::debug!("remote: ATTACH to id={id} refused, not a shared live session");
         return close(&mut socket, CLOSE_UNKNOWN_SESSION).await;
     };
-    let Some(_lease) = TypistLease::take(id) else {
-        log::debug!("remote: ATTACH to id={id} refused, another phone is typing there");
-        return close(&mut socket, CLOSE_OPERATOR_BUSY).await;
+    let lease = match TypistLease::take(id) {
+        Ok(lease) => lease,
+        Err(held) => {
+            log::debug!("remote: ATTACH refused: {held}");
+            return close(&mut socket, CLOSE_OPERATOR_BUSY).await;
+        }
     };
     log::info!("remote: viewer attached to session id={id}");
-    stream(socket, attach, &limits, &mut epoch).await;
+    stream(socket, attach, &limits, &lease, &mut epoch).await;
     log::info!("remote: viewer detached from session id={id}");
 }
 
@@ -311,9 +215,11 @@ async fn stream(
     mut socket: WebSocket,
     attach: crate::modules::pty::RemoteAttach,
     limits: &SessionLimits,
+    lease: &TypistLease,
     epoch: &mut watch::Receiver<u64>,
 ) {
     let crate::modules::pty::RemoteAttach {
+        owner: _,
         session,
         mut size,
         replay,
@@ -322,7 +228,7 @@ async fn stream(
     if socket.send(size_frame(size)).await.is_err() {
         return;
     }
-    let Ok(mut sanitizer) = send_replay(&mut socket, &replay, &limits.osc).await else {
+    let Ok(mut sanitizer) = send_replay(&mut socket, &replay, limits).await else {
         return;
     };
     drop(replay);
@@ -341,13 +247,12 @@ async fn stream(
                             }
                         }
                     }
-                    let mut clean = Vec::with_capacity(chunk.len());
-                    sanitizer.process(&chunk, &mut clean);
+                    let clean = sanitizer.clean(&chunk);
                     if !clean.is_empty() && socket.send(tagged(TAG_OUTPUT, &clean)).await.is_err() {
                         return;
                     }
                 }
-                Some(Delivery::Resync(replay)) => match send_replay(&mut socket, &replay, &limits.osc).await {
+                Some(Delivery::Resync(replay)) => match send_replay(&mut socket, &replay, limits).await {
                     Ok(fresh) => sanitizer = fresh,
                     Err(()) => return,
                 },
@@ -356,7 +261,12 @@ async fn stream(
             frame = socket.recv() => match frame {
                 Some(Ok(Message::Binary(frame))) => match frame.split_first() {
                     Some((&TAG_INPUT, payload)) if !payload.is_empty() => {
-                        if let Err(e) = write_input(&session, payload, limits.hold_max).await {
+                        // `/ws` has no read-only mode to fall back to: a phone
+                        // whose session was taken over is told so and let go.
+                        if !lease.held() {
+                            return close(&mut socket, CLOSE_OPERATOR_BUSY).await;
+                        }
+                        if let Err(e) = limits.write_input(&session, payload).await {
                             log::debug!("remote: input to session id={} failed: {e}", session.id());
                             return close(&mut socket, CLOSE_SESSION_ENDED).await;
                         }
@@ -371,25 +281,6 @@ async fn stream(
             },
         }
     }
-}
-
-/// Replies the phone's xterm generated are removed per frame, then the rest
-/// goes through the desktop's own writer off the async runtime, since the PTY
-/// write can block while the child is not reading.
-async fn write_input(
-    session: &RemoteSession,
-    payload: &[u8],
-    hold_max: usize,
-) -> Result<(), RemoteWriteError> {
-    let mut typed = Vec::with_capacity(payload.len());
-    absorb_terminal_replies(payload, &mut typed, hold_max);
-    if typed.is_empty() {
-        return Ok(());
-    }
-    let session = session.clone();
-    tokio::task::spawn_blocking(move || session.write(&typed))
-        .await
-        .unwrap_or_else(|e| Err(RemoteWriteError::Io(std::io::Error::other(e))))
 }
 
 #[cfg(all(test, unix))]

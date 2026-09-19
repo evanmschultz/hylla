@@ -209,9 +209,21 @@ pub(crate) struct RemoteSessionInfo {
 /// fanout has no second consumer to serve a viewer from, so it is withheld
 /// and the missing declaration named in the log.
 pub(crate) fn remote_sessions() -> Vec<RemoteSessionInfo> {
+    sessions_where(|_| true)
+}
+
+/// The desktop's own sessions only: a phone's PTY is already its own to drive.
+pub(crate) fn desktop_sessions() -> Vec<RemoteSessionInfo> {
+    sessions_where(|owner| owner == Owner::Desktop)
+}
+
+fn sessions_where(keep: impl Fn(Owner) -> bool) -> Vec<RemoteSessionInfo> {
     let mut out: Vec<RemoteSessionInfo> = Vec::new();
     let mut unshared = 0usize;
     for (&id, session) in LIVE.read().unwrap().iter() {
+        if !keep(session.owner) {
+            continue;
+        }
         if session.fanout.is_none() {
             unshared += 1;
             continue;
@@ -279,6 +291,7 @@ impl RemoteSession {
 }
 
 pub(crate) struct RemoteAttach {
+    pub owner: Owner,
     pub session: RemoteSession,
     pub size: (u16, u16),
     pub replay: Replay,
@@ -291,6 +304,7 @@ pub(crate) fn remote_attach(id: u32) -> Option<RemoteAttach> {
     let (replay, subscriber) = session.fanout.as_ref()?.attach();
     let size = size_of(&session)?;
     Some(RemoteAttach {
+        owner: session.owner,
         session: RemoteSession {
             id,
             session: Arc::downgrade(&session),
@@ -505,12 +519,19 @@ fn shell_has_children(shell_pid: u32) -> bool {
 }
 
 // A fresh webview load orphans the previous frontend's sessions in this still
-// running process; reap them on boot before any new tab spawns.
+// running process; reap them on boot before any new tab spawns. A phone's PTYs
+// are not the webview's, so a desktop reload must not kill them.
 #[tauri::command]
 pub fn pty_close_all(state: tauri::State<PtyState>) -> Result<usize, String> {
+    Ok(close_all(&state.sessions))
+}
+
+fn close_all(sessions: &Sessions) -> usize {
     let drained: Vec<(u32, Arc<Session>)> = {
-        let mut sessions = state.sessions.write().unwrap();
-        sessions.drain().collect()
+        let mut sessions = sessions.write().unwrap();
+        sessions
+            .extract_if(|_, s| s.owner == Owner::Desktop)
+            .collect()
     };
     let count = drained.len();
     for (id, s) in drained {
@@ -525,7 +546,7 @@ pub fn pty_close_all(state: tauri::State<PtyState>) -> Result<usize, String> {
     if count > 0 {
         log::info!("pty_close_all: reaped {count} orphaned session(s)");
     }
-    Ok(count)
+    count
 }
 
 /// Spawns through the production `spawn_command` and registers the session
@@ -542,6 +563,7 @@ pub(crate) mod test_support {
     pub(crate) struct Spawned {
         id: u32,
         session: Arc<Session>,
+        map: Sessions,
     }
 
     impl Spawned {
@@ -552,13 +574,25 @@ pub(crate) mod test_support {
 
     impl Drop for Spawned {
         fn drop(&mut self) {
-            LIVE.write().unwrap().remove(&self.id);
+            self.map.write().unwrap().remove(&self.id);
             // An already-exited child has nothing left to kill.
             let _ = self.session.killer.lock().unwrap().kill();
         }
     }
 
     pub(crate) fn spawn(id: u32, cmd: CommandBuilder, on_data: Channel<Response>) -> Spawned {
+        spawn_in(LIVE.clone(), id, Owner::Desktop, cmd, on_data)
+    }
+
+    /// Registers into `map` rather than `LIVE`, so a test that reaps a whole
+    /// map never kills a sibling test's sessions.
+    pub(crate) fn spawn_in(
+        map: Sessions,
+        id: u32,
+        owner: Owner,
+        cmd: CommandBuilder,
+        on_data: Channel<Response>,
+    ) -> Spawned {
         let mut cascade = hylla_config::Cascade::new();
         cascade.push(hylla_config::Layer::from_pairs(
             [
@@ -568,17 +602,18 @@ pub(crate) mod test_support {
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v.to_owned())),
         ));
+        let reaped = map.clone();
         let host = SessionHost {
             on_agent: Box::new(|_| {}),
             on_reaped: Box::new(move || {
-                LIVE.write().unwrap().remove(&id);
+                reaped.write().unwrap().remove(&id);
             }),
         };
         let (session, _) = spawn_command(
             id,
             &cascade,
             cmd,
-            Owner::Desktop,
+            owner,
             PtySize {
                 rows: 24,
                 cols: 80,
@@ -590,8 +625,8 @@ pub(crate) mod test_support {
             Channel::new(|_| Ok(())),
         )
         .expect("the production spawn");
-        LIVE.write().unwrap().insert(id, session.clone());
-        Spawned { id, session }
+        map.write().unwrap().insert(id, session.clone());
+        Spawned { id, session, map }
     }
 
     pub(crate) fn desktop_write(id: u32, bytes: &[u8]) -> Result<(), String> {
@@ -607,4 +642,48 @@ pub fn pty_shell_name() -> String {
 #[tauri::command]
 pub fn pty_list_shells() -> Vec<shell_init::ShellInfo> {
     shell_init::list_shells()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use portable_pty::CommandBuilder;
+
+    use super::test_support::spawn_in;
+    use super::*;
+
+    fn cat() -> CommandBuilder {
+        CommandBuilder::new("cat")
+    }
+
+    #[test]
+    fn pty_close_all_reaps_desktop_sessions_but_not_remote_owned_ones() {
+        let map = Sessions::default();
+        let desktop = spawn_in(
+            map.clone(),
+            1,
+            Owner::Desktop,
+            cat(),
+            Channel::new(|_| Ok(())),
+        );
+        let remote = spawn_in(
+            map.clone(),
+            2,
+            Owner::Remote,
+            cat(),
+            Channel::new(|_| Ok(())),
+        );
+
+        assert_eq!(close_all(&map), 1, "only the desktop session is reaped");
+
+        let live: Vec<u32> = map.read().unwrap().keys().copied().collect();
+        assert_eq!(live, vec![2], "the phone's session stays registered");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while desktop.alive() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!desktop.alive(), "the desktop child was killed");
+        assert!(remote.alive(), "the phone's child still runs");
+    }
 }

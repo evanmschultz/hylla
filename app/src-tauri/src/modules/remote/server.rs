@@ -18,7 +18,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::auth::{OriginAllowList, RemoteAuth, AUTH_TIMEOUT, CLOSE_REJECTED, REJECTED_REASON};
-use super::terminal::SessionLimits;
+use super::share::SessionLimits;
 use super::{pairing, rpc, terminal};
 use crate::modules::pty::fanout::{self, FanoutConfigError, FanoutLimits};
 

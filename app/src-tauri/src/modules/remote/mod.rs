@@ -6,6 +6,7 @@ mod auth;
 mod pairing;
 mod rpc;
 mod server;
+mod share;
 mod terminal;
 
 pub use auth::RemoteAuth;
