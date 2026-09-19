@@ -26,9 +26,9 @@ use hylla_storage::traits::{
     edge_content_fingerprint,
 };
 use hylla_storage::{
-    CasExpectation, CasIntent, ClobberRemedy, EmbeddingOutcome, EmbeddingWrite, PromoteWorking,
-    REMEDY_MARKER, SnapshotVersion, Storage, StorageError, VeracityAnchor, WorkingAdvance,
-    WorkingAdvanceConflict, WorkingClose, WorkingSetOp,
+    CasExpectation, CasIntent, ClobberRemedy, EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite,
+    PromoteWorking, REMEDY_MARKER, SnapshotVersion, Storage, StorageError, VeracityAnchor,
+    WorkingAdvance, WorkingAdvanceConflict, WorkingClose, WorkingSetOp,
 };
 
 use crate::fixtures::{
@@ -162,6 +162,112 @@ where
     )
     .await;
     search_and_vector_recall_smoke(&mk_fresh_store).await;
+    vector_facets_are_independent_and_retire_with_the_node(&mk_fresh_store).await;
+}
+
+/// Port invariant: one node holds a content AND a summary vector, `top_k`
+/// returns the node once at whichever facet is nearer and names it, and
+/// deleting the node retires every facet. Skipped when the adapter backs no
+/// vector index, exactly as the recall smoke is.
+async fn vector_facets_are_independent_and_retire_with_the_node<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let Some(vector) = store.vector() else {
+        eprintln!(
+            "storage_contract_suite: SKIP vector facets — adapter backs no vector index \
+             (vector-less/unconfigured; capability probe returned None)"
+        );
+        return;
+    };
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let c1 = Snapshot::committed(1).expect("c1");
+    let c2 = Snapshot::committed(2).expect("c2");
+    let mut node = make_located_node(&artifact, "faceted-unit", c1.value(), REGION_HEX);
+    node.enrichment = Some(hylla_model::Enrichment {
+        algo_provenance: "contract-summarizer@1.0.0".into(),
+        algo_version: "1".into(),
+        review_due: false,
+        last_reviewed_at: None,
+        review_pass: 1,
+        status: hylla_model::EnrichmentStatus::Enriched,
+        summary: "a grounded summary".to_string(),
+    });
+    let id = node.core.id.clone();
+    store
+        .apply(make_changeset(scope.clone(), vec![node.clone()]))
+        .await
+        .expect("apply the faceted node");
+
+    let dim = vector.dim().get() as usize;
+    let axis = |index: usize| {
+        let mut embedding = vec![0.0_f32; dim];
+        embedding[index % dim] = 1.0;
+        embedding
+    };
+    let write = |facet: EmbeddingFacet, embedding: Vec<f32>| EmbeddingWrite {
+        node_id: id.clone(),
+        facet,
+        expected_version_start: node.version.version_start,
+        expected_content_fingerprint: node.core.content_fingerprint(),
+        outcome: EmbeddingOutcome::Embedded(embedding),
+    };
+    let report = vector
+        .apply_embedding_outcomes(
+            &scope,
+            vec![
+                write(EmbeddingFacet::Content, axis(0)),
+                write(EmbeddingFacet::Summary, axis(1)),
+            ],
+        )
+        .await
+        .expect("both facets of one node through the port");
+    assert_eq!(report.embedded, 2, "each facet is its own terminal outcome");
+
+    let k = NonZeroU32::new(4).expect("4 is non-zero");
+    for (query, facet) in [
+        (axis(0), EmbeddingFacet::Content),
+        (axis(1), EmbeddingFacet::Summary),
+    ] {
+        let hits = vector
+            .top_k(&query, k, Some(&scope))
+            .await
+            .expect("top_k over a faceted node");
+        assert_eq!(
+            hits.len(),
+            1,
+            "a node with two open facets is returned once"
+        );
+        assert_eq!(hits[0].id, id);
+        assert_eq!(
+            hits[0].matched_facet,
+            Some(facet),
+            "the hit names the facet that matched"
+        );
+    }
+
+    let evict = ChangeSet {
+        scope: scope.clone(),
+        evict_file_paths: vec!["src/lib.rs".into()],
+        nodes: vec![make_node(&artifact, "faceted-eviction-marker", c2.value())],
+        edges: Vec::new(),
+    };
+    store.apply(evict).await.expect("delete the faceted node");
+    for query in [axis(0), axis(1)] {
+        let hits = vector
+            .top_k(&query, k, Some(&scope))
+            .await
+            .expect("top_k after delete");
+        assert!(
+            hits.iter().all(|hit| hit.id != id),
+            "a deleted node's facets never surface at HEAD: {hits:?}"
+        );
+    }
 }
 
 /// An `InitializeContent` target at c1 with non-blank content.
@@ -5628,6 +5734,7 @@ where
                     &scope,
                     vec![EmbeddingWrite {
                         node_id: target_id.clone(),
+                        facet: EmbeddingFacet::Content,
                         expected_version_start: initial_snapshot,
                         expected_content_fingerprint: initial_fingerprint,
                         outcome: EmbeddingOutcome::Embedded(embedding.clone()),
@@ -5667,6 +5774,7 @@ where
                     &scope,
                     vec![EmbeddingWrite {
                         node_id: target_id.clone(),
+                        facet: EmbeddingFacet::Content,
                         expected_version_start: advanced_snapshot,
                         expected_content_fingerprint: advanced_fingerprint,
                         outcome: EmbeddingOutcome::Embedded(superseding.clone()),

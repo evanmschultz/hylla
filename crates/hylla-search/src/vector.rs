@@ -123,7 +123,7 @@ mod tests {
     #[tokio::test]
     async fn embedding_outcomes_then_search_round_trip_through_the_capability() {
         use hylla_model::{ArtifactRef, NodeIdBuilder};
-        use hylla_storage::EmbeddingOutcome;
+        use hylla_storage::{EmbeddingFacet, EmbeddingOutcome};
         use hylla_test_support::fixtures::{make_changeset, make_node};
 
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
@@ -162,6 +162,7 @@ mod tests {
             &scope,
             vec![EmbeddingWrite {
                 node_id: id.clone(),
+                facet: EmbeddingFacet::Content,
                 expected_version_start: snapshot,
                 expected_content_fingerprint: fingerprint,
                 outcome: EmbeddingOutcome::Embedded(embedding.clone()),
@@ -194,6 +195,7 @@ mod tests {
             &scope,
             vec![EmbeddingWrite {
                 node_id: id.clone(),
+                facet: EmbeddingFacet::Content,
                 expected_version_start: snapshot_v2,
                 expected_content_fingerprint: fingerprint_v2,
                 outcome: EmbeddingOutcome::Embedded(superseding),

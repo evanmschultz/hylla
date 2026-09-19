@@ -72,7 +72,7 @@ fn confidence_tier_str(tier: ConfidenceTier) -> &'static str {
 /// `nodes.enrichment_status` column — byte-identical to the value's own
 /// `snake_case` serde rename inside `enrichment_json`, so the queryable
 /// column and the lossless blob never disagree on the wire spelling.
-fn enrichment_status_str(status: EnrichmentStatus) -> &'static str {
+pub(crate) fn enrichment_status_str(status: EnrichmentStatus) -> &'static str {
     match status {
         EnrichmentStatus::Enriched => "enriched",
         EnrichmentStatus::EnrichmentIneligible => "enrichment_ineligible",

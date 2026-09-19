@@ -137,6 +137,7 @@ pub async fn imports_find(
             // Import-facet projection carries no external-fact weight (this
             // path doesn't read the node's veracity column) — `None`.
             veracity: None,
+            matched_facet: None,
         });
     }
 

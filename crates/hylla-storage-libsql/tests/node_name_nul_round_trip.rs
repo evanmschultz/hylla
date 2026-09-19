@@ -21,7 +21,9 @@ use hylla_model::{
     NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage::traits::{CasExpectation, CasIntent};
-use hylla_storage::{EmbeddingOutcome, EmbeddingWrite, VectorIndex, WorkingAdvance};
+use hylla_storage::{
+    EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, VectorIndex, WorkingAdvance,
+};
 use hylla_storage_libsql::LibsqlStorage;
 
 const DIM: usize = 8;
@@ -180,6 +182,7 @@ async fn assert_name_round_trips(db_name: &str, segment: &str, kind: &str, name:
             &scope,
             vec![EmbeddingWrite {
                 node_id: node.core.id.clone(),
+                facet: EmbeddingFacet::Content,
                 expected_version_start: node.version.version_start,
                 expected_content_fingerprint: node.core.content_fingerprint(),
                 outcome: EmbeddingOutcome::Embedded(probe_vec()),

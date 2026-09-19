@@ -1339,8 +1339,8 @@ mod tests {
 
     use hylla_model::{ConfidenceTier, Edge, EdgeFamily, Node, SnapshotWindow};
     use hylla_storage::{
-        ArtifactMeta, EmbeddingOutcome, EmbeddingWrite, IngestCandidateApply, IngestFinalize,
-        Storage, StorageError,
+        ArtifactMeta, EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, IngestCandidateApply,
+        IngestFinalize, Storage, StorageError,
     };
     use libsql::Value;
 
@@ -1367,6 +1367,7 @@ mod tests {
     fn embedding_write(node: &Node, vector: Vec<f32>) -> EmbeddingWrite {
         EmbeddingWrite {
             node_id: node.core.id.clone(),
+            facet: EmbeddingFacet::Content,
             expected_version_start: node.version.version_start,
             expected_content_fingerprint: node.core.content_fingerprint(),
             outcome: EmbeddingOutcome::Embedded(vector),
@@ -3540,6 +3541,7 @@ mod tests {
                 embedding_write(&alpha_c2, vec![0.5, 0.5, 0.0]),
                 EmbeddingWrite {
                     node_id: gamma_c2.core.id.clone(),
+                    facet: EmbeddingFacet::Content,
                     expected_version_start: c2,
                     expected_content_fingerprint: gamma_c2.core.content_fingerprint(),
                     outcome: EmbeddingOutcome::RejectedOverCap,

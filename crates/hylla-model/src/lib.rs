@@ -48,7 +48,7 @@ pub use release::{
 };
 pub use report::ApplyReport;
 pub use scope::{EvictIdBounds, Scope, corpus_concept_namespace, evict_id_bounds};
-pub use search_types::{SearchHit, SearchQuery};
+pub use search_types::{EmbeddingFacet, SearchHit, SearchQuery};
 pub use slug::{SlugDeduper, derive_slug};
 pub use snapshot::{Snapshot, SnapshotWindow};
 pub use unit_rules::{UnitClass, UnitRuleError, UnitRules};

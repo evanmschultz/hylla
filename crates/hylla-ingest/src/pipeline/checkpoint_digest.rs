@@ -14,7 +14,9 @@ use hylla_model::{
     Enrichment, EnrichmentStatus, HashHex, Locator, Node, NodeCore, NodeId, Scope, Snapshot,
     SnapshotWindow,
 };
-use hylla_storage::{EmbeddingOutcome, EmbeddingWrite, IngestDigest, SnapshotVersion};
+use hylla_storage::{
+    EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, IngestDigest, SnapshotVersion,
+};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -108,7 +110,9 @@ pub(crate) fn write_digest(
     encoder.bytes(request.as_str().as_bytes());
 
     let mut ordered: Vec<&EmbeddingWrite> = writes.iter().collect();
-    ordered.sort_by(|left, right| node_id_cmp(&left.node_id, &right.node_id));
+    ordered.sort_by(|left, right| {
+        node_id_cmp(&left.node_id, &right.node_id).then(left.facet.cmp(&right.facet))
+    });
     reject_duplicate_writes(&ordered)?;
     encoder.count(ordered.len(), "embedding writes")?;
     for write in ordered {
@@ -486,11 +490,16 @@ fn encode_embedding_write(
 ) -> Result<(), CanonicalDigestError> {
     let EmbeddingWrite {
         node_id,
+        facet,
         expected_version_start,
         expected_content_fingerprint,
         outcome,
     } = write;
     encode_node_id(encoder, node_id);
+    encoder.u8(match facet {
+        EmbeddingFacet::Content => 0,
+        EmbeddingFacet::Summary => 1,
+    });
     encode_snapshot(encoder, expected_version_start);
     encode_hash(encoder, expected_content_fingerprint);
     match outcome {
@@ -673,7 +682,7 @@ fn reject_duplicate_edges(edges: &[&Edge]) -> Result<(), CanonicalDigestError> {
 
 fn reject_duplicate_writes(writes: &[&EmbeddingWrite]) -> Result<(), CanonicalDigestError> {
     for pair in writes.windows(2) {
-        if pair[0].node_id == pair[1].node_id {
+        if pair[0].node_id == pair[1].node_id && pair[0].facet == pair[1].facet {
             return Err(CanonicalDigestError::DuplicateEmbedding {
                 node_id: pair[0].node_id.clone(),
             });
@@ -823,6 +832,7 @@ mod tests {
     fn write(node_id: NodeId, vector: Vec<f32>) -> EmbeddingWrite {
         EmbeddingWrite {
             node_id,
+            facet: EmbeddingFacet::Content,
             expected_version_start: Snapshot::new(1),
             expected_content_fingerprint: HashHex::parse("0123456789abcdef").unwrap(),
             outcome: EmbeddingOutcome::Embedded(vector),
@@ -1224,6 +1234,7 @@ mod tests {
                 &request,
                 &[EmbeddingWrite {
                     node_id: changes.nodes[0].core.id.clone(),
+                    facet: EmbeddingFacet::Content,
                     expected_version_start: Snapshot::new(1),
                     expected_content_fingerprint: HashHex::parse("0123456789abcdef").unwrap(),
                     outcome: EmbeddingOutcome::RejectedOverCap,

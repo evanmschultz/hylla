@@ -15,7 +15,7 @@ use hylla_model::{
     HashHex, Locator, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage::traits::{CasExpectation, CasIntent, EnrichmentChildAnchor};
-use hylla_storage::{EmbeddingOutcome, EmbeddingWrite, VectorIndex};
+use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, VectorIndex};
 use hylla_storage_libsql::LibsqlStorage;
 
 const DIM: usize = 8;
@@ -57,6 +57,7 @@ fn node_with_content(a: &ArtifactRef, segment: &str, content: &str, snapshot: i6
 fn embedded_write(node: &Node) -> EmbeddingWrite {
     EmbeddingWrite {
         node_id: node.core.id.clone(),
+        facet: EmbeddingFacet::Content,
         expected_version_start: node.version.version_start,
         expected_content_fingerprint: node.core.content_fingerprint(),
         outcome: EmbeddingOutcome::Embedded(probe_vec()),

@@ -103,6 +103,45 @@ pub struct SearchHit {
     /// `#[serde(default)]` keeps pre-veracity hit JSON deserializing to `None`.
     #[serde(default)]
     pub veracity: Option<f32>,
+    /// Which stored vector produced this hit, `None` on a non-vector path. A
+    /// node holding several facets is reported once, at its nearest one, so a
+    /// caller can tell a content match from a summary match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_facet: Option<EmbeddingFacet>,
+}
+
+/// What a stored node vector was embedded from.
+///
+/// A function-level unit holds both, a container only a summary, so one node
+/// carries up to one open vector PER facet and each facet keeps its own window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmbeddingFacet {
+    /// The node's own content bytes.
+    Content,
+    /// The node's accepted enrichment summary.
+    Summary,
+}
+
+impl EmbeddingFacet {
+    /// Every facet, in storage order.
+    pub const ALL: [Self; 2] = [Self::Content, Self::Summary];
+
+    /// The persisted spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Content => "content",
+            Self::Summary => "summary",
+        }
+    }
+
+    /// Parses the persisted spelling; `None` for anything else, so a corrupt
+    /// row is surfaced by the caller rather than coerced.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|facet| facet.as_str() == raw)
+    }
 }
 
 #[cfg(test)]
@@ -208,10 +247,41 @@ mod tests {
             language: Some(SmolStr::from("go")),
             score: 0.87,
             veracity: Some(0.5),
+            matched_facet: None,
         };
         assert_eq!(hit.id, id);
         assert_eq!(hit.language.as_deref(), Some("go"));
         assert!(hit.score > 0.0);
         assert_eq!(hit.veracity, Some(0.5));
+    }
+
+    /// A non-vector hit keeps its wire shape; a vector hit names its facet,
+    /// and the persisted spelling round-trips.
+    #[test]
+    fn matched_facet_is_omitted_when_absent_and_named_when_present() {
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let mut hit = SearchHit {
+            id: NodeIdBuilder::new(&artifact).segment("f").build(),
+            kind: SmolStr::from("code.Function"),
+            name: SmolStr::from("f"),
+            language: None,
+            score: 1.0,
+            veracity: None,
+            matched_facet: None,
+        };
+        let plain = serde_json::to_value(&hit).unwrap();
+        assert!(plain.get("matched_facet").is_none());
+        hit.matched_facet = Some(EmbeddingFacet::Summary);
+        let faceted = serde_json::to_value(&hit).unwrap();
+        assert_eq!(faceted["matched_facet"], "summary");
+        assert_eq!(serde_json::from_value::<SearchHit>(faceted).unwrap(), hit);
+        for facet in EmbeddingFacet::ALL {
+            assert_eq!(EmbeddingFacet::parse(facet.as_str()), Some(facet));
+            assert_eq!(
+                serde_json::to_value(facet).unwrap(),
+                serde_json::Value::from(facet.as_str())
+            );
+        }
+        assert_eq!(EmbeddingFacet::parse("Content"), None);
     }
 }

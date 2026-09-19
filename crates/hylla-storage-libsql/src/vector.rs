@@ -27,7 +27,7 @@ use std::num::NonZeroU32;
 
 use async_trait::async_trait;
 use hylla_model::node::EmbeddingEligibility;
-use hylla_model::{Locator, NodeCore, NodeId, Scope, SearchHit, Snapshot};
+use hylla_model::{EmbeddingFacet, Locator, NodeCore, NodeId, Scope, SearchHit, Snapshot};
 use hylla_storage::{
     EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, StorageError, VectorIndex,
 };
@@ -60,24 +60,59 @@ use crate::{
 /// so a stale-window vector never surfaces at HEAD. Embeddings stamp SNAPSHOT
 /// windows (ingest-count bands); the `version_*` column NAMES keep the Phase A
 /// legacy naming shared with `nodes`/`edges`.
+///
+/// `facet` is in the key so one node holds a content AND a summary window,
+/// each advancing on its own. It carries no DEFAULT: a writer that forgets to
+/// name the facet is refused, never silently filed as content.
 fn vector_schema_sql(dim: NonZeroU32) -> String {
     format!(
         r#"
 CREATE TABLE IF NOT EXISTS node_embeddings (
-    scope_kind TEXT NOT NULL,
-    artifact_id TEXT NOT NULL,
-    branch TEXT NOT NULL,
-    node_id TEXT NOT NULL,
-    embedding F32_BLOB({dim}) NOT NULL,
-    version_start INTEGER NOT NULL,
-    version_end INTEGER,
-    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+{columns}
 );
 
 CREATE INDEX IF NOT EXISTS node_embeddings_vec_idx
     ON node_embeddings (libsql_vector_idx(embedding));
-"#
+"#,
+        columns = faceted_columns_sql(dim)
     )
+}
+
+/// Column list + key of the faceted table, shared by the fresh create and the
+/// facet migration so the two shapes cannot drift.
+fn faceted_columns_sql(dim: NonZeroU32) -> String {
+    format!(
+        "    scope_kind TEXT NOT NULL,
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    facet TEXT NOT NULL CHECK (facet IN ('{content}', '{summary}')),
+    embedding F32_BLOB({dim}) NOT NULL,
+    version_start INTEGER NOT NULL,
+    version_end INTEGER,
+    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, facet, version_start)",
+        content = EmbeddingFacet::Content.as_str(),
+        summary = EmbeddingFacet::Summary.as_str(),
+    )
+}
+
+/// Where the on-disk table stands relative to the faceted key.
+#[derive(Debug, PartialEq, Eq)]
+enum FacetShape {
+    /// No `facet` column: every row predates facets.
+    Missing,
+    /// `facet` present and in the primary key.
+    Keyed,
+    /// `facet` present but outside the primary key.
+    OutsideKey,
+}
+
+fn classify_facet(columns: &[(String, i64)]) -> FacetShape {
+    match columns.iter().find(|(name, _)| name == "facet") {
+        None => FacetShape::Missing,
+        Some((_, pk)) if *pk > 0 => FacetShape::Keyed,
+        Some(_) => FacetShape::OutsideKey,
+    }
 }
 
 /// Extracts the `F32_BLOB(n)` / `FLOAT32(n)` width of the `embedding` COLUMN
@@ -295,6 +330,7 @@ impl LibsqlStorage {
         // a migration produced). No-op on a fresh store (table absent — the create
         // batch builds the versioned shape directly) or an already-versioned one.
         self.migrate_embeddings_version_columns(dim).await?;
+        self.migrate_embeddings_facet_column(dim).await?;
 
         self.conn.execute_batch(&vector_schema_sql(dim)).await?;
 
@@ -534,6 +570,100 @@ impl LibsqlStorage {
         Ok(())
     }
 
+    /// Rebuilds a versioned table that predates facets into the faceted key,
+    /// tagging every existing row `content`.
+    ///
+    /// `content` is the truth, not a default: the only production writer
+    /// before facets was ingest's content embedding, which embeds the node's
+    /// own content or its locator bytes; no route embedded a summary. The old
+    /// key is a strict prefix of the new one, so the copy cannot collide.
+    ///
+    /// A rebuild for the same reason as the WG6 one: SQLite cannot add a column
+    /// to a primary key. Probe and rebuild share one `IMMEDIATE` transaction,
+    /// so a racing handle re-probes the finished table and no-ops.
+    ///
+    /// # Errors
+    /// [`LibsqlError::VectorSchemaFacetOutsideKey`] for a `facet` column outside
+    /// the key; [`LibsqlError::VectorSchemaPartialWg6`] if the table is not
+    /// fully versioned when this runs; [`LibsqlError::Backend`] otherwise, with
+    /// the whole transaction rolled back.
+    async fn migrate_embeddings_facet_column(&self, dim: NonZeroU32) -> Result<(), LibsqlError> {
+        if !self.vector_table_present().await? {
+            return Ok(());
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let columns: Vec<(String, i64)> = {
+            let mut rows = tx
+                .query(
+                    "SELECT name, pk FROM pragma_table_info('node_embeddings')",
+                    (),
+                )
+                .await?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next().await? {
+                out.push((row.get(0)?, row.get(1)?));
+            }
+            out
+        };
+        match (classify_wg6(&columns), classify_facet(&columns)) {
+            (Wg6Shape::Absent, _) | (_, FacetShape::Keyed) => {
+                tx.rollback().await?;
+                return Ok(());
+            }
+            (_, FacetShape::OutsideKey) => {
+                tx.rollback().await?;
+                return Err(LibsqlError::VectorSchemaFacetOutsideKey);
+            }
+            (Wg6Shape::Versioned, FacetShape::Missing) => {}
+            (Wg6Shape::PreWg6, FacetShape::Missing) => {
+                tx.rollback().await?;
+                return Err(LibsqlError::VectorSchemaPartialWg6 {
+                    missing: "version_start column, version_end column".to_string(),
+                });
+            }
+            (Wg6Shape::Partial { missing }, FacetShape::Missing) => {
+                tx.rollback().await?;
+                return Err(LibsqlError::VectorSchemaPartialWg6 { missing });
+            }
+        }
+
+        tx.execute(
+            &format!(
+                "CREATE TABLE node_embeddings_faceted (\n{}\n)",
+                faceted_columns_sql(dim)
+            ),
+            (),
+        )
+        .await?;
+        tx.execute(
+            "INSERT INTO node_embeddings_faceted
+                (scope_kind, artifact_id, branch, node_id, facet, embedding,
+                 version_start, version_end)
+             SELECT scope_kind, artifact_id, branch, node_id, ?1, embedding,
+                    version_start, version_end
+             FROM node_embeddings",
+            [EmbeddingFacet::Content.as_str()],
+        )
+        .await?;
+        tx.execute("DROP TABLE node_embeddings", ()).await?;
+        tx.execute(
+            "ALTER TABLE node_embeddings_faceted RENAME TO node_embeddings",
+            (),
+        )
+        .await?;
+        tx.execute(
+            "CREATE INDEX IF NOT EXISTS node_embeddings_vec_idx
+                 ON node_embeddings (libsql_vector_idx(embedding))",
+            (),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Classifies the on-disk `node_embeddings` table's [`Wg6Shape`] from
     /// `pragma_table_info`. Backs the migration's completeness decision and the
     /// race/partial-shape tests.
@@ -612,8 +742,9 @@ impl LibsqlStorage {
 /// Physical table existence is probed through `tx`, independent of this
 /// handle's configured vector capability: an unconfigured handle must still
 /// retire history created by another configured handle. An absent table is a
-/// valid vectorless store and is a no-op. For each identity, exactly zero or
-/// one open row is valid: an earlier row closes at the structural snapshot, a
+/// valid vectorless store and is a no-op. For each identity and facet, exactly
+/// zero or one open row is valid, and every facet retires: an earlier row
+/// closes at the structural snapshot, a
 /// same-start row is deleted instead of creating a zero-width window, and a
 /// future or duplicate open row fails loud so the caller rolls back the whole
 /// structural transaction.
@@ -641,77 +772,93 @@ pub(crate) async fn close_retired_embedding_windows(
             });
         }
 
-        let mut rows = tx
-            .query(
-                "SELECT version_start FROM node_embeddings
-                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND version_end IS NULL",
-                (scope_kind, artifact_id, branch, retirement.node_id.as_str()),
-            )
-            .await?;
-        let open_start = match rows.next().await? {
-            Some(row) => Some(row.get::<i64>(0)?),
-            None => None,
-        };
-        if rows.next().await?.is_some() {
-            return Err(LibsqlError::CasDrift {
-                id: retirement.node_id.clone(),
-                detail: "structurally retired node has multiple open embedding rows".to_string(),
-            });
+        // Every facet retires with the node: a vector outliving its node is the
+        // leak this close exists to prevent, whichever facet it is.
+        let mut open: BTreeMap<EmbeddingFacet, i64> = BTreeMap::new();
+        {
+            let mut rows = tx
+                .query(
+                    "SELECT facet, version_start FROM node_embeddings
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                       AND node_id = ?4 AND version_end IS NULL",
+                    (scope_kind, artifact_id, branch, retirement.node_id.as_str()),
+                )
+                .await?;
+            while let Some(row) = rows.next().await? {
+                let facet = parse_facet(&row.get::<String>(0)?)?;
+                if open.insert(facet, row.get::<i64>(1)?).is_some() {
+                    return Err(LibsqlError::CasDrift {
+                        id: retirement.node_id.clone(),
+                        detail: format!(
+                            "structurally retired node has multiple open embedding rows for facet {}",
+                            facet.as_str()
+                        ),
+                    });
+                }
+            }
         }
-        drop(rows);
 
-        let Some(open_start) = open_start else {
-            continue;
-        };
         let close_at = retirement.close_at.value();
-        if open_start > close_at {
-            return Err(LibsqlError::CasDrift {
-                id: retirement.node_id.clone(),
-                detail: format!(
-                    "structurally retired node has future open embedding row at {open_start}, after close snapshot {close_at}"
-                ),
-            });
-        }
+        for (facet, open_start) in open {
+            if open_start > close_at {
+                return Err(LibsqlError::CasDrift {
+                    id: retirement.node_id.clone(),
+                    detail: format!(
+                        "structurally retired node has future open embedding row at {open_start}, after close snapshot {close_at}"
+                    ),
+                });
+            }
 
-        let changed = if open_start == close_at {
-            tx.execute(
-                "DELETE FROM node_embeddings
-                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND version_start = ?5 AND version_end IS NULL",
-                (
-                    scope_kind,
-                    artifact_id,
-                    branch,
-                    retirement.node_id.as_str(),
-                    open_start,
-                ),
-            )
-            .await?
-        } else {
-            tx.execute(
-                "UPDATE node_embeddings SET version_end = ?6
-                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND version_start = ?5 AND version_end IS NULL",
-                (
-                    scope_kind,
-                    artifact_id,
-                    branch,
-                    retirement.node_id.as_str(),
-                    open_start,
-                    close_at,
-                ),
-            )
-            .await?
-        };
-        if changed != 1 {
-            return Err(LibsqlError::CasDrift {
-                id: retirement.node_id.clone(),
-                detail: "structurally retired embedding row changed during close".to_string(),
-            });
+            let changed = if open_start == close_at {
+                tx.execute(
+                    "DELETE FROM node_embeddings
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                       AND node_id = ?4 AND facet = ?5 AND version_start = ?6
+                       AND version_end IS NULL",
+                    (
+                        scope_kind,
+                        artifact_id,
+                        branch,
+                        retirement.node_id.as_str(),
+                        facet.as_str(),
+                        open_start,
+                    ),
+                )
+                .await?
+            } else {
+                tx.execute(
+                    "UPDATE node_embeddings SET version_end = ?7
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                       AND node_id = ?4 AND facet = ?5 AND version_start = ?6
+                       AND version_end IS NULL",
+                    (
+                        scope_kind,
+                        artifact_id,
+                        branch,
+                        retirement.node_id.as_str(),
+                        facet.as_str(),
+                        open_start,
+                        close_at,
+                    ),
+                )
+                .await?
+            };
+            if changed != 1 {
+                return Err(LibsqlError::CasDrift {
+                    id: retirement.node_id.clone(),
+                    detail: "structurally retired embedding row changed during close".to_string(),
+                });
+            }
         }
     }
     Ok(())
+}
+
+/// Decodes a stored facet; an unknown spelling is corruption, surfaced rather
+/// than coerced to a facet it was never written as.
+fn parse_facet(raw: &str) -> Result<EmbeddingFacet, LibsqlError> {
+    EmbeddingFacet::parse(raw)
+        .ok_or_else(|| LibsqlError::CorruptRow(format!("unknown embedding facet {raw:?}")))
 }
 
 /// Whether the physical vector table exists, probed through `tx` rather than
@@ -741,6 +888,7 @@ async fn node_embeddings_table_present(tx: &Transaction) -> Result<bool, LibsqlE
 /// reopened identity.
 struct BoundedEmbeddingWindow {
     node_id: NodeId,
+    facet: EmbeddingFacet,
     version_start: i64,
     /// `false` when NO node window contains this row's start snapshot. The
     /// vector schema carries no foreign key, so an unparented row is reachable
@@ -792,7 +940,7 @@ async fn open_embedding_windows_with_bounding_node(
     let mut rows = tx
         .query(
             "SELECT e.node_id, e.version_start, n.node_id IS NOT NULL,
-                    n.version_start, n.version_end
+                    n.version_start, n.version_end, e.facet
              FROM node_embeddings AS e
              LEFT JOIN nodes AS n
                ON n.scope_kind = e.scope_kind
@@ -805,7 +953,7 @@ async fn open_embedding_windows_with_bounding_node(
                    OR e.version_start < n.version_end)
              WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3
                AND e.version_end IS NULL
-             ORDER BY e.node_id, e.version_start, n.version_start",
+             ORDER BY e.node_id, e.facet, e.version_start, n.version_start",
             (scope_kind, artifact_id, branch),
         )
         .await?;
@@ -815,16 +963,21 @@ async fn open_embedding_windows_with_bounding_node(
     // place together, so it would miss two multiplied embeddings whose matches
     // interleave. Scoped to THIS embedding's start — an identity holding several
     // windows is the ordinary multi-generation case and stays legal.
-    let mut seen: BTreeMap<(NodeId, i64), usize> = BTreeMap::new();
+    let mut seen: BTreeMap<(NodeId, EmbeddingFacet, i64), usize> = BTreeMap::new();
     while let Some(row) = rows.next().await? {
         let candidate = BoundedEmbeddingWindow {
             node_id: parse_node_id(&row.get::<String>(0)?)?,
+            facet: parse_facet(&row.get::<String>(5)?)?,
             version_start: row.get::<i64>(1)?,
             bounded: row.get::<i64>(2)? != 0,
             node_open: row.get::<Option<i64>>(3)?,
             node_close: row.get::<Option<i64>>(4)?,
         };
-        let key = (candidate.node_id.clone(), candidate.version_start);
+        let key = (
+            candidate.node_id.clone(),
+            candidate.facet,
+            candidate.version_start,
+        );
         if let Some(prior) = seen.get(&key).map(|index| &bounded[*index]) {
             return Err(LibsqlError::CasDrift {
                 id: candidate.node_id.clone(),
@@ -883,10 +1036,10 @@ async fn open_embeddings_without_live_node(
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
-) -> Result<Vec<(NodeId, i64)>, LibsqlError> {
+) -> Result<Vec<(NodeId, EmbeddingFacet, i64)>, LibsqlError> {
     let mut rows = tx
         .query(
-            "SELECT e.node_id, e.version_start
+            "SELECT e.node_id, e.version_start, e.facet
              FROM node_embeddings AS e
              WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3
                AND e.version_end IS NULL
@@ -904,7 +1057,11 @@ async fn open_embeddings_without_live_node(
         .await?;
     let mut uncovered = Vec::new();
     while let Some(row) = rows.next().await? {
-        uncovered.push((parse_node_id(&row.get::<String>(0)?)?, row.get::<i64>(1)?));
+        uncovered.push((
+            parse_node_id(&row.get::<String>(0)?)?,
+            parse_facet(&row.get::<String>(2)?)?,
+            row.get::<i64>(1)?,
+        ));
     }
     Ok(uncovered)
 }
@@ -948,7 +1105,7 @@ pub(crate) async fn sweep_orphan_embedding_windows(
     }
 
     let mut retired = 0usize;
-    let mut deferred: Vec<(NodeId, i64)> = Vec::new();
+    let mut deferred: Vec<(NodeId, EmbeddingFacet, i64)> = Vec::new();
     for candidate in &candidates {
         if !candidate.bounded {
             return Err(LibsqlError::CasDrift {
@@ -974,20 +1131,26 @@ pub(crate) async fn sweep_orphan_embedding_windows(
         // lifecycle owns its durable vector state, so its close is legitimate
         // and simply not this sweep's to stamp.
         if crate::apply::is_gdd_working_band(Snapshot::new(close_value)) {
-            deferred.push((candidate.node_id.clone(), candidate.version_start));
+            deferred.push((
+                candidate.node_id.clone(),
+                candidate.facet,
+                candidate.version_start,
+            ));
             continue;
         }
 
         let changed = tx
             .execute(
-                "UPDATE node_embeddings SET version_end = ?6
+                "UPDATE node_embeddings SET version_end = ?7
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND version_start = ?5 AND version_end IS NULL",
+                   AND node_id = ?4 AND facet = ?5 AND version_start = ?6
+                   AND version_end IS NULL",
                 (
                     scope_kind,
                     artifact_id,
                     branch,
                     candidate.node_id.as_str(),
+                    candidate.facet.as_str(),
                     candidate.version_start,
                     close_value,
                 ),
@@ -1124,7 +1287,6 @@ impl VectorIndex for LibsqlStorage {
 
         let mut params: Vec<Value> = vec![Value::Text(literal), Value::Integer(fetch_k)];
         params.extend(scope_params);
-        params.push(Value::Integer(i64::from(k.get())));
 
         // `vector_top_k` ranks its OWN output by ascending distance, but that
         // order is NOT preserved across the `JOIN` (SQLite is free to reorder
@@ -1139,14 +1301,20 @@ impl VectorIndex for LibsqlStorage {
         // AGREES with the ANN candidate ranking rather than fighting it. `?1`
         // (the query vector) is REUSED here, adding no new bound parameter, so
         // the positional binding below is unchanged.
+        //
+        // No SQL `LIMIT`: one node may hold several open facets, and a limit
+        // counted in ROWS would let a node's second facet take the slot of
+        // another node. Rows arrive nearest-first, so the first row per
+        // identity IS its nearest facet; the walk stops at `k` identities.
+        // `facet` breaks distance ties so the reported facet is deterministic.
         let sql = format!(
             "SELECT n.node_id,
-                    vector_distance_cos(n.embedding, vector(?1)) AS distance
+                    vector_distance_cos(n.embedding, vector(?1)) AS distance,
+                    n.facet, n.scope_kind, n.artifact_id, n.branch
              FROM vector_top_k('node_embeddings_vec_idx', vector(?1), ?2) AS v
              JOIN node_embeddings n ON n.rowid = v.rowid
              WHERE {where_clause}
-             ORDER BY distance ASC NULLS LAST
-             LIMIT ?"
+             ORDER BY distance ASC NULLS LAST, n.facet ASC"
         );
 
         let mut rows = self
@@ -1154,8 +1322,21 @@ impl VectorIndex for LibsqlStorage {
             .query(&sql, params)
             .await
             .map_err(LibsqlError::from)?;
+        let wanted = usize::try_from(k.get()).unwrap_or(usize::MAX);
+        let mut seen: BTreeSet<(String, String, String, String)> = BTreeSet::new();
         let mut out = Vec::new();
-        while let Some(row) = rows.next().await.map_err(LibsqlError::from)? {
+        while out.len() < wanted
+            && let Some(row) = rows.next().await.map_err(LibsqlError::from)?
+        {
+            let identity: (String, String, String, String) = (
+                row.get(3).map_err(LibsqlError::from)?,
+                row.get(4).map_err(LibsqlError::from)?,
+                row.get(5).map_err(LibsqlError::from)?,
+                row.get(0).map_err(LibsqlError::from)?,
+            );
+            if !seen.insert(identity) {
+                continue;
+            }
             out.push(embedding_row_to_hit(&row).map_err(StorageError::from)?);
         }
         Ok(out)
@@ -1237,10 +1418,23 @@ impl LibsqlStorage {
         let dim = self.require_vector_ready().await?;
         let mut ids = BTreeSet::new();
         for write in writes {
-            if !ids.insert(write.node_id.clone()) {
+            if !ids.insert((write.node_id.clone(), write.facet)) {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
-                    detail: "embedding outcome batch carries a duplicate node identity".to_string(),
+                    detail: format!(
+                        "embedding outcome batch carries a duplicate node identity for facet {}",
+                        write.facet.as_str()
+                    ),
+                });
+            }
+            // `embedding_rejected` records a CONTENT reject; an over-cap summary
+            // is split into nodes instead, so a flag for it would be a lie.
+            if write.facet == EmbeddingFacet::Summary
+                && matches!(write.outcome, EmbeddingOutcome::RejectedOverCap)
+            {
+                return Err(LibsqlError::CasDrift {
+                    id: write.node_id.clone(),
+                    detail: "an over-cap summary is split, never recorded as a reject".to_string(),
                 });
             }
             if let EmbeddingOutcome::Embedded(embedding) = &write.outcome {
@@ -1297,7 +1491,9 @@ impl LibsqlStorage {
                     "SELECT version_start, locator_json,
                             CAST(kind AS BLOB) AS kind,
                             CAST(name AS BLOB) AS name,
-                            CAST(content AS BLOB) AS content
+                            CAST(content AS BLOB) AS content,
+                            enrichment_status,
+                            length(trim(json_extract(enrichment_json, '$.summary')))
                      FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND version_end IS NULL",
@@ -1323,6 +1519,8 @@ impl LibsqlStorage {
             let name = crate::text::blob_text(&row, 3, "name")?
                 .ok_or_else(|| LibsqlError::CorruptRow("node name is NULL".to_string()))?;
             let content = crate::text::blob_text(&row, 4, "content")?;
+            let enrichment_status: Option<String> = row.get(5)?;
+            let summary_len: Option<i64> = row.get(6)?;
             if rows.next().await?.is_some() {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
@@ -1364,19 +1562,44 @@ impl LibsqlStorage {
                 content,
                 ..Default::default()
             };
-            if !matches!(core.embedding_eligibility(), EmbeddingEligibility::Eligible) {
-                return Err(LibsqlError::CasDrift {
-                    id: write.node_id.clone(),
-                    detail: "embedding target is structurally ineligible".to_string(),
-                });
+            match write.facet {
+                EmbeddingFacet::Content => {
+                    if !matches!(core.embedding_eligibility(), EmbeddingEligibility::Eligible) {
+                        return Err(LibsqlError::CasDrift {
+                            id: write.node_id.clone(),
+                            detail: "embedding target is structurally ineligible".to_string(),
+                        });
+                    }
+                }
+                // A summary vector with no summary behind it would be filed
+                // under text that does not exist; containers qualify, content
+                // eligibility does not apply.
+                EmbeddingFacet::Summary => {
+                    let enriched = enrichment_status.as_deref()
+                        == Some(crate::apply::enrichment_status_str(
+                            hylla_model::EnrichmentStatus::Enriched,
+                        ));
+                    if !enriched || summary_len.unwrap_or(0) == 0 {
+                        return Err(LibsqlError::CasDrift {
+                            id: write.node_id.clone(),
+                            detail: "summary embedding target has no accepted summary".to_string(),
+                        });
+                    }
+                }
             }
 
             let mut vector_rows = tx
                 .query(
                     "SELECT version_start FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND version_end IS NULL",
-                    (scope_kind, artifact_id, branch, write.node_id.as_str()),
+                       AND facet = ?5 AND version_end IS NULL",
+                    (
+                        scope_kind,
+                        artifact_id,
+                        branch,
+                        write.node_id.as_str(),
+                        write.facet.as_str(),
+                    ),
                 )
                 .await?;
             let vector_head = match vector_rows.next().await? {
@@ -1416,28 +1639,30 @@ impl LibsqlStorage {
                     match vector_head {
                         Some(prior) if prior < write.expected_version_start.value() => {
                             tx.execute(
-                                "UPDATE node_embeddings SET version_end = ?5
+                                "UPDATE node_embeddings SET version_end = ?6
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND version_end IS NULL",
+                                   AND node_id = ?4 AND facet = ?5 AND version_end IS NULL",
                                 (
                                     scope_kind,
                                     artifact_id,
                                     branch,
                                     write.node_id.as_str(),
+                                    write.facet.as_str(),
                                     write.expected_version_start.value(),
                                 ),
                             )
                             .await?;
                             tx.execute(
                                 "INSERT INTO node_embeddings
-                                    (scope_kind, artifact_id, branch, node_id, embedding,
+                                    (scope_kind, artifact_id, branch, node_id, facet, embedding,
                                      version_start, version_end)
-                                 VALUES (?1, ?2, ?3, ?4, vector(?5), ?6, NULL)",
+                                 VALUES (?1, ?2, ?3, ?4, ?5, vector(?6), ?7, NULL)",
                                 (
                                     scope_kind,
                                     artifact_id,
                                     branch,
                                     write.node_id.as_str(),
+                                    write.facet.as_str(),
                                     literal.as_str(),
                                     write.expected_version_start.value(),
                                 ),
@@ -1446,14 +1671,15 @@ impl LibsqlStorage {
                         }
                         Some(_) => {
                             tx.execute(
-                                "UPDATE node_embeddings SET embedding = vector(?5)
+                                "UPDATE node_embeddings SET embedding = vector(?6)
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND version_end IS NULL",
+                                   AND node_id = ?4 AND facet = ?5 AND version_end IS NULL",
                                 (
                                     scope_kind,
                                     artifact_id,
                                     branch,
                                     write.node_id.as_str(),
+                                    write.facet.as_str(),
                                     literal.as_str(),
                                 ),
                             )
@@ -1462,14 +1688,15 @@ impl LibsqlStorage {
                         None => {
                             tx.execute(
                                 "INSERT INTO node_embeddings
-                                    (scope_kind, artifact_id, branch, node_id, embedding,
+                                    (scope_kind, artifact_id, branch, node_id, facet, embedding,
                                      version_start, version_end)
-                                 VALUES (?1, ?2, ?3, ?4, vector(?5), ?6, NULL)",
+                                 VALUES (?1, ?2, ?3, ?4, ?5, vector(?6), ?7, NULL)",
                                 (
                                     scope_kind,
                                     artifact_id,
                                     branch,
                                     write.node_id.as_str(),
+                                    write.facet.as_str(),
                                     literal.as_str(),
                                     write.expected_version_start.value(),
                                 ),
@@ -1477,25 +1704,30 @@ impl LibsqlStorage {
                             .await?;
                         }
                     }
-                    let changed = tx
-                        .execute(
-                            "UPDATE nodes SET embedding_rejected = 0
-                             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                               AND node_id = ?4 AND version_start = ?5 AND version_end IS NULL",
-                            (
-                                scope_kind,
-                                artifact_id,
-                                branch,
-                                write.node_id.as_str(),
-                                write.expected_version_start.value(),
-                            ),
-                        )
-                        .await?;
-                    if changed != 1 {
-                        return Err(LibsqlError::CasDrift {
-                            id: write.node_id.clone(),
-                            detail: "embedding target changed during batch write".to_string(),
-                        });
+                    // The reject flag is the content facet's; a summary vector
+                    // landing must not clear a content reject.
+                    if write.facet == EmbeddingFacet::Content {
+                        let changed = tx
+                            .execute(
+                                "UPDATE nodes SET embedding_rejected = 0
+                                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                                   AND node_id = ?4 AND version_start = ?5
+                                   AND version_end IS NULL",
+                                (
+                                    scope_kind,
+                                    artifact_id,
+                                    branch,
+                                    write.node_id.as_str(),
+                                    write.expected_version_start.value(),
+                                ),
+                            )
+                            .await?;
+                        if changed != 1 {
+                            return Err(LibsqlError::CasDrift {
+                                id: write.node_id.clone(),
+                                detail: "embedding target changed during batch write".to_string(),
+                            });
+                        }
                     }
                     report.embedded += 1;
                 }
@@ -1503,14 +1735,15 @@ impl LibsqlStorage {
                     match vector_head {
                         Some(prior) if prior < write.expected_version_start.value() => {
                             tx.execute(
-                                "UPDATE node_embeddings SET version_end = ?5
+                                "UPDATE node_embeddings SET version_end = ?6
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND version_end IS NULL",
+                                   AND node_id = ?4 AND facet = ?5 AND version_end IS NULL",
                                 (
                                     scope_kind,
                                     artifact_id,
                                     branch,
                                     write.node_id.as_str(),
+                                    write.facet.as_str(),
                                     write.expected_version_start.value(),
                                 ),
                             )
@@ -1520,13 +1753,14 @@ impl LibsqlStorage {
                             tx.execute(
                                 "DELETE FROM node_embeddings
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND version_start = ?5
+                                   AND node_id = ?4 AND facet = ?5 AND version_start = ?6
                                    AND version_end IS NULL",
                                 (
                                     scope_kind,
                                     artifact_id,
                                     branch,
                                     write.node_id.as_str(),
+                                    write.facet.as_str(),
                                     write.expected_version_start.value(),
                                 ),
                             )
@@ -1607,6 +1841,27 @@ impl LibsqlStorage {
         snapshot: Snapshot,
         embedding: &[f32],
     ) -> Result<(), LibsqlError> {
+        self.upsert_node_embedding_facet(
+            scope,
+            node_id,
+            EmbeddingFacet::Content,
+            snapshot,
+            embedding,
+        )
+        .await
+    }
+
+    /// [`Self::upsert_node_embedding`] for an explicit facet.
+    #[cfg(test)]
+    pub(crate) async fn upsert_node_embedding_facet(
+        &self,
+        scope: &Scope,
+        node_id: &NodeId,
+        facet: EmbeddingFacet,
+        snapshot: Snapshot,
+        embedding: &[f32],
+    ) -> Result<(), LibsqlError> {
+        let facet = facet.as_str();
         let dim = self.require_vector_ready().await?;
         if embedding.len() != dim {
             return Err(LibsqlError::EmbeddingDimensionMismatch {
@@ -1662,8 +1917,8 @@ impl LibsqlStorage {
                 .query(
                     "SELECT version_start FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND version_end IS NULL",
-                    (scope_kind, artifact_id, branch, node_id.as_str()),
+                       AND facet = ?5 AND version_end IS NULL",
+                    (scope_kind, artifact_id, branch, node_id.as_str(), facet),
                 )
                 .await?;
             match rows.next().await? {
@@ -1677,27 +1932,30 @@ impl LibsqlStorage {
             // open a fresh row — the prior embedding survives as history.
             Some(prior) if prior < snapshot.value() => {
                 tx.execute(
-                    "UPDATE node_embeddings SET version_end = ?5
+                    "UPDATE node_embeddings SET version_end = ?6
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND version_end IS NULL",
+                       AND facet = ?5 AND version_end IS NULL",
                     (
                         scope_kind,
                         artifact_id,
                         branch,
                         node_id.as_str(),
+                        facet,
                         snapshot.value(),
                     ),
                 )
                 .await?;
                 tx.execute(
                     "INSERT INTO node_embeddings
-                        (scope_kind, artifact_id, branch, node_id, embedding, version_start, version_end)
-                     VALUES (?1, ?2, ?3, ?4, vector(?5), ?6, NULL)",
+                        (scope_kind, artifact_id, branch, node_id, facet, embedding,
+                         version_start, version_end)
+                     VALUES (?1, ?2, ?3, ?4, ?5, vector(?6), ?7, NULL)",
                     (
                         scope_kind,
                         artifact_id,
                         branch,
                         node_id.as_str(),
+                        facet,
                         literal.as_str(),
                         snapshot.value(),
                     ),
@@ -1709,14 +1967,15 @@ impl LibsqlStorage {
             // HEAD without minting a spurious backward window.
             Some(prior) if prior == snapshot.value() => {
                 tx.execute(
-                    "UPDATE node_embeddings SET embedding = vector(?5)
+                    "UPDATE node_embeddings SET embedding = vector(?6)
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND version_end IS NULL",
+                       AND facet = ?5 AND version_end IS NULL",
                     (
                         scope_kind,
                         artifact_id,
                         branch,
                         node_id.as_str(),
+                        facet,
                         literal.as_str(),
                     ),
                 )
@@ -1740,13 +1999,15 @@ impl LibsqlStorage {
             None => {
                 tx.execute(
                     "INSERT INTO node_embeddings
-                        (scope_kind, artifact_id, branch, node_id, embedding, version_start, version_end)
-                     VALUES (?1, ?2, ?3, ?4, vector(?5), ?6, NULL)",
+                        (scope_kind, artifact_id, branch, node_id, facet, embedding,
+                         version_start, version_end)
+                     VALUES (?1, ?2, ?3, ?4, ?5, vector(?6), ?7, NULL)",
                     (
                         scope_kind,
                         artifact_id,
                         branch,
                         node_id.as_str(),
+                        facet,
                         literal.as_str(),
                         snapshot.value(),
                     ),
@@ -1781,7 +2042,7 @@ fn vector_literal(embedding: &[f32]) -> String {
 }
 
 /// Reconstructs one [`SearchHit`] from a `top_k` result row of
-/// `(node_id, distance)`.
+/// `(node_id, distance, facet, ..)`.
 ///
 /// `kind`/`name`/`veracity` are not stored in `node_embeddings` (this table
 /// is purely a vector index, not a graph projection), so they are left empty
@@ -1803,6 +2064,7 @@ fn embedding_row_to_hit(row: &Row) -> Result<SearchHit, LibsqlError> {
     let node_id: String = row.get(0)?;
     let id = parse_node_id(&node_id)?;
     let distance: Option<f64> = row.get(1)?;
+    let facet = parse_facet(&row.get::<String>(2)?)?;
     Ok(SearchHit {
         id,
         kind: "".into(),
@@ -1816,6 +2078,7 @@ fn embedding_row_to_hit(row: &Row) -> Result<SearchHit, LibsqlError> {
         // like `kind`/`name`, `veracity` is left unset here; a caller wanting
         // it looks the node up via `get_node`.
         veracity: None,
+        matched_facet: Some(facet),
     })
 }
 
@@ -3369,6 +3632,7 @@ mod tests {
         embedding[axis] = 1.0;
         EmbeddingWrite {
             node_id: node.core.id.clone(),
+            facet: EmbeddingFacet::Content,
             expected_version_start: node.version.version_start,
             expected_content_fingerprint: node.core.content_fingerprint(),
             outcome: EmbeddingOutcome::Embedded(embedding),
@@ -3378,6 +3642,7 @@ mod tests {
     fn rejected_write(node: &hylla_model::Node) -> EmbeddingWrite {
         EmbeddingWrite {
             node_id: node.core.id.clone(),
+            facet: EmbeddingFacet::Content,
             expected_version_start: node.version.version_start,
             expected_content_fingerprint: node.core.content_fingerprint(),
             outcome: EmbeddingOutcome::RejectedOverCap,
@@ -3453,9 +3718,9 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO node_embeddings
-                    (scope_kind, artifact_id, branch, node_id, embedding,
+                    (scope_kind, artifact_id, branch, node_id, facet, embedding,
                      version_start, version_end)
-                 VALUES (?1, ?2, ?3, ?4, vector('[1,0,0,0,0,0,0,0]'), ?5, NULL)",
+                 VALUES (?1, ?2, ?3, ?4, 'content', vector('[1,0,0,0,0,0,0,0]'), ?5, NULL)",
                 (scope_kind, artifact_id, branch, id.as_str(), version_start),
             )
             .await
@@ -5072,6 +5337,374 @@ mod tests {
         assert!(
             !open_marker_exists(&storage, &scope, &marker).await,
             "the caller's transaction rolled back"
+        );
+    }
+
+    /// Content-bearing, located node that also carries an accepted summary.
+    fn summarized_node(
+        artifact: &ArtifactRef,
+        segment: &str,
+        snapshot: Snapshot,
+        file_path: &str,
+        summary: &str,
+    ) -> hylla_model::Node {
+        let mut node = located_eligible_node(artifact, segment, snapshot, file_path);
+        node.enrichment = Some(hylla_model::Enrichment {
+            algo_provenance: "test-summarizer@1.0.0".into(),
+            algo_version: "1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: hylla_model::EnrichmentStatus::Enriched,
+            summary: summary.to_string(),
+        });
+        node
+    }
+
+    fn facet_write(
+        node: &hylla_model::Node,
+        facet: EmbeddingFacet,
+        embedding: Vec<f32>,
+    ) -> EmbeddingWrite {
+        EmbeddingWrite {
+            node_id: node.core.id.clone(),
+            facet,
+            expected_version_start: node.version.version_start,
+            expected_content_fingerprint: node.core.content_fingerprint(),
+            outcome: EmbeddingOutcome::Embedded(embedding),
+        }
+    }
+
+    fn axis(index: usize) -> Vec<f32> {
+        let mut embedding = vec![0.0_f32; TEST_DIM];
+        embedding[index] = 1.0;
+        embedding
+    }
+
+    /// Every stored window for one identity, facet first, read raw.
+    async fn facet_windows(
+        storage: &LibsqlStorage,
+        scope: &Scope,
+        id: &NodeId,
+    ) -> Vec<(String, i64, Option<i64>)> {
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT facet, version_start, version_end FROM node_embeddings
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                 ORDER BY facet, version_start",
+                (scope_kind, artifact_id, branch, id.as_str()),
+            )
+            .await
+            .expect("facet windows");
+        let mut windows = Vec::new();
+        while let Some(row) = rows.next().await.expect("facet window row") {
+            windows.push((
+                row.get(0).expect("facet"),
+                row.get(1).expect("version_start"),
+                row.get(2).expect("version_end"),
+            ));
+        }
+        windows
+    }
+
+    async fn nearest(storage: &LibsqlStorage, scope: &Scope, query: &[f32]) -> Vec<SearchHit> {
+        storage
+            .top_k(query, NonZeroU32::new(8).expect("8"), Some(scope))
+            .await
+            .expect("top_k")
+    }
+
+    /// One function-level node holds a content AND a summary vector: both land
+    /// in one batch, each is recalled as its own facet, retiring the content
+    /// facet leaves the summary facet open, and deleting the node retires both.
+    #[tokio::test]
+    async fn function_node_holds_content_and_summary_vectors_independently() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/vector-facets", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).expect("c1");
+        let c2 = Snapshot::committed(2).expect("c2");
+        let c3 = Snapshot::committed(3).expect("c3");
+        let content = EmbeddingFacet::Content.as_str().to_string();
+        let summary = EmbeddingFacet::Summary.as_str().to_string();
+
+        let first = summarized_node(&artifact, "unit", c1, "src/unit.rs", "first summary");
+        let id = first.core.id.clone();
+        apply_nodes(&storage, scope.clone(), vec![first.clone()]).await;
+        let report = storage
+            .apply_embedding_outcomes(
+                &scope,
+                vec![
+                    facet_write(&first, EmbeddingFacet::Content, axis(0)),
+                    facet_write(&first, EmbeddingFacet::Summary, axis(1)),
+                ],
+            )
+            .await
+            .expect("both facets of one node land in one batch");
+        assert_eq!(report.embedded, 2);
+        assert_eq!(
+            facet_windows(&storage, &scope, &id).await,
+            vec![
+                (content.clone(), c1.value(), None),
+                (summary.clone(), c1.value(), None),
+            ],
+            "one open window per facet"
+        );
+        let by_content = nearest(&storage, &scope, &axis(0)).await;
+        assert_eq!(by_content.len(), 1);
+        assert_eq!(by_content[0].id, id);
+        assert_eq!(by_content[0].matched_facet, Some(EmbeddingFacet::Content));
+        let by_summary = nearest(&storage, &scope, &axis(1)).await;
+        assert_eq!(by_summary.len(), 1);
+        assert_eq!(by_summary[0].id, id);
+        assert_eq!(by_summary[0].matched_facet, Some(EmbeddingFacet::Summary));
+
+        // A new node generation retires BOTH facets of the old one.
+        let second = summarized_node(&artifact, "unit", c2, "src/unit.rs", "second summary");
+        apply_nodes(&storage, scope.clone(), vec![second.clone()]).await;
+        assert_eq!(
+            facet_windows(&storage, &scope, &id).await,
+            vec![
+                (content.clone(), c1.value(), Some(c2.value())),
+                (summary.clone(), c1.value(), Some(c2.value())),
+            ],
+            "the prior generation's facets both close at the new generation"
+        );
+        storage
+            .apply_embedding_outcomes(
+                &scope,
+                vec![
+                    facet_write(&second, EmbeddingFacet::Content, axis(2)),
+                    facet_write(&second, EmbeddingFacet::Summary, axis(3)),
+                ],
+            )
+            .await
+            .expect("embed the second generation");
+
+        // Retiring the content facet leaves the summary facet open and found.
+        let mut content_reject = facet_write(&second, EmbeddingFacet::Content, axis(2));
+        content_reject.outcome = EmbeddingOutcome::RejectedOverCap;
+        storage
+            .apply_embedding_outcomes(&scope, vec![content_reject])
+            .await
+            .expect("retire the content facet alone");
+        assert_eq!(
+            facet_windows(&storage, &scope, &id).await,
+            vec![
+                (content.clone(), c1.value(), Some(c2.value())),
+                (summary.clone(), c1.value(), Some(c2.value())),
+                (summary.clone(), c2.value(), None),
+            ],
+            "the content window is gone and the summary window untouched"
+        );
+        assert!(raw_rejected_flag(&storage, &scope, &id).await);
+        let after_retire = nearest(&storage, &scope, &axis(2)).await;
+        assert_eq!(after_retire.len(), 1);
+        assert_eq!(after_retire[0].id, id);
+        assert_eq!(
+            after_retire[0].matched_facet,
+            Some(EmbeddingFacet::Summary),
+            "only the summary facet is left to match"
+        );
+
+        // Both facets open again, then the node is deleted.
+        storage
+            .apply_embedding_outcomes(
+                &scope,
+                vec![facet_write(&second, EmbeddingFacet::Content, axis(2))],
+            )
+            .await
+            .expect("re-embed content");
+        storage
+            .apply(eviction_changeset(&artifact, "src/unit.rs", c3))
+            .await
+            .expect("delete the node at c3");
+        assert_eq!(
+            facet_windows(&storage, &scope, &id).await,
+            vec![
+                (content.clone(), c1.value(), Some(c2.value())),
+                (content, c2.value(), Some(c3.value())),
+                (summary.clone(), c1.value(), Some(c2.value())),
+                (summary, c2.value(), Some(c3.value())),
+            ],
+            "deleting the node closes every open facet window at the node close"
+        );
+        for query in [axis(0), axis(1), axis(2), axis(3)] {
+            assert!(
+                nearest(&storage, &scope, &query)
+                    .await
+                    .iter()
+                    .all(|hit| hit.id != id),
+                "a deleted node's vectors never surface at HEAD"
+            );
+        }
+    }
+
+    /// A node matching on two facets spends ONE result slot, at its nearest
+    /// facet, and reports which facet that was.
+    #[tokio::test]
+    async fn top_k_returns_a_node_once_at_its_nearest_facet() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/vector-facets-once", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let both = summarized_node(&artifact, "both", s1(), "src/both.rs", "a summary");
+        let other = eligible_node(&artifact, "other", s1());
+        apply_nodes(&storage, scope.clone(), vec![both.clone(), other.clone()]).await;
+        let mut near_summary = axis(1);
+        near_summary[0] = 0.2;
+        storage
+            .apply_embedding_outcomes(
+                &scope,
+                vec![
+                    facet_write(&both, EmbeddingFacet::Content, axis(0)),
+                    facet_write(&both, EmbeddingFacet::Summary, axis(1)),
+                    facet_write(&other, EmbeddingFacet::Content, near_summary),
+                ],
+            )
+            .await
+            .expect("seed facets");
+
+        let hits = nearest(&storage, &scope, &axis(1)).await;
+        let ids: Vec<&NodeId> = hits.iter().map(|hit| &hit.id).collect();
+        assert_eq!(
+            ids,
+            vec![&both.core.id, &other.core.id],
+            "each node once, nearest first, although three vectors are open"
+        );
+        assert_eq!(hits[0].matched_facet, Some(EmbeddingFacet::Summary));
+        assert!(
+            (hits[0].score - 1.0).abs() < 1e-6,
+            "the reported score is the nearest facet's"
+        );
+        assert_eq!(hits[1].matched_facet, Some(EmbeddingFacet::Content));
+
+        let one = storage
+            .top_k(&axis(1), NonZeroU32::new(1).expect("1"), Some(&scope))
+            .await
+            .expect("k=1");
+        assert_eq!(one.len(), 1);
+        let two = storage
+            .top_k(&axis(1), NonZeroU32::new(2).expect("2"), Some(&scope))
+            .await
+            .expect("k=2");
+        assert_eq!(
+            two.iter().map(|hit| &hit.id).collect::<Vec<_>>(),
+            vec![&both.core.id, &other.core.id],
+            "a node's second facet never displaces another node from k"
+        );
+    }
+
+    /// A summary vector needs an accepted summary on the open row, and an
+    /// over-cap summary is refused rather than flagged, both with zero writes.
+    #[tokio::test]
+    async fn summary_facet_requires_a_summary_and_refuses_an_over_cap_reject() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/vector-facets-gate", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let bare = eligible_node(&artifact, "bare", s1());
+        let summarized = summarized_node(&artifact, "summarized", s1(), "src/s.rs", "text");
+        apply_nodes(
+            &storage,
+            scope.clone(),
+            vec![bare.clone(), summarized.clone()],
+        )
+        .await;
+
+        let error = storage
+            .apply_embedding_outcomes(
+                &scope,
+                vec![
+                    facet_write(&summarized, EmbeddingFacet::Summary, axis(0)),
+                    facet_write(&bare, EmbeddingFacet::Summary, axis(1)),
+                ],
+            )
+            .await
+            .expect_err("a summary vector for an unsummarized node must fail loud");
+        assert!(
+            matches!(&error, LibsqlError::CasDrift { id, detail }
+                if *id == bare.core.id && detail.contains("no accepted summary")),
+            "{error:?}"
+        );
+        assert!(
+            facet_windows(&storage, &scope, &summarized.core.id)
+                .await
+                .is_empty()
+        );
+
+        let mut over_cap = facet_write(&summarized, EmbeddingFacet::Summary, axis(0));
+        over_cap.outcome = EmbeddingOutcome::RejectedOverCap;
+        let error = storage
+            .apply_embedding_outcomes(&scope, vec![over_cap])
+            .await
+            .expect_err("an over-cap summary is refused");
+        assert!(
+            matches!(&error, LibsqlError::CasDrift { id, detail }
+                if *id == summarized.core.id && detail.contains("over-cap summary")),
+            "{error:?}"
+        );
+        assert!(!raw_rejected_flag(&storage, &scope, &summarized.core.id).await);
+    }
+
+    /// Rows written before facets existed are all content: no production
+    /// route embedded a summary, so the rebuild tags every legacy row
+    /// `content` and keeps its window.
+    #[tokio::test]
+    async fn pre_facet_table_migrates_every_row_to_the_content_facet() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .conn
+            .execute_batch(
+                "CREATE TABLE node_embeddings (
+                     scope_kind TEXT NOT NULL,
+                     artifact_id TEXT NOT NULL,
+                     branch TEXT NOT NULL,
+                     node_id TEXT NOT NULL,
+                     embedding F32_BLOB(8) NOT NULL,
+                     version_start INTEGER NOT NULL,
+                     version_end INTEGER,
+                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+                 );
+                 INSERT INTO node_embeddings VALUES
+                     ('artifact', 'github.com/hylla-io/pre-facet', 'main',
+                      'github.com/hylla-io/pre-facet@main/a', vector('[1,0,0,0,0,0,0,0]'), 7, 9),
+                     ('artifact', 'github.com/hylla-io/pre-facet', 'main',
+                      'github.com/hylla-io/pre-facet@main/a', vector('[0,1,0,0,0,0,0,0]'), 9, NULL);",
+            )
+            .await
+            .expect("seed a pre-facet table");
+        storage
+            .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("dim"))
+            .expect("configure");
+        storage.ensure_schema().await.expect("ensure migrates");
+        storage
+            .ensure_schema()
+            .await
+            .expect("second ensure is a no-op");
+
+        let artifact = ArtifactRef::new("github.com/hylla-io/pre-facet", "main").unwrap();
+        let scope = Scope::Artifact(artifact);
+        let id = parse_node_id("github.com/hylla-io/pre-facet@main/a").expect("id");
+        assert_eq!(
+            facet_windows(&storage, &scope, &id).await,
+            vec![
+                ("content".to_string(), 7, Some(9)),
+                ("content".to_string(), 9, None),
+            ]
+        );
+        let error = storage
+            .conn
+            .execute(
+                "INSERT INTO node_embeddings
+                    (scope_kind, artifact_id, branch, node_id, embedding, version_start)
+                 VALUES ('artifact', 'x', 'main', 'x@main/y', vector('[1,0,0,0,0,0,0,0]'), 1)",
+                (),
+            )
+            .await;
+        assert!(
+            error.is_err(),
+            "a row without a facet is refused, never defaulted"
         );
     }
 }
