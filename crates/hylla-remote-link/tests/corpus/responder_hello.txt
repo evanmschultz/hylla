@@ -1,0 +1,19 @@
+# Hostile and captured first messages for the desktop's hello parser. Every entry is keyed to the
+# RFC 7748 §6.1 Bob key as the desktop; `genuine-*` entries were sealed by the RFC 7748 Alice key
+# as the phone and are REPLAYS by construction (regenerate with the ignored
+# `print_genuine_hellos` test). Wire: `[0x03][mode] ‖ noise message 1 ‖ mac1(16)`.
+# One entry per line: `<label> <token>...`; a token is hex bytes, `NN*count` for a run, or `-`
+# for nothing.
+empty -
+version-only 03
+version-and-mode 03 02
+v1-plaintext-auth 01 02 00*64
+v2-without-mac1 02 02 00*48
+unknown-mode-zero 03 00 00*96
+unknown-mode-ff 03 ff 00*96
+mac1-only 03 02 00*16
+one-byte-noise 03 02 00 00*16
+all-zero-resume 03 02 00*96
+all-ff-pair 03 01 ff*120
+genuine-pair 0301a09fd43c212f7306c39a1c5f94123f9fb9ae588a138bec102b696dda4378db7cbb316ea274ada00f5450c1f87c70a18ac2526fddfa42a99fb5b0f07882c0c3e9a184e0abfaf004a72188207b7337573975ca60096d3028d9751cf24be7a6b8464efac16d0c969cc42b406090b1361191805055856ced87e3efddda80
+genuine-resume 0302d78c9dd85e663ba3149f88a8504e3b9cd62ee850a7e62206f69000729747ca55b5e6a8320fb98b40b14836e1901a14a9e117e741dad423d73789e8891e65c517ef69524419eb69785add9d008101ac015a77a5eaec65e3c23f98902c7150aa2e487fdc870da3d3c317e6f8400952c497

@@ -92,6 +92,34 @@ removes it; run `sweep --dry-run` first to see the plan.
   The sweep holds the lock lanes register under, so a lane cannot appear mid-sweep and lose its dir.
 - A delete that fails is reported and the sweep carries on; the command then exits non-zero.
 
+## Phone link
+
+The phone-desktop link (`crates/hylla-remote-link`, the desktop's `app/src-tauri/src/modules/remote/`,
+the phone's `mobile/src-tauri/src/link_commands.rs`) is a network boundary. SECURITY.md,
+"Phone link", states its threat model, what it hides and what it does not, and the test that locks
+each property. When you change it:
+
+- **Every bound is a desktop setting.** Record buckets, the keystroke tick, the chaff tail and the
+  paced record size are declared in `remote_terminal.*` and carried to the phone sealed in ADMIT.
+  The phone compiles none. A new bound gets a key, a refusal when it is missing or unusable, a line
+  in `docs/examples/desktop-settings.toml`, and an entry in
+  `the_documented_example_declares_every_remote_terminal_key`.
+- **A wire format change updates the hostile corpus.** `tests/corpus/record_plaintext.txt` carries
+  hand-built record and ADMIT plaintexts, and `responder_hello_corpus_replays_without_panic` fails
+  if any expected refusal stops being reached.
+- **A timing change is tested on a virtual clock.** The pacers in `pacing.rs` take `now` as an
+  argument, so a test steps time instead of sleeping. Show the property firing, and include a
+  control that fails when pacing is off.
+- **`snow` is pinned exactly.** Bump it only in a reviewed change, and only with
+  `our_pair_and_resume_handshakes_interoperate_with_noise_protocol_and_derive_the_same_handshake_hash`
+  green.
+- **Where the tests run.** Hosted CI runs the crate's suite (`--all-features --workspace`).
+  `app/src-tauri` and `mobile/src-tauri` are outside the workspace, so hosted CI does not run them:
+  run `cargo nextest run --manifest-path app/src-tauri/Cargo.toml` and
+  `cargo nextest run --manifest-path mobile/src-tauri/Cargo.toml` yourself.
+- **Tailscale is guidance, not a dependency.** Documentation recommends binding to the Tailscale
+  address; the link never relies on Tailscale for its security.
+
 ## Security issues
 
 Never as public issues — see [SECURITY.md](SECURITY.md).

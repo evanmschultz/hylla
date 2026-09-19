@@ -3,8 +3,10 @@
 
 #[cfg(feature = "client")]
 pub mod client;
+pub mod gate;
 pub mod handshake;
 pub mod link;
+pub mod pacing;
 pub mod record;
 #[cfg(feature = "test-responder")]
 pub mod test_responder;

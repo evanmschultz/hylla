@@ -5,12 +5,19 @@
 //! surfaces the phone's static key so the caller decides enrollment BEFORE replying.
 //! Every byte of cryptography is snow's; this module only frames and sequences it.
 
+use snow::resolvers::{BoxedCryptoResolver, CryptoResolver, DefaultResolver};
 use snow::{Builder, HandshakeState, TransportState};
 
-/// Wire version byte; v1 was the plaintext AUTH frame and is never accepted here.
-pub const WIRE_VERSION: u8 = 0x02;
-/// Bound into every handshake so a v2 transcript cannot be reinterpreted by another protocol.
-pub const PROLOGUE_TAG: &[u8] = b"hylla.remote.v2\0";
+/// Wire version byte. v1 was the plaintext AUTH frame; v2 carried no mac1. Neither is accepted.
+pub const WIRE_VERSION: u8 = 0x03;
+/// Bound into every handshake so a v3 transcript cannot be reinterpreted by another protocol.
+pub const PROLOGUE_TAG: &[u8] = b"hylla.remote.v3\0";
+/// Trailing MAC on the first message, keyed by the desktop's public key: a responder drops a
+/// hello from anyone who never saw that key before spending a Diffie-Hellman on it (the
+/// WireGuard mac1 construction).
+pub const MAC1_LEN: usize = 16;
+/// Domain tag so a mac1 key can never equal any other BLAKE2s value this protocol computes.
+const MAC1_LABEL: &[u8] = b"hylla.remote.mac1\0";
 pub const PAIR_PATTERN: &str = "Noise_IKpsk1_25519_ChaChaPoly_BLAKE2s";
 pub const RESUME_PATTERN: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
 pub const KEY_LEN: usize = 32;
@@ -35,6 +42,8 @@ pub enum LinkError {
     UnsupportedVersion(u8),
     #[error("unknown handshake mode {0:#04x}")]
     UnknownMode(u8),
+    #[error("first message mac1 does not match this desktop's key")]
+    Mac1Mismatch,
     #[error("pairing hello received with no pairing offer open")]
     NoPairingOffer,
     #[error("device label is {len} bytes, limit {MAX_DEVICE_LABEL_BYTES}")]
@@ -113,7 +122,6 @@ impl StaticKeypair {
     /// that could disagree with it. Derivation is snow's X25519, never ours.
     pub fn from_private(private: [u8; KEY_LEN]) -> Result<Self, LinkError> {
         use snow::params::DHChoice;
-        use snow::resolvers::{CryptoResolver, DefaultResolver};
         let mut dh = DefaultResolver.resolve_dh(&DHChoice::Curve25519).ok_or(
             LinkError::KeyMaterialLength {
                 what: "curve25519 resolver",
@@ -207,10 +215,7 @@ impl Initiator {
         let n = state
             .write_message(payload, &mut buf)
             .map_err(LinkError::Handshake)?;
-        let mut wire = Vec::with_capacity(2 + n);
-        wire.push(WIRE_VERSION);
-        wire.push(mode as u8);
-        wire.extend_from_slice(&buf[..n]);
+        let wire = frame_hello(mode, desktop_public, &buf[..n])?;
         Ok((Self { state, mode }, wire))
     }
 
@@ -246,15 +251,43 @@ impl Responder {
         first_message: &[u8],
         pair_psk: Option<&[u8; PSK_LEN]>,
     ) -> Result<Self, LinkError> {
-        let [version, mode, noise @ ..] = first_message else {
+        Self::read_hello_with(
+            Box::new(DefaultResolver),
+            local,
+            path,
+            first_message,
+            pair_psk,
+        )
+    }
+
+    /// mac1 is checked before snow sees a byte, so a hello from anyone who does not hold the
+    /// desktop's public key costs no Diffie-Hellman.
+    fn read_hello_with(
+        resolver: BoxedCryptoResolver,
+        local: &StaticKeypair,
+        path: &[u8],
+        first_message: &[u8],
+        pair_psk: Option<&[u8; PSK_LEN]>,
+    ) -> Result<Self, LinkError> {
+        let [version, mode, rest @ ..] = first_message else {
             return Err(LinkError::Truncated);
         };
         if *version != WIRE_VERSION {
             return Err(LinkError::UnsupportedVersion(*version));
         }
         let mode = Mode::from_byte(*mode)?;
+        let covered_len = first_message
+            .len()
+            .checked_sub(MAC1_LEN)
+            .filter(|&n| n > 2)
+            .ok_or(LinkError::Truncated)?;
+        let (covered, mac) = first_message.split_at(covered_len);
+        if !constant_time_eq(mac, &mac1(local.public(), covered)?) {
+            return Err(LinkError::Mac1Mismatch);
+        }
+        let noise = &rest[..covered_len - 2];
         let prologue = prologue(mode, path);
-        let mut builder = Builder::new(params(mode.pattern())?)
+        let mut builder = Builder::with_resolver(params(mode.pattern())?, resolver)
             .local_private_key(&local.private)
             .and_then(|b| b.prologue(&prologue))
             .map_err(LinkError::Handshake)?;
@@ -424,16 +457,7 @@ const FINGERPRINT_BYTES: usize = 16;
 /// Human-comparable identity of a static public key, shown identically by desktop and phone.
 /// A tagged BLAKE2s digest, never the key itself; snow computes it.
 pub fn fingerprint(public: &[u8; KEY_LEN]) -> Result<String, LinkError> {
-    use snow::params::HashChoice;
-    use snow::resolvers::{CryptoResolver, DefaultResolver};
-    let mut hash =
-        DefaultResolver
-            .resolve_hash(&HashChoice::Blake2s)
-            .ok_or(LinkError::KeyMaterialLength {
-                what: "blake2s resolver",
-                len: 0,
-                expected: HASH_LEN,
-            })?;
+    let mut hash = blake2s()?;
     hash.input(FINGERPRINT_TAG);
     hash.input(public);
     let mut digest = [0u8; HASH_LEN];
@@ -450,6 +474,52 @@ pub fn fingerprint(public: &[u8; KEY_LEN]) -> Result<String, LinkError> {
         }
     }
     Ok(out)
+}
+
+/// The first message on the wire: `[version][mode] ‖ noise message 1 ‖ mac1`, mac1 covering
+/// everything before it. Public so an independent Noise implementation's message 1 can be framed
+/// for the differential test.
+pub fn frame_hello(
+    mode: Mode,
+    desktop_public: &[u8; KEY_LEN],
+    noise: &[u8],
+) -> Result<Vec<u8>, LinkError> {
+    let mut wire = Vec::with_capacity(2 + noise.len() + MAC1_LEN);
+    wire.push(WIRE_VERSION);
+    wire.push(mode as u8);
+    wire.extend_from_slice(noise);
+    let mac = mac1(desktop_public, &wire)?;
+    wire.extend_from_slice(&mac);
+    Ok(wire)
+}
+
+/// HMAC-BLAKE2s keyed by `BLAKE2s(label ‖ desktop public)`, truncated to [`MAC1_LEN`]. HMAC
+/// because it is the keyed construction snow exposes, so the MAC adds no primitive of our own.
+fn mac1(desktop_public: &[u8; KEY_LEN], covered: &[u8]) -> Result<[u8; MAC1_LEN], LinkError> {
+    let mut hash = blake2s()?;
+    hash.input(MAC1_LABEL);
+    hash.input(desktop_public);
+    let mut key = [0u8; HASH_LEN];
+    hash.result(&mut key);
+    let mut full = [0u8; HASH_LEN];
+    hash.hmac(&key, covered, &mut full);
+    fixed(&full[..MAC1_LEN], "mac1")
+}
+
+/// Branch-free over the bytes, so the refusal time does not reveal how much of a mac matched.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len()
+        && std::hint::black_box(a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y))) == 0
+}
+
+fn blake2s() -> Result<Box<dyn snow::types::Hash>, LinkError> {
+    DefaultResolver
+        .resolve_hash(&snow::params::HashChoice::Blake2s)
+        .ok_or(LinkError::KeyMaterialLength {
+            what: "blake2s resolver",
+            len: 0,
+            expected: HASH_LEN,
+        })
 }
 
 fn params(pattern: &str) -> Result<snow::params::NoiseParams, LinkError> {
@@ -497,6 +567,122 @@ mod tests {
             *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap();
         }
         out
+    }
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use snow::params::{CipherChoice, DHChoice, HashChoice};
+    use snow::resolvers::{CryptoResolver, DefaultResolver};
+    use snow::types::{Cipher, Dh, Hash, Random};
+
+    /// snow's own primitives, with every Diffie-Hellman counted.
+    struct CountingResolver(Arc<AtomicUsize>);
+
+    struct CountingDh {
+        inner: Box<dyn Dh>,
+        count: Arc<AtomicUsize>,
+    }
+
+    impl CryptoResolver for CountingResolver {
+        fn resolve_rng(&self) -> Option<Box<dyn Random>> {
+            DefaultResolver.resolve_rng()
+        }
+        fn resolve_dh(&self, choice: &DHChoice) -> Option<Box<dyn Dh>> {
+            let inner = DefaultResolver.resolve_dh(choice)?;
+            Some(Box::new(CountingDh {
+                inner,
+                count: self.0.clone(),
+            }))
+        }
+        fn resolve_hash(&self, choice: &HashChoice) -> Option<Box<dyn Hash>> {
+            DefaultResolver.resolve_hash(choice)
+        }
+        fn resolve_cipher(&self, choice: &CipherChoice) -> Option<Box<dyn Cipher>> {
+            DefaultResolver.resolve_cipher(choice)
+        }
+    }
+
+    impl Dh for CountingDh {
+        fn name(&self) -> &'static str {
+            self.inner.name()
+        }
+        fn pub_len(&self) -> usize {
+            self.inner.pub_len()
+        }
+        fn priv_len(&self) -> usize {
+            self.inner.priv_len()
+        }
+        fn set(&mut self, privkey: &[u8]) {
+            self.inner.set(privkey);
+        }
+        fn generate(&mut self, rng: &mut dyn Random) -> Result<(), snow::Error> {
+            self.inner.generate(rng)
+        }
+        fn pubkey(&self) -> &[u8] {
+            self.inner.pubkey()
+        }
+        fn privkey(&self) -> &[u8] {
+            self.inner.privkey()
+        }
+        fn dh(&self, pubkey: &[u8], out: &mut [u8]) -> Result<(), snow::Error> {
+            self.count.fetch_add(1, Ordering::SeqCst);
+            self.inner.dh(pubkey, out)
+        }
+    }
+
+    fn counted_read(
+        desktop: &StaticKeypair,
+        hello: &[u8],
+        psk: Option<&[u8; PSK_LEN]>,
+    ) -> (Result<Responder, LinkError>, usize) {
+        let count = Arc::new(AtomicUsize::new(0));
+        let read = Responder::read_hello_with(
+            Box::new(CountingResolver(count.clone())),
+            desktop,
+            b"/ws",
+            hello,
+            psk,
+        );
+        (read, count.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn a_hello_with_a_wrong_mac1_is_closed_before_any_dh_and_a_correct_one_proceeds() {
+        let phone = StaticKeypair::generate().unwrap();
+        let desktop = StaticKeypair::generate().unwrap();
+        let psk = [9u8; PSK_LEN];
+        let (_, pair) = Initiator::pair(&phone, desktop.public(), &psk, "p", b"/ws").unwrap();
+        let (_, resume) = Initiator::resume(&phone, desktop.public(), b"/ws").unwrap();
+
+        for (hello, offer) in [(&pair, Some(&psk)), (&resume, None)] {
+            let (genuine, dh) = counted_read(&desktop, hello, offer);
+            assert!(genuine.is_ok(), "{genuine:?}");
+            // IK message 1 costs the responder es and ss.
+            assert_eq!(dh, 2);
+
+            let mut flipped = hello.clone();
+            *flipped.last_mut().unwrap() ^= 0x01;
+            let (read, dh) = counted_read(&desktop, &flipped, offer);
+            assert!(matches!(read, Err(LinkError::Mac1Mismatch)), "{read:?}");
+            assert_eq!(dh, 0);
+
+            // A noise byte changed under an intact mac1: the mac covers the whole message.
+            let mut body = hello.clone();
+            body[5] ^= 0x01;
+            let (read, dh) = counted_read(&desktop, &body, offer);
+            assert!(matches!(read, Err(LinkError::Mac1Mismatch)), "{read:?}");
+            assert_eq!(dh, 0);
+
+            // Keyed to another desktop: a prober that never saw this desktop's key.
+            let other = StaticKeypair::generate().unwrap();
+            let noise = &hello[2..hello.len() - MAC1_LEN];
+            let mode = Mode::from_byte(hello[1]).unwrap();
+            let foreign = frame_hello(mode, other.public(), noise).unwrap();
+            let (read, dh) = counted_read(&desktop, &foreign, offer);
+            assert!(matches!(read, Err(LinkError::Mac1Mismatch)), "{read:?}");
+            assert_eq!(dh, 0);
+        }
     }
 
     #[test]

@@ -19,7 +19,9 @@ pub use pairing::{PairedDevice, Pairing, PairingError};
 pub use rpc::{COMMANDS_KEY, CONCURRENT_CALLS_KEY, OUTBOUND_FRAMES_KEY};
 pub use server::{
     declared_expiry_recheck, start_if_declared, RemoteError, RemoteServer, BIND_KEY,
-    EXPIRY_RECHECK_KEY, ORIGINS_KEY,
+    EXPIRY_RECHECK_KEY, HANDSHAKES_PER_SOURCE_KEY, HANDSHAKE_WINDOW_SECS_KEY,
+    KEYSTROKE_CHAFF_MAX_KEY, KEYSTROKE_CHAFF_MIN_KEY, KEYSTROKE_RECORD_KEY, KEYSTROKE_TICK_KEY,
+    ORIGINS_KEY, PENDING_HANDSHAKES_KEY, RECORD_BUCKETS_KEY,
 };
 
 /// A handle over no window, so a test serves real calls without a display.

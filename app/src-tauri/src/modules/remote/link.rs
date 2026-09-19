@@ -1,11 +1,17 @@
 //! An admitted connection: every app frame travels sealed, fragmented and
 //! reassembled by the record codec. The WebSocket close is a bare 1000; the
 //! real code and reason ride inside a sealed CLOSE record.
+//!
+//! While the phone is typing, output waits for the declared keystroke tick
+//! before it leaves, so the shell's echo cannot replay the rhythm the phone's
+//! paced input hid.
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures_util::SinkExt;
 use hylla_remote_link::handshake::Session;
-use hylla_remote_link::record::{Inbound, RecordCodec};
+use hylla_remote_link::pacing::{EchoPacer, KeystrokePolicy};
+use hylla_remote_link::record::{Inbound, RecordBuckets, RecordCodec};
+use tokio::time::Instant;
 
 use super::auth::AUTH_TIMEOUT;
 use super::server::MAX_WRITE_BUFFER;
@@ -30,27 +36,42 @@ pub(super) struct LinkDown;
 pub(super) struct SealedSocket {
     socket: WebSocket,
     codec: RecordCodec,
+    keystrokes: KeystrokePolicy,
+    echo: EchoPacer,
     saw_bare_close: bool,
 }
 
 impl SealedSocket {
     /// Both ends bound one reassembled frame by `MAX_WRITE_BUFFER`, so the
-    /// largest frame the desktop may send is also the largest it accepts.
-    pub(super) fn new(socket: WebSocket, session: Session) -> Self {
+    /// largest frame the desktop may send is also the largest it accepts;
+    /// `buckets` is the declared padding and `keystrokes` the declared pacing,
+    /// both of which ADMIT carries to the phone.
+    pub(super) fn new(
+        socket: WebSocket,
+        session: Session,
+        buckets: RecordBuckets,
+        keystrokes: KeystrokePolicy,
+    ) -> Self {
         Self {
             socket,
-            codec: RecordCodec::new(session, MAX_WRITE_BUFFER),
+            codec: RecordCodec::new(session, MAX_WRITE_BUFFER, buckets),
+            echo: EchoPacer::new(&keystrokes),
+            keystrokes,
             saw_bare_close: false,
         }
     }
 
     /// The first record after admission: tells the phone it was admitted and declares this
-    /// desktop's frame bound and admission timeout, sealed so no one between can alter them.
+    /// desktop's frame bound, record buckets, keystroke pacing and admission timeout, sealed so
+    /// no one between can alter them.
     pub(super) async fn admit(&mut self) -> Result<(), LinkDown> {
-        let record = self.codec.seal_admit(AUTH_TIMEOUT).map_err(|e| {
-            log::debug!("remote link: the admission did not seal: {e}");
-            LinkDown
-        })?;
+        let record = self
+            .codec
+            .seal_admit(AUTH_TIMEOUT, &self.keystrokes)
+            .map_err(|e| {
+                log::debug!("remote link: the admission did not seal: {e}");
+                LinkDown
+            })?;
         self.socket
             .send(Message::Binary(record.into()))
             .await
@@ -71,7 +92,10 @@ impl SealedSocket {
                 }
                 Some(Err(_)) | None => return Incoming::Gone,
             };
-            match self.codec.open(&record) {
+            let opened = self.codec.open(&record);
+            self.echo
+                .observe(self.codec.peer_in_burst(), Instant::now().into_std());
+            match opened {
                 Ok(None) => {}
                 Ok(Some(Inbound::Frame(frame))) => return Incoming::Frame(frame),
                 Ok(Some(Inbound::Close { .. })) => return Incoming::Closed,
@@ -83,9 +107,13 @@ impl SealedSocket {
         }
     }
 
+    /// While the phone types, waits for the next keystroke tick first: at most
+    /// one tick, and every frame ready on the same tick leaves on it.
     /// NOT cancel-safe for a frame of several records: a caller that cancels
     /// it must end the connection, as every caller does.
     pub(super) async fn send(&mut self, frame: &[u8]) -> Result<(), LinkDown> {
+        let release = self.echo.release_at(Instant::now().into_std());
+        tokio::time::sleep_until(Instant::from_std(release)).await;
         let records = self.codec.seal_frame(frame).map_err(|e| {
             log::debug!("remote link: a frame did not seal: {e}");
             LinkDown

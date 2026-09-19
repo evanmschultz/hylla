@@ -6,17 +6,20 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{header::ORIGIN, HeaderMap};
 use axum::response::Response;
 use axum::routing::{any, get};
 use axum::Router;
 use hylla_config::{Cascade, ConfigError};
+use hylla_remote_link::gate::{HandshakeGate, HandshakeLimits, HandshakePermit};
 use hylla_remote_link::handshake::{Mode, Responder, Session, KEY_LEN, MAX_NOISE_MESSAGE, PSK_LEN};
 use hylla_remote_link::link::{LinkFormatError, PairingLink, PairingSecret};
+use hylla_remote_link::pacing::{KeystrokePolicy, PolicyError};
+use hylla_remote_link::record::{BucketError, RecordBuckets};
 use tauri::{AppHandle, Runtime};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -25,7 +28,7 @@ use super::auth::{OriginAllowList, AUTH_TIMEOUT, CLOSE_REJECTED, REJECTED_REASON
 use super::link::SealedSocket;
 use super::link_store::{LinkStore, LinkStoreError, Offer};
 use super::pairing::{PairedDevice, Pairing, PairingError};
-use super::share::SessionLimits;
+use super::share::{positive, SessionLimits};
 use super::{pairing, rpc, terminal};
 use crate::modules::pty::fanout::{self, FanoutConfigError, FanoutLimits};
 
@@ -37,6 +40,30 @@ pub const ORIGINS_KEY: &str = "remote_terminal.origins";
 /// Longest wait between two pairing checks, and so the retry pace after a
 /// failed one. Required once a bind is declared.
 pub const EXPIRY_RECHECK_KEY: &str = "remote_terminal.expiry_recheck_secs";
+/// Handshakes in flight before admission, across every source; past it a new
+/// connection is refused before any Diffie-Hellman. Required once a bind is declared.
+pub const PENDING_HANDSHAKES_KEY: &str = "remote_terminal.pending_handshakes";
+/// Handshakes one source address may start per window. Required once a bind is declared.
+pub const HANDSHAKES_PER_SOURCE_KEY: &str = "remote_terminal.handshakes_per_source";
+/// The window, in seconds, `handshakes_per_source` counts over. Required once a bind is
+/// declared.
+pub const HANDSHAKE_WINDOW_SECS_KEY: &str = "remote_terminal.handshake_window_secs";
+/// Plaintext sizes every sealed record is padded to, strictly ascending; carried to the phone
+/// in ADMIT. Required once a bind is declared.
+pub const RECORD_BUCKETS_KEY: &str = "remote_terminal.record_buckets";
+/// Milliseconds between paced records while the phone types, and so the most a keystroke or
+/// its echo waits. Carried to the phone in ADMIT. Required once a bind is declared.
+pub const KEYSTROKE_TICK_KEY: &str = "remote_terminal.keystroke_tick_ms";
+/// Shortest chaff tail, in ms, after the phone's last real paced record. Required once a bind
+/// is declared.
+pub const KEYSTROKE_CHAFF_MIN_KEY: &str = "remote_terminal.keystroke_chaff_min_ms";
+/// Longest chaff tail, in ms; each tail is drawn uniformly between the two. Required once a
+/// bind is declared.
+pub const KEYSTROKE_CHAFF_MAX_KEY: &str = "remote_terminal.keystroke_chaff_max_ms";
+/// The one record size every paced record is padded to; one of `record_buckets`. A frame
+/// larger than it, less the 3-byte header, is bulk and leaves unpaced. Required once a bind is
+/// declared.
+pub const KEYSTROKE_RECORD_KEY: &str = "remote_terminal.keystroke_record_bytes";
 
 /// Backpressure for a phone that stops reading; axum's default is unbounded.
 /// Also the largest RPC frame, so no single frame can overrun it.
@@ -66,6 +93,11 @@ pub enum RemoteError {
         value: String,
         reason: &'static str,
     },
+    InvalidBuckets {
+        value: String,
+        source: BucketError,
+    },
+    InvalidKeystrokes(PolicyError),
     Fanout(FanoutConfigError),
 }
 
@@ -80,6 +112,8 @@ impl RemoteError {
             | Self::InvalidOrigin { .. }
             | Self::Undeclared { .. }
             | Self::InvalidLimit { .. }
+            | Self::InvalidBuckets { .. }
+            | Self::InvalidKeystrokes(_)
             | Self::Fanout(_) => false,
         }
     }
@@ -114,6 +148,14 @@ impl fmt::Display for RemoteError {
             Self::InvalidLimit { key, value, reason } => {
                 write!(f, "{key} = {value:?} is invalid: {reason}")
             }
+            Self::InvalidBuckets { value, source } => {
+                write!(f, "{RECORD_BUCKETS_KEY} = {value:?} is invalid: {source}")
+            }
+            Self::InvalidKeystrokes(source) => write!(
+                f,
+                "{KEYSTROKE_TICK_KEY}, {KEYSTROKE_CHAFF_MIN_KEY}, {KEYSTROKE_CHAFF_MAX_KEY} and \
+                 {KEYSTROKE_RECORD_KEY} do not declare a usable keystroke pacing: {source}"
+            ),
             Self::Fanout(e) => write!(f, "{e}"),
         }
     }
@@ -125,6 +167,8 @@ impl std::error::Error for RemoteError {
             Self::Config(e) => Some(e),
             Self::Bind { source, .. } => Some(source),
             Self::Fanout(e) => Some(e),
+            Self::InvalidBuckets { source, .. } => Some(source),
+            Self::InvalidKeystrokes(source) => Some(source),
             Self::InvalidBind { .. }
             | Self::InvalidOrigin { .. }
             | Self::Undeclared { .. }
@@ -207,6 +251,9 @@ pub(super) struct Shared {
     stopped: AtomicBool,
     origins: OriginAllowList,
     limits: SessionLimits,
+    gate: HandshakeGate,
+    buckets: RecordBuckets,
+    keystrokes: KeystrokePolicy,
     pub(super) rpc: Arc<rpc::Dispatcher>,
 }
 
@@ -215,6 +262,7 @@ impl fmt::Debug for Shared {
         f.debug_struct("Shared")
             .field("link", &"<redacted>")
             .field("origins", &self.origins)
+            .field("gate", &self.gate.limits())
             .field("rpc", &self.rpc)
             .finish_non_exhaustive()
     }
@@ -225,6 +273,9 @@ impl Shared {
         link: LinkStore,
         origins: OriginAllowList,
         limits: SessionLimits,
+        gate: HandshakeGate,
+        buckets: RecordBuckets,
+        keystrokes: KeystrokePolicy,
         rpc: Arc<rpc::Dispatcher>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -233,6 +284,9 @@ impl Shared {
             stopped: AtomicBool::new(false),
             origins,
             limits,
+            gate,
+            buckets,
+            keystrokes,
             rpc,
         })
     }
@@ -361,6 +415,9 @@ pub async fn start_if_declared<R: Runtime>(
             key: fanout::RING_BYTES_KEY,
         })?;
     let limits = SessionLimits::declared(cascade)?;
+    let gate = declared_gate(cascade)?;
+    let buckets = declared_buckets(cascade)?;
+    let keystrokes = declared_keystrokes(cascade, &buckets)?;
     let rpc = Arc::new(rpc::Dispatcher::declared(cascade, app)?);
 
     let listener = tokio::net::TcpListener::bind(requested)
@@ -382,15 +439,115 @@ pub async fn start_if_declared<R: Runtime>(
         origins.push(format!("http://{addr}"));
     }
 
-    let shared = Shared::new(link, OriginAllowList::new(origins), limits, rpc);
+    let shared = Shared::new(
+        link,
+        OriginAllowList::new(origins),
+        limits,
+        gate,
+        buckets,
+        keystrokes,
+        rpc,
+    );
     let router = router(shared.clone());
     let task = tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, router).await {
+        if let Err(e) = serve(listener, router).await {
             log::error!("remote terminal server stopped: {e}");
         }
     });
     log::info!("remote terminal listening on http://{addr}/ (Noise-sealed ws)");
     Ok(Some(RemoteServer { addr, task, shared }))
+}
+
+/// Serves with each connection's peer address, which the handshake gate
+/// charges per source.
+pub(super) async fn serve(
+    listener: tokio::net::TcpListener,
+    router: Router,
+) -> std::io::Result<()> {
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+}
+
+/// Every key is required once a bind is declared: an absent cap would be a
+/// compiled one.
+pub(super) fn declared_gate(cascade: &Cascade) -> Result<HandshakeGate, RemoteError> {
+    let window = positive(cascade, HANDSHAKE_WINDOW_SECS_KEY)?;
+    let window = u64::try_from(window).map_err(|_| RemoteError::InvalidLimit {
+        key: HANDSHAKE_WINDOW_SECS_KEY,
+        value: window.to_string(),
+        reason: "exceeds the largest duration",
+    })?;
+    Ok(HandshakeGate::new(HandshakeLimits {
+        pending: positive(cascade, PENDING_HANDSHAKES_KEY)?,
+        per_source: positive(cascade, HANDSHAKES_PER_SOURCE_KEY)?,
+        window: Duration::from_secs(window),
+    }))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Buckets {
+    One(usize),
+    Many(Vec<usize>),
+    Listed(String),
+}
+
+/// An array or one comma-separated string of decimal plaintext sizes; a single size arrives as
+/// an integer once the environment layer infers it.
+pub(super) fn declared_buckets(cascade: &Cascade) -> Result<RecordBuckets, RemoteError> {
+    let declared = cascade
+        .resolve_optional::<Buckets>(RECORD_BUCKETS_KEY)
+        .map_err(RemoteError::Config)?
+        .ok_or(RemoteError::Undeclared {
+            key: RECORD_BUCKETS_KEY,
+        })?
+        .value;
+    let (sizes, value) = match declared {
+        Buckets::One(size) => (vec![size], size.to_string()),
+        Buckets::Many(sizes) => {
+            let value = format!("{sizes:?}");
+            (sizes, value)
+        }
+        Buckets::Listed(text) => {
+            let sizes = text
+                .split(',')
+                .map(|entry| entry.trim().parse::<usize>())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| RemoteError::InvalidLimit {
+                    key: RECORD_BUCKETS_KEY,
+                    value: text.clone(),
+                    reason: "every entry must be a decimal byte count",
+                })?;
+            (sizes, text)
+        }
+    };
+    RecordBuckets::new(sizes).map_err(|source| RemoteError::InvalidBuckets { value, source })
+}
+
+/// Every key is required once a bind is declared: a missing one would be a compiled tick.
+pub(super) fn declared_keystrokes(
+    cascade: &Cascade,
+    buckets: &RecordBuckets,
+) -> Result<KeystrokePolicy, RemoteError> {
+    let millis = |key| {
+        let n = positive(cascade, key)?;
+        u64::try_from(n).map_err(|_| RemoteError::InvalidLimit {
+            key,
+            value: n.to_string(),
+            reason: "exceeds the largest duration",
+        })
+    };
+    KeystrokePolicy::from_millis(
+        millis(KEYSTROKE_TICK_KEY)?,
+        millis(KEYSTROKE_CHAFF_MIN_KEY)?,
+        millis(KEYSTROKE_CHAFF_MAX_KEY)?,
+        positive(cascade, KEYSTROKE_RECORD_KEY)?,
+        buckets,
+    )
+    .map_err(RemoteError::InvalidKeystrokes)
 }
 
 pub(super) fn router(shared: Arc<Shared>) -> Router {
@@ -463,11 +620,13 @@ fn declared_origins(cascade: &Cascade) -> Result<Vec<String>, RemoteError> {
 
 async fn ws_upgrade(
     State(shared): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
     upgrade(
         shared,
+        peer,
         &headers,
         ws,
         WS_PATH,
@@ -477,10 +636,12 @@ async fn ws_upgrade(
     )
 }
 
-/// The one admission path every endpoint takes: Origin, the Noise handshake
-/// and the uniform refusal, then `serve` over the sealed link.
+/// The one admission path every endpoint takes: the handshake gate, Origin,
+/// the Noise handshake and the uniform refusal, then `serve` over the sealed
+/// link.
 pub(super) fn upgrade<S, F>(
     shared: Arc<Shared>,
+    peer: SocketAddr,
     headers: &HeaderMap,
     ws: WebSocketUpgrade,
     path: &'static str,
@@ -490,20 +651,30 @@ where
     S: FnOnce(SealedSocket, Arc<Shared>, Revocation) -> F + Send + 'static,
     F: Future<Output = ()> + Send + 'static,
 {
+    // Taken before the upgrade completes, so a connection counts from the
+    // moment it can hold a socket.
+    let permit = shared
+        .gate
+        .enter(peer.ip(), Instant::now())
+        .map_err(|refusal| {
+            log::warn!("remote terminal refused a handshake from {peer}: {refusal}");
+        })
+        .ok();
     // Checked after the upgrade, never answered with an HTTP status, so a
-    // refused Origin looks identical to a refused handshake.
+    // refused Origin or gate looks identical to a refused handshake.
     let origin_allowed = shared.origins.allows(headers.get(ORIGIN));
     // One WebSocket message is one Noise message, so nothing larger is ever
     // legitimate, before admission or after.
     ws.max_write_buffer_size(MAX_WRITE_BUFFER)
         .max_message_size(MAX_NOISE_MESSAGE)
         .max_frame_size(MAX_NOISE_MESSAGE)
-        .on_upgrade(move |socket| admission(socket, shared, origin_allowed, path, serve))
+        .on_upgrade(move |socket| admission(socket, shared, permit, origin_allowed, path, serve))
 }
 
 async fn admission<S, F>(
     mut socket: WebSocket,
     shared: Arc<Shared>,
+    permit: Option<HandshakePermit>,
     origin_allowed: bool,
     path: &'static str,
     serve: S,
@@ -511,7 +682,7 @@ async fn admission<S, F>(
     S: FnOnce(SealedSocket, Arc<Shared>, Revocation) -> F,
     F: Future<Output = ()>,
 {
-    let admitted = if origin_allowed {
+    let admitted = if permit.is_some() && origin_allowed {
         tokio::time::timeout(AUTH_TIMEOUT, handshake(&mut socket, &shared, path))
             .await
             .ok()
@@ -519,6 +690,9 @@ async fn admission<S, F>(
     } else {
         None
     };
+    // The slot bounds unadmitted handshakes only: an admitted link, or one
+    // about to be told it was refused, no longer holds it.
+    drop(permit);
     let Some((session, epoch)) = admitted else {
         log::debug!("remote terminal refused a connection before admission");
         let close = Message::Close(Some(CloseFrame {
@@ -534,7 +708,7 @@ async fn admission<S, F>(
         device: *session.remote_static(),
         epoch,
     };
-    let mut link = SealedSocket::new(socket, session);
+    let mut link = SealedSocket::new(socket, session, shared.buckets.clone(), shared.keystrokes);
     // ADMIT is the phone's only proof it was admitted; a phone that cannot take it is gone.
     if link.admit().await.is_err() {
         log::debug!("remote terminal: an admitted phone could not be told so");
@@ -608,6 +782,19 @@ mod tests {
         ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
         ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
     ];
+    const GATE: [(&str, &str); 3] = [
+        ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8"),
+        ("HYLLA_REMOTE_TERMINAL__HANDSHAKES_PER_SOURCE", "64"),
+        ("HYLLA_REMOTE_TERMINAL__HANDSHAKE_WINDOW_SECS", "60"),
+    ];
+    const BUCKETS: (&str, &str) = ("HYLLA_REMOTE_TERMINAL__RECORD_BUCKETS", "64,256,1024,65519");
+    /// The record size last, so a test can swap it.
+    const PACING: [(&str, &str); 4] = [
+        ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_TICK_MS", "1"),
+        ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MIN_MS", "2"),
+        ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MAX_MS", "5"),
+        ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_RECORD_BYTES", "256"),
+    ];
 
     fn declared(extra: &[(&str, &str)]) -> Cascade {
         let mut cascade = Cascade::new();
@@ -634,12 +821,32 @@ mod tests {
 
     #[tokio::test]
     async fn a_declared_bind_without_the_session_bounds_is_refused_at_start() {
-        let no_fanout = refusal(&declared(&FILTERS)).await;
-        let no_filters = refusal(&declared(&FANOUT)).await;
+        let no_fanout = refusal(&declared(&[&FILTERS[..], &GATE[..]].concat())).await;
+        let no_filters = refusal(&declared(&[&FANOUT[..], &GATE[..]].concat())).await;
+        let no_gate = refusal(&declared(&[&FANOUT[..], &FILTERS[..], &GATE[1..]].concat())).await;
+        let zero_window = refusal(&declared(
+            &[
+                &FANOUT[..],
+                &FILTERS[..],
+                &GATE[..2],
+                &[("HYLLA_REMOTE_TERMINAL__HANDSHAKE_WINDOW_SECS", "0")],
+            ]
+            .concat(),
+        ))
+        .await;
+        assert_eq!(
+            (
+                no_gate.contains(PENDING_HANDSHAKES_KEY),
+                zero_window.contains(HANDSHAKE_WINDOW_SECS_KEY),
+            ),
+            (true, true),
+            "{no_gate}\n{zero_window}"
+        );
         let bad_selector = refusal(&declared(
             &[
                 &FANOUT[..],
                 &FILTERS[1..],
+                &GATE[..],
                 &[("HYLLA_REMOTE_TERMINAL__OSC_SELECTORS", "0,x")],
             ]
             .concat(),
@@ -649,6 +856,7 @@ mod tests {
             &[
                 &FANOUT[..],
                 &FILTERS[..2],
+                &GATE[..],
                 &[("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "0")],
             ]
             .concat(),
@@ -670,10 +878,151 @@ mod tests {
 
     async fn whole() -> Result<Option<testing::Served>, RemoteError> {
         testing::serve(
-            &declared(&[&FANOUT[..], &FILTERS[..]].concat()),
+            &declared(
+                &[
+                    &FANOUT[..],
+                    &FILTERS[..],
+                    &GATE[..],
+                    &[BUCKETS],
+                    &PACING[..],
+                ]
+                .concat(),
+            ),
             &super::super::mock_app_handle(),
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn record_buckets_are_required_once_a_bind_is_declared_and_refused_when_unusable() {
+        let with = |buckets: &[(&str, &str)]| {
+            declared(&[&FANOUT[..], &FILTERS[..], &GATE[..], &PACING[..], buckets].concat())
+        };
+        let absent = refusal(&with(&[])).await;
+        let not_decimal = refusal(&with(&[(BUCKETS.0, "64,x")])).await;
+        let descending = refusal(&with(&[(BUCKETS.0, "256,64")])).await;
+        let too_small_for_admit = refusal(&with(&[(BUCKETS.0, "48")])).await;
+        let single = refusal(&declared(
+            &[
+                &FANOUT[..],
+                &FILTERS[..],
+                &GATE[..],
+                &PACING[..3],
+                &[(BUCKETS.0, "4096"), (PACING[3].0, "4096")],
+            ]
+            .concat(),
+        ))
+        .await;
+        for refused in [&absent, &not_decimal, &descending, &too_small_for_admit] {
+            assert!(refused.contains(RECORD_BUCKETS_KEY), "{refused}");
+        }
+        assert!(absent.contains("is not"), "{absent}");
+        assert!(descending.contains("ascending"), "{descending}");
+        assert!(
+            too_small_for_admit.contains("ADMIT"),
+            "{too_small_for_admit}"
+        );
+        assert!(single.starts_with("started"), "{single}");
+    }
+
+    #[tokio::test]
+    async fn keystroke_pacing_is_required_once_a_bind_is_declared_and_refused_when_unusable() {
+        let base = [&FANOUT[..], &FILTERS[..], &GATE[..], &[BUCKETS]].concat();
+        let with = |pacing: &[(&str, &str)]| declared(&[&base[..], pacing].concat());
+        let no_tick = refusal(&with(&PACING[1..])).await;
+        let no_record = refusal(&with(&PACING[..3])).await;
+        let zero_tick = refusal(&with(&[&[(PACING[0].0, "0")], &PACING[1..]].concat())).await;
+        let inverted = refusal(&with(
+            &[
+                &PACING[..1],
+                &[(PACING[1].0, "9"), (PACING[2].0, "3")],
+                &PACING[3..],
+            ]
+            .concat(),
+        ))
+        .await;
+        let not_a_bucket = refusal(&with(&[&PACING[..3], &[(PACING[3].0, "255")]].concat())).await;
+        let whole = refusal(&with(&PACING)).await;
+        assert_eq!(
+            (
+                no_tick.contains(KEYSTROKE_TICK_KEY) && no_tick.contains("is not"),
+                no_record.contains(KEYSTROKE_RECORD_KEY),
+                zero_tick.contains(KEYSTROKE_TICK_KEY),
+                inverted.contains("exceeds its maximum"),
+                not_a_bucket.contains("not a declared record bucket"),
+                whole.starts_with("started"),
+            ),
+            (true, true, true, true, true, true),
+            "{no_tick}\n{no_record}\n{zero_tick}\n{inverted}\n{not_a_bucket}\n{whole}"
+        );
+    }
+
+    /// Each held socket has upgraded and sent nothing: an unadmitted handshake the desktop
+    /// is still waiting on.
+    #[tokio::test]
+    async fn the_n_plus_first_concurrent_unadmitted_handshake_is_refused_and_logged() {
+        super::super::log_capture::install();
+        let server = testing::serve(
+            &declared(
+                &[
+                    &FANOUT[..],
+                    &FILTERS[..],
+                    &[
+                        ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "2"),
+                        ("HYLLA_REMOTE_TERMINAL__HANDSHAKES_PER_SOURCE", "64"),
+                        ("HYLLA_REMOTE_TERMINAL__HANDSHAKE_WINDOW_SECS", "60"),
+                        BUCKETS,
+                    ],
+                    &PACING[..],
+                ]
+                .concat(),
+            ),
+            &super::super::mock_app_handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let addr = server.addr();
+        let link = testing::pairing_link(&server);
+        let _ = super::super::log_capture::take();
+
+        let hold = || async {
+            tokio_tungstenite::connect_async(format!("ws://{addr}{WS_PATH}"))
+                .await
+                .expect("the upgrade")
+                .0
+        };
+        let held = [hold().await, hold().await];
+        let asked = std::time::Instant::now();
+        let third = testing::answer_to_silence(addr, WS_PATH).await;
+        // Refused at once, not by the admission timeout a waiting handshake would hit.
+        let at_once = asked.elapsed() < AUTH_TIMEOUT;
+        let logged = super::super::log_capture::take()
+            .iter()
+            .filter(|l| l.starts_with("WARN") && l.contains("2 handshakes are already pending"))
+            .count();
+
+        // Ending the held handshakes frees their slots: the cap bounds, it does not wedge.
+        for mut ws in held {
+            ws.close(None).await.expect("the close is sent");
+            let drained = tokio::time::timeout(Duration::from_secs(15), async {
+                while let Some(Ok(_)) = futures_util::StreamExt::next(&mut ws).await {}
+            })
+            .await;
+            assert!(drained.is_ok(), "the desktop ended a held handshake");
+        }
+        let paired = testing::Phone::try_pair(
+            &link,
+            StaticKeypair::generate().expect("a phone key"),
+            WS_PATH,
+        )
+        .await
+        .map(drop);
+
+        assert_eq!(
+            (third, at_once, logged, paired),
+            (rejected(), true, 1, Ok(()))
+        );
     }
 
     fn rejected() -> Result<(), testing::Ended> {

@@ -290,6 +290,14 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
                 ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
                 ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
+                ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8"),
+                ("HYLLA_REMOTE_TERMINAL__HANDSHAKES_PER_SOURCE", "64"),
+                ("HYLLA_REMOTE_TERMINAL__HANDSHAKE_WINDOW_SECS", "60"),
+                ("HYLLA_REMOTE_TERMINAL__RECORD_BUCKETS", "64,256,1024,65519"),
+                ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_TICK_MS", "1"),
+                ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MIN_MS", "2"),
+                ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MAX_MS", "5"),
+                ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_RECORD_BYTES", "256"),
                 ("HYLLA_REMOTE_TERMINAL__COMMANDS", commands),
             ]
             .into_iter()

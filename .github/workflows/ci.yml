@@ -19,7 +19,8 @@
 # Tool versions are intentionally NOT pinned here: dtolnay/rust-toolchain@stable
 # tracks the current stable Rust, and taiki-e/install-action fetches the latest
 # cargo-nextest / cargo-llvm-cov. The foundation language servers ARE pinned,
-# with a WHY beside each, because their behaviour is what those tests assert.
+# with a WHY beside each, because their behaviour is what those tests assert,
+# and so is the tauri-suites nextest install, which the 72h rule caught.
 # Verified dependency pins live in
 # docs/DEPENDENCIES.md (owned by a separate research pass), not in this file.
 
@@ -225,6 +226,57 @@ jobs:
             # unlisted foundation test fails (regression).
             - name: Foundation known-red ratchet
               run: cargo run -p xtask -- foundation --locked
+
+    # The two Tauri crates are EXCLUDED from the workspace (root Cargo.toml), so
+    # the `test` job's `--workspace` never builds them: without this job hosted
+    # CI runs neither the desktop's remote-link server tests nor the phone's
+    # link client tests. The WHOLE app suite runs, not a `/remote/` filter: the
+    # dependency graph is built either way, so a filter saves only run time and
+    # leaves every other workspace-blind test (§2.1 `tauri-test`) unguarded.
+    # macOS: both shells target Apple WebKit, and Tauri needs no extra system
+    # packages there, where Linux needs webkit2gtk and friends.
+    tauri-suites:
+        name: tauri suites (mobile/src-tauri · app/src-tauri nextest)
+        runs-on: macos-latest
+        # Same cold-build ceiling reasoning as `test`: cache-on-failure makes
+        # only the first cold run pay it.
+        timeout-minutes: 90
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v5
+
+            - name: Install stable Rust toolchain
+              uses: dtolnay/rust-toolchain@stable
+
+            # Each excluded crate is its own workspace root with its own target/.
+            - name: Cache cargo build artifacts
+              uses: Swatinem/rust-cache@v2
+              with:
+                  key: tauri-suites
+                  workspaces: |
+                      mobile/src-tauri -> target
+                      app/src-tauri -> target
+                  cache-on-failure: true
+
+            # WHY pinned by commit to v2.87.13 (2026-09-15) and nextest 0.9.144
+            # (2026-09-10): the floating `v2` tag and nextest 0.9.145 were both
+            # younger than 72h when this job was written.
+            - name: Install cargo-nextest
+              uses: taiki-e/install-action@26e9283f268b880168bdbd2c545dfcd60ec2c6ab # v2.87.13
+              with:
+                  tool: cargo-nextest@0.9.144
+
+            - name: Build mobile test binaries
+              run: cargo nextest run --locked --manifest-path mobile/src-tauri/Cargo.toml --no-run
+
+            - name: Run mobile tests
+              run: cargo nextest run --locked --manifest-path mobile/src-tauri/Cargo.toml --no-fail-fast
+
+            - name: Build app test binaries
+              run: cargo nextest run --locked --manifest-path app/src-tauri/Cargo.toml --no-run
+
+            - name: Run app tests
+              run: cargo nextest run --locked --manifest-path app/src-tauri/Cargo.toml --no-fail-fast
 
     # Frontend static tier: both TypeScript projects (src + e2e) + the biome lint
     # over the linted directories. The src project is checked here because no

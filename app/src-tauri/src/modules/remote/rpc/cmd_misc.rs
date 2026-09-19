@@ -602,6 +602,32 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64".to_owned()),
                 ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256".to_owned()),
                 ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8".to_owned()),
+                ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8".to_owned()),
+                (
+                    "HYLLA_REMOTE_TERMINAL__HANDSHAKES_PER_SOURCE",
+                    "64".to_owned(),
+                ),
+                (
+                    "HYLLA_REMOTE_TERMINAL__HANDSHAKE_WINDOW_SECS",
+                    "60".to_owned(),
+                ),
+                (
+                    "HYLLA_REMOTE_TERMINAL__RECORD_BUCKETS",
+                    "64,256,1024,65519".to_owned(),
+                ),
+                ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_TICK_MS", "1".to_owned()),
+                (
+                    "HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MIN_MS",
+                    "2".to_owned(),
+                ),
+                (
+                    "HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MAX_MS",
+                    "5".to_owned(),
+                ),
+                (
+                    "HYLLA_REMOTE_TERMINAL__KEYSTROKE_RECORD_BYTES",
+                    "256".to_owned(),
+                ),
                 ("HYLLA_REMOTE_TERMINAL__COMMANDS", GROUP.join(",")),
             ]
             .into_iter()

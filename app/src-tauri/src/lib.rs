@@ -905,6 +905,14 @@ mod remote_host_tests {
                 ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
                 ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
                 ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
+                ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8"),
+                ("HYLLA_REMOTE_TERMINAL__HANDSHAKES_PER_SOURCE", "64"),
+                ("HYLLA_REMOTE_TERMINAL__HANDSHAKE_WINDOW_SECS", "60"),
+                ("HYLLA_REMOTE_TERMINAL__RECORD_BUCKETS", "64,256,1024,65519"),
+                ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_TICK_MS", "1"),
+                ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MIN_MS", "2"),
+                ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MAX_MS", "5"),
+                ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_RECORD_BYTES", "256"),
             ]
             .into_iter()
             .chain(recheck_secs.map(|v| (RECHECK_ENV, v)))
@@ -1486,6 +1494,14 @@ reply_hold_max = 64
 commands = ["pty_list_shells"]
 outbound_frames = 256
 concurrent_calls = 8
+pending_handshakes = 8
+handshakes_per_source = 64
+handshake_window_secs = 60
+record_buckets = [64, 256, 1024, 4096, 16384, 65519]
+keystroke_tick_ms = 20
+keystroke_chaff_min_ms = 1024
+keystroke_chaff_max_ms = 3072
+keystroke_record_bytes = 256
 "#;
 
     const BIND_ENV: &str = "HYLLA_REMOTE_TERMINAL__BIND";
@@ -1639,6 +1655,14 @@ concurrent_calls = 8
             remote::COMMANDS_KEY,
             remote::OUTBOUND_FRAMES_KEY,
             remote::CONCURRENT_CALLS_KEY,
+            remote::PENDING_HANDSHAKES_KEY,
+            remote::HANDSHAKES_PER_SOURCE_KEY,
+            remote::HANDSHAKE_WINDOW_SECS_KEY,
+            remote::RECORD_BUCKETS_KEY,
+            remote::KEYSTROKE_TICK_KEY,
+            remote::KEYSTROKE_CHAFF_MIN_KEY,
+            remote::KEYSTROKE_CHAFF_MAX_KEY,
+            remote::KEYSTROKE_RECORD_KEY,
         ]
         .into_iter()
         .filter(|key| declared.resolve_raw(key).is_err())
