@@ -18,9 +18,10 @@
 #
 # Tool versions are intentionally NOT pinned here: dtolnay/rust-toolchain@stable
 # tracks the current stable Rust, and taiki-e/install-action fetches the latest
-# cargo-nextest / cargo-llvm-cov. The foundation language servers ARE pinned,
-# with a WHY beside each, because their behaviour is what those tests assert,
-# and so is the tauri-suites nextest install, which the 72h rule caught.
+# cargo-nextest / cargo-llvm-cov. The language servers ARE pinned, in
+# .github/actions/language-servers with a WHY beside each, because their
+# behaviour is what those tests assert, and so is the tauri-suites nextest
+# install, which the 72h rule caught.
 # Verified dependency pins live in
 # docs/DEPENDENCIES.md (owned by a separate research pass), not in this file.
 
@@ -169,62 +170,11 @@ jobs:
               with:
                   tool: cargo-nextest
 
-            # Language servers the foundation fixture needs, installed with the
-            # commands the seeded declarations advertise
-            # (crates/hylla-settings/seed/lsp_servers.json), version-pinned.
-            # Pins follow the 72h rule: newest stable release older than 72h,
-            # release date recorded beside each.
-
-            # WHY: rust-analyzer is a toolchain component, so its version is the
-            # toolchain's — rust-toolchain.toml's `stable`, the same Rust every
-            # other step here builds with.
-            - name: Install rust-analyzer
-              run: rustup component add rust-analyzer
-
-            # WHY v7.0.0: newest setup-go release (2026-07-16).
-            # WHY go 1.27.1: newest Go (2026-08-28); gopls v0.23.0's go.mod
-            # requires go >= 1.26.0. cache off: no go.sum at the repo root.
-            - name: Install Go
-              uses: actions/setup-go@v7.0.0
-              with:
-                  go-version: "1.27.1"
-                  cache: false
-
-            # WHY v0.23.0: newest gopls release (proxy.golang.org, 2026-07-07).
-            - name: Install gopls
-              run: |
-                  go install golang.org/x/tools/gopls@v0.23.0
-                  echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-
-            # WHY v7.0.0: newest setup-node release (2026-07-14).
-            # WHY node 26.8.2: the version frontend-static already runs; one
-            # Node per workflow.
-            - name: Install Node
-              uses: actions/setup-node@v7.0.0
-              with:
-                  node-version: 26.8.2
-
-            # WHY typescript-language-server 6.0.0: newest release (npm,
-            # 2026-08-20; engines node >= 22.22.2).
-            # WHY typescript 6.0.3 (npm, 2026-04-16), not the newer 7.0.2
-            # (2026-07-08): the 7.x package ships no tsserver, which the
-            # language server drives; 6.0.3 is also what app/package.json pins.
-            - name: Install typescript-language-server
-              run: npm install -g typescript-language-server@6.0.0 typescript@6.0.3
-
-            # WHY setup-uv pinned by commit: the action publishes no floating
-            # major tag. v10.1.0 = newest release (2026-09-10).
-            # WHY uv 0.12.15: newest uv older than 72h (2026-09-15); 0.12.16
-            # and 0.12.17 landed 2026-09-18.
-            - name: Install uv
-              uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
-              with:
-                  version: "0.12.15"
-
-            # WHY basedpyright 1.40.1: newest release (PyPI, 2026-09-10); the
-            # seeded primary Python server, pyright being its fallback.
-            - name: Install basedpyright
-              run: uv tool install basedpyright==1.40.1
+            # BEFORE the entry point: a test that needs a server must run where
+            # the server is installed. Pins live in the action, shared with
+            # coverage.yml.
+            - name: Language servers
+              uses: ./.github/actions/language-servers
 
             # Build, run (foundation excluded), then the foundation known-red
             # ratchet, each its own banner in the log. The language servers are
@@ -240,8 +190,9 @@ jobs:
     # leaves every other workspace-blind test (§2.1 `tauri-test`) unguarded.
     # macOS: both shells target Apple WebKit, and Tauri needs no extra system
     # packages there, where Linux needs webkit2gtk and friends.
-    # PRs run it only when `changes` selects it (macOS minutes bill at a
-    # multiple); pushes to main always run it. A job skipped by `if:` reports
+    # PRs skip it only when `changes` finds EVERY changed path on a short list
+    # known not to affect it (macOS minutes bill at a multiple); pushes to main
+    # always run it. A job skipped by `if:` reports
     # success to a required check, so the condition runs the job unless the
     # selector said an explicit 'false' — a failed selector never skips it.
     tauri-suites:

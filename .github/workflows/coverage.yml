@@ -76,6 +76,11 @@ jobs:
               with:
                   tool: cargo-nextest,cargo-llvm-cov
 
+            # BEFORE the entry point: the workspace suite includes tests that
+            # spawn the declared language servers. Same pins as ci.yml.
+            - name: Language servers
+              uses: ./.github/actions/language-servers
+
             # Instrumented build + run, lcov report, then the floor — the same
             # commands `cargo xtask ci-job coverage` runs locally.
             - name: Checks

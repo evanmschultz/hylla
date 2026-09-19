@@ -31,18 +31,24 @@
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims (DL-167)
 //!   bench      --declaration <file> --run-dir <dir>: declared retrieval benchmark into a
 //!              fresh run directory (hashes, hardware, commit, raw TREC run, metrics)
-//!   ci-job     <job|all|changed|list>: exactly the checks a hosted CI job runs (ci_job.rs);
-//!              `changed` runs the jobs whose path filters match the change set
+//!   ci-job     <job|all|changed|pre-push|release-check|list>: exactly the checks a hosted CI
+//!              job runs (ci_job.rs); `changed` runs the jobs whose path filters match the change
+//!              set; `pre-push` runs them on a clean checkout of the pushed commit, adding the
+//!              Linux jobs in act for Linux-only changes; `release-check` runs every job, Linux
+//!              ones in act
 //!   install-hooks
-//!              core.hooksPath = .githooks, so `git push` runs `ci-job changed` first
+//!              core.hooksPath = .githooks, so `git push` runs `ci-job pre-push` first
 
+mod act;
 mod bench;
+mod case_guard;
 mod ci_job;
 mod doc_counts;
 mod doc_foundation;
 mod env_guard;
 mod foundation;
 mod owned_pins;
+mod prepush;
 mod reclaim;
 mod size;
 mod test_doubles_guard;
@@ -97,7 +103,7 @@ fn main() -> Result<()> {
                 "unknown xtask '{}'.\nusage: cargo xtask \
                  <ci|fmt|lint|test|coverage|doctests|size|env-guard|test-doubles-guard\
                  |doc-counts|doc-foundation|owned-pins|foundation [nextest args]|reclaim [--execute]\
-                 |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|list>\
+                 |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
                  |install-hooks>",
                 other.unwrap_or("<none>")
             );

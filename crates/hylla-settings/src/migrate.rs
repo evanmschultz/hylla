@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! TWENTY-FOUR versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! TWENTY-FIVE versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -37,7 +37,9 @@
 //! hint and ordered fallback servers on `lsp_servers`, plus `unit_kind_rules`,
 //! the per-language unit/container/graph-only declaration, v23
 //! `shipped_seed_rows`, the per-key record of shipped defaults ever seeded, v24
-//! `unit_language_rules`, the per-language `requires_server` declaration). Each
+//! `unit_language_rules`, the per-language `requires_server` declaration, v25
+//! moves the unedited shipped JavaScript/TSX/TypeScript server rows to
+//! `tsc --lsp --stdio`). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -52,7 +54,7 @@ use serde_json::Value as JsonValue;
 use crate::{SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 24;
+pub const SCHEMA_VERSION: i64 = 25;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -856,6 +858,30 @@ CREATE TABLE IF NOT EXISTS unit_language_rules (
 );
 "#;
 
+/// The v25 rewrite: the JavaScript/TSX/TypeScript `lsp_servers` rows still
+/// holding the prior shipped `typescript-language-server` declaration move to
+/// TypeScript 7's own server, `tsc --lsp --stdio`.
+///
+/// `typescript-language-server` drives `tsserver`, which TypeScript 7 no longer
+/// ships, so the prior default cannot start against a current install. The
+/// seed never rewrites a key it already wrote, so without this step every
+/// existing file keeps the dead default. The `WHERE` matches the prior shipped
+/// value byte for byte — command, args, hint, no fallbacks, no root markers — so
+/// a row the user edited in any column is left as the user left it; a removed
+/// row stays removed. `?1` is the stamp. Self-idempotent: a rewritten row no
+/// longer matches. FROZEN once shipped.
+const DDL_V25_TSC_LSP: &str = r#"
+UPDATE lsp_servers
+   SET command = 'tsc', args = '["--lsp","--stdio"]',
+       install_hint = 'npm install -g typescript@7', updated_at = ?1
+ WHERE language IN ('javascript', 'tsx', 'typescript')
+   AND command = 'typescript-language-server'
+   AND args = '["--stdio"]'
+   AND install_hint = 'npm install -g typescript-language-server typescript'
+   AND fallbacks = '[]'
+   AND root_markers IS NULL
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -1463,7 +1489,16 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(DDL_V24_UNIT_LANGUAGES).await?;
         }
-        // Unreachable while SCHEMA_VERSION == 24: every gap has a step above.
+        24 => {
+            // TABLE guard as on the `21` arm: a file without a registry has no
+            // prior default to rewrite. The v22 columns the `WHERE` reads exist
+            // wherever the table does, because the `21` arm adds them.
+            if table_exists(tx, "lsp_servers").await? {
+                tx.execute(DDL_V25_TSC_LSP, [Value::Text(util::now_rfc3339()?)])
+                    .await?;
+            }
+        }
+        // Unreachable while SCHEMA_VERSION == 25: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
@@ -4091,6 +4126,65 @@ mod tests {
             .expect("step transaction");
         apply_step(&tx, 21).await.expect("replayed v22 step");
         tx.commit().await.expect("commit");
+    }
+
+    /// THE ORACLE for the v25 step: a row still holding the prior shipped
+    /// `typescript-language-server` default moves to `tsc --lsp --stdio`, a row
+    /// edited in any one column keeps the user's bytes, and a replay changes
+    /// nothing further.
+    #[tokio::test]
+    async fn v25_moves_unedited_typescript_defaults_and_keeps_edits() {
+        let db = crate::SettingsDb::open_in_memory().await.expect("open");
+        let prior = |language: &str, hint: &str| {
+            format!(
+                "INSERT INTO lsp_servers \
+                 (language, command, args, root_markers, install_hint, fallbacks, updated_at) \
+                 VALUES ('{language}', 'typescript-language-server', '[\"--stdio\"]', NULL, \
+                 '{hint}', '[]', 'then');"
+            )
+        };
+        let shipped = "npm install -g typescript-language-server typescript";
+        db.conn()
+            .execute_batch(&format!(
+                "{}{}{}PRAGMA user_version = 24",
+                prior("typescript", shipped),
+                prior("javascript", shipped),
+                prior("tsx", "pnpm add -g typescript-language-server"),
+            ))
+            .await
+            .expect("stage a v24 file holding the prior defaults");
+
+        migrate(db.conn()).await.expect("migrate 24 -> 25");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let tsc = [crate::LspCandidate {
+            command: "tsc".into(),
+            args: vec!["--lsp".into(), "--stdio".into()],
+            install_hint: Some("npm install -g typescript@7".into()),
+        }];
+        for language in ["typescript", "javascript"] {
+            let decl = db.lsp_declaration(language).await.expect("decl");
+            assert_eq!(decl.candidates(), tsc, "{language}");
+        }
+        let edited = [crate::LspCandidate {
+            command: "typescript-language-server".into(),
+            args: vec!["--stdio".into()],
+            install_hint: Some("pnpm add -g typescript-language-server".into()),
+        }];
+        assert_eq!(
+            db.lsp_declaration("tsx").await.expect("tsx").candidates(),
+            edited,
+            "a user-edited row was overwritten"
+        );
+
+        let tx = begin_migration_tx(db.conn())
+            .await
+            .expect("step transaction");
+        apply_step(&tx, 24).await.expect("replayed v25 step");
+        tx.commit().await.expect("commit");
+        assert_eq!(
+            db.lsp_declaration("tsx").await.expect("tsx").candidates(),
+            edited
+        );
     }
 
     fn poisoned_stamp(version: i64) -> String {

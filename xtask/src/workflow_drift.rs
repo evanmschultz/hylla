@@ -4,6 +4,9 @@
 //! `cargo xtask ci-job <its name>` step, every registered entry point must have its job, and a
 //! path-filtered job must take its decision from the `changes` selector job — otherwise the local
 //! run and the hosted run test different things and a local green says nothing about CI.
+//! Setup — a step named as setup, or a repository-local composite action — must come before the
+//! entry point, a local action must not call xtask itself, and each job's `runs-on` must match its
+//! registered host, because that host decides which jobs act runs.
 //!
 //! The workspace carries no YAML parser, so this is a strict line parser for the block-style
 //! subset the workflows use. Anything it does not recognise is an error, never a guess.
@@ -23,11 +26,21 @@ const SETUP_PREFIXES: [&str; 3] = ["Install ", "Prepare ", "Free runner disk"];
 pub struct Step {
     pub name: Option<String>,
     pub run: Option<String>,
+    pub uses: Option<String>,
+}
+
+impl Step {
+    /// A repository-local action (`uses: ./…`): setup by rule, its body checked by
+    /// [`local_action_problems`].
+    fn local_action(&self) -> Option<&str> {
+        self.uses.as_deref().filter(|u| u.starts_with("./"))
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct Job {
     pub id: String,
+    pub runs_on: Option<String>,
     pub needs: Vec<String>,
     pub if_expr: Option<String>,
     pub body: String,
@@ -182,6 +195,7 @@ fn parse_job(id: &str, ls: &[Line<'_>]) -> Result<Job> {
                     .collect();
             }
             "if" => job.if_expr = Some(unquote(value)),
+            "runs-on" => job.runs_on = Some(unquote(value)),
             "steps" => job.steps = parse_steps(body)?,
             _ => {}
         }
@@ -244,6 +258,7 @@ fn parse_steps(ls: &[Line<'_>]) -> Result<Vec<Step>> {
                 step.run = Some(text.join("\n").trim().to_owned());
             }
             "run" => step.run = Some(unquote(value)),
+            "uses" => step.uses = Some(unquote(value)),
             _ => {}
         }
         i += 1 + body.len();
@@ -276,7 +291,7 @@ pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
     }
     let filtered: Vec<_> = JOBS
         .iter()
-        .filter(|j| j.workflow == file && matches!(j.filter, Filter::Paths { .. }))
+        .filter(|j| j.workflow == file && matches!(j.filter, Filter::SkipOnlyIf(_)))
         .collect();
 
     for job in &wf.jobs {
@@ -319,6 +334,39 @@ pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
                     job.id,
                     run.lines().next().unwrap_or(""),
                     job.id
+                ));
+            }
+        }
+        // Setup after the entry point would run after the checks it exists to serve: a language
+        // server installed after `ci-job test` is one the tests never had.
+        if let Some(at) = job.steps.iter().position(is_entry) {
+            for s in &job.steps[at + 1..] {
+                let setup = s.local_action().or_else(|| {
+                    s.run
+                        .as_ref()
+                        .and(s.name.as_deref())
+                        .filter(|n| SETUP_PREFIXES.iter().any(|p| n.starts_with(p)))
+                });
+                if let Some(what) = setup {
+                    out.push(format!(
+                        "{file}: job `{}` runs setup `{what}` after its entry point; setup \
+                         belongs before `{}`",
+                        job.id,
+                        entry.trim_end()
+                    ));
+                }
+            }
+        }
+        if let Some(j) = ci_job::job(&job.id).filter(|j| j.workflow == file) {
+            let want = match j.host {
+                ci_job::Host::MacOs => "macos-",
+                ci_job::Host::Any => "ubuntu-",
+            };
+            if !job.runs_on.as_deref().is_some_and(|r| r.starts_with(want)) {
+                out.push(format!(
+                    "{file}: job `{}` must run on `{want}*` (its registered host, which decides \
+                     whether act runs it), found {:?}",
+                    job.id, job.runs_on
                 ));
             }
         }
@@ -378,6 +426,28 @@ pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
     out
 }
 
+/// Problems with a repository-local composite action used as setup. `src` is its `action.yml`,
+/// `None` when absent. A check hidden in one would run outside every entry point.
+pub fn local_action_problems(file: &str, uses: &str, src: Option<&str>) -> Vec<String> {
+    let Some(src) = src else {
+        return vec![format!("{file}: `uses: {uses}` names no {uses}/action.yml")];
+    };
+    let mut out = Vec::new();
+    if !src.lines().any(|l| l.trim() == "using: composite") {
+        out.push(format!("{file}: `{uses}` is not a composite action"));
+    }
+    if src
+        .lines()
+        .any(|l| !l.trim_start().starts_with('#') && l.contains("xtask"))
+    {
+        out.push(format!(
+            "{file}: local action `{uses}` calls xtask; checks belong in a `cargo xtask ci-job` \
+             entry point, a local action only sets up"
+        ));
+    }
+    out
+}
+
 pub fn check(root: &Path) -> Result<()> {
     let mut all = Vec::new();
     for file in CHECKED_WORKFLOWS {
@@ -386,6 +456,21 @@ pub fn check(root: &Path) -> Result<()> {
             .with_context(|| format!("reading {}", path.display()))?;
         let wf = parse(&src).with_context(|| format!("parsing {file}"))?;
         all.extend(problems(file, &wf));
+        let mut seen = std::collections::BTreeSet::new();
+        for uses in wf
+            .jobs
+            .iter()
+            .flat_map(|j| &j.steps)
+            .filter_map(Step::local_action)
+        {
+            if seen.insert(uses) {
+                let dir = root.join(uses.trim_start_matches("./"));
+                let action = ["action.yml", "action.yaml"]
+                    .iter()
+                    .find_map(|n| std::fs::read_to_string(dir.join(n)).ok());
+                all.extend(local_action_problems(file, uses, action.as_deref()));
+            }
+        }
     }
     for j in JOBS {
         if !CHECKED_WORKFLOWS.contains(&j.workflow) {
@@ -536,6 +621,69 @@ mod tests {
         assert!(
             p.iter().any(|m| m.contains("job `coverage` must run")),
             "{p:?}"
+        );
+    }
+
+    #[test]
+    fn the_language_servers_action_precedes_every_suite_entry_point() {
+        for (file, job) in [(CI_WORKFLOW, "test"), (COVERAGE_WORKFLOW, "coverage")] {
+            let wf = parse(&real(file)).unwrap();
+            let j = wf.jobs.iter().find(|j| j.id == job).unwrap();
+            let entry = format!("cargo xtask ci-job {job}");
+            let at = |f: &dyn Fn(&Step) -> bool| j.steps.iter().position(f);
+            let servers = at(&|s| s.uses.as_deref() == Some("./.github/actions/language-servers"))
+                .unwrap_or_else(|| panic!("{file} {job}: no language-servers step"));
+            let checks = at(&|s| s.run.as_deref() == Some(entry.as_str())).unwrap();
+            assert!(servers < checks, "{file} {job}");
+        }
+    }
+
+    #[test]
+    fn setup_after_the_entry_point_is_red() {
+        let p = mutated(
+            CI_WORKFLOW,
+            "              run: cargo xtask ci-job test\n",
+            "              run: cargo xtask ci-job test\n\n            - name: Late servers\n              \
+             uses: ./.github/actions/language-servers\n\n            - name: Install late\n              \
+             run: echo hi\n",
+        );
+        for what in [
+            "setup `./.github/actions/language-servers`",
+            "setup `Install late`",
+        ] {
+            assert!(p.iter().any(|m| m.contains(what)), "{what}: {p:?}");
+        }
+    }
+
+    #[test]
+    fn a_job_on_the_wrong_runner_is_red() {
+        let p = mutated(
+            CI_WORKFLOW,
+            "        runs-on: macos-latest\n",
+            "        runs-on: ubuntu-latest\n",
+        );
+        assert!(
+            p.iter()
+                .any(|m| m.contains("`tauri-suites` must run on `macos-*`")),
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn a_local_action_that_checks_or_is_missing_is_red() {
+        let ok = "runs:\n    using: composite\n    steps:\n        - run: npm i -g x\n";
+        assert!(local_action_problems("f", "./a", Some(ok)).is_empty());
+        let sneaky = format!("{ok}        - run: cargo xtask foundation\n");
+        assert!(
+            local_action_problems("f", "./a", Some(&sneaky))
+                .iter()
+                .any(|m| m.contains("calls xtask"))
+        );
+        assert!(!local_action_problems("f", "./a", Some("runs:\n    using: node20\n")).is_empty());
+        assert!(
+            local_action_problems("f", "./a", None)
+                .iter()
+                .any(|m| m.contains("names no"))
         );
     }
 
