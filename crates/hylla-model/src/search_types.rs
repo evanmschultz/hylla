@@ -139,6 +139,155 @@ impl VectorSearchMode {
     }
 }
 
+/// Parameters the approximate (DiskANN) index is BUILT with.
+///
+/// Each one moves recall, size or both, and the index fixes them at creation:
+/// a query cannot widen `search_l` later. So every one is declared, none has a
+/// value here, and a store built under other values is rebuilt rather than
+/// served. The index engine parses its integer parameters as a signed 32-bit
+/// `int`, hence the `i32::MAX` ceiling; an `alpha` of `0` is the engine's own
+/// "unset" sentinel and would silently select its compiled default.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnnIndexParams {
+    search_l: std::num::NonZeroU32,
+    insert_l: std::num::NonZeroU32,
+    max_neighbors: std::num::NonZeroU32,
+    alpha: f64,
+    compress_neighbors: NeighborCompression,
+}
+
+/// Which [`AnnIndexParams`] field a declaration broke.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AnnIndexParamError {
+    /// An integer parameter above the index engine's signed 32-bit ceiling.
+    #[error("vector index parameter {param} exceeds {max}")]
+    AboveEngineCeiling {
+        /// Parameter name as the index DDL spells it.
+        param: &'static str,
+        /// The largest value the engine accepts.
+        max: u32,
+    },
+    /// `alpha` not finite, or not strictly positive.
+    #[error("vector index parameter alpha must be finite and > 0")]
+    AlphaNotPositive,
+}
+
+impl AnnIndexParams {
+    /// Largest integer parameter the index engine parses.
+    pub const ENGINE_INT_MAX: u32 = i32::MAX as u32;
+
+    /// Validates a declaration.
+    ///
+    /// # Errors
+    /// [`AnnIndexParamError::AboveEngineCeiling`] naming the first integer
+    /// above [`Self::ENGINE_INT_MAX`]; [`AnnIndexParamError::AlphaNotPositive`].
+    pub fn new(
+        search_l: std::num::NonZeroU32,
+        insert_l: std::num::NonZeroU32,
+        max_neighbors: std::num::NonZeroU32,
+        alpha: f64,
+        compress_neighbors: NeighborCompression,
+    ) -> Result<Self, AnnIndexParamError> {
+        for (param, value) in [
+            ("search_l", search_l),
+            ("insert_l", insert_l),
+            ("max_neighbors", max_neighbors),
+        ] {
+            if value.get() > Self::ENGINE_INT_MAX {
+                return Err(AnnIndexParamError::AboveEngineCeiling {
+                    param,
+                    max: Self::ENGINE_INT_MAX,
+                });
+            }
+        }
+        if !(alpha.is_finite() && alpha > 0.0) {
+            return Err(AnnIndexParamError::AlphaNotPositive);
+        }
+        Ok(Self {
+            search_l,
+            insert_l,
+            max_neighbors,
+            alpha,
+            compress_neighbors,
+        })
+    }
+
+    /// Candidate list size a search visits.
+    #[must_use]
+    pub const fn search_l(&self) -> std::num::NonZeroU32 {
+        self.search_l
+    }
+
+    /// Candidate list size an insert visits while linking a new vector.
+    #[must_use]
+    pub const fn insert_l(&self) -> std::num::NonZeroU32 {
+        self.insert_l
+    }
+
+    /// Out-degree cap of every graph node.
+    #[must_use]
+    pub const fn max_neighbors(&self) -> std::num::NonZeroU32 {
+        self.max_neighbors
+    }
+
+    /// Pruning factor applied when a node's neighbour list overflows.
+    #[must_use]
+    pub const fn alpha(&self) -> f64 {
+        self.alpha
+    }
+
+    /// Storage type of the neighbour vectors each node carries.
+    #[must_use]
+    pub const fn compress_neighbors(&self) -> NeighborCompression {
+        self.compress_neighbors
+    }
+}
+
+/// Storage type of the neighbour copies inside the ANN index. Smaller types
+/// shrink the index and coarsen the distances the graph walk compares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NeighborCompression {
+    /// Full 32-bit floats.
+    Float32,
+    /// IEEE half precision.
+    Float16,
+    /// bfloat16.
+    Floatb16,
+    /// 8-bit quantized.
+    Float8,
+    /// One bit per dimension; cosine metric only.
+    Float1bit,
+}
+
+impl NeighborCompression {
+    /// Every variant, in declaration order.
+    pub const ALL: [Self; 5] = [
+        Self::Float32,
+        Self::Float16,
+        Self::Floatb16,
+        Self::Float8,
+        Self::Float1bit,
+    ];
+
+    /// The index engine's spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Float32 => "float32",
+            Self::Float16 => "float16",
+            Self::Floatb16 => "floatb16",
+            Self::Float8 => "float8",
+            Self::Float1bit => "float1bit",
+        }
+    }
+
+    /// Exact inverse of [`Self::as_str`]; anything else is `None`.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.as_str() == value)
+    }
+}
+
 /// What a stored node vector was embedded from.
 ///
 /// A function-level unit holds both, a container only a summary, so one node
@@ -333,5 +482,49 @@ mod tests {
             serde_json::from_value::<VectorSearchMode>(json).unwrap(),
             declared
         );
+    }
+
+    #[test]
+    fn ann_index_params_refuse_what_the_engine_would_misread() {
+        let n = |v: u32| std::num::NonZeroU32::new(v).unwrap();
+        let ok = AnnIndexParams::new(n(200), n(70), n(64), 1.2, NeighborCompression::Float8)
+            .expect("valid");
+        assert_eq!(ok.search_l(), n(200));
+        assert_eq!(ok.compress_neighbors(), NeighborCompression::Float8);
+        let ceiling = AnnIndexParams::ENGINE_INT_MAX;
+        assert_eq!(
+            AnnIndexParams::new(
+                n(200),
+                n(ceiling + 1),
+                n(64),
+                1.2,
+                NeighborCompression::Float8
+            ),
+            Err(AnnIndexParamError::AboveEngineCeiling {
+                param: "insert_l",
+                max: ceiling
+            })
+        );
+        assert!(
+            AnnIndexParams::new(
+                n(ceiling),
+                n(ceiling),
+                n(ceiling),
+                1.2,
+                NeighborCompression::Float8
+            )
+            .is_ok()
+        );
+        for alpha in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                AnnIndexParams::new(n(1), n(1), n(1), alpha, NeighborCompression::Float8),
+                Err(AnnIndexParamError::AlphaNotPositive),
+                "{alpha}"
+            );
+        }
+        for c in NeighborCompression::ALL {
+            assert_eq!(NeighborCompression::parse(c.as_str()), Some(c));
+        }
+        assert_eq!(NeighborCompression::parse("Float8"), None);
     }
 }

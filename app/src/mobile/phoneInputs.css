@@ -22,6 +22,15 @@ select,
   font-size: max(16px, 1em) !important;
 }
 
+/*
+ * A zoomable page makes WebKit hold each tap for a possible double-tap zoom,
+ * and a held tap on a button can end without a click. `manipulation` on an
+ * ancestor keeps pan and pinch zoom and drops only the double-tap gesture.
+ */
+html {
+  touch-action: manipulation;
+}
+
 /* Floored on the scroller, not only the content, so gutter numbers keep the
  * same line box as the text they label. */
 .cm-editor .cm-scroller {

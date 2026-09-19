@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use hylla_model::node::{NodeCore, SLOT_ANCHOR_KIND};
+use hylla_model::unit_rules::declared_spelling;
 use hylla_model::{NodeId, UnitClass, UnitRuleError, UnitRules};
 use smol_str::SmolStr;
 use thiserror::Error;
@@ -154,28 +155,6 @@ fn builder_kind(kind: &str) -> Option<Eligibility> {
         }
         _ => None,
     }
-}
-
-/// The spelling the declaration uses for a stored parser kind. Ingest stores
-/// analysis sites as `code.<PascalFamily>` while the declaration uses the
-/// parser's snake_case family name, so a PascalCase kind is converted;
-/// grammar kinds are already snake_case and pass through unchanged.
-fn declared_spelling(kind: &str) -> String {
-    if !kind.starts_with(|c: char| c.is_ascii_uppercase()) {
-        return kind.to_string();
-    }
-    let mut out = String::with_capacity(kind.len() + 4);
-    for (i, c) in kind.chars().enumerate() {
-        if c.is_ascii_uppercase() {
-            if i > 0 {
-                out.push('_');
-            }
-            out.push(c.to_ascii_lowercase());
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// The eligibility policy read from the declared per-language unit rules.

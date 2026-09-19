@@ -22,6 +22,14 @@ export function viewportBox(
   };
 }
 
+/**
+ * True once `trackVisualViewport` owns the document root: the shell then ends
+ * at the keyboard's top edge, so nothing inside it needs to float onto it.
+ */
+export function shellPinnedToVisualViewport(): boolean {
+  return document.documentElement.dataset.keyboard !== undefined;
+}
+
 /** Pins `root` to the visual viewport via CSS vars; returns the unsubscribe. */
 export function trackVisualViewport(root: HTMLElement): () => void {
   const vv = window.visualViewport;

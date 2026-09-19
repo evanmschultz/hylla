@@ -145,6 +145,10 @@ const BATCH_TOKENS_KEYS: &str =
 const BATCH_ITEMS_KEYS: &str =
     "models.embed_content.max_batch_items or embeddings.batch.max_batch_items";
 
+/// Every keypath that may supply the aggregate byte bound.
+const BATCH_BYTES_KEYS: &str =
+    "models.embed_content.max_batch_bytes or embeddings.batch.max_batch_bytes";
+
 /// Narrows a resolved batch bound to the planner's [`NonZeroUsize`].
 ///
 /// Zero is unrepresentable downstream, and coercing it to `1` or to an unbounded
@@ -233,6 +237,11 @@ pub fn resolve_embedding_guard_deps(
         .as_ref()
         .map(|items| batch_bound(items.value, BATCH_ITEMS_KEYS))
         .transpose()?;
+    let bytes = entry
+        .max_batch_bytes
+        .as_ref()
+        .map(|bytes| batch_bound(bytes.value, BATCH_BYTES_KEYS))
+        .transpose()?;
     let guard = GuardConfig {
         max_input_tokens: usize::try_from(cap.value).map_err(|_| {
             ContentRuntimeError::TokenCountOverflow {
@@ -247,6 +256,7 @@ pub fn resolve_embedding_guard_deps(
         batch: BatchLimits {
             max_batch_tokens: batch_bound(tokens.value, BATCH_TOKENS_KEYS)?,
             max_batch_items: items,
+            max_batch_bytes: bytes,
         },
     };
     let declared = entry
@@ -595,12 +605,16 @@ connect_timeout_ms = 5000
     #[test]
     fn both_batch_bounds_come_from_the_model_declaration() {
         let (cascade, entry) = entry(&format!(
-            "{CAP}\n{TOK}\n{FB}\nmax_batch_tokens = 4096\nmax_batch_items = 7"
+            "{CAP}\n{TOK}\n{FB}\nmax_batch_tokens = 4096\nmax_batch_items = 7\nmax_batch_bytes = 5003"
         ));
         let (guard, _, _) = resolve_embedding_guard_deps(&cascade, &entry)
             .expect("a declared batch bound resolves");
         assert_eq!(guard.batch.max_batch_tokens.get(), 4096);
         assert_eq!(guard.batch.max_batch_items.map(NonZeroUsize::get), Some(7));
+        assert_eq!(
+            guard.batch.max_batch_bytes.map(NonZeroUsize::get),
+            Some(5003)
+        );
     }
 
     /// The definition arm: no per-model bound, and the shipped asset EDITED away
@@ -611,7 +625,8 @@ connect_timeout_ms = 5000
         assert_hermetic_env_unset();
         let edited = EMBED_BATCH_DEFAULTS_TOML
             .replace("max_batch_tokens = 300000", "max_batch_tokens = 111")
-            .replace("max_batch_items = 2048", "max_batch_items = 9");
+            .replace("max_batch_items = 2048", "max_batch_items = 9")
+            .replace("max_batch_bytes = 1200000", "max_batch_bytes = 13");
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(&edited).expect("valid definition toml"));
         cascade.push(
@@ -629,6 +644,7 @@ connect_timeout_ms = 5000
             .expect("the shipped definition answers an absent declaration");
         assert_eq!(guard.batch.max_batch_tokens.get(), 111);
         assert_eq!(guard.batch.max_batch_items.map(NonZeroUsize::get), Some(9));
+        assert_eq!(guard.batch.max_batch_bytes.map(NonZeroUsize::get), Some(13));
     }
 
     /// Neither layer present is LOUD: an unbounded request is never the answer,

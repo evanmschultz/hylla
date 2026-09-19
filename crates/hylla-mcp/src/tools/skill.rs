@@ -104,7 +104,10 @@ fn read_only_view_method(err: &SkillToolError) -> Option<&'static str> {
                     });
             let via_check = source
                 .downcast_ref::<hylla_checks::CheckError>()
-                .map(|hylla_checks::CheckError::Storage(storage)| storage);
+                .and_then(|check| match check {
+                    hylla_checks::CheckError::Storage(storage) => Some(storage),
+                    hylla_checks::CheckError::UnitScope(_) => None,
+                });
             via_join.or(via_check)?
         }
         // A check that resolved to no registry entry, a def/scope failure and a
@@ -599,10 +602,12 @@ const CI_SURFACE: &str = "ci";
 /// `run_skill_run` call; the pack is fixed now, further packs planned (the
 /// seam's justification). Carries the call's resolved read point alongside it
 /// because the checks themselves take no pin — [`CommittedOnlyReads`] applies
-/// it to their reads.
+/// it to their reads — and the server's declared units, which decide each
+/// pairing check's scope.
 struct Tier2CheckRegistry<'a>(
     &'a dyn hylla_storage::Storage,
     hylla_model::SnapshotPredicate,
+    Option<&'a hylla_checks::DeclaredUnits>,
 );
 
 impl hylla_skill::CheckRegistry for Tier2CheckRegistry<'_> {
@@ -629,9 +634,9 @@ impl hylla_skill::CheckRegistry for Tier2CheckRegistry<'_> {
         // authority funnel, so this is a defensive typed guard, not a hot path.
         //
         // The box carries a `String` this branch formats itself, so it cannot
-        // carry a storage refusal for `read_only_view_method` to recover — the
-        // one site of the three where nothing is owed. Box an error type here
-        // and that enumeration owes a fourth name.
+        // carry a storage refusal for `read_only_view_method` to recover. Box
+        // an error type that can carry one here and that enumeration owes its
+        // name.
         let artifact = match scope {
             Scope::Artifact(artifact) => artifact,
             other => {
@@ -663,16 +668,27 @@ impl hylla_skill::CheckRegistry for Tier2CheckRegistry<'_> {
                 .collect());
         }
 
-        let check: Box<dyn GraphCheck> = match name {
-            "tier2.resource-acquire-without-release" => Box::new(hylla_checks::ResourceLeakCheck),
-            "tier2.lock-acquire-without-release" => Box::new(hylla_checks::LockBalanceCheck),
-            "tier2.spawn-without-join" => Box::new(hylla_checks::SpawnHygieneCheck),
+        let declared: fn(hylla_checks::DeclaredUnits) -> Box<dyn GraphCheck> = match name {
+            "tier2.resource-acquire-without-release" => {
+                |u| Box::new(hylla_checks::ResourceLeakCheck::declared(u))
+            }
+            "tier2.lock-acquire-without-release" => {
+                |u| Box::new(hylla_checks::LockBalanceCheck::declared(u))
+            }
+            "tier2.spawn-without-join" => {
+                |u| Box::new(hylla_checks::SpawnHygieneCheck::declared(u))
+            }
             other => {
                 return Err(hylla_skill::CheckRunError::UnknownCheck {
                     name: other.to_string(),
                 });
             }
         };
+        let units = self.2.ok_or_else(|| hylla_skill::CheckRunError::Failed {
+            name: name.to_string(),
+            source: Box::new(crate::PairingUnitsNotConfigured),
+        })?;
+        let check = declared(units.clone());
 
         // Run the check at the call's pin: the checks issue HEAD queries, so the
         // view supplies the read point and storage decides the band (§14.1).
@@ -999,7 +1015,7 @@ impl HyllaServer {
         // unknown/blank check name is fail-loud (`CheckRunError`), never a silent
         // skip (FORK-B); findings are token-bounded + truncation reported by
         // `run_skill_with_checks`.
-        let checks = Tier2CheckRegistry(self.storage(), bounded.at);
+        let checks = Tier2CheckRegistry(self.storage(), bounded.at, self.pairing_units());
         let result = hylla_skill::run_skill_with_checks(
             &source,
             &scopes,
@@ -2623,7 +2639,8 @@ mod tests {
             scopes.register(skill_def.scope_key.clone(), scope.clone());
 
             let refusing = RefusingReads(method);
-            let registry = Tier2CheckRegistry(&refusing, pin);
+            let units = crate::testing::pairing_units();
+            let registry = Tier2CheckRegistry(&refusing, pin, Some(&units));
             let source = StorageSource(&storage);
             let err: SkillToolError = hylla_skill::run_skill_with_checks(
                 &source,
@@ -2681,8 +2698,9 @@ mod tests {
     /// GUARD: a box carrying a BARE [`StorageError`] is deliberately NOT
     /// recovered.
     ///
-    /// No `run_check` site can mint that shape — the three boxes carry a
-    /// `String`, a `hylla_deps::JoinError` and a `hylla_checks::CheckError` —
+    /// No `run_check` site can mint that shape — the boxes carry a `String`, a
+    /// `hylla_deps::JoinError`, a `hylla_checks::CheckError` and a
+    /// [`crate::PairingUnitsNotConfigured`] —
     /// so an arm for it would be unreachable from every production path and no
     /// test could red it. Reddens the day the enumeration grows that arm back.
     #[test]
@@ -2706,7 +2724,8 @@ mod tests {
 
         let refusing = RefusingReads("apply");
         let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
-        let registry = Tier2CheckRegistry(&refusing, pin);
+        let units = crate::testing::pairing_units();
+        let registry = Tier2CheckRegistry(&refusing, pin, Some(&units));
 
         let err = registry
             .run_check("tier2.resource-acquire-without-release", &Scope::Corpus)
@@ -3738,6 +3757,7 @@ mod tests {
         let reg = Tier2CheckRegistry(
             server.storage(),
             hylla_model::SnapshotPredicate::at(working),
+            server.pairing_units(),
         );
         reg.run_check(
             "tier2.resource-acquire-without-release",
@@ -4321,6 +4341,7 @@ version = "1.0.0"
         let reg = Tier2CheckRegistry(
             &storage,
             hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap()),
+            None,
         );
 
         let err = reg
@@ -4331,5 +4352,43 @@ version = "1.0.0"
             err,
             hylla_skill::CheckRunError::UnknownCheck { name } if name == "tier2.does-not-exist"
         ));
+    }
+
+    /// A pairing check on a server with no unit-rule declaration refuses by
+    /// name rather than guessing a scope; the refusal fires for every pairing
+    /// check, and the join check, which needs no units, still runs.
+    #[tokio::test]
+    async fn tier2_registry_without_declared_units_refuses_pairing_checks() {
+        use hylla_skill::CheckRegistry;
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let reg = Tier2CheckRegistry(
+            &storage,
+            hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap()),
+            None,
+        );
+
+        for name in [
+            "tier2.resource-acquire-without-release",
+            "tier2.lock-acquire-without-release",
+            "tier2.spawn-without-join",
+        ] {
+            let err = reg
+                .run_check(name, &Scope::Artifact(artifact()))
+                .await
+                .expect_err("no declared units: the pairing check must refuse");
+            let hylla_skill::CheckRunError::Failed { source, .. } = &err else {
+                panic!("{name}: expected Failed, got {err:?}");
+            };
+            assert!(
+                source
+                    .downcast_ref::<crate::PairingUnitsNotConfigured>()
+                    .is_some(),
+                "{name}: {source}"
+            );
+        }
+        reg.run_check(CI_WORKFLOW_EXPOSURE_CHECK, &Scope::Artifact(artifact()))
+            .await
+            .expect("the join check takes no units");
     }
 }

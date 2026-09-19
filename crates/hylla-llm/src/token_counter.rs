@@ -113,6 +113,44 @@ mod tests {
         assert!(c.count("tokenization tokenization") > n);
     }
 
+    /// Reference encodings published in OpenAI's cookbook notebook
+    /// `examples/How_to_count_tokens_with_tiktoken.ipynb` (`compare_encodings`
+    /// output, `cl100k_base` rows): a long word, a code-like expression with
+    /// whitespace, and multi-byte non-Latin text. Token IDS are asserted, not only
+    /// counts, so a different BPE that happens to agree on length still fails.
+    #[test]
+    fn cl100k_matches_published_tiktoken_reference_encodings() {
+        let c = TokenCounter::resolve(CL100K_BASE).expect("cl100k is wired");
+        let cases: [(&str, &[u32]); 3] = [
+            (
+                "antidisestablishmentarianism",
+                &[519, 85342, 34500, 479, 8997, 2191],
+            ),
+            ("2 + 2 = 4", &[17, 489, 220, 17, 284, 220, 19]),
+            (
+                "お誕生日おめでとう",
+                &[33334, 45918, 243, 21990, 9080, 33334, 62004, 16556, 78699],
+            ),
+        ];
+        for (text, ids) in cases {
+            assert_eq!(c.bpe.encode_ordinary(text), ids, "{text}");
+            assert_eq!(c.count(text), ids.len(), "{text}");
+        }
+    }
+
+    /// The local count is the true cl100k count, and it is NOT what the provider's
+    /// per-request cap measures: that figure is UTF-8 bytes / 4. On this prose the
+    /// two diverge by the same ~17% FD-B3 measured, which is why the batch planner
+    /// carries a separate byte bound instead of inflating this count.
+    #[test]
+    fn cl100k_count_of_prose_sits_below_the_providers_byte_estimate() {
+        let c = TokenCounter::resolve(CL100K_BASE).expect("cl100k is wired");
+        let prose = "Alterations of the architecture of cerebral white matter in the developing human brain can affect cortical development and result in functional disabilities.";
+        let tokens = c.count(prose);
+        let estimate = prose.len().div_ceil(4);
+        assert!(estimate > tokens, "tokens={tokens} estimate={estimate}");
+    }
+
     #[test]
     fn unknown_tokenizer_name_is_a_loud_typed_error() {
         let err = TokenCounter::resolve("bogus-encoding").unwrap_err();

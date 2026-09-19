@@ -29,7 +29,8 @@ use std::num::NonZeroU32;
 use async_trait::async_trait;
 use hylla_model::node::EmbeddingEligibility;
 use hylla_model::{
-    EmbeddingFacet, Locator, NodeCore, NodeId, Scope, SearchHit, Snapshot, VectorSearchMode,
+    AnnIndexParams, EmbeddingFacet, Locator, NodeCore, NodeId, Scope, SearchHit, Snapshot,
+    VectorSearchMode,
 };
 use hylla_storage::{
     EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, StorageError, VectorIndex,
@@ -38,7 +39,7 @@ use libsql::{Row, Transaction, TransactionBehavior, Value};
 
 use crate::search::parse_node_id;
 use crate::{
-    LibsqlError, LibsqlStorage,
+    LibsqlError, LibsqlStorage, VectorIndexDeclaration,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
     scope_columns,
 };
@@ -73,12 +74,49 @@ fn vector_schema_sql(dim: NonZeroU32) -> String {
 CREATE TABLE IF NOT EXISTS node_embeddings (
 {columns}
 );
-
-CREATE INDEX IF NOT EXISTS node_embeddings_vec_idx
-    ON node_embeddings (libsql_vector_idx(embedding));
 "#,
         columns = faceted_columns_sql(dim)
     )
+}
+
+/// Name of the ANN index; `vector_top_k` addresses it by this string.
+const ANN_INDEX: &str = "node_embeddings_vec_idx";
+
+/// The ANN index DDL for a declaration, byte-identical to what `sqlite_master`
+/// stores for it, so a stored index built under other parameters is detected
+/// by comparing text.
+///
+/// `metric=cosine` is spelled out because both search paths score with
+/// `vector_distance_cos`; an index walking another metric would rank
+/// differently from the distances reported for its hits. Every value renders
+/// from a typed number or a closed enum, so no caller text reaches the DDL.
+fn ann_index_sql(params: &AnnIndexParams) -> String {
+    format!(
+        "CREATE INDEX {ANN_INDEX} ON node_embeddings (libsql_vector_idx(embedding, \
+         'metric=cosine', 'search_l={}', 'insert_l={}', 'max_neighbors={}', 'alpha={}', \
+         'compress_neighbors={}'))",
+        params.search_l(),
+        params.insert_l(),
+        params.max_neighbors(),
+        params.alpha(),
+        params.compress_neighbors().as_str(),
+    )
+}
+
+/// The stored DDL of the ANN index, or `None` when there is none. Takes a
+/// connection so a table rebuild can read it inside its own transaction and
+/// restore exactly the index the dropped table carried.
+async fn stored_ann_index_sql(conn: &libsql::Connection) -> Result<Option<String>, LibsqlError> {
+    let mut rows = conn
+        .query(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
+            [ANN_INDEX],
+        )
+        .await?;
+    match rows.next().await? {
+        Some(row) => Ok(Some(row.get(0)?)),
+        None => Ok(None),
+    }
 }
 
 /// Column list + key of the faceted table, shared by the fresh create and the
@@ -341,7 +379,48 @@ impl LibsqlStorage {
         // table at ITS width between our absent pre-check and here, our
         // `CREATE TABLE IF NOT EXISTS` silently no-opped — verify the width we
         // actually ended up sharing and fail loud on drift.
-        self.verify_on_disk_width(configured).await
+        self.verify_on_disk_width(configured).await?;
+        self.converge_ann_index().await
+    }
+
+    /// Brings the ANN index to this handle's declaration.
+    ///
+    /// Exact drops an existing index, because libsql would otherwise keep
+    /// maintaining it on every embedding write for no reader. Approximate
+    /// builds the declared index over every stored vector, and replaces one
+    /// built under other parameters rather than serve it. Undeclared leaves
+    /// the corpus as found. Probe and change share one `IMMEDIATE`
+    /// transaction, so a racing handle sees the finished index.
+    async fn converge_ann_index(&self) -> Result<(), LibsqlError> {
+        let Some(declared) = self.vector_index() else {
+            return Ok(());
+        };
+        let wanted = match declared {
+            VectorIndexDeclaration::Exact => None,
+            VectorIndexDeclaration::Approximate(params) => Some(ann_index_sql(&params)),
+        };
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let stored = stored_ann_index_sql(&tx).await?;
+        if stored == wanted {
+            tx.rollback().await?;
+            return Ok(());
+        }
+        if stored.is_some() {
+            tx.execute(&format!("DROP INDEX {ANN_INDEX}"), ()).await?;
+        }
+        if let Some(ddl) = wanted {
+            tx.execute(&ddl, ()).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Whether the ANN index exists, for the approximate search guard.
+    async fn ann_index_present(&self) -> Result<bool, LibsqlError> {
+        Ok(stored_ann_index_sql(&self.conn).await?.is_some())
     }
 
     /// Re-reads the ACTUAL on-disk `embedding` width and fails loud if it
@@ -418,8 +497,9 @@ impl LibsqlStorage {
     /// migrated table (silent embedding loss) or a stranded `_wg6` scratch table
     /// (retries failing `table exists`). NOTE: plain `execute_batch` autocommits
     /// per statement (no atomicity) — never sufficient here. The `DROP TABLE`
-    /// cascades the old ANN index (and its DiskANN shadow tables); the index is
-    /// re-created on the migrated table — a live probe (`vector::tests`)
+    /// cascades the old ANN index (and its DiskANN shadow tables); an index the
+    /// table carried is re-created from its own stored DDL, so its declared
+    /// parameters survive the rebuild — a live probe (`vector::tests`)
     /// confirmed libsql survives this DDL sequence inside a transaction.
     ///
     /// BACKFILL SNAPSHOT = `committed(1)` (band 1, open at HEAD): a truthful
@@ -525,6 +605,7 @@ impl LibsqlStorage {
         let backfill = Snapshot::committed(1)
             .expect("committed band 1 never overflows i64")
             .value();
+        let ann_index = stored_ann_index_sql(&tx).await?;
         // Rebuild statement-by-statement on the SAME txn (all-or-nothing at
         // `commit`). `dim`/`backfill` render as integer literals (both non-caller
         // values), so no injection surface. A live probe (`vector::tests`) confirms
@@ -561,12 +642,9 @@ impl LibsqlStorage {
             (),
         )
         .await?;
-        tx.execute(
-            "CREATE INDEX IF NOT EXISTS node_embeddings_vec_idx
-                 ON node_embeddings (libsql_vector_idx(embedding))",
-            (),
-        )
-        .await?;
+        if let Some(ddl) = ann_index {
+            tx.execute(&ddl, ()).await?;
+        }
         // Commit atomically: a crash before this point rolls back to the pre-WG6
         // table (zero embedding loss, no stranded `_wg6` scratch table).
         tx.commit().await?;
@@ -633,6 +711,7 @@ impl LibsqlStorage {
             }
         }
 
+        let ann_index = stored_ann_index_sql(&tx).await?;
         tx.execute(
             &format!(
                 "CREATE TABLE node_embeddings_faceted (\n{}\n)",
@@ -657,12 +736,9 @@ impl LibsqlStorage {
             (),
         )
         .await?;
-        tx.execute(
-            "CREATE INDEX IF NOT EXISTS node_embeddings_vec_idx
-                 ON node_embeddings (libsql_vector_idx(embedding))",
-            (),
-        )
-        .await?;
+        if let Some(ddl) = ann_index {
+            tx.execute(&ddl, ()).await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -1302,6 +1378,9 @@ impl LibsqlStorage {
             .vector_query_parts(embedding, scope)
             .await
             .map_err(StorageError::from)?;
+        if !self.ann_index_present().await.map_err(StorageError::from)? {
+            return Err(LibsqlError::VectorIndexAbsent.into());
+        }
 
         // `vector_top_k` takes no filter, so HEAD and scope filter its output
         // after the declared candidate budget is spent.
@@ -1325,7 +1404,7 @@ impl LibsqlStorage {
                     vector_distance_cos(n.embedding, vector(?1)) AS distance,
                     n.facet, n.scope_kind, n.artifact_id, n.branch,
                     {NODE_PROJECTION}
-             FROM vector_top_k('node_embeddings_vec_idx', vector(?1), ?2) AS v
+             FROM vector_top_k('{ANN_INDEX}', vector(?1), ?2) AS v
              JOIN node_embeddings n ON n.rowid = v.rowid
              LEFT JOIN nodes m
                ON m.scope_kind = n.scope_kind AND m.artifact_id = n.artifact_id
@@ -2583,7 +2662,7 @@ mod tests {
     /// fewer than `k`, with no error — and every hit says it is approximate.
     #[tokio::test]
     async fn approximate_top_k_under_returns_past_search_l() {
-        let storage = store().await;
+        let storage = approximate_store(200).await;
         let (query, _) = seed_ranked_arc(&storage).await;
 
         let hits = storage
@@ -2626,6 +2705,232 @@ mod tests {
             default.iter().all(|h| h.approximate == Some(false)),
             "an exact hit did not state it is exact"
         );
+    }
+
+    /// Every `sqlite_master` object the ANN index owns: the index row itself
+    /// and the DiskANN shadow table plus its helper index.
+    async fn ann_objects(storage: &LibsqlStorage) -> Vec<String> {
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT name FROM sqlite_master
+                 WHERE name LIKE 'node_embeddings_vec_idx%' ORDER BY name",
+                (),
+            )
+            .await
+            .expect("read sqlite_master");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("next row") {
+            out.push(row.get::<String>(0).expect("name"));
+        }
+        out
+    }
+
+    /// An exact-mode store pays for no ANN index: no index row, no shadow.
+    #[tokio::test]
+    async fn exact_declaration_builds_no_ann_index() {
+        let storage = store().await;
+        let (query, brute_force) = seed_ranked_arc(&storage).await;
+        assert_eq!(ann_objects(&storage).await, Vec::<String>::new());
+        let hits = storage
+            .top_k(&query, NonZeroU32::new(ARC_K as u32).expect("k > 0"), None)
+            .await
+            .expect("exact top_k needs no index");
+        let got: Vec<NodeId> = hits.into_iter().map(|h| h.id).collect();
+        assert_eq!(got, brute_force);
+    }
+
+    fn ann_params(search_l: u32) -> AnnIndexParams {
+        let n = |v: u32| NonZeroU32::new(v).expect("> 0");
+        AnnIndexParams::new(
+            n(search_l),
+            n(70),
+            n(24),
+            1.2,
+            hylla_model::NeighborCompression::Float32,
+        )
+        .expect("valid index parameters")
+    }
+
+    /// A schema-ready store at [`TEST_DIM`] declaring the ANN index.
+    async fn approximate_store(search_l: u32) -> LibsqlStorage {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("dim > 0"))
+            .expect("configure_embedding_dim");
+        storage
+            .configure_vector_index(VectorIndexDeclaration::Approximate(ann_params(search_l)))
+            .expect("declare index");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+    }
+
+    async fn stored_index(storage: &LibsqlStorage) -> Option<String> {
+        stored_ann_index_sql(&storage.conn)
+            .await
+            .expect("read index ddl")
+    }
+
+    /// The declared parameters are the ones the index is built with, read
+    /// back from `sqlite_master` rather than from the renderer.
+    #[tokio::test]
+    async fn approximate_index_ddl_carries_the_declared_parameters() {
+        let storage = approximate_store(37).await;
+        let ddl = stored_index(&storage).await.expect("index built");
+        assert_eq!(ddl, ann_index_sql(&ann_params(37)));
+        for param in [
+            "'metric=cosine'",
+            "'search_l=37'",
+            "'insert_l=70'",
+            "'max_neighbors=24'",
+            "'alpha=1.2'",
+            "'compress_neighbors=float32'",
+        ] {
+            assert!(ddl.contains(param), "{param} missing from {ddl}");
+        }
+        assert_eq!(
+            ann_objects(&storage).await,
+            vec![
+                "node_embeddings_vec_idx".to_string(),
+                "node_embeddings_vec_idx_shadow".to_string(),
+                "node_embeddings_vec_idx_shadow_idx".to_string(),
+            ]
+        );
+    }
+
+    /// The declared `search_l` reaches the search: on one fixture and one
+    /// candidate budget, a small list stops well short of `k` and a list
+    /// wider than the corpus returns the brute-force answer.
+    #[tokio::test]
+    async fn declared_search_l_changes_approximate_results() {
+        let k = NonZeroU32::new(ARC_K as u32).expect("k > 0");
+        let narrow = approximate_store(8).await;
+        let (query, brute_force) = seed_ranked_arc(&narrow).await;
+        let narrow_hits = narrow
+            .top_k_in(&query, k, None, approximate(ARC_ROWS))
+            .await
+            .expect("narrow search");
+
+        let wide = approximate_store(2 * ARC_ROWS as u32).await;
+        seed_ranked_arc(&wide).await;
+        let wide_hits = wide
+            .top_k_in(&query, k, None, approximate(ARC_ROWS))
+            .await
+            .expect("wide search");
+
+        // The walk's output stops near, not exactly at, `search_l`.
+        assert!(
+            narrow_hits.len() < ARC_K / 4,
+            "search_l=8 must stop far short of k={ARC_K}; got {}",
+            narrow_hits.len()
+        );
+        let wide_ids: Vec<NodeId> = wide_hits.into_iter().map(|h| h.id).collect();
+        assert_eq!(
+            wide_ids, brute_force,
+            "a list wider than the corpus is exact"
+        );
+    }
+
+    /// An approximate query against a corpus with no index is refused by
+    /// type, never answered by an exact scan or an opaque driver error.
+    #[tokio::test]
+    async fn approximate_search_without_an_index_fails_loud() {
+        let storage = store().await;
+        let (query, _) = seed_ranked_arc(&storage).await;
+        let err = storage
+            .top_k_in(
+                &query,
+                NonZeroU32::new(5).expect("k > 0"),
+                None,
+                approximate(ARC_ROWS),
+            )
+            .await
+            .expect_err("no index, no approximate answer");
+        let StorageError::Backend(cause) = err else {
+            panic!("expected a backend-wrapped cause, got {err:?}");
+        };
+        assert!(
+            matches!(
+                cause.downcast_ref::<LibsqlError>(),
+                Some(LibsqlError::VectorIndexAbsent)
+            ),
+            "got {cause:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_different_index_declaration_is_refused() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_vector_index(VectorIndexDeclaration::Exact)
+            .expect("first");
+        storage
+            .configure_vector_index(VectorIndexDeclaration::Exact)
+            .expect("same again is idempotent");
+        let err = storage
+            .configure_vector_index(VectorIndexDeclaration::Approximate(ann_params(10)))
+            .expect_err("different");
+        assert!(matches!(err, LibsqlError::VectorIndexReconfigured { .. }));
+    }
+
+    /// One on-disk corpus reopened under each declaration in turn: exact drops
+    /// the index, approximate builds it over the stored vectors, changed
+    /// parameters rebuild it, and an undeclared handle leaves it untouched.
+    #[tokio::test]
+    async fn reopening_under_another_declaration_converges_the_index() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("corpus.db");
+        let open = |declared: Option<VectorIndexDeclaration>| {
+            let path = path.clone();
+            async move {
+                let storage = LibsqlStorage::open_local(&path).await.expect("open");
+                storage
+                    .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("> 0"))
+                    .expect("dim");
+                if let Some(declared) = declared {
+                    storage.configure_vector_index(declared).expect("declare");
+                }
+                storage.ensure_schema().await.expect("ensure_schema");
+                storage
+            }
+        };
+        let k = NonZeroU32::new(10).expect("k > 0");
+
+        let exact = open(Some(VectorIndexDeclaration::Exact)).await;
+        let (query, brute_force) = seed_ranked_arc(&exact).await;
+        assert_eq!(stored_index(&exact).await, None);
+        drop(exact);
+
+        let wide = VectorIndexDeclaration::Approximate(ann_params(2 * ARC_ROWS as u32));
+        let built = open(Some(wide)).await;
+        assert_eq!(
+            stored_index(&built).await,
+            Some(ann_index_sql(&ann_params(2 * ARC_ROWS as u32)))
+        );
+        let hits = built
+            .top_k_in(&query, k, None, approximate(ARC_ROWS))
+            .await
+            .expect("index built over the vectors already stored");
+        let ids: Vec<NodeId> = hits.into_iter().map(|h| h.id).collect();
+        assert_eq!(ids, brute_force[..10].to_vec());
+        drop(built);
+
+        let rebuilt = open(Some(VectorIndexDeclaration::Approximate(ann_params(50)))).await;
+        assert_eq!(
+            stored_index(&rebuilt).await,
+            Some(ann_index_sql(&ann_params(50)))
+        );
+        drop(rebuilt);
+
+        let undeclared = open(None).await;
+        assert_eq!(
+            stored_index(&undeclared).await,
+            Some(ann_index_sql(&ann_params(50)))
+        );
+        drop(undeclared);
+
+        let back_to_exact = open(Some(VectorIndexDeclaration::Exact)).await;
+        assert_eq!(ann_objects(&back_to_exact).await, Vec::<String>::new());
     }
 
     fn approximate(candidates: usize) -> VectorSearchMode {
@@ -5885,7 +6190,7 @@ mod tests {
     /// Approximate (ANN) vector hits carry the same projection as exact ones.
     #[tokio::test]
     async fn approximate_vector_hits_carry_the_node_kind_name_and_veracity() {
-        let storage = store().await;
+        let storage = approximate_store(50).await;
         let (left, _right) = seed_projection_pair(&storage).await;
         let k = NonZeroU32::new(8).expect("8");
         let mode = VectorSearchMode::Approximate {
@@ -5919,7 +6224,7 @@ mod tests {
     /// it from the result.
     #[tokio::test]
     async fn an_open_vector_without_an_open_node_row_fails_loud_in_both_modes() {
-        let storage = store().await;
+        let storage = approximate_store(50).await;
         storage
             .conn
             .execute(

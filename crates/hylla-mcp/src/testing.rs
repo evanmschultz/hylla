@@ -19,6 +19,7 @@ pub(crate) fn one_request_limits() -> BatchLimits {
     BatchLimits {
         max_batch_tokens: NonZeroUsize::new(usize::MAX).expect("non-zero"),
         max_batch_items: None,
+        max_batch_bytes: None,
     }
 }
 
@@ -104,6 +105,15 @@ pub(crate) fn eligibility_policy() -> hylla_enrich::DeclaredEligibilityPolicy {
     let rules = UnitRules::new("fixture", pairs).expect("fixture kinds are distinct");
     hylla_enrich::DeclaredEligibilityPolicy::new([rules], |_| Some("fixture"))
         .expect("one language")
+}
+
+/// The pairing declaration for hand-built fixtures: every node routes to
+/// language `fixture`, whose tier-2 sites sit under a `function_item` unit.
+pub(crate) fn pairing_units() -> hylla_checks::DeclaredUnits {
+    use hylla_model::{UnitClass, UnitRules};
+    let rules = UnitRules::new("fixture", [("function_item".to_string(), UnitClass::Unit)])
+        .expect("fixture kinds are distinct");
+    hylla_checks::DeclaredUnits::new([rules], |_| Some("fixture")).expect("one language")
 }
 
 #[cfg(test)]
