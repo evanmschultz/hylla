@@ -146,7 +146,8 @@ async fn configured_pipeline_persists_vectors_and_reports_completed_counts() {
     )
     .expect("validated embedding runtime");
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-        .with_content_embedding(runtime);
+        .with_content_embedding(runtime)
+        .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = fixture_repo();
     let artifact = ArtifactRef::new("example/configured", "main").expect("artifact");
 
@@ -221,7 +222,8 @@ async fn runtime_storage_dimension_mismatch_rejects_before_provider_or_candidate
     )
     .expect("runtime itself is valid");
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-        .with_content_embedding(runtime);
+        .with_content_embedding(runtime)
+        .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = fixture_repo();
     let artifact = ArtifactRef::new("example/dimension-mismatch", "main").expect("artifact");
 
@@ -276,7 +278,8 @@ async fn split_fallback_defers_after_clean_reconcile_without_candidate_artifact_
     )
     .expect("split runtime is valid");
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-        .with_content_embedding(runtime);
+        .with_content_embedding(runtime)
+        .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = fixture_repo();
     let artifact = ArtifactRef::new("example/split-deferred", "main").expect("artifact");
 
@@ -333,7 +336,8 @@ async fn provider_failure_returns_typed_error_after_clean_reconcile_without_cand
     )
     .expect("configured failing runtime is valid");
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-        .with_content_embedding(runtime);
+        .with_content_embedding(runtime)
+        .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = fixture_repo();
     let artifact = ArtifactRef::new("example/provider-failure", "main").expect("artifact");
 

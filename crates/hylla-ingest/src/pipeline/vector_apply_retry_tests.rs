@@ -141,7 +141,8 @@ async fn applied_checkpoint_retry_finalizes_without_provider_or_temporal_drift()
     .expect("validated embedding runtime");
     let (blobs, _blob_dir) = blob_store();
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-        .with_content_embedding(runtime);
+        .with_content_embedding(runtime)
+        .with_embedding_units(crate::testing::shipped_embedding_units());
     let repo = repo_with_answer(42);
     let artifact = ArtifactRef::new("example/checkpoint-retry", "main").expect("artifact");
     let scope = Scope::Artifact(artifact.clone());

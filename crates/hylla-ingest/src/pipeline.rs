@@ -47,8 +47,8 @@ use crate::builder::{CrossFileOutput, link_imports, link_references};
 use crate::cancel::CancelToken;
 use crate::embedding::{
     ContentEmbeddingRuntime, EmbeddingCapability, EmbeddingLowerError, EmbeddingPlan,
-    EmbeddingPlanError, EmbeddingResolveError, eligible_content_count, lower_content_outcomes,
-    plan_content_embeddings, resolve_embedding_inputs,
+    EmbeddingPlanError, EmbeddingResolveError, EmbeddingUnits, eligible_content_count,
+    lower_content_outcomes, plan_content_embeddings, resolve_embedding_inputs,
 };
 use crate::lsp::detect::{self as lsp_detect, LanguageServerMissing, LanguageServers};
 use crate::parser::{FileFacts, FileLinkage, FileParser};
@@ -531,6 +531,7 @@ where
     parser: Arc<FileParser>,
     content_embedding: Option<ContentEmbeddingRuntime>,
     language_servers: LanguageServers,
+    embedding_units: EmbeddingUnits,
     #[cfg(test)]
     stop_after_candidate_apply_once: AtomicBool,
 }
@@ -565,9 +566,20 @@ where
             parser: Arc::new(FileParser::new()),
             content_embedding: None,
             language_servers: LanguageServers::default(),
+            embedding_units: EmbeddingUnits::default(),
             #[cfg(test)]
             stop_after_candidate_apply_once: AtomicBool::new(false),
         }
+    }
+
+    /// The caller's per-language unit declaration. With content embedding
+    /// enabled, only parser nodes whose kind it declares `unit` get a content
+    /// vector, and a parser kind it does not classify fails the ingest before
+    /// any provider call; without this call nothing is declared.
+    #[must_use]
+    pub fn with_embedding_units(mut self, units: EmbeddingUnits) -> Self {
+        self.embedding_units = units;
+        self
     }
 
     /// The caller's server declarations. Every walked language declared here
@@ -1267,6 +1279,7 @@ where
                         dim: runtime.dimension(),
                     },
                     &cs.scope,
+                    &self.embedding_units,
                     &cs.nodes,
                 )
                 .map_err(|source| IngestError::EmbeddingAfterReconcile {
@@ -2040,7 +2053,9 @@ mod tests {
         storage: LibsqlStorage,
         blobs: FsBlobStore,
     ) -> IngestPipeline<LibsqlStorage, PdfiumDocLoader, FsBlobStore> {
-        pipeline(storage, blobs).with_content_embedding(crate::testing::content_embedding_runtime())
+        pipeline(storage, blobs)
+            .with_content_embedding(crate::testing::content_embedding_runtime())
+            .with_embedding_units(crate::testing::shipped_embedding_units())
     }
 
     /// Store matching the shared fixture declaration's width.
@@ -2208,7 +2223,8 @@ mod tests {
         .expect("validated runtime");
         let (blobs, blob_dir) = blob_store();
         let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs)
-            .with_content_embedding(runtime);
+            .with_content_embedding(runtime)
+            .with_embedding_units(crate::testing::shipped_embedding_units());
 
         let error = pipeline
             .ingest_with_publication(&root, artifact.clone(), candidate, Some(mapping))
@@ -2977,6 +2993,7 @@ mod tests {
         let (declared_blobs, _db) = blob_store();
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, declared_blobs)
             .with_content_embedding(runtime)
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
             .expect("declared ingest publishes");

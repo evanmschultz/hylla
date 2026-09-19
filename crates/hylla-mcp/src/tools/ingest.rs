@@ -38,8 +38,8 @@ use futures::stream::BoxStream;
 use hylla_blob_fs::FsBlobStore;
 use hylla_doc::{DocLoadError, PdfiumDocLoader};
 use hylla_ingest::{
-    IngestError, IngestPipeline, LanguageServerMissing, LanguageServers, ServerCandidate,
-    SkipReason, SkippedFile,
+    EmbeddingUnits, EmbeddingUnitsError, IngestError, IngestPipeline, LanguageServerMissing,
+    LanguageServers, ServerCandidate, SkipReason, SkippedFile,
 };
 use hylla_model::release::{ReleaseStamp, SemverParseError, Version};
 use hylla_model::{
@@ -117,6 +117,32 @@ pub(crate) enum IngestToolError {
     /// The declared language servers could not be read from settings.db.
     #[error("read the declared language servers ingest detects: {0}")]
     LanguageServerDeclarations(#[source] hylla_settings::SettingsError),
+    /// The per-language unit declaration deciding what is embedded could not
+    /// be read from settings.db.
+    #[error("read the declared per-language embedding units: {0}")]
+    UnitDeclarations(#[source] UnitDeclarationError),
+}
+
+/// Why the per-language unit declaration could not be handed to ingest.
+#[derive(Debug, thiserror::Error)]
+pub enum UnitDeclarationError {
+    /// The settings read failed.
+    #[error(transparent)]
+    Settings(#[from] hylla_settings::SettingsError),
+    /// The rows name one language twice.
+    #[error(transparent)]
+    Units(#[from] EmbeddingUnitsError),
+}
+
+/// Every language's unit declaration in settings.db, as the ingest crate's own
+/// type, so each host that runs an ingest embeds by the rows the user holds.
+///
+/// # Errors
+/// The settings read failed, or its rows name one language twice.
+pub async fn declared_embedding_units(
+    settings: &hylla_settings::SettingsDb,
+) -> Result<EmbeddingUnits, UnitDeclarationError> {
+    Ok(EmbeddingUnits::new(settings.unit_rules_all().await?)?)
 }
 
 /// Every server declaration in settings.db, in declared candidate order, plus
@@ -587,6 +613,9 @@ impl From<&hylla_ingest::report::EmbeddingOmission> for IneligibleOmissionDto {
                 hylla_ingest::report::EmbeddingOmissionReason::Bookkeeping => "bookkeeping",
                 hylla_ingest::report::EmbeddingOmissionReason::NoContent => "no_content",
                 hylla_ingest::report::EmbeddingOmissionReason::NonUtf8Source => "non_utf8_source",
+                hylla_ingest::report::EmbeddingOmissionReason::DeclaredNotUnit => {
+                    "declared_not_unit"
+                }
             },
         }
     }
@@ -764,8 +793,17 @@ impl HyllaServer {
                 .map_err(IngestToolError::LanguageServerDeclarations)?,
             None => LanguageServers::default(),
         };
+        // Without settings.db nothing is declared, so any parser node an
+        // embedding ingest meets refuses rather than being guessed a unit.
+        let embedding_units = match &self.settings {
+            Some(settings) => declared_embedding_units(settings)
+                .await
+                .map_err(IngestToolError::UnitDeclarations)?,
+            None => EmbeddingUnits::default(),
+        };
         let mut pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(adapter, doc_loader, blobs)
-            .with_language_servers(language_servers);
+            .with_language_servers(language_servers)
+            .with_embedding_units(embedding_units);
         // Withholding the embedder is what makes `structural` structural; the
         // pipeline still fail-louds on eligible content rather than publishing
         // it vector-less.

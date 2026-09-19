@@ -64,6 +64,7 @@ fn pipeline(
 ) -> IngestPipeline<LibsqlStorage, PdfiumDocLoader, FsBlobStore> {
     IngestPipeline::new(storage, None, blobs)
         .with_content_embedding(testing::content_embedding_runtime())
+        .with_embedding_units(testing::shipped_embedding_units())
 }
 
 fn blob_store() -> (FsBlobStore, TempDir) {

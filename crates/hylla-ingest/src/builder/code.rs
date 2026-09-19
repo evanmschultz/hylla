@@ -709,12 +709,16 @@ fn decl_node(
     }
 }
 
+/// Kind of the stub this builder mints for an import target; it shares the
+/// `code.` prefix with parser kinds but no parser emits it.
+pub(crate) const IMPORT_TARGET_KIND: &str = "code.ImportTarget";
+
 fn import_target_node(id: &NodeId, scope: &Scope, target: &str, version: Snapshot) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
             scope: scope.clone(),
-            kind: "code.ImportTarget".into(),
+            kind: IMPORT_TARGET_KIND.into(),
             name: target.into(),
             locator: None,
             content: None,

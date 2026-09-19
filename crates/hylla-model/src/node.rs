@@ -206,6 +206,11 @@ pub enum EmbeddingIneligibleReason {
     /// would be a confident falsehood; the omission is a decode failure and is
     /// reported as one.
     NonUtf8Source,
+    /// The node's language declares its parser kind a container or graph-only,
+    /// so its raw content never becomes a content vector however much text it
+    /// holds. Decided by the per-language declaration, never by
+    /// [`NodeCore::embedding_eligibility`], which reads structure alone.
+    DeclaredNotUnit,
 }
 
 /// The per-item validation contract for anything a `ChangeSet` can carry.
