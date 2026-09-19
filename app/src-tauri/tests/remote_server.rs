@@ -8,16 +8,18 @@ use std::time::{Duration, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
 use hylla_config::{Cascade, Layer};
-use hylla_remote_link::client::{ClientConfig, SealedClient};
+use hylla_remote_link::client::SealedClient;
 use hylla_remote_link::handshake::{Initiator, StaticKeypair};
 use hylla_remote_link::link::PairingLink;
-use hylla_remote_link::record::Inbound;
+use hylla_remote_link::record::{Inbound, LinkBounds};
 use terax_lib::modules::remote::{start_if_declared, LinkStore, LinkTtls};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 
 const REJECTED: u16 = 4000;
+/// The desktop's frame bound and admission window, as a phone must learn them from it.
 const MAX_FRAME: usize = 4 * 1024 * 1024;
+const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
@@ -229,17 +231,21 @@ async fn lan_server_admits_only_a_sealed_handshake_from_an_allowed_origin_and_is
         assert_eq!(&got, expected, "row {name:?}");
     }
 
-    // A reply is not admission: only CONFIRM admits, and then SESSIONS arrives
+    // A reply is not admission: only CONFIRM admits, the desktop says so with a
+    // sealed ADMIT carrying its declared bounds, and then SESSIONS arrives
     // sealed. No PTY is open here.
-    let config = ClientConfig {
-        path: "/ws".to_owned(),
-        max_frame: MAX_FRAME,
-        handshake_timeout: Duration::from_secs(10),
-    };
     let phone = StaticKeypair::generate().expect("a phone key");
-    let mut client = SealedClient::pair(&link, &phone, "integration phone", &config)
+    let mut client = SealedClient::pair(&link, &phone, "integration phone", "/ws")
         .await
         .expect("the genuine pairing admits");
+    let declared = LinkBounds {
+        max_frame: MAX_FRAME,
+        handshake_timeout: AUTH_TIMEOUT,
+    };
+    assert_eq!(
+        (link.handshake_timeout(), client.bounds()),
+        (AUTH_TIMEOUT, &declared)
+    );
     let first = tokio::time::timeout(Duration::from_secs(10), client.recv())
         .await
         .expect("a first frame in time")

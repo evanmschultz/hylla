@@ -1,7 +1,7 @@
 [package]
 name = "hylla-mobile"
 version = "0.1.0"
-description = "Hylla Mobile — iOS shell hosting a user-declared board"
+description = "Hylla on iOS — the Tauri shell hosting the Hylla app, linked to its desktop"
 authors = ["Evan Schultz <evan@hylla.io>"]
 license = "Apache-2.0"
 edition = "2021"
@@ -19,7 +19,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
-# Registered now so HM-B2's board_url persistence adds no dependency.
+# The webview only deletes the pairing link an older build stored here.
 tauri-plugin-store = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

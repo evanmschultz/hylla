@@ -5,7 +5,10 @@
 //! receive nonce unchanged on a failed decrypt, so the codec itself goes dead on the first
 //! error: otherwise an attacker could probe with forgeries and the link would carry on.
 
+use std::time::Duration;
+
 use crate::handshake::{CONFIRM_KIND, LinkError, MAX_RECORD_PLAINTEXT, Session};
+use crate::link::whole_millis;
 
 pub const KIND_FRAME_LAST: u8 = 0x00;
 pub const KIND_FRAME_MORE: u8 = 0x01;
@@ -14,9 +17,23 @@ pub const KIND_FRAME_MORE: u8 = 0x01;
 pub const KIND_CLOSE: u8 = 0x02;
 /// Same byte the handshake seals, so the two layers cannot disagree on it.
 pub const KIND_CONFIRM: u8 = CONFIRM_KIND;
+/// The desktop's first record after admission. Body `[u64 BE max_frame][u64 BE handshake ms]`:
+/// its arrival is the phone's only proof it was admitted, and its values are the desktop's
+/// declared bounds, authenticated by the channel they arrive on.
+pub const KIND_ADMIT: u8 = 0x05;
 pub const MAX_FRAGMENT_BODY: usize = MAX_RECORD_PLAINTEXT - 1;
 const CLOSE_CODE_LEN: usize = 2;
 pub const MAX_CLOSE_REASON_BYTES: usize = MAX_FRAGMENT_BODY - CLOSE_CODE_LEN;
+const ADMIT_BODY_LEN: usize = 16;
+
+/// The desktop's declared link bounds, as ADMIT carries them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkBounds {
+    /// Largest reassembled app frame in either direction.
+    pub max_frame: usize,
+    /// Bounds connect, both handshake messages, CONFIRM and ADMIT, and the closing handshake.
+    pub handshake_timeout: Duration,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum RecordError {
@@ -35,6 +52,15 @@ pub enum RecordError {
     /// Admission already consumed CONFIRM; a second one is a forgery or a confused peer.
     #[error("CONFIRM record after admission")]
     UnexpectedConfirm,
+    /// Only the desktop sends ADMIT, and only as its first record.
+    #[error("ADMIT record after admission")]
+    UnexpectedAdmit,
+    #[error("first record after CONFIRM is kind {0:#04x}, not ADMIT")]
+    NotAdmitted(u8),
+    #[error("ADMIT body is {len} bytes, expected {ADMIT_BODY_LEN}")]
+    AdmitLength { len: usize },
+    #[error("ADMIT declares an unusable {0}")]
+    AdmitBound(&'static str),
     #[error("CLOSE record shorter than its code")]
     CloseTruncated,
     #[error("CLOSE reason is not UTF-8")]
@@ -77,8 +103,56 @@ impl RecordCodec {
         }
     }
 
+    /// Phone side: `record` must be the desktop's ADMIT. Returns the codec bounded by the
+    /// desktop's declared frame size, and the declared bounds themselves.
+    pub fn admitted(
+        mut session: Session,
+        record: &[u8],
+    ) -> Result<(Self, LinkBounds), RecordError> {
+        let plain = session.open(record).map_err(RecordError::Open)?;
+        let Some((&kind, body)) = plain.split_first() else {
+            return Err(RecordError::Empty);
+        };
+        if kind != KIND_ADMIT {
+            return Err(RecordError::NotAdmitted(kind));
+        }
+        let body: &[u8; ADMIT_BODY_LEN] = body
+            .try_into()
+            .map_err(|_| RecordError::AdmitLength { len: body.len() })?;
+        let (frame, ms) = body.split_at(ADMIT_BODY_LEN / 2);
+        let (frame, ms) = (be_u64(frame), be_u64(ms));
+        let max_frame = usize::try_from(frame)
+            .ok()
+            .filter(|&n| n > 0)
+            .ok_or(RecordError::AdmitBound("max_frame"))?;
+        if ms == 0 {
+            return Err(RecordError::AdmitBound("handshake timeout"));
+        }
+        let bounds = LinkBounds {
+            max_frame,
+            handshake_timeout: Duration::from_millis(ms),
+        };
+        Ok((Self::new(session, max_frame), bounds))
+    }
+
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    /// Desktop side, the first record after admission: declares this codec's frame bound and
+    /// `handshake_timeout` to the phone.
+    pub fn seal_admit(&mut self, handshake_timeout: Duration) -> Result<Vec<u8>, RecordError> {
+        self.writable()?;
+        let ms =
+            whole_millis(handshake_timeout).ok_or(RecordError::AdmitBound("handshake timeout"))?;
+        let frame = u64::try_from(self.max_frame)
+            .ok()
+            .filter(|&n| n > 0)
+            .ok_or(RecordError::AdmitBound("max_frame"))?;
+        let mut body = [0u8; ADMIT_BODY_LEN];
+        body[..8].copy_from_slice(&frame.to_be_bytes());
+        body[8..].copy_from_slice(&ms.to_be_bytes());
+        self.seal(KIND_ADMIT, &body)
     }
 
     /// Wire records for one app frame, in send order. Sending them out of order kills the link.
@@ -172,6 +246,7 @@ impl RecordCodec {
                 }))
             }
             KIND_CONFIRM => Err(RecordError::UnexpectedConfirm),
+            KIND_ADMIT => Err(RecordError::UnexpectedAdmit),
             other => Err(RecordError::UnknownKind(other)),
         }
     }
@@ -196,4 +271,11 @@ impl RecordCodec {
             RecordError::Seal(e)
         })
     }
+}
+
+/// Callers pass one half of a fixed-length ADMIT body, so the length always matches.
+fn be_u64(half: &[u8]) -> u64 {
+    let mut out = [0u8; 8];
+    out.copy_from_slice(half);
+    u64::from_be_bytes(out)
 }

@@ -1,6 +1,13 @@
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use hylla_remote_link::link::{LinkField, LinkFormatError, PairingLink, PairingSecret};
+
+const TIMEOUT: Duration = Duration::from_millis(5000);
+
+fn minted(addr: SocketAddr) -> Result<PairingLink, LinkFormatError> {
+    PairingLink::new(addr, KEY, PairingSecret::from_bytes(SECRET), TIMEOUT)
+}
 
 const KEY: [u8; 32] = [0xab; 32];
 const SECRET: [u8; 32] = [
@@ -27,14 +34,17 @@ fn refused(raw: &str) -> LinkFormatError {
 
 #[test]
 fn a_v2_link_round_trips_and_a_v1_token_link_is_refused() {
-    let minted = PairingLink::new(addr(), KEY, PairingSecret::from_bytes(SECRET)).unwrap();
-    let text = minted.to_link_string();
-    assert_eq!(text, link(&format!("v=2&k={}&p={SECRET_HEX}", k_hex())));
+    let text = minted(addr()).unwrap().to_link_string();
+    assert_eq!(
+        text,
+        link(&format!("v=2&k={}&p={SECRET_HEX}&h=5000", k_hex()))
+    );
 
     let parsed = PairingLink::parse(&text).unwrap();
     assert_eq!(parsed.addr(), addr());
     assert_eq!(parsed.desktop_key(), &KEY);
     assert_eq!(parsed.secret().as_bytes(), &SECRET);
+    assert_eq!(parsed.handshake_timeout(), TIMEOUT);
 
     let v1 = link(&format!("t={SECRET_HEX}"));
     assert_eq!(refused(&v1), LinkFormatError::V1TokenLink);
@@ -45,13 +55,11 @@ fn a_v2_link_round_trips_and_a_v1_token_link_is_refused() {
 #[test]
 fn an_ipv6_host_round_trips() {
     let v6: SocketAddr = "[fe80::1]:4953".parse().unwrap();
-    let minted = PairingLink::new(v6, KEY, PairingSecret::from_bytes(SECRET)).unwrap();
-    let parsed = PairingLink::parse(&minted.to_link_string()).unwrap();
+    let parsed = PairingLink::parse(&minted(v6).unwrap().to_link_string()).unwrap();
     assert_eq!(parsed.addr(), v6);
 
     let scoped: SocketAddr = "[fe80::1%3]:4953".parse().unwrap();
-    let minted = PairingLink::new(scoped, KEY, PairingSecret::from_bytes(SECRET)).unwrap();
-    let parsed = PairingLink::parse(&minted.to_link_string()).unwrap();
+    let parsed = PairingLink::parse(&minted(scoped).unwrap().to_link_string()).unwrap();
     assert_eq!(parsed.addr(), scoped);
 }
 
@@ -72,19 +80,56 @@ fn missing_key_or_secret_is_named() {
 }
 
 #[test]
+fn a_link_without_the_desktops_handshake_timeout_is_refused() {
+    assert_eq!(
+        refused(&link(&format!("v=2&k={}&p={SECRET_HEX}", k_hex()))),
+        LinkFormatError::Missing(LinkField::HandshakeTimeout)
+    );
+}
+
+#[test]
+fn a_handshake_timeout_that_is_not_positive_whole_milliseconds_is_refused() {
+    let frag = |h: &str| link(&format!("v=2&k={}&p={SECRET_HEX}&h={h}", k_hex()));
+    for bad in ["0", "", "+5", "-5", "5.0", "5s", "99999999999999999999"] {
+        assert_eq!(
+            refused(&frag(bad)),
+            LinkFormatError::BadHandshakeTimeout,
+            "h={bad}"
+        );
+    }
+    assert_eq!(
+        PairingLink::parse(&frag("1")).unwrap().handshake_timeout(),
+        Duration::from_millis(1)
+    );
+    assert_eq!(
+        refused(&format!("{}&h=5", frag("5"))),
+        LinkFormatError::Duplicate(LinkField::HandshakeTimeout)
+    );
+    for bad in [Duration::ZERO, Duration::from_micros(1500)] {
+        assert_eq!(
+            PairingLink::new(addr(), KEY, PairingSecret::from_bytes(SECRET), bad).unwrap_err(),
+            LinkFormatError::BadHandshakeTimeout,
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
 fn wrong_lengths_are_named_with_the_field_and_length() {
     assert_eq!(
         refused(&link(&format!("v=2&k={}&p={SECRET_HEX}", "ab".repeat(31)))),
         LinkFormatError::WrongLength {
             field: LinkField::DesktopKey,
-            len: 62
+            len: 62,
+            expected: 64
         }
     );
     assert_eq!(
         refused(&link(&format!("v=2&k={}&p={SECRET_HEX}00", k_hex()))),
         LinkFormatError::WrongLength {
             field: LinkField::Secret,
-            len: 66
+            len: 66,
+            expected: 64
         }
     );
 }
@@ -141,7 +186,7 @@ fn unknown_fields_and_malformed_pairs_are_refused() {
 
 #[test]
 fn the_url_shape_is_enforced() {
-    let frag = format!("v=2&k={}&p={SECRET_HEX}", k_hex());
+    let frag = format!("v=2&k={}&p={SECRET_HEX}&h=5000", k_hex());
     assert_eq!(
         refused(&format!("https://192.168.1.20:4953/#{frag}")),
         LinkFormatError::NotHttp
@@ -160,14 +205,15 @@ fn the_url_shape_is_enforced() {
     );
     let unspecified: SocketAddr = "0.0.0.0:4953".parse().unwrap();
     assert_eq!(
-        PairingLink::new(unspecified, KEY, PairingSecret::from_bytes(SECRET)).unwrap_err(),
+        minted(unspecified).unwrap_err(),
         LinkFormatError::UnspecifiedHost
     );
 }
 
 #[test]
 fn no_error_or_debug_output_carries_the_secret() {
-    let parsed = PairingLink::parse(&link(&format!("v=2&k={}&p={SECRET_HEX}", k_hex()))).unwrap();
+    let parsed =
+        PairingLink::parse(&link(&format!("v=2&k={}&p={SECRET_HEX}&h=5000", k_hex()))).unwrap();
     let debug = format!("{parsed:?} {:?}", parsed.secret());
     assert!(!debug.contains(SECRET_HEX), "{debug}");
     assert!(debug.contains("redacted"), "{debug}");
