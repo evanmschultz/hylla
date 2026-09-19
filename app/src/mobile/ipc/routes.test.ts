@@ -1,0 +1,90 @@
+// @vitest-environment jsdom
+
+import * as real from "@tauri-apps/api/core";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as shim from "./core";
+import {
+  type Invoker,
+  isPhoneLocal,
+  RemoteNotConnected,
+  setRemoteInvoker,
+} from "./routes";
+
+afterEach(() => {
+  setRemoteInvoker(null);
+  clearMocks();
+});
+
+describe("mobile invoke routing", () => {
+  it("sends a phone-local command to the real invoke and a desktop command to the remote invoker", async () => {
+    const local: string[] = [];
+    mockIPC((cmd) => {
+      local.push(cmd);
+      return "local";
+    });
+    const remote = vi.fn(async () => "remote");
+    setRemoteInvoker(remote as unknown as Invoker);
+
+    expect(await shim.invoke("plugin:store|get", { rid: 1 })).toBe("local");
+    expect(await shim.invoke("get_launch_dir", { a: 1 })).toBe("remote");
+
+    expect(local).toEqual(["plugin:store|get"]);
+    expect(remote).toHaveBeenCalledTimes(1);
+    expect(remote).toHaveBeenCalledWith("get_launch_dir", { a: 1 }, undefined);
+  });
+
+  it("rejects a desktop command with RemoteNotConnected naming it until a link is installed", async () => {
+    mockIPC(() => {
+      throw new Error("real invoke must not see a desktop command");
+    });
+
+    const err = await shim.invoke("pty_open").catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(RemoteNotConnected);
+    expect((err as RemoteNotConnected).command).toBe("pty_open");
+    expect((err as Error).message).toContain("pty_open");
+  });
+
+  it("keeps exactly the plan's phone-local commands on the phone", () => {
+    for (const cmd of [
+      "plugin:store|load",
+      "plugin:resources|close",
+      "plugin:window|set_title",
+      "plugin:webview|set_webview_zoom",
+      "plugin:app|version",
+      "plugin:os|platform",
+      "plugin:clipboard-manager|write_text",
+      "plugin:opener|open_url",
+      "plugin:event|emit",
+      "plugin:event|emit_to",
+    ]) {
+      expect(isPhoneLocal(cmd), cmd).toBe(true);
+    }
+    for (const cmd of [
+      "pty_open",
+      "pty_close_all",
+      "plugin:event|listen",
+      "plugin:event|unlisten",
+      "plugin:opener|open_path",
+      "plugin:resourcesx|close",
+      "plugin:storefront|get",
+      "plugin:fs|read_file",
+    ]) {
+      expect(isPhoneLocal(cmd), cmd).toBe(false);
+    }
+  });
+
+  it("re-exports every runtime export of the real core", () => {
+    const shimExports: Record<string, unknown> = { ...shim };
+    const realExports: Record<string, unknown> = { ...real };
+    expect(Object.keys(shimExports).sort()).toEqual(
+      Object.keys(realExports).sort(),
+    );
+    for (const [key, value] of Object.entries(realExports)) {
+      if (key === "invoke") continue;
+      expect(shimExports[key], key).toBe(value);
+    }
+    expect(shim.invoke).not.toBe(real.invoke);
+  });
+});

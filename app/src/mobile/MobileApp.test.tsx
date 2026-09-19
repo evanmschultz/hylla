@@ -193,26 +193,7 @@ describe("mobile entry", () => {
     expect(p.USE_CUSTOM_WINDOW_CONTROLS).toBe(false);
   });
 
-  it("mobileBundleViolations flags an injected desktop command and a foreign plugin", () => {
-    const invokeDef =
-      "async function S(e,t={},n){return window.__TAURI_INTERNALS__.invoke(e,t,n)}";
-    const clean = `${invokeDef}S(\`plugin:store|save\`,{rid:1});S("plugin:event|listen",{})`;
-    expect(mobileBundleViolations([clean])).toEqual([]);
-    expect(
-      mobileBundleViolations([`${clean};S(\`pty_write\`,{id:1})`]),
-    ).toEqual(["invoke of non-allowlisted command `pty_write`"]);
-    expect(mobileBundleViolations([`${clean};S(x,{})`])).toEqual([
-      "invoke with a non-literal command `S(x,`",
-    ]);
-    expect(mobileBundleViolations([`${clean};"plugin:fs|read"`])).toEqual([
-      "non-allowlisted plugin command `plugin:fs|read`",
-    ]);
-    expect(mobileBundleViolations(["var a=1"])).toEqual([
-      "no invoke definition found: the scan cannot see any command",
-    ]);
-  });
-
-  it("pnpm build:mobile emits dist-mobile/mobile.html whose bundle invokes only allowlisted commands", () => {
+  it("pnpm build:mobile emits dist-mobile/mobile.html whose bundle carries the IPC shim", () => {
     const appDir = path.resolve(__dirname, "../..");
     const started = Date.now();
     // Vitest exports NODE_ENV=test, which Vite would bake into the bundle.
@@ -231,76 +212,9 @@ describe("mobile entry", () => {
     const assets = path.join(outDir, "assets");
     const js = readdirSync(assets).filter((f) => f.endsWith(".js"));
     expect(js.length).toBeGreaterThan(0);
-    expect(
-      mobileBundleViolations(
-        js.map((f) => readFileSync(path.join(assets, f), "utf8")),
-      ),
-    ).toEqual([]);
+    const bundle = js
+      .map((f) => readFileSync(path.join(assets, f), "utf8"))
+      .join("\n");
+    expect(bundle).toContain("not connected to the desktop");
   }, 240_000);
 });
-
-// The mobile shell registers only these plugins; every other command is one the phone cannot answer.
-const ALLOWED_PLUGINS = new Set(["store", "event", "resources"]);
-const PLUGIN_CMD = /^plugin:([a-z0-9-]+)\|[a-z0-9_-]+$/;
-const INVOKE_DEF =
-  /function ([\w$]+)\([\w$]+,[\w$]+=\{\},[\w$]+\)\{return window\.__TAURI_INTERNALS__\.invoke\(/g;
-
-/**
- * Allowlist over built chunks. Locates the minified `invoke` by its body, then
- * requires every call to carry a literal allowlisted plugin command; a dynamic
- * command name or a second route to `__TAURI_INTERNALS__.invoke` is unprovable, so it fails.
- */
-function mobileBundleViolations(chunks: string[]): string[] {
-  const out: string[] = [];
-  let defs = 0;
-  for (const src of chunks) {
-    for (const m of src.matchAll(
-      /`(plugin:[^`]*)`|"(plugin:[^"]*)"|'(plugin:[^']*)'/g,
-    )) {
-      const lit = m[1] ?? m[2] ?? m[3];
-      const p = PLUGIN_CMD.exec(lit);
-      if (!p || !ALLOWED_PLUGINS.has(p[1])) {
-        out.push(`non-allowlisted plugin command \`${lit}\``);
-      }
-    }
-    const internals = src.match(/__TAURI_INTERNALS__\.invoke\(/g)?.length ?? 0;
-    const names = [...src.matchAll(INVOKE_DEF)].map((m) => m[1]);
-    defs += names.length;
-    if (internals !== names.length) {
-      out.push(
-        "__TAURI_INTERNALS__.invoke reached outside the invoke definition",
-      );
-    }
-    for (const name of names) {
-      if (
-        new RegExp(`export\\{[^}]*\\b${name.replace(/\$/g, "\\$")}\\b`).test(
-          src,
-        )
-      ) {
-        out.push(
-          `invoke \`${name}\` is exported to another chunk the scan cannot follow`,
-        );
-      }
-      const esc = name.replace(/\$/g, "\\$");
-      const call = new RegExp(
-        `(?<![\\w$.]|function )${esc}\\(([^,)]*)[,)]`,
-        "g",
-      );
-      for (const c of src.matchAll(call)) {
-        const lit = /^(?:`([^`$]*)`|"([^"]*)"|'([^']*)')$/.exec(c[1]);
-        if (!lit) {
-          out.push(`invoke with a non-literal command \`${c[0]}\``);
-          continue;
-        }
-        const cmd = lit[1] ?? lit[2] ?? lit[3];
-        const p = PLUGIN_CMD.exec(cmd);
-        if (!p || !ALLOWED_PLUGINS.has(p[1])) {
-          out.push(`invoke of non-allowlisted command \`${cmd}\``);
-        }
-      }
-    }
-  }
-  if (defs === 0)
-    out.push("no invoke definition found: the scan cannot see any command");
-  return out;
-}
