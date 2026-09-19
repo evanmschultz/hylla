@@ -192,28 +192,23 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
 #[cfg(all(test, unix))]
 mod tests {
     use std::collections::BTreeSet;
-    use std::net::SocketAddr;
     use std::time::Duration;
 
-    use futures_util::{SinkExt, StreamExt};
     use hylla_config::{Cascade, Layer};
     use serde::de::DeserializeOwned;
     use serde_json::{json, Value};
     use tauri::Manager;
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-    use tokio_tungstenite::tungstenite::Message as WsMessage;
-    use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
     use super::super::frames::{DesktopFrame, PhoneFrame};
     use super::super::{Table, COMMANDS_KEY};
     use crate::hylla::{self, HyllaState};
-    use crate::modules::remote::{mock_app_handle, start_if_declared, RemoteAuth};
+    use crate::modules::remote::mock_app_handle;
+    use crate::modules::remote::testing::{self, Served};
     use crate::{settings_cmds, settings_groups, trust};
 
-    type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+    type Ws = testing::Phone;
 
     const ORIGIN: &str = "tauri://localhost";
-    const SECRET: [u8; 32] = [7; 32];
 
     /// This group's slice of the example allowlist: every `hylla_*` entry.
     fn example_hylla_commands() -> BTreeSet<String> {
@@ -303,26 +298,8 @@ mod tests {
         cascade
     }
 
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
-    }
-
-    async fn phone(addr: SocketAddr) -> Ws {
-        let mut request = format!("ws://{addr}/rpc")
-            .into_client_request()
-            .expect("a client request");
-        request
-            .headers_mut()
-            .insert("Origin", ORIGIN.parse().expect("an origin"));
-        let (mut ws, _) = tokio_tungstenite::connect_async(request)
-            .await
-            .expect("the upgrade");
-        let mut auth = vec![0x01, 0x01];
-        auth.extend_from_slice(hex(&SECRET).as_bytes());
-        ws.send(WsMessage::Binary(auth.into()))
-            .await
-            .expect("the AUTH frame");
-        ws
+    async fn phone(server: &Served) -> Ws {
+        Ws::pair(server, super::super::PATH).await
     }
 
     type Answer = Result<Value, String>;
@@ -337,14 +314,11 @@ mod tests {
             self.next_id += 1;
             let id = self.next_id;
             let bytes = frame(id).encode().expect("the CALL encodes");
-            self.ws
-                .send(WsMessage::Binary(bytes.into()))
-                .await
-                .expect("the CALL is sent");
-            let answer = tokio::time::timeout(Duration::from_secs(60), self.ws.next())
+            self.ws.send(&bytes).await;
+            let answer = tokio::time::timeout(Duration::from_secs(60), self.ws.recv())
                 .await
                 .expect("an answer in time");
-            let Some(Ok(WsMessage::Binary(b))) = answer else {
+            let Ok(b) = answer else {
                 panic!("call {id}: not a binary answer: {answer:?}");
             };
             match DesktopFrame::decode(&b).expect("a desktop frame") {
@@ -428,16 +402,12 @@ mod tests {
             .into_iter()
             .collect::<Vec<_>>()
             .join(",");
-        let server = start_if_declared(
-            &declaration(&commands),
-            RemoteAuth::from_bytes(SECRET),
-            &handle,
-        )
-        .await
-        .expect("a whole declaration starts")
-        .expect("a declared bind yields a server");
+        let server = testing::serve(&declaration(&commands), &handle)
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
         let mut p = Phone {
-            ws: phone(server.addr()).await,
+            ws: phone(&server).await,
             next_id: 0,
         };
 

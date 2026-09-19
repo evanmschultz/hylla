@@ -1,25 +1,30 @@
 //! The LAN server is a network boundary, so its admission rule is proven over a
-//! real loopback socket with a real WebSocket client, never by calling the
-//! handshake function directly.
+//! real loopback socket with a real WebSocket client and the phone's own link
+//! client, never by calling the handshake function directly.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
 use hylla_config::{Cascade, Layer};
-use terax_lib::modules::remote::{start_if_declared, RemoteAuth};
+use hylla_remote_link::client::{ClientConfig, SealedClient};
+use hylla_remote_link::handshake::{Initiator, StaticKeypair};
+use hylla_remote_link::link::PairingLink;
+use hylla_remote_link::record::Inbound;
+use terax_lib::modules::remote::{start_if_declared, LinkStore, LinkTtls};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 
 const REJECTED: u16 = 4000;
+const MAX_FRAME: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
     /// Upgrade answered 101, then the server's first frame was a Close.
     Close(u16, String),
-    /// Upgrade answered 101, then a data frame arrived.
-    Data(Vec<u8>),
+    /// Upgrade answered 101, then a binary message came back: handshake message 2.
+    Replied,
     /// No 101, a transport error, or a stream ending with no frame: never a
     /// uniform refusal, so it must fail every Close row.
     Nothing(String),
@@ -63,6 +68,13 @@ fn auth_frame(version: u8, token_hex: &str) -> Message {
     Message::Binary(frame.into())
 }
 
+fn pair_hello(link: &PairingLink, psk: &[u8; 32]) -> Message {
+    let phone = StaticKeypair::generate().expect("a phone key");
+    let (_, hello) =
+        Initiator::pair(&phone, link.desktop_key(), psk, "probe", b"/ws").expect("a hello");
+    Message::Binary(hello.into())
+}
+
 async fn attempt(addr: SocketAddr, origin: Option<&str>, first: Option<Message>) -> Outcome {
     let mut request = format!("ws://{addr}/ws")
         .into_client_request()
@@ -92,25 +104,30 @@ async fn attempt(addr: SocketAddr, origin: Option<&str>, first: Option<Message>)
             Outcome::Close(u16::from(frame.code), frame.reason.to_string())
         }
         Ok(Some(Ok(Message::Close(None)))) => Outcome::Nothing("close without code".to_owned()),
-        Ok(Some(Ok(Message::Binary(bytes)))) => Outcome::Data(bytes.to_vec()),
+        Ok(Some(Ok(Message::Binary(_)))) => Outcome::Replied,
         Ok(Some(Ok(other))) => Outcome::Nothing(format!("unexpected frame {other:?}")),
     }
 }
 
 /// One process per test under nextest, so the once-only logger is safe here.
 #[tokio::test]
-async fn lan_server_admits_only_the_token_from_an_allowed_origin_and_is_off_when_undeclared() {
+async fn lan_server_admits_only_a_sealed_handshake_from_an_allowed_origin_and_is_off_when_undeclared(
+) {
     let captured: Captured = Arc::new(Mutex::new(Vec::new()));
     log::set_boxed_logger(Box::new(Capture(captured.clone()))).expect("the only logger");
     log::set_max_level(log::LevelFilter::Trace);
 
-    let secret: [u8; 32] = std::array::from_fn(|i| (i as u8).wrapping_mul(37).wrapping_add(11));
-    let token = hex(&secret);
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let ttls = LinkTtls {
+        offer: Duration::from_secs(600),
+        device: Duration::from_secs(3600),
+    };
+    let store = || LinkStore::load_or_create_at(dir.path(), ttls).expect("the link store");
 
     let app = tauri::test::mock_app();
     let undeclared = start_if_declared(
         &cascade(&[("HYLLA_REMOTE_TERMINAL__ORIGINS", "tauri://localhost")]),
-        RemoteAuth::from_bytes(secret),
+        store(),
         app.handle(),
     )
     .await
@@ -133,7 +150,7 @@ async fn lan_server_admits_only_the_token_from_an_allowed_origin_and_is_off_when
             ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
             ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
         ]),
-        RemoteAuth::from_bytes(secret),
+        store(),
         app.handle(),
     )
     .await
@@ -142,41 +159,54 @@ async fn lan_server_admits_only_the_token_from_an_allowed_origin_and_is_off_when
     let addr = server.addr();
     let same_origin = format!("http://{addr}");
     let foreign = format!("http://evil.example:{}", addr.port());
-
-    let mut wrong = token.clone();
-    let last = wrong.pop().expect("a non-empty token");
-    wrong.push(if last == '0' { '1' } else { '0' });
+    let shown = server.pairing(SystemTime::now()).expect("a pairing").link();
+    let link = PairingLink::parse(&shown).expect("the shown link is v2");
+    let secret = *link.secret().as_bytes();
+    let token = hex(&secret);
+    let mut wrong = secret;
+    wrong[31] ^= 1;
 
     let rejected = Outcome::Close(REJECTED, "rejected".to_owned());
-    // An admitted client's first frame is SESSIONS; no PTY is open here.
-    let admitted = Outcome::Data(b"\x03[]".to_vec());
+    let replied = Outcome::Replied;
     let rows: Vec<(&str, Option<&str>, Option<Message>, &Outcome)> = vec![
         (
-            "right token, ios webview origin",
+            "pair hello, ios webview origin",
             Some("tauri://localhost"),
-            Some(auth_frame(1, &token)),
-            &admitted,
+            Some(pair_hello(&link, &secret)),
+            &replied,
         ),
         (
-            "right token, same origin",
+            "pair hello, same origin",
             Some(same_origin.as_str()),
+            Some(pair_hello(&link, &secret)),
+            &replied,
+        ),
+        (
+            "pair hello, no origin: the phone's native client",
+            None,
+            Some(pair_hello(&link, &secret)),
+            &replied,
+        ),
+        (
+            "pair hello, foreign origin",
+            Some(foreign.as_str()),
+            Some(pair_hello(&link, &secret)),
+            &rejected,
+        ),
+        (
+            "pair hello, wrong secret",
+            Some("tauri://localhost"),
+            Some(pair_hello(&link, &wrong)),
+            &rejected,
+        ),
+        (
+            "plaintext v1 AUTH naming the secret",
+            Some("tauri://localhost"),
             Some(auth_frame(1, &token)),
-            &admitted,
-        ),
-        (
-            "wrong token",
-            Some("tauri://localhost"),
-            Some(auth_frame(1, &wrong)),
             &rejected,
         ),
         (
-            "short token",
-            Some("tauri://localhost"),
-            Some(auth_frame(1, &token[..62])),
-            &rejected,
-        ),
-        (
-            "wrong version",
+            "plaintext AUTH, any version",
             Some("tauri://localhost"),
             Some(auth_frame(2, &token)),
             &rejected,
@@ -188,13 +218,6 @@ async fn lan_server_admits_only_the_token_from_an_allowed_origin_and_is_off_when
             &rejected,
         ),
         (
-            "foreign origin",
-            Some(foreign.as_str()),
-            Some(auth_frame(1, &token)),
-            &rejected,
-        ),
-        ("no origin", None, Some(auth_frame(1, &token)), &rejected),
-        (
             "silent past the auth timeout",
             Some("tauri://localhost"),
             None,
@@ -205,6 +228,23 @@ async fn lan_server_admits_only_the_token_from_an_allowed_origin_and_is_off_when
         let got = attempt(addr, origin, first).await;
         assert_eq!(&got, expected, "row {name:?}");
     }
+
+    // A reply is not admission: only CONFIRM admits, and then SESSIONS arrives
+    // sealed. No PTY is open here.
+    let config = ClientConfig {
+        path: "/ws".to_owned(),
+        max_frame: MAX_FRAME,
+        handshake_timeout: Duration::from_secs(10),
+    };
+    let phone = StaticKeypair::generate().expect("a phone key");
+    let mut client = SealedClient::pair(&link, &phone, "integration phone", &config)
+        .await
+        .expect("the genuine pairing admits");
+    let first = tokio::time::timeout(Duration::from_secs(10), client.recv())
+        .await
+        .expect("a first frame in time")
+        .expect("a sealed frame");
+    assert_eq!(first, Inbound::Frame(b"\x03[]".to_vec()));
 
     // tungstenite traces every frame payload; the app's log plugin pins that
     // target to Debug, so only its Trace records are outside the product.
@@ -218,6 +258,6 @@ async fn lan_server_admits_only_the_token_from_an_allowed_origin_and_is_off_when
         .filter(|(_, _, line)| line.contains(&token))
         .map(|(target, _, line)| format!("{target}: {line}"))
         .collect();
-    assert!(leaked.is_empty(), "the token reached the log: {leaked:?}");
+    assert!(leaked.is_empty(), "the secret reached the log: {leaked:?}");
     drop(server);
 }

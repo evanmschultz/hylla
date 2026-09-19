@@ -428,32 +428,26 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
 #[cfg(all(test, unix))]
 mod tests {
     use std::collections::HashSet;
-    use std::net::SocketAddr;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    use futures_util::{SinkExt, StreamExt};
     use hylla_config::{Cascade, Layer};
     use serde::Serialize;
     use serde_json::{json, Map, Value};
     use tauri::Manager;
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-    use tokio_tungstenite::tungstenite::Message as WsMessage;
-    use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
     use super::super::frames::{DesktopFrame, PhoneFrame};
     use super::super::{Allowlist, Table};
     use crate::modules::fs::watch::FsWatchState;
     use crate::modules::fs::{file, grep, mutate, search, tree, watch};
-    use crate::modules::remote::{start_if_declared, RemoteAuth};
+    use crate::modules::remote::testing::{self, Served};
     use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
-    type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+    type Ws = testing::Phone;
     /// A labelled pair of answers: over RPC, then the direct call.
     type Case = (&'static str, Result<Value, String>, Result<Value, String>);
 
     const ORIGIN: &str = "tauri://localhost";
-    const SECRET: [u8; 32] = [7; 32];
 
     const GROUP: [&str; 18] = [
         "list_subdirs",
@@ -498,22 +492,8 @@ mod tests {
         cascade
     }
 
-    async fn phone(addr: SocketAddr) -> Ws {
-        let mut request = format!("ws://{addr}/rpc")
-            .into_client_request()
-            .expect("a client request");
-        request
-            .headers_mut()
-            .insert("Origin", ORIGIN.parse().expect("an origin"));
-        let (mut ws, _) = tokio_tungstenite::connect_async(request)
-            .await
-            .expect("the upgrade");
-        let mut auth = vec![0x01, 0x01];
-        auth.extend(SECRET.iter().flat_map(|b| format!("{b:02x}").into_bytes()));
-        ws.send(WsMessage::Binary(auth.into()))
-            .await
-            .expect("the AUTH frame");
-        ws
+    async fn phone(server: &Served) -> Ws {
+        Ws::pair(server, super::super::PATH).await
     }
 
     /// The phone's view of one call: the value it resolves with, or the
@@ -522,13 +502,9 @@ mod tests {
         let id = match &frame {
             PhoneFrame::Call { id, .. } | PhoneFrame::CallRaw { id, .. } => *id,
         };
-        ws.send(WsMessage::Binary(
-            frame.encode().expect("the CALL encodes").into(),
-        ))
-        .await
-        .expect("the CALL is sent");
-        let answer = tokio::time::timeout(Duration::from_secs(15), ws.next()).await;
-        let Ok(Some(Ok(WsMessage::Binary(bytes)))) = answer else {
+        ws.send(&frame.encode().expect("the CALL encodes")).await;
+        let answer = tokio::time::timeout(Duration::from_secs(15), ws.recv()).await;
+        let Ok(Ok(bytes)) = answer else {
             panic!("call {id}: no answer frame: {answer:?}");
         };
         match DesktopFrame::decode(&bytes).expect("a desktop frame") {
@@ -675,12 +651,12 @@ mod tests {
         let app = tauri::test::mock_app();
         app.manage(grep::ContentSearchState::default());
         let handle = app.handle().clone();
-        let server = start_if_declared(&declaration(), RemoteAuth::from_bytes(SECRET), &handle)
+        let server = testing::serve(&declaration(), &handle)
             .await
             .expect("the declaration starts")
             .expect("a declared bind yields a server");
         let mut phone = Phone {
-            ws: phone(server.addr()).await,
+            ws: phone(&server).await,
             next_id: 0,
         };
         let ws = json!({ "kind": "local" });
@@ -1009,16 +985,16 @@ mod tests {
         registry.authorize(&root).expect("the temp dir authorizes");
         app.manage(registry);
         let handle = app.handle().clone();
-        let server = start_if_declared(&declaration(), RemoteAuth::from_bytes(SECRET), &handle)
+        let server = testing::serve(&declaration(), &handle)
             .await
             .expect("the declaration starts")
             .expect("a declared bind yields a server");
         let mut one = Phone {
-            ws: phone(server.addr()).await,
+            ws: phone(&server).await,
             next_id: 0,
         };
         let mut two = Phone {
-            ws: phone(server.addr()).await,
+            ws: phone(&server).await,
             next_id: 0,
         };
         let r = s(&root);
@@ -1058,7 +1034,7 @@ mod tests {
         let foreign_desk = two.call("fs_watch_remove", release(DESK_LEASE)).await;
         let holders = watch::held(&handle.state::<FsWatchState>());
 
-        one.ws.close(None).await.expect("the close is sent");
+        one.ws.close().await;
         let mut after = Vec::new();
         for _ in 0..500 {
             after = watch::held(&handle.state::<FsWatchState>());

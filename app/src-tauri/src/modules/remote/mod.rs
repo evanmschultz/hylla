@@ -1,16 +1,19 @@
 //! LAN access to this desktop's terminals: OFF unless a bind is declared, and
-//! every connection proves the injected secret before any session surface
-//! answers it.
+//! every connection completes a Noise handshake against the link store — a
+//! one-time pairing offer or an enrolled phone — before any session surface
+//! answers it; everything after travels sealed.
 
 mod auth;
+mod link;
 mod link_store;
 mod pairing;
 mod rpc;
 mod server;
 mod share;
 mod terminal;
+#[cfg(test)]
+pub(crate) mod testing;
 
-pub use auth::RemoteAuth;
 pub use link_store::{Device, LinkStore, LinkStoreError, LinkTtls, Offer, DEVICE_TTL_KEY};
 pub use pairing::{Pairing, PairingError};
 pub use rpc::{COMMANDS_KEY, CONCURRENT_CALLS_KEY, OUTBOUND_FRAMES_KEY};

@@ -1,10 +1,12 @@
-//! Listener, router and the pre-auth gate.
+//! Listener, router and the pre-admission gate: the Noise handshake against
+//! the link store.
 
 use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
-use std::sync::{Arc, PoisonError, RwLock};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
@@ -13,11 +15,16 @@ use axum::response::Response;
 use axum::routing::{any, get};
 use axum::Router;
 use hylla_config::{Cascade, ConfigError};
+use hylla_remote_link::handshake::{Mode, Responder, Session, KEY_LEN, MAX_NOISE_MESSAGE, PSK_LEN};
+use hylla_remote_link::link::{PairingLink, PairingSecret};
 use tauri::{AppHandle, Runtime};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use super::auth::{OriginAllowList, RemoteAuth, AUTH_TIMEOUT, CLOSE_REJECTED, REJECTED_REASON};
+use super::auth::{OriginAllowList, AUTH_TIMEOUT, CLOSE_REJECTED, REJECTED_REASON};
+use super::link::SealedSocket;
+use super::link_store::{LinkStore, LinkStoreError, Offer};
+use super::pairing::{Pairing, PairingError};
 use super::share::SessionLimits;
 use super::{pairing, rpc, terminal};
 use crate::modules::pty::fanout::{self, FanoutConfigError, FanoutLimits};
@@ -140,37 +147,55 @@ impl RemoteServer {
         self.addr
     }
 
-    /// Swaps the secret AUTH checks from the next frame on, and ends every
-    /// connection the old one admitted. Returns whether anything changed, so
-    /// re-applying the live secret never cuts a session.
-    pub fn rekey(&self, auth: RemoteAuth) -> bool {
-        let mut key = self
-            .shared
-            .key
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        if key.same_key(&auth) {
-            return false;
-        }
-        *key = auth;
-        // Bumped under the write lock: an admission holding the read lock
-        // either saw the new secret or subscribed before this bump.
+    /// The open offer's v2 link, minting a fresh offer when none is open or
+    /// the open one has expired.
+    pub fn pairing(&self, now: SystemTime) -> Result<Pairing, PairingError> {
+        self.shared.pairing(self.addr, now)
+    }
+
+    /// A new desktop identity: every enrolled phone, the open offer and every
+    /// admitted connection end.
+    pub fn rotate(&self) -> Result<(), LinkStoreError> {
+        let mut store = self.shared.store();
+        store.rotate()?;
+        // Bumped under the store lock, which every admission checks and
+        // subscribes under, so none can slip between the two.
         self.shared.epoch.send_modify(|n| *n += 1);
-        true
+        Ok(())
+    }
+
+    /// Drops what has expired, ending the connections of any device that did.
+    /// Returns the earliest expiry still ahead, when the next prune is due.
+    pub fn prune_expired(&self, now: SystemTime) -> Result<Option<SystemTime>, LinkStoreError> {
+        let mut store = self.shared.store();
+        let before = store.devices().len();
+        store.prune_expired(now)?;
+        if store.devices().len() != before {
+            self.shared.epoch.send_modify(|n| *n += 1);
+        }
+        Ok(store
+            .devices()
+            .iter()
+            .map(|d| d.expires_at)
+            .chain(store.offer().map(Offer::expires_at))
+            .min())
     }
 }
 
 impl Drop for RemoteServer {
     fn drop(&mut self) {
         self.task.abort();
+        self.shared.stopped.store(true, Ordering::SeqCst);
         self.shared.epoch.send_modify(|n| *n += 1);
     }
 }
 
 pub(super) struct Shared {
-    key: RwLock<RemoteAuth>,
-    /// Bumped whenever the admitting secret stops being valid.
+    link: Mutex<LinkStore>,
+    /// Bumped whenever an admitted device may have stopped being admissible.
     epoch: watch::Sender<u64>,
+    /// Set when the owning server is dropped: every connection it admitted ends.
+    stopped: AtomicBool,
     origins: OriginAllowList,
     limits: SessionLimits,
     pub(super) rpc: Arc<rpc::Dispatcher>,
@@ -179,18 +204,121 @@ pub(super) struct Shared {
 impl fmt::Debug for Shared {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Shared")
-            .field("key", &"<redacted>")
+            .field("link", &"<redacted>")
             .field("origins", &self.origins)
             .field("rpc", &self.rpc)
             .finish_non_exhaustive()
     }
 }
 
+impl Shared {
+    pub(super) fn new(
+        link: LinkStore,
+        origins: OriginAllowList,
+        limits: SessionLimits,
+        rpc: Arc<rpc::Dispatcher>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            link: Mutex::new(link),
+            epoch: watch::Sender::new(0),
+            stopped: AtomicBool::new(false),
+            origins,
+            limits,
+            rpc,
+        })
+    }
+
+    fn store(&self) -> MutexGuard<'_, LinkStore> {
+        self.link.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn pairing(
+        &self,
+        addr: SocketAddr,
+        now: SystemTime,
+    ) -> Result<Pairing, PairingError> {
+        if addr.ip().is_unspecified() {
+            return Err(PairingError::UnspecifiedHost(addr));
+        }
+        let mut store = self.store();
+        let (secret, expires_at) = match store.offer() {
+            Some(offer) if now < offer.expires_at() => (offer.secret().clone(), offer.expires_at()),
+            _ => {
+                let offer = store.mint_offer(now).map_err(PairingError::Store)?;
+                (offer.secret().clone(), offer.expires_at())
+            }
+        };
+        let link = PairingLink::new(addr, *store.keypair().public(), secret)
+            .map_err(|_| PairingError::UnspecifiedHost(addr))?;
+        Ok(Pairing::new(link, expires_at))
+    }
+
+    fn device_live(store: &LinkStore, public: &[u8; KEY_LEN], now: SystemTime) -> bool {
+        store
+            .devices()
+            .iter()
+            .any(|d| d.public == *public && now < d.expires_at)
+    }
+
+    /// Subscribed under the same lock the device was checked under.
+    fn resume(&self, public: &[u8; KEY_LEN], now: SystemTime) -> Option<watch::Receiver<u64>> {
+        let store = self.store();
+        Self::device_live(&store, public, now).then(|| self.epoch.subscribe())
+    }
+
+    /// Consumes the offer the hello was keyed with and enrolls the phone in one
+    /// write; a replaced or expired offer refuses.
+    fn enroll(
+        &self,
+        psk: &[u8; PSK_LEN],
+        session: &Session,
+        now: SystemTime,
+    ) -> Option<watch::Receiver<u64>> {
+        let mut store = self.store();
+        let label = session.device_label().unwrap_or_default();
+        match store.consume_offer_and_enroll(
+            &PairingSecret::from_bytes(*psk),
+            session.remote_static(),
+            label,
+            now,
+        ) {
+            Ok(_) => Some(self.epoch.subscribe()),
+            Err(e) => {
+                log::debug!("remote terminal: a pairing did not enroll: {e}");
+                None
+            }
+        }
+    }
+}
+
+/// One admitted connection's standing: its device stays enrolled and
+/// unexpired, and its server is still up.
+pub(super) struct Revocation {
+    shared: Arc<Shared>,
+    device: [u8; KEY_LEN],
+    epoch: watch::Receiver<u64>,
+}
+
+impl Revocation {
+    /// Resolves once this connection's device is no longer admissible or its
+    /// server is gone. Cancel-safe: `changed` is, and the check is synchronous.
+    pub(super) async fn revoked(&mut self) {
+        while self.epoch.changed().await.is_ok() {
+            if self.shared.stopped.load(Ordering::SeqCst)
+                || !Shared::device_live(&self.shared.store(), &self.device, SystemTime::now())
+            {
+                return;
+            }
+        }
+    }
+}
+
 /// Must run inside a tokio runtime: the serve loop is spawned onto it. `app`
-/// is what remote calls run against.
+/// is what remote calls run against; `link` is the desktop key, the pairing
+/// offer and the enrolled phones every handshake is checked against.
 pub async fn start_if_declared<R: Runtime>(
     cascade: &Cascade,
-    auth: RemoteAuth,
+    link: LinkStore,
     app: &AppHandle<R>,
 ) -> Result<Option<RemoteServer>, RemoteError> {
     let Some(bind) = cascade
@@ -229,33 +357,34 @@ pub async fn start_if_declared<R: Runtime>(
 
     if addr.ip().is_unspecified() {
         log::warn!(
-            "{BIND_KEY} is unspecified ({addr}); only {ORIGINS_KEY} entries are admitted until an explicit address is declared"
+            "{BIND_KEY} is unspecified ({addr}); no pairing link can be shown until an explicit address is declared"
         );
     } else {
         origins.push(format!("http://{addr}"));
     }
 
-    let shared = Arc::new(Shared {
-        key: RwLock::new(auth),
-        epoch: watch::Sender::new(0),
-        origins: OriginAllowList::new(origins),
-        limits,
-        rpc,
-    });
-    let router = Router::new()
-        .route("/ws", get(ws_upgrade))
-        .route("/pair", any(pairing::handle))
-        .route("/rpc", get(rpc::handle))
-        .with_state(shared.clone());
-
+    let shared = Shared::new(link, OriginAllowList::new(origins), limits, rpc);
+    let router = router(shared.clone());
     let task = tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, router).await {
             log::error!("remote terminal server stopped: {e}");
         }
     });
-    log::info!("remote terminal listening on http://{addr}/ (plaintext ws)");
+    log::info!("remote terminal listening on http://{addr}/ (Noise-sealed ws)");
     Ok(Some(RemoteServer { addr, task, shared }))
 }
+
+pub(super) fn router(shared: Arc<Shared>) -> Router {
+    Router::new()
+        .route(WS_PATH, get(ws_upgrade))
+        .route("/pair", any(pairing::handle))
+        .route(rpc::PATH, get(rpc::handle))
+        .with_state(shared)
+}
+
+/// Bound into the handshake prologue, so a hello for one endpoint never admits
+/// on another.
+pub(super) const WS_PATH: &str = "/ws";
 
 /// `None` without a bind: nothing is served, so nothing expires.
 pub fn declared_expiry_recheck(cascade: &Cascade) -> Result<Option<Duration>, RemoteError> {
@@ -318,42 +447,61 @@ async fn ws_upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    upgrade(shared, &headers, ws, |socket, shared, epoch| {
-        terminal::serve_authenticated(socket, shared.limits.clone(), epoch)
-    })
+    upgrade(
+        shared,
+        &headers,
+        ws,
+        WS_PATH,
+        |socket, shared, revocation| {
+            terminal::serve_authenticated(socket, shared.limits.clone(), revocation)
+        },
+    )
 }
 
-/// The one admission path every endpoint takes: Origin, first-frame AUTH and
-/// the uniform refusal, then `serve` with the connection's revocation epoch.
+/// The one admission path every endpoint takes: Origin, the Noise handshake
+/// and the uniform refusal, then `serve` over the sealed link.
 pub(super) fn upgrade<S, F>(
     shared: Arc<Shared>,
     headers: &HeaderMap,
     ws: WebSocketUpgrade,
+    path: &'static str,
     serve: S,
 ) -> Response
 where
-    S: FnOnce(WebSocket, Arc<Shared>, watch::Receiver<u64>) -> F + Send + 'static,
+    S: FnOnce(SealedSocket, Arc<Shared>, Revocation) -> F + Send + 'static,
     F: Future<Output = ()> + Send + 'static,
 {
     // Checked after the upgrade, never answered with an HTTP status, so a
-    // refused Origin looks identical to a refused token.
+    // refused Origin looks identical to a refused handshake.
     let origin_allowed = shared.origins.allows(headers.get(ORIGIN));
+    // One WebSocket message is one Noise message, so nothing larger is ever
+    // legitimate, before admission or after.
     ws.max_write_buffer_size(MAX_WRITE_BUFFER)
-        .on_upgrade(move |socket| handshake(socket, shared, origin_allowed, serve))
+        .max_message_size(MAX_NOISE_MESSAGE)
+        .max_frame_size(MAX_NOISE_MESSAGE)
+        .on_upgrade(move |socket| admission(socket, shared, origin_allowed, path, serve))
 }
 
-async fn handshake<S, F>(mut socket: WebSocket, shared: Arc<Shared>, origin_allowed: bool, serve: S)
-where
-    S: FnOnce(WebSocket, Arc<Shared>, watch::Receiver<u64>) -> F,
+async fn admission<S, F>(
+    mut socket: WebSocket,
+    shared: Arc<Shared>,
+    origin_allowed: bool,
+    path: &'static str,
+    serve: S,
+) where
+    S: FnOnce(SealedSocket, Arc<Shared>, Revocation) -> F,
     F: Future<Output = ()>,
 {
     let admitted = if origin_allowed {
-        first_frame_admits(&mut socket, &shared).await
+        tokio::time::timeout(AUTH_TIMEOUT, handshake(&mut socket, &shared, path))
+            .await
+            .ok()
+            .flatten()
     } else {
         None
     };
-    let Some(epoch) = admitted else {
-        log::debug!("remote terminal refused a connection before auth");
+    let Some((session, epoch)) = admitted else {
+        log::debug!("remote terminal refused a connection before admission");
         let close = Message::Close(Some(CloseFrame {
             code: CLOSE_REJECTED,
             reason: REJECTED_REASON.into(),
@@ -362,28 +510,68 @@ where
         let _ = socket.send(close).await;
         return;
     };
-    serve(socket, shared, epoch).await;
+    let revocation = Revocation {
+        shared: shared.clone(),
+        device: *session.remote_static(),
+        epoch,
+    };
+    serve(SealedSocket::new(socket, session), shared, revocation).await;
 }
 
-/// The epoch receiver of an admitted connection, subscribed under the same
-/// read lock the secret was checked under.
-async fn first_frame_admits(
+/// Message 1, the enrollment or offer check, message 2, then CONFIRM. Nothing
+/// is admitted, and no offer consumed, until CONFIRM opens.
+async fn handshake(
     socket: &mut WebSocket,
     shared: &Shared,
-) -> Option<watch::Receiver<u64>> {
-    match tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await {
-        Ok(Some(Ok(Message::Binary(frame)))) => {
-            let key = shared.key.read().unwrap_or_else(PoisonError::into_inner);
-            key.admits(&frame).then(|| shared.epoch.subscribe())
+    path: &str,
+) -> Option<(Session, watch::Receiver<u64>)> {
+    let hello = next_binary(socket).await?;
+    let now = SystemTime::now();
+    let (keys, offer) = {
+        let store = shared.store();
+        let offer = store
+            .offer()
+            .filter(|o| now < o.expires_at())
+            .map(|o| *o.secret().as_bytes());
+        (store.keypair().clone(), offer)
+    };
+    let responder = Responder::read_hello(&keys, path.as_bytes(), &hello, offer.as_ref())
+        .map_err(|e| log::debug!("remote terminal: a hello was refused: {e}"))
+        .ok()?;
+    let resumed = match responder.mode() {
+        Mode::Resume => Some(shared.resume(responder.initiator_static(), now)?),
+        Mode::Pair => None,
+    };
+    let (awaiting, reply) = responder.respond().ok()?;
+    socket.send(Message::Binary(reply.into())).await.ok()?;
+    let confirm = next_binary(socket).await?;
+    let session = awaiting.admit(&confirm).ok()?;
+    let epoch = match resumed {
+        Some(epoch) => epoch,
+        None => shared.enroll(offer.as_ref()?, &session, SystemTime::now())?,
+    };
+    Some((session, epoch))
+}
+
+/// Pre-admission, only a binary message carries a handshake; anything else
+/// refuses.
+async fn next_binary(socket: &mut WebSocket) -> Option<Vec<u8>> {
+    loop {
+        match socket.recv().await? {
+            Ok(Message::Binary(bytes)) => return Some(bytes.to_vec()),
+            Ok(Message::Ping(_) | Message::Pong(_)) => {}
+            Ok(Message::Text(_) | Message::Close(_)) | Err(_) => return None,
         }
-        _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use hylla_config::Layer;
+    use hylla_remote_link::handshake::StaticKeypair;
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
 
+    use super::super::testing;
     use super::*;
 
     const FANOUT: [(&str, &str); 2] = [
@@ -413,13 +601,7 @@ mod tests {
     }
 
     async fn refusal(cascade: &Cascade) -> String {
-        match start_if_declared(
-            cascade,
-            RemoteAuth::from_bytes([1; 32]),
-            &super::super::mock_app_handle(),
-        )
-        .await
-        {
+        match testing::serve(cascade, &super::super::mock_app_handle()).await {
             Ok(server) => format!("started: {server:?}"),
             Err(e) => e.to_string(),
         }
@@ -447,12 +629,7 @@ mod tests {
             .concat(),
         ))
         .await;
-        let whole = start_if_declared(
-            &declared(&[&FANOUT[..], &FILTERS[..]].concat()),
-            RemoteAuth::from_bytes([1; 32]),
-            &super::super::mock_app_handle(),
-        )
-        .await;
+        let whole = whole().await;
         assert_eq!(
             (
                 no_fanout.contains("remote_terminal.replay_ring_bytes"),
@@ -464,5 +641,138 @@ mod tests {
             (true, true, true, true, true),
             "{no_fanout}\n{no_filters}\n{bad_selector}\n{zero_hold}\n{whole:?}"
         );
+    }
+
+    async fn whole() -> Result<Option<testing::Served>, RemoteError> {
+        testing::serve(
+            &declared(&[&FANOUT[..], &FILTERS[..]].concat()),
+            &super::super::mock_app_handle(),
+        )
+        .await
+    }
+
+    fn rejected() -> Result<(), testing::Ended> {
+        Err((CLOSE_REJECTED, REJECTED_REASON.to_owned()))
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The strongest plaintext credential a client can hold is the open
+    /// offer's secret, read off the shown link; even that never admits.
+    #[tokio::test]
+    async fn a_plaintext_v1_auth_client_is_refused_with_the_uniform_close() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let link = testing::pairing_link(&server);
+        let mut v1 = vec![0x01, 0x01];
+        v1.extend(hex(link.secret().as_bytes()).bytes());
+        let v1 = || WsMessage::Binary(v1.clone().into());
+
+        let on_ws = testing::answer_to(server.addr(), WS_PATH, v1()).await;
+        let on_rpc = testing::answer_to(server.addr(), rpc::PATH, v1()).await;
+        // The offer is still open, so the refusals were not a spent secret.
+        let paired = testing::Phone::try_pair(
+            &link,
+            StaticKeypair::generate().expect("a phone key"),
+            rpc::PATH,
+        )
+        .await
+        .map(drop);
+
+        assert_eq!((on_ws, on_rpc, paired), (rejected(), rejected(), Ok(())));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_pre_admission_failure_gets_the_uniform_close_and_only_the_genuine_handshakes_admit(
+    ) {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let addr = server.addr();
+        let link = testing::pairing_link(&server);
+        let desktop = *link.desktop_key();
+        let key = || StaticKeypair::generate().expect("a phone key");
+
+        let text = testing::answer_to(addr, WS_PATH, WsMessage::Text("hello".into())).await;
+        let bad_mode = testing::answer_to(
+            addr,
+            WS_PATH,
+            WsMessage::Binary(vec![0x02, 0x09, 0, 0, 0].into()),
+        )
+        .await;
+        let stranger = key();
+        let unenrolled = testing::Phone::try_resume(addr, &desktop, stranger, WS_PATH)
+            .await
+            .map(drop);
+        let impostor = key();
+        let foreign_desktop =
+            PairingLink::new(addr, *impostor.public(), link.secret().clone()).expect("a link");
+        let wrong_key = testing::Phone::try_pair(&foreign_desktop, key(), WS_PATH)
+            .await
+            .map(drop);
+        // A hello keyed for /ws does not admit on /rpc.
+        let spliced = {
+            let phone = key();
+            let (_, hello) = hylla_remote_link::handshake::Initiator::pair(
+                &phone,
+                &desktop,
+                link.secret().as_bytes(),
+                "spliced",
+                WS_PATH.as_bytes(),
+            )
+            .expect("a hello");
+            testing::answer_to(addr, rpc::PATH, WsMessage::Binary(hello.into())).await
+        };
+
+        let phone = testing::Phone::try_pair(&link, key(), WS_PATH)
+            .await
+            .expect("the genuine pairing admits");
+        let enrolled = phone.key.clone();
+        let replayed = testing::Phone::try_pair(&link, key(), WS_PATH)
+            .await
+            .map(drop);
+        let past = SystemTime::now() - testing::TTLS.offer - Duration::from_secs(60);
+        let stale = server.pairing(past).expect("an already-expired offer");
+        let expired = testing::Phone::try_pair(
+            &PairingLink::parse(&stale.link()).expect("a link"),
+            key(),
+            WS_PATH,
+        )
+        .await
+        .map(drop);
+        let foreign_origin =
+            testing::resume_hello_from(addr, WS_PATH, "http://evil.example", &enrolled, &desktop)
+                .await;
+        let own_origin = testing::resume_hello_from(
+            addr,
+            WS_PATH,
+            &format!("http://{addr}"),
+            &enrolled,
+            &desktop,
+        )
+        .await;
+        let resumed = testing::Phone::try_resume(addr, &desktop, enrolled, rpc::PATH)
+            .await
+            .map(drop);
+        let silent = testing::answer_to_silence(addr, WS_PATH).await;
+
+        assert_eq!(
+            (
+                (text, bad_mode, unenrolled, wrong_key, spliced),
+                (replayed, expired, foreign_origin, silent),
+                (own_origin, resumed),
+            ),
+            (
+                (rejected(), rejected(), rejected(), rejected(), rejected()),
+                (rejected(), rejected(), rejected(), rejected()),
+                (Ok(()), Ok(())),
+            )
+        );
+        drop(phone);
     }
 }

@@ -133,8 +133,8 @@ struct RemoteHost<R: tauri::Runtime = tauri::Wry> {
 #[derive(Default)]
 struct Slot {
     server: Option<remote::RemoteServer>,
-    /// A revoke that could not forget the stored secret: until one lands, the
-    /// stored pairing is the revoked one and must never be served again.
+    /// A revoke whose rotation did not land: until one does, the stored key
+    /// and enrolled phones are the revoked ones and must never be served again.
     unrevoked: bool,
 }
 
@@ -144,8 +144,9 @@ const REMOTE_FAULT_EVENT: &str = "hylla:remote-terminal-fault";
 #[derive(Debug)]
 enum HostError {
     Config(Box<hylla_config::ConfigError>),
+    Link(Box<remote::LinkStoreError>),
     Pairing(Box<remote::PairingError>),
-    Unrevoked(Box<remote::PairingError>),
+    Unrevoked(Box<remote::LinkStoreError>),
     Remote(Box<remote::RemoteError>),
 }
 
@@ -153,6 +154,7 @@ impl std::fmt::Display for HostError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Config(e) => write!(f, "remote terminal declaration unreadable: {e}"),
+            Self::Link(e) => write!(f, "{e}"),
             Self::Pairing(e) => write!(f, "{e}"),
             Self::Unrevoked(e) => write!(
                 f,
@@ -167,7 +169,8 @@ impl std::error::Error for HostError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Config(e) => Some(e.as_ref()),
-            Self::Pairing(e) | Self::Unrevoked(e) => Some(e.as_ref()),
+            Self::Link(e) | Self::Unrevoked(e) => Some(e.as_ref()),
+            Self::Pairing(e) => Some(e.as_ref()),
             Self::Remote(e) => Some(e.as_ref()),
         }
     }
@@ -179,11 +182,17 @@ impl HostError {
     fn is_state(&self) -> bool {
         match self {
             Self::Config(_) => false,
+            Self::Link(e) => e.is_state(),
             Self::Pairing(e) => e.is_state(),
             Self::Unrevoked(_) => true,
             Self::Remote(e) => e.is_state(),
         }
     }
+}
+
+/// When the watcher must next look: the earliest offer or device expiry.
+struct Serving {
+    next_expiry: Option<std::time::SystemTime>,
 }
 
 impl<R: tauri::Runtime> RemoteHost<R> {
@@ -213,21 +222,17 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         }
     }
 
-    /// Brings the server in line with the live pairing under one lock: mints
-    /// when the stored pairing is expired or gone, starts the server when it
-    /// is off, re-keys it when the secret changed. A code handed out is
-    /// therefore always the one AUTH admits.
-    async fn reconcile(&self) -> Result<Option<remote::Pairing>, HostError> {
+    /// Brings the server in line with the link store under one lock: starts
+    /// it over the stored key when it is off, finishes a revoke that had not
+    /// landed, and drops expired phones and offers, ending their sessions.
+    async fn reconcile(&self) -> Result<Option<Serving>, HostError> {
         let mut slot = self.server.lock().await;
         let outcome = self.reconcile_locked(&mut slot).await;
         self.record(&outcome);
         outcome
     }
 
-    async fn reconcile_locked(
-        &self,
-        slot: &mut Slot,
-    ) -> Result<Option<remote::Pairing>, HostError> {
+    async fn reconcile_locked(&self, slot: &mut Slot) -> Result<Option<Serving>, HostError> {
         let bind = self
             .cascade
             .resolve_optional::<String>(remote::BIND_KEY)
@@ -236,29 +241,26 @@ impl<R: tauri::Runtime> RemoteHost<R> {
             slot.server = None;
             return Ok(None);
         }
-        if slot.unrevoked {
-            if let Err(e) = remote::RemoteAuth::revoke_pairing(&self.cascade) {
-                slot.server = None;
-                return Err(HostError::Unrevoked(Box::new(e)));
-            }
+        if slot.server.is_none() {
+            let link = if slot.unrevoked {
+                remote::LinkStore::replace(&self.cascade)
+                    .map_err(|e| HostError::Unrevoked(Box::new(e)))?
+            } else {
+                remote::LinkStore::load_or_create(&self.cascade)
+                    .map_err(|e| HostError::Link(Box::new(e)))?
+            };
             slot.unrevoked = false;
+            slot.server = remote::start_if_declared(&self.cascade, link, &self.app)
+                .await
+                .map_err(|e| HostError::Remote(Box::new(e)))?;
         }
-        let pairing =
-            remote::RemoteAuth::current_pairing(&self.cascade, std::time::SystemTime::now())
-                .map_err(|e| HostError::Pairing(Box::new(e)))?;
-        match &slot.server {
-            Some(server) => {
-                if server.rekey(pairing.auth()) {
-                    log::info!("remote terminal re-keyed; earlier codes and their sessions ended");
-                }
-            }
-            None => {
-                slot.server = remote::start_if_declared(&self.cascade, pairing.auth(), &self.app)
-                    .await
-                    .map_err(|e| HostError::Remote(Box::new(e)))?;
-            }
-        }
-        Ok(Some(pairing))
+        let Some(server) = slot.server.as_ref() else {
+            return Ok(None);
+        };
+        let next_expiry = server
+            .prune_expired(std::time::SystemTime::now())
+            .map_err(|e| HostError::Link(Box::new(e)))?;
+        Ok(Some(Serving { next_expiry }))
     }
 
     fn record<T>(&self, outcome: &Result<T, HostError>) {
@@ -267,44 +269,54 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         }
     }
 
+    /// The open offer's v2 link, minting one when none is open: showing the
+    /// panel is what hands a phone its one-time secret.
     async fn view(&self) -> Result<PairingView, String> {
         let mut slot = self.server.lock().await;
         let outcome = self.reconcile_locked(&mut slot).await;
         self.record(&outcome);
-        let Some(pairing) = outcome.map_err(|e| e.to_string())? else {
+        if outcome.map_err(|e| e.to_string())?.is_none() {
             return Ok(PairingView::Off {
                 settings_file: self.settings_file.to_string(),
                 key: remote::BIND_KEY,
                 env_var: desktop_settings::env_var(remote::BIND_KEY),
             });
-        };
-        let addr = slot
+        }
+        let server = slot
             .server
             .as_ref()
-            .map(remote::RemoteServer::addr)
             .ok_or("remote terminal is declared but not running")?;
+        let pairing = server
+            .pairing(std::time::SystemTime::now())
+            .map_err(|e| HostError::Pairing(Box::new(e)));
+        self.record(&pairing);
+        let pairing = pairing.map_err(|e| e.to_string())?;
         let expires_at_unix = pairing
             .expires_at()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|e| e.to_string())?
             .as_secs();
         Ok(PairingView::On {
-            link: pairing.link(addr).map_err(|e| e.to_string())?,
+            link: pairing.link(),
             expires_at_unix,
         })
     }
 
-    /// Any failure stops the server: a revoke that cannot mint must not leave
-    /// the revoked secret admitted. One that cannot forget the secret is held
-    /// until it can, so no later reconcile serves the stored pairing again.
+    /// A new desktop key: every phone paired so far, the link shown before and
+    /// every open session end. A rotation that does not land stops the server
+    /// and is retried before it serves again, so the old key never is.
     async fn revoke(&self) -> Result<PairingView, String> {
         {
             let mut slot = self.server.lock().await;
-            let outcome = match remote::RemoteAuth::revoke_pairing(&self.cascade) {
-                Ok(()) => {
-                    slot.unrevoked = false;
-                    self.reconcile_locked(&mut slot).await.map(drop)
+            let rotated = match slot.server.as_ref() {
+                Some(server) => server.rotate(),
+                None => {
+                    slot.unrevoked = true;
+                    Ok(())
                 }
+            };
+            let outcome = match rotated {
+                Ok(()) => self.reconcile_locked(&mut slot).await.map(drop),
                 Err(e) => {
                     slot.unrevoked = true;
                     Err(HostError::Unrevoked(Box::new(e)))
@@ -320,9 +332,9 @@ impl<R: tauri::Runtime> RemoteHost<R> {
     }
 }
 
-/// Re-keys the server at each expiry and retries after any failure, handing
-/// every change of fault to `report`; with a bind declared it never returns,
-/// so a fault can never silently end expiry enforcement.
+/// Prunes at each expiry and retries after any failure, handing every change
+/// of fault to `report`; with a bind declared it never returns, so a fault can
+/// never silently end expiry enforcement.
 async fn watch_expiry<R: tauri::Runtime>(
     host: &RemoteHost<R>,
     mut report: impl FnMut(Option<String>),
@@ -341,12 +353,13 @@ async fn watch_expiry<R: tauri::Runtime>(
         // tokio parks a deadline past its clock at its far future, so a long
         // declared lifetime cannot overflow the timer.
         let wait = match outcome {
-            Ok(Some(pairing)) => pairing
-                .expires_at()
+            Ok(Some(Serving {
+                next_expiry: Some(at),
+            })) => at
                 .duration_since(std::time::SystemTime::now())
                 .unwrap_or_default()
                 .min(recheck),
-            Ok(None) | Err(_) => recheck,
+            Ok(_) | Err(_) => recheck,
         };
         tokio::time::sleep(wait).await;
     }
@@ -800,11 +813,11 @@ mod remote_host_tests {
     use std::net::SocketAddr;
     use std::time::Duration;
 
-    use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-    use tokio_tungstenite::tungstenite::Message;
+    use hylla_remote_link::handshake::StaticKeypair;
+    use hylla_remote_link::link::PairingLink;
 
     use super::*;
+    use remote::testing::Phone;
 
     const ORIGIN: &str = "tauri://localhost";
 
@@ -863,14 +876,11 @@ mod remote_host_tests {
         }
     }
 
-    fn token_of(view: &PairingView) -> String {
+    fn parsed(view: &PairingView) -> PairingLink {
         let PairingView::On { link, .. } = view else {
             panic!("the server is off: {view:?}");
         };
-        link.rsplit_once("#t=")
-            .expect("a #t= fragment")
-            .1
-            .to_owned()
+        PairingLink::parse(link).expect("a v2 link")
     }
 
     async fn addr(host: &Host) -> SocketAddr {
@@ -883,84 +893,69 @@ mod remote_host_tests {
             .expect("the server is running")
     }
 
-    type Ws = tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >;
-
     #[derive(Debug, PartialEq, Eq)]
     enum Auth {
         Admitted,
         Refused,
     }
 
-    async fn next_frame(ws: &mut Ws) -> Option<Message> {
-        match tokio::time::timeout(Duration::from_secs(10), ws.next()).await {
-            Ok(Some(Ok(frame))) => Some(frame),
-            _ => None,
+    async fn next_frame(phone: &mut Phone) -> Result<Vec<u8>, remote::testing::Ended> {
+        tokio::time::timeout(Duration::from_secs(10), phone.recv())
+            .await
+            .unwrap_or_else(|_| Err((0, "nothing within 10 s".to_owned())))
+    }
+
+    /// SESSIONS is the first frame an admitted `/ws` link carries.
+    async fn verdict(attempt: Result<Phone, remote::testing::Ended>) -> (Option<Phone>, Auth) {
+        match attempt {
+            Ok(mut phone) => match next_frame(&mut phone).await {
+                Ok(first) if first.first() == Some(&0x03) => (Some(phone), Auth::Admitted),
+                other => panic!("admitted without SESSIONS: {other:?}"),
+            },
+            Err((4000, _)) => (None, Auth::Refused),
+            Err(other) => panic!("neither admitted nor the uniform refusal: {other:?}"),
         }
     }
 
-    fn verdict(frame: Option<Message>) -> Auth {
-        match frame {
-            Some(Message::Binary(b)) if b.first() == Some(&0x03) => Auth::Admitted,
-            Some(Message::Close(Some(f))) if u16::from(f.code) == 4000 => Auth::Refused,
-            other => panic!("neither SESSIONS nor the uniform refusal: {other:?}"),
-        }
+    async fn pair(link: &PairingLink) -> (Option<Phone>, Auth) {
+        let key = StaticKeypair::generate().expect("a phone key");
+        verdict(Phone::try_pair(link, key, "/ws").await).await
     }
 
-    async fn connect(addr: SocketAddr, token: &str) -> (Ws, Auth) {
-        let mut request = format!("ws://{addr}/ws")
-            .into_client_request()
-            .expect("a client request");
-        request
-            .headers_mut()
-            .insert("Origin", ORIGIN.parse().expect("an origin"));
-        let (mut ws, _) = tokio_tungstenite::connect_async(request)
+    async fn resume(addr: SocketAddr, desktop: &[u8; 32], key: &StaticKeypair) -> Auth {
+        verdict(Phone::try_resume(addr, desktop, key.clone(), "/ws").await)
             .await
-            .expect("the upgrade");
-        let mut frame = vec![0x01, 0x01];
-        frame.extend_from_slice(token.as_bytes());
-        ws.send(Message::Binary(frame.into()))
-            .await
-            .expect("the AUTH frame");
-        let auth = verdict(next_frame(&mut ws).await);
-        (ws, auth)
+            .1
     }
 
-    async fn auth(addr: SocketAddr, token: &str) -> Auth {
-        connect(addr, token).await.1
+    fn cut(frame: &Result<Vec<u8>, remote::testing::Ended>) -> bool {
+        matches!(frame, Err((4000, reason)) if reason == "rejected")
     }
+
+    const LINK_FILE: &str = "remote-link.json";
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_expired_pairing_is_refused_at_auth_and_viewing_rekeys_the_running_server() {
+    async fn an_expired_offer_is_refused_and_viewing_mints_a_fresh_one() {
         let dir = tempfile::tempdir().expect("a temp dir");
         // Stored expiry is whole seconds, so a 2 s lifetime leaves at least 1 s.
         let host = host(dir.path(), "2");
         host.start().await.expect("the server starts");
-        let first = token_of(&host.view().await.expect("a pairing"));
-        let at = addr(&host).await;
-        let fresh = auth(at, &first).await;
+        let first = parsed(&host.view().await.expect("a pairing"));
+        let shown_again = parsed(&host.view().await.expect("the same pairing"));
 
         tokio::time::sleep(Duration::from_millis(3100)).await;
-        let expired_before_view = auth(at, &first).await;
-        let second = token_of(&host.view().await.expect("a re-minted pairing"));
-        let at = addr(&host).await;
+        let expired_before_view = pair(&first).await.1;
+        let second = parsed(&host.view().await.expect("a re-minted pairing"));
 
         assert_eq!(
             (
-                fresh,
+                shown_again.secret().as_bytes() == first.secret().as_bytes(),
                 expired_before_view,
-                first != second,
-                auth(at, &first).await,
-                auth(at, &second).await,
+                second.secret().as_bytes() != first.secret().as_bytes(),
+                pair(&first).await.1,
+                pair(&second).await.1,
             ),
-            (
-                Auth::Admitted,
-                Auth::Refused,
-                true,
-                Auth::Refused,
-                Auth::Admitted
-            ),
+            (true, Auth::Refused, true, Auth::Refused, Auth::Admitted),
         );
     }
 
@@ -969,37 +964,48 @@ mod remote_host_tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let host = host(dir.path(), "3600");
         host.start().await.expect("the server starts");
-        let old = token_of(&host.view().await.expect("a pairing"));
-        let (mut open, admitted) = connect(addr(&host).await, &old).await;
+        let old = parsed(&host.view().await.expect("a pairing"));
+        let (open, admitted) = pair(&old).await;
+        let mut open = open.expect("the pairing admits");
+        let phone_key = open.key.clone();
 
-        let new = token_of(&host.revoke().await.expect("a revoke"));
-        let cut = next_frame(&mut open).await;
+        let new = parsed(&host.revoke().await.expect("a revoke"));
+        let cut_frame = next_frame(&mut open).await;
+        let at = addr(&host).await;
 
         assert_eq!(
             (
                 admitted,
-                matches!(&cut, Some(Message::Close(Some(f))) if u16::from(f.code) == 4000),
-                auth(addr(&host).await, &old).await,
-                auth(addr(&host).await, &new).await,
+                cut(&cut_frame),
+                resume(at, old.desktop_key(), &phone_key).await,
+                resume(at, new.desktop_key(), &phone_key).await,
+                pair(&old).await.1,
+                pair(&new).await.1,
             ),
-            (Auth::Admitted, true, Auth::Refused, Auth::Admitted),
-            "the open socket saw {cut:?}"
+            (
+                Auth::Admitted,
+                true,
+                Auth::Refused,
+                Auth::Refused,
+                Auth::Refused,
+                Auth::Admitted
+            ),
+            "the open link saw {cut_frame:?}"
         );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn expiry_watcher_survives_a_failed_reconcile_and_reports_it() {
         let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join(LINK_FILE);
+        std::fs::write(&file, b"{not json").expect("a corrupt link file");
         let host = std::sync::Arc::new(host(dir.path(), "3600"));
-        host.start().await.expect("the server starts");
-        let before = token_of(&host.view().await.expect("a pairing"));
+        host.start().await.expect("a state fault still launches");
         let watcher = {
             let host = host.clone();
             tokio::spawn(async move { watch_expiry(&host, |_| {}).await })
         };
 
-        let file = dir.path().join("remote-pairing.json");
-        std::fs::write(&file, b"{not json").expect("a corrupt pairing file");
         tokio::time::sleep(Duration::from_millis(300)).await;
         let reported = host.view().await.map(link);
         let alive_through_failures = !watcher.is_finished();
@@ -1011,22 +1017,20 @@ mod remote_host_tests {
         while !file.exists() {
             assert!(
                 std::time::Instant::now() < deadline,
-                "the watcher never re-minted after the repair"
+                "the watcher never restarted the server after the repair"
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let after = token_of(&host.view().await.expect("a repaired pairing"));
-        let at = addr(&host).await;
+        let after = parsed(&host.view().await.expect("a repaired pairing"));
 
         assert_eq!(
             (
                 reported.unwrap_err().contains("unreadable"),
                 alive_through_failures,
                 !watcher.is_finished(),
-                auth(at, &before).await,
-                auth(at, &after).await,
+                pair(&after).await.1,
             ),
-            (true, true, true, Auth::Refused, Auth::Admitted),
+            (true, true, true, Auth::Admitted),
         );
         watcher.abort();
     }
@@ -1084,10 +1088,10 @@ mod remote_host_tests {
     async fn the_watcher_pushes_each_fault_and_its_recovery_to_the_panel_and_the_log() {
         remote::log_capture::install();
         let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join(LINK_FILE);
+        std::fs::write(&file, b"{not json").expect("a corrupt link file");
         let host = std::sync::Arc::new(host(dir.path(), "3600"));
-        host.start().await.expect("the server starts");
-        let file = dir.path().join("remote-pairing.json");
-        std::fs::write(&file, b"{not json").expect("a corrupt pairing file");
+        host.start().await.expect("a state fault still launches");
         let _ = remote::log_capture::take();
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1113,7 +1117,7 @@ mod remote_host_tests {
                 logged
                     .iter()
                     .filter(|l| l.starts_with("ERROR")
-                        && l.contains("remote terminal: remote pairing file")
+                        && l.contains("remote terminal: remote link file")
                         && l.contains("unreadable"))
                     .count()
                     >= 1,
@@ -1131,8 +1135,10 @@ mod remote_host_tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let host = host(dir.path(), "3600");
         host.start().await.expect("the server starts");
-        let old = token_of(&host.view().await.expect("a pairing"));
-        let (mut open, admitted) = connect(addr(&host).await, &old).await;
+        let old = parsed(&host.view().await.expect("a pairing"));
+        let (open, admitted) = pair(&old).await;
+        let mut open = open.expect("the pairing admits");
+        let phone_key = open.key.clone();
         let chmod = |mode| {
             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode))
                 .expect("chmod the data dir")
@@ -1140,28 +1146,26 @@ mod remote_host_tests {
 
         chmod(0o500);
         let revoked = host.revoke().await.map(link);
-        let cut = next_frame(&mut open).await;
+        let cut_frame = next_frame(&mut open).await;
         let shown = host.view().await.map(link);
         let reconciled = host.reconcile().await.map(|p| p.is_some());
         let running_while_stuck = host.server.lock().await.server.is_some();
 
         chmod(0o700);
-        let new = token_of(&host.view().await.expect("the revoke lands once writable"));
+        let new = parsed(&host.view().await.expect("the revoke lands once writable"));
         let at = addr(&host).await;
 
         assert_eq!(
             (
                 admitted,
-                revoked
-                    .as_ref()
-                    .is_err_and(|e| e.contains("remote-pairing.json")),
-                matches!(&cut, Some(Message::Close(Some(f))) if u16::from(f.code) == 4000),
+                revoked.as_ref().is_err_and(|e| e.contains(LINK_FILE)),
+                cut(&cut_frame),
                 shown.is_err(),
                 reconciled.is_err(),
                 running_while_stuck,
-                new != old,
-                auth(at, &old).await,
-                auth(at, &new).await,
+                new.desktop_key() != old.desktop_key(),
+                resume(at, old.desktop_key(), &phone_key).await,
+                pair(&new).await.1,
             ),
             (
                 Auth::Admitted,
@@ -1179,10 +1183,9 @@ mod remote_host_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_corrupt_pairing_file_leaves_the_app_launchable_and_revoke_recovers() {
+    async fn a_corrupt_link_file_leaves_the_app_launchable_and_revoke_recovers() {
         let dir = tempfile::tempdir().expect("a temp dir");
-        std::fs::write(dir.path().join("remote-pairing.json"), b"{not json")
-            .expect("a corrupt pairing file");
+        std::fs::write(dir.path().join(LINK_FILE), b"{not json").expect("a corrupt link file");
         let host = host(dir.path(), "3600");
 
         let launched = host.start().await.map_err(|e| e.to_string());
@@ -1193,7 +1196,7 @@ mod remote_host_tests {
             (
                 launched,
                 shown.map(link).unwrap_err().contains("unreadable"),
-                auth(addr(&host).await, &token_of(&recovered)).await,
+                pair(&parsed(&recovered)).await.1,
             ),
             (Ok(()), true, Auth::Admitted),
         );
@@ -1277,7 +1280,7 @@ concurrent_calls = 8
                 wire["state"].as_str(),
                 wire["link"]
                     .as_str()
-                    .is_some_and(|l| l.starts_with("http://127.0.0.1:") && l.contains("#t=")),
+                    .is_some_and(|l| l.starts_with("http://127.0.0.1:") && l.contains("#v=2&k=")),
                 wire["expiresAtUnix"].is_u64(),
             ),
             (Some("on"), true, true),

@@ -3873,8 +3873,11 @@ dependencies = [
 name = "hylla-remote-link"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "snow",
  "thiserror 2.0.18",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]
