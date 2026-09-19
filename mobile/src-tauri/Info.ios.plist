@@ -13,5 +13,7 @@
 	<string>Hylla connects to the Hylla desktop app you paired with on your local network.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Hylla uses the camera to scan the pairing code your desktop shows.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Hylla uses Face ID to unlock the key that connects this phone to your desktop.</string>
 </dict>
 </plist>

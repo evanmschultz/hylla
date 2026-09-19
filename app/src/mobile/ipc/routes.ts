@@ -39,6 +39,9 @@ const LOCAL_COMMANDS = new Set([
   "link_forget",
   "link_status",
   "link_device_public_key",
+  // The phone's own lock: sent to the desktop, an unlock would answer for the wrong device.
+  "phone_unlock",
+  "phone_lock_state",
 ]);
 // `emit` and `emit_to` reach phone-side listeners; `listen` rides the desktop.
 const LOCAL_PREFIXES = [

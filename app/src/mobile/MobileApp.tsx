@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import * as React from "react";
 import { RPC_PATH } from "./desktopLink";
+import { LockScreen, PrivacyCover } from "./LockScreen";
 import { PairScreen } from "./PairScreen";
 import { PhoneDesktop } from "./PhoneDesktop";
 
@@ -77,8 +78,149 @@ type State =
   | { kind: "paired"; desktop: Paired }
   | { kind: "failed"; error: string };
 
+/** Also reads a native `{kind, message}` rejection, as `phone_unlock` sends. */
 function message(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
+  if (
+    typeof e === "object" &&
+    e !== null &&
+    "message" in e &&
+    typeof e.message === "string"
+  ) {
+    return e.message;
+  }
+  return String(e);
+}
+
+/** `LockState` in `mobile/src-tauri/src/phone_lock.rs`. */
+type LockState = { locked: boolean; enabled: boolean };
+
+function isLockState(v: unknown): v is LockState {
+  const s = v as LockState | null;
+  return (
+    typeof s === "object" &&
+    s !== null &&
+    typeof s.locked === "boolean" &&
+    typeof s.enabled === "boolean"
+  );
+}
+
+async function lockCommand(cmd: "phone_lock_state" | "phone_unlock") {
+  const state = await invoke<unknown>(cmd);
+  if (!isLockState(state)) {
+    throw new Error(`${cmd} answered no lock state: ${JSON.stringify(state)}`);
+  }
+  return state;
+}
+
+type Gate =
+  | { kind: "checking" }
+  | { kind: "locked"; error: string | null; busy: boolean }
+  | { kind: "open" };
+
+function gateOf(state: LockState): Gate {
+  return state.locked
+    ? { kind: "locked", error: null, busy: false }
+    : { kind: "open" };
+}
+
+/**
+ * A paired phone behind its lock. The terminal mounts on the first unlock and
+ * stays mounted, hidden, across later locks, so an unlock returns to the same
+ * tabs. Any lock-state failure reads as locked.
+ */
+function PairedPhone({
+  desktop,
+  onForget,
+}: {
+  desktop: Paired;
+  onForget: () => void;
+}): React.ReactElement {
+  const [gate, setGate] = React.useState<Gate>({ kind: "checking" });
+  const [covered, setCovered] = React.useState(
+    () => document.visibilityState === "hidden",
+  );
+  const [shown, setShown] = React.useState(false);
+  const live = React.useRef(true);
+  // The system prompt can background the webview; the unlock's own answer decides then.
+  const unlocking = React.useRef(false);
+
+  const check = React.useCallback(async () => {
+    try {
+      const state = await lockCommand("phone_lock_state");
+      if (live.current && !unlocking.current) setGate(gateOf(state));
+    } catch (e) {
+      if (live.current && !unlocking.current) {
+        setGate({ kind: "locked", error: message(e), busy: false });
+      }
+    }
+  }, []);
+
+  React.useEffect(() => {
+    live.current = true;
+    void check();
+    // The native lock decides on resume; the cover stays until its answer is in.
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        setCovered(true);
+        return;
+      }
+      void check().then(() => {
+        if (live.current) setCovered(false);
+      });
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      live.current = false;
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [check]);
+
+  const open = gate.kind === "open";
+  React.useEffect(() => {
+    if (open) setShown(true);
+  }, [open]);
+
+  async function unlock(): Promise<void> {
+    setGate({ kind: "locked", error: null, busy: true });
+    unlocking.current = true;
+    try {
+      const state = await lockCommand("phone_unlock");
+      if (live.current) setGate(gateOf(state));
+    } catch (e) {
+      if (live.current) {
+        setGate({ kind: "locked", error: message(e), busy: false });
+      }
+    } finally {
+      unlocking.current = false;
+    }
+  }
+
+  const hideTerminal = !open || covered;
+  return (
+    <>
+      {shown ? (
+        <div
+          hidden={hideTerminal}
+          inert={hideTerminal}
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          <PhoneDesktop desktop={desktop} onForget={onForget} locked={!open} />
+        </div>
+      ) : null}
+      {covered ? (
+        <PrivacyCover />
+      ) : gate.kind === "locked" ? (
+        <LockScreen
+          host={desktop.host}
+          error={gate.error}
+          busy={gate.busy}
+          onUnlock={() => void unlock()}
+        />
+      ) : gate.kind === "checking" ? (
+        <div className="flex-1" role="status" aria-label="Checking lock" />
+      ) : null}
+    </>
+  );
 }
 
 export function MobileApp(): React.ReactElement {
@@ -160,7 +302,7 @@ export function MobileApp(): React.ReactElement {
         />
       );
     case "paired":
-      return <PhoneDesktop desktop={state.desktop} onForget={forget} />;
+      return <PairedPhone desktop={state.desktop} onForget={forget} />;
   }
 }
 

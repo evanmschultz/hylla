@@ -1,0 +1,6 @@
+{
+  "lock.enabled": true,
+  "lock.after_background_secs": 0,
+  "lock.keychain_policy": "user-presence",
+  "lock.on_lock_link": "close"
+}

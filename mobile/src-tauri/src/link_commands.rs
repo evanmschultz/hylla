@@ -8,14 +8,44 @@ use std::task::Poll;
 use std::time::Duration;
 
 use hylla_remote_link::client::{ClientError, PinnedDesktop, SealedClient};
-use hylla_remote_link::handshake::{fingerprint, LinkError, KEY_LEN};
+use hylla_remote_link::handshake::{fingerprint, LinkError, StaticKeypair, KEY_LEN};
 use hylla_remote_link::link::{LinkFormatError, PairingLink};
 use hylla_remote_link::record::Inbound;
 use tauri::async_runtime::{self, Mutex, Receiver, Sender};
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, IpcResponse, Request};
-use tauri::State;
+use tauri::{AppHandle, Manager, Runtime, State};
 
-use crate::link_identity::{self, IdentityError, SecretStore, Secrets};
+use crate::link_identity::{self, AccessPolicy, IdentityError, SecretStore, Secrets};
+use crate::phone_lock::{Moment, OnLockLink, PhoneLock, Refusal};
+
+/// The device key's declared policy; no declaration, no key.
+fn device_key(
+    store: &dyn SecretStore,
+    lock: &PhoneLock,
+) -> Result<StaticKeypair, LinkCommandError> {
+    let policy = lock
+        .device_key_policy()
+        .map_err(|e| LinkCommandError::Identity(IdentityError::LockDeclaration(e)))?;
+    link_identity::load_or_create(store, policy).map_err(LinkCommandError::Identity)
+}
+
+/// Every command that reaches the desktop passes here first, so a webview that skips the lock
+/// screen is still refused before any socket or key is touched.
+fn admit(lock: &PhoneLock) -> Result<Option<StaticKeypair>, LinkCommandError> {
+    lock.unlocked_key().map_err(|refusal| match refusal {
+        Refusal::Locked => LinkCommandError::Locked,
+        Refusal::Undeclared(e) => LinkCommandError::Identity(IdentityError::LockDeclaration(e)),
+    })
+}
+
+/// Resume hook: locks per the declaration and, when it says so, ends the live link. The lock
+/// takes effect before this returns; only the sealed CLOSE runs afterwards.
+pub fn resumed<R: Runtime>(app: &AppHandle<R>, at: Moment) {
+    if app.state::<PhoneLock>().on_resumed(at) == Some(OnLockLink::Close) {
+        let app = app.clone();
+        async_runtime::spawn(async move { app.state::<LinkSession>().end().await });
+    }
+}
 
 /// Keychain account holding the pinned desktop: its 32-byte static public key, its declared
 /// handshake timeout as big-endian milliseconds, then its `ip:port` as UTF-8.
@@ -41,6 +71,7 @@ pub enum LinkCommandError {
     NotOpen,
     AlreadyOpen,
     RawBodyRequired,
+    Locked,
 }
 
 impl std::fmt::Display for LinkCommandError {
@@ -62,6 +93,7 @@ impl std::fmt::Display for LinkCommandError {
             Self::NotOpen => f.write_str("no link is open"),
             Self::AlreadyOpen => f.write_str("a link is already open; close it first"),
             Self::RawBodyRequired => f.write_str("link_send takes the frame as a raw byte body"),
+            Self::Locked => f.write_str("the phone is locked; unlock it to reach the desktop"),
         }
     }
 }
@@ -170,6 +202,11 @@ impl LinkSession {
             _ => Err(LinkCommandError::NotOpen),
         }
     }
+
+    /// Dropping the sender is the pump's signal to send a sealed CLOSE and stop.
+    pub async fn end(&self) {
+        self.live.lock().await.take();
+    }
 }
 
 /// Pairs with the desktop named by a v2 link and pins it. `path` is the endpoint the desktop
@@ -177,20 +214,26 @@ impl LinkSession {
 #[tauri::command]
 pub async fn link_pair(
     secrets: State<'_, Secrets>,
+    lock: State<'_, PhoneLock>,
     link: String,
     label: String,
     path: String,
 ) -> Result<Paired, LinkCommandError> {
     let link = PairingLink::parse(&link).map_err(LinkCommandError::BadLink)?;
     let store = secrets.0.as_ref();
-    let device = link_identity::load_or_create(store).map_err(LinkCommandError::Identity)?;
+    let device = device_key(store, &lock)?;
     // Returns only once the desktop's ADMIT arrived, so a pair it refused never reaches the pin.
     let client = SealedClient::pair(&link, &device, &label, &path)
         .await
         .map_err(LinkCommandError::Client)?;
     let pin = client.pinned();
     store
-        .write(PIN_ACCOUNT, &encode_pin(&pin)?)
+        // The pin holds no secret and `link_status` reads it at every launch, so it never prompts.
+        .write(
+            PIN_ACCOUNT,
+            &encode_pin(&pin)?,
+            AccessPolicy::DeviceUnlocked,
+        )
         .map_err(LinkCommandError::Identity)?;
     // The desktop already enrolled this phone and the pin is written; a failed close ends a
     // link nothing else uses, and reporting it would call a completed pairing a failure.
@@ -203,17 +246,25 @@ pub async fn link_pair(
 #[tauri::command]
 pub async fn link_open(
     secrets: State<'_, Secrets>,
+    lock: State<'_, PhoneLock>,
     session: State<'_, LinkSession>,
     path: String,
     channel: Channel<InvokeResponseBody>,
 ) -> Result<(), LinkCommandError> {
+    // Checked under the session lock, so a lock landing mid-open still ends this link: its
+    // CLOSE waits on the same mutex.
     let mut live = session.live.lock().await;
+    let cached = admit(&lock)?;
     if live.as_ref().is_some_and(|tx| !tx.is_closed()) {
         return Err(LinkCommandError::AlreadyOpen);
     }
     let store = secrets.0.as_ref();
     let pin = read_pin(store)?.ok_or(LinkCommandError::NotPaired)?;
-    let device = link_identity::load_or_create(store).map_err(LinkCommandError::Identity)?;
+    // Unlocked with a cached key: reconnects never prompt again.
+    let device = match cached {
+        Some(key) => key,
+        None => device_key(store, &lock)?,
+    };
     let client = SealedClient::resume(&pin, &device, &path)
         .await
         .map_err(LinkCommandError::Client)?;
@@ -228,9 +279,11 @@ pub async fn link_open(
 /// Sends one app frame; the request body is the frame's raw bytes.
 #[tauri::command]
 pub async fn link_send(
+    lock: State<'_, PhoneLock>,
     session: State<'_, LinkSession>,
     request: Request<'_>,
 ) -> Result<(), LinkCommandError> {
+    admit(&lock)?;
     let InvokeBody::Raw(frame) = request.body() else {
         return Err(LinkCommandError::RawBodyRequired);
     };
@@ -265,8 +318,7 @@ pub async fn link_forget(
     secrets: State<'_, Secrets>,
     session: State<'_, LinkSession>,
 ) -> Result<(), LinkCommandError> {
-    // Dropping the sender is the pump's signal to send a sealed CLOSE and stop.
-    session.live.lock().await.take();
+    session.end().await;
     let store = secrets.0.as_ref();
     store
         .delete(PIN_ACCOUNT)
@@ -365,7 +417,170 @@ mod tests {
     use tauri::{WebviewWindow, WebviewWindowBuilder};
 
     use super::*;
-    use crate::link_identity::{self, MemoryStore};
+    use crate::link_identity::{self, MemoryStore, StoreOp};
+    use crate::phone_lock::{self, LockDeclaration, KEY_ON_LOCK_LINK, SHIPPED_DEFAULT};
+
+    fn refusal(response: Result<InvokeResponseBody, Value>) -> Value {
+        response.expect_err("the command was refused")
+    }
+
+    fn lock_with(on_lock_link: &str) -> PhoneLock {
+        let mut declared: Value = serde_json::from_str(SHIPPED_DEFAULT).expect("shipped default");
+        declared[KEY_ON_LOCK_LINK] = json!(on_lock_link);
+        PhoneLock::new(LockDeclaration::parse(|k| declared.get(k).cloned()))
+    }
+
+    fn shipped_lock() -> PhoneLock {
+        let shipped: Value = serde_json::from_str(SHIPPED_DEFAULT).expect("shipped default");
+        PhoneLock::new(LockDeclaration::parse(|k| shipped.get(k).cloned()))
+    }
+
+    /// Background then foreground past the shipped zero-second interval.
+    fn background_and_return(app: &tauri::App<MockRuntime>) {
+        let at = Moment::now();
+        app.state::<PhoneLock>().on_suspended(at);
+        resumed(app.handle(), at);
+    }
+
+    /// A mock app over `store` with every link and lock command, frames to the webview landing on
+    /// the returned receiver.
+    fn link_app(
+        store: Arc<MemoryStore>,
+        lock: PhoneLock,
+    ) -> (
+        tauri::App<MockRuntime>,
+        WebviewWindow<MockRuntime>,
+        mpsc::Receiver<InvokeResponseBody>,
+    ) {
+        let (to_webview, from_link) = mpsc::channel::<InvokeResponseBody>();
+        let app = mock_builder()
+            .manage(Secrets(store))
+            .manage(lock)
+            .manage(LinkSession::default())
+            .channel_interceptor(move |_, callback, _, body| {
+                if callback.0 != CHANNEL_ID {
+                    return false;
+                }
+                // The test may have finished reading; late frames have nowhere to go.
+                let _ = to_webview.send(body.clone());
+                true
+            })
+            .invoke_handler(tauri::generate_handler![
+                link_pair,
+                link_open,
+                link_send,
+                link_close,
+                phone_lock::phone_unlock
+            ])
+            .build(mock_context(noop_assets()))
+            .expect("mock app");
+        let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("webview");
+        (app, webview, from_link)
+    }
+
+    fn open_body() -> InvokeBody {
+        InvokeBody::Json(json!({"channel": format!("__CHANNEL__:{CHANNEL_ID}"), "path": PATH}))
+    }
+
+    fn pair(webview: &WebviewWindow<MockRuntime>, desktop: &InProcessDesktop) {
+        let link = desktop.link(*desktop.public(), PSK).to_link_string();
+        invoke(
+            webview,
+            "link_pair",
+            InvokeBody::Json(json!({"link": link, "label": "test phone", "path": PATH})),
+        )
+        .expect("link_pair");
+    }
+
+    #[test]
+    fn link_send_while_locked_is_refused_and_never_reaches_the_desktop() {
+        let store = Arc::new(MemoryStore::default());
+        // `keep`: the link stays open across the lock, so only the gate can stop the frame.
+        let (app, webview, _frames) = link_app(store.clone(), lock_with("keep"));
+        let mut desktop = block_on(InProcessDesktop::start(PATH, BOUNDS, Some(PSK)));
+        pair(&webview, &desktop);
+        block_on(desktop.next_admitted());
+        let locked = json!(LinkCommandError::Locked.to_string());
+
+        // Cold start is locked: no RESUME, and the device key is not even read.
+        let reads = store.ops().len();
+        assert_eq!(refusal(invoke(&webview, "link_open", open_body())), locked);
+        assert!(
+            !store.ops()[reads..].iter().any(|op| matches!(
+                op,
+                StoreOp::Read(a) | StoreOp::ReadUnprotected(a) if a == link_identity::ACCOUNT
+            )),
+            "a locked link_open read the device key"
+        );
+
+        invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
+        invoke(&webview, "link_open", open_body()).expect("link_open after unlock");
+        let mut live = block_on(desktop.next_admitted());
+        assert_eq!(live.mode, Mode::Resume);
+
+        background_and_return(&app);
+        assert!(app.state::<PhoneLock>().is_locked());
+        assert_eq!(
+            refusal(invoke(
+                &webview,
+                "link_send",
+                InvokeBody::Raw(b"while locked".to_vec())
+            )),
+            locked
+        );
+
+        // The link stayed open, so the next frame the desktop sees is the first one sent after
+        // unlocking: the locked one never arrived.
+        invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock again");
+        invoke(
+            &webview,
+            "link_send",
+            InvokeBody::Raw(b"after unlock".to_vec()),
+        )
+        .expect("link_send after unlock");
+        assert_eq!(
+            block_on(live.link.next()),
+            Some(Inbound::Frame(b"after unlock".to_vec()))
+        );
+    }
+
+    #[test]
+    fn locking_closes_the_link_and_unlock_resumes_it() {
+        let store = Arc::new(MemoryStore::default());
+        let (app, webview, _frames) = link_app(store.clone(), shipped_lock());
+        let mut desktop = block_on(InProcessDesktop::start(PATH, BOUNDS, Some(PSK)));
+        pair(&webview, &desktop);
+        block_on(desktop.next_admitted());
+        invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
+        invoke(&webview, "link_open", open_body()).expect("link_open");
+        let mut first = block_on(desktop.next_admitted());
+
+        background_and_return(&app);
+
+        assert_eq!(
+            block_on(first.link.next()),
+            Some(Inbound::Close {
+                code: PHONE_CLOSE_CODE,
+                reason: String::new()
+            }),
+            "locking left the link open"
+        );
+        assert_eq!(
+            refusal(invoke(
+                &webview,
+                "link_send",
+                InvokeBody::Raw(b"late".to_vec())
+            )),
+            json!(LinkCommandError::Locked.to_string())
+        );
+        invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock again");
+        invoke(&webview, "link_open", open_body()).expect("reopen");
+        let second = block_on(desktop.next_admitted());
+        assert_eq!(second.mode, Mode::Resume);
+        assert_eq!(second.phone, first.phone);
+    }
 
     const PATH: &str = "/ws";
     /// Values no phone would pick on its own: a pass proves they came from the desktop.
@@ -409,6 +624,7 @@ mod tests {
         let store = Arc::new(MemoryStore::default());
         let app = mock_builder()
             .manage(Secrets(store.clone()))
+            .manage(shipped_lock())
             .manage(LinkSession::default())
             .invoke_handler(tauri::generate_handler![link_pair, link_status])
             .build(mock_context(noop_assets()))
@@ -447,6 +663,7 @@ mod tests {
         let store = Arc::new(MemoryStore::default());
         let app = mock_builder()
             .manage(Secrets(store.clone()))
+            .manage(shipped_lock())
             .manage(LinkSession::default())
             .invoke_handler(tauri::generate_handler![link_pair])
             .build(mock_context(noop_assets()))
@@ -494,6 +711,7 @@ mod tests {
         let (to_webview, from_link) = mpsc::channel::<InvokeResponseBody>();
         let app = mock_builder()
             .manage(Secrets(store.clone()))
+            .manage(shipped_lock())
             .manage(LinkSession::default())
             // Stands in for the webview end of the channel: what reaches it is exactly what
             // JavaScript would receive.
@@ -510,7 +728,8 @@ mod tests {
                 link_send,
                 link_close,
                 link_forget,
-                link_status
+                link_status,
+                phone_lock::phone_unlock
             ])
             .build(mock_context(noop_assets()))
             .expect("mock app");
@@ -547,6 +766,7 @@ mod tests {
         assert_eq!(pin.handshake_timeout, BOUNDS.handshake_timeout);
 
         // RESUME against the pin; the desktop's frame arrives on the channel as raw bytes.
+        invoke(&webview, "phone_unlock", InvokeBody::default()).expect("phone_unlock");
         invoke(
             &webview,
             "link_open",

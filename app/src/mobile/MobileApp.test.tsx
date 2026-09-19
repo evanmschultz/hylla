@@ -426,6 +426,19 @@ class NativeDesktop {
 
 let desktop: NativeDesktop;
 
+/** What WKWebView reports as the app leaves and re-enters the foreground. */
+function setVisibility(state: DocumentVisibilityState): void {
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    get: () => state,
+  });
+  Object.defineProperty(document, "hidden", {
+    configurable: true,
+    get: () => state === "hidden",
+  });
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
 class MemoryStorage implements Storage {
   readonly #items = new Map<string, string>();
   get length() {
@@ -535,6 +548,10 @@ describe("phone boot", () => {
     cleanup();
     await new Promise((r) => setTimeout(r, 50));
     vi.unstubAllEnvs();
+    // The own properties shadow jsdom's prototype getters; removing them restores those.
+    const doc = document as { visibilityState?: unknown; hidden?: unknown };
+    delete doc.visibilityState;
+    delete doc.hidden;
   });
 
   it("a paired boot mounts App; its first remote calls include get_launch_dir and never pty_close_all", async () => {
@@ -571,6 +588,86 @@ describe("phone boot", () => {
     expect(attempted.filter(forbidden)).toEqual([]);
     expect(socket.calls.map((c) => c.cmd).filter(forbidden)).toEqual([]);
   }, 90_000);
+
+  it("the_lock_screen_hides_the_terminal_and_unlock_invokes_phone_unlock", async () => {
+    desktop.link.paired = PINNED;
+    desktop.link.lock = { locked: true, enabled: true };
+    desktop.link.refuseUnlock = {
+      kind: "cancelled",
+      message: "unlock cancelled",
+    };
+    mockPhoneLocal({});
+    const MobileApp = await freshMobileApp();
+    render(<MobileApp />);
+    const unlocks = () =>
+      desktop.link.calls.filter((c) => c === "phone_unlock").length;
+
+    // Cold start is locked: no terminal, and the desktop is never dialled.
+    fireEvent.click(await screen.findByRole("button", { name: /^unlock$/i }));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "unlock cancelled",
+    );
+    expect(unlocks()).toBe(1);
+    expect(desktop.link.opened).toEqual([]);
+    expect(document.querySelector("[data-phone-frame]")).toBe(null);
+    expect(screen.queryByRole("contentinfo")).toBe(null);
+
+    desktop.link.refuseUnlock = {
+      kind: "auth-failed",
+      message: "not recognised; the phone stays locked",
+    };
+    fireEvent.click(screen.getByRole("button", { name: /^unlock$/i }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        "not recognised",
+      ),
+    );
+    expect(unlocks()).toBe(2);
+    expect(desktop.link.opened).toEqual([]);
+
+    // A granted unlock dials the desktop and shows the terminal.
+    fireEvent.click(screen.getByRole("button", { name: /^unlock$/i }));
+    await screen.findByRole("contentinfo", undefined, { timeout: 60_000 });
+    expect(unlocks()).toBe(3);
+    expect(desktop.link.opened).toEqual(["/rpc"]);
+    expect(screen.queryByRole("button", { name: /^unlock$/i })).toBe(null);
+    const frame = document.querySelector("[data-phone-frame]");
+    expect(frame).not.toBe(null);
+
+    // Backgrounded: the cover hides the terminal before the app switcher snapshots it.
+    act(() => setVisibility("hidden"));
+    expect(screen.getByTestId("privacy-cover")).toBeTruthy();
+    expect(frame?.closest("[hidden]")).not.toBe(null);
+    expect(screen.queryByRole("contentinfo")).toBe(null);
+
+    // The native side locked while away: back in front is the lock screen, same terminal hidden.
+    desktop.link.relock();
+    act(() => setVisibility("visible"));
+    expect(
+      await screen.findByRole("button", { name: /^unlock$/i }),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("privacy-cover")).toBe(null);
+    expect(document.querySelector("[data-phone-frame]")).toBe(frame);
+    expect(frame?.closest("[hidden]")).not.toBe(null);
+    expect(screen.queryByRole("contentinfo")).toBe(null);
+  }, 90_000);
+
+  it("an unusable lock declaration keeps the phone locked and names the key", async () => {
+    desktop.link.paired = PINNED;
+    desktop.link.lock = { locked: true, enabled: true };
+    desktop.link.refuseLockState =
+      "phone lock declaration `lock.enabled` is missing from hylla-mobile.json; the phone stays locked";
+    mockPhoneLocal({});
+    const MobileApp = await freshMobileApp();
+    render(<MobileApp />);
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "`lock.enabled`",
+    );
+    expect(screen.getByRole("button", { name: /^unlock$/i })).toBeTruthy();
+    expect(desktop.link.opened).toEqual([]);
+    expect(document.querySelector("[data-phone-frame]")).toBe(null);
+  });
 
   it("a dropped link shows a reconnect banner and Reconnect dials the desktop again", async () => {
     const socket = await bootPaired();

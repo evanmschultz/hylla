@@ -91,10 +91,17 @@ describe("mobile invoke routing", () => {
       "link_forget",
       "link_status",
       "link_device_public_key",
+      "phone_unlock",
+      "phone_lock_state",
     ]) {
       expect(isPhoneLocal(cmd), cmd).toBe(true);
     }
     for (const cmd of [
+      "phone_unlockx",
+      "phone_lock_statex",
+      "phone_lock",
+      "plugin:biometric|status",
+      "plugin:biometricx|status",
       "link_other",
       "pty_open",
       "pty_close_all",

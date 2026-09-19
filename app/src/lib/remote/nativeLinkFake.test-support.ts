@@ -11,6 +11,9 @@ type Internals = { runCallback(id: number, data: unknown): void };
 
 /** `Paired` in `mobile/src-tauri/src/link_commands.rs`. */
 export type FakePaired = { host: string; fingerprint: string };
+export type FakeLockState = { locked: boolean; enabled: boolean };
+/** `UnlockError`'s serialized form: `{kind, message}`. */
+export type FakeUnlockError = { kind: string; message: string };
 
 export class FakeNativeLink {
   readonly opened: string[] = [];
@@ -32,15 +35,29 @@ export class FakeNativeLink {
   refuseOpen: string | null = null;
   /** Runs on every `link_send`, after it is recorded. */
   onSend: ((frame: Uint8Array) => void) | null = null;
+  /**
+   * `LockState` in `mobile/src-tauri/src/phone_lock.rs`. Defaults to a lock the
+   * user declared off, which never gates the link.
+   */
+  lock: FakeLockState = { locked: false, enabled: false };
+  /** Set to make the next `phone_unlock` reject with this `UnlockError`. */
+  refuseUnlock: FakeUnlockError | null = null;
+  /** Set to make `phone_lock_state` reject with this declaration error. */
+  refuseLockState: string | null = null;
   private channel: number | null = null;
   private index = 0;
 
-  /** The `mockIPC` handler for `link_*`; `undefined` for any other command. */
+  /** The `mockIPC` handler for `link_*` and `phone_*`; `undefined` for any other command. */
   handle(cmd: string, args: unknown): unknown {
+    if (cmd.startsWith("phone_")) return this.handlePhone(cmd);
     if (!cmd.startsWith("link_")) return undefined;
     this.calls.push(cmd);
     switch (cmd) {
       case "link_open": {
+        // The native gate refuses before any socket, whatever the webview shows.
+        if (this.lock.locked) {
+          throw "the phone is locked; unlock it to reach the desktop";
+        }
         if (this.refuseOpen !== null) {
           const why = this.refuseOpen;
           this.refuseOpen = null;
@@ -83,6 +100,31 @@ export class FakeNativeLink {
       default:
         throw `unanswered link command: ${cmd}`;
     }
+  }
+
+  private handlePhone(cmd: string): unknown {
+    this.calls.push(cmd);
+    switch (cmd) {
+      case "phone_lock_state":
+        if (this.refuseLockState !== null) throw this.refuseLockState;
+        return { ...this.lock };
+      case "phone_unlock": {
+        if (this.refuseUnlock !== null) {
+          const why = this.refuseUnlock;
+          this.refuseUnlock = null;
+          throw why;
+        }
+        this.lock = { ...this.lock, locked: false };
+        return { ...this.lock };
+      }
+      default:
+        throw `unanswered phone command: ${cmd}`;
+    }
+  }
+
+  /** What the native resume hook does when the phone was away the declared interval. */
+  relock(): void {
+    this.lock = { ...this.lock, locked: true };
   }
 
   get live(): boolean {
