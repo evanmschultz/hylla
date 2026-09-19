@@ -1,4 +1,5 @@
 {
+  "max_frame_bytes": 4194304,
   "accepted": [
     {
       "name": "call_empty_args",

@@ -603,6 +603,8 @@ mod tests {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Vectors {
+        /// The phone's codec reads its bound from here, so it must be this crate's.
+        max_frame_bytes: usize,
         accepted: Vec<Accepted>,
         refused: Vec<Refused>,
     }
@@ -814,6 +816,12 @@ mod tests {
         let vectors: Vectors = serde_json::from_str(VECTORS).expect("rpc-vectors.json parses");
         let mut failures = Vec::new();
         let mut covered = BTreeSet::new();
+        if vectors.max_frame_bytes != MAX_WRITE_BUFFER {
+            failures.push(format!(
+                "max_frame_bytes {} != MAX_WRITE_BUFFER {MAX_WRITE_BUFFER}",
+                vectors.max_frame_bytes
+            ));
+        }
 
         for vector in vectors.accepted {
             let bytes = unhex(&vector.hex);
