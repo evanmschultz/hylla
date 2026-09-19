@@ -37,8 +37,8 @@ pub mod workflow_run;
 pub use batch_budget::{EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens};
 pub use cascade::Cascade;
 pub use data_dir::{
-    DataDirs, HYLLA_APP_ID, POLICY_ROOT_KEY, PathProvenance, ResolvedPath, resolve_data_dirs,
-    resolve_policy_root,
+    DataDirs, HYLLA_APP_ID, POLICY_ROOT_KEY, PathProvenance, ResolvedPath,
+    TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs, resolve_policy_root,
 };
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
 pub use ingest::{INGEST_DEFAULTS_TOML, resolve_file_root_kinds};
@@ -139,6 +139,19 @@ pub enum ConfigError {
     /// so no usable data-dir leaf could be derived.
     #[error("fed base directory `{0}` has no final path component")]
     EmptyFedBase(Utf8PathBuf),
+
+    /// A test process fell through to the platform default data root, which is
+    /// the developer's REAL state: opening it migrates and writes a live
+    /// `settings.db`. `trigger` names the variable that marked the process as a
+    /// test, so the refusal says why it fired as well as what it refused.
+    #[error(
+        "refused to resolve the real platform data directory `{path}` in a test process \
+         ({trigger} is set); declare HYLLA_DATA_DIR or `data_dir` pointing at a temp dir"
+    )]
+    RealDataDirRefused {
+        path: Utf8PathBuf,
+        trigger: &'static str,
+    },
 
     /// A path-valued cascade key resolved to an empty or whitespace-only
     /// string. Accepting it verbatim would resurrect cwd-relative writes
@@ -620,7 +633,7 @@ mod env_lock_scan_tests {
     /// call site and would otherwise be invisible to the scan. Entries with no
     /// call site in the crate today are deliberate: a listed shape that nobody
     /// writes costs nothing, an unlisted one that someone writes is a hole.
-    const ENV_CALLS: [&str; 16] = [
+    const ENV_CALLS: [&str; 17] = [
         "env::var(",
         "env::var_os(",
         "env::vars(",
@@ -637,6 +650,7 @@ mod env_lock_scan_tests {
         "Cascade::standard(",
         "resolve_log_directive(",
         "resolve_secret_from_env(",
+        "real_data_dir_trigger(",
     ];
 
     /// [`super::RestoreVar`] methods that touch the environment ON BEHALF of a

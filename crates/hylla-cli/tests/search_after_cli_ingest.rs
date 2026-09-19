@@ -38,10 +38,13 @@ fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
     let embed_base_url = hylla_test_support::fixture_server::spawn_echo_embeddings_server(
         hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM,
     );
+    // `data_dir` because `storage.db_path` moves the corpus only: both spawned
+    // processes would otherwise open settings.db under the real platform root.
     std::fs::write(
         &config_path,
         format!(
-            "[storage]\ndb_path = {:?}\n{}",
+            "data_dir = {:?}\n[storage]\ndb_path = {:?}\n{}",
+            workdir.path().join("data").to_str().expect("utf8 tmp path"),
             db_path.to_str().expect("utf8 tmp path"),
             hylla_test_support::embed_content_declaration(&format!("{embed_base_url}/v1"))
         ),

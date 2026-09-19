@@ -499,13 +499,19 @@ mod tests {
         storage
     }
 
+    /// `data_dir` rides with `storage.db_path` because the override moves the
+    /// corpus only; `settings.db` would otherwise resolve under the real root.
     fn config_for(db_path: &std::path::Path) -> Utf8PathBuf {
         let dir = tempfile::tempdir().unwrap();
         let dir = Box::leak(Box::new(dir));
         let cfg = Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
         std::fs::write(
             &cfg,
-            format!("[storage]\ndb_path = \"{}\"\n", db_path.display()),
+            format!(
+                "data_dir = {:?}\n[storage]\ndb_path = {:?}\n",
+                dir.path().to_str().unwrap(),
+                db_path.to_str().unwrap()
+            ),
         )
         .unwrap();
         cfg

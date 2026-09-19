@@ -53,6 +53,19 @@ const MEMORY_SENTINEL: &str = ":memory:";
 /// inputs, not Hylla-owned state, so there is no default to place there.
 pub const POLICY_ROOT_KEY: &str = "lagom.policy_root";
 
+/// Marks a process as a test run that must never reach the real data root.
+///
+/// Presence arms it, whatever the value: a harness that sets it at all wants
+/// the refusal, and an unexpected value must not silently disarm it.
+pub const TEST_NO_REAL_DATA_DIR_VAR: &str = "HYLLA_TEST_NO_REAL_DATA_DIR";
+
+/// Set by cargo-nextest on every test process it launches, and inherited by
+/// every binary those tests spawn. `.config/nextest.toml` has no env table and
+/// `.cargo/config.toml`'s `[env]` would also reach `cargo run` of the desktop
+/// app, whose real root is legitimate, so the runner's own marker is the
+/// harness signal that covers exactly the test processes.
+const NEXTEST_MARKER_VAR: &str = "NEXTEST";
+
 /// Where a resolved [`DataDirs`] field came from.
 ///
 /// Distinct from [`Provenance`] because a data path can originate from the
@@ -293,13 +306,33 @@ fn resolve_root(
     }
 
     // 3. Platform default `dirs::data_dir()/io.hylla.app`, `-dev` leaf in debug.
+    let path = platform_default_root()?;
+    if let Some(trigger) = real_data_dir_trigger() {
+        return Err(ConfigError::RealDataDirRefused { path, trigger });
+    }
+    Ok(ResolvedPath {
+        path,
+        provenance: PathProvenance::PlatformDefault,
+    })
+}
+
+/// The test-marker variable present in this process, if any.
+///
+/// Read from the process env rather than the cascade: a test that builds a
+/// bare [`crate::Cascade`] carries no env layer, and the guard has to reach
+/// that test too.
+fn real_data_dir_trigger() -> Option<&'static str> {
+    [TEST_NO_REAL_DATA_DIR_VAR, NEXTEST_MARKER_VAR]
+        .into_iter()
+        .find(|var| std::env::var_os(var).is_some())
+}
+
+/// The platform default root, computed without being claimed.
+fn platform_default_root() -> Result<Utf8PathBuf, ConfigError> {
     let std_base = dirs::data_dir().ok_or(ConfigError::NoPlatformDataDir)?;
     let base =
         Utf8PathBuf::from_path_buf(std_base).map_err(|path| ConfigError::NonUtf8Path { path })?;
-    Ok(ResolvedPath {
-        path: base.join(with_dev_suffix(HYLLA_APP_ID)),
-        provenance: PathProvenance::PlatformDefault,
-    })
+    Ok(base.join(with_dev_suffix(HYLLA_APP_ID)))
 }
 
 /// Resolve the corpus db: a `storage.db_path` override (verbatim, or the
@@ -467,10 +500,91 @@ mod tests {
         assert_eq!(dirs.root.path, Utf8PathBuf::from("/explicit"));
     }
 
+    // Tests below whose subject is the platform path clear BOTH markers under
+    // `lock_env`, so they behave identically under nextest (which sets
+    // `NEXTEST`) and under a bare `cargo test`. Locals drop in reverse, so the
+    // markers restore before the lock releases.
+
+    /// The named var set, no `data_dir`: the platform default is refused with a
+    /// typed error naming the exact path it would have opened.
+    #[test]
+    fn platform_default_is_refused_when_the_test_marker_is_set() {
+        let _lock = crate::lock_env();
+        let _named = crate::RestoreVar::unset(TEST_NO_REAL_DATA_DIR_VAR);
+        let _nextest = crate::RestoreVar::unset(NEXTEST_MARKER_VAR);
+        let _set = crate::RestoreVar::set(TEST_NO_REAL_DATA_DIR_VAR, "1");
+
+        let err = resolve_data_dirs(&Cascade::new(), None)
+            .expect_err("a test process must never reach the real data dir");
+
+        let ConfigError::RealDataDirRefused { path, trigger } = &err else {
+            panic!("expected RealDataDirRefused, got {err:?}");
+        };
+        assert_eq!(*trigger, TEST_NO_REAL_DATA_DIR_VAR);
+        assert_eq!(
+            path,
+            &platform_default_root().expect("platform root computes")
+        );
+        assert!(err.to_string().contains(path.as_str()), "{err}");
+    }
+
+    /// Nextest marks every test process it launches, and that marker alone arms
+    /// the refusal: `.config/nextest.toml` has no env table, so the runner's own
+    /// variable is the one every nextest run is guaranteed to carry.
+    #[test]
+    fn platform_default_is_refused_under_the_nextest_marker() {
+        let _lock = crate::lock_env();
+        let _named = crate::RestoreVar::unset(TEST_NO_REAL_DATA_DIR_VAR);
+        let _nextest = crate::RestoreVar::unset(NEXTEST_MARKER_VAR);
+        let _set = crate::RestoreVar::set(NEXTEST_MARKER_VAR, "1");
+
+        let err = resolve_data_dirs(&Cascade::new(), None).expect_err("refused");
+        assert!(
+            matches!(err, ConfigError::RealDataDirRefused { trigger, .. } if trigger == NEXTEST_MARKER_VAR),
+            "{err:?}"
+        );
+    }
+
+    /// Guard: the refusal binds ONLY the platform fallback. A declared
+    /// `data_dir` and a fed base are the two ways a test names its own temp
+    /// root, and refusing either would make the guard unsatisfiable.
+    #[test]
+    fn declared_root_and_fed_base_still_resolve_with_the_marker_set() {
+        let _lock = crate::lock_env();
+        let _named = crate::RestoreVar::unset(TEST_NO_REAL_DATA_DIR_VAR);
+        let _nextest = crate::RestoreVar::unset(NEXTEST_MARKER_VAR);
+        let _set = crate::RestoreVar::set(TEST_NO_REAL_DATA_DIR_VAR, "1");
+
+        let declared = resolve_data_dirs(&cascade_from(&[("HYLLA_DATA_DIR", "/tmp/t")]), None)
+            .expect("declared root resolves");
+        assert_eq!(declared.root.path, Utf8PathBuf::from("/tmp/t"));
+        let fed = resolve_data_dirs(&Cascade::new(), Some(Utf8Path::new("/tmp/fed")))
+            .expect("fed base resolves");
+        assert_eq!(fed.root.provenance, PathProvenance::FedBase);
+    }
+
+    /// Control for the refusal: with no marker set the SAME call resolves the
+    /// platform default, so the refusal is caused by the marker and nothing else.
+    #[test]
+    fn platform_default_resolves_when_no_test_marker_is_set() {
+        let _lock = crate::lock_env();
+        let _named = crate::RestoreVar::unset(TEST_NO_REAL_DATA_DIR_VAR);
+        let _nextest = crate::RestoreVar::unset(NEXTEST_MARKER_VAR);
+        let Ok(dirs) = resolve_data_dirs(&Cascade::new(), None) else {
+            // No platform data dir on this host; the refusal tests above still
+            // hold because they compute the same root first.
+            return;
+        };
+        assert_eq!(dirs.root.provenance, PathProvenance::PlatformDefault);
+    }
+
     /// (b) No override + platform default: in a debug build the root leaf is
     /// `io.hylla.app-dev`; in release it is bare `io.hylla.app`.
     #[test]
     fn platform_default_root_leaf_carries_dev_suffix_in_debug() {
+        let _lock = crate::lock_env();
+        let _named = crate::RestoreVar::unset(TEST_NO_REAL_DATA_DIR_VAR);
+        let _nextest = crate::RestoreVar::unset(NEXTEST_MARKER_VAR);
         let cascade = Cascade::new();
         let Ok(dirs) = resolve_data_dirs(&cascade, None) else {
             // No platform data dir available (unusual CI) — the typed error
@@ -493,6 +607,9 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn fed_base_matches_platform_computed_root_when_identifier_matches() {
+        let _lock = crate::lock_env();
+        let _named = crate::RestoreVar::unset(TEST_NO_REAL_DATA_DIR_VAR);
+        let _nextest = crate::RestoreVar::unset(NEXTEST_MARKER_VAR);
         let std_base = dirs::data_dir().expect("macOS always has a data dir");
         let base = Utf8PathBuf::from_path_buf(std_base).expect("utf8 home path");
         let fed = base.join(HYLLA_APP_ID); // exactly what Tauri app_data_dir yields

@@ -765,7 +765,16 @@ mod tests {
         let config_dir = tempfile::tempdir().unwrap();
         let config_path =
             camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&config_path, "[storage]\ndb_path = \":memory:\"\n").unwrap();
+        // `:memory:` keeps the corpus off disk; `data_dir` keeps settings.db off
+        // the real root, which the corpus override does not move.
+        std::fs::write(
+            &config_path,
+            format!(
+                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n",
+                config_dir.path().to_str().unwrap()
+            ),
+        )
+        .unwrap();
 
         let err = run(
             Some(&config_path),

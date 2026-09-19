@@ -1066,6 +1066,10 @@ mod tests {
     /// handle) all share ONE database, which `:memory:` cannot provide —
     /// then appends `extra` verbatim (`""` for the arms that reject before any
     /// content is reached and so declare no embedding route).
+    ///
+    /// `data_dir` is declared too: `storage.db_path` moves the corpus only, so
+    /// without it `settings.db` and `blobs/` resolve under the developer's real
+    /// platform root.
     fn write_file_db_config(db_path: &std::path::Path, extra: &str) -> camino::Utf8PathBuf {
         let config_dir = tempfile::tempdir().unwrap();
         // Leak the tempdir so the config file outlives this helper; the OS
@@ -1075,7 +1079,11 @@ mod tests {
             camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
         std::fs::write(
             &config_path,
-            format!("[storage]\ndb_path = \"{}\"\n{extra}", db_path.display()),
+            format!(
+                "data_dir = {:?}\n[storage]\ndb_path = {:?}\n{extra}",
+                config_dir.path().to_str().unwrap(),
+                db_path.to_str().unwrap()
+            ),
         )
         .unwrap();
         config_path
