@@ -363,6 +363,10 @@ pub struct HyllaServer {
     /// [`HyllaServer::with_weights`]. Cheap to clone (five `Resolved<f64>`), so
     /// it rides the per-connection `Clone`.
     weights: hylla_config::WeightsConfig,
+    /// How `hylla_search`'s vector mode finds neighbours. Exact until
+    /// [`HyllaServer::with_vector_search`] installs a declaration: DL-345
+    /// item 6 fixes exact as the absent-declaration behaviour.
+    vector_search: hylla_model::VectorSearchMode,
     /// The git author/committer identity `hylla_gdd_commit` stamps promoted
     /// commits with ([`CommitIdentity`]). `None` = unset: the GDD-commit leg
     /// fails LOUD (`CommitIdentityUnset`), never a gitconfig default. Wired via
@@ -536,6 +540,7 @@ impl HyllaServer {
             card_pin: None,
             workflow_control: None,
             weights: default_weights(),
+            vector_search: hylla_model::VectorSearchMode::Exact,
             commit_identity: None,
             content_embedding,
             gdd_write_locks: std::sync::Arc::new(std::sync::Mutex::new(
@@ -563,6 +568,23 @@ impl HyllaServer {
     /// with (defaults unless [`HyllaServer::with_weights`] overrode them).
     pub(crate) fn weights(&self) -> &hylla_config::WeightsConfig {
         &self.weights
+    }
+
+    /// Installs the operator's resolved vector search declaration.
+    #[must_use]
+    pub fn with_vector_search(mut self, declared: hylla_config::VectorSearchDeclaration) -> Self {
+        self.vector_search = match declared {
+            hylla_config::VectorSearchDeclaration::Exact => hylla_model::VectorSearchMode::Exact,
+            hylla_config::VectorSearchDeclaration::Approximate { candidates } => {
+                hylla_model::VectorSearchMode::Approximate { candidates }
+            }
+        };
+        self
+    }
+
+    /// The vector search mode `hylla_search` runs under.
+    pub(crate) fn vector_search(&self) -> hylla_model::VectorSearchMode {
+        self.vector_search
     }
 
     /// Wires the persisted-trust gate (DL-1/DL-10/DL-12) every GDD/edit leg

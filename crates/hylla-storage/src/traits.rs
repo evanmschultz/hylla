@@ -23,7 +23,7 @@ use futures::stream::BoxStream;
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, ChangeSetError, ConfidenceTier, Cursor, DriftFinding,
     Edge, EdgeFamily, EdgeQuery, EmbeddingFacet, Enrichment, HashHex, Node, NodeError, NodeId,
-    NodeQuery, Page, ReleaseStamp, Scope, SearchHit, SearchQuery, Snapshot,
+    NodeQuery, Page, ReleaseStamp, Scope, SearchHit, SearchQuery, Snapshot, VectorSearchMode,
 };
 use serde::{Deserialize, Serialize};
 
@@ -2415,11 +2415,28 @@ pub trait VectorIndex: Send + Sync {
     /// A node is returned ONCE, at its nearest open facet, with
     /// [`SearchHit::matched_facet`] naming that facet: two facets of one node
     /// must not spend two of the caller's `k` slots.
+    ///
+    /// No mode argument = EXACT (DL-345 item 6); the approximate index is
+    /// reachable only through [`VectorIndex::top_k_in`] with a declared mode.
     async fn top_k(
         &self,
         embedding: &[f32],
         k: NonZeroU32,
         scope: Option<&Scope>,
+    ) -> Result<Vec<SearchHit>, StorageError> {
+        self.top_k_in(embedding, k, scope, VectorSearchMode::Exact)
+            .await
+    }
+
+    /// [`VectorIndex::top_k`] under a declared [`VectorSearchMode`]. Every hit
+    /// sets [`SearchHit::approximate`] to what `mode` delivered, so an
+    /// approximate answer can never be read as complete.
+    async fn top_k_in(
+        &self,
+        embedding: &[f32],
+        k: NonZeroU32,
+        scope: Option<&Scope>,
+        mode: VectorSearchMode,
     ) -> Result<Vec<SearchHit>, StorageError>;
 
     /// Atomically persists one ingest fanout's exact terminal outcomes.

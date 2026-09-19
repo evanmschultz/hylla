@@ -267,6 +267,8 @@ async fn build_server(
     // `[weights]` config is dead. Fail-loud here (before serving a byte) on any
     // out-of-domain/missing/non-numeric value per weights.rs validation.
     let weights = common::resolve_weights(config_path)?;
+    // Exact unless declared; a malformed declaration refuses before serving.
+    let vector_search = common::resolve_vector_search(config_path)?;
     // The ONE production settings.db handle, opened ONCE and wired to BOTH
     // surfaces it feeds (below): the trust store (DL-1/DL-10/DL-12) every
     // GDD/edit leg consults before touching disk, AND the orch-only
@@ -310,6 +312,7 @@ async fn build_server(
     );
     let server = HyllaServer::with_gdd_wal(scope, Arc::new(storage), wal_dir, content_embedding)
         .with_weights(weights)
+        .with_vector_search(vector_search.mode)
         .with_eligibility(eligibility)
         .with_audit(audit)
         .with_work(work)

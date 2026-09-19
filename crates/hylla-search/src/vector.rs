@@ -10,16 +10,18 @@
 
 use std::num::NonZeroU32;
 
-use hylla_model::{Scope, SearchHit};
+use hylla_model::{Scope, SearchHit, VectorSearchMode};
 use hylla_storage::{EmbeddingApplyReport, EmbeddingWrite, Storage};
 
 use crate::SearchError;
 
 /// Returns the `k` nearest hits to `embedding` via `storage`'s vector
-/// capability, optionally restricted to `scope`.
+/// capability under the declared `mode`, optionally restricted to `scope`.
 ///
 /// `k` is `NonZeroU32` (mirroring [`hylla_storage::VectorIndex::top_k`]) —
 /// there is no default `k`, per the workspace's no-silent-cap discipline.
+/// `mode` is the caller's resolved declaration; an undeclared caller passes
+/// [`VectorSearchMode::Exact`].
 ///
 /// # Errors
 /// Returns [`SearchError::VectorUnavailable`] if `storage` backs no vector
@@ -29,9 +31,10 @@ pub async fn vector_search(
     embedding: &[f32],
     k: NonZeroU32,
     scope: Option<&Scope>,
+    mode: VectorSearchMode,
 ) -> Result<Vec<SearchHit>, SearchError> {
     let index = storage.vector().ok_or(SearchError::VectorUnavailable)?;
-    let hits = index.top_k(embedding, k, scope).await?;
+    let hits = index.top_k_in(embedding, k, scope, mode).await?;
     Ok(hits)
 }
 
@@ -79,7 +82,7 @@ mod tests {
         // already wire through `apply_embedding_outcomes`; this proves
         // `vector_search` reaches the real capability and gets a real (empty,
         // not an error) answer rather than silently failing to call it at all.
-        let hits = vector_search(dyn_storage, &embedding, k, None)
+        let hits = vector_search(dyn_storage, &embedding, k, None, VectorSearchMode::Exact)
             .await
             .expect("vector_search against an empty index must succeed with zero hits");
         assert!(hits.is_empty());
@@ -111,7 +114,7 @@ mod tests {
         let dyn_storage: &dyn Storage = &storage;
         let embedding = vec![0.0f32; TEST_DIM];
         let k = NonZeroU32::new(1).expect("1 is non-zero");
-        let err = vector_search(dyn_storage, &embedding, k, None)
+        let err = vector_search(dyn_storage, &embedding, k, None, VectorSearchMode::Exact)
             .await
             .expect_err("unconfigured store must be vector-unavailable");
         assert!(matches!(err, SearchError::VectorUnavailable));
@@ -174,10 +177,34 @@ mod tests {
         assert_eq!(report.rejected_over_cap, 0);
 
         let k = NonZeroU32::new(5).expect("5 is non-zero");
-        let hits = vector_search(dyn_storage, &embedding, k, Some(&scope))
-            .await
-            .expect("vector_search recalls the upserted HEAD vector");
+        let hits = vector_search(
+            dyn_storage,
+            &embedding,
+            k,
+            Some(&scope),
+            VectorSearchMode::Exact,
+        )
+        .await
+        .expect("vector_search recalls the upserted HEAD vector");
         assert!(hits.iter().any(|h| h.id == id));
+        assert!(hits.iter().all(|h| h.approximate == Some(false)));
+
+        let approximate = vector_search(
+            dyn_storage,
+            &embedding,
+            k,
+            Some(&scope),
+            VectorSearchMode::Approximate {
+                candidates: NonZeroU32::new(8).expect("8"),
+            },
+        )
+        .await
+        .expect("declared approximate vector_search");
+        assert!(approximate.iter().any(|h| h.id == id));
+        assert!(
+            approximate.iter().all(|h| h.approximate == Some(true)),
+            "the declared mode must reach the index: {approximate:?}"
+        );
 
         // Supersede at a later snapshot; recall stays single-hit (HEAD-only).
         let mut superseding = vec![0.0f32; TEST_DIM];
@@ -203,9 +230,15 @@ mod tests {
         )
         .await
         .expect("same-node re-embed through the capability");
-        let hits_after = vector_search(dyn_storage, &embedding, k, Some(&scope))
-            .await
-            .expect("vector_search after supersede");
+        let hits_after = vector_search(
+            dyn_storage,
+            &embedding,
+            k,
+            Some(&scope),
+            VectorSearchMode::Exact,
+        )
+        .await
+        .expect("vector_search after supersede");
         assert_eq!(hits_after.len(), 1, "HEAD-only recall after supersede");
         assert_eq!(hits_after[0].id, id);
     }

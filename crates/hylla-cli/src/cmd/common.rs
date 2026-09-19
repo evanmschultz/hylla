@@ -240,6 +240,15 @@ pub fn resolve_weights(config_path: Option<&Utf8Path>) -> anyhow::Result<Weights
     resolve_weights_config(&cascade).context("resolve weighted-graph rerank tuning")
 }
 
+/// Resolves the `search.vector.*` declaration `hylla serve` hands the MCP
+/// search tool; absent = exact.
+pub fn resolve_vector_search(
+    config_path: Option<&Utf8Path>,
+) -> anyhow::Result<hylla_config::VectorSearchConfig> {
+    let cascade = build_cascade(config_path)?;
+    hylla_config::resolve_vector_search(&cascade).context("resolve the search.vector declaration")
+}
+
 /// Resolves `gdd.wal_dir` — the durable home the server-owned GDD
 /// edit-session WAL lives in and recovers from on startup (SPEC §6.7.6). The
 /// directory is NOT created here: bage creates it lazily on first WAL append
@@ -1598,6 +1607,34 @@ mod tests {
         assert!(
             matches!(cfg, hylla_config::ConfigError::WeightOutOfDomain { .. }),
             "an out-of-domain weight must be a typed WeightOutOfDomain, got {cfg:?}"
+        );
+    }
+
+    /// The binary's own cascade ships no `search.vector` definition: with
+    /// nothing declared `hylla serve` runs exact, and only a `--config`
+    /// declaration selects the approximate index.
+    #[test]
+    fn resolve_vector_search_is_exact_until_declared() {
+        let undeclared = resolve_vector_search(None).expect("resolves with nothing declared");
+        assert_eq!(
+            undeclared.mode,
+            hylla_config::VectorSearchDeclaration::Exact
+        );
+        assert_eq!(undeclared.declared_by, None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
+        std::fs::write(
+            &path,
+            "[search.vector]\nmode = \"approximate\"\ncandidates = 128\n",
+        )
+        .unwrap();
+        let declared = resolve_vector_search(Some(&path)).expect("declared approximate");
+        assert_eq!(
+            declared.mode,
+            hylla_config::VectorSearchDeclaration::Approximate {
+                candidates: NonZeroU32::new(128).unwrap()
+            }
         );
     }
 

@@ -138,6 +138,7 @@ pub async fn imports_find(
             // path doesn't read the node's veracity column) — `None`.
             veracity: None,
             matched_facet: None,
+            approximate: None,
         });
     }
 

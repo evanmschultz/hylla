@@ -2273,6 +2273,7 @@ impl Storage for InMemoryStorage {
                 score: 1.0,
                 veracity: row.node.core.veracity,
                 matched_facet: None,
+                approximate: None,
             })
             .collect();
         Ok(Page::complete(hits))
