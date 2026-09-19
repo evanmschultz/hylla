@@ -1,11 +1,16 @@
 //! Native tier-2 graph-nav pairing checks (SPEC §6.12 / §6.7.8).
 //!
 //! [`GraphCheck`]s over S2b's tier-2 analysis-substrate nodes (`code.<Family>`,
-//! §6.7.8): a resource/lock *acquired* in some containment scope with no
-//! *release* sibling in that SAME scope is a prevent-before-it-happens finding
-//! (skill idiom: "resource opened, never released"). Every finding is exactly
-//! that — a falsifiable, located, reason-carrying [`Finding`] to REVIEW, never
-//! a verdict (provider-not-decider, §1.1.20).
+//! §6.7.8): a resource/lock *acquired* in some declared unit with no *release*
+//! anywhere in that SAME unit is a prevent-before-it-happens finding (skill
+//! idiom: "resource opened, never released"). Every finding is exactly that — a
+//! falsifiable, located, reason-carrying [`Finding`] to REVIEW, never a verdict
+//! (provider-not-decider, §1.1.20).
+//!
+//! A site's scope is its nearest containment ancestor the declared unit rules
+//! class `unit` ([`DeclaredUnits`]): statements between the site and that unit
+//! are graph-only structure, never a scope of their own, and which kinds are
+//! units is the user's declaration, never a kind list compiled here.
 //!
 //! Pairing is CONTAINMENT-PRESENCE only, by deliberate design: a scope with ≥1
 //! acquisition and ZERO matching releases flags each acquisition. Per-function
@@ -30,6 +35,7 @@ use hylla_model::{ArtifactRef, EdgeFamily, EdgeQuery, Node, NodeId, NodeQuery, S
 use hylla_storage::Storage;
 
 use crate::graphcheck::{CheckError, GraphCheck};
+use crate::unit_scope::{DeclaredUnits, UnitScopeError};
 
 /// Tool name stamped on every finding these checks emit — same value the
 /// topology check uses so a consumer filtering by tool sees all of Hylla's
@@ -48,23 +54,13 @@ const LOCK_ACQUIRE: &str = "code.LockAcquire";
 const LOCK_RELEASE: &str = "code.LockRelease";
 /// `code.<Family>` kind of a task spawn site (`thread::spawn`, `tokio::spawn`).
 const SPAWN: &str = "code.Spawn";
-/// The whole-file node kind — a tier-2 site's parent when no tier-1 decl
-/// encloses it. Excluded as a pairing scope: a file/module-scope acquisition is
-/// process-lifetime (a `static` handle), so demanding a sibling release there is
-/// a near-certain false positive. Restricting to non-file scopes is how these
-/// checks honor SPEC's "under a tier-1 function parent" without hardcoding any
-/// per-language function kind string (bage emits `code.function_item`,
-/// `code.method_definition`, ... — an open set we do NOT enumerate).
-const FILE_KIND: &str = "code.File";
-
-/// A parent containment scope plus the tier-2 child nodes directly contained by
-/// it (via `Contains` edges) — the unit every pairing check reasons over.
+/// The artifact's nodes plus each node's containment parent — what a site's
+/// declared unit is resolved over.
 struct Scopes {
-    /// `id -> node` for every node in the artifact (resolves a `Contains`
-    /// edge's endpoints to their kind/name/locator).
+    /// `id -> node` for every node in the artifact.
     nodes: BTreeMap<NodeId, Node>,
-    /// `parent id -> directly-contained child ids` (from `Contains` edges).
-    children: BTreeMap<NodeId, Vec<NodeId>>,
+    /// `child id -> containment parent id` (from `Contains` edges).
+    parents: BTreeMap<NodeId, NodeId>,
 }
 
 impl Scopes {
@@ -85,33 +81,58 @@ impl Scopes {
         }
         drop(node_stream);
 
-        let mut children: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+        let mut parents: BTreeMap<NodeId, NodeId> = BTreeMap::new();
         let mut edge_stream = store.edges(EdgeQuery {
             scope: Some(scope),
             ..Default::default()
         });
         while let Some(edge) = edge_stream.next().await {
             let edge = edge?;
-            if edge.edge_family == EdgeFamily::Contains {
-                children.entry(edge.from).or_default().push(edge.to);
+            if edge.edge_family != EdgeFamily::Contains {
+                continue;
+            }
+            match parents.get(&edge.to) {
+                Some(first) if *first != edge.from => {
+                    return Err(UnitScopeError::AmbiguousParent {
+                        node: edge.to,
+                        first: first.clone(),
+                        second: edge.from,
+                    }
+                    .into());
+                }
+                Some(_) => {}
+                None => {
+                    parents.insert(edge.to, edge.from);
+                }
             }
         }
         drop(edge_stream);
 
-        Ok(Self { nodes, children })
+        Ok(Self { nodes, parents })
     }
 
-    /// Iterates `(parent, contained-children)` for every non-file parent scope
-    /// (file scopes excluded per [`FILE_KIND`]).
-    fn decl_scopes(&self) -> impl Iterator<Item = (&Node, Vec<&Node>)> {
-        self.children.iter().filter_map(move |(pid, cids)| {
-            let parent = self.nodes.get(pid)?;
-            if parent.core.kind.as_str() == FILE_KIND {
-                return None;
+    /// Groups every site whose kind is in `kinds` under its nearest declared
+    /// unit, keyed by that unit's id. A site no unit encloses (file scope) is
+    /// in no group.
+    fn unit_groups(
+        &self,
+        units: &DeclaredUnits,
+        kinds: &[&str],
+    ) -> Result<BTreeMap<&NodeId, (&Node, Vec<&Node>)>, UnitScopeError> {
+        let mut groups: BTreeMap<&NodeId, (&Node, Vec<&Node>)> = BTreeMap::new();
+        for (id, site) in &self.nodes {
+            if !kinds.contains(&site.core.kind.as_str()) {
+                continue;
             }
-            let kids: Vec<&Node> = cids.iter().filter_map(|c| self.nodes.get(c)).collect();
-            Some((parent, kids))
-        })
+            if let Some(unit) = units.enclosing_unit(id, &self.nodes, &self.parents)? {
+                groups
+                    .entry(&unit.core.id)
+                    .or_insert_with(|| (unit, Vec::new()))
+                    .1
+                    .push(site);
+            }
+        }
+        Ok(groups)
     }
 }
 
@@ -134,26 +155,29 @@ fn site_location(node: &Node) -> SourceLocation {
     }
 }
 
-/// Emits one finding per acquisition site in any scope that contains ≥1 site of
-/// an `acquire` kind and ZERO sites of any `release` kind — the shared
-/// presence-pairing core for the resource and lock checks.
+/// Emits one finding per acquisition site in any declared unit that contains
+/// ≥1 site of an `acquire` kind and ZERO sites of any `release` kind — the
+/// shared presence-pairing core for the resource and lock checks.
 fn unpaired_findings(
     scopes: &Scopes,
+    units: &DeclaredUnits,
     acquire: &str,
     release: &[&str],
     rule_id: &str,
     extra_reason: Option<&str>,
-) -> Vec<Finding> {
+) -> Result<Vec<Finding>, CheckError> {
+    let mut kinds = vec![acquire];
+    kinds.extend_from_slice(release);
     let mut findings = Vec::new();
-    for (parent, kids) in scopes.decl_scopes() {
+    for (parent, kids) in scopes.unit_groups(units, &kinds)?.into_values() {
         let has_release = kids.iter().any(|k| release.contains(&k.core.kind.as_str()));
         if has_release {
             continue;
         }
         for site in kids.iter().filter(|k| k.core.kind.as_str() == acquire) {
             let mut reasons = vec![format!(
-                "{acq_kind} `{site}` in scope `{scope}` ({scope_kind}) has no sibling \
-                 {rel} in the same containment scope",
+                "{acq_kind} `{site}` in unit `{scope}` ({scope_kind}) has no {rel} \
+                 in the same declared unit",
                 acq_kind = acquire,
                 site = site.core.name,
                 scope = parent.core.name,
@@ -172,11 +196,11 @@ fn unpaired_findings(
             });
         }
     }
-    findings
+    Ok(findings)
 }
 
-/// Flags a `code.ResourceAcquisition` whose enclosing decl scope has no
-/// `code.ResourceRelease` **or** `code.Defer` sibling — a resource opened and
+/// Flags a `code.ResourceAcquisition` whose enclosing declared unit holds no
+/// `code.ResourceRelease` **or** `code.Defer` — a resource opened and
 /// (by containment presence) never released.
 ///
 /// Presence-only (see module doc): a scope with any release/defer of that
@@ -188,7 +212,16 @@ fn unpaired_findings(
 /// wrappers) the value's `Drop` releases the resource with NO explicit release
 /// SITE, so a "missing release" is frequently a FALSE POSITIVE — a review
 /// signal, never a verdict.
-pub struct ResourceLeakCheck;
+pub struct ResourceLeakCheck {
+    units: DeclaredUnits,
+}
+
+impl ResourceLeakCheck {
+    /// Pairs within the nearest enclosing unit `units` declares.
+    pub fn declared(units: DeclaredUnits) -> Self {
+        Self { units }
+    }
+}
 
 #[async_trait]
 impl GraphCheck for ResourceLeakCheck {
@@ -197,8 +230,8 @@ impl GraphCheck for ResourceLeakCheck {
     }
 
     fn doc(&self) -> &str {
-        "Flags a resource acquisition (code.ResourceAcquisition) whose enclosing decl scope \
-         contains no code.ResourceRelease/code.Defer sibling. Containment-presence pairing only \
+        "Flags a resource acquisition (code.ResourceAcquisition) whose enclosing declared unit \
+         contains no code.ResourceRelease/code.Defer. Containment-presence pairing only \
          (per-path CFG dominance deferred) — a scope with any matching release is cleared. HIGH \
          false-positive rate in RAII languages (value Drop releases with no explicit release \
          site) — every finding records this in reasons[]; it is a review signal, never a verdict."
@@ -210,8 +243,9 @@ impl GraphCheck for ResourceLeakCheck {
         artifact: &ArtifactRef,
     ) -> Result<Vec<Finding>, CheckError> {
         let scopes = Scopes::load(store, artifact).await?;
-        Ok(unpaired_findings(
+        unpaired_findings(
             &scopes,
+            &self.units,
             RESOURCE_ACQUIRE,
             &[RESOURCE_RELEASE, DEFER],
             "tier2/resource-acquire-without-release",
@@ -219,19 +253,28 @@ impl GraphCheck for ResourceLeakCheck {
                 "RAII nuance: in RAII languages the value's Drop releases the resource with no \
                  explicit code.ResourceRelease site — a missing release may be a false positive.",
             ),
-        ))
+        )
     }
 }
 
-/// Flags a `code.LockAcquire` whose enclosing decl scope has no
-/// `code.LockRelease` sibling.
+/// Flags a `code.LockAcquire` whose enclosing declared unit holds no
+/// `code.LockRelease`.
 ///
 /// RAII nuance is recorded in every finding's `reasons`: in RAII languages
 /// (Rust `MutexGuard`, C++ `lock_guard`) the guard's `Drop` releases the lock
 /// with no explicit release SITE, so a "missing release" here is frequently a
 /// FALSE POSITIVE — the finding says so, and stays a review signal, not a
 /// verdict.
-pub struct LockBalanceCheck;
+pub struct LockBalanceCheck {
+    units: DeclaredUnits,
+}
+
+impl LockBalanceCheck {
+    /// Pairs within the nearest enclosing unit `units` declares.
+    pub fn declared(units: DeclaredUnits) -> Self {
+        Self { units }
+    }
+}
 
 #[async_trait]
 impl GraphCheck for LockBalanceCheck {
@@ -240,8 +283,8 @@ impl GraphCheck for LockBalanceCheck {
     }
 
     fn doc(&self) -> &str {
-        "Flags a lock acquisition (code.LockAcquire) whose enclosing decl scope contains no \
-         code.LockRelease sibling. HIGH false-positive rate in RAII languages (guard Drop \
+        "Flags a lock acquisition (code.LockAcquire) whose enclosing declared unit contains no \
+         code.LockRelease. HIGH false-positive rate in RAII languages (guard Drop \
          releases with no explicit release site) — every finding records this in reasons[]; \
          it is a review signal, never a verdict."
     }
@@ -252,8 +295,9 @@ impl GraphCheck for LockBalanceCheck {
         artifact: &ArtifactRef,
     ) -> Result<Vec<Finding>, CheckError> {
         let scopes = Scopes::load(store, artifact).await?;
-        Ok(unpaired_findings(
+        unpaired_findings(
             &scopes,
+            &self.units,
             LOCK_ACQUIRE,
             &[LOCK_RELEASE],
             "tier2/lock-acquire-without-release",
@@ -261,7 +305,7 @@ impl GraphCheck for LockBalanceCheck {
                 "RAII nuance: in RAII languages the guard's Drop releases the lock with no \
                  explicit code.LockRelease site — a missing release may be a false positive.",
             ),
-        ))
+        )
     }
 }
 
@@ -272,7 +316,16 @@ impl GraphCheck for LockBalanceCheck {
 /// this flags the presence of a spawn for a human to confirm it is joined,
 /// nothing more. Join-family detection is DEFERRED; until then this is a
 /// presence-of-spawn signal, never a leak verdict.
-pub struct SpawnHygieneCheck;
+pub struct SpawnHygieneCheck {
+    units: DeclaredUnits,
+}
+
+impl SpawnHygieneCheck {
+    /// Reports each spawn against the nearest enclosing unit `units` declares.
+    pub fn declared(units: DeclaredUnits) -> Self {
+        Self { units }
+    }
+}
 
 #[async_trait]
 impl GraphCheck for SpawnHygieneCheck {
@@ -293,8 +346,8 @@ impl GraphCheck for SpawnHygieneCheck {
     ) -> Result<Vec<Finding>, CheckError> {
         let scopes = Scopes::load(store, artifact).await?;
         let mut findings = Vec::new();
-        for (parent, kids) in scopes.decl_scopes() {
-            for site in kids.iter().filter(|k| k.core.kind.as_str() == SPAWN) {
+        for (parent, kids) in scopes.unit_groups(&self.units, &[SPAWN])?.into_values() {
+            for site in kids {
                 findings.push(Finding {
                     tool_name: TOOL_NAME.to_string(),
                     rule_id: "tier2/spawn-without-join".to_string(),
@@ -323,22 +376,30 @@ impl GraphCheck for SpawnHygieneCheck {
 mod tests {
     use super::*;
 
+    fn units() -> DeclaredUnits {
+        DeclaredUnits::new(Vec::new(), |_| None).expect("no languages")
+    }
+
     #[test]
     fn names_and_docs_are_stable_and_non_empty() {
-        for (name, doc) in [
-            (ResourceLeakCheck.name(), ResourceLeakCheck.doc()),
-            (LockBalanceCheck.name(), LockBalanceCheck.doc()),
-            (SpawnHygieneCheck.name(), SpawnHygieneCheck.doc()),
-        ] {
+        let checks: [Box<dyn GraphCheck>; 3] = [
+            Box::new(ResourceLeakCheck::declared(units())),
+            Box::new(LockBalanceCheck::declared(units())),
+            Box::new(SpawnHygieneCheck::declared(units())),
+        ];
+        for check in &checks {
+            let name = check.name();
             assert!(name.starts_with("tier2."), "stable tier2 prefix: {name}");
-            assert!(!doc.is_empty());
+            assert!(!check.doc().is_empty());
         }
     }
 
     #[test]
     fn lock_check_records_raii_false_positive_nuance_in_doc() {
         assert!(
-            LockBalanceCheck.doc().contains("false-positive"),
+            LockBalanceCheck::declared(units())
+                .doc()
+                .contains("false-positive"),
             "RAII FP nuance must be stated in doc()"
         );
     }
@@ -346,7 +407,9 @@ mod tests {
     #[test]
     fn resource_check_records_raii_false_positive_nuance_in_doc() {
         assert!(
-            ResourceLeakCheck.doc().contains("false-positive"),
+            ResourceLeakCheck::declared(units())
+                .doc()
+                .contains("false-positive"),
             "RAII FP nuance must be stated in the resource-leak doc() (S3a parity)"
         );
     }

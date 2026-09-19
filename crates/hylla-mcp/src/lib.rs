@@ -273,6 +273,15 @@ impl TrustGate {
 #[error("no unit-rule declaration is wired into this server; summary eligibility is undecidable")]
 pub struct EligibilityNotConfigured;
 
+/// No unit-rule declaration was wired into this server
+/// ([`HyllaServer::with_pairing_units`]), so no tier-2 site has a declared
+/// unit to pair within.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error(
+    "no unit-rule declaration is wired into this server; tier-2 pairing scopes are undecidable"
+)]
+pub struct PairingUnitsNotConfigured;
+
 /// The git author/committer identity `hylla_gdd_commit` stamps every promoted
 /// commit with, injected via [`HyllaServer::with_commit_identity`] (mirrors
 /// [`HyllaServer::with_trust`]). Load-bearing: `commit_as` takes an EXPLICIT
@@ -346,6 +355,10 @@ pub struct HyllaServer {
     /// `None` = the enrichment and extract-ready tools refuse by name: an
     /// undeclared policy must never become a guessed one.
     eligibility: Option<std::sync::Arc<dyn hylla_enrich::EligibilityPolicy>>,
+    /// Which kinds are units, read from the same declared unit rules; the
+    /// tier-2 pairing checks group sites by it. `None` = those checks refuse
+    /// by name.
+    pairing_units: Option<std::sync::Arc<hylla_checks::DeclaredUnits>>,
     /// The work graph the card tools read and write. `None` = those tools
     /// refuse by name: an unwired board and an empty one are different states.
     work: Option<std::sync::Arc<tools::card::ServedWorkGraph>>,
@@ -507,6 +520,7 @@ impl HyllaServer {
             crate::testing::content_embedding_runtime(),
         )
         .with_eligibility(crate::testing::eligibility_policy())
+        .with_pairing_units(crate::testing::pairing_units())
     }
 
     /// Builds a server whose GDD edit-session WAL lives at the durable
@@ -536,6 +550,7 @@ impl HyllaServer {
             live_run: std::sync::Arc::new(tokio::sync::OnceCell::new()),
             settings: None,
             eligibility: None,
+            pairing_units: None,
             work: None,
             card_pin: None,
             workflow_control: None,
@@ -679,6 +694,18 @@ impl HyllaServer {
         &self,
     ) -> Result<&dyn hylla_enrich::EligibilityPolicy, EligibilityNotConfigured> {
         self.eligibility.as_deref().ok_or(EligibilityNotConfigured)
+    }
+
+    /// Wires the declared units the tier-2 pairing checks group sites by.
+    #[must_use]
+    pub fn with_pairing_units(mut self, units: hylla_checks::DeclaredUnits) -> Self {
+        self.pairing_units = Some(std::sync::Arc::new(units));
+        self
+    }
+
+    /// The wired pairing units; `None` when no declaration is wired.
+    pub(crate) fn pairing_units(&self) -> Option<&hylla_checks::DeclaredUnits> {
+        self.pairing_units.as_deref()
     }
 
     /// Wires the work graph the card tools read and write.

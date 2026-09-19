@@ -23,6 +23,7 @@ hylla-ingest = { path = "../hylla-ingest" }
 hylla-search = { path = "../hylla-search" }
 hylla-skill = { path = "../hylla-skill" }
 hylla-enrich = { path = "../hylla-enrich" }
+hylla-checks = { path = "../hylla-checks" }
 hylla-concept = { path = "../hylla-concept" }
 hylla-gdd = { path = "../hylla-gdd" }
 hylla-llm = { path = "../hylla-llm" }

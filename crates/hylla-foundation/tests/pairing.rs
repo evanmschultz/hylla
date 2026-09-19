@@ -55,7 +55,7 @@ async fn pairing_not_false_positive_across_statement_node() {
          in {IO_FILE}; kinds there = {kinds:?}"
     );
 
-    let findings = ResourceLeakCheck
+    let findings = ResourceLeakCheck::declared(world.pairing_units().await)
         .run(&world.storage().await, &artifact())
         .await
         .expect("setup: resource-leak check runs");

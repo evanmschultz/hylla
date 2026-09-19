@@ -282,13 +282,17 @@ async fn build_server(
     hylla_workflow::seed_shipped_defaults(&settings)
         .await
         .context("seed the shipped default workflow definitions and prompts")?;
-    // Unit rules were seeded by `open_settings_db`; eligibility reads whatever
-    // rows the user holds, edits included.
+    // Unit rules were seeded by `open_settings_db`; eligibility and the tier-2
+    // pairing scopes read whatever rows the user holds, edits included.
+    let unit_rules = settings
+        .unit_rules_all()
+        .await
+        .context("load the declared per-language unit rules")?;
+    let pairing_units =
+        hylla_checks::DeclaredUnits::new(unit_rules.clone(), hylla_ingest::router::node_language)
+            .context("hold one unit-rule declaration per language for pairing scopes")?;
     let eligibility = hylla_enrich::DeclaredEligibilityPolicy::new(
-        settings
-            .unit_rules_all()
-            .await
-            .context("load the declared per-language unit rules")?,
+        unit_rules,
         hylla_ingest::router::node_language,
     )
     .context("hold one unit-rule declaration per language")?;
@@ -314,6 +318,7 @@ async fn build_server(
         .with_weights(weights)
         .with_vector_search(vector_search.mode)
         .with_eligibility(eligibility)
+        .with_pairing_units(pairing_units)
         .with_audit(audit)
         .with_work(work)
         .with_workflow_control(RuntimeWorkflowControl(workflow_host))
