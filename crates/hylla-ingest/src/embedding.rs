@@ -27,7 +27,7 @@ use hylla_model::{
     EmbeddingEligibility, EmbeddingIneligibleReason, HashHex, Locator, Node, NodeId, Scope,
     Snapshot,
 };
-use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
+use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
 use thiserror::Error;
 
 /// Whether the selected storage/model route can accept vectors.
@@ -817,6 +817,7 @@ pub fn lower_content_outcomes(
         match outcome {
             EmbedOutcome::Embedded(vector) => writes.push(EmbeddingWrite {
                 node_id: target.node_id,
+                facet: EmbeddingFacet::Content,
                 expected_version_start: target.version_start,
                 expected_content_fingerprint: target.content_fingerprint,
                 outcome: EmbeddingOutcome::Embedded(vector),
@@ -836,6 +837,7 @@ pub fn lower_content_outcomes(
                 if matches!(fallback, ContentFallback::Reject) {
                     writes.push(EmbeddingWrite {
                         node_id: target.node_id,
+                        facet: EmbeddingFacet::Content,
                         expected_version_start: target.version_start,
                         expected_content_fingerprint: target.content_fingerprint,
                         outcome: EmbeddingOutcome::RejectedOverCap,

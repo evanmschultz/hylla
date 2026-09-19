@@ -727,6 +727,16 @@ pub enum LibsqlError {
         missing: String,
     },
 
+    /// `node_embeddings` carries a `facet` column that is not part of its
+    /// primary key. Such a table cannot hold a content and a summary window
+    /// for one node at one snapshot, and rebuilding it would have to guess
+    /// which of its rows collide, so it is refused rather than reused.
+    #[error(
+        "node_embeddings has a facet column outside its PRIMARY KEY; refusing to reuse or \
+         rebuild it — migrate the table to the faceted shape deliberately"
+    )]
+    VectorSchemaFacetOutsideKey,
+
     /// [`crate::vector::LibsqlStorage::upsert_node_embedding`] was asked to file
     /// an embedding under a `(scope, node_id)` identity that has NO row in the
     /// `nodes` table (any window). An embedding is a DERIVED side-index OF a

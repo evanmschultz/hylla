@@ -21,6 +21,8 @@ pub use error::{
     ClobberRemedy, IngestDigestError, REMEDY_MARKER, StorageError, WindowBound,
     WorkingAdvanceConflict, WorkingEdgeConflict,
 };
+/// Re-exported beside [`EmbeddingWrite`], whose target identity it completes.
+pub use hylla_model::EmbeddingFacet;
 pub use traits::{
     AbandonReport, Activation, ArtifactMeta, CasExpectation, CasIntent, DoiBinding,
     EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, ExternalFact, GraphHead,

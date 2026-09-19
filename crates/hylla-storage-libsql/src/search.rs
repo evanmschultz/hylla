@@ -514,6 +514,7 @@ fn row_to_hit(row: &Row) -> Result<SearchHit, LibsqlError> {
         score: relevance as f32,
         #[allow(clippy::cast_possible_truncation)]
         veracity: veracity.map(|v| v as f32),
+        matched_facet: None,
     })
 }
 

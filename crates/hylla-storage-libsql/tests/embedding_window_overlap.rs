@@ -50,9 +50,9 @@ use hylla_model::{
     SnapshotWindow,
 };
 use hylla_storage::{
-    EmbeddingOutcome, EmbeddingWrite, INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply,
-    IngestDigest, IngestFinalize, PromoteWorking, StorageError, VectorIndex, WorkingClose,
-    WorkingSetOp,
+    EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, INGEST_RECEIPT_PAYLOAD_VERSION,
+    IngestCandidateApply, IngestDigest, IngestFinalize, PromoteWorking, StorageError, VectorIndex,
+    WorkingClose, WorkingSetOp,
 };
 use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
 
@@ -97,6 +97,7 @@ fn located_node(a: &ArtifactRef, segment: &str, snapshot: Snapshot) -> Node {
 fn embedded_write(node: &Node) -> EmbeddingWrite {
     EmbeddingWrite {
         node_id: node.core.id.clone(),
+        facet: EmbeddingFacet::Content,
         expected_version_start: node.version.version_start,
         expected_content_fingerprint: node.core.content_fingerprint(),
         outcome: EmbeddingOutcome::Embedded(probe_vec()),
@@ -234,7 +235,7 @@ async fn seed_published_generation(
 /// comparison groups by the SAME key the writers key on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StoredWindow {
-    identity: (String, String, String, String),
+    identity: (String, String, String, String, String),
     start: i64,
     end: Option<i64>,
 }
@@ -270,9 +271,9 @@ async fn stored_windows(path: &std::path::Path) -> Vec<StoredWindow> {
     let conn = second_conn(path).await;
     let mut rows = conn
         .query(
-            "SELECT scope_kind, artifact_id, branch, node_id, version_start, version_end \
+            "SELECT scope_kind, artifact_id, branch, node_id, version_start, version_end, facet \
              FROM node_embeddings \
-             ORDER BY scope_kind, artifact_id, branch, node_id, version_start",
+             ORDER BY scope_kind, artifact_id, branch, node_id, facet, version_start",
             (),
         )
         .await
@@ -285,6 +286,7 @@ async fn stored_windows(path: &std::path::Path) -> Vec<StoredWindow> {
                 row.get(1).expect("artifact_id"),
                 row.get(2).expect("branch"),
                 row.get(3).expect("node_id"),
+                row.get(6).expect("facet"),
             ),
             start: row.get(4).expect("version_start"),
             end: row.get(5).expect("version_end"),
@@ -382,9 +384,10 @@ async fn a_malformed_endpoint_fires_the_guard_and_is_named_by_it() {
         ] {
             conn.execute(
                 "INSERT INTO node_embeddings \
-                 (scope_kind, artifact_id, branch, node_id, embedding, version_start, version_end) \
+                 (scope_kind, artifact_id, branch, node_id, facet, embedding, version_start, \
+                  version_end) \
                  VALUES ('artifact', 'github.com/hylla-io/overlap-malformed', 'main', ?1, \
-                         vector('[1,0,0,0,0,0,0,0]'), ?2, ?3)",
+                         'content', vector('[1,0,0,0,0,0,0,0]'), ?2, ?3)",
                 libsql::params![node_id, start, end],
             )
             .await

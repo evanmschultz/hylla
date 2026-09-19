@@ -22,8 +22,8 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, ChangeSetError, ConfidenceTier, Cursor, DriftFinding,
-    Edge, EdgeFamily, EdgeQuery, Enrichment, HashHex, Node, NodeError, NodeId, NodeQuery, Page,
-    ReleaseStamp, Scope, SearchHit, SearchQuery, Snapshot,
+    Edge, EdgeFamily, EdgeQuery, EmbeddingFacet, Enrichment, HashHex, Node, NodeError, NodeId,
+    NodeQuery, Page, ReleaseStamp, Scope, SearchHit, SearchQuery, Snapshot,
 };
 use serde::{Deserialize, Serialize};
 
@@ -2364,6 +2364,9 @@ pub enum EmbeddingOutcome {
 pub struct EmbeddingWrite {
     /// Caller-known target identity within the batch's single `scope`.
     pub node_id: NodeId,
+    /// Which of the node's vectors this outcome targets; each facet keeps its
+    /// own window, so a summary write never supersedes the content vector.
+    pub facet: EmbeddingFacet,
     /// Exact committed open-row lineage the embed input came from.
     pub expected_version_start: Snapshot,
     /// Exact structural/content anchor the embed input came from.
@@ -2408,6 +2411,10 @@ pub trait VectorIndex: Send + Sync {
     /// HEAD-only: an adapter that window-stamps embeddings (WG6) returns solely
     /// the currently-open (HEAD) vector per identity, so a superseded embedding
     /// never surfaces here — snapshot-predicate vector search stays deferred.
+    ///
+    /// A node is returned ONCE, at its nearest open facet, with
+    /// [`SearchHit::matched_facet`] naming that facet: two facets of one node
+    /// must not spend two of the caller's `k` slots.
     async fn top_k(
         &self,
         embedding: &[f32],
@@ -2416,6 +2423,12 @@ pub trait VectorIndex: Send + Sync {
     ) -> Result<Vec<SearchHit>, StorageError>;
 
     /// Atomically persists one ingest fanout's exact terminal outcomes.
+    ///
+    /// The target identity is `(node_id, facet)`: facets advance independently.
+    /// A content outcome requires content-eligibility and owns the node's
+    /// `embedding_rejected` flag; a summary outcome requires an accepted
+    /// non-empty summary on the open row, and an over-cap summary is refused
+    /// (it is split, never flagged).
     ///
     /// The adapter rejects duplicate ids, wrong vector dimensions, ineligible
     /// targets, non-committed/missing/duplicate open node rows, and any

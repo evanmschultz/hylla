@@ -304,6 +304,7 @@ mod tests {
             language: None,
             score,
             veracity: None,
+            matched_facet: None,
         }
     }
 

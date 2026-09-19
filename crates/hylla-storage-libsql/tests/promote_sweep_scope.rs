@@ -45,7 +45,8 @@ use hylla_model::{
     Snapshot, SnapshotWindow, corpus_concept_namespace,
 };
 use hylla_storage::{
-    EmbeddingOutcome, EmbeddingWrite, PromoteWorking, VectorIndex, WorkingClose, WorkingSetOp,
+    EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, PromoteWorking, VectorIndex, WorkingClose,
+    WorkingSetOp,
 };
 use hylla_storage_libsql::LibsqlStorage;
 
@@ -140,6 +141,7 @@ fn changeset(scope: Scope, nodes: Vec<Node>) -> ChangeSet {
 fn embedded_write(node: &Node) -> EmbeddingWrite {
     EmbeddingWrite {
         node_id: node.core.id.clone(),
+        facet: EmbeddingFacet::Content,
         expected_version_start: node.version.version_start,
         expected_content_fingerprint: node.core.content_fingerprint(),
         outcome: EmbeddingOutcome::Embedded(probe_vec()),
