@@ -83,6 +83,45 @@ impl SettingsDb {
         Ok(())
     }
 
+    /// Inserts a workflow definition only when no row holds `id`; returns `true`
+    /// when a row was written.
+    ///
+    /// The seeding write: an existing row — shipped or user-edited — is left
+    /// byte-identical, so re-seeding can never revert a user's edit.
+    ///
+    /// # Errors
+    /// JSON serialization, timestamp formatting, or driver failures.
+    pub async fn workflow_insert_if_absent(
+        &self,
+        id: &str,
+        name: &str,
+        schema_version: i64,
+        definition: &Json,
+    ) -> Result<bool, SettingsError> {
+        let def_text = serde_json::to_string(definition)?;
+        let now = util::now_rfc3339()?;
+        let params = vec![
+            Value::Text(id.to_string()),
+            Value::Text(name.to_string()),
+            Value::Integer(schema_version),
+            Value::Text(def_text),
+            Value::Text(now),
+        ];
+        let affected = execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "INSERT INTO workflow_defs (id, name, schema_version, definition, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+                 ON CONFLICT(id) DO NOTHING",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
+        Ok(affected > 0)
+    }
+
     /// Fetches one workflow definition by id; miss = `Ok(None)`.
     ///
     /// # Errors
@@ -173,6 +212,29 @@ mod tests {
         assert_eq!(got.name, "First");
         assert_eq!(got.schema_version, 1);
         assert_eq!(got.definition, def);
+    }
+
+    /// A seeding insert writes an absent row once and never overwrites a row
+    /// that already exists, whatever its bytes.
+    #[tokio::test]
+    async fn insert_if_absent_never_overwrites() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        assert!(
+            db.workflow_insert_if_absent("wf", "shipped", 1, &json!({ "v": 1 }))
+                .await
+                .expect("first insert")
+        );
+        db.workflow_upsert("wf", "edited", 1, &json!({ "v": 2 }))
+            .await
+            .expect("user edit");
+        assert!(
+            !db.workflow_insert_if_absent("wf", "shipped", 1, &json!({ "v": 1 }))
+                .await
+                .expect("re-seed")
+        );
+        let got = db.workflow_get("wf").await.expect("get").expect("some");
+        assert_eq!(got.name, "edited");
+        assert_eq!(got.definition, json!({ "v": 2 }));
     }
 
     /// `created_at` survives an update; `updated_at` advances.
