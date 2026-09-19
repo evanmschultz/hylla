@@ -109,6 +109,25 @@ impl StaticKeypair {
         })
     }
 
+    /// Rebuilds a keypair from a stored private key alone, so storage never holds a public half
+    /// that could disagree with it. Derivation is snow's X25519, never ours.
+    pub fn from_private(private: [u8; KEY_LEN]) -> Result<Self, LinkError> {
+        use snow::params::DHChoice;
+        use snow::resolvers::{CryptoResolver, DefaultResolver};
+        let mut dh = DefaultResolver.resolve_dh(&DHChoice::Curve25519).ok_or(
+            LinkError::KeyMaterialLength {
+                what: "curve25519 resolver",
+                len: 0,
+                expected: KEY_LEN,
+            },
+        )?;
+        dh.set(&private);
+        Ok(Self {
+            private,
+            public: fixed(dh.pubkey(), "public key")?,
+        })
+    }
+
     /// Rebuilds a stored keypair; the caller owns keeping the two halves consistent.
     pub fn from_parts(private: [u8; KEY_LEN], public: [u8; KEY_LEN]) -> Self {
         Self { private, public }
@@ -430,4 +449,34 @@ fn fixed<const N: usize>(bytes: &[u8], what: &'static str) -> Result<[u8; N], Li
         len: bytes.len(),
         expected: N,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unhex(s: &str) -> [u8; KEY_LEN] {
+        let mut out = [0u8; KEY_LEN];
+        for (i, b) in out.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn from_private_recovers_the_generated_public_key_and_matches_rfc7748() {
+        let kp = StaticKeypair::generate().unwrap();
+        let back = StaticKeypair::from_private(*kp.private()).unwrap();
+        assert_eq!(back.public(), kp.public());
+
+        // RFC 7748 §6.1 Alice: an oracle independent of snow.
+        let alice = StaticKeypair::from_private(unhex(
+            "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+        ))
+        .unwrap();
+        assert_eq!(
+            alice.public(),
+            &unhex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+        );
+    }
 }
