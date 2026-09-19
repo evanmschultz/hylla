@@ -1320,6 +1320,7 @@ mod tests {
             confidence: 1.0,
             confidence_tier: hylla_model::ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         };
         storage
@@ -1388,6 +1389,7 @@ mod tests {
             confidence: 1.0,
             confidence_tier: hylla_model::ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         };
         storage
@@ -1676,6 +1678,7 @@ mod tests {
                     confidence: 0.9,
                     confidence_tier: hylla_model::ConfidenceTier::Extracted,
                     veracity: None,
+                    span: None,
                     version: SnapshotWindow::open(Snapshot::committed(9).unwrap()),
                 }],
             })
@@ -1770,6 +1773,7 @@ mod tests {
                         confidence: 0.9,
                         confidence_tier: hylla_model::ConfidenceTier::Extracted,
                         veracity: None,
+                        span: None,
                         version: SnapshotWindow::open(Snapshot::committed(20).unwrap()),
                     }],
                 })
@@ -1946,6 +1950,7 @@ mod tests {
             confidence: 0.9,
             confidence_tier: hylla_model::ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         };
         storage

@@ -175,6 +175,7 @@ pub fn build_dependency_graph(
             // ConfidenceTier on every edge per the S4 contract.
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(version),
         });
     }

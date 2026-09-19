@@ -2,19 +2,22 @@
   "css": {
     "requires_server": false,
     "why": {
-      "unit": "a rule set is one selector's self-contained declaration block, the stylesheet's function-level unit"
+      "unit": "a rule set is one selector's self-contained declaration block, the stylesheet's function-level unit",
+      "graph_only": "interstitial runs between rule sets hold bytes that reproduce the file, never summarized"
     },
     "unit": [
       "rule_set"
     ],
     "container": [],
-    "graph_only": []
+    "graph_only": [
+      "interstitial"
+    ]
   },
   "go": {
     "requires_server": true,
     "why": {
       "unit": "functions, methods and type declarations are the function-level units a summary describes",
-      "graph_only": "statement-level declarations and analysis sites are structure, never summarized"
+      "graph_only": "statement-level declarations, analysis sites and interstitial runs between units are structure, never summarized"
     },
     "unit": [
       "function_declaration",
@@ -24,6 +27,7 @@
     ],
     "container": [],
     "graph_only": [
+      "interstitial",
       "const_declaration",
       "field_declaration",
       "import_declaration",
@@ -43,11 +47,12 @@
   "html": {
     "requires_server": false,
     "why": {
-      "graph_only": "elements nest to any depth with no function-level boundary; the file node is the embedded and summarized unit"
+      "graph_only": "elements nest to any depth with no function-level boundary, and interstitial runs between them are bytes only; the file node is the embedded and summarized unit"
     },
     "unit": [],
     "container": [],
     "graph_only": [
+      "interstitial",
       "element"
     ]
   },
@@ -56,7 +61,7 @@
     "why": {
       "unit": "functions and methods are the function-level units a summary describes",
       "container": "classes hold methods and are summarized from them",
-      "graph_only": "bodies, fields, statement-level declarations and analysis sites are structure, never summarized"
+      "graph_only": "bodies, fields, statement-level declarations, analysis sites and interstitial runs between units are structure, never summarized"
     },
     "unit": [
       "arrow_function",
@@ -72,6 +77,7 @@
       "class_declaration"
     ],
     "graph_only": [
+      "interstitial",
       "class_body",
       "class_heritage",
       "field_definition",
@@ -95,22 +101,24 @@
   "json": {
     "requires_server": false,
     "why": {
-      "graph_only": "pairs nest to any depth with no function-level boundary; the file node is the embedded and summarized unit"
+      "graph_only": "pairs nest to any depth with no function-level boundary, and interstitial runs between them are bytes only; the file node is the embedded and summarized unit"
     },
     "unit": [],
     "container": [],
     "graph_only": [
+      "interstitial",
       "pair"
     ]
   },
   "markdown": {
     "requires_server": false,
     "why": {
-      "graph_only": "list items and link definitions are sub-paragraph fragments; the file node carries the prose as content plus summary"
+      "graph_only": "list items, link definitions and the interstitial runs between them are sub-paragraph fragments; the file node carries the prose as content plus summary"
     },
     "unit": [],
     "container": [],
     "graph_only": [
+      "interstitial",
       "link_reference_definition",
       "list_item"
     ]
@@ -120,7 +128,7 @@
     "why": {
       "unit": "functions are the function-level units a summary describes",
       "container": "classes and modules hold functions and are summarized from them",
-      "graph_only": "decorators, patterns, with-items and analysis sites are structure, never summarized"
+      "graph_only": "decorators, patterns, with-items, analysis sites and interstitial runs between units are structure, never summarized"
     },
     "unit": [
       "function_definition"
@@ -130,6 +138,7 @@
       "module"
     ],
     "graph_only": [
+      "interstitial",
       "class_pattern",
       "decorated_definition",
       "with_item",
@@ -149,7 +158,7 @@
     "why": {
       "unit": "functions and type-level items are the function-level units a summary describes",
       "container": "impls, traits and modules hold items and are summarized from them",
-      "graph_only": "attributes, fields, statements, patterns and analysis sites are structure, never summarized"
+      "graph_only": "attributes, fields, statements, patterns, analysis sites and interstitial runs between units are structure, never summarized"
     },
     "unit": [
       "const_item",
@@ -169,6 +178,7 @@
       "trait_item"
     ],
     "graph_only": [
+      "interstitial",
       "attribute_item",
       "enum_variant",
       "extern_crate_declaration",
@@ -198,11 +208,12 @@
   "text": {
     "requires_server": false,
     "why": {
-      "graph_only": "a line is the grammar-free fallback's only kind and is statement-sized; the file node carries the text as content plus summary"
+      "graph_only": "a line is the grammar-free fallback's only kind and is statement-sized, and the newline runs between lines are bytes only; the file node carries the text as content plus summary"
     },
     "unit": [],
     "container": [],
     "graph_only": [
+      "interstitial",
       "line"
     ]
   },
@@ -210,13 +221,14 @@
     "requires_server": false,
     "why": {
       "unit": "a table is a named configuration section, the file's function-level unit",
-      "graph_only": "a top-level bare pair is one key, statement-sized"
+      "graph_only": "a top-level bare pair is one key, statement-sized, and interstitial runs between tables are bytes only"
     },
     "unit": [
       "table"
     ],
     "container": [],
     "graph_only": [
+      "interstitial",
       "pair"
     ]
   },
@@ -225,7 +237,7 @@
     "why": {
       "unit": "functions, methods, signatures, enums and type aliases are the function-level units a summary describes",
       "container": "classes, interfaces and modules hold units and are summarized from them",
-      "graph_only": "bodies, clauses, fields, statement-level declarations and analysis sites are structure, never summarized"
+      "graph_only": "bodies, clauses, fields, statement-level declarations, analysis sites and interstitial runs between units are structure, never summarized"
     },
     "unit": [
       "abstract_method_signature",
@@ -251,6 +263,7 @@
       "module"
     ],
     "graph_only": [
+      "interstitial",
       "ambient_declaration",
       "class_body",
       "class_heritage",
@@ -280,7 +293,7 @@
     "why": {
       "unit": "functions, methods, signatures, enums and type aliases are the function-level units a summary describes",
       "container": "classes, interfaces and modules hold units and are summarized from them",
-      "graph_only": "bodies, clauses, fields, statement-level declarations and analysis sites are structure, never summarized"
+      "graph_only": "bodies, clauses, fields, statement-level declarations, analysis sites and interstitial runs between units are structure, never summarized"
     },
     "unit": [
       "abstract_method_signature",
@@ -306,6 +319,7 @@
       "module"
     ],
     "graph_only": [
+      "interstitial",
       "ambient_declaration",
       "class_body",
       "class_heritage",
@@ -332,22 +346,24 @@
   "xml": {
     "requires_server": false,
     "why": {
-      "graph_only": "elements nest to any depth with no function-level boundary; the file node is the embedded and summarized unit"
+      "graph_only": "elements nest to any depth with no function-level boundary, and interstitial runs between them are bytes only; the file node is the embedded and summarized unit"
     },
     "unit": [],
     "container": [],
     "graph_only": [
+      "interstitial",
       "element"
     ]
   },
   "yaml": {
     "requires_server": false,
     "why": {
-      "graph_only": "mapping pairs nest to any depth with no function-level boundary; the file node is the embedded and summarized unit"
+      "graph_only": "mapping pairs nest to any depth with no function-level boundary, and interstitial runs between them are bytes only; the file node is the embedded and summarized unit"
     },
     "unit": [],
     "container": [],
     "graph_only": [
+      "interstitial",
       "block_mapping_pair"
     ]
   }

@@ -256,6 +256,7 @@ pub fn sense_alias_of_edge(
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Inferred,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(REFINE_VERSION),
     })
 }
@@ -392,6 +393,7 @@ mod tests {
             confidence,
             confidence_tier: tier,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }

@@ -292,6 +292,7 @@ mod durable_completion_survives_restart {
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::committed(PIN).unwrap()),
         }
     }
@@ -307,6 +308,7 @@ mod durable_completion_survives_restart {
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::committed(PIN).unwrap()),
         }
     }

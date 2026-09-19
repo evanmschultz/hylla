@@ -153,6 +153,28 @@ pub enum EdgeError {
     /// out-of-band `Some` fails loud.
     #[error("edge veracity must be within [0.0, 1.0], got {value}")]
     VeracityOutOfRange { value: f32 },
+    /// Only a `contains` edge places a piece inside its container.
+    #[error("{family} edge must not carry a span")]
+    SpanOnNonContains {
+        /// The offending non-`contains` family.
+        family: EdgeFamily,
+    },
+    /// A span ending before it starts covers no bytes it could reproduce.
+    #[error("edge span [{start}, {end}) ends before it starts")]
+    InvertedSpan { start: u64, end: u64 },
+    /// Offsets past `i64::MAX` have no signed 64-bit storage form.
+    #[error("edge span [{start}, {end}) exceeds the storable offset range")]
+    SpanOutOfRange { start: u64, end: u64 },
+    /// Serialized span fields come as all three or none; which were present.
+    #[error(
+        "edge span is partial (span_ordinal={ordinal}, span_start={start}, span_end={end}); \
+         give all three or none"
+    )]
+    PartialSpan {
+        ordinal: bool,
+        start: bool,
+        end: bool,
+    },
     /// Propagated from the edge's [`SnapshotWindow`] — a negative
     /// `version_start` or a non-forward closed window, caught at the write
     /// boundary (rides [`crate::ChangeSet::validate`]). See
@@ -189,7 +211,25 @@ pub enum EdgeError {
     },
 }
 
+/// Where one piece sits inside its container: its position among the
+/// container's pieces and its absolute `[start, end)` byte range in the file.
+/// Replaying a container's spans in `ordinal` order walks its bytes front to
+/// back with no gap and no overlap, which is what lets the container hold no
+/// copy of the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ContainsSpan {
+    /// 0-based position among the container's pieces.
+    pub ordinal: u32,
+    /// Inclusive absolute start byte in the file.
+    pub start: u64,
+    /// Exclusive absolute end byte in the file.
+    pub end: u64,
+}
+
 /// A directed, provenance-carrying relationship between two nodes.
+///
+/// On the wire the span flattens to top-level `span_ordinal` / `span_start` /
+/// `span_end`; all three or none, because a partial span cannot place a piece.
 ///
 /// AF8 NOTE: edges are DELIBERATELY excluded from the id↔scope coherence check
 /// [`crate::NodeCore::validate`] enforces on nodes. No sound edge-endpoint
@@ -200,6 +240,7 @@ pub enum EdgeError {
 /// are validated for existence at the storage layer, not for scope-prefix
 /// coherence here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(into = "EdgeWire", try_from = "EdgeWire")]
 pub struct Edge {
     /// Source node.
     pub from: NodeId,
@@ -227,11 +268,91 @@ pub struct Edge {
     /// DEFERRED.md). `None` = no external fact asserted. Validated in
     /// `[0.0, 1.0]` fail-loud; `#[serde(default)]` keeps pre-veracity JSON
     /// deserializing to `None`.
-    #[serde(default)]
     pub veracity: Option<f32>,
     /// The `(version_start, version_end)` lineage window this edge is valid
     /// for.
     pub version: SnapshotWindow,
+    /// Placement of `to` inside `from` when `to` is one of the pieces tiling
+    /// `from`'s bytes; `contains` edges only.
+    pub span: Option<ContainsSpan>,
+}
+
+/// Serde shape of [`Edge`]: the span as three flat optional fields, so a
+/// reader keyed on field names sees them at top level.
+#[derive(Serialize, Deserialize)]
+struct EdgeWire {
+    from: NodeId,
+    to: NodeId,
+    edge_family: EdgeFamily,
+    relation_kind: Option<SmolStr>,
+    scope: Scope,
+    algo_provenance: SmolStr,
+    confidence: f32,
+    confidence_tier: ConfidenceTier,
+    #[serde(default)]
+    veracity: Option<f32>,
+    version: SnapshotWindow,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    span_ordinal: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    span_start: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    span_end: Option<u64>,
+}
+
+impl From<Edge> for EdgeWire {
+    fn from(e: Edge) -> Self {
+        Self {
+            from: e.from,
+            to: e.to,
+            edge_family: e.edge_family,
+            relation_kind: e.relation_kind,
+            scope: e.scope,
+            algo_provenance: e.algo_provenance,
+            confidence: e.confidence,
+            confidence_tier: e.confidence_tier,
+            veracity: e.veracity,
+            version: e.version,
+            span_ordinal: e.span.map(|s| s.ordinal),
+            span_start: e.span.map(|s| s.start),
+            span_end: e.span.map(|s| s.end),
+        }
+    }
+}
+
+impl TryFrom<EdgeWire> for Edge {
+    type Error = EdgeError;
+
+    fn try_from(w: EdgeWire) -> Result<Self, EdgeError> {
+        let span = match (w.span_ordinal, w.span_start, w.span_end) {
+            (Some(ordinal), Some(start), Some(end)) => Some(ContainsSpan {
+                ordinal,
+                start,
+                end,
+            }),
+            (None, None, None) => None,
+            (ordinal, start, end) => {
+                return Err(EdgeError::PartialSpan {
+                    ordinal: ordinal.is_some(),
+                    start: start.is_some(),
+                    end: end.is_some(),
+                });
+            }
+        };
+        Ok(Self {
+            from: w.from,
+            to: w.to,
+            edge_family: w.edge_family,
+            relation_kind: w.relation_kind,
+            scope: w.scope,
+            algo_provenance: w.algo_provenance,
+            confidence: w.confidence,
+            confidence_tier: w.confidence_tier,
+            veracity: w.veracity,
+            version: w.version,
+            span,
+        })
+    }
 }
 
 impl Edge {
@@ -292,6 +413,25 @@ impl Validate for Edge {
         {
             return Err(EdgeError::VeracityOutOfRange { value: v });
         }
+        if let Some(span) = self.span {
+            if self.edge_family != EdgeFamily::Contains {
+                return Err(EdgeError::SpanOnNonContains {
+                    family: self.edge_family,
+                });
+            }
+            if span.end < span.start {
+                return Err(EdgeError::InvertedSpan {
+                    start: span.start,
+                    end: span.end,
+                });
+            }
+            if i64::try_from(span.end).is_err() {
+                return Err(EdgeError::SpanOutOfRange {
+                    start: span.start,
+                    end: span.end,
+                });
+            }
+        }
         // Window validity (negative start / non-forward close) rides here so a
         // struct-literal/serde-built Edge cannot land an invalid window through
         // ChangeSet::validate. ModelError → EdgeError::InvalidWindow via `#[from]`.
@@ -324,12 +464,108 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
+            span: None,
         }
+    }
+
+    fn spanned() -> Edge {
+        let mut e = edge();
+        e.edge_family = EdgeFamily::Contains;
+        e.relation_kind = None;
+        e.span = Some(ContainsSpan {
+            ordinal: 2,
+            start: 10,
+            end: 25,
+        });
+        e
     }
 
     #[test]
     fn well_formed_edge_validates() {
         assert!(edge().validate().is_ok());
+    }
+
+    #[test]
+    fn span_serializes_as_three_top_level_fields_and_round_trips() {
+        let e = spanned();
+        let value = serde_json::to_value(&e).expect("serialize");
+        let obj = value.as_object().expect("object");
+        assert_eq!(obj["span_ordinal"], 2);
+        assert_eq!(obj["span_start"], 10);
+        assert_eq!(obj["span_end"], 25);
+        let back: Edge = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(back, e);
+    }
+
+    #[test]
+    fn spanless_edge_serializes_no_span_fields() {
+        let value = serde_json::to_value(edge()).expect("serialize");
+        let obj = value.as_object().expect("object");
+        assert!(
+            obj.keys().all(|k| !k.starts_with("span_")),
+            "{:?}",
+            obj.keys().collect::<Vec<_>>()
+        );
+        let back: Edge = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(back.span, None);
+    }
+
+    #[test]
+    fn partial_span_json_is_refused() {
+        let mut value = serde_json::to_value(spanned()).expect("serialize");
+        value
+            .as_object_mut()
+            .expect("object")
+            .remove("span_end")
+            .expect("present");
+        let err = serde_json::from_value::<Edge>(value).expect_err("partial span");
+        assert!(err.to_string().contains("span is partial"), "{err}");
+    }
+
+    #[test]
+    fn span_on_non_contains_is_rejected() {
+        let mut e = spanned();
+        e.edge_family = EdgeFamily::DependsOn;
+        e.relation_kind = Some(SmolStr::from("imports"));
+        assert_eq!(
+            e.validate().unwrap_err(),
+            EdgeError::SpanOnNonContains {
+                family: EdgeFamily::DependsOn
+            }
+        );
+    }
+
+    #[test]
+    fn inverted_span_is_rejected_and_empty_span_is_valid() {
+        let mut e = spanned();
+        e.span = Some(ContainsSpan {
+            ordinal: 0,
+            start: 9,
+            end: 8,
+        });
+        assert_eq!(
+            e.validate().unwrap_err(),
+            EdgeError::InvertedSpan { start: 9, end: 8 }
+        );
+        e.span = Some(ContainsSpan {
+            ordinal: 0,
+            start: 9,
+            end: 9,
+        });
+        assert!(e.validate().is_ok());
+        let past = u64::try_from(i64::MAX).expect("positive") + 1;
+        e.span = Some(ContainsSpan {
+            ordinal: 0,
+            start: 0,
+            end: past,
+        });
+        assert_eq!(
+            e.validate().unwrap_err(),
+            EdgeError::SpanOutOfRange {
+                start: 0,
+                end: past
+            }
+        );
     }
 
     #[test]

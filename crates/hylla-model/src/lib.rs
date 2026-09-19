@@ -33,7 +33,7 @@ pub use blob::{BlobError, BlobRef};
 pub use changeset::{ChangeSet, ChangeSetError};
 pub use cursor::Cursor;
 pub use drift::{DriftFinding, DriftKind};
-pub use edge::{ConfidenceTier, Edge, EdgeError, EdgeFamily};
+pub use edge::{ConfidenceTier, ContainsSpan, Edge, EdgeError, EdgeFamily};
 pub use enrichment::{Enrichment, EnrichmentStatus};
 pub use ids::{NodeId, NodeIdBuilder};
 pub use locator::{HashHex, HashHexError, Locator, LocatorError};

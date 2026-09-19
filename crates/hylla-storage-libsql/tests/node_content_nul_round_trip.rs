@@ -183,6 +183,7 @@ async fn assert_contained_pair_round_trips(
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
     };
 

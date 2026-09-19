@@ -652,8 +652,8 @@ mod tests {
         db.seed_unit_rules_from(older).await.expect("older seed");
         assert!(db.unit_rules("yaml").await.expect("load").is_empty());
         assert!(db.unit_rule_remove("text", "line").await.expect("rm"));
-        // yaml's one kind row plus its `requires_server` row.
-        assert_eq!(db.seed_default_unit_rules().await.expect("upgrade"), 2);
+        // yaml's two kind rows plus its `requires_server` row.
+        assert_eq!(db.seed_default_unit_rules().await.expect("upgrade"), 3);
         assert_eq!(
             db.unit_language_requirements()
                 .await
@@ -668,7 +668,14 @@ mod tests {
                 .classify("block_mapping_pair"),
             Ok(UnitClass::GraphOnly)
         );
-        assert!(db.unit_rules("text").await.expect("load").is_empty());
+        assert!(
+            db.unit_rules("text")
+                .await
+                .expect("load")
+                .classify("line")
+                .is_err(),
+            "the removed row stays removed"
+        );
     }
 
     /// The grammar-free fallback language is declared, so a repo's non-code

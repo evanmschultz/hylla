@@ -179,6 +179,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
+            span: None,
         });
 
         assert_eq!(

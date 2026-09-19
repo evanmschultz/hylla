@@ -2496,6 +2496,7 @@ async fn default_advance_working_impls_are_unsupported() {
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::working(2, 1).expect("working(2,1)")),
     };
     assert!(matches!(
@@ -3351,6 +3352,7 @@ async fn double_eviction_is_scope_filtered() {
         confidence: 0.9,
         confidence_tier: hylla_model::ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: hylla_model::SnapshotWindow::open(committed),
     });
     store.apply(seed_b).await.expect("seed scope-B node + edge");

@@ -307,6 +307,7 @@ mod tests {
             confidence: 0.9,
             confidence_tier: hylla_model::ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         };
         storage
@@ -353,6 +354,7 @@ mod tests {
             confidence: 0.9,
             confidence_tier: hylla_model::ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         };
         storage
