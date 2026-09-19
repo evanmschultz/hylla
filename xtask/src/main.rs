@@ -31,8 +31,13 @@
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims (DL-167)
 //!   bench      --declaration <file> --run-dir <dir>: declared retrieval benchmark into a
 //!              fresh run directory (hashes, hardware, commit, raw TREC run, metrics)
+//!   ci-job     <job|all|changed|list>: exactly the checks a hosted CI job runs (ci_job.rs);
+//!              `changed` runs the jobs whose path filters match the change set
+//!   install-hooks
+//!              core.hooksPath = .githooks, so `git push` runs `ci-job changed` first
 
 mod bench;
+mod ci_job;
 mod doc_counts;
 mod doc_foundation;
 mod env_guard;
@@ -41,6 +46,7 @@ mod owned_pins;
 mod reclaim;
 mod size;
 mod test_doubles_guard;
+mod workflow_drift;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -81,12 +87,18 @@ fn main() -> Result<()> {
             &workspace_root(),
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
+        Some("ci-job") => ci_job::run(
+            &workspace_root(),
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
+        Some("install-hooks") => ci_job::install_hooks(&workspace_root()),
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
                  <ci|fmt|lint|test|coverage|doctests|size|env-guard|test-doubles-guard\
                  |doc-counts|doc-foundation|owned-pins|foundation [nextest args]|reclaim [--execute]\
-                 |bench --declaration <file> --run-dir <dir>>",
+                 |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|list>\
+                 |install-hooks>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);

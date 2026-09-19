@@ -66,6 +66,25 @@ doesn't fit the roadmap.
   permanent veto on required capability.
 - FE changes: Playwright against a real backend is required evidence; screenshots for anything
   visual.
+
+## Run CI locally
+
+Every hosted CI job is a `cargo xtask ci-job <job>` entry point, and the workflow calls that same
+command, so a local green is the CI result without spending runner minutes. Run it before you push.
+
+- `cargo xtask install-hooks` — once per clone. Sets this clone's `core.hooksPath` to `.githooks`.
+- `cargo xtask ci-job list` — the jobs: `lint`, `frontend-static`, `test`, `tauri-suites`, and
+  `coverage` (nightly, by name only).
+- `cargo xtask ci-job all` — every per-push job. Prints PASS/FAIL per job, ends with a
+  `CI_JOB_RESULT:` line, and exits non-zero on any failure.
+- `cargo xtask ci-job changed` — only the jobs whose path filters match your changes against the
+  upstream merge-base (or `origin/main`). The pre-push hook runs this.
+- Missing tools (cargo-nextest, pnpm dependencies, the language servers) are reported before
+  anything runs, each with its install command.
+- `tauri-suites` needs macOS. On another OS it prints a SKIP that names why, and hosted CI still
+  runs it.
+- `git push --no-verify` skips the hook. CI still runs every job, so a skipped check still fails
+  the pull request, just later.
 - If you changed an MCP tool signature or a `#[tauri::command]`, call it out in the PR body so
   callers update in lockstep.
 
@@ -90,10 +109,9 @@ each property. When you change it:
 - **`snow` is pinned exactly.** Bump it only in a reviewed change, and only with
   `our_pair_and_resume_handshakes_interoperate_with_noise_protocol_and_derive_the_same_handshake_hash`
   green.
-- **Where the tests run.** Hosted CI runs the crate's suite (`--all-features --workspace`).
-  `app/src-tauri` and `mobile/src-tauri` are outside the workspace, so hosted CI does not run them:
-  run `cargo nextest run --manifest-path app/src-tauri/Cargo.toml` and
-  `cargo nextest run --manifest-path mobile/src-tauri/Cargo.toml` yourself.
+- **Where the tests run.** The `test` job runs the crate's suite (`--all-features --workspace`).
+  `app/src-tauri` and `mobile/src-tauri` are outside the workspace; the macOS `tauri-suites` job
+  runs both. Run it locally with `cargo xtask ci-job tauri-suites`.
 - **Tailscale is guidance, not a dependency.** Documentation recommends binding to the Tailscale
   address; the link never relies on Tailscale for its security.
 

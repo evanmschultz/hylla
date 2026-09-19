@@ -1,0 +1,21 @@
+#!/bin/sh
+# Runs the hosted CI jobs this push would trigger, locally, before any runner
+# minute is spent. Enabled per clone by `cargo xtask install-hooks`.
+# `git push --no-verify` skips it; hosted CI still runs every job.
+set -eu
+
+# git feeds one line per ref: <local ref> <local sha> <remote ref> <remote sha>.
+# A push that only deletes remote refs sends nothing to test.
+zero=0000000000000000000000000000000000000000
+has_update=no
+while read -r _local_ref local_sha _remote_ref _remote_sha; do
+    case "$local_sha" in
+        "$zero" | 0000000000000000000000000000000000000000000000000000000000000000) ;;
+        *) has_update=yes ;;
+    esac
+done
+if [ "$has_update" = no ]; then
+    exit 0
+fi
+
+exec cargo xtask ci-job changed
