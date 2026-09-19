@@ -92,7 +92,7 @@ where
     Fut: Future<Output = Result<Reply, String>> + Send + 'static,
 {
     let app = app.clone();
-    table.add(cmd, move |args| run(app.clone(), Input { cmd, args }));
+    table.add(cmd, move |args, _| run(app.clone(), Input { cmd, args }));
 }
 
 fn header_map(cmd: &str, headers: Vec<(String, String)>) -> Result<HeaderMap, String> {
@@ -331,7 +331,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
 
     for cmd in PATH_COMMANDS {
         let app = app.clone();
-        table.add(cmd, move |args| forward(app.clone(), cmd, args));
+        table.add(cmd, move |args, _| forward(app.clone(), cmd, args));
     }
 }
 
@@ -625,6 +625,8 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__OSC_SELECTORS", "0,2,8".to_owned()),
                 ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096".to_owned()),
                 ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64".to_owned()),
+                ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256".to_owned()),
+                ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8".to_owned()),
                 ("HYLLA_REMOTE_TERMINAL__COMMANDS", GROUP.join(",")),
             ]
             .into_iter()

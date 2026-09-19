@@ -115,14 +115,14 @@ async fn blocking<T: Send + 'static>(
 }
 
 pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
-    table.add("list_subdirs", |args| async move {
+    table.add("list_subdirs", |args, _| async move {
         const CMD: &str = "list_subdirs";
         let path = arg(CMD, &args, "path")?;
         let show_hidden = arg(CMD, &args, "showHidden")?;
         let workspace = arg(CMD, &args, "workspace")?;
         reply(blocking(move || tree::list_subdirs(path, show_hidden, workspace)).await)
     });
-    table.add("fs_read_dir", |args| async move {
+    table.add("fs_read_dir", |args, _| async move {
         const CMD: &str = "fs_read_dir";
         let path = arg(CMD, &args, "path")?;
         let show_hidden = arg(CMD, &args, "showHidden")?;
@@ -133,7 +133,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
                 .await,
         )
     });
-    table.add("fs_read_file", |args| async move {
+    table.add("fs_read_file", |args, _| async move {
         const CMD: &str = "fs_read_file";
         let path = arg(CMD, &args, "path")?;
         let workspace = arg(CMD, &args, "workspace")?;
@@ -141,7 +141,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         reply(file::fs_read_file(path, workspace, force).await)
     });
     let written = app.clone();
-    table.add("fs_write_file", move |args| {
+    table.add("fs_write_file", move |args, _| {
         let app = written.clone();
         async move {
             const CMD: &str = "fs_write_file";
@@ -162,51 +162,51 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
             ))
         }
     });
-    table.add("fs_stat", |args| async move {
+    table.add("fs_stat", |args, _| async move {
         const CMD: &str = "fs_stat";
         let path = arg(CMD, &args, "path")?;
         let workspace = arg(CMD, &args, "workspace")?;
         reply(file::fs_stat(path, workspace).await)
     });
-    table.add("fs_canonicalize", |args| async move {
+    table.add("fs_canonicalize", |args, _| async move {
         const CMD: &str = "fs_canonicalize";
         let path = arg(CMD, &args, "path")?;
         let workspace = arg(CMD, &args, "workspace")?;
         reply(file::fs_canonicalize(path, workspace).await)
     });
-    table.add("fs_create_file", |args| async move {
+    table.add("fs_create_file", |args, _| async move {
         const CMD: &str = "fs_create_file";
         let path = arg(CMD, &args, "path")?;
         let workspace = arg(CMD, &args, "workspace")?;
         reply(blocking(move || mutate::fs_create_file(path, workspace)).await)
     });
-    table.add("fs_create_dir", |args| async move {
+    table.add("fs_create_dir", |args, _| async move {
         const CMD: &str = "fs_create_dir";
         let path = arg(CMD, &args, "path")?;
         let workspace = arg(CMD, &args, "workspace")?;
         reply(blocking(move || mutate::fs_create_dir(path, workspace)).await)
     });
-    table.add("fs_rename", |args| async move {
+    table.add("fs_rename", |args, _| async move {
         const CMD: &str = "fs_rename";
         let from = arg(CMD, &args, "from")?;
         let to = arg(CMD, &args, "to")?;
         let workspace = arg(CMD, &args, "workspace")?;
         reply(blocking(move || mutate::fs_rename(from, to, workspace)).await)
     });
-    table.add("fs_delete", |args| async move {
+    table.add("fs_delete", |args, _| async move {
         const CMD: &str = "fs_delete";
         let path = arg(CMD, &args, "path")?;
         let workspace = arg(CMD, &args, "workspace")?;
         reply(blocking(move || mutate::fs_delete(path, workspace)).await)
     });
-    table.add("fs_copy", |args| async move {
+    table.add("fs_copy", |args, _| async move {
         const CMD: &str = "fs_copy";
         let sources = arg(CMD, &args, "sources")?;
         let dest_dir = arg(CMD, &args, "destDir")?;
         let workspace = arg(CMD, &args, "workspace")?;
         reply(blocking(move || mutate::fs_copy(sources, dest_dir, workspace)).await)
     });
-    table.add("fs_search", |args| async move {
+    table.add("fs_search", |args, _| async move {
         const CMD: &str = "fs_search";
         let root = arg(CMD, &args, "root")?;
         let query = arg(CMD, &args, "query")?;
@@ -215,7 +215,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         let show_hidden = arg(CMD, &args, "showHidden")?;
         reply(blocking(move || search::fs_search(root, query, limit, workspace, show_hidden)).await)
     });
-    table.add("fs_list_files", |args| async move {
+    table.add("fs_list_files", |args, _| async move {
         const CMD: &str = "fs_list_files";
         let root = arg(CMD, &args, "root")?;
         let limit = arg(CMD, &args, "limit")?;
@@ -227,7 +227,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
                 .await,
         )
     });
-    table.add("fs_grep", |args| async move {
+    table.add("fs_grep", |args, _| async move {
         const CMD: &str = "fs_grep";
         let pattern = arg(CMD, &args, "pattern")?;
         let root = arg(CMD, &args, "root")?;
@@ -250,7 +250,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         )
     });
     let searching = app.clone();
-    table.add("fs_grep_interactive", move |args| {
+    table.add("fs_grep_interactive", move |args, _| {
         let app = searching.clone();
         async move {
             const CMD: &str = "fs_grep_interactive";
@@ -270,7 +270,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
             )
         }
     });
-    table.add("fs_glob", |args| async move {
+    table.add("fs_glob", |args, _| async move {
         const CMD: &str = "fs_glob";
         let pattern = arg(CMD, &args, "pattern")?;
         let root = arg(CMD, &args, "root")?;
@@ -341,6 +341,8 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__OSC_SELECTORS", "0,2,8"),
                 ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
                 ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
+                ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
+                ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
                 ("HYLLA_REMOTE_TERMINAL__COMMANDS", commands.as_str()),
             ]
             .into_iter()

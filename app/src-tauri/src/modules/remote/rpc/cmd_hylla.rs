@@ -135,7 +135,7 @@ fn managed<R: Runtime>(app: &AppHandle<R>) -> Result<State<'_, HyllaState>, Stri
 macro_rules! remote {
     ($table:expr, $app:expr, $($module:ident::$cmd:ident($($key:literal),*)),* $(,)?) => {$({
         let app = $app.clone();
-        $table.add(stringify!($cmd), move |args: Args| {
+        $table.add(stringify!($cmd), move |args: Args, _| {
             let app = app.clone();
             async move {
                 // An argument-less command reads nothing from its args.
@@ -257,7 +257,8 @@ mod tests {
         let mut table = Table::default();
         super::register(&mut table, &mock_app_handle());
         let arm = table.arms.get("hylla_harness_list").expect("an arm");
-        let got = arm(super::super::Args::Json(serde_json::Map::new())).await;
+        let (out, _queued) = super::super::Outbound::new(1);
+        let got = arm(super::super::Args::Json(serde_json::Map::new()), out).await;
         assert!(
             matches!(&got, Err(m) if m.contains("graph backend is not running")),
             "{:?}",
@@ -292,6 +293,8 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__OSC_SELECTORS", "0,2,8"),
                 ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
                 ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
+                ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
+                ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
                 ("HYLLA_REMOTE_TERMINAL__COMMANDS", commands),
             ]
             .into_iter()

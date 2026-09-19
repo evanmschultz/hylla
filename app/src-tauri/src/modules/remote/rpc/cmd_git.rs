@@ -63,7 +63,7 @@ fn reply<T: serde::Serialize>(answer: Result<T, String>) -> Result<Reply, String
 macro_rules! remote {
     ($table:ident, $app:ident, $cmd:ident($($key:literal),*)) => {{
         let app = $app.clone();
-        $table.add(stringify!($cmd), move |args| {
+        $table.add(stringify!($cmd), move |args, _| {
             let app = app.clone();
             async move {
                 const CMD: &str = stringify!($cmd);
@@ -162,6 +162,8 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__OSC_SELECTORS", "0,2,8"),
                 ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
                 ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
+                ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
+                ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
                 ("HYLLA_REMOTE_TERMINAL__COMMANDS", COMMANDS),
             ]
             .into_iter()

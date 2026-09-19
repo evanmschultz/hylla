@@ -50,7 +50,7 @@ Phone native commands: `link_pair`, `link_open(channel)`, `link_send`, `link_clo
 | D4 | revoke over a live link | `revoking_a_device_ends_its_live_session_and_refuses_its_next_handshake_while_the_other_device_stays` | D2 |
 | D5 | rotation | `rotating_the_desktop_key_refuses_every_enrolled_phone_until_it_pairs_again` | D2 |
 | D6 | desktop commands (show v2 link + devices, revoke, rotate, expiry) | `showing_the_pairing_mints_a_one_time_v2_offer_and_showing_again_after_enrollment_mints_a_fresh_one` | D1, D2 |
-| M1 | phone Keychain identity | `the_device_key_survives_relaunch_and_never_appears_in_the_app_container_or_webview` (simulator) | E0 |
+| M1 | phone Keychain identity — code merged; simulator proof OWED: an unsigned (`--no-sign`) sim build gets no Keychain entitlement (OSStatus -34018), so the relaunch + container-scan proof needs a locally signed simulator build (a `ios:build:sim:dev:signed` script), done in M1b before W2 | `the_device_key_survives_relaunch_and_never_appears_in_the_app_container_or_webview` (simulator) | E0 |
 | M2 | phone `link_*` commands | `link_open_streams_desktop_frames_to_the_channel_and_link_send_reaches_the_desktop` | E4, M1 |
 | W1 | `nativeLink.ts`; AUTH and the plaintext layer removed (replaces S1 of the phone-app plan) | "connecting over the native link sends no AUTH frame, reports insecure false, and surfaces a sealed CLOSE as its code and reason" | M2 |
 | W2 | pairing through `link_pair` | "pairing hands the link to link_pair and persists no pairing secret in the store" | W1 |
