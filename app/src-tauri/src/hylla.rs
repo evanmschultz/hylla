@@ -422,9 +422,8 @@ async fn build_cascade_with_settings(
     let path = &dirs.settings_db.path;
 
     let settings_layer = if path.is_file() {
-        let db = SettingsDb::open(path)
-            .await
-            .map_err(|e| StoreOpenError::at(path, e))?;
+        // Bootstrap budget: settings rows cannot declare the budget that reads them.
+        let db = open_settings(&bootstrap, path).await?;
         settings_model_layer(&db).await?
     } else {
         Layer::default()
@@ -509,9 +508,7 @@ async fn build_state_from(
     );
 
     // Open + migrate `settings.db` at the same persistent root; held for life.
-    let settings = SettingsDb::open(&dirs.settings_db.path)
-        .await
-        .map_err(|e| StoreOpenError::at(&dirs.settings_db.path, e))?;
+    let settings = open_settings(cascade, &dirs.settings_db.path).await?;
     let harness_ts_donor = seed_and_capture_donor(&settings).await?;
     let work_path = dirs.work_db().path;
     let work = WorkGraph::open(&dirs, cascade)
@@ -594,6 +591,21 @@ fn resolve_write_contention(
         declared.base_backoff_ms.value,
         declared.max_backoff_ms.value,
     )?)
+}
+
+/// Opens `settings.db` under the `storage.write.*` budget `cascade` declares:
+/// the CLI, `hylla serve` and a devserver may hold the file mid-write, and a
+/// launch meeting that is contention to wait out, not a fault. An exhausted
+/// budget is `SettingsError::OpenLockContended`, refused by the launch path.
+async fn open_settings(
+    cascade: &Cascade,
+    path: &Utf8Path,
+) -> Result<SettingsDb, Box<dyn std::error::Error>> {
+    let declared = hylla_config::resolve_storage_write_contention(cascade)?;
+    let budget = hylla_settings::OpenLockBudget::from_declared(&declared)?;
+    Ok(SettingsDb::open_with_lock_budget(path, budget)
+        .await
+        .map_err(|e| StoreOpenError::at(path, e))?)
 }
 
 /// Opens the corpus under an existing root with the already-resolved
@@ -1607,5 +1619,174 @@ mod tests {
             .expect("enrichment_coverage_impl");
         assert_eq!(coverage.total_nodes, 0);
         assert_eq!(coverage.coverage_ratio, 0.0);
+    }
+
+    const LOCK_HOLD: std::time::Duration = std::time::Duration::from_millis(200);
+
+    /// A raw second connection holding EXCLUSIVE on a current-schema file: a
+    /// rival process in its commit phase. RESERVED would still admit the open's
+    /// reads.
+    async fn exclusive_holder(path: &Utf8Path) -> libsql::Connection {
+        drop(
+            SettingsDb::open(path)
+                .await
+                .expect("migrate the file current"),
+        );
+        let holder = libsql::Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build holder")
+            .connect()
+            .expect("connect holder");
+        holder
+            .execute_batch("BEGIN EXCLUSIVE")
+            .await
+            .expect("take the exclusive lock");
+        holder
+    }
+
+    /// Attempts spent when `err` is the launch refusal wrapping the typed
+    /// contended-open variant; `None` for any other cause.
+    fn contended_attempts(err: &(dyn std::error::Error + 'static)) -> Option<u32> {
+        match err
+            .downcast_ref::<StoreOpenError>()?
+            .source
+            .downcast_ref::<SettingsError>()?
+        {
+            SettingsError::OpenLockContended { attempts, .. } => Some(*attempts),
+            _ => None,
+        }
+    }
+
+    /// Bootstrap site: startup waits out a rival holding settings.db and reads
+    /// its rows once released.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bootstrap_settings_open_waits_out_a_released_lock() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let dirs =
+            resolve_data_dirs(&build_cascade(&no_file()), Some(base.as_path())).expect("resolve");
+        std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("root");
+        let holder = exclusive_holder(&dirs.settings_db.path).await;
+        let desktop = no_file();
+        let started = std::time::Instant::now();
+
+        let (built, released) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(
+                build_cascade_with_settings(&desktop, Some(base.as_path())),
+                async {
+                    tokio::time::sleep(LOCK_HOLD).await;
+                    holder.execute_batch("COMMIT").await
+                }
+            )
+        })
+        .await
+        .expect("the contended open must not hang");
+        released.expect("release");
+        if let Err(err) = built {
+            panic!("a lock released inside the budget must open: {err}");
+        }
+        assert!(
+            started.elapsed() >= LOCK_HOLD,
+            "the open never met the lock"
+        );
+    }
+
+    /// Bootstrap site, lock never released: the typed contended error reaches
+    /// the launch refusal, not a panic or a `Backend` error.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bootstrap_settings_open_refuses_typed_when_the_lock_outlasts_the_budget() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let dirs =
+            resolve_data_dirs(&build_cascade(&no_file()), Some(base.as_path())).expect("resolve");
+        std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("root");
+        let _holder = exclusive_holder(&dirs.settings_db.path).await;
+
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            build_cascade_with_settings(&no_file(), Some(base.as_path())),
+        )
+        .await
+        .expect("an exhausted budget must not hang")
+        .expect_err("a never-released lock must refuse");
+        assert!(
+            contended_attempts(&*err).is_some(),
+            "typed contended open, got {err}"
+        );
+        assert!(
+            StartupError(err)
+                .to_string()
+                .contains(dirs.settings_db.path.as_str()),
+            "the launch refusal names the file"
+        );
+    }
+
+    /// Governing site: `build_state_from` waits out a released lock.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn state_settings_open_waits_out_a_released_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let dirs = resolve_data_dirs(&explicit_cascade(""), Some(base.as_path())).expect("resolve");
+        // Corpus pre-created so the settings open, not corpus schema work,
+        // spans the hold.
+        drop(
+            build_state_from(explicit_cascade(""), Some(base.clone()))
+                .await
+                .expect("first launch"),
+        );
+        let holder = exclusive_holder(&dirs.settings_db.path).await;
+        let started = std::time::Instant::now();
+
+        let (built, released) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(build_state_from(explicit_cascade(""), Some(base)), async {
+                tokio::time::sleep(LOCK_HOLD).await;
+                holder.execute_batch("COMMIT").await
+            })
+        })
+        .await
+        .expect("the contended open must not hang");
+        released.expect("release");
+        if let Err(err) = built {
+            panic!("a lock released inside the budget must open: {err}");
+        }
+        assert!(
+            started.elapsed() >= LOCK_HOLD,
+            "the open never met the lock"
+        );
+    }
+
+    /// Governing site, lock never released: the refusal is typed and spent
+    /// exactly the budget THIS cascade declares.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn state_settings_open_spends_the_declared_budget_then_refuses_typed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let budget =
+            "[storage.write]\nmax_attempts = 3\nbase_backoff_ms = 5\nmax_backoff_ms = 10\n";
+        let dirs =
+            resolve_data_dirs(&explicit_cascade(budget), Some(base.as_path())).expect("resolve");
+        std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("root");
+        let _holder = exclusive_holder(&dirs.settings_db.path).await;
+
+        let err = match tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            build_state_from(explicit_cascade(budget), Some(base)),
+        )
+        .await
+        .expect("an exhausted budget must not hang")
+        {
+            Err(err) => err,
+            Ok(_) => panic!("a never-released lock must refuse"),
+        };
+        assert_eq!(contended_attempts(&*err), Some(3), "got {err}");
+        assert!(
+            StartupError(err)
+                .to_string()
+                .contains(dirs.settings_db.path.as_str()),
+            "the launch refusal names the file"
+        );
     }
 }
