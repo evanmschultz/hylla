@@ -156,7 +156,7 @@ impl Drop for TypistLease {
     }
 }
 
-async fn close(socket: &mut WebSocket, (code, reason): (u16, &str)) {
+pub(super) async fn close(socket: &mut WebSocket, (code, reason): (u16, &str)) {
     let frame = Message::Close(Some(CloseFrame {
         code,
         reason: reason.into(),
@@ -167,7 +167,7 @@ async fn close(socket: &mut WebSocket, (code, reason): (u16, &str)) {
 
 /// The close reply to a client's Close is only queued on read; flushing it
 /// lets the client's closing handshake complete instead of hanging.
-async fn finish_close(mut socket: WebSocket) {
+pub(super) async fn finish_close(mut socket: WebSocket) {
     // The peer asked to close; a failure here means it already has.
     let _ = futures_util::SinkExt::close(&mut socket).await;
 }
@@ -209,7 +209,7 @@ enum Next {
 /// Resolves once the secret this connection was admitted with is replaced or
 /// its server is gone; a closed channel counts, so a dropped server never
 /// leaves a session behind.
-async fn revoked(epoch: &mut watch::Receiver<u64>) {
+pub(super) async fn revoked(epoch: &mut watch::Receiver<u64>) {
     // Err means the sender is gone, which revokes just the same.
     let _ = epoch.changed().await;
 }
@@ -452,6 +452,7 @@ mod tests {
                 ),
                 ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "65536"),
                 ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "256"),
+                ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
             ]
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v.to_owned())),
@@ -461,10 +462,14 @@ mod tests {
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
         ));
-        start_if_declared(&cascade, RemoteAuth::from_bytes(SECRET))
-            .await
-            .expect("server starts")
-            .expect("bind declared")
+        start_if_declared(
+            &cascade,
+            RemoteAuth::from_bytes(SECRET),
+            &crate::modules::remote::mock_app_handle(),
+        )
+        .await
+        .expect("server starts")
+        .expect("bind declared")
     }
 
     fn desktop_channel() -> (Channel<Response>, Bytes) {

@@ -10,10 +10,17 @@ mod terminal;
 
 pub use auth::RemoteAuth;
 pub use pairing::{Pairing, PairingError};
+pub use rpc::COMMANDS_KEY;
 pub use server::{
     declared_expiry_recheck, start_if_declared, RemoteError, RemoteServer, BIND_KEY,
     EXPIRY_RECHECK_KEY, ORIGINS_KEY,
 };
+
+/// A handle over no window, so a test serves real calls without a display.
+#[cfg(test)]
+pub(crate) fn mock_app_handle() -> tauri::AppHandle<tauri::test::MockRuntime> {
+    tauri::test::mock_app().handle().clone()
+}
 
 /// Records log lines per emitting thread, so a test under a shared-process
 /// runner only ever reads the lines its own synchronous calls produced.

@@ -360,11 +360,12 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__OSC_SELECTORS", "0,2,8"),
                 ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
                 ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
+                ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
             ]
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v.to_owned())),
         ));
-        super::super::start_if_declared(&cascade, auth)
+        super::super::start_if_declared(&cascade, auth, &super::super::mock_app_handle())
             .await
             .expect("a declared bind starts")
             .expect("a declared bind yields a server")

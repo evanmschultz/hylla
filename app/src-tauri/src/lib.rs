@@ -119,7 +119,9 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
 }
 
 /// The LAN server and the declaration it was built from.
-struct RemoteHost {
+struct RemoteHost<R: tauri::Runtime = tauri::Wry> {
+    /// What the server's remote calls run against.
+    app: tauri::AppHandle<R>,
     cascade: hylla_config::Cascade,
     /// Named when the server is off, so the operator knows where to declare.
     settings_file: camino::Utf8PathBuf,
@@ -184,14 +186,16 @@ impl HostError {
     }
 }
 
-impl RemoteHost {
+impl<R: tauri::Runtime> RemoteHost<R> {
     fn new(
         cascade: hylla_config::Cascade,
         settings_file: camino::Utf8PathBuf,
+        app: tauri::AppHandle<R>,
     ) -> Result<Self, HostError> {
         let recheck = remote::declared_expiry_recheck(&cascade)
             .map_err(|e| HostError::Remote(Box::new(e)))?;
         Ok(Self {
+            app,
             cascade,
             settings_file,
             server: tokio::sync::Mutex::new(Slot::default()),
@@ -249,7 +253,7 @@ impl RemoteHost {
                 }
             }
             None => {
-                slot.server = remote::start_if_declared(&self.cascade, pairing.auth())
+                slot.server = remote::start_if_declared(&self.cascade, pairing.auth(), &self.app)
                     .await
                     .map_err(|e| HostError::Remote(Box::new(e)))?;
             }
@@ -319,7 +323,10 @@ impl RemoteHost {
 /// Re-keys the server at each expiry and retries after any failure, handing
 /// every change of fault to `report`; with a bind declared it never returns,
 /// so a fault can never silently end expiry enforcement.
-async fn watch_expiry(host: &RemoteHost, mut report: impl FnMut(Option<String>)) {
+async fn watch_expiry<R: tauri::Runtime>(
+    host: &RemoteHost<R>,
+    mut report: impl FnMut(Option<String>),
+) {
     let Some(recheck) = host.recheck else {
         return;
     };
@@ -597,6 +604,7 @@ pub fn run() {
             let host = match RemoteHost::new(
                 remote_desktop.cascade(hylla_config::Layer::from_env()),
                 remote_desktop.path().to_owned(),
+                _app.handle().clone(),
             ) {
                 Ok(host) => host,
                 Err(e) => {
@@ -820,6 +828,7 @@ mod remote_host_tests {
                 ("HYLLA_REMOTE_TERMINAL__OSC_SELECTORS", "0,2,8"),
                 ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
                 ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
+                ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
             ]
             .into_iter()
             .chain(recheck_secs.map(|v| (RECHECK_ENV, v)))
@@ -833,9 +842,15 @@ mod remote_host_tests {
             .expect("a utf-8 temp dir")
     }
 
-    fn host(dir: &Path, ttl_secs: &str) -> RemoteHost {
-        RemoteHost::new(declaration(dir, ttl_secs, Some("1")), settings_file(dir))
-            .expect("a valid declaration")
+    type Host = RemoteHost<tauri::test::MockRuntime>;
+
+    fn host(dir: &Path, ttl_secs: &str) -> Host {
+        Host::new(
+            declaration(dir, ttl_secs, Some("1")),
+            settings_file(dir),
+            remote::mock_app_handle(),
+        )
+        .expect("a valid declaration")
     }
 
     fn link(view: PairingView) -> String {
@@ -855,7 +870,7 @@ mod remote_host_tests {
             .to_owned()
     }
 
-    async fn addr(host: &RemoteHost) -> SocketAddr {
+    async fn addr(host: &Host) -> SocketAddr {
         host.server
             .lock()
             .await
@@ -1016,9 +1031,10 @@ mod remote_host_tests {
     #[test]
     fn the_expiry_recheck_is_declared_and_an_invalid_one_refuses_the_launch() {
         let dir = tempfile::tempdir().expect("a temp dir");
-        let refusal = |recheck: Option<&str>| match RemoteHost::new(
+        let refusal = |recheck: Option<&str>| match Host::new(
             declaration(dir.path(), "3600", recheck),
             settings_file(dir.path()),
+            remote::mock_app_handle(),
         ) {
             Ok(host) => format!("accepted {:?}", host.recheck),
             Err(e) => e.to_string(),
@@ -1033,15 +1049,20 @@ mod remote_host_tests {
                 names_key(&missing),
                 names_key(&zero),
                 names_key(&garbage),
-                RemoteHost::new(
+                Host::new(
                     declaration(dir.path(), "3600", Some("7")),
-                    settings_file(dir.path())
+                    settings_file(dir.path()),
+                    remote::mock_app_handle(),
                 )
                 .map(|h| h.recheck)
                 .ok(),
-                RemoteHost::new(undeclared_bind, settings_file(dir.path()))
-                    .map(|h| h.recheck)
-                    .ok(),
+                Host::new(
+                    undeclared_bind,
+                    settings_file(dir.path()),
+                    remote::mock_app_handle()
+                )
+                .map(|h| h.recheck)
+                .ok(),
             ),
             (
                 true,
@@ -1196,6 +1217,7 @@ broadcast_chunks = 64
 osc_selectors = "0,2,8"
 osc_max_bytes = 4096
 reply_hold_max = 64
+commands = ["pty_list_shells"]
 "#;
 
     const BIND_ENV: &str = "HYLLA_REMOTE_TERMINAL__BIND";
@@ -1223,8 +1245,12 @@ reply_hold_max = 64
     }
 
     async fn started(desktop: &DesktopSettings, env: Layer) -> Result<PairingView, String> {
-        let host = RemoteHost::new(desktop.cascade(env), desktop.path().to_owned())
-            .map_err(|e| e.to_string())?;
+        let host = RemoteHost::new(
+            desktop.cascade(env),
+            desktop.path().to_owned(),
+            remote::mock_app_handle(),
+        )
+        .map_err(|e| e.to_string())?;
         host.start().await.map_err(|e| e.to_string())?;
         host.view().await
     }
@@ -1341,6 +1367,7 @@ reply_hold_max = 64
             "remote_terminal.osc_selectors",
             "remote_terminal.osc_max_bytes",
             "remote_terminal.reply_hold_max",
+            remote::COMMANDS_KEY,
         ]
         .into_iter()
         .filter(|key| declared.resolve_raw(key).is_err())
@@ -1349,7 +1376,7 @@ reply_hold_max = 64
         assert_eq!(
             (
                 missing,
-                RemoteHost::new(declared, example)
+                RemoteHost::new(declared, example, remote::mock_app_handle())
                     .map(|h| h.recheck.is_some())
                     .ok()
             ),

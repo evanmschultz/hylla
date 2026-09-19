@@ -107,9 +107,11 @@ async fn lan_server_admits_only_the_token_from_an_allowed_origin_and_is_off_when
     let secret: [u8; 32] = std::array::from_fn(|i| (i as u8).wrapping_mul(37).wrapping_add(11));
     let token = hex(&secret);
 
+    let app = tauri::test::mock_app();
     let undeclared = start_if_declared(
         &cascade(&[("HYLLA_REMOTE_TERMINAL__ORIGINS", "tauri://localhost")]),
         RemoteAuth::from_bytes(secret),
+        app.handle(),
     )
     .await
     .expect("an undeclared bind is not an error");
@@ -127,8 +129,10 @@ async fn lan_server_admits_only_the_token_from_an_allowed_origin_and_is_off_when
             ("HYLLA_REMOTE_TERMINAL__OSC_SELECTORS", "0,2,8"),
             ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
             ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
+            ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
         ]),
         RemoteAuth::from_bytes(secret),
+        app.handle(),
     )
     .await
     .expect("a declared bind starts")

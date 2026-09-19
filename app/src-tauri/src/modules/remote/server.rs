@@ -1,6 +1,7 @@
 //! Listener, router and the pre-auth gate.
 
 use std::fmt;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
@@ -12,6 +13,7 @@ use axum::response::Response;
 use axum::routing::{any, get};
 use axum::Router;
 use hylla_config::{Cascade, ConfigError};
+use tauri::{AppHandle, Runtime};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -165,12 +167,13 @@ impl Drop for RemoteServer {
     }
 }
 
-struct Shared {
+pub(super) struct Shared {
     key: RwLock<RemoteAuth>,
     /// Bumped whenever the admitting secret stops being valid.
     epoch: watch::Sender<u64>,
     origins: OriginAllowList,
     limits: SessionLimits,
+    pub(super) rpc: Arc<rpc::Dispatcher>,
 }
 
 impl fmt::Debug for Shared {
@@ -178,14 +181,17 @@ impl fmt::Debug for Shared {
         f.debug_struct("Shared")
             .field("key", &"<redacted>")
             .field("origins", &self.origins)
+            .field("rpc", &self.rpc)
             .finish_non_exhaustive()
     }
 }
 
-/// Must run inside a tokio runtime: the serve loop is spawned onto it.
-pub async fn start_if_declared(
+/// Must run inside a tokio runtime: the serve loop is spawned onto it. `app`
+/// is what remote calls run against.
+pub async fn start_if_declared<R: Runtime>(
     cascade: &Cascade,
     auth: RemoteAuth,
+    app: &AppHandle<R>,
 ) -> Result<Option<RemoteServer>, RemoteError> {
     let Some(bind) = cascade
         .resolve_optional::<String>(BIND_KEY)
@@ -208,6 +214,7 @@ pub async fn start_if_declared(
             key: fanout::RING_BYTES_KEY,
         })?;
     let limits = SessionLimits::declared(cascade)?;
+    let rpc = Arc::new(rpc::Dispatcher::declared(cascade, app)?);
 
     let listener = tokio::net::TcpListener::bind(requested)
         .await
@@ -233,15 +240,16 @@ pub async fn start_if_declared(
         epoch: watch::Sender::new(0),
         origins: OriginAllowList::new(origins),
         limits,
+        rpc,
     });
-    let app = Router::new()
+    let router = Router::new()
         .route("/ws", get(ws_upgrade))
         .route("/pair", any(pairing::handle))
-        .route("/rpc", any(rpc::handle))
+        .route("/rpc", get(rpc::handle))
         .with_state(shared.clone());
 
     let task = tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, app).await {
+        if let Err(e) = axum::serve(listener, router).await {
             log::error!("remote terminal server stopped: {e}");
         }
     });
@@ -310,14 +318,35 @@ async fn ws_upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
+    upgrade(shared, &headers, ws, |socket, shared, epoch| {
+        terminal::serve_authenticated(socket, shared.limits.clone(), epoch)
+    })
+}
+
+/// The one admission path every endpoint takes: Origin, first-frame AUTH and
+/// the uniform refusal, then `serve` with the connection's revocation epoch.
+pub(super) fn upgrade<S, F>(
+    shared: Arc<Shared>,
+    headers: &HeaderMap,
+    ws: WebSocketUpgrade,
+    serve: S,
+) -> Response
+where
+    S: FnOnce(WebSocket, Arc<Shared>, watch::Receiver<u64>) -> F + Send + 'static,
+    F: Future<Output = ()> + Send + 'static,
+{
     // Checked after the upgrade, never answered with an HTTP status, so a
     // refused Origin looks identical to a refused token.
     let origin_allowed = shared.origins.allows(headers.get(ORIGIN));
     ws.max_write_buffer_size(MAX_WRITE_BUFFER)
-        .on_upgrade(move |socket| handshake(socket, shared, origin_allowed))
+        .on_upgrade(move |socket| handshake(socket, shared, origin_allowed, serve))
 }
 
-async fn handshake(mut socket: WebSocket, shared: Arc<Shared>, origin_allowed: bool) {
+async fn handshake<S, F>(mut socket: WebSocket, shared: Arc<Shared>, origin_allowed: bool, serve: S)
+where
+    S: FnOnce(WebSocket, Arc<Shared>, watch::Receiver<u64>) -> F,
+    F: Future<Output = ()>,
+{
     let admitted = if origin_allowed {
         first_frame_admits(&mut socket, &shared).await
     } else {
@@ -333,7 +362,7 @@ async fn handshake(mut socket: WebSocket, shared: Arc<Shared>, origin_allowed: b
         let _ = socket.send(close).await;
         return;
     };
-    terminal::serve_authenticated(socket, shared.limits.clone(), epoch).await;
+    serve(socket, shared, epoch).await;
 }
 
 /// The epoch receiver of an admitted connection, subscribed under the same
@@ -370,16 +399,25 @@ mod tests {
     fn declared(extra: &[(&str, &str)]) -> Cascade {
         let mut cascade = Cascade::new();
         cascade.push(Layer::from_pairs(
-            [("HYLLA_REMOTE_TERMINAL__BIND", "127.0.0.1:0")]
-                .iter()
-                .chain(extra)
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+            [
+                ("HYLLA_REMOTE_TERMINAL__BIND", "127.0.0.1:0"),
+                ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
+            ]
+            .iter()
+            .chain(extra)
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
         ));
         cascade
     }
 
     async fn refusal(cascade: &Cascade) -> String {
-        match start_if_declared(cascade, RemoteAuth::from_bytes([1; 32])).await {
+        match start_if_declared(
+            cascade,
+            RemoteAuth::from_bytes([1; 32]),
+            &super::super::mock_app_handle(),
+        )
+        .await
+        {
             Ok(server) => format!("started: {server:?}"),
             Err(e) => e.to_string(),
         }
@@ -410,6 +448,7 @@ mod tests {
         let whole = start_if_declared(
             &declared(&[&FANOUT[..], &FILTERS[..]].concat()),
             RemoteAuth::from_bytes([1; 32]),
+            &super::super::mock_app_handle(),
         )
         .await;
         assert_eq!(
