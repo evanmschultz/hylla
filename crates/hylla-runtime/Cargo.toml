@@ -50,6 +50,8 @@ hylla-storage = { path = "../hylla-storage" }
 tokio = { workspace = true }
 # storage reads are streams.
 futures = { workspace = true }
+# the adapter work.db opens on; a declared run's projection names it.
+hylla-storage-libsql = { path = "../hylla-storage-libsql" }
 
 [dev-dependencies]
 # The round-trip lock drives the REAL `RunDir::seed()` (async, tokio::fs) and the REAL
@@ -61,8 +63,6 @@ pretty_assertions = { workspace = true }
 # a REAL on-disk audit db is the only admissible evidence for the persisted-mint lock;
 # in-memory would not prove the row survives a reopen.
 tempfile = { workspace = true }
-# names the concrete work-graph storage a test opens.
-hylla-storage-libsql = { path = "../hylla-storage-libsql" }
 
 [lints]
 workspace = true

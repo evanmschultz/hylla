@@ -17,12 +17,110 @@ use std::sync::Arc;
 use anyhow::Context;
 use camino::Utf8Path;
 use clap::Args;
+use hylla_mcp::tools::workflow_run::{
+    WaitingGate, WorkflowControl, WorkflowControlError, WorkflowControlFuture, WorkflowRefusal,
+    WorkflowResumeParams, WorkflowRunOutput, WorkflowRunParams,
+};
 use hylla_mcp::{
     AuthorityBinding, CardPin, HyllaServer, McpError, ScopeBinding, ServedWorkGraph,
     ShadowSessionIdentity, TrustGate, VersionPin, VersionRange,
 };
 
 use crate::cmd::common;
+
+/// Who the work graph records as writing the board rows of a run driven over MCP.
+const PROJECTION_AUTHOR: &str = "hylla serve";
+
+/// `hylla_workflow_{run,resume}` over the runtime's declared-run path. Lives in the binary
+/// because `hylla-mcp` must reach no crate holding the capability mint.
+struct RuntimeWorkflowControl(hylla_runtime::run::DeclaredRunHost);
+
+impl RuntimeWorkflowControl {
+    fn output(report: hylla_workflow::RunReport) -> WorkflowRunOutput {
+        use hylla_workflow::RunStatus;
+        let status = match report.status {
+            RunStatus::Completed => "completed",
+            RunStatus::Failed => "failed",
+            RunStatus::Cancelled => "cancelled",
+            RunStatus::Suspended => "suspended",
+        };
+        WorkflowRunOutput {
+            run_id: report.run_id,
+            status: status.to_owned(),
+            error: report.error,
+            suspended: report.suspended.map(|gate| WaitingGate {
+                step_key: gate.step_key,
+                recipient: gate.recipient,
+                deadline_ms: gate.deadline_ms,
+                waiting_event: gate.waiting_event.as_str().to_owned(),
+            }),
+        }
+    }
+
+    fn refusal(err: hylla_runtime::run::DeclaredRunError) -> WorkflowControlError {
+        use hylla_runtime::RuntimeError;
+        use hylla_runtime::admission::AdmissionError;
+        use hylla_runtime::run::DeclaredRunError;
+        use hylla_workflow::EngineError;
+        let refusal = match &err {
+            DeclaredRunError::Admission(AdmissionError::Audit(_)) => WorkflowRefusal::Failed,
+            DeclaredRunError::Admission(_) => WorkflowRefusal::NotAdmitted,
+            DeclaredRunError::UnknownDefinition { .. } => WorkflowRefusal::UnknownDefinition,
+            DeclaredRunError::Runtime(inner) => match inner.as_ref() {
+                RuntimeError::Engine(EngineError::GateNotWaiting { .. }) => {
+                    WorkflowRefusal::GateNotWaiting
+                }
+                RuntimeError::Engine(EngineError::GateExpired { .. }) => {
+                    WorkflowRefusal::GateExpired
+                }
+                RuntimeError::Engine(EngineError::GateWorkflowMismatch { .. }) => {
+                    WorkflowRefusal::GateMismatch
+                }
+                _ => WorkflowRefusal::Failed,
+            },
+            _ => WorkflowRefusal::Failed,
+        };
+        WorkflowControlError {
+            refusal,
+            message: format!("{:#}", anyhow::Error::new(err)),
+        }
+    }
+}
+
+impl WorkflowControl for RuntimeWorkflowControl {
+    fn run(&self, params: WorkflowRunParams) -> WorkflowControlFuture<'_> {
+        Box::pin(async move {
+            hylla_runtime::run::run_declared(
+                &self.0,
+                &params.capability,
+                &params.workflow_id,
+                &params.artifact_id,
+                &params.branch,
+                params.snapshot,
+                params.hook_seed,
+            )
+            .await
+            .map(Self::output)
+            .map_err(Self::refusal)
+        })
+    }
+
+    fn resume(&self, params: WorkflowResumeParams) -> WorkflowControlFuture<'_> {
+        Box::pin(async move {
+            hylla_runtime::run::resume_declared(
+                &self.0,
+                &params.capability,
+                &params.run_id,
+                &params.gate,
+                params.answer,
+                params.hook_seed,
+            )
+            .await
+            .map(Self::output)
+            .map_err(Self::refusal)
+        })
+    }
+}
 
 /// The per-spawn AUTHORITY tuple `hylla serve` may bind (SPEC §3.1.3,
 /// HYLLA.md §14.1). ATOMIC: supply all of `--artifact-id` + `--branch` +
@@ -186,10 +284,20 @@ async fn build_server(
     let commit_identity = common::resolve_commit_identity(config_path)?;
     let audit = open_audit_db(config_path).await?;
     let work = open_work_graph(config_path, &cascade).await?;
+    // Bounds and the policy root resolve per run off this cascade, so a serve that never drives a
+    // workflow is not refused for a declaration only a run needs.
+    let workflow_host = hylla_runtime::run::DeclaredRunHost::new(
+        settings.clone(),
+        audit.clone(),
+        common::resolve_dirs(config_path)?,
+        cascade,
+        hylla_work::Author::new(PROJECTION_AUTHOR).context("name the projection's author")?,
+    );
     let server = HyllaServer::with_gdd_wal(scope, Arc::new(storage), wal_dir, content_embedding)
         .with_weights(weights)
         .with_audit(audit)
         .with_work(work)
+        .with_workflow_control(RuntimeWorkflowControl(workflow_host))
         .with_trust(TrustGate::new(settings.clone()))
         // Wire the orch-only settings-admin family (EM4B/DL-89) so the
         // `hylla_settings_model_*` tools this surface ADVERTISES actually reach

@@ -437,6 +437,24 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    // Workflow control. `Sm`: a run spawns agents under the capability it presents, so only the
+    // orchestrator's unpinned serve may start or answer one.
+    ToolSpec {
+        wire_name: "hylla_workflow_run",
+        summary: "Orch-only: admits the capability, runs the declared workflow projected onto the board, and returns the run id and status; a run suspended at a declared gate names it.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_workflow_resume",
+        summary: "Orch-only: answers the waiting gate of a suspended run and continues it from its durable state, in any process; returns the new status. Refuses a gate that is absent, already settled, or expired.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     ToolSpec {
         wire_name: "hylla_enrichment_context",
         summary: "Returns a node's CONTAINMENT children + their summaries as grounding.",
@@ -872,6 +890,8 @@ mod tests {
             "hylla_admin_routes_set",
             "hylla_admin_routes_list",
             "hylla_board_get",
+            "hylla_workflow_run",
+            "hylla_workflow_resume",
         ]
         .into_iter()
         .collect();
@@ -988,6 +1008,8 @@ mod tests {
             ("hylla_card_ask", Wc),
             ("hylla_card_outcome", Wc),
             ("hylla_board_get", Sm),
+            ("hylla_workflow_run", Sm),
+            ("hylla_workflow_resume", Sm),
             ("hylla_enrichment_context", R),
             ("hylla_submit_summary", Wm),
             ("hylla_enrichment_ready", R),

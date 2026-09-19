@@ -523,7 +523,30 @@ fn tool_name(tool: &Value) -> &str {
         .unwrap_or_else(|| panic!("advertised tool has no string name: {tool}"))
 }
 
+/// Refused by the HANDLER on authority a synthesized witness cannot carry: a capability no mint
+/// issued. Reaching it proves the parameters deserialized.
+const WITNESS_UNADMITTED: &str = "workflow-not-admitted";
+
 fn assert_unbound_valid_response(wire_name: &str, response: &Value) {
+    if response.pointer("/error/data/hylla_error") == Some(&json!(WITNESS_UNADMITTED)) {
+        assert!(
+            response.get("result").is_none(),
+            "{wire_name}: typed refusal also carried a result: {response}"
+        );
+        assert_eq!(
+            response.pointer("/error/code"),
+            Some(&json!(-32602)),
+            "{wire_name}: unadmitted witness refusal changed code: {response}"
+        );
+        assert!(
+            response
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .is_some_and(|message| message.contains(wire_name)),
+            "{wire_name}: unadmitted witness refusal does not name the wire: {response}"
+        );
+        return;
+    }
     if response.get("error").is_some() {
         assert!(
             response.get("result").is_none(),

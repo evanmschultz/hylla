@@ -67,14 +67,16 @@ pub mod run {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use hylla_audit::{AdmissionRecord, AuditDb};
+    use hylla_audit::{AdmissionLineage, AdmissionRecord, AuditDb};
     use hylla_config::providers::{EnvVarName, resolve_secret_from_env};
+    use hylla_config::{Cascade, DataDirs};
     use hylla_harness::{AuthMode, HarnessProfile, SpawnEngine, WorkflowAgentSpawner};
     use hylla_settings::SettingsDb;
+    use hylla_work::Author;
     use hylla_workflow::engine::RunAdmission;
     use hylla_workflow::{
-        CancelToken, Engine, EventEmitter, RetryPolicy, RunReport, RunSpec, StepCache,
-        WorkflowDefinition,
+        CancelToken, CompositeLibrary, Engine, EventEmitter, RetryPolicy, RunReport, RunSpec,
+        StepCache, WorkflowDefinition,
     };
 
     use crate::RuntimeError;
@@ -456,6 +458,386 @@ pub mod run {
         let report = report?;
         projected?;
         Ok((report, projection))
+    }
+
+    /// Spend a capability token on RESUMING `run_id` under `definition`, yielding the assembly
+    /// proof.
+    ///
+    /// The scope is the one the run was admitted at, read off its own lineage: a resume continues
+    /// a run and never widens or moves it. What the caller must prove is that the token binds THIS
+    /// run and that its ancestry grants `definition`, which [`admit`] then checks.
+    ///
+    /// # Errors
+    /// [`AdmissionError::NotAdmitted`] or [`AdmissionError::AmbiguousLineage`] as [`admit`];
+    /// [`AdmissionError::ScopeMismatch`] naming `workflow_run_id` when the token was minted for
+    /// another run; otherwise whatever [`admit`] refuses. No mutation on any refusal path.
+    pub async fn admit_resume(
+        audit: &AuditDb,
+        token: &str,
+        run_id: &str,
+        definition: WorkflowDefinition,
+    ) -> Result<AdmittedRun, AdmissionError> {
+        let lineage = lineage_of_run(audit, token, run_id).await?;
+        admit_run(
+            audit,
+            token,
+            definition,
+            &lineage.artifact_id,
+            &lineage.branch,
+            lineage.snapshot,
+        )
+        .await
+    }
+
+    /// The lineage `token` binds, refused unless it is `run_id`'s. Read-only.
+    async fn lineage_of_run(
+        audit: &AuditDb,
+        token: &str,
+        run_id: &str,
+    ) -> Result<AdmissionRecord, AdmissionError> {
+        // Exhaustive, NO wildcard: the default a wildcard would pick is "admit".
+        match audit
+            .admission_by_capability_hash(&crate::admission::capability_hash(token.as_bytes()))
+            .await?
+        {
+            AdmissionLineage::Unique(record) if record.workflow_run_id == run_id => Ok(record),
+            AdmissionLineage::Unique(_) => Err(AdmissionError::ScopeMismatch {
+                column: "workflow_run_id",
+            }),
+            AdmissionLineage::Absent => Err(AdmissionError::NotAdmitted),
+            AdmissionLineage::Ambiguous { workflow_run_ids } => {
+                Err(AdmissionError::AmbiguousLineage { workflow_run_ids })
+            }
+        }
+    }
+
+    /// [`run_admitted_projected`] for a run suspended at a declared gate: the answer is recorded
+    /// and the run continues through [`Engine::resume`], projected onto the board the suspended
+    /// drive left.
+    ///
+    /// Everything the continuation needs is read from `settings.db`, the step cache and `work.db`,
+    /// so the process that suspended the run need not be the one resuming it. Completed steps
+    /// replay from the cache without a spawn.
+    ///
+    /// # Errors
+    /// [`RuntimeError::Engine`] carrying `GateNotWaiting`, `GateExpired` or
+    /// `GateWorkflowMismatch` when the gate cannot take this answer — refused before the answer
+    /// is recorded; otherwise as [`run_admitted_projected`].
+    pub async fn resume_admitted_projected<S: hylla_storage::Storage>(
+        admitted: &AdmittedRun,
+        composition: RunComposition,
+        mut projection: WorkProjection<S>,
+        gate: &str,
+        answer: serde_json::Value,
+        cancel: CancelToken,
+    ) -> Result<(RunReport, WorkProjection<S>), RuntimeError> {
+        let driven = admitted.record().workflow_run_id.as_str();
+        if projection.run_id() != driven {
+            return Err(ProjectionError::ForeignRun {
+                projection: projection.run_id().to_owned(),
+                driven: driven.to_owned(),
+            }
+            .into());
+        }
+        let emitter = composition.emitter.clone();
+        // Subscribed BEFORE the log is read, so an event landing between the two is either in the
+        // read (and skipped as applied) or on the channel — never neither.
+        let rx = emitter.subscribe();
+        projection.continue_logged(&emitter).await?;
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let drive = async {
+            let engine = Engine::new(
+                composition.spawner,
+                StepCache::new(composition.step_cache_root),
+                composition.emitter,
+                composition.step_concurrency,
+                composition.retry,
+            );
+            let spec = RunSpec::admitted(admitted, composition.hook_seed);
+            let report = engine
+                .resume(spec, gate, answer, cancel)
+                .await
+                .map_err(RuntimeError::from);
+            // A closed receiver means the projection already failed; that error is returned below.
+            let _ = done_tx.send(());
+            report
+        };
+        let (report, projected) = tokio::join!(drive, projection.follow(&emitter, rx, done_rx));
+        let report = report?;
+        projected?;
+        Ok((report, projection))
+    }
+
+    /// A serving process's standing handles for driving DECLARED workflows: the stores, the one
+    /// event emitter the settings database gets, and the cascade every run's bounds and policy
+    /// root resolve from at call time.
+    ///
+    /// Bounds and the policy root resolve per run rather than at construction, so a process that
+    /// never drives a workflow is not refused for a declaration only a run needs.
+    ///
+    /// The audit handle is private with no accessor: it reaches a run only through
+    /// [`SpawnerComposition`].
+    pub struct DeclaredRunHost {
+        settings: SettingsDb,
+        audit: AuditDb,
+        dirs: DataDirs,
+        cascade: Cascade,
+        author: Author,
+        emitter: tokio::sync::OnceCell<Arc<EventEmitter>>,
+    }
+
+    impl DeclaredRunHost {
+        /// A host over the process's open stores. `author` is who the board records as writing
+        /// each projected row.
+        pub fn new(
+            settings: SettingsDb,
+            audit: AuditDb,
+            dirs: DataDirs,
+            cascade: Cascade,
+            author: Author,
+        ) -> Self {
+            Self {
+                settings,
+                audit,
+                dirs,
+                cascade,
+                author,
+                emitter: tokio::sync::OnceCell::new(),
+            }
+        }
+
+        /// The ONE emitter this process gives `settings.db`, minted at the declared capacity on
+        /// first use.
+        async fn emitter(&self, capacity: usize) -> Arc<EventEmitter> {
+            self.emitter
+                .get_or_init(|| async {
+                    Arc::new(EventEmitter::new(self.settings.clone(), capacity))
+                })
+                .await
+                .clone()
+        }
+    }
+
+    /// Why a declared run could not be driven or resumed. Every refusal names what it refused.
+    #[derive(Debug, thiserror::Error)]
+    pub enum DeclaredRunError {
+        /// The presented capability does not authorize this run.
+        #[error(transparent)]
+        Admission(#[from] AdmissionError),
+        /// No definition is declared under the id.
+        #[error("no workflow declared under id {workflow_id:?}")]
+        UnknownDefinition {
+            /// The id that resolved to nothing.
+            workflow_id: String,
+        },
+        /// The stored declaration failed a read gate. Boxed so this variant does not size every
+        /// `Result`.
+        #[error(transparent)]
+        Definition(Box<hylla_workflow::WorkflowPersistError>),
+        /// The shipped composite assets could not be loaded.
+        #[error(transparent)]
+        Composites(#[from] hylla_workflow::CompositeError),
+        /// A run bound or the policy root is undeclared or invalid.
+        #[error(transparent)]
+        Config(#[from] hylla_config::ConfigError),
+        /// A declared bound does not fit this host's `usize`; narrowing would schedule less work
+        /// than declared.
+        #[error("declared workflow.run.{key} = {value} exceeds this host's usize")]
+        BoundOverflow {
+            /// The bound's key under `workflow.run`.
+            key: &'static str,
+            /// The declared value.
+            value: u64,
+        },
+        /// `work.db` could not be opened for the run's projection.
+        #[error(transparent)]
+        Work(#[from] hylla_work::WorkError),
+        /// Composing or driving the run failed, including a gate that cannot take the answer.
+        #[error(transparent)]
+        Runtime(Box<RuntimeError>),
+    }
+
+    impl From<RuntimeError> for DeclaredRunError {
+        fn from(err: RuntimeError) -> Self {
+            Self::Runtime(Box::new(err))
+        }
+    }
+
+    impl From<hylla_workflow::WorkflowPersistError> for DeclaredRunError {
+        fn from(err: hylla_workflow::WorkflowPersistError) -> Self {
+            Self::Definition(Box::new(err))
+        }
+    }
+
+    impl From<hylla_settings::SettingsError> for DeclaredRunError {
+        fn from(err: hylla_settings::SettingsError) -> Self {
+            RuntimeError::from(err).into()
+        }
+    }
+
+    fn bound(value: u64, key: &'static str) -> Result<usize, DeclaredRunError> {
+        usize::try_from(value).map_err(|_| DeclaredRunError::BoundOverflow { key, value })
+    }
+
+    async fn load_definition(
+        settings: &SettingsDb,
+        workflow_id: &str,
+    ) -> Result<WorkflowDefinition, DeclaredRunError> {
+        let composites = CompositeLibrary::shipped()?;
+        WorkflowDefinition::load_declared(settings, workflow_id, &composites)
+            .await?
+            .ok_or_else(|| DeclaredRunError::UnknownDefinition {
+                workflow_id: workflow_id.to_owned(),
+            })
+    }
+
+    /// Everything an admitted run needs beyond its admission, resolved from the host's
+    /// declarations: prompts rendered, routes probed, spawner built, board opened.
+    async fn compose(
+        host: &DeclaredRunHost,
+        admitted: &AdmittedRun,
+        hook_seed: u64,
+    ) -> Result<
+        (
+            RunComposition,
+            WorkProjection<hylla_storage_libsql::LibsqlStorage>,
+        ),
+        DeclaredRunError,
+    > {
+        let bounds = hylla_config::resolve_workflow_run_bounds(&host.cascade)?;
+        let policy_root = hylla_config::resolve_policy_root(&host.cascade)?;
+        // Prompts first: a registry read refuses a bad key before the probe starts a process per
+        // route.
+        let prompts =
+            crate::step::render_step_prompts(&host.settings, admitted.definition()).await?;
+        let route_inputs = crate::step::probe_route_inputs(
+            &host.settings,
+            admitted.definition(),
+            std::time::Duration::from_millis(bounds.upstream_probe_ms.value),
+        )
+        .await?;
+        let spawner = resolve_spawner(
+            admitted,
+            SpawnerComposition {
+                settings: host.settings.clone(),
+                prompts,
+                audit: host.audit.clone(),
+                policy_root: policy_root.path.into_std_path_buf(),
+                run_root: host.dirs.agent_runs().path.into_string(),
+                route_inputs,
+                spawn_concurrency: bound(bounds.spawn_concurrency.value, "spawn_concurrency")?,
+            },
+        )
+        .await?;
+        // Opened before anything is driven: a run the board cannot follow is refused up front.
+        let work = hylla_work::WorkGraph::open(&host.dirs, &host.cascade).await?;
+        let projection = WorkProjection::new(
+            work,
+            host.settings.clone(),
+            host.author.clone(),
+            admitted.record().workflow_run_id.clone(),
+        );
+        let emitter = host
+            .emitter(bound(bounds.emitter_capacity.value, "emitter_capacity")?)
+            .await;
+        let composition = RunComposition {
+            spawner,
+            step_cache_root: host.dirs.step_cache().path.into_std_path_buf(),
+            step_concurrency: bound(bounds.step_concurrency.value, "step_concurrency")?,
+            emitter,
+            hook_seed,
+            retry: RetryPolicy {
+                max_retries: bounds.max_retries.value,
+                base_backoff_ms: bounds.base_backoff_ms.value,
+                max_backoff_ms: bounds.max_backoff_ms.value,
+            },
+        };
+        Ok((composition, projection))
+    }
+
+    /// Admit, resolve and drive the workflow DECLARED under `workflow_id` at one corpus scope,
+    /// projected into the work graph, until it completes, fails, or suspends at a declared gate.
+    ///
+    /// Authority is checked before `settings.db` is read, so an unauthorized caller cannot learn
+    /// from the refusal whether a definition exists.
+    ///
+    /// # Errors
+    /// [`DeclaredRunError`] naming the refusal. A run that was driven and FAILED is an `Ok` report
+    /// carrying that disposition.
+    pub async fn run_declared(
+        host: &DeclaredRunHost,
+        token: &str,
+        workflow_id: &str,
+        artifact_id: &str,
+        branch: &str,
+        snapshot: i64,
+        hook_seed: u64,
+    ) -> Result<RunReport, DeclaredRunError> {
+        admit(
+            &host.audit,
+            token,
+            workflow_id,
+            artifact_id,
+            branch,
+            snapshot,
+        )
+        .await?;
+        let definition = load_definition(&host.settings, workflow_id).await?;
+        let admitted = admit_run(
+            &host.audit,
+            token,
+            definition,
+            artifact_id,
+            branch,
+            snapshot,
+        )
+        .await?;
+        let (composition, projection) = compose(host, &admitted, hook_seed).await?;
+        let (report, _) =
+            run_admitted_projected(&admitted, composition, projection, CancelToken::new()).await?;
+        Ok(report)
+    }
+
+    /// Answer the gate `gate` of the suspended run `run_id` and continue it to completion,
+    /// failure, or its next gate — the ONE resume path every answering surface shares.
+    ///
+    /// Authority is checked before `settings.db` is read. The definition is the one the gate
+    /// recorded when it opened, so a resume cannot switch the run onto another. `hook_seed` must
+    /// be the seed the run was started with: a different one re-keys every conditional's cache.
+    ///
+    /// # Errors
+    /// [`DeclaredRunError::Admission`] when the token does not bind this run;
+    /// [`DeclaredRunError::Runtime`] carrying `GateNotWaiting` (absent, answered, expired) or
+    /// `GateExpired` when the gate cannot take the answer; otherwise the refusal named.
+    pub async fn resume_declared(
+        host: &DeclaredRunHost,
+        token: &str,
+        run_id: &str,
+        gate: &str,
+        answer: serde_json::Value,
+        hook_seed: u64,
+    ) -> Result<RunReport, DeclaredRunError> {
+        lineage_of_run(&host.audit, token, run_id).await?;
+        let row = host.settings.gate_get(run_id, gate).await?.ok_or_else(|| {
+            RuntimeError::from(hylla_workflow::EngineError::GateNotWaiting {
+                run_id: run_id.to_owned(),
+                step_key: gate.to_owned(),
+                state: "absent",
+            })
+        })?;
+        let definition = load_definition(&host.settings, &row.open.workflow_id).await?;
+        let admitted = admit_resume(&host.audit, token, run_id, definition).await?;
+        let (composition, projection) = compose(host, &admitted, hook_seed).await?;
+        let (report, _) = resume_admitted_projected(
+            &admitted,
+            composition,
+            projection,
+            gate,
+            answer,
+            CancelToken::new(),
+        )
+        .await?;
+        Ok(report)
     }
 
     #[cfg(test)]

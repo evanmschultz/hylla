@@ -127,6 +127,9 @@ pub struct WorkProjection<S: Storage> {
     /// Last event applied; the durable log is replayed after it, so ids at or before it are
     /// already projected.
     last: Option<EventId>,
+    /// The run was projected by an earlier drive: its run node and cards already exist and are
+    /// continued, never re-created.
+    continuing: bool,
 }
 
 impl<S: Storage> WorkProjection<S> {
@@ -146,6 +149,39 @@ impl<S: Storage> WorkProjection<S> {
             run_node: None,
             cards: HashMap::new(),
             last: None,
+            continuing: false,
+        }
+    }
+
+    /// Continues a run an earlier drive already projected: every event the log holds for it now
+    /// counts as applied, and the run node and cards those events wrote are revised in place.
+    ///
+    /// Without this a resumed run replays its first drive's moves onto the board a second time,
+    /// and its first card write collides with the card that drive created.
+    ///
+    /// # Errors
+    /// Replaying the durable log failed.
+    pub async fn continue_logged(&mut self, emitter: &EventEmitter) -> Result<(), ProjectionError> {
+        let logged = emitter.events_after(None, Some(&self.run_id), None).await?;
+        self.last = logged.items.last().map(|event| event.id.clone());
+        self.continuing = true;
+        Ok(())
+    }
+
+    /// The node an earlier drive wrote under `(kind, key)`, when continuing one.
+    async fn prior(
+        &self,
+        kind: WorkNodeKind,
+        key: &str,
+    ) -> Result<Option<WorkNode>, ProjectionError> {
+        if !self.continuing {
+            return Ok(None);
+        }
+        let id = self.work.id_for(kind, key)?;
+        match self.work.node(&id).await {
+            Ok(node) => Ok(Some(node)),
+            Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => Ok(None),
+            Err(other) => Err(other.into()),
         }
     }
 
@@ -238,6 +274,10 @@ impl<S: Storage> WorkProjection<S> {
         if let Some(run) = &self.run_node {
             return Ok(run.clone());
         }
+        if let Some(prior) = self.prior(WorkNodeKind::Run, &escape(&self.run_id)).await? {
+            self.run_node = Some(prior.id.clone());
+            return Ok(prior.id);
+        }
         let node = self
             .work
             .create(
@@ -288,6 +328,13 @@ impl<S: Storage> WorkProjection<S> {
         step_key: &str,
         column: String,
     ) -> Result<(), ProjectionError> {
+        if !self.cards.contains_key(step_key)
+            && let Some(prior) = self
+                .prior(WorkNodeKind::Card, &card_key(&self.run_id, step_key))
+                .await?
+        {
+            self.cards.insert(step_key.to_owned(), prior);
+        }
         let next = match self.cards.get(step_key) {
             None => {
                 self.work
