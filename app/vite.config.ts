@@ -119,11 +119,11 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
           : {
               main: path.resolve(__dirname, "index.html"),
               settings: path.resolve(__dirname, "settings.html"),
-              // Separate production window entry (FE1a). Own eager bundle; the heavy
-              // sigma/graphology stack loads on demand via the 'graph' chunk below.
+              // Separate production window entry. Own eager bundle; the heavy
+              // cosmos.gl/graphology stack loads on demand with GraphPage.
               graph: path.resolve(__dirname, "graph.html"),
-              // Kanban window entry (K6). Own eager bundle; the K8 board UI loads on
-              // demand so this window's eager modulepreload stays free of sigma/xterm.
+              // Kanban window entry. Own eager bundle; the board UI loads on
+              // demand so this window's eager modulepreload stays free of graph/xterm.
               kanban: path.resolve(__dirname, "kanban.html"),
             },
       // Oxc drops `debugger` by default. These calls return undefined, so
@@ -170,17 +170,11 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
           if (id.includes("@ai-sdk/xai")) return "ai-xai";
           if (id.includes("@ai-sdk/")) return "ai-sdk-shared";
 
-          // Graph-render stack (sigma/graphology/@react-sigma) → one lazy
-          // 'sigma' chunk so it stays out of every eager window bundle and only
-          // loads when GraphPage mounts (FE1a). NOT named 'graph': that collides
-          // with the graph.html entry-chunk key → indistinguishable output names
-          // (both `graph-*.js`), which would defeat the eager size budget.
-          if (
-            id.includes("/sigma/") ||
-            id.includes("/graphology") ||
-            id.includes("@react-sigma/")
-          )
-            return "sigma";
+          // Graph semantic model → its own lazy chunk so it stays out of every
+          // eager window bundle and only loads when GraphPage mounts. NOT named
+          // 'graph': that collides with the graph.html entry-chunk key →
+          // indistinguishable `graph-*.js` outputs, defeating the eager budget.
+          if (id.includes("/graphology")) return "graphology";
 
           if (id.includes("/xterm/") || id.includes("@xterm/")) return "xterm";
           // Lang packs and legacy modes are dynamically imported by
