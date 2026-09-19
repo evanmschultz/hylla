@@ -29,6 +29,8 @@ hylla-remote-link = { path = "../../crates/hylla-remote-link", features = ["clie
 
 [target.'cfg(target_os = "ios")'.dependencies]
 security-framework = "3.7.0"
+# WHY: the camera scans the desktop's pairing QR; the plugin supports no desktop target.
+tauri-plugin-barcode-scanner = "2.4.6"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
