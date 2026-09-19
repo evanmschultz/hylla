@@ -89,7 +89,10 @@ vi.mock("../lib/rendererPool", () => {
   };
 });
 
-vi.mock("@/lib/fonts", () => ({ ensureMonoFontsLoaded: async () => {} }));
+vi.mock("@/lib/fonts", () => ({
+  ensureMonoFontsLoaded: async () => {},
+  hasNerdFont: async () => true,
+}));
 vi.mock("@/modules/workspace", () => ({ currentWorkspaceEnv: () => null }));
 vi.mock("@/modules/settings/preferences", () => {
   const prefs: Record<string, unknown> = {
@@ -344,5 +347,50 @@ describe("TerminalKeyBar", () => {
       vi.advanceTimersByTime(1000);
     });
     expect(writes).toHaveLength(4);
+  });
+});
+
+describe("key bar is decided by the build, never the window width", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  async function atPhoneWidth() {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("max-width"),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    const leafId = await liveLeaf();
+    const { ActiveTerminalKeyBar } = await import("./TerminalKeyBar");
+    const { useCompactLayout } = await import("@/app/WorkspaceLayout");
+    function Surface() {
+      const compact = useCompactLayout();
+      return (
+        <ActiveTerminalKeyBar
+          tabs={tabsFor(leafId)}
+          activeId={1}
+          compact={compact}
+        />
+      );
+    }
+    render(<Surface />);
+  }
+
+  it("desktop build at 400px renders no key bar", async () => {
+    await atPhoneWidth();
+    expect(screen.queryByRole("toolbar", { name: "Terminal keys" })).toBeNull();
+  });
+
+  it("mobile build at 400px renders the key bar", async () => {
+    vi.stubEnv("MODE", "mobile");
+    await atPhoneWidth();
+    expect(screen.getByRole("toolbar", { name: "Terminal keys" })).toBeTruthy();
   });
 });

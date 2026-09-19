@@ -14,9 +14,6 @@ export const ALL_SETTINGS_TABS: readonly SettingsTab[] = [
   "about",
 ];
 
-/** Below the desktop layout's 768 px breakpoint. */
-export const COMPACT_QUERY = "(max-width: 767px)";
-
 /**
  * Desktop-only on the phone: pairing pairs a phone to THIS machine, and the
  * AI tabs manage keys the link refuses to carry (`secrets_*` is not allowlisted).
@@ -27,15 +24,12 @@ const PHONE_HIDDEN_TABS: ReadonlySet<SettingsTab> = new Set([
   "agents",
 ]);
 
+/**
+ * The one switch for phone chrome. Window width never decides it: a narrow
+ * desktop window is still the desktop app.
+ */
 export function isPhoneBuild(): boolean {
   return import.meta.env.MODE === "mobile";
-}
-
-/** Read per call: a desktop window crossing the breakpoint changes the answer. */
-export function isCompactViewport(): boolean {
-  if (isPhoneBuild()) return true;
-  if (typeof window === "undefined" || !window.matchMedia) return false;
-  return window.matchMedia(COMPACT_QUERY).matches;
 }
 
 export function visibleSettingsTabs(): SettingsTab[] {

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { isCompactViewport, useSettingsSheet } from "./settingsSheet";
+import { isPhoneBuild, useSettingsSheet } from "./settingsSheet";
 
 export type SettingsTab =
   | "general"
@@ -14,12 +14,12 @@ export type SettingsTab =
   | "about";
 
 /**
- * Compact and phone open settings in-app. On the phone every invoke crosses
- * the link, so `open_settings_window` would pop a window on the DESKTOP the
- * phone user cannot see.
+ * The phone opens settings in-app: every invoke there crosses the link, so
+ * `open_settings_window` would pop a window on the DESKTOP the phone user
+ * cannot see.
  */
 export async function openSettingsWindow(tab?: SettingsTab): Promise<void> {
-  if (isCompactViewport()) {
+  if (isPhoneBuild()) {
     useSettingsSheet.getState().show(tab);
     return;
   }

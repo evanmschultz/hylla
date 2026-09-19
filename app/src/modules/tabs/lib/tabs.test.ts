@@ -79,8 +79,22 @@ afterEach(() => {
 });
 
 describe("graph and kanban open as tabs on the phone", () => {
-  it("compact: open graph adds a graph tab and never constructs a WebviewWindow", async () => {
+  it("the desktop build at phone width opens a window and adds no tab", async () => {
     viewport(true);
+    const { openFeature, useTabs } = await load();
+    const { result } = renderHook(() => useTabs());
+
+    await act(() => openFeature("graph", result.current.openFeatureTab));
+    expect(constructed).toHaveBeenCalledWith(
+      "graph",
+      expect.objectContaining({ url: "graph.html" }),
+    );
+    expect(result.current.tabs.some((t) => t.kind === "graph")).toBe(false);
+  });
+
+  it("phone: open graph adds a graph tab and never constructs a WebviewWindow", async () => {
+    viewport(true);
+    vi.stubEnv("MODE", "mobile");
     const { openFeature, useTabs } = await load();
     const { result } = renderHook(() => useTabs());
 
@@ -97,8 +111,9 @@ describe("graph and kanban open as tabs on the phone", () => {
     expect(getByLabel).not.toHaveBeenCalled();
   });
 
-  it("compact: open kanban adds a kanban tab and never constructs a WebviewWindow", async () => {
+  it("phone: open kanban adds a kanban tab and never constructs a WebviewWindow", async () => {
     viewport(true);
+    vi.stubEnv("MODE", "mobile");
     const { openFeature, useTabs } = await load();
     const { result } = renderHook(() => useTabs());
 

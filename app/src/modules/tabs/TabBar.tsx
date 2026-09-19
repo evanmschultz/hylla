@@ -21,6 +21,7 @@ import {
 } from "@/modules/editor/lib/languageDefinitions";
 import { resolveDisplayName } from "@/modules/editor/lib/languageResolver";
 import { fileIconUrl } from "@/modules/explorer/lib/iconResolver";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   Cancel01Icon,
   Clock01Icon,
@@ -86,6 +87,9 @@ export function TabBar({
   onOverrideLanguage,
   compact,
 }: Props) {
+  // `compact` is terax's narrow-header sizing; the pinned button and leading
+  // marker are phone chrome and never reach a narrow desktop window.
+  const phoneStrip = Boolean(compact) && isPhoneBuild();
   const scrollRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLFieldSetElement>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -350,7 +354,7 @@ export function TabBar({
   );
 
   // A phone-width strip shows about one tab, so a long label would scroll the
-  // button out of reach; compact pins it beside the strip instead.
+  // button out of reach; the phone pins it beside the strip instead.
   const strip = (
     <div
       ref={scrollRef}
@@ -636,13 +640,13 @@ export function TabBar({
                   {t.kind !== "editor" && <TabIcon tab={t} />}
                   {/* The phone strip clips a long label, so there the marker
                       leads or it is cut off with the text it follows. */}
-                  {compact ? unsavedMarker(t) : null}
+                  {phoneStrip ? unsavedMarker(t) : null}
                   {/* Preview tabs use italic to signal the transient state,
                         matching the visual convention from VSCode. */}
                   <span className={cn("truncate", isPreview && "italic")}>
                     {labelFor(t)}
                   </span>
-                  {compact ? null : unsavedMarker(t)}
+                  {phoneStrip ? null : unsavedMarker(t)}
                 </button>
                 {tabs.length > 1 && (
                   <button
@@ -717,12 +721,12 @@ export function TabBar({
             );
           })}
         </fieldset>
-        {compact ? null : newTabMenu}
+        {phoneStrip ? null : newTabMenu}
       </div>
     </div>
   );
 
-  return compact ? (
+  return phoneStrip ? (
     <>
       {strip}
       {newTabMenu}

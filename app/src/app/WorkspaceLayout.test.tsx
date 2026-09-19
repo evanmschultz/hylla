@@ -90,10 +90,42 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+const phoneBuild = () => vi.stubEnv("MODE", "mobile");
+
+describe("desktop build at phone width", () => {
+  // A narrow desktop window is still the desktop app: no drawer, no phone chrome.
+  it("400px keeps the resizable layout and the toggle never opens a drawer", () => {
+    stubViewport(true);
+    const docked = vi.fn();
+    const { container } = render(<Harness onDockedToggle={docked} />);
+
+    expect(
+      container.querySelector('[data-slot="resizable-handle"]'),
+    ).not.toBeNull();
+    expect(screen.getByText("a.txt")).toBeTruthy();
+    fireEvent.click(screen.getByText("Toggle sidebar"));
+    expect(docked).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("useCompactLayout is false in the desktop build whatever the width", () => {
+    stubViewport(true);
+    let seen: boolean | null = null;
+    function Probe() {
+      seen = useCompactLayout();
+      return null;
+    }
+    render(<Probe />);
+    expect(seen).toBe(false);
+  });
 });
 
 describe("WorkspaceLayout", () => {
   it("compact: the sidebar is a closed Sheet; the header toggle opens it; opening a file closes it", async () => {
+    phoneBuild();
     stubViewport(true);
     const docked = vi.fn();
     const { container } = render(<Harness onDockedToggle={docked} />);
@@ -139,6 +171,7 @@ describe("WorkspaceLayout", () => {
   });
 
   it("crossing the breakpoint keeps the workspace mounted", () => {
+    phoneBuild();
     const resize = stubViewport(false);
     render(<Harness onDockedToggle={() => {}} />);
     const before = screen.getByTestId("surface");
