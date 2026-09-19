@@ -823,6 +823,7 @@ mod remote_host_tests {
                 ("HYLLA_REMOTE_TERMINAL__BIND", "127.0.0.1:0"),
                 ("HYLLA_REMOTE_TERMINAL__ORIGINS", ORIGIN),
                 ("HYLLA_REMOTE_TERMINAL__PAIRING_TTL_SECS", ttl_secs),
+                ("HYLLA_REMOTE_TERMINAL__DEVICE_TTL_SECS", "86400"),
                 ("HYLLA_REMOTE_TERMINAL__REPLAY_RING_BYTES", "65536"),
                 ("HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS", "64"),
                 ("HYLLA_REMOTE_TERMINAL__OSC_SELECTORS", "0,2,8"),
@@ -1213,6 +1214,7 @@ mod desktop_settings_tests {
 bind = "127.0.0.1:0"
 origins = "tauri://localhost"
 pairing_ttl_secs = 3600
+device_ttl_secs = 86400
 expiry_recheck_secs = 60
 replay_ring_bytes = 65536
 broadcast_chunks = 64
@@ -1366,6 +1368,7 @@ concurrent_calls = 8
             remote::ORIGINS_KEY,
             remote::EXPIRY_RECHECK_KEY,
             "remote_terminal.pairing_ttl_secs",
+            remote::DEVICE_TTL_KEY,
             "remote_terminal.replay_ring_bytes",
             "remote_terminal.broadcast_chunks",
             "remote_terminal.osc_selectors",

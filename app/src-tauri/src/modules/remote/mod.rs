@@ -3,12 +3,14 @@
 //! answers it.
 
 mod auth;
+mod link_store;
 mod pairing;
 mod rpc;
 mod server;
 mod terminal;
 
 pub use auth::RemoteAuth;
+pub use link_store::{Device, LinkStore, LinkStoreError, LinkTtls, Offer, DEVICE_TTL_KEY};
 pub use pairing::{Pairing, PairingError};
 pub use rpc::{COMMANDS_KEY, CONCURRENT_CALLS_KEY, OUTBOUND_FRAMES_KEY};
 pub use server::{
