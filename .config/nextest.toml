@@ -19,7 +19,20 @@
 slow-timeout = { period = "45s", terminate-after = 2 }
 global-timeout = "20m"
 
+# Foundation tests drive real ingest and, as the foundation lands, real
+# language servers, whose cold start is slower than any other suite's tests;
+# one also declares a server that never answers. Each must still end on its
+# own and be NAMED: 60s x 3 = killed at 180s, roughly 50x the slowest
+# foundation test today and far inside the 20m run ceiling.
+[[profile.default.overrides]]
+filter = 'package(hylla-foundation)'
+slow-timeout = { period = "60s", terminate-after = 3 }
+
 # CI mirrors default; kept explicit so a future CI-only tweak has a home.
 [profile.ci]
 slow-timeout = { period = "45s", terminate-after = 2 }
 global-timeout = "20m"
+
+[[profile.ci.overrides]]
+filter = 'package(hylla-foundation)'
+slow-timeout = { period = "60s", terminate-after = 3 }
