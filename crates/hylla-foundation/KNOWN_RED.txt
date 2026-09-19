@@ -4,8 +4,6 @@
 # same change that makes it pass; nothing is ever added back or skipped.
 branch::ingest_refuses_when_checked_out_branch_differs | U5 | ingest of `main` with `feature` checked out succeeds; no branch guard
 branch::ingest_reads_declared_branch_objects_not_worktree | U6 | an uncommitted worktree function reaches the graph; ingest walks the worktree, not git objects
-containers_ids::ids_identical_across_two_checkout_directories | U4 | ids embed the absolute checkout path, so two checkouts of one commit disagree
-containers_ids::no_id_or_path_contains_checkout_root | U4 | node ids and locator paths carry the absolute checkout root
 containers_ids::container_tier_node_contains_units | U10 | no node above the file: Go package `geometry` (two files) has no container
 containers_ids::no_code_file_nodes | U10 | ingest mints one `code.File` node per file
 content::file_bytes_reproduce_exactly_from_graph | U18b | ordered leaf segments drop interstitial bytes; files do not reproduce from the graph
@@ -35,9 +33,7 @@ lsp::calls_edge_cross_file_go | U8g | no `calls` edges are built
 lsp::no_cross_file_edge_has_static_provenance | U9 | 10 cross-file edges come from static xfile_imports / xfile_references resolution
 lsp::implements_edge_from_server_rust | U9c | no `implements` edges are built
 pairing::pairing_not_false_positive_across_statement_node | U20 | `File::open` bound by `let file` is paired within the `let` statement node, not the function, so the `drop(file)` in the same function is missed
-search::exact_vector_search_returns_true_top_k_beyond_search_l | U19 | default vector search is ANN: k=675 returns about 200 rows (201 and 203 observed across runs), silently under-returning
 search::ann_mode_reports_itself_approximate | U19b | approximate-index hits carry no statement that they are approximate
-search::keyword_index_holds_no_second_copy | U18c | FTS5 table is self-contained; `nodes_fts_content` duplicates node content
 summaries::callee_change_marks_callers_containers_and_artifact_for_resummary | U14 | no artifact node to mark (callers read as stale only because re-ingest drops every summary)
 summaries::unrelated_function_keeps_summary | U14 | re-ingest drops every summary, including unrelated `trimmed_len`
 summaries::caller_enrichment_context_contains_callee_summary | U12 | enrichment context carries containment children only, never callee summaries

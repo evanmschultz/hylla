@@ -19,7 +19,7 @@ use hylla_cli::cmd::common;
 use hylla_cli::cmd::ingest::{IngestArgs, IngestMode, IngestRunReport};
 use hylla_enrich::handlers::ready::enrichment_ready_snapshot;
 use hylla_enrich::{
-    DefaultEligibilityPolicy, EnrichmentStore, SubmitOutcome, SummarySubmission, submit_summaries,
+    DeclaredEligibilityPolicy, EnrichmentStore, SubmitOutcome, SummarySubmission, submit_summaries,
 };
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Edge, EdgeFamily, EdgeQuery, Enrichment, EnrichmentStatus,
@@ -380,12 +380,29 @@ impl Foundation {
             .expect("setup: connect corpus")
     }
 
+    /// Eligibility exactly as `hylla serve` builds it: seed the shipped unit
+    /// rules insert-if-absent into this world's settings.db, then declare from
+    /// whatever rows it holds, routed by ingest's own language rule.
+    pub async fn eligibility(&self) -> DeclaredEligibilityPolicy {
+        let db = common::open_settings_db(Some(&self.config))
+            .await
+            .expect("setup: open settings.db");
+        db.seed_default_unit_rules()
+            .await
+            .expect("setup: seed shipped unit rules");
+        DeclaredEligibilityPolicy::new(
+            db.unit_rules_all().await.expect("setup: load unit rules"),
+            hylla_ingest::router::node_language,
+        )
+        .expect("setup: one unit-rule declaration per language")
+    }
+
     /// Drives the production ready frontier to exhaustion, submitting a
     /// summary for every offered node, and returns the level each node was
     /// offered at. `summary` names the text submitted for a node.
     pub async fn drain(&self, summary: impl Fn(&Node) -> String) -> BTreeMap<NodeId, u32> {
         let store = RealStore(self.storage().await);
-        let policy = DefaultEligibilityPolicy;
+        let policy = self.eligibility().await;
         let at = SnapshotPredicate::at(self.head().await);
         let mut levels = BTreeMap::new();
         loop {
@@ -423,7 +440,7 @@ impl Foundation {
         let store = RealStore(self.storage().await);
         let outcomes = submit_summaries(
             &store,
-            &DefaultEligibilityPolicy,
+            &self.eligibility().await,
             &scope(),
             vec![submission(id.clone(), text)],
         )

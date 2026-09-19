@@ -10,7 +10,6 @@
 
 mod support;
 
-use hylla_enrich::DefaultEligibilityPolicy;
 use hylla_enrich::handlers::context::enrichment_context;
 use hylla_model::{Node, SnapshotPredicate};
 use support::*;
@@ -94,7 +93,7 @@ async fn caller_enrichment_context_contains_callee_summary() {
     let store = Foundation::store(world.storage().await);
     let context = enrichment_context(
         &store,
-        &DefaultEligibilityPolicy,
+        &world.eligibility().await,
         &scope(),
         &caller,
         SnapshotPredicate::at(world.head().await),
