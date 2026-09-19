@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use notify::{Config, ErrorKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Runtime, State, WebviewWindow};
 
 use crate::modules::fs::to_canon;
 use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
@@ -238,7 +238,7 @@ struct ChangedPayload {
     paths: Vec<String>,
 }
 
-fn ensure_started(state: &FsWatchState, app: &AppHandle) -> Result<(), String> {
+fn ensure_started<R: Runtime>(state: &FsWatchState, app: &AppHandle<R>) -> Result<(), String> {
     let mut guard = state.inner.lock().expect("fs watch state poisoned");
     if guard.is_some() {
         return Ok(());
@@ -268,7 +268,7 @@ fn ensure_started(state: &FsWatchState, app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn drain_loop(rx: mpsc::Receiver<notify::Result<Event>>, app: AppHandle) {
+fn drain_loop<R: Runtime>(rx: mpsc::Receiver<notify::Result<Event>>, app: AppHandle<R>) {
     loop {
         let first = match rx.recv() {
             Ok(ev) => ev,
@@ -1182,6 +1182,31 @@ pub fn fs_watch_add(
     state: State<'_, FsWatchState>,
     registry: State<'_, WorkspaceRegistry>,
 ) -> Result<WatchLeaseResponse, String> {
+    watch_add(
+        window.label(),
+        paths,
+        owner,
+        lease_requests,
+        workspace,
+        &app,
+        state.inner(),
+        registry.inner(),
+    )
+}
+
+/// `label` scopes every lease and registration: a desktop window's label, or
+/// a remote connection's, so neither can release or reuse the other's.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn watch_add<R: Runtime>(
+    label: &str,
+    paths: Option<Vec<String>>,
+    owner: Option<String>,
+    lease_requests: Option<Vec<WatchLeaseAcquire>>,
+    workspace: Option<WorkspaceEnv>,
+    app: &AppHandle<R>,
+    state: &FsWatchState,
+    registry: &WorkspaceRegistry,
+) -> Result<WatchLeaseResponse, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     if mixes_legacy_and_lease(&paths, &lease_requests) {
         return Err("paths and leaseRequests are mutually exclusive".to_owned());
@@ -1189,7 +1214,7 @@ pub fn fs_watch_add(
     if let Some(requests) = lease_requests {
         let authority = match validate_owner(owner.as_deref()) {
             Ok(owner) => LeaseAuthority {
-                window: window.label().to_owned(),
+                window: label.to_owned(),
                 workspace: workspace_identity(&workspace),
                 owner: owner.to_owned(),
             },
@@ -1205,7 +1230,7 @@ pub fn fs_watch_add(
         if requests.is_empty() {
             return Ok(WatchLeaseResponse::default());
         }
-        if let Err(error) = ensure_started(&state, &app) {
+        if let Err(error) = ensure_started(state, app) {
             return Ok(WatchLeaseResponse {
                 outcomes: requests
                     .into_iter()
@@ -1229,7 +1254,7 @@ pub fn fs_watch_add(
             &mut inner.leases,
             &authority,
             requests,
-            |path| prepare_lease_path(&registry, &workspace, path),
+            |path| prepare_lease_path(registry, &workspace, path),
         );
         return Ok(WatchLeaseResponse { outcomes });
     }
@@ -1252,15 +1277,15 @@ pub fn fs_watch_add(
         validate_owner(owner.as_deref())?;
     }
     let authority = LegacyAuthority {
-        window: window.label().to_owned(),
+        window: label.to_owned(),
         workspace: workspace_identity(&workspace),
         owner: owner.clone(),
     };
-    let prepared = prepare_add(&registry, &workspace, paths);
+    let prepared = prepare_add(registry, &workspace, paths);
     if prepared.is_empty() {
         return Ok(WatchLeaseResponse::default());
     }
-    ensure_started(&state, &app)?;
+    ensure_started(state, app)?;
     let mut guard = state.inner.lock().expect("fs watch state poisoned");
     if let Some(inner) = guard.as_mut() {
         add_legacy_paths(
@@ -1287,6 +1312,30 @@ pub fn fs_watch_remove(
     window: WebviewWindow,
     state: State<'_, FsWatchState>,
 ) -> Result<WatchLeaseResponse, String> {
+    watch_remove(
+        window.label(),
+        paths,
+        owner,
+        lease_releases,
+        close_owner,
+        workspace,
+        &app,
+        state.inner(),
+    )
+}
+
+/// Releases only what `label` holds; see [`watch_add`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn watch_remove<R: Runtime>(
+    label: &str,
+    paths: Option<Vec<String>>,
+    owner: Option<String>,
+    lease_releases: Option<Vec<WatchLeaseRelease>>,
+    close_owner: Option<bool>,
+    workspace: Option<WorkspaceEnv>,
+    app: &AppHandle<R>,
+    state: &FsWatchState,
+) -> Result<WatchLeaseResponse, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let close_owner = close_owner.unwrap_or(false);
     if mixes_close_owner(close_owner, &paths, &lease_releases) {
@@ -1297,7 +1346,7 @@ pub fn fs_watch_remove(
         // before closing and must never reuse this workspace-scoped owner id.
         let owner = validate_owner(owner.as_deref())?;
         let authority = LeaseAuthority {
-            window: window.label().to_owned(),
+            window: label.to_owned(),
             workspace: workspace_identity(&workspace),
             owner: owner.to_owned(),
         };
@@ -1319,7 +1368,7 @@ pub fn fs_watch_remove(
     if let Some(releases) = lease_releases {
         let authority = match validate_owner(owner.as_deref()) {
             Ok(owner) => LeaseAuthority {
-                window: window.label().to_owned(),
+                window: label.to_owned(),
                 workspace: workspace_identity(&workspace),
                 owner: owner.to_owned(),
             },
@@ -1342,7 +1391,7 @@ pub fn fs_watch_remove(
         if releases.is_empty() {
             return Ok(WatchLeaseResponse::default());
         }
-        if let Err(error) = ensure_started(&state, &app) {
+        if let Err(error) = ensure_started(state, app) {
             return Ok(WatchLeaseResponse {
                 outcomes: releases
                     .iter()
@@ -1389,7 +1438,7 @@ pub fn fs_watch_remove(
         validate_owner(owner.as_deref())?;
     }
     let authority = LegacyAuthority {
-        window: window.label().to_owned(),
+        window: label.to_owned(),
         workspace: workspace_identity(&workspace),
         owner,
     };
@@ -1404,6 +1453,92 @@ pub fn fs_watch_remove(
         )?;
     }
     Ok(WatchLeaseResponse::default())
+}
+
+/// Everything `label` holds, leases and legacy registrations alike: an
+/// authority whose holder is gone must not pin OS watches for the process.
+/// What cannot be unwatched stays held and is named in the error.
+pub(crate) fn release_authority(state: &FsWatchState, label: &str) -> Result<(), String> {
+    let mut guard = state.inner.lock().expect("fs watch state poisoned");
+    let Some(inner) = guard.as_mut() else {
+        return Ok(());
+    };
+    let lease_authorities: HashSet<LeaseAuthority> = inner
+        .leases
+        .by_lease
+        .values()
+        .map(|record| &record.authority)
+        .chain(
+            inner
+                .leases
+                .released_by_lease
+                .keys()
+                .map(|(authority, _)| authority),
+        )
+        .filter(|authority| authority.window == label)
+        .cloned()
+        .collect();
+    let mut failures = Vec::new();
+    for authority in lease_authorities {
+        failures.extend(
+            close_lease_authority(
+                &mut inner.watcher,
+                &mut inner.owners,
+                &mut inner.leases,
+                &authority,
+            )
+            .into_iter()
+            .filter(|outcome| outcome.status != WatchLeaseStatus::Accepted)
+            .map(|outcome| outcome.message.unwrap_or_default()),
+        );
+    }
+    let registrations: Vec<(LegacyAuthority, String, usize)> = inner
+        .legacy
+        .registrations
+        .iter()
+        .filter(|((authority, _), _)| authority.window == label)
+        .map(|((authority, raw), registration)| {
+            (authority.clone(), raw.clone(), registration.count)
+        })
+        .collect();
+    for (authority, raw, count) in registrations {
+        if let Err(error) = remove_legacy_paths(
+            &mut inner.watcher,
+            &mut inner.owners,
+            &mut inner.legacy,
+            &authority,
+            vec![raw; count],
+        ) {
+            failures.push(error);
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "watches held by {label} were not all released: {}",
+            failures.join("; ")
+        ))
+    }
+}
+
+/// `(authority label, lease id)` of every active lease, sorted.
+#[cfg(test)]
+pub(crate) fn held(state: &FsWatchState) -> Vec<(String, String)> {
+    let guard = state.inner.lock().expect("fs watch state poisoned");
+    let mut held: Vec<_> = guard
+        .as_ref()
+        .map(|inner| {
+            inner
+                .leases
+                .by_lease
+                .values()
+                .map(|record| (record.authority.window.clone(), record.lease_id.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    held.sort();
+    held
 }
 
 #[cfg(test)]
@@ -2415,5 +2550,85 @@ mod tests {
         );
         assert_eq!(unrelated[0].status, WatchLeaseStatus::Accepted);
         assert_eq!(watcher.add_calls, vec![canonical]);
+    }
+
+    fn statuses(response: Result<WatchLeaseResponse, String>) -> Vec<WatchLeaseStatus> {
+        response
+            .expect("a lease response")
+            .outcomes
+            .into_iter()
+            .map(|outcome| outcome.status)
+            .collect()
+    }
+
+    #[test]
+    fn a_remote_authority_label_acquires_and_releases_its_own_lease() {
+        const DESK: &str = "main";
+        const REMOTE: &str = "remote-rpc-test";
+        let app = tauri::test::mock_app();
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let registry = WorkspaceRegistry::default();
+        registry
+            .authorize(dir.path())
+            .expect("the temp dir authorizes");
+        let state = FsWatchState::default();
+        let root = dir.path().to_string_lossy().into_owned();
+        let owner = || Some("explorer:one".to_owned());
+        let add = |label: &str, request: &str, lease: &str| {
+            watch_add(
+                label,
+                None,
+                owner(),
+                Some(vec![acquire(request, lease, &root)]),
+                None,
+                app.handle(),
+                &state,
+                &registry,
+            )
+        };
+        let remove = |label: &str, lease: &str| {
+            watch_remove(
+                label,
+                None,
+                owner(),
+                Some(vec![release(lease)]),
+                None,
+                None,
+                app.handle(),
+                &state,
+            )
+        };
+
+        let desk = statuses(add(DESK, REQUEST_A, LEASE_A));
+        let remote = statuses(add(REMOTE, REQUEST_B, LEASE_B));
+        let cross = statuses(remove(REMOTE, LEASE_A));
+        let own = statuses(remove(REMOTE, LEASE_B));
+        let reacquired = statuses(add(REMOTE, REQUEST_C, LEASE_C));
+        let both = held(&state);
+        release_authority(&state, REMOTE).expect("the remote authority releases");
+        let after = held(&state);
+        let watched = state
+            .inner
+            .lock()
+            .expect("fs watch state poisoned")
+            .as_ref()
+            .map(|inner| inner.owners.len());
+
+        assert_eq!(
+            (desk, remote, cross, own, reacquired, both, after, watched),
+            (
+                vec![WatchLeaseStatus::Accepted],
+                vec![WatchLeaseStatus::Accepted],
+                vec![WatchLeaseStatus::Terminal],
+                vec![WatchLeaseStatus::Accepted],
+                vec![WatchLeaseStatus::Accepted],
+                vec![
+                    (DESK.to_owned(), LEASE_A.to_owned()),
+                    (REMOTE.to_owned(), LEASE_C.to_owned()),
+                ],
+                vec![(DESK.to_owned(), LEASE_A.to_owned())],
+                Some(1),
+            ),
+        );
     }
 }
