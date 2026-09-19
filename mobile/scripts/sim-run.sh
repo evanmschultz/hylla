@@ -1,36 +1,43 @@
 #!/usr/bin/env bash
-# Install a built .app on the BOOTED simulator, launch it, and prove it stays up.
+# Install a built .app on a simulator (default: the booted one), launch it, and
+# prove it stays up.
 #
-#   sim-run.sh <path/to/App.app> <bundle-identifier>
+#   sim-run.sh <path/to/App.app> <bundle-identifier> [simulator-udid]
 #   e.g. sim-run.sh 'src-tauri/gen/apple/build/arm64-sim/Hylla.app' io.hylla.mobile
 #        sim-run.sh 'src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app' io.hylla.mobile.dev
+#
+# Signed (ios:build:sim*:signed) and unsigned builds land on the same path.
+# Only a signed build can reach the Keychain; installing an unsigned one over
+# it leaves a phone that cannot read its own device key (OSStatus -34018).
 #
 # Prints `<identifier>: <pid>` (simctl launch's own line). Exits 0 only if
 # `kill -0 <pid>` still succeeds 10 s after launch — a shell that panics in
 # run() still gets a pid from launchd, so the pid line alone proves nothing.
 # Exists because `cargo xtask ci` never builds an iOS target or drives a sim.
 #
-# Rebuild note (HM-P1 (b)): `tauri ios build` fails with os error 66 while the
-# previous gen/apple/build/arm64-sim/<product>.app exists; remove it first.
+# Rebuild note: `tauri ios build` fails with os error 66 while the previous
+# gen/apple/build/arm64-sim/<product>.app exists; ios-clear-sim-output.sh
+# removes it.
 set -euo pipefail
 
 ALIVE_SECS=10
 
-if [[ $# -ne 2 ]]; then
-  echo "usage: $0 <app-path> <bundle-identifier>" >&2
+if [[ $# -lt 2 || $# -gt 3 ]]; then
+  echo "usage: $0 <app-path> <bundle-identifier> [simulator-udid]" >&2
   exit 2
 fi
 app=$1
 bundle_id=$2
+device=${3:-booted}
 
 if [[ ! -d "$app" ]]; then
   echo "sim-run: no .app bundle at $app" >&2
   exit 1
 fi
 
-xcrun simctl install booted "$app"
+xcrun simctl install "$device" "$app"
 
-launch_out=$(xcrun simctl launch booted "$bundle_id")
+launch_out=$(xcrun simctl launch "$device" "$bundle_id")
 echo "$launch_out"
 
 # simctl prints exactly `<id>: <pid>`; anything else is a failed launch.
