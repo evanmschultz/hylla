@@ -1523,10 +1523,13 @@ mod tests {
     #[test]
     fn content_embedding_runtime_keeps_exact_validated_dependencies() {
         let guard = runtime_guard();
-        let embedder = fake_embedder("provider/embed-v1");
-        let same_embedder = Arc::clone(&embedder);
+        let bounded = BoundedEmbedder::from_double_for_tests(
+            fake_embedder("provider/embed-v1"),
+            Duration::from_secs(5),
+        );
+        let same_embedder = Arc::clone(bounded.as_arc());
         let runtime = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_untimed_for_tests(embedder),
+            bounded,
             guard,
             runtime_counter(),
             "provider/embed-v1",
@@ -1550,10 +1553,13 @@ mod tests {
     /// or embedder would let two surfaces embed under different providers.
     #[test]
     fn content_embedding_runtime_clone_keeps_the_exact_declaration() {
-        let embedder = fake_embedder("provider/embed-v1");
-        let same_embedder = Arc::clone(&embedder);
+        let bounded = BoundedEmbedder::from_double_for_tests(
+            fake_embedder("provider/embed-v1"),
+            Duration::from_secs(5),
+        );
+        let same_embedder = Arc::clone(bounded.as_arc());
         let runtime = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_untimed_for_tests(embedder),
+            bounded,
             runtime_guard(),
             runtime_counter(),
             "provider/embed-v1",
@@ -1574,7 +1580,10 @@ mod tests {
     fn content_embedding_runtime_rejects_blank_and_mismatched_models() {
         for model in ["", " \t\n"] {
             let error = ContentEmbeddingRuntime::new(
-                BoundedEmbedder::from_untimed_for_tests(fake_embedder("provider/embed-v1")),
+                BoundedEmbedder::from_double_for_tests(
+                    fake_embedder("provider/embed-v1"),
+                    Duration::from_secs(5),
+                ),
                 runtime_guard(),
                 runtime_counter(),
                 model,
@@ -1590,7 +1599,10 @@ mod tests {
         }
 
         let error = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_untimed_for_tests(fake_embedder("provider/embed-v1")),
+            BoundedEmbedder::from_double_for_tests(
+                fake_embedder("provider/embed-v1"),
+                Duration::from_secs(5),
+            ),
             runtime_guard(),
             runtime_counter(),
             "provider/other-v1",
@@ -1614,7 +1626,7 @@ mod tests {
         });
         let embedder: Arc<dyn Embedder> = fake.clone();
         let error = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_untimed_for_tests(embedder),
+            BoundedEmbedder::from_double_for_tests(embedder, Duration::from_secs(5)),
             runtime_guard(),
             runtime_counter(),
             "provider/configured-model",
@@ -1640,7 +1652,10 @@ mod tests {
             (FallbackPolicy::Reject, ContentFallback::Reject),
         ] {
             let runtime = ContentEmbeddingRuntime::new(
-                BoundedEmbedder::from_untimed_for_tests(fake_embedder("provider/embed-v1")),
+                BoundedEmbedder::from_double_for_tests(
+                    fake_embedder("provider/embed-v1"),
+                    Duration::from_secs(5),
+                ),
                 runtime_guard(),
                 runtime_counter(),
                 "provider/embed-v1",
@@ -1655,7 +1670,10 @@ mod tests {
     #[test]
     fn content_embedding_runtime_preserves_the_exact_fallback_matrix_source() {
         let error = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_untimed_for_tests(fake_embedder("provider/embed-v1")),
+            BoundedEmbedder::from_double_for_tests(
+                fake_embedder("provider/embed-v1"),
+                Duration::from_secs(5),
+            ),
             runtime_guard(),
             runtime_counter(),
             "provider/embed-v1",
@@ -1672,7 +1690,10 @@ mod tests {
     #[test]
     fn content_embedding_runtime_debug_redacts_provider_internals_and_input() {
         let runtime = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_untimed_for_tests(fake_embedder("provider/embed-v1")),
+            BoundedEmbedder::from_double_for_tests(
+                fake_embedder("provider/embed-v1"),
+                Duration::from_secs(5),
+            ),
             runtime_guard(),
             runtime_counter(),
             "provider/embed-v1",
@@ -1702,9 +1723,13 @@ mod tests {
     /// re-wrap, no substitution between construction and use.
     #[test]
     fn content_embedding_runtime_takes_only_a_bounded_embedder_and_round_trips_it() {
-        let embedder = fake_embedder("provider/embed-v1");
+        let bounded = BoundedEmbedder::from_double_for_tests(
+            fake_embedder("provider/embed-v1"),
+            Duration::from_secs(5),
+        );
+        let embedder = Arc::clone(bounded.as_arc());
         let runtime = ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_untimed_for_tests(Arc::clone(&embedder)),
+            bounded,
             runtime_guard(),
             runtime_counter(),
             "provider/embed-v1",

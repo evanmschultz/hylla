@@ -75,7 +75,10 @@ impl Embedder for FixedEmbedder {
 /// an unwired tokenizer, or a model/embedder mismatch.
 pub(crate) fn content_embedding_runtime() -> ContentEmbeddingRuntime {
     ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_untimed_for_tests(Arc::new(FixedEmbedder)),
+        BoundedEmbedder::from_double_for_tests(
+            Arc::new(FixedEmbedder),
+            std::time::Duration::from_secs(5),
+        ),
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,

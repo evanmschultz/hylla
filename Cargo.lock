@@ -2805,6 +2805,7 @@ name = "hylla-llm"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "hylla-llm",
  "hylla-test-support",
  "pretty_assertions",
  "reqwest",

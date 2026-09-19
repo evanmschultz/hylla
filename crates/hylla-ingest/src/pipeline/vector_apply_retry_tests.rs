@@ -127,7 +127,7 @@ async fn applied_checkpoint_retry_finalizes_without_provider_or_temporal_drift()
         calls: AtomicUsize::new(0),
     });
     let runtime = ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_untimed_for_tests(embedder.clone()),
+        BoundedEmbedder::from_double_for_tests(embedder.clone(), std::time::Duration::from_secs(5)),
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,

@@ -17,7 +17,8 @@ use crate::traits::Embedder;
 /// `Arc<dyn Embedder>` has no path in — regardless of who may read one out.
 ///
 /// Field private + [`new`](Self::new) crate-private ⇒ only in-crate ctors that
-/// actually set `timeout` + `connect_timeout` (HYLLA §8) can mint one.
+/// actually set `timeout` + `connect_timeout` (HYLLA §8), or the test hatch's
+/// required deadline, can mint one. No route mints an untimed one.
 #[derive(Clone)]
 pub struct BoundedEmbedder(Arc<dyn Embedder>);
 
@@ -34,20 +35,48 @@ impl BoundedEmbedder {
         &self.0
     }
 
-    /// Test-only escape hatch for arbitrary (untimed) doubles.
+    /// Wraps an in-process test double in a REQUIRED wall-clock deadline.
     ///
-    /// Behind the dev-dependency-only `test-doubles` feature: under resolver
-    /// v2/v3 that feature is NOT unified into a `cargo build` of a binary, so
-    /// the hatch structurally cannot exist in a shipped artifact — a compiler
-    /// guarantee, not a convention.
+    /// A hung embedder is a silent failure, so no build may mint an untimed
+    /// one — including a test build. The deadline bounds the whole `embed`
+    /// call, connect phase included, because a double exposes no client whose
+    /// `timeout`/`connect_timeout` could be set. Expiry is
+    /// [`LlmError::Timeout`], the same class a bounded HTTP client reports, so
+    /// callers exercise the real failure path. Tests pass a SHORT value.
     #[cfg(feature = "test-doubles")]
-    pub fn from_untimed_for_tests(inner: Arc<dyn Embedder>) -> Self {
-        Self(inner)
+    pub fn from_double_for_tests(inner: Arc<dyn Embedder>, timeout: std::time::Duration) -> Self {
+        Self(Arc::new(DeadlineEmbedder { inner, timeout }))
+    }
+}
+
+/// Enforces the test hatch's deadline around every `embed` call.
+#[cfg(feature = "test-doubles")]
+struct DeadlineEmbedder {
+    inner: Arc<dyn Embedder>,
+    timeout: std::time::Duration,
+}
+
+#[cfg(feature = "test-doubles")]
+#[async_trait::async_trait]
+impl Embedder for DeadlineEmbedder {
+    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, crate::traits::LlmError> {
+        tokio::time::timeout(self.timeout, self.inner.embed(inputs))
+            .await
+            // `connect_phase` is unknowable here: the deadline sits above the transport.
+            .map_err(|_elapsed| crate::traits::LlmError::Timeout {
+                connect_phase: false,
+            })?
+    }
+
+    fn model_id(&self) -> &str {
+        self.inner.model_id()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::traits::LlmError;
     use async_trait::async_trait;
@@ -69,5 +98,37 @@ mod tests {
         let bounded = BoundedEmbedder::new(Arc::new(Stub));
         assert_eq!(bounded.as_arc().model_id(), "stub-embed");
         assert_eq!(bounded.clone().as_arc().model_id(), "stub-embed");
+    }
+
+    /// The inner client is UNTIMED and the server never answers, so the only
+    /// thing that can end the call is the hatch's own deadline. The outer bound
+    /// turns a hatch that stopped enforcing it into a red test, not a hung suite.
+    #[tokio::test]
+    async fn test_hatch_deadline_fails_a_never_answering_provider_with_typed_timeout() {
+        let base_url = hylla_test_support::fixture_server::spawn_silent_server();
+        let untimed = Arc::new(crate::OpenAiCompat::new(base_url, "stub-embed"));
+        let bounded = BoundedEmbedder::from_double_for_tests(untimed, Duration::from_millis(200));
+
+        let outcome =
+            tokio::time::timeout(Duration::from_secs(20), bounded.as_arc().embed(&["hello"]))
+                .await
+                .expect(
+                    "hatch deadline must end the call; an unbounded hang reached the outer bound",
+                );
+
+        let err = outcome.expect_err("silent provider must fail");
+        assert!(matches!(err, LlmError::Timeout { .. }), "got {err:?}");
+    }
+
+    /// The deadline must not alter a call that finishes in time.
+    #[tokio::test]
+    async fn test_hatch_passes_through_results_and_model_id_within_deadline() {
+        let bounded =
+            BoundedEmbedder::from_double_for_tests(Arc::new(Stub), Duration::from_secs(5));
+        assert_eq!(bounded.as_arc().model_id(), "stub-embed");
+        assert_eq!(
+            bounded.as_arc().embed(&[]).await.expect("stub answers"),
+            Vec::<Vec<f32>>::new()
+        );
     }
 }

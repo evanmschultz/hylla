@@ -96,7 +96,10 @@ pub fn shipped_embedding_units() -> EmbeddingUnits {
 #[must_use]
 pub fn content_embedding_runtime() -> ContentEmbeddingRuntime {
     ContentEmbeddingRuntime::new(
-        BoundedEmbedder::from_untimed_for_tests(Arc::new(FixedEmbedder)),
+        BoundedEmbedder::from_double_for_tests(
+            Arc::new(FixedEmbedder),
+            std::time::Duration::from_secs(5),
+        ),
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
