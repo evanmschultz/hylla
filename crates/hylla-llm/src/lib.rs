@@ -19,7 +19,7 @@ pub mod prompts;
 pub mod token_counter;
 pub mod traits;
 
-pub use batch::{BatchLimits, plan_batches};
+pub use batch::{BatchLimits, ItemCost, plan_batches};
 pub use bounded::BoundedEmbedder;
 pub use fallback::{
     FallbackAction, FallbackEvent, FallbackField, FallbackMatrixError, FallbackPolicy,

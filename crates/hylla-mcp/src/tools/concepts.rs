@@ -1042,6 +1042,13 @@ fn build_embed_guard(
         .as_ref()
         .map(|items| batch_bound(items.value, &items_keys))
         .transpose()?;
+    let bytes_keys =
+        format!("models.{embed_algo_id}.max_batch_bytes or embeddings.batch.max_batch_bytes");
+    let bytes = entry
+        .max_batch_bytes
+        .as_ref()
+        .map(|bytes| batch_bound(bytes.value, &bytes_keys))
+        .transpose()?;
 
     Ok((
         hylla_concept::analogy::EmbedGuard {
@@ -1053,6 +1060,7 @@ fn build_embed_guard(
                 batch: hylla_llm::BatchLimits {
                     max_batch_tokens: batch_bound(tokens.value, &tokens_keys)?,
                     max_batch_items: items,
+                    max_batch_bytes: bytes,
                 },
             },
             counter,
