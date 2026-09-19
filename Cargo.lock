@@ -2741,9 +2741,11 @@ dependencies = [
 name = "hylla-settings"
 version = "0.1.0"
 dependencies = [
+ "bage",
  "camino",
  "focaccia",
  "hylla-config",
+ "hylla-model",
  "libsql",
  "pretty_assertions",
  "serde",

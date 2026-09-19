@@ -129,11 +129,12 @@ pub enum SettingsError {
         artifact: String,
     },
 
-    /// `lsp_get(language)` found no registered server. BYO-ONLY: Hylla ships
-    /// ZERO default LSP configs (UNIT L1, DL-60 fork 7), so an absent language
-    /// is a hard, typed miss carrying the exact lookup key — the L2 gate
-    /// branches on this variant to refuse/prompt, NEVER silently substitutes a
-    /// built-in fallback the caller could mistake for a real registration.
+    /// `lsp_get(language)` found no registered server. Hylla ships seeded,
+    /// editable defaults as ordinary rows and no compiled fallback, so an absent
+    /// language — never seeded, or removed by the user — is a hard, typed miss
+    /// carrying the exact lookup key; the gate branches on this variant to
+    /// refuse/prompt, NEVER substitutes a built-in the caller could mistake for
+    /// a real registration.
     #[error("no LSP server registered for language {language:?}")]
     LspNotRegistered {
         /// The language key that had no `lsp_servers` row.

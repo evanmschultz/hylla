@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! TWENTY-ONE versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! TWENTY-TWO versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -33,7 +33,9 @@
 //! shipped default names and columns, v19 `workflow_events.caused_by`, the
 //! recorded cause of each event, v20 `workflow_gates`, the durable continuation
 //! state of a run suspended at a human gate, v21 `workflow_run_replay`, the
-//! seed and definition digest a resume must match). Each
+//! seed and definition digest a resume must match, v22 the declared install
+//! hint and ordered fallback servers on `lsp_servers`, plus `unit_kind_rules`,
+//! the per-language unit/container/graph-only declaration). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -48,7 +50,7 @@ use serde_json::Value as JsonValue;
 use crate::{SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 21;
+pub const SCHEMA_VERSION: i64 = 22;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -779,6 +781,44 @@ CREATE TABLE IF NOT EXISTS workflow_run_replay (
 );
 "#;
 
+/// The first v22 column: `lsp_servers.install_hint`, the declared command a user
+/// runs to install the primary server, so a missing server's error can say how
+/// to fix it. NULLABLE: a row registered without one declares no hint, and
+/// inventing one would be a false instruction.
+///
+/// `ALTER ADD COLUMN` is not self-idempotent, so [`migrate`] guards each v22
+/// column with a [`column_exists`] probe. FROZEN once shipped.
+const DDL_V22_INSTALL_HINT: &str = r#"
+ALTER TABLE lsp_servers ADD COLUMN install_hint TEXT CHECK (install_hint IS NULL OR length(install_hint) > 0);
+"#;
+
+/// The second v22 column: `lsp_servers.fallbacks`, the ORDERED candidates tried
+/// after the primary `command`, each `{command, args, install_hint}`. A JSON
+/// array because order is the declaration; `'[]'` = no fallback.
+const DDL_V22_FALLBACKS: &str = r#"
+ALTER TABLE lsp_servers ADD COLUMN fallbacks TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(fallbacks));
+"#;
+
+/// The v22 table: `unit_kind_rules`, the per-language declaration of which
+/// parser node kinds are embedded units, summary-only containers, or graph-only.
+///
+/// `(language, kind)` is the PK, so one kind carries exactly one class. `class`
+/// enumerates the three classes the ingest model itself defines — not a user
+/// vocabulary — so a `CHECK` is the honest shape; languages and kinds stay
+/// opaque. Rows are shipped by the explicit seed, never here, so a user's
+/// removal of a row is not undone by a replayed step. Additive and
+/// self-idempotent. FROZEN once shipped.
+const DDL_V22_UNIT_RULES: &str = r#"
+CREATE TABLE IF NOT EXISTS unit_kind_rules (
+    language   TEXT NOT NULL CHECK(length(language) > 0),
+    kind       TEXT NOT NULL CHECK(length(kind) > 0),
+    class      TEXT NOT NULL CHECK(class IN ('unit', 'container', 'graph_only')),
+    updated_at TEXT NOT NULL,
+    uuid       TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6)))),
+    PRIMARY KEY (language, kind)
+);
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -1363,7 +1403,22 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(DDL_V21).await?;
         }
-        // Unreachable while SCHEMA_VERSION == 21: every gap has a step above.
+        21 => {
+            // TABLE guard as on the `15` arm: a file that reached this step
+            // without a registry has no row that could lack a hint. Each column
+            // then probes its OWN presence, as on the `5` arm, so a file left
+            // with one of the two applied re-runs only the missing half.
+            if table_exists(tx, "lsp_servers").await? {
+                if !column_exists(tx, "lsp_servers", "install_hint").await? {
+                    tx.execute_batch(DDL_V22_INSTALL_HINT).await?;
+                }
+                if !column_exists(tx, "lsp_servers", "fallbacks").await? {
+                    tx.execute_batch(DDL_V22_FALLBACKS).await?;
+                }
+            }
+            tx.execute_batch(DDL_V22_UNIT_RULES).await?;
+        }
+        // Unreachable while SCHEMA_VERSION == 22: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
@@ -3946,6 +4001,50 @@ mod tests {
         apply_step(&tx, 18).await.expect("replayed v19 step");
         tx.commit().await.expect("commit");
         assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
+    }
+
+    /// THE ORACLE for the v22 step: a registration written before the step
+    /// survives it as a one-candidate declaration with NO invented hint, the
+    /// rule table exists, and the step replays cleanly.
+    #[tokio::test]
+    async fn v22_carries_a_legacy_registration_without_inventing_a_hint() {
+        let db = crate::SettingsDb::open_in_memory().await.expect("open");
+        db.lsp_set(&crate::LspServer {
+            language: "rust".into(),
+            command: "ra-fork".into(),
+            args: vec!["-v".into()],
+            root_markers: None,
+        })
+        .await
+        .expect("set");
+        db.conn()
+            .execute_batch(
+                "ALTER TABLE lsp_servers DROP COLUMN install_hint; \
+                 ALTER TABLE lsp_servers DROP COLUMN fallbacks; \
+                 DROP TABLE unit_kind_rules; \
+                 PRAGMA user_version = 21",
+            )
+            .await
+            .expect("rewind to a v21 shape");
+
+        migrate(db.conn()).await.expect("migrate 21 -> 22");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        assert!(table_present(db.conn(), "unit_kind_rules").await);
+        let decl = db.lsp_declaration("rust").await.expect("decl");
+        assert_eq!(
+            decl.candidates(),
+            [crate::LspCandidate {
+                command: "ra-fork".into(),
+                args: vec!["-v".into()],
+                install_hint: None,
+            }]
+        );
+
+        let tx = begin_migration_tx(db.conn())
+            .await
+            .expect("step transaction");
+        apply_step(&tx, 21).await.expect("replayed v22 step");
+        tx.commit().await.expect("commit");
     }
 
     fn poisoned_stamp(version: i64) -> String {
