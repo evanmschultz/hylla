@@ -3,7 +3,12 @@ import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import { createRequire } from "node:module";
 import path from "path";
-import { defineConfig, type PluginOption, type UserConfig } from "vite";
+import {
+  defineConfig,
+  type Plugin,
+  type PluginOption,
+  type UserConfig,
+} from "vite";
 import Inspect from "vite-plugin-inspect";
 import { configDefaults } from "vitest/config";
 
@@ -22,6 +27,41 @@ const analyze = process.env.ANALYZE === "true";
 // `pnpm dev` from paying its transform-tracking overhead on every run.
 const inspectGraph = process.env.INSPECT === "true";
 
+const MOBILE_IPC_SHIM = path.resolve(__dirname, "src/mobile/ipc/core.ts");
+const TAURI_CORE = /[\\/]@tauri-apps[\\/]api[\\/]core\.js$/;
+const CORE_SPECIFIER = /^@tauri-apps\/api\/core(\.js)?$|(^|\/)core\.js$/;
+
+// Pre-bundled deps never pass through resolveId, so on the phone every Tauri
+// package must load as source or its `./core.js` escapes the redirect.
+const TAURI_PACKAGES = Object.keys(
+  (require("./package.json") as { dependencies: Record<string, string> })
+    .dependencies,
+).filter((name) => name.startsWith("@tauri-apps/"));
+
+/**
+ * The iOS runtime makes `__TAURI_INTERNALS__.invoke` non-writable, so the phone
+ * routes IPC by swapping the module instead: every resolution landing on the
+ * real `@tauri-apps/api/core` — bare, or the package's own relative imports —
+ * goes to the shim, except the shim's own import of the real module.
+ */
+function mobileIpcRedirect(): Plugin {
+  return {
+    name: "hylla:mobile-ipc-redirect",
+    enforce: "pre",
+    async resolveId(source, importer, options) {
+      if (!importer || !CORE_SPECIFIER.test(source)) return null;
+      if (path.resolve(importer.split("?")[0]) === MOBILE_IPC_SHIM) return null;
+      const real = await this.resolve(source, importer, {
+        ...options,
+        skipSelf: true,
+      });
+      return real && TAURI_CORE.test(real.id.split("?")[0])
+        ? MOBILE_IPC_SHIM
+        : null;
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
   test: {
@@ -33,6 +73,7 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
     }),
     react(),
     tailwindcss(),
+    ...(mode === "mobile" ? [mobileIpcRedirect()] : []),
     // Module-graph inspector at /__inspect (who-imports-what, per-plugin
     // transforms). Opt-in via `pnpm dev:inspect`, never in a production build.
     ...(mode === "development" && inspectGraph
@@ -50,6 +91,7 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
         ]
       : []),
   ],
+  ...(mode === "mobile" ? { optimizeDeps: { exclude: TAURI_PACKAGES } } : {}),
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
