@@ -333,6 +333,26 @@ pub enum SettingsError {
         primary_code: i32,
     },
 
+    /// Opening `settings.db` met SQLite's busy/locked family on every attempt of
+    /// the DECLARED open budget ([`crate::OpenLockBudget`], resolved from the
+    /// `storage.write.*` declaration). Another connection — the CLI, the desktop
+    /// app, the MCP server, a devserver — held the database lock throughout.
+    /// Distinct from [`SettingsError::LockRetryExhausted`] because the budget
+    /// spent is the operator's declaration, not the per-statement cap, and the
+    /// operator must be told which knob bounded the wait.
+    #[error(
+        "settings.db open stayed locked by another connection (SQLite code {primary_code}) \
+         through the declared storage.write budget: {attempts} attempts, {waited_ms} ms of backoff"
+    )]
+    OpenLockContended {
+        /// Attempts actually spent — the declared `storage.write.max_attempts`.
+        attempts: u32,
+        /// Total backoff slept between attempts, in ms.
+        waited_ms: u64,
+        /// Masked primary result code of the last refusal: 5 or 6.
+        primary_code: i32,
+    },
+
     /// An underlying libsql driver failure (SQL, IO, or a `CHECK`/constraint
     /// violation — e.g. `json_valid` rejecting a malformed `definition`).
     #[error("settings.db backend error: {0}")]

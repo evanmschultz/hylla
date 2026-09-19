@@ -9,7 +9,6 @@ use anyhow::Context;
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::Args;
 use hylla_model::{ArtifactRef, EdgeQuery, NodeId, Scope, SnapshotPredicate};
-use hylla_settings::SettingsDb;
 use hylla_skill::{GraphSource, ScopeRegistry, SkillDef, run_skill};
 use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
 use serde::Serialize;
@@ -320,9 +319,7 @@ pub async fn install(
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create parent directory for settings db {settings_db}"))?;
     }
-    let db = SettingsDb::open(&settings_db)
-        .await
-        .with_context(|| format!("open settings db at {settings_db}"))?;
+    let db = common::open_settings_at(&common::build_cascade(config_path)?, &settings_db).await?;
     db.skills_set(ONBOARDING_SKILL_NAME, &content)
         .await
         .context("persist onboarding usage skill to settings.db")?;
@@ -394,6 +391,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use hylla_settings::SettingsDb;
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/cli-skill-fixture", "main").unwrap()

@@ -29,7 +29,7 @@ use hylla_config::{
     resolve_weights_config,
 };
 use hylla_mcp::{CommitIdentity, TrustGate};
-use hylla_settings::SettingsDb;
+use hylla_settings::{OpenLockBudget, SettingsDb};
 use hylla_storage::Storage;
 use hylla_storage_libsql::LibsqlStorage;
 
@@ -121,6 +121,25 @@ pub fn resolve_write_contention(
         declared.max_backoff_ms.value,
     )
     .context("build the declared storage.write contention policy")
+}
+
+/// Opens the `settings.db` at `path` under the `storage.write.*` budget
+/// `cascade` declares: the desktop app, `hylla serve` and a devserver may hold
+/// the same file mid-write, and a CLI command meeting that is contention, not a
+/// fault.
+///
+/// # Errors
+/// The typed `hylla-config` refusal naming the key, or the open's failure —
+/// [`hylla_settings::SettingsError::OpenLockContended`] when the lock outlasts
+/// the budget.
+pub async fn open_settings_at(cascade: &Cascade, path: &Utf8Path) -> anyhow::Result<SettingsDb> {
+    let declared = resolve_storage_write_contention(cascade)
+        .context("resolve the storage.write contention declaration")?;
+    let budget = OpenLockBudget::from_declared(&declared)
+        .context("build the declared settings.db open budget")?;
+    SettingsDb::open_with_lock_budget(path, budget)
+        .await
+        .with_context(|| format!("open settings db at {path}"))
 }
 
 /// The two PER-INVOCATION operator layers, most specific in every cascade this
@@ -215,9 +234,7 @@ async fn compose_with_settings(
     let path = &dirs.settings_db.path;
 
     let settings_layer = if path.is_file() {
-        let db = SettingsDb::open(path)
-            .await
-            .with_context(|| format!("open settings db at {path}"))?;
+        let db = open_settings_at(&bootstrap, path).await?;
         settings_model_layer(&db).await?
     } else {
         Layer::default()
@@ -293,7 +310,8 @@ pub fn resolve_commit_identity(
 /// drift under WAL and waste an fd. Every caller routes through this so the
 /// parent-create + resolved-location logic can never fork.
 pub async fn open_settings_db(config_path: Option<&Utf8Path>) -> anyhow::Result<SettingsDb> {
-    let dirs = resolve_dirs(config_path)?;
+    let cascade = build_cascade(config_path)?;
+    let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
     let path = &dirs.settings_db.path;
     if let Some(parent) = path.parent()
         && !parent.as_str().is_empty()
@@ -301,9 +319,7 @@ pub async fn open_settings_db(config_path: Option<&Utf8Path>) -> anyhow::Result<
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create parent directory for settings db {path}"))?;
     }
-    let db = SettingsDb::open(path)
-        .await
-        .with_context(|| format!("open settings db at {path}"))?;
+    let db = open_settings_at(&cascade, path).await?;
     // Seeded here, not per command: every CLI path that reads unit rules or
     // server declarations opens through this function, so a fresh data dir can
     // never be read empty. Insert-if-absent, so a user's edit survives.

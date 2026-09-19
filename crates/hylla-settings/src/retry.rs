@@ -18,8 +18,9 @@
 //! budgeted fn may be absent from it, and a bare-execute fn is invisible to it,
 //! so a missing row is a reviewer's job, never a failing one.
 
-use std::{future::Future, time::Duration};
+use std::{future::Future, num::NonZeroU32, time::Duration};
 
+use hylla_config::{ConfigError, StorageWriteContention, storage_write::MAX_ATTEMPTS_KEY};
 use libsql::{Connection, Transaction, TransactionBehavior};
 
 use crate::SettingsError;
@@ -303,6 +304,124 @@ where
         }
     }
     unreachable!("the bounded lock-retry loop always returns")
+}
+
+/// The DECLARED budget a whole `settings.db` open spends on a rival's lock.
+///
+/// Separate from [`LOCK_RETRY_MAX_ATTEMPTS`] because an open is not one
+/// statement: it is a pragma preamble, a version read and every pending
+/// migration step, and the whole sequence is re-run fresh. The per-statement cap
+/// still binds each attempt; this bounds how many attempts a process opening a
+/// file another process is writing gets before it fails loud. Every number comes
+/// from the operator's `storage.write.*` declaration — the same policy `work.db`
+/// and the corpus answer to, because the same rival processes hold all three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenLockBudget {
+    max_attempts: NonZeroU32,
+    base_backoff: Duration,
+    max_backoff: Duration,
+}
+
+impl OpenLockBudget {
+    /// Sleep before attempt `n + 1` is `base_backoff * 2^(n - 1)`, never above
+    /// `max_backoff`.
+    #[must_use]
+    pub fn new(max_attempts: NonZeroU32, base_backoff: Duration, max_backoff: Duration) -> Self {
+        Self {
+            max_attempts,
+            base_backoff,
+            max_backoff,
+        }
+    }
+
+    /// The budget the resolved `storage.write.*` declaration names.
+    ///
+    /// # Errors
+    /// [`ConfigError::InvalidCap`] naming `storage.write.max_attempts` for zero
+    /// attempts — reachable only through a hand-built value, since the resolver
+    /// already refuses it; a zero-attempt open would fail without ever trying.
+    pub fn from_declared(declared: &StorageWriteContention) -> Result<Self, ConfigError> {
+        let max_attempts = NonZeroU32::new(declared.max_attempts.value).ok_or_else(|| {
+            ConfigError::InvalidCap {
+                key: MAX_ATTEMPTS_KEY.to_owned(),
+                value: i64::from(declared.max_attempts.value),
+            }
+        })?;
+        Ok(Self::new(
+            max_attempts,
+            Duration::from_millis(declared.base_backoff_ms.value),
+            Duration::from_millis(declared.max_backoff_ms.value),
+        ))
+    }
+
+    /// Attempts, the first included.
+    #[must_use]
+    pub fn max_attempts(&self) -> NonZeroU32 {
+        self.max_attempts
+    }
+
+    fn backoff_after(&self, attempt: u32) -> Duration {
+        let doublings = attempt.saturating_sub(1).min(31);
+        self.base_backoff
+            .checked_mul(1_u32 << doublings)
+            .map_or(self.max_backoff, |d| d.min(self.max_backoff))
+    }
+}
+
+/// The busy/locked primary code behind an open failure, or `None` for anything
+/// a fresh attempt cannot clear.
+///
+/// Two shapes carry contention out of an open: a raw refusal from a statement
+/// outside the per-statement cap (the pragma preamble and version read), and
+/// the per-statement cap itself exhausted inside a migration step.
+fn open_lock_code(error: &SettingsError) -> Option<i32> {
+    match error {
+        SettingsError::Backend(driver @ libsql::Error::SqliteFailure(code, _))
+            if is_retryable_lock(driver) =>
+        {
+            Some(code & 0xff)
+        }
+        SettingsError::LockRetryExhausted { primary_code, .. } => Some(*primary_code),
+        _ => None,
+    }
+}
+
+/// Runs `open` fresh until it succeeds, fails on anything but contention, or
+/// spends `budget`.
+///
+/// Re-running an open whole is sound: every migration step commits with its own
+/// version stamp or rolls back, so a refused attempt leaves the file at a step
+/// boundary the next attempt resumes from.
+pub(crate) async fn open_with_lock_budget<T, Open, OpenFuture>(
+    budget: &OpenLockBudget,
+    mut open: Open,
+) -> Result<T, SettingsError>
+where
+    Open: FnMut() -> OpenFuture,
+    OpenFuture: Future<Output = Result<T, SettingsError>>,
+{
+    let mut waited = Duration::ZERO;
+    let cap = budget.max_attempts.get();
+    for attempt in 1..=cap {
+        let error = match open().await {
+            Ok(opened) => return Ok(opened),
+            Err(error) => error,
+        };
+        let Some(primary_code) = open_lock_code(&error) else {
+            return Err(error);
+        };
+        if attempt == cap {
+            return Err(SettingsError::OpenLockContended {
+                attempts: attempt,
+                waited_ms: u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+                primary_code,
+            });
+        }
+        let pause = budget.backoff_after(attempt);
+        tokio::time::sleep(pause).await;
+        waited = waited.saturating_add(pause);
+    }
+    unreachable!("NonZeroU32 guarantees at least one attempt, and the last one returns")
 }
 
 /// The shared second-connection contention rig.
@@ -653,6 +772,133 @@ mod tests {
             Err(other) => panic!("expected LockRetryExhausted, got {other:?}"),
             Ok(_) => panic!("expected LockRetryExhausted, got a migrated db out of a locked file"),
         }
+    }
+
+    /// A current-schema `settings.db` plus a RAW second connection holding its
+    /// EXCLUSIVE lock — a write transaction in its commit phase, the state a
+    /// rival process is in when an open's version read is refused. `RESERVED`
+    /// would not do: a current file's open only reads, and a reserved writer
+    /// still admits readers.
+    async fn current_file_with_exclusive_holder()
+    -> (tempfile::TempDir, Utf8PathBuf, libsql::Connection) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        drop(
+            SettingsDb::open(&path)
+                .await
+                .expect("migrate the file current"),
+        );
+        let holder = libsql::Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build holder")
+            .connect()
+            .expect("connect holder");
+        holder
+            .execute_batch("BEGIN EXCLUSIVE")
+            .await
+            .expect("take the exclusive lock");
+        (dir, path, holder)
+    }
+
+    fn budget(attempts: u32, base_ms: u64, max_ms: u64) -> super::OpenLockBudget {
+        super::OpenLockBudget::new(
+            std::num::NonZeroU32::new(attempts).expect("nonzero"),
+            Duration::from_millis(base_ms),
+            Duration::from_millis(max_ms),
+        )
+    }
+
+    /// A second process opening a `settings.db` another holds mid-write must
+    /// WAIT for the lock inside its declared budget, not die at open — the CLI,
+    /// the desktop app and the MCP server all share the file. The handle is
+    /// USED afterwards, and the elapsed time proves the lock was really met.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn open_waits_out_a_held_lock_released_inside_the_declared_budget() {
+        let (_dir, path, holder) = current_file_with_exclusive_holder().await;
+        let hold = Duration::from_millis(200);
+        let started = std::time::Instant::now();
+
+        let (opened, released) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                SettingsDb::open_with_lock_budget(&path, budget(40, 5, 25)),
+                async {
+                    tokio::time::sleep(hold).await;
+                    holder.execute_batch("COMMIT").await
+                }
+            )
+        })
+        .await
+        .expect("the contended open must not hang");
+        released.expect("release the exclusive lock");
+        let db = opened.expect("a lock released inside the budget must open");
+
+        assert!(
+            started.elapsed() >= hold,
+            "the open finished before the lock was released, so it never met it"
+        );
+        db.setting_set("k", &json!(1))
+            .await
+            .expect("the opened handle writes");
+    }
+
+    /// The same held lock NEVER released: the open fails loud with the typed
+    /// variant naming the lock family and the declared budget it spent, never
+    /// `Backend` — which reads as a corrupt file — and never a hang.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn open_fails_loud_naming_the_lock_and_budget_when_the_lock_outlasts_it() {
+        let (_dir, path, _holder) = current_file_with_exclusive_holder().await;
+
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(10),
+            SettingsDb::open_with_lock_budget(&path, budget(3, 5, 10)),
+        )
+        .await
+        .expect("the contended open must not hang");
+
+        let error = match outcome {
+            Err(error) => error,
+            Ok(_) => panic!("expected OpenLockContended, got an open db out of a locked file"),
+        };
+        match &error {
+            SettingsError::OpenLockContended {
+                attempts,
+                waited_ms,
+                primary_code,
+            } => {
+                assert_eq!(*attempts, 3, "the declared attempt count");
+                assert_eq!(*waited_ms, 5 + 10, "the declared backoff actually slept");
+                assert!(
+                    matches!(primary_code, 5 | 6),
+                    "busy/locked, got {primary_code}"
+                );
+            }
+            other => panic!("expected OpenLockContended, got {other:?}"),
+        }
+        let shown = error.to_string();
+        for needle in ["locked", "storage.write", "3 attempts", "15 ms"] {
+            assert!(shown.contains(needle), "{needle:?} missing from {shown:?}");
+        }
+    }
+
+    /// Contention alone is retried: a failure a fresh open cannot clear —
+    /// here a file newer than this build — surfaces on the FIRST attempt.
+    #[tokio::test]
+    async fn open_budget_never_retries_a_non_lock_failure() {
+        let calls = std::cell::Cell::new(0_u32);
+        let outcome = super::open_with_lock_budget(&budget(5, 0, 0), || {
+            calls.set(calls.get() + 1);
+            std::future::ready(Err::<(), _>(SettingsError::UnsupportedSchemaVersion {
+                found: 999,
+                supported: crate::SCHEMA_VERSION,
+            }))
+        })
+        .await;
+        assert!(
+            matches!(outcome, Err(SettingsError::UnsupportedSchemaVersion { .. })),
+            "got {outcome:?}"
+        );
+        assert_eq!(calls.get(), 1);
     }
 
     /// SQLite's busy code, the retryable family's representative.

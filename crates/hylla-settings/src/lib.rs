@@ -61,6 +61,7 @@ pub use migrate::SCHEMA_VERSION;
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
 pub use prompt_group::{PromptGroup, PromptGroupError, ReferencingTemplate};
+pub use retry::OpenLockBudget;
 pub use routes::AgentRouteRow;
 pub use session::SessionBind;
 pub use settings::SettingEntry;
@@ -129,6 +130,35 @@ impl SettingsDb {
             .await?;
         let conn = db.connect()?;
         migrate::migrate(&conn).await?;
+        Ok(Self { conn })
+    }
+
+    /// [`SettingsDb::open`] for a file another process may hold: the whole open
+    /// — pragma preamble, version read, pending migrations — is re-run while a
+    /// rival's busy/locked refusal persists, within the DECLARED `budget`.
+    ///
+    /// The production door. The CLI, the desktop app, the MCP server and the
+    /// devserver all open one `settings.db`, so a second process meeting a
+    /// first one's write is ordinary, not a fault.
+    ///
+    /// # Errors
+    /// [`SettingsError::OpenLockContended`] naming the budget spent when the
+    /// lock outlasts it; any other failure unretried, as [`SettingsDb::open`].
+    pub async fn open_with_lock_budget(
+        path: impl AsRef<Utf8Path>,
+        budget: OpenLockBudget,
+    ) -> Result<Self, SettingsError> {
+        let db = Builder::new_local(path.as_ref().as_std_path())
+            .build()
+            .await?;
+        // A fresh connection per attempt: a refused attempt's connection may
+        // still carry the step transaction its failure rolled back.
+        let conn = retry::open_with_lock_budget(&budget, || async {
+            let conn = db.connect()?;
+            migrate::migrate(&conn).await?;
+            Ok(conn)
+        })
+        .await?;
         Ok(Self { conn })
     }
 
