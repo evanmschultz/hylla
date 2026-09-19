@@ -1,6 +1,6 @@
 //! Query set (`qid<TAB>text`) and TREC qrels (`qid iter docid rel`) parsing.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::BenchError;
@@ -80,7 +80,7 @@ pub(crate) fn parse_qrels(path: &Path, text: &str) -> Result<Qrels, BenchError> 
 pub(crate) fn cross_check(
     queries: &[Query],
     qrels: &Qrels,
-    doc_ids: &BTreeMap<String, Vec<u8>>,
+    is_doc: impl Fn(&str) -> bool,
 ) -> Result<(), BenchError> {
     let qids: HashSet<&str> = queries.iter().map(|q| q.id.as_str()).collect();
     for (qid, judged) in qrels {
@@ -88,7 +88,7 @@ pub(crate) fn cross_check(
             return Err(BenchError::QrelsUnknownQuery(qid.clone()));
         }
         for doc in judged.keys() {
-            if !doc_ids.contains_key(doc) {
+            if !is_doc(doc) {
                 return Err(BenchError::QrelsUnknownDoc {
                     qid: qid.clone(),
                     doc: doc.clone(),

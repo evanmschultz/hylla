@@ -9,6 +9,7 @@
 //! directory behind.
 
 mod declaration;
+pub mod headtohead;
 mod judgments;
 mod metrics;
 mod provenance;
@@ -256,7 +257,7 @@ pub fn run(declaration: &Path, run_dir: &Path, repo: &Path) -> Result<RunRecord,
     let qrels_path = resolve(base, &decl.qrels);
     let qrels_text = read_text(&qrels_path)?;
     let qrels = judgments::parse_qrels(&qrels_path, &qrels_text)?;
-    judgments::cross_check(&queries, &qrels, &docs)?;
+    judgments::cross_check(&queries, &qrels, |d| docs.contains_key(d))?;
 
     if run_dir.exists() {
         return Err(BenchError::RunDirExists(run_dir.to_path_buf()));
