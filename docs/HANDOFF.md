@@ -2,7 +2,8 @@
 
 > **THIS FILE HOLDS ONLY WHAT NOTHING ELSE HOLDS.** State that is derivable lives where it is derived:
 > what exists and what calls what → `graphify query` then read the bytes (HYLLA.md §7) · what is
-> planned, in flight or graded → the cascade records under `docs/cascades/` · what landed → `git log`.
+> planned or in flight → §0-START below (work runs as Claude Code workflows, DL-348 items 17-18) ·
+> follow-ups → `docs/evidence/FOLLOWUPS_2026-09-18.md` · what landed → `git log`.
 > Ratified intent resolves by DL NUMBER in `docs/MVP_DECISIONS_LOG.md`; normative detail is `SPEC.md`;
 > process is `docs/CASCADE_METHODOLOGY.md`; execution authority is `HYLLA.md`.
 >
@@ -12,195 +13,177 @@
 
 ## 0-START — READ FIRST
 
-### What this session established, that no record carries
+Derived at `4fc8d3ef` (adds `cargo xtask install-hooks` that keeps existing hooks, `doctor`, `setup`). Re-derive before acting: commits with `git show`, foundation state with
+`cargo xtask foundation`, rulings by DL number. Rulings governing this section: DL-348 (founding ingest
+model, phone is Hylla, work moves onto Hylla's kanban), DL-349 (phone is the full app, encrypted link,
+harness-based AI), DL-350 (scratch reclaims itself, link hardening, Face ID, QR pairing, no phone chrome
+on the desktop). Model policy: HYLLA §5 only.
 
-**THE CASCADE TOOLING HAD THREE DEFECTS THAT MANUFACTURED FALSE STATE.** All three are fixed with
-firing tests, but anything you read from before 2026-09-10 may carry their effects:
+### 1. How work runs
 
-1. **`supersede` rewrote history.** It repointed the `blocked_by` of nodes that were already
-   `complete` onto a successor created later. Five droplets in cascade 38 that finished on 09-08/09-09
-   behind a COMPLETE seal were made to look like a DL-212 barrier breach by a seal supersession on
-   09-10. Both an orchestrator and a proof lens believed the tree over the timestamps. It also
-   repointed QA twins off their own targets, closing a three-node cycle. **A terminal node's blocker
-   chain is history, not scheduling** — that is the rule both fixes encode.
-2. **`check_nodes.py` was unrunnable on large cascades** — 716,044 `scandir` calls in one
-   un-memoized bare-basename walk, 130s on cascade 44, past the 120s ceiling a lens gave it. A gate
-   that does not finish is a SILENT SKIP. Now ~4-24s.
-3. **`brief.py` rendered the LENS's read-only clause to PLANNERS**, citing methodology §4.6 for a
-   rule §4.6 does not state. §4.6 forbids a planner authoring its own QA NODES and nothing more. This
-   is why planners returned prose and the orchestrator retyped it — an ungraded transcription layer
-   in the opposite direction from the one `brief.py` exists to prevent.
+- **Claude Code workflows, not `supervise.py` cascades** (DL-348 item 17). `docs/cascades/` records
+  are not the tracker. Target tracker = Hylla's own kanban over MCP (DL-348 item 18) — built, not yet
+  driving the process.
+- **Lanes = `.claude/skills/cascade/worktrees.py`**, never the workflow tool's built-in worktree
+  isolation. `create` → locked worktree `<bare root>/lanes/cas-wt-<job>` on `cas/<job>`, from a SHA,
+  `--no-track`; merges read `merge(<scope>): <job> lane`. `remove` deletes the worktree, its lane build
+  dirs, then `branch -d` (refuses unmerged work). `stale [--delete] [--delete-remote]` reports, and
+  only on request deletes, branches and worktrees PROVEN merged, local and remote (`0b1b3759`,
+  `c5c7cc6e`).
+- **Build scratch lives under ONE declared scratch root** (DL-350 item 1, `3887df14`):
+  `CASCADE_SCRATCH_ROOT` in the launching environment, valid only after `reap.py init-root <path>`
+  writes its marker; `reap.py root` prints it, undeclared refuses naming it. Standing gate dirs
+  (`hylla-gate`, `hylla-gate-tauri`, `hylla-gate-mobile`) and lane dirs `hylla-gate-lane-<job>[-tauri]`
+  sit inside it. Where that root is on a given machine is local setup, never tracked docs.
+- **Scratch reclaims itself** (`6b439cc7`): `reap.py sweep` deletes lane build dirs whose worktree is
+  gone, review scratch of units not in the live registry, and prefixed scratch idle past the declared
+  `CASCADE_REAP_IDLE_HOURS` with nothing open inside; an undecidable case keeps the path; standing gate
+  dirs are never deleted. The lane guard sweeps before it refuses on `CASCADE_MIN_FREE_GIB` (launch
+  env, no default).
+- **Gates.** Pre-push = HYLLA §2.1 incl. `step foundation`. Hosted CI and its local mirror
+  (`cargo xtask ci-job <job|all|changed>`, pre-push hook): HYLLA §2.1, `CONTRIBUTING.md`.
+- **Foundation verdict** = final line `foundation: N test(s), K known red, G green — matches
+  KNOWN_RED.txt` + exit 0; the nextest `error: test run failed` above it is expected. Needs the declared
+  language servers on PATH. At `b8c5a592`: **41 tests, 26 known red, 15 green, matches, exit 0.**
+  Green since `03affbfd`: U7 never-ready refusal `58e9bbe9`, U20 pairing `8cb8757d`, U16
+  statement-node-has-no-vector `fce2c947`. `crates/hylla-foundation/KNOWN_RED.txt` only shrinks
+  (DL-348 item 10).
 
-**PLANNERS CREATE THEIR OWN RECORDS; THE ORCHESTRATOR NEVER TRANSCRIBES.** Twins now mint inside
-`node.py create`, so a node and its two lenses are created by one call or by none. `node.py` must be
-invoked by ABSOLUTE PATH — the relative spelling is refused by the gate, and a planner that hits that
-denial reads it as "planners may not write records" and hands back an unapplied repair.
+### 2. Landed since `03affbfd` (commit = where the proof lives; `merge(<scope>)` = its lane)
 
-**MODEL POLICY lives in HYLLA.md §5 and nowhere else** (DL-318, DL-329–DL-333). Read the role
-table there before any dispatch.
+- **Ingest foundation** (`INGEST_FOUNDATION_PLAN_2026-09-18.md`). U-DOC: HYLLA/SPEC/plan aligned to
+  DL-348, gated by `xtask doc-foundation` `dce2e9a9`. U7: LSP sessions with declared bounds, a
+  never-ready server refuses `58e9bbe9`. U20: tier-2 pairing scopes by the declared enclosing unit
+  `8cb8757d`. IN-TXT: text embeds follow declared unit rules, named nodes, reject stops before spend
+  `a2df9fef` `fce2c947`. MD-4: the embedder test hatch requires a deadline `dcb2a852` `3a8df67e`.
+  CAS-DRIFT: `StorageError::CasDrift` carries a typed `CasDriftCause` `e97f233a`. Storage/LLM: exact
+  mode builds no ANN index, ANN parameters declared `a6ece2ad`; vector hits carry kind, name, veracity
+  `0eba7517`; embedding batches honour a declared byte limit `c6e390ff`; every outbound model client
+  carries the declared timeouts `2b3d3095`. Bench: graphify head-to-head harness + scored key + graphify
+  baseline run `a89de816` `fea73d05`; CoIR/BEIR baselines, exact and approximate sweeps `d524eefb`.
+  Known-red reasons corrected `86d81274`; `doc-counts` reads the current crate table `9e51d43e`.
+- **Link hardening + Face ID + QR** (DL-350 items 2, 4, 5). Phone takes link limits from the desktop,
+  pins after admission `b10ebd72`; independent Noise implementation for a differential test `df0fa7d8`;
+  mac1, handshake caps, padded records, paced input and output `6368596e`. Face ID lock over a
+  keychain-protected device key `9d909f8a` `c4b3091f`. QR: dependencies `de76b6c1`, desktop pairing
+  panel shows a QR `d359bab7`, phone scans it `d2854c4f`.
+- **Phone/desktop UI.** Phone chrome follows the mobile build, never window width `9fe8d05b`; phone
+  editor saves, shows unsaved state, stops zooming `8232c6f1`; dead sigma stack and duplicate
+  CodeMirror core dropped, size rebaselined `add33959`.
+- **TypeScript 7:** `tsc --lsp --stdio` is the seeded TS/JS/TSX server, TS 7 across app and mobile, CI
+  language servers in `.github/actions/language-servers` `70141151`.
+- **CI-local:** every hosted job is a `cargo xtask ci-job <job>` entry point, workflow drift check,
+  case-collision guard, pre-push hook on a clean checkout, Linux jobs through `act` `1954f7a4`
+  `177f9cb6` `ee268703`.
+- **Deps:** bage `v0.9.0` `23d4b08c`, `v0.9.1` `b41f4731` (public `did_open`, `implementation`,
+  `prepare_type_hierarchy`); rustls 0.23.45 for RUSTSEC-2026-0285 `ef6e8829`.
+- **Cleanup tooling:** `reap.py sweep` `6b439cc7`; `worktrees.py stale` local + remote `0b1b3759`
+  `c5c7cc6e`; declared scratch root `3887df14`.
 
-**RECONCILE BEFORE ANY BUILDER WAVE.** Seven droplets dispatched in one session came back "already
-built at HEAD". The deciding instrument is `git log -S '<symbol the acceptance requires>' -- <path>`,
-not `reconcile.py`, which flags scope-touching commits and says so in its own docstring.
+### 3. Landed before `03affbfd` (proof anchors)
 
-### STOP BEFORE YOU RESTART WORK — this is an instruction, not advice
+- **Kanban over MCP.** `work.db` work graph through the storage trait `7b8a37ad`; declared lock wait +
+  guarded node-with-edges create `4a3e8e13` `133b0cd2`; lost create race = typed drift `9fdd4748`; runs
+  project as moving cards `6557c3d6`, CLI runs + guarded revise `6bd0b3f8`; event causality recorded and
+  queryable `23bcecec`; declared gate suspends durably until answered/expired `f6c17fd8`; resume by id
+  via recorded child admission `634b2320`; MCP card tools `e90f1ab0`; orchestrator runs/resumes gated
+  workflows over MCP `902e5e3b`; per-agent lagom policy pins card + agent id `b34911b8`;
+  plan-build-review process + prompts as editable definitions `07310c6d`; board reads cards + declared
+  columns `56ce7f4d`; open/answer a card `8bc0f625`; answer resumes the run, fresh installs get the
+  shipped workflow `5862c2fb`; e2e kanban spec seeds real runs `9480280e`; reads never see another
+  task's open write `ad4ebade`; test processes never resolve the real data dir `6f81c932`.
+- **Desktop.** Hylla name/icons `135cd3b4`; declared settings file in the data dir `97dc23be`; startup
+  refusal is loud (native dialog, non-zero exit) `0219a4a7` `64e549f7`; settings.db open waits within
+  the declared lock budget `3e5e61be` `78ba83d6` (`40b71b36`); ingest refuses a missing language server
+  with the install hint `4a31f3b6`.
+- **Phone = full app** (`PHONE_FULL_APP_PLAN_2026-09-18.md`). R0 `c4100c25`; U1 `592edd65`; U2
+  `7248eb3f`; P1 `6cea11fa`; U3 `1121bc02` (`b503eff0`); bounded outbound queue `230e91c0`; U7a-d
+  `d0f7fb15` `fd3ad0e7` `de8aa399` `e20d92de` (`eaeb42f4`); P2 `aaead047`; U4 `31324b8b`; U6
+  `63707f71`; U7w `009f2299`; P3 + A1 `15a6a176` `e8d6b3ec`; L1/L3 `f4ecd43c`; U5 + U5b + U8
+  `c70dac44`; L2 `0c22c5a9`; L4 `9859b74d`; iOS app hosts Hylla's UI, URL shell retired `070d06b3`
+  `6612683a`; simulator fixes `8fd92bd1` `2f52be8b` `32136457`.
+- **Encrypted link** (`PHONE_LINK_ENCRYPTION_PLAN_2026-09-18.md`; snow `=0.10.0`, DL-349 item 3). E0
+  `c59219bf` `b87a8fd4` `2885517f` `893223b6`; E1-E4 `58a83f51`; M1 `42c9c5ae`; D1 `b74e1581`; M2
+  `a1389fa2`; D2 `87c45e18`; W1 `2e8f0a28`; D6 `89cf638f`; W2 `2bb2fcdd`; D3/D7/D4/D5 executed proofs
+  `d55283ae`; R1 plaintext retired, phone CSP `connect-src 'self' ipc:` `75815c44`; signed simulator
+  build `ios:build:sim:dev:signed` `99511d7d`.
+- **Ingest foundation** (`INGEST_FOUNDATION_PLAN_2026-09-18.md`). F0a `4aec3e21` (`6471efe0`); F0b
+  `9f72104e`; U1a/U1b as seeded editable definitions `5627fbcb` `5e41d493` `5f41d66b`; U2/U3
+  `68ac3e1d`; U4 + U4r root-relative ids `a7ae8f35`; U5 branch guard `781af68c`; U13 `e154dd66`;
+  U19 exact search default `ba5d1f57`; U19b declared approximate mode `65982173`; U18c FTS5 external
+  content `b675d014`; U15 storage (content + summary vector per node) `db96cd8b`; B1 benchmark harness
+  `6e502a35`.
+- **Lane tooling.** Build-dir reaping, review-copy reaping, disk guard `68cc070d`.
 
-**DO NOT resume dispatching on picking this file up.** The developer's standing requirement: work
-out what is true, then STOP AND DISCUSS WITH HIM before any cascade restarts. The sequence he asked
-for, in order:
+### 4. In flight (lanes: `git worktree list`)
 
-1. **Derive state from the RECORDS and the DOCS, never from prose summaries** — including this file,
-   which is a pointer, not an authority.
-2. **Use AGENTS with graphify to CONFIRM** what the records claim, because a record's own objective is
-   a claim and this session shipped three wrong answers by relaying claims as facts.
-3. **Then talk to the developer** and agree that the plan is right before anything is dispatched.
+- **U7b per-branch LSP sessions → U8 `calls` edges** — lane `fd-u7b` (`98abe051`, wip): sessions keyed
+  by (artifact, branch, checkout root, language), server against a checkout of the declared branch
+  (plan file, per-branch ruling).
+- **U18a ordered span edges** — lane `fd-u18a` (DL-351 item 4).
+- **Enrichment frontier claim/lease and the concept verdict moved onto a harness agent** — lanes
+  `enr-claim`, `g9-verdict`.
+- **B2 benchmark rerun** after the U8 fix lands (lane `fd-b2run`).
+- Concept/model-client timeouts merged `b8c5a592`; lagom's `golang.org/x/text` advisory fix merged
+  upstream.
 
-**WHY THIS IS HERE.** Three times in one session the orchestrator escalated something to the developer
-that was not real — a test-surface "vulnerability" that overstated its own boundary, an authority
-escape that lagom already closes, and a node called STALE that was live. Each came from the same
-habit: repeating a record's or an agent's claim without re-deriving it. A wrong escalation spends the
-developer's attention on a decision that does not exist.
+### 5. Blocked or owed
 
-### CASCADES 00-30 ARE CLOSED (dev-ruled 2026-09-11) — do not revive, cite or re-audit them
+- **Ingest chain after U8:** U9 → U10 → U11 / U14 / U16 / U17 (then U12, U14g, U9c, U18b per the plan
+  table). U9b's upstream half (bage `implementation`, type hierarchy) ships in bage `v0.9.1`.
+- **U6 oracle** (`branch::ingest_reads_declared_branch_objects_not_worktree`) goes green after U7b: the
+  Q3 ruling in `INGEST_FOUNDATION_PLAN_2026-09-18.md` replaces U5's tracked-file-divergence refusal with
+  reading the declared branch's objects.
+- **U15 oracle** stays red until U17 writes summary vectors. **U11b** follows DL-351 item 1 once U10
+  and U11 land.
+  **U4g** takes the Q8 ruling (explicit `repo_path` per leg); its test also dies at a precondition (GDD
+  trust check cannot canonicalize the root-relative `rust/src/shapes.rs`).
+- **Phone device checks** — QR scan and Face ID on a real iPhone need the developer's phone; phone HV
+  and link HV+ (packet capture: no canary, secret or key) and the device probes in
+  `PHONE_TERMINAL_INPUT_RESEARCH_2026-09-18.md` likewise.
+- **B4** (speed/size at matched recall).
+- **TOPOLOGICAL community detection** (HYLLA §7 parity gate) — no owner.
+- **A history cleanup is owed before any public release.**
 
-Every open record in `docs/cascades/00-*` through `30-*` (1,084 records) is `status: failed` with
-`outcome.verdict: "closed-by-developer"` and a `closed.prior_status` stamp. They were planned under a
-cascade process since found contrary to the developer's design; their open and failed nodes reflect
-that process, not missing work, and reviving them risks bringing back superseded premises or redoing
-shipped work. **The developer holds the intent.** A closed node owns nothing. Three RULED obligations
-lost their only record in the closure and need FRESH nodes built from the rulings below, never revived
-from the old records: the `MD-4` short-`Duration` fix, the `EV-CASDRIFT`/`MD-27y` typed-error split,
-and TOPOLOGICAL community detection (HYLLA §7's graphify-parity gate, formerly cascade 16).
-Cascades 31-43 are held by the developer except 37, 38, 39 and 41, which are in triage on the
-developer's ruling recorded on each root (PG, DG-v2, HD, GI); earlier close-or-keep audits:
-`docs/evidence/OLD_CASCADE_AUDIT_G31*_2026-09-11.md`.
+### 6. Open developer questions
 
-### CONCURRENT CASCADES MUST MERGE CLEAN (dev-ruled 2026-09-11) — `docs/CASCADE_METHODOLOGY.md` §2.1b
+- **Q6** language servers execute repo code; a trust binding would narrow DL-250, so it is the
+  developer's alone.
+- Q1 and Q2 are ruled by the developer (DL-351 items 1 and 4); Q3 is superseded by the developer's
+  per-branch ruling; Q4, Q5 and Q7-Q12 are ruled by the orchestrator (plan file). Also open per `FOLLOWUPS_2026-09-18.md`:
+  process fork (A)/(B), safeguards 1 and 3-7, founding requirements M1-M6.
 
-Each cascade builds in its own worktree, which is worthless if the branches conflict at merge. No seal
-passes until `cross_cascade.py` over every live cascade is clean or each overlap is disposed as MERGE
-ORDER, CEDED SEAM or FOLD. **Measured 2026-09-11: the live set carried 1,011 unordered cross-cascade
-same-file droplet pairs and zero within-cascade pairs; 44 and 45 share 21 files, most of
-`hylla-workflow`; `hylla-cli/src/cmd/workflow.rs` and `hylla-runtime/src/lib.rs` are touched by nearly
-every live cascade.** That disposition is owed before any of them seals.
+### 7. Known follow-ups
 
-### Open decisions — the developer's, not the orchestrator's
-
-None of the 2026-09-10 rulings below is re-opened; do not re-open one without a NEW dated ruling
-naming what it supersedes.
-
-### Rulings made this session
-
-- **EV-3m — LAGOM ALREADY SOLVES THIS; it is not an open defect (dev-ruled 2026-09-10).** The
-  orchestrator escalated it twice and framed it wrongly both times — first as a policy debate about
-  reviewing work in progress, then as an unbounded authority escape. **Neither is the situation.**
-  HYLLA §1 already states the boundary: *"the lagom seal plus pinned-argument policy: policies pin
-  branch + snapshot/version bounds as FIXED TOOL ARGS, so agents structurally cannot read OR write
-  other branches. Minting policies right IS the authority model."* The orchestrator and the user stand
-  up a lagom-gated MCP where the agent cannot reach any other view of the graph; with the agent's
-  settings minted correctly the arithmetic escape is not reachable, because the agent never supplies
-  the pin at all. **The developer's point, recorded because it generalises:** this was a failure to
-  look at our own tools and our own stated intent before escalating. Before raising any
-  authority-boundary concern, check what lagom's pinned arguments already make unreachable.
-  *Residual, and it is a policy-minting duty rather than a code defect:* the guarantee holds only
-  where the shipped default policies actually pin the snapshot/branch args. That is worth CONFIRMING
-  against the shipped default declaration — not worth a droplet against `VersionPin`'s parser. The
-  roadmap "look in" capability stays WANTED and is the DECLARED case.
-- **MD-27y / EV-CASDRIFT — DISTINCT ERROR TYPES AND/OR MESSAGE FIELDS ARE REQUIRED (dev-ruled
-  2026-09-10).** One ruling, both nodes, because the verification pass proved they are the same defect
-  family. **The reason is FLEXIBILITY, not tidiness:** the user and the orchestrator must be able to
-  handle each case as they see fit, and **user-defined workflows require multiple distinguishable
-  outcomes** to route on. A single shared error with prose inside collapses cases a declaration needs
-  to tell apart, which is the same shape as compiling policy in. The developer also noted a
-  simplification worth pursuing first: **Hylla should not save or merge unless git does, or unless
-  something explicit does** — tightening that closes part of the gap, though not all of it.
-- **`MD-4` — EMBEDDINGS FAIL LOUDLY; THE UNTIMED HOLE IS CLOSED, NOT DOCUMENTED AWAY (dev-ruled
-  2026-09-10).** The orchestrator recommended stating an honest narrower guarantee and moving on. **The
-  developer rejected that outright as diametrically opposed to fail-loud**, and he was right: the
-  timeout exists so a hung provider surfaces instead of hanging, so an untimed embedder is a SILENT
-  FAILURE — the worst case, not a soft edge. The rule now lives in HYLLA §1 beside EMBEDDINGS REQUIRED.
-  **The fix is smaller than any option the orchestrator offered:** `BoundedEmbedder` is already a
-  TYPE-LEVEL PROOF that `timeout` + `connect_timeout` were set (`crates/hylla-llm/src/bounded.rs:1-25`,
-  ctor crate-private ON PURPOSE). `from_untimed_for_tests` (`:44`) punches a hole in that proof. Tests
-  do not need NO timeout, they need a SHORT one — so the hatch takes a `Duration` and the proof becomes
-  absolute, with no feature hole to reason about. **Bounded backoff with a user-declared ceiling and
-  ordered fallback endpoints is ROADMAP** (`docs/DEFERRED.md`), and failing loudly now is precisely
-  what makes that safe to add later: a system that stops at the boundary can grow a declared backoff
-  in FRONT of the stop; one that degrades quietly has nowhere to put it.
-- **BRANCH HYGIENE — a merged branch is TRASH and gets deleted (dev-ruled 2026-09-10).** Now in
-  HYLLA §6. Each cascade gets its own branch; when it is done, MERGE then DELETE the branch and its
-  worktree. The orchestrator recommended keeping the lanes "in case we want parallel work" and that
-  reasoning was refused: **someone starting a new cascade cannot know what other open branches exist
-  or what they were for**, so kept branches accumulate into a mess that misleads the next reader —
-  which is exactly what the surviving `lane-a/b/c` did in this session. Minting a fresh branch costs
-  two commands.
-- **DL-316** — only SUBSTANCE blocks a seal; a record-shape gap is MAJOR, never BLOCKING.
-- **DL-318, DL-329–DL-332** — the model policy (HYLLA.md §5); DL-332 supersedes DL-317.
-
-### The premise audit, and why the first number was wrong
-
-Cascades 09/17/29 were audited against ratified intent, then RE-AUDITED after the first brief was
-found defective: it never told the auditors what 44-48 are currently building, so they could not see
-that live work already covers old droplets. **89 escalations became 4.** Cascade 09 went 52 → 0, with
-48 STALE — including the whole `TG-F27`-`TG-F33` family demanding universal closure over interpreters
-and shell constructs, which contradicts DL-288's best-effort parser and the standing ruling that gate
-bypasses are QUEUED DOGFOOD EXHIBITS rather than patched one spelling at a time.
-
-**The lesson is about briefs, not auditors:** an agent judging old work needs to know what is being
-built now, or it will escalate work that is already owned.
-
-### THREE CLAIMS THE ORCHESTRATOR ASSERTED WITHOUT PROOF — now independently checked
-
-Evidence: `docs/evidence/THREE_CLAIM_VERIFICATION_2026-09-10.md`. **Two of the three were wrong.**
-The orchestrator had relayed a record's own prose and an audit's verdict as established fact.
-
-1. **`MD-4` — PARTLY. "Structurally impossible to ship" is FALSE and must not be said again.**
-   The default-build separation DOES hold and no declared production edge turns the feature on. But
-   enabling the public LLM feature exposes `BoundedEmbedder::from_untimed_for_tests`
-   (`crates/hylla-llm/src/bounded.rs:43`), whose body wraps any supplied embedder **without imposing a
-   timeout**, and the runtime accepts that wrapper (`crates/hylla-ingest/src/embedding.rs:559`). That
-   is a real build-time escape from the claimed timeout-construction guarantee. It is NOT evidence
-   that a user can toggle it in a built application, nor that the shipped CLI uses it — release
-   exposure was not empirically established, and cargo was deliberately not run.
-   **Disposition: keep the supporting tests; do NOT close MD-4 on "structurally unreachable."** The
-   fork this verification left open is CLOSED by the `MD-4` ruling above: the hatch takes a short
-   `Duration` and the guarantee becomes absolute. This entry governs over
-   `docs/evidence/MD_4_RULING_WITHDRAWN.md`. **The code is unchanged** — `from_untimed_for_tests` still takes no `Duration`
-   (`crates/hylla-llm/src/bounded.rs`) — and the `MD-4` record was closed with cascade 17, so the ruled
-   fix has NO owner yet (see "CASCADES 00-30 ARE CLOSED").
-2. **`EV-CASDRIFT` — the DEFECT is live; the NODE is closed.** All three mis-scoped `CasDrift`
-   producers remain in `crates/hylla-storage-libsql/src/` (`apply.rs`, `vector.rs`, `advance.rs`), and
-   the variant still carries only `id` plus prose `detail`, so callers cannot tell an overlap refusal
-   from a genuine compare-and-set drift without string-matching. Same defect family as `MD-27y`; the
-   ruling above governs both. Both records were closed with cascades 17 and 29, so the ruling needs a
-   fresh owner. Evidence: `docs/evidence/VERIFY_CLAIMS_2026-09-11.md`.
-3. **Lanes — PARTLY.** Branch measurements confirmed; no unique commits and no retained-reflog
-   commits outside main. `lane-a`'s one untracked test matches the committed evidence copy EXACTLY.
-   That proves the one discovered file is preserved — it does NOT prove no other byte was lost, since
-   expired/unreachable history and ignored lane artifacts were outside the check. The test is absent
-   from main's runnable suite, which is correct while WA-0 is blocked on `DG-2d`.
+`docs/evidence/FOLLOWUPS_2026-09-18.md` is the list until the kanban workflow carries them as cards.
+Some items there may already be closed by later commits; re-derive each before acting. Machine setup
+(desktop dev build, simulator, phone) is local-only and not recorded here.
 
 ## 1. WHAT MVP STILL OWES — the intent, and where it actually lives
 
-**The cascade records do NOT yet track all of this, which is the reason this section exists.** Several
-of these are half-covered by a live cascade and half not, and some have no record at all. Read the
-authorities, not this list — it is a map of where to look, and every line of it is a claim to check.
+**No tracker carries all of this yet, which is the reason this section exists.** Work runs as Claude
+Code workflows (DL-348 item 17) until Hylla's kanban carries it (item 18); the held cascade records are
+not owners. Read the authorities, not this list — it is a map of where to look, and every line of it is
+a claim to check.
 
 The MVP bar is **Hylla dogfooding itself**, and the named parity gate is genuine TOPOLOGICAL community
 detection (HYLLA §7's graphify exit condition), because graphify has communities and Hylla does not.
 
 - **Prompt template functionality** — per node-TYPE × ACTION × PROFILE, no generic fallback, editable
   in the FE and through orch MCP, persisted in settings.db (HYLLA §1 *Prompts fully customizable*,
-  DL-253). Cascade `47-summary-fidelity` touches the shipped BODIES; the SEEDING path is a known gap —
-  `SF`'s own `unknowns` records that nothing seeds compiled defaults into `prompt_templates`.
+  DL-253). Workflow prompts, including `workflow/judge/score` and `workflow/fusion/compose`, ship as
+  seeded editable definitions (`07310c6d`); derive seeding of every other node-type × action × profile
+  from the code.
 - **Ingestion, and PARALLELISM within it** — bounded parallelism at EVERY phase with a single-writer
   apply, and **every concurrency bound DECLARED rather than compiled** (HYLLA §10 `hylla-ingest`).
   Independent per-file work and independent network requests fan out; only the WRITE is serial;
   results must reassemble deterministically so changing a bound cannot change the output.
 - **Summaries / enrichment** — agent-driven by default, ready-NOW per-node feed, containment-scoped
   child-completeness gate, durable per-node completion (HYLLA §1 *Summary enforcement*, §10
-  `hylla-enrich`). Generation MUST run as spawned harness agents (DL-193/DL-300). Cascade
-  `46-harness-generation` owns the routing; `47` owns what the summary SAYS.
+  `hylla-enrich`). Generation MUST run as spawned harness agents (DL-193/DL-300, DL-351 item 3). A node
+  is offered the moment its dependencies and children are done; levels are presentation and never
+  schedule work (DL-351 item 2). A changed dependency re-summarises every dependant up to the artifact
+  (DL-348 item 3).
 - **Concept node mapping** — embeddings PREFILTER plus LLM pairwise VERDICT over enforced bottom-up
   summaries, exact-sense identity, atomic multi-scope refine lowering with partial per-scope lowering
   FORBIDDEN. Unit sequencing is in `docs/MVP_EXECUTION_PLAN.md` under DL-113/DL-117/DL-119, and
@@ -217,15 +200,17 @@ detection (HYLLA §7's graphify exit condition), because graphify has communitie
   Markdown a first-class case.
 - **Embeddings, chunking and ingest modes** — three ingest modes with FULL the default (DL-296);
   labelled structural-only kept in MVP (DL-320 item 4); a user-declared CHARACTER split size, global
-  and per ingest, through Tauri AND MCP; oversized units split into `_N` nodes; code embeds by
-  declared mode — its summary in full mode, its content in enrichment mode (DL-328); every summary is
-  embedded (DL-319, DL-320). Normative home: SPEC
-  DES-120, INV-110, INV-111. Derive what the code does today from the code.
+  and per ingest, through Tauri AND MCP; oversized units split into `_N` nodes; embedding units are
+  per-language rules — functions and units at about that level embed their CONTENT and their summary,
+  containers (modules, crates, packages) embed ONLY their summary (DL-348 item 6, superseding DL-328,
+  DL-319 item 5 and DL-320 for function-level code); every summary is embedded. Normative home: SPEC
+  DES-120, INV-110, INV-111 (owed correction to DL-348). Derive what the code does today from the code.
 - **A uuid on every row of every Hylla database** — corpus, settings and audit — plus deterministic
   path ids on code and content (DL-321; normative home SPEC DES-100).
-- **Community detection** — TOPOLOGICAL detection, DL-173 R2 Unit B. Its former cascade (16) was
-  closed on 2026-09-11 with 00-30, so it has NO live owner. Until it ships, the graphify-parity
-  comparison cannot honestly be made.
+- **Community detection** — TOPOLOGICAL detection, DL-173 R2 Unit B. No workflow runs it; the
+  `54-2026-09-14-community-detection` record is triaged "KEEP after foundation" (recommendation,
+  `CASCADE_TRIAGE_31_62_2026-09-18.md`). Until it ships, the
+  graphify-parity comparison cannot honestly be made.
 - **A declarable NON-AGENT command step in workflows** — cleanup and similar commands a user sets in
   their own workflow (DL-331 item 5). No definition can declare one today, SPEC INV-209 locks the node
   primitives at five, and the design (sixth primitive vs declared harness kind, gating, audit) is an
@@ -235,78 +220,39 @@ detection (HYLLA §7's graphify exit condition), because graphify has communitie
 
 ## 2. Repository and worktree state
 
-**`git branch` shows `main` alone and `git worktree list` shows the bare root plus `main`.** The
-former `lane-a`, `lane-b`, `lane-c` were DELETED 2026-09-10 under the HYLLA §6 rule, with the
-developer's consent. Before removal each was confirmed 0 commits ahead of main
-(`docs/evidence/THREE_CLAIM_VERIFICATION_2026-09-10.md`), no stashes, no retained-reflog commits
-outside main, and `lane-a`'s single untracked file was diffed byte-identical against
-`docs/evidence/WA0_workflow_autonomy_start.rs.txt`. The one discovered untracked file was preserved;
-that check did not cover expired history or ignored artifacts.
+**Branches and worktrees are git state: read `git branch --list` and `git worktree list`, never this
+file.** Lanes come from `worktrees.py` (§0-START §1).
 
-**THE CHECK THAT MATTERED, for whoever deletes the next one:** `rev-list` does NOT see untracked
-files. `lane-a` had one and a `rev-list`-only check would have destroyed it.
+**BEFORE DELETING A BRANCH OR WORKTREE:** `rev-list` does NOT see untracked files — check
+`git status` inside the worktree too, or an untracked file is destroyed with it.
 
-**WHEN YOU MINT A FRESH BRANCH AND WORKTREE for a cascade:** build its graph from inside it
+**WHEN YOU MINT A FRESH BRANCH AND WORKTREE:** build its graph from inside it
 (`graphify update .`) and set `GRAPHIFY_GRAPH_JSON` in its gitignored `.claude/settings.local.json` to
 its OWN `graphify-out/graph.json`. Without that, its agents answer questions about a different tree —
 `.mcp.json` falls back to main's graph, and `${CLAUDE_PROJECT_DIR}` does NOT help because it stays at
 the directory the session started in.
 
-`main` carries the work. The former `lane-a` untracked file,
-`crates/hylla-cli/tests/workflow_autonomy_start.rs`, survives ONLY as
-`docs/evidence/WA0_workflow_autonomy_start.rs.txt`; it is WA-0's build, blocked on cascade 38's
-`DG-2d` supplying a production `SpawnInputs` producer, and is absent from main's runnable suite.
+`docs/evidence/WA0_workflow_autonomy_start.rs.txt` is a preserved test file, not in main's runnable
+suite.
 
 The `post-commit` hook rebuilds the COMMITTING worktree's graph.
 
 **Cascade records are gitignored** (`.gitignore:119`). Cascade state and git state are independent: a
 half-finished cascade cannot make a push unsafe, because none of that state is pushed.
 
-## 3. What is actively being built
+## 3. Held cascade records
 
-Read the cascade roots for detail; this is the map only.
+Nothing runs as a cascade (DL-348 item 17); what is being built is §0-START §4. Cascades 31-62 carry
+triage RECOMMENDATIONS pending the developer's ruling in `docs/evidence/CASCADE_TRIAGE_31_62_2026-09-18.md`
+(keep / hold / re-cut / close per cascade). Their obligations are not owned until a workflow or a kanban
+card takes them.
 
-**CROSS-CASCADE MERGE ORDER (recorded on `HC-SEAL-v3` and `WA-SEAL-v4`, methodology §2.1b):**
-`46 -> 44 -> 45 -> 48`; `47` and `50` after `44`; `50` after `45`, and after `48` for the CK-B2 files
-on `CE-D-SEED`, `CE-D-UI-GLOBAL`, `CE-D-TAURI-GLOBAL` and `CE-D-TAURI-GLOBAL-REJECT`. A later cascade branches from
-`main` only after the earlier one merges and re-derives its shared-file anchors first. Seal state is
-read from each cascade's seal record, never from this list.
-
-- **`46-harness-generation` (`HG2-v2`)** — summary and concept generation route through the harness and
-  the user declares the route. First in the merge order; builders dispatch.
-- **`44-hardcode-conformance` (`HC`)** — close the HYLLA §1 violations: composites (declared results,
-  DL-326), the MAST taxonomy, hook kinds, events, kanban columns as user-editable DEFINITIONS. Seal
-  held until cascade 46 merges.
-- **`45-workflow-autonomy` (`WA-v2`)** — events, the causal activation join, suspend/resume, retry,
-  response authority on wait nodes (DL-327). Builders held by the merge order and by cascade 38's DG-2d.
-- **`47-summary-fidelity` (`SF`)** — prompts direct the agent to derive behaviour from CODE, not from
-  docstrings; a `DocsFidelity` field makes a lying docstring queryable.
-- **`48-composite-key` (`CK`)** — NUL-safe reads, an NFC-then-exact typed key, a DDL-shape guard.
-  Re-planned against cascade 44's real callers after 44 merges.
-- **`50-chunk-embed` (`CE-v2`)** — declared chunk size, `_N` nodes, embedding by declared mode (DL-328).
-- **`51-pin-bumps` (`PB`)** — pins current under the 72h rule by bumping and running the real gate
-  (DL-325, DL-327); replaces the retired cascade 49.
-- **New 2026-09-14 from the ownership audit, planning:** `52-lsp-ingest` (`LI`, DL-250), `53-node-ids`
-  (`NI`, DL-217/DL-321), `54-community-detection` (`CD`), `55-concept-refine` (`CR`, E7b/E7c/E8),
-  `56-search-and-ruled-defects` (`SD`).
-- **In triage on the developer's ruling:** `37-prompt-groups` (`PG`), `38-dogfood-assembly` (`DG-v2`),
-  `39-harness-declaration` (`HD`), `41-gdd-isolation` (`GI`, re-scoped to DL-322's paired copy). The
-  rest of 31–43 are held by the developer.
-
-**THE HIGHEST-VALUE OPEN DEFECT, byte-verified twice:** `HC-1` shipped a **capability regression**.
-Before `80923418`, `{"kind":"judge",…}` was declarable over HTTP and IPC. At HEAD neither `judge` nor
-`composite` is: `load_declared` has exactly one production caller (the CLI), while the devserver and
-the Tauri command still call plain `load`, and `Node` carries `deny_unknown_fields` over five
-variants. Separately `SHIPPED_COMPOSITES` is two `include_str!` calls with no production `insert_json`
-caller, so adding a composite still requires a recompile — DL-196 RELOCATED, not removed. Full
-write-up: `docs/evidence/HC1_CAPABILITY_REGRESSION.md`, re-confirmed 2026-09-11 in
-`docs/evidence/VERIFY_CLAIMS_2026-09-11.md` (a `judge` kind is rejected by `Node`'s five-variant
-tagged vocabulary, not by `deny_unknown_fields`). `HC-R3`'s acceptance names both. **Two separate
-process defects sit here, and they must not be conflated:** (1) `HC-R3-2` was BUILT (`784060bb`)
-before either `HC-R3` plan-QA lens had reported — a real DL-212 breach; (2) `HC-SEAL`'s edges onto
-`HC-R3`'s twins were ADDED AFTER the seal completed — history rewritten, not a seal lifted through
-failed blockers. `HC-R3`'s round-1 plan was refuted by both lenses; a round-2 repair and fresh r2
-twins followed on 2026-09-11. Read `check_nodes.py` on cascade 44 before treating either as settled.
+**Open defect, no owner:** the shipped composite workflows (`judge`, `fusion`, referenced through the `composite` kind) resolve only through
+`WorkflowDefinition::load_declared` (`crates/hylla-workflow/src/lib.rs`; callers: the CLI and
+`hylla-runtime`), while the devserver (`crates/hylla-fe-api/src/router.rs`) and the Tauri command
+(`app/src-tauri/src/settings_cmds.rs`) still call plain `WorkflowDefinition::load`; and
+`SHIPPED_COMPOSITES` (`crates/hylla-workflow/src/def.rs`) is compiled in, so a new composite needs a
+recompile (DL-196). Write-up: `docs/evidence/HC1_CAPABILITY_REGRESSION.md`.
 
 ## 4. OWED NOW — pinned things have rotted, and CI told us behind a green run
 
@@ -321,16 +267,16 @@ cargo deps** — never older than we have a written reason for, never younger th
 explicit named security patch as the only exception. The developer's own machine is in scope: a
 toolchain that drifts from CI produces failures that reproduce nowhere.
 
-**Owned by cascade `51-2026-09-14-pin-bumps` (root `PB`)**, which replaced the retired cascade 49
-(DL-325). pnpm 12.4.1 and Node 26.8.2 already landed as a security bump (DL-327) — do not let the rest sit, because the next
+**No workflow owns it;** the held `51-2026-09-14-pin-bumps` record is triaged "KEEP — parallel".
+`ci.yml` and `release.yml` still carry `actions/setup-node@v4` and `pnpm/action-setup@v4`; the
+`.github/actions/language-servers` composite uses `actions/setup-node@v7.0.0`.
+pnpm 12.4.1 and Node 26.8.2 already landed as a security bump (DL-327) — do not let the rest sit, because the next
 forced runtime bump breaks a build on someone else's schedule rather than ours. The eventual product answer is `docs/DEFERRED.md` **RM38**, a
 declared user-triggered staleness check for GDD projects — roadmap, and deliberately not MVP.
 
 ## 5. Gate and CI
 
-Local §2.1 gate and hosted CI both PASSED on `26d436a9` (2026-09-10): 3,552 workspace tests, 370
-Tauri, 408 e2e, coverage 95.02%, all three CI jobs green. The gate recipe as actually run is preserved
-at `docs/evidence/gate_run.sh`. **Read the `GATE_RESULT` token out of a log file** — a wrapper ending
+This file records no gate result: run §2.1 on HEAD for one; hosted CI state is `gh run list`. The recipe is HYLLA §2.1. **Read the `GATE_RESULT` token out of a log file** — a wrapper ending
 `; echo` has reported exit 0 over a failing gate.
 
 ## 6. Standing hazards worth re-reading before you trust a result

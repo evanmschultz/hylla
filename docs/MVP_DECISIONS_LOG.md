@@ -13645,3 +13645,63 @@ The developer's own words are quoted. **[ORCH]** marks orchestrator rulings unde
 
 *Falsifiable: a phone build without the desktop app's sidebar, settings or tabs; a secret, key or typed input
 readable in a capture of the link; a plaintext client admitted; a provider API key sent to the phone.*
+
+## DL-350 · SCRATCH CLEANS ITSELF, THE LINK STAYS ON SNOW AND IS HARDENED, THE PHONE LOCKS WITH FACE ID, PHONE UI NEVER REACHES THE DESKTOP (dev-ruled 2026-09-19)
+
+The developer's own words are quoted. **[ORCH]** marks orchestrator rulings under DL-337 item 10.
+
+1. **Finished scratch is reclaimed without waiting on the developer.** "we need to fix this so you can clean this
+   stuff up yourself so it doesn't stop us if I can't immediately do anything!" Supersedes HYLLA §11's
+   report-only reclamation and "the supervisor deletes only what it provably owns" for build scratch
+   under the DECLARED scratch root (`CASCADE_SCRATCH_ROOT`, valid only once initialised with a marker)
+   and for Claude session scratch under the declared session root. [ORCH] `reap.py sweep` deletes lane build dirs whose worktree is gone, review scratch of units
+   not in the live registry, and prefixed scratch that is idle past the DECLARED `CASCADE_REAP_IDLE_HOURS` with no
+   process cwd or open file inside; an undecidable case keeps the path. Standing gate dirs are never deleted,
+   only their rebuildable subtrees on request. The lane guard sweeps before it refuses.
+2. **The link keeps `snow` and is hardened.** "Snow and typing recs. Looks good." Research:
+   `docs/evidence/LINK_CRYPTO_LIBRARY_RESEARCH_2026-09-19.md` (no audited Noise crate exists; snow's primitives
+   are audited; rustls lacks external PSK). DL-349 item 3's pin stands. Hardening: a differential test against an
+   independent Noise implementation, records padded to declared size buckets, fixed-interval chaff while typing
+   in both directions, a pre-handshake MAC keyed by the desktop's public key, declared handshake caps.
+   "make sure we have good tests and things are clear in our docs and contributing and gh actions": each
+   property is a named test run by hosted CI, and SECURITY.md plus CONTRIBUTING.md state the model and its limits.
+3. **Tailscale is the recommended network under the link, never a replacement for it.** Documented: direct LAN
+   works and is encrypted; binding the desktop to its Tailscale address is recommended at home and on shared
+   networks, and required for access away from home.
+4. **The phone locks with Face ID.** "yes we want faceid." [ORCH] per
+   `docs/evidence/PHONE_FACEID_PLAN_2026-09-19.md`: the device key carries a Keychain `userPresence` ACL so iOS
+   enforces the lock; a declared lock interval (seeded 0 s, missing = locked); locking closes the link; a device
+   passcode is required unless the user explicitly declares the lock off.
+5. **Pairing uses a QR code.** "I want the qr code. the link is clunky." Plan:
+   `docs/evidence/PHONE_QR_PAIRING_PLAN_2026-09-19.md`; the link stays as a fallback.
+6. **The desktop app never shows phone UI.** "why did you change the desktop app to what mobile is?" Phone-only
+   chrome is keyed to the mobile build, never to window width; every phone change is checked on a narrow desktop
+   window.
+
+*Falsifiable: work stalled on disk space while finished scratch existed; the sweep deleting a path in use or
+outside its declared roots; a typed keystroke's timing recoverable from record sizes or spacing; a link command
+succeeding while the phone is locked; phone chrome on a desktop window at any width.*
+
+## DL-351 · CONTAINER LEVELS, LEVELS NEVER SCHEDULE, AND EVERY BYTE IN ONE PIECE (dev-ruled 2026-09-19)
+
+Answers the open questions of DL-348 item 2 (ingest plan Q1) and DL-348 item 7 (ingest plan Q2). The
+developer's words are quoted.
+
+1. **Every container's level is 1 + the highest level below it** — packages and directories, and above them
+   branch and artifact/repo/project: "branch and repos projects whatever get highest level below them plus 1."
+2. **Levels do not schedule work.** "levels don't really 'specifically' block what gets [ingested] when. Any node
+   that has its deps and children already [ingested] gets ingested the moment they are done. So, theoretically a
+   level 4 and level 15 node could be getting summaries at the same time. Parallel!!!" Dispatch is the per-node
+   readiness predicate (HYLLA §10 `hylla-enrich`); a level is presentation.
+3. **Summaries run through harness agents; OpenAI-compatible endpoints are for embeddings only** (reaffirms
+   DL-193): "summaries should happen with harnesses! The only OpenAI-compat api endpoints we use right now are for
+   embeddings."
+
+4. **Every byte lives in exactly one leaf piece** (answers DL-348 item 7, ingest plan Q2): a file is cut into
+   pieces with no gaps and no overlaps — each unit, and each run of text between units (imports, comments, blank
+   lines), is a piece; containers hold ordered (ordinal, start, end) edges to their pieces and no copy of the text.
+   Files reproduce byte for byte and content is stored once. Developer: "Yes. Your rec."
+
+*Falsifiable: a container whose level is not 1 + the maximum below it; a ready node held back because another
+node at a lower level is unfinished; a summary generated through an OpenAI-compatible chat endpoint; a file that
+does not reproduce byte for byte from its pieces; a byte stored in two content-bearing nodes.*

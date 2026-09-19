@@ -674,25 +674,43 @@ ordering exists to prevent.
 and why startup REFUSES without `models.embed_content`. Hylla ships no default embedding route (first
 rule), so the devserver cannot start undeclared and no compiled fallback may be added to make it.
 
-**⚠ HOSTED CI IS STRICTLY WEAKER THAN THIS GATE, SO A GREEN CI CONFIRMS ONLY PART OF IT.** Re-derived
-from `.github/workflows/ci.yml`: root CI runs **THREE jobs — `lint`, `test`, `frontend-static`**.
+**⚠ HOSTED CI AND THIS GATE OVERLAP BUT NEITHER CONTAINS THE OTHER, SO A GREEN CI CONFIRMS ONLY WHAT IT RUNS.** Re-derived
+from `.github/workflows/{ci,coverage}.yml` and `xtask/src/ci_job.rs`. **Every hosted job keeps only
+runner setup plus ONE call to `cargo xtask ci-job <job>`**; the checks live in that entry point, and
+`ci-job lint` fails on drift between the YAML and the entry points (`xtask/src/workflow_drift.rs`).
+`ci.yml` runs `changes` (the PR path-filter selector, `ci-job select`; filters live in `ci_job.rs`
+only), `lint`, `test`, `frontend-static` (Linux) and `tauri-suites` (macOS). `coverage.yml` runs
+`coverage` nightly and on dispatch, blocking where it runs.
+- `lint`: workflow drift, case collisions, env-guard, test-doubles-guard, `cargo fmt --all -- --check`,
+  `cargo clippy --all-targets --all-features --workspace -- -D warnings`, and the cascade
+  `reap_test.py` + `worktrees_test.py`.
+- `test`: `cargo nextest run --locked --all-features --workspace --no-run`, the same run excluding
+  `hylla-foundation` with `--no-fail-fast`, then the foundation known-red ratchet; the language servers
+  come from `.github/actions/language-servers`.
+- `tauri-suites`: nextest build then run for `mobile/src-tauri` and `app/src-tauri`. A PR skips it only
+  when EVERY changed path is on `TAURI_UNAFFECTED`; a push to `main` always runs it.
+- `frontend-static`: `tsc --noEmit -p tsconfig.json`, `tsc --noEmit -p tsconfig.e2e.json` and
+  `biome lint ./src ./tests`, all from `app/node_modules/.bin` — **never through a `pnpm` script,
+  because the script indirection has masked an exit status and this job's whole value is that a
+  non-zero status reaches the workflow conclusion.** The `src` project is there because nothing else
+  reaches it: `test:e2e` checks only the e2e project, so a `src` module no spec imports is
+  type-checked by no other step (DL-335).
+- `coverage`: instrumented nextest run, lcov report, `--fail-under-lines 70`.
+**The same entry points run locally:** `cargo xtask ci-job <job>` · `all` (every per-push job) ·
+`changed [--base <rev>]` (only the jobs whose path filters match) · `list`. The verdict is the
+`CI_JOB_RESULT` token; missing prerequisites refuse before anything runs, and a macOS job on another
+host is a NAMED SKIP. The tracked `.githooks/pre-push` runs `ci-job pre-push` — the selected jobs on a
+clean checkout of the pushed commit, plus the Linux jobs in `act` for Linux-only changes — once
+`cargo xtask install-hooks` enables it per clone; `git push --no-verify` skips it, hosted CI does not.
 The former `cascade-records` tier is GONE: `docs/cascades/` is no longer version controlled, so a
 checkout has zero record directories and the job failed on its own zero-directories guard — a tier
 that could only prove nothing. Record checking runs LOCALLY, where the records live, via
 `check_nodes.py` and the commit-time hook. That tooling is TEMPORARY BY INTENT and goes away when
 Hylla's own workflows and kanban carry the work; do not reinstate a CI tier for it.
-`lint` + `test` are the six Rust commands: `xtask env-guard`, `xtask test-doubles-guard`, `cargo fmt --all -- --check`, `cargo
-clippy --all-targets --all-features --workspace -D warnings`, `cargo nextest run --no-run`, and
-`cargo nextest run --no-fail-fast`. `frontend-static` adds `tsc --noEmit -p tsconfig.json`,
-`tsc --noEmit -p tsconfig.e2e.json` and `biome lint ./src ./tests`, all invoked from
-`node_modules/.bin` — **never through a `pnpm` script, because the script indirection has masked an
-exit status and this job's whole value is that a non-zero status reaches the workflow conclusion.**
-The `src` project is in that list because nothing else reaches it: `test:e2e` checks only the e2e
-project, so a `src` module no spec imports is type-checked by no other step (DL-335).
-**IT STILL DOES NOT RUN doctests, coverage, `xtask size`, `tauri-check`, `tauri-test`, or `pnpm
-test:e2e`.** A `compile_fail` seam lock, a size regression, a Tauri arity break and every RUNTIME FE
-contract remain invisible to it. **Never treat a green CI as evidence for anything outside that list
-— the local `GATE_RESULT: PASS` is the only thing that covers them.**
+**IT STILL DOES NOT RUN doctests, `doc-counts`, `doc-foundation`, `owned-pins`, `xtask size`, or
+`pnpm test:e2e`, and coverage runs only nightly.** A `compile_fail` seam lock, a size regression and
+every RUNTIME FE contract remain invisible to it. **Never treat a green CI as evidence for anything
+outside that list — the local `GATE_RESULT: PASS` is the only thing that covers them.**
 **AND THE LINT TIER IS WEAKER THAN ITS NAME IN TWO SEPARATE WAYS, BOTH MEASURED.**
 **(1) `biome` EXITS 0 ON WARNINGS.** `app/tests/e2e/kanban.spec.ts` already emits a warn-level
 `style/noNonNullAssertion` at HEAD, so the job is green today and catches **error-level rules ONLY**.
@@ -1203,9 +1221,10 @@ Normative detail: `SPEC.md`. Process: `docs/CASCADE_METHODOLOGY.md`.
   `.cargo-lock` blocks concurrent Cargo rather than corrupting state. Mint a throwaway dir ONLY to
   diagnose an HK8 recurrence, and delete it that session. NEVER delete/rotate the old
   `<workspace>/target` cache without explicit approval.
-- **THE GATE DIRS ARE STANDING AND REUSED — there are exactly TWO, and churning them recreates DL-167
-  inverted.** `<scratch root>/hylla-gate` (workspace) and `<scratch root>/hylla-gate-tauri` (the `app/`
-  gate — needed because `app/` is workspace-EXCLUDED, DL-168). **Never `mktemp -d`; never rotate
+- **THE GATE DIRS ARE STANDING AND REUSED — there are exactly THREE, and churning them recreates DL-167
+  inverted.** `<scratch root>/hylla-gate` (workspace), `<scratch root>/hylla-gate-tauri` (the `app/`
+  gate — needed because `app/` is workspace-EXCLUDED, DL-168) and `<scratch root>/hylla-gate-mobile`
+  (the equally excluded `mobile/src-tauri`). **Never `mktemp -d`; never rotate
   these.** Mint a third ONLY to diagnose an HK8 recurrence, and delete it that session.
   Reuse bounds dir COUNT, not SIZE — **watch the size with `cargo xtask reclaim`.**
   **WHERE THE BYTES ARE (the naive read is WRONG).** `CARGO_INCREMENTAL=0` is APPLIED in the gate
@@ -1237,10 +1256,10 @@ Normative detail: `SPEC.md`. Process: `docs/CASCADE_METHODOLOGY.md`.
   `docs/evidence/`. **An over-broad reaper costs evidence, silently, which is worse than costing disk.**
   Reclaim deliberately: `cargo llvm-cov clean --workspace`,
   `cargo clean --doc`, `cargo clean --profile <unused>`, and delete finished ONE-OFF gate dirs.
-  **The cascade supervisor deletes only what it provably owns** — its mutation slots and each job's
-  RunDir and `TMPDIR` — and reports every other temp-root entry that appeared during its run, never
-  deleting it, because an in-use lane and trash look identical (DL-333). `cargo xtask reclaim` stays
-  report-only.
+  **Finished scratch under the declared scratch root is reclaimed by `reap.py sweep` (DL-350 item 1):**
+  only lane dirs no live worktree owns, review scratch of units not in the live registry, and prefixed
+  scratch idle past the declared hours with no process holding it; anything undecidable is kept, and the
+  standing gate dirs are never deleted. `cargo xtask reclaim` stays report-only.
 - **`target/` GROWS WITHOUT BOUND — Cargo has NO target GC.** `<workspace>/target` reached **266 GB**
   (238 GB `debug`, 23 GB `llvm-cov-target`) on 2026-08-08. Per-artifact debuginfo is already
   minimized (`[profile.dev] debug = "line-tables-only"`, deps `debug = false`) — **the growth is
