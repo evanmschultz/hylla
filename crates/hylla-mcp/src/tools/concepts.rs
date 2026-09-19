@@ -13,12 +13,14 @@
 //! a [`hylla_config::ThresholdTable`]. `HyllaServer` holds neither (this
 //! build unit's file scope is this module plus `lib.rs` module
 //! declarations, not `HyllaServer`'s own field set), so the wire params
-//! carry the OpenAI-compatible endpoint/model to build a fresh
-//! [`hylla_llm::OpenAiCompat`] pair and the threshold table as a TOML
-//! fragment per call — no server-side LLM state, no hidden defaults, and
+//! name the declared `[providers.<key>]` tables (endpoint, auth, timeouts)
+//! a fresh [`hylla_llm::OpenAiCompat`] pair is built from, and carry the
+//! threshold table as a TOML fragment per call — no server-side LLM state,
+//! no hidden defaults, and
 //! per-model thresholds are still sourced from data the caller supplies
 //! rather than a hardcoded constant (SPEC §1.1.25).
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
 use hylla_llm::OpenAiCompat;
 use rmcp::handler::server::wrapper::{Json, Parameters};
@@ -195,7 +197,16 @@ impl From<ConceptToolError> for rmcp::ErrorData {
                     Some(serde_json::json!({ "hylla_error": "concept-source-invalid" })),
                 )
             }
-            other => rmcp::ErrorData::internal_error(other.to_string(), None),
+            other => match declared_timeout(&other) {
+                Some(connect_phase) => rmcp::ErrorData::internal_error(
+                    other.to_string(),
+                    Some(serde_json::json!({
+                        "hylla_error": "llm-timeout",
+                        "connect_phase": connect_phase,
+                    })),
+                ),
+                None => rmcp::ErrorData::internal_error(other.to_string(), None),
+            },
         }
     }
 }
@@ -464,14 +475,18 @@ pub struct ConceptCardParam {
 pub struct LinkCorpusParams {
     /// The concepts to run prefilter + judge over.
     pub concepts: Vec<ConceptCardParam>,
-    /// OpenAI-compatible embeddings endpoint base URL, e.g.
-    /// `http://localhost:11434/v1`.
-    pub embed_base_url: String,
+    /// Key of the `[providers.<key>]` table in `models_toml` serving
+    /// embeddings. That table declares `base_url`, `auth_mode`, optional
+    /// `key_env_var`, and the REQUIRED `timeout_ms` + `connect_timeout_ms` —
+    /// the same provider declaration ingest resolves, so no call reaches an
+    /// endpoint without a declared bound.
+    pub embed_provider: String,
     /// The embedding model id — also the per-model threshold lookup key.
     pub embed_model: String,
-    /// OpenAI-compatible chat-completions endpoint base URL for the
-    /// pairwise judge.
-    pub judge_base_url: String,
+    /// Key of the `[providers.<key>]` table in `models_toml` serving the
+    /// pairwise judge's chat completions; same required fields as
+    /// `embed_provider`.
+    pub judge_provider: String,
     /// The chat model id backing the judge — also the per-model threshold
     /// lookup key.
     pub judge_model: String,
@@ -485,9 +500,11 @@ pub struct LinkCorpusParams {
     /// Max candidate pairs the embeddings prefilter may keep before the
     /// judge stage runs; required, no default (SPEC §1.1.22).
     pub budget: u32,
-    /// A `models.<algo_id>` TOML fragment (same per-call-config, no-server-state
-    /// pattern as `thresholds_toml`) supplying the embedding algo's cap,
-    /// margin, tokenizer, and fallback policy for the Em1 pre-flight guard.
+    /// A TOML fragment (same per-call-config, no-server-state pattern as
+    /// `thresholds_toml`) supplying the `models.<algo_id>` entry — the embedding
+    /// algo's cap, margin, tokenizer, and fallback policy for the Em1 pre-flight
+    /// guard — plus the `[providers.<key>]` tables `embed_provider` and
+    /// `judge_provider` name.
     pub models_toml: String,
     /// The embedding algorithm id to resolve in `models_toml` — also the
     /// [`hylla_config::ConfigError::MissingEmbeddingCap`] subject if it has no
@@ -856,8 +873,14 @@ impl HyllaServer {
         // Build the embedder from the resolved entry model, so the guard, its
         // cap/tokenizer, the embedder, and the threshold key (= `model_id()`) all
         // derive from that one entry.
-        let embedder = OpenAiCompat::new(params.embed_base_url, guard_model);
-        let chat = OpenAiCompat::new(params.judge_base_url, params.judge_model.clone());
+        let mut providers = hylla_config::Cascade::new();
+        providers.push(hylla_config::Layer::defaults(&params.models_toml)?);
+        let embedder = declared_client(&providers, params.embed_provider, guard_model)?;
+        let chat = declared_client(
+            &providers,
+            params.judge_provider,
+            params.judge_model.clone(),
+        )?;
         // The body is resolved HERE, by the caller, not inside the judge: this
         // is the seam a stored group-resolved template will land on (DL-297).
         let judge_template =
@@ -957,6 +980,52 @@ impl HyllaServer {
             marker_id: outcome.marker_id.to_string(),
             newly_marked: outcome.newly_marked,
         })
+    }
+}
+
+/// Builds an OpenAI-compatible client from the DECLARED `[providers.<key>]`
+/// table — the resolver ingest uses, so endpoint, auth, and both timeouts come
+/// from one declaration and an undeclared timeout is a loud `MissingKey`
+/// naming the exact key, never a client without a bound.
+///
+/// The API key VALUE is read at call time from the variable the table NAMES
+/// and handed only to the client ctor.
+fn declared_client(
+    providers: &hylla_config::Cascade,
+    provider: String,
+    model: String,
+) -> Result<OpenAiCompat, ConceptToolError> {
+    let provider = hylla_config::ProviderRef::parse(provider)?;
+    let declared = hylla_config::resolve_provider(providers, &provider)?;
+    let api_key = declared
+        .key_env_var
+        .as_ref()
+        .map(|name| hylla_config::resolve_secret_from_env(&name.value))
+        .transpose()?;
+    Ok(OpenAiCompat::new(
+        declared.base_url.value.as_str(),
+        model,
+        api_key,
+        Duration::from_millis(declared.timeout_ms.value.get()),
+        Duration::from_millis(declared.connect_timeout_ms.value.get()),
+    )?)
+}
+
+/// `Some(connect_phase)` iff a declared provider timeout ended the call, so the
+/// wire can tag it apart from every other internal failure. The arms are the
+/// routes by which an [`hylla_llm::LlmError`] reaches this tool.
+fn declared_timeout(err: &ConceptToolError) -> Option<bool> {
+    use hylla_concept::analogy::AnalogyError;
+    use hylla_concept::handlers::LinkCorpusError;
+    let llm = match err {
+        ConceptToolError::Llm(llm)
+        | ConceptToolError::Link(LinkCorpusError::Judge(llm))
+        | ConceptToolError::Link(LinkCorpusError::Prefilter(AnalogyError::Llm(llm))) => llm,
+        _ => return None,
+    };
+    match llm {
+        hylla_llm::LlmError::Timeout { connect_phase } => Some(*connect_phase),
+        _ => None,
     }
 }
 
@@ -2591,9 +2660,9 @@ mod tests {
         let err = server
             .run_link_corpus(LinkCorpusParams {
                 concepts: Vec::new(),
-                embed_base_url: "http://127.0.0.1:0".into(),
+                embed_provider: "embed".into(),
                 embed_model: "embed-model".into(),
-                judge_base_url: "http://127.0.0.1:0".into(),
+                judge_provider: "judge".into(),
                 judge_model: "judge-model".into(),
                 thresholds_toml: String::new(),
                 budget: 0,
@@ -2610,12 +2679,26 @@ mod tests {
         ));
     }
 
-    /// A well-formed embedding `models.<algo>` fragment with every guard field.
+    /// A well-formed embedding `models.<algo>` fragment with every guard field,
+    /// plus `embed`/`judge` provider tables pointed at a port nothing serves.
     fn embed_models_toml() -> String {
-        "[models.embed_model]\nmodel = \"text-embedding-3-small\"\n\
-         max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nfallback_policy = \"reject\"\n\
-         max_batch_tokens = 300000\nmax_batch_items = 2048\n"
-            .to_owned()
+        format!(
+            "[models.embed_model]\nmodel = \"text-embedding-3-small\"\n\
+             max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nfallback_policy = \"reject\"\n\
+             max_batch_tokens = 300000\nmax_batch_items = 2048\n{}",
+            provider_tables("http://127.0.0.1:1", "http://127.0.0.1:1", 30_000)
+        )
+    }
+
+    /// `embed` + `judge` provider declarations, authless, with the declared
+    /// request AND connect bound `timeout_ms`.
+    fn provider_tables(embed_url: &str, judge_url: &str, timeout_ms: u64) -> String {
+        format!(
+            "[providers.embed]\nbase_url = \"{embed_url}\"\nauth_mode = \"none\"\n\
+             timeout_ms = {timeout_ms}\nconnect_timeout_ms = {timeout_ms}\n\
+             [providers.judge]\nbase_url = \"{judge_url}\"\nauth_mode = \"none\"\n\
+             timeout_ms = {timeout_ms}\nconnect_timeout_ms = {timeout_ms}\n"
+        )
     }
 
     #[test]
@@ -2682,9 +2765,9 @@ mod tests {
         let err = server
             .run_link_corpus(LinkCorpusParams {
                 concepts: Vec::new(),
-                embed_base_url: "http://127.0.0.1:0".into(),
+                embed_provider: "embed".into(),
                 embed_model: "embed-model".into(),
-                judge_base_url: "http://127.0.0.1:0".into(),
+                judge_provider: "judge".into(),
                 judge_model: "judge-model".into(),
                 thresholds_toml: String::new(),
                 budget: 10,
@@ -2711,9 +2794,9 @@ mod tests {
         let err = server
             .run_link_corpus(LinkCorpusParams {
                 concepts: Vec::new(),
-                embed_base_url: "http://127.0.0.1:0".into(),
+                embed_provider: "embed".into(),
                 embed_model: "embed-model".into(),
-                judge_base_url: "http://127.0.0.1:0".into(),
+                judge_provider: "judge".into(),
                 judge_model: "judge-model".into(),
                 thresholds_toml: String::new(),
                 budget: 10,
@@ -2749,12 +2832,12 @@ mod tests {
                         domain: "domain-b".into(),
                     },
                 ],
-                embed_base_url: "http://127.0.0.1:0".into(),
+                embed_provider: "embed".into(),
                 // Must match the resolved entry's `model` (S1 single-source
                 // invariant), so the divergence check passes and the MISSING
                 // THRESHOLD is the surfaced fault rather than an EmbedModelMismatch.
                 embed_model: "text-embedding-3-small".into(),
-                judge_base_url: "http://127.0.0.1:0".into(),
+                judge_provider: "judge".into(),
                 judge_model: "judge-model".into(),
                 // No threshold entries at all: the embed-model lookup fails
                 // loudly before any network call is attempted. The guard config
@@ -2783,10 +2866,10 @@ mod tests {
         let err = server
             .run_link_corpus(LinkCorpusParams {
                 concepts: Vec::new(),
-                embed_base_url: "http://127.0.0.1:0".into(),
+                embed_provider: "embed".into(),
                 // Entry declares `text-embedding-3-small`; caller names another.
                 embed_model: "some-other-model".into(),
-                judge_base_url: "http://127.0.0.1:0".into(),
+                judge_provider: "judge".into(),
                 judge_model: "judge-model".into(),
                 thresholds_toml: String::new(),
                 budget: 10,
@@ -2820,9 +2903,9 @@ mod tests {
         let err = server
             .run_link_corpus(LinkCorpusParams {
                 concepts: Vec::new(),
-                embed_base_url: "http://127.0.0.1:0".into(),
+                embed_provider: "embed".into(),
                 embed_model: "text-embedding-3-small".into(),
-                judge_base_url: "http://127.0.0.1:0".into(),
+                judge_provider: "judge".into(),
                 judge_model: "judge-model".into(),
                 thresholds_toml: String::new(),
                 budget: 10,
@@ -2865,9 +2948,9 @@ mod tests {
                         domain: "paper-pdf".into(),
                     },
                 ],
-                embed_base_url: "http://127.0.0.1:0".into(),
+                embed_provider: "embed".into(),
                 embed_model: "text-embedding-3-small".into(),
-                judge_base_url: "http://127.0.0.1:0".into(),
+                judge_provider: "judge".into(),
                 judge_model: "judge-model".into(),
                 // A threshold entry for the embedder model so per-model lookup
                 // succeeds even though ranking sees an empty (all-over-cap) batch.
@@ -2876,11 +2959,13 @@ mod tests {
                     .into(),
                 budget: 10,
                 // cap 1, margin 1 → effective cap 0: every summary is over-cap.
-                models_toml: "[models.embed_model]\nmodel = \"text-embedding-3-small\"\n\
+                models_toml: format!(
+                    "[models.embed_model]\nmodel = \"text-embedding-3-small\"\n\
                      max_input_tokens = 1\nmargin = 1\ntokenizer = \"cl100k_base\"\n\
                      fallback_policy = \"resummarize\"\n\
-                     max_batch_tokens = 300000\nmax_batch_items = 2048\n"
-                    .into(),
+                     max_batch_tokens = 300000\nmax_batch_items = 2048\n{}",
+                    provider_tables("http://127.0.0.1:1", "http://127.0.0.1:1", 30_000)
+                ),
                 embed_algo_id: "embed_model".into(),
                 run_id: "run-q1".into(),
                 resummarize_attempt: 1,
@@ -2911,5 +2996,137 @@ mod tests {
             .map(|e| e.node.as_str())
             .collect();
         assert!(nodes.contains(&"binary-search") && nodes.contains(&"bisection"));
+    }
+
+    /// Two cross-domain concepts whose summaries fit the declared cap, so the
+    /// run must actually reach the embedder and, past it, the judge.
+    fn two_linkable_concepts() -> Vec<ConceptCardParam> {
+        vec![
+            ConceptCardParam {
+                slug: "binary-search".into(),
+                summary: "a search over sorted collections".into(),
+                domain: "rust-source".into(),
+            },
+            ConceptCardParam {
+                slug: "bisection".into(),
+                summary: "a root-finding interval halving".into(),
+                domain: "paper-pdf".into(),
+            },
+        ]
+    }
+
+    /// The bound each provider declares in the timeout tests.
+    const DECLARED_MS: u64 = 300;
+
+    fn linkable_params(models_toml: String) -> LinkCorpusParams {
+        LinkCorpusParams {
+            concepts: two_linkable_concepts(),
+            embed_provider: "embed".into(),
+            embed_model: "text-embedding-3-small".into(),
+            judge_provider: "judge".into(),
+            judge_model: "judge-model".into(),
+            thresholds_toml: "[\"text-embedding-3-small\"]\nembed = 0.5\njudge = 0.5\n\
+                 [\"judge-model\"]\nembed = 0.5\njudge = 0.5\n"
+                .into(),
+            budget: 10,
+            models_toml,
+            embed_algo_id: "embed_model".into(),
+            run_id: "run-timeout".into(),
+            resummarize_attempt: 1,
+        }
+    }
+
+    fn declared_models_toml(embed_url: &str, judge_url: &str) -> String {
+        format!(
+            "[models.embed_model]\nmodel = \"text-embedding-3-small\"\n\
+             max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nfallback_policy = \"reject\"\n\
+             max_batch_tokens = 300000\nmax_batch_items = 2048\n{}",
+            provider_tables(embed_url, judge_url, DECLARED_MS)
+        )
+    }
+
+    /// Outer bound far above the declared one: it only turns an unbounded hang
+    /// into a red test instead of a stuck suite.
+    const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// Drives the MCP tool method itself, so the assertion is on the wire
+    /// error a client receives, and returns how long the refusal took.
+    async fn link_corpus_at_the_tool_boundary(
+        params: LinkCorpusParams,
+    ) -> (rmcp::ErrorData, std::time::Duration) {
+        let server = server().await;
+        let started = std::time::Instant::now();
+        let call = server.hylla_link_corpus_tool(Parameters(params));
+        match tokio::time::timeout(HANG_GUARD, call).await {
+            Ok(Ok(_)) => panic!("a never-answering provider cannot yield a result"),
+            Ok(Err(err)) => (err, started.elapsed()),
+            Err(_) => panic!("the call hung past {HANG_GUARD:?}: no declared timeout bound it"),
+        }
+    }
+
+    /// The failure is the DECLARED bound firing: tagged `llm-timeout`, no
+    /// earlier than the declaration, and far inside the hang guard.
+    fn assert_declared_timeout(err: &rmcp::ErrorData, elapsed: std::time::Duration) {
+        assert_eq!(
+            err.data.as_ref().map(|d| d["hylla_error"].clone()),
+            Some(serde_json::json!("llm-timeout")),
+            "got {err:?}"
+        );
+        assert!(
+            err.message.contains("declared timeout"),
+            "the wire message must name the fired bound, got {:?}",
+            err.message
+        );
+        let declared = std::time::Duration::from_millis(DECLARED_MS);
+        assert!(
+            elapsed >= declared && elapsed < HANG_GUARD / 2,
+            "expected the {declared:?} declaration to end the call, took {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_silent_embed_provider_fails_the_tool_with_the_typed_timeout() {
+        let silent = hylla_test_support::fixture_server::spawn_silent_server();
+        let (err, elapsed) = link_corpus_at_the_tool_boundary(linkable_params(
+            declared_models_toml(&silent, "http://127.0.0.1:1"),
+        ))
+        .await;
+        assert_declared_timeout(&err, elapsed);
+    }
+
+    #[tokio::test]
+    async fn a_silent_judge_provider_fails_the_tool_with_the_typed_timeout() {
+        // Constant echo vectors make every cross-domain pair clear the embed
+        // threshold, so the run provably reaches the judge.
+        let embed = hylla_test_support::fixture_server::spawn_echo_embeddings_server(8);
+        let silent = hylla_test_support::fixture_server::spawn_silent_server();
+        let (err, elapsed) = link_corpus_at_the_tool_boundary(linkable_params(
+            declared_models_toml(&format!("{embed}/v1"), &silent),
+        ))
+        .await;
+        assert_declared_timeout(&err, elapsed);
+    }
+
+    #[tokio::test]
+    async fn an_undeclared_provider_timeout_fails_loud_naming_the_key() {
+        // Drops only the embed provider's `timeout_ms` line.
+        let toml = declared_models_toml("http://127.0.0.1:1", "http://127.0.0.1:1").replacen(
+            &format!("timeout_ms = {DECLARED_MS}\nconnect"),
+            "connect",
+            1,
+        );
+        let err = server()
+            .await
+            .run_link_corpus(linkable_params(toml))
+            .await
+            .expect_err("an undeclared timeout must refuse before any request");
+        assert!(
+            matches!(
+                &err,
+                ConceptToolError::Config(hylla_config::ConfigError::MissingKey(key))
+                    if key == "providers.embed.timeout_ms"
+            ),
+            "got {err:?}"
+        );
     }
 }

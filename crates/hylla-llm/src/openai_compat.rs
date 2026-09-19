@@ -6,7 +6,7 @@
 //! is unconfigured; the operator picks OpenAI/vLLM/Ollama). One wire shape
 //! covers OpenAI/vLLM (bearer-authed) AND Ollama's `http://localhost:11434/v1`
 //! (no auth) without provider-specific branches; auth is per-instance
-//! ([`OpenAiCompat::with_api_key`]) so an authless local endpoint and an
+//! ([`OpenAiCompat::new`]'s `api_key`) so an authless local endpoint and an
 //! authed hosted one share this code.
 
 use std::sync::Arc;
@@ -37,54 +37,40 @@ pub struct OpenAiCompat {
 }
 
 impl OpenAiCompat {
-    /// E8-OWNED, UNBOUNDED — do not use on any new path.
+    /// The SOLE ctor. Both timeouts are REQUIRED positionally because reqwest's
+    /// async client defaults to NO timeout, and a hung provider is a silent
+    /// failure (HYLLA §1, §8): no build can reach an untimed client.
     ///
-    /// Builds an AUTHLESS adapter for `base_url` (e.g. Ollama's
-    /// `http://host:11434/v1`) using `model` for every request. Its client sets
-    /// NO timeouts (HYLLA §8 violation), survived only for the E8-owned authless
-    /// concept path that has no provider table to declare from (DL-162 F4).
-    /// New callers take [`OpenAiCompat::bounded`].
-    pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
-        Self {
-            // TIMEOUT-GUARD-EXEMPT: E8-owned authless concept path (concepts.rs:766-767), DL-162 F4
-            client: reqwest::Client::new(),
-            base_url: base_url.into(),
-            model: model.into(),
-            api_key: None,
-        }
-    }
-
-    /// E8-OWNED, UNBOUNDED — do not use on any new path.
-    ///
-    /// Builds a bearer-authed adapter — required for hosted providers (OpenAI:
-    /// `https://api.openai.com/v1`). `api_key` is the resolved secret value;
-    /// pass it spawn-time from the caller's key env var, never persist it.
-    /// Sets NO timeouts; retained alongside [`OpenAiCompat::new`] for the same
-    /// E8 carve-out (DL-162 F4). New callers take [`OpenAiCompat::bounded`].
-    pub fn with_api_key(
-        base_url: impl Into<String>,
-        model: impl Into<String>,
-        api_key: impl Into<String>,
-    ) -> Self {
-        Self {
-            // TIMEOUT-GUARD-EXEMPT: E8-owned authless concept path (concepts.rs:766-767), DL-162 F4
-            client: reqwest::Client::new(),
-            base_url: base_url.into(),
-            model: model.into(),
-            api_key: Some(api_key.into()),
-        }
-    }
-
-    /// The ONLY ctor that can mint a [`BoundedEmbedder`] — both timeouts are
-    /// REQUIRED positionally, so an unbounded client cannot reach an embedding
-    /// runtime by construction rather than by grep (HYLLA §8).
-    ///
-    /// `api_key` covers BOTH auth arms (`None` = authless local endpoint), so
-    /// there is one bounded ctor, not two. Timeouts arrive as resolved VALUES:
-    /// this fn never invents or defaults one (§1 no-hardcoded-policy); the
-    /// caller's declaration is the sole source.
+    /// `api_key` covers BOTH auth arms (`None` = authless local endpoint) and is
+    /// the resolved secret VALUE, supplied at call time and never persisted.
+    /// Timeouts arrive as resolved VALUES from the caller's declaration; this fn
+    /// never invents or defaults one.
     ///
     /// Errors: [`LlmError::Transport`] iff the reqwest TLS/resolver build fails.
+    pub fn new(
+        base_url: impl Into<String>,
+        model: impl Into<String>,
+        api_key: Option<String>,
+        request_timeout: Duration,
+        connect_timeout: Duration,
+    ) -> Result<Self, LlmError> {
+        let client = reqwest::Client::builder()
+            .timeout(request_timeout)
+            .connect_timeout(connect_timeout)
+            .build()
+            .map_err(|e| LlmError::Transport(format!("bounded client build failed: {e}")))?;
+        Ok(Self {
+            client,
+            base_url: base_url.into(),
+            model: model.into(),
+            api_key,
+        })
+    }
+
+    /// [`OpenAiCompat::new`] wrapped as the [`BoundedEmbedder`] embedding
+    /// runtimes demand — the only public route to one over HTTP.
+    ///
+    /// Errors: as [`OpenAiCompat::new`].
     pub fn bounded(
         base_url: impl Into<String>,
         model: impl Into<String>,
@@ -92,17 +78,8 @@ impl OpenAiCompat {
         request_timeout: Duration,
         connect_timeout: Duration,
     ) -> Result<BoundedEmbedder, LlmError> {
-        let client = reqwest::Client::builder()
-            .timeout(request_timeout)
-            .connect_timeout(connect_timeout)
-            .build()
-            .map_err(|e| LlmError::Transport(format!("bounded client build failed: {e}")))?;
-        Ok(BoundedEmbedder::new(Arc::new(Self {
-            client,
-            base_url: base_url.into(),
-            model: model.into(),
-            api_key,
-        })))
+        let adapter = Self::new(base_url, model, api_key, request_timeout, connect_timeout)?;
+        Ok(BoundedEmbedder::new(Arc::new(adapter)))
     }
 
     /// Applies bearer auth iff this instance was built with a key — keeps the
@@ -281,6 +258,15 @@ mod tests {
 
     use super::*;
 
+    /// Generous enough that a local fixture answers well inside it; any hang
+    /// still ends red instead of stalling the suite.
+    const TEST_BOUND: Duration = Duration::from_secs(10);
+
+    fn timed(base_url: impl Into<String>, model: &str) -> OpenAiCompat {
+        OpenAiCompat::new(base_url, model, None, TEST_BOUND, TEST_BOUND)
+            .expect("timed client builds")
+    }
+
     /// `embed()` against a server replaying the REAL captured Ollama fixture
     /// exercises URL formation, the HTTP send, the success-status branch, and
     /// the JSON decode all the way to the returned vectors — the exact path
@@ -290,7 +276,7 @@ mod tests {
         let fixture = include_str!("../tests/fixtures/embeddings_response.json");
         let base_url = spawn_fixture_server(200, fixture.as_bytes().to_vec());
 
-        let adapter = OpenAiCompat::new(base_url, "qwen3-embedding:8b");
+        let adapter = timed(base_url, "qwen3-embedding:8b");
         let vectors = adapter
             .embed(&["hello world", "second string"])
             .await
@@ -307,7 +293,7 @@ mod tests {
     #[tokio::test]
     async fn embed_maps_non_success_status_to_status_error() {
         let base_url = spawn_fixture_server(500, b"internal error".to_vec());
-        let adapter = OpenAiCompat::new(base_url, "qwen3-embedding:8b");
+        let adapter = timed(base_url, "qwen3-embedding:8b");
 
         let err = adapter
             .embed(&["hello"])
@@ -329,7 +315,7 @@ mod tests {
     #[tokio::test]
     async fn embed_maps_malformed_json_to_decode_error() {
         let base_url = spawn_fixture_server(200, b"not json at all".to_vec());
-        let adapter = OpenAiCompat::new(base_url, "qwen3-embedding:8b");
+        let adapter = timed(base_url, "qwen3-embedding:8b");
 
         let err = adapter
             .embed(&["hello"])
@@ -346,7 +332,7 @@ mod tests {
     #[tokio::test]
     async fn embed_maps_vector_count_mismatch_to_empty_result_error() {
         let base_url = spawn_fixture_server(200, br#"{"object":"list","data":[]}"#.to_vec());
-        let adapter = OpenAiCompat::new(base_url, "qwen3-embedding:8b");
+        let adapter = timed(base_url, "qwen3-embedding:8b");
 
         let err = adapter
             .embed(&["hello", "world"])
@@ -363,7 +349,7 @@ mod tests {
         // Port 0 is never a valid connect target (it's the "any" wildcard,
         // not a listener), so the OS refuses the connection immediately —
         // deterministic and fast, no bound-then-dropped-listener race.
-        let adapter = OpenAiCompat::new("http://127.0.0.1:0", "qwen3-embedding:8b");
+        let adapter = timed("http://127.0.0.1:0", "qwen3-embedding:8b");
 
         let err = adapter.embed(&["hello"]).await.expect_err("must error");
 
@@ -404,6 +390,28 @@ mod tests {
         assert!(matches!(err, LlmError::Timeout { .. }), "got {err:?}");
     }
 
+    /// The chat leg shares the sole ctor, so the declared bound must end a
+    /// generation against a silent peer exactly as it ends an embedding.
+    #[tokio::test]
+    async fn generate_maps_declared_timeout_to_timeout_error() {
+        let silent = hylla_test_support::fixture_server::spawn_silent_server();
+        let chat = OpenAiCompat::new(
+            silent,
+            "qwen3:30b",
+            None,
+            Duration::from_millis(150),
+            Duration::from_millis(150),
+        )
+        .expect("timed client builds");
+
+        let err = tokio::time::timeout(TEST_BOUND, chat.generate("Say OK"))
+            .await
+            .expect("declared bound must end the call before the hang guard")
+            .expect_err("silent peer must time out");
+
+        assert!(matches!(err, LlmError::Timeout { .. }), "got {err:?}");
+    }
+
     /// The discriminator's REASON FOR EXISTING: a refused connection must stay
     /// `Transport`. Without this arm the `Timeout` variant proves nothing —
     /// mapping every failure to `Timeout` would also pass the timeout test.
@@ -436,7 +444,7 @@ mod tests {
         let fixture = include_str!("../tests/fixtures/chat_completions_response.json");
         let base_url = spawn_fixture_server(200, fixture.as_bytes().to_vec());
 
-        let adapter = OpenAiCompat::new(base_url, "qwen3:30b");
+        let adapter = timed(base_url, "qwen3:30b");
         let reply = adapter
             .generate("Say OK")
             .await
@@ -450,7 +458,7 @@ mod tests {
     #[tokio::test]
     async fn generate_maps_non_success_status_to_status_error() {
         let base_url = spawn_fixture_server(503, b"unavailable".to_vec());
-        let adapter = OpenAiCompat::new(base_url, "qwen3:30b");
+        let adapter = timed(base_url, "qwen3:30b");
 
         let err = adapter
             .generate("Say OK")
@@ -472,7 +480,7 @@ mod tests {
     #[tokio::test]
     async fn generate_maps_zero_choices_to_empty_result_error() {
         let base_url = spawn_fixture_server(200, br#"{"choices":[]}"#.to_vec());
-        let adapter = OpenAiCompat::new(base_url, "qwen3:30b");
+        let adapter = timed(base_url, "qwen3:30b");
 
         let err = adapter
             .generate("Say OK")
@@ -552,7 +560,7 @@ mod tests {
     /// with — this is the field per-model thresholds key off (SPEC 1.1.25).
     #[test]
     fn model_id_returns_constructed_model() {
-        let adapter = OpenAiCompat::new("http://localhost:11434/v1", "qwen3-embedding:8b");
+        let adapter = timed("http://localhost:11434/v1", "qwen3-embedding:8b");
         assert_eq!(Embedder::model_id(&adapter), "qwen3-embedding:8b");
     }
 
