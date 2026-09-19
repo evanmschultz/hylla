@@ -1,0 +1,82 @@
+/**
+ * How the phone shows a grid whose size the desktop owns. The phone never
+ * resizes the desktop PTY, so it scales the font instead, capped by BOTH axes
+ * so the desktop's rows fit on screen where legibility allows: `fit` shrinks
+ * until every column is visible; `read` never drops below a legible size and
+ * lets the grid pan past the screen edge.
+ */
+export type GridMode = "fit" | "read";
+
+/** Smallest font a phone reader is expected to read without zooming. */
+export const READ_MIN_FONT = 11;
+/** Below this even an overview is noise; `fit` pans past it too. */
+export const FIT_MIN_FONT = 5;
+/** Upper bound: a small desktop grid should not render as billboard text. */
+export const MAX_FONT = 16;
+
+/** Cell metrics per px of font size: glyph advance and row height. */
+export type CellRatio = { advance: number; line: number };
+
+export type GridBox = { width: number; height: number };
+
+/**
+ * Font size in CSS px for a `cols`x`rows` grid in `box`. Null while the box
+ * has not laid out yet, so a caller never applies a zero or infinite font.
+ */
+export function gridFontSize(
+  mode: GridMode,
+  box: GridBox,
+  cols: number,
+  rows: number,
+  cell: CellRatio,
+): number | null {
+  if (!(box.width > 0) || !(box.height > 0)) return null;
+  if (!(cols > 0) || !(rows > 0)) return null;
+  if (!(cell.advance > 0) || !(cell.line > 0)) return null;
+  const byWidth = box.width / (cols * cell.advance);
+  const byHeight = box.height / (rows * cell.line);
+  const floor = mode === "read" ? READ_MIN_FONT : FIT_MIN_FONT;
+  const size = Math.min(
+    MAX_FONT,
+    Math.max(floor, Math.min(byWidth, byHeight)),
+  );
+  // Tenth-px steps: finer gains nothing visible and churns xterm's re-measure.
+  return Math.floor(size * 10) / 10;
+}
+
+/** True when the grid at `fontSize` is wider than the screen, so it pans. */
+export function gridPans(
+  width: number,
+  cols: number,
+  advance: number,
+  fontSize: number,
+): boolean {
+  return cols * advance * fontSize > width + 0.5;
+}
+
+/**
+ * scrollTop that keeps the cursor row's bottom edge in view, as low as the
+ * content allows: the prompt sits at the bottom, like a native terminal.
+ */
+export function pinScrollTop(
+  cursorRow: number,
+  rowHeight: number,
+  gridHeight: number,
+  viewHeight: number,
+): number {
+  const max = Math.max(0, gridHeight - viewHeight);
+  const cursorBottom = (cursorRow + 1) * rowHeight;
+  return Math.min(max, Math.max(0, cursorBottom - viewHeight));
+}
+
+/**
+ * Whether a scroll position still follows the cursor. More than one row above
+ * the pin means the reader is looking back; returning to it resumes following.
+ */
+export function followsCursor(
+  scrollTop: number,
+  pinTop: number,
+  rowHeight: number,
+): boolean {
+  return scrollTop >= pinTop - rowHeight;
+}

@@ -53,6 +53,13 @@ export async function savePairing(pairing: Pairing): Promise<void> {
   await s.save();
 }
 
+/** Saved explicitly: autoSave is off, and a forgotten pairing must not reappear on relaunch. */
+export async function clearPairing(): Promise<void> {
+  const s = pairingStore();
+  await s.delete(PAIRING_KEY);
+  await s.save();
+}
+
 type State =
   | { kind: "loading" }
   | { kind: "unpaired"; error: string | null }
@@ -96,14 +103,23 @@ export function MobileApp(): React.ReactElement {
     }
   }
 
+  async function forget(): Promise<void> {
+    try {
+      await clearPairing();
+      setState({ kind: "unpaired", error: null });
+    } catch (e) {
+      setState({ kind: "failed", error: message(e) });
+    }
+  }
+
   switch (state.kind) {
     case "loading":
       return (
-        <div className="min-h-dvh" role="status" aria-label="Loading pairing" />
+        <div className="flex-1" role="status" aria-label="Loading pairing" />
       );
     case "failed":
       return (
-        <div className="flex min-h-dvh items-center justify-center p-6">
+        <div className="flex flex-1 items-center justify-center p-6">
           <Alert variant="destructive" data-tone="error">
             <AlertTitle>Could not read pairing</AlertTitle>
             <AlertDescription>{state.error}</AlertDescription>
@@ -113,6 +129,6 @@ export function MobileApp(): React.ReactElement {
     case "unpaired":
       return <PairScreen onPair={pair} error={state.error} />;
     case "paired":
-      return <RemoteApp link={state.pairing.link} />;
+      return <RemoteApp link={state.pairing.link} onForget={forget} />;
   }
 }

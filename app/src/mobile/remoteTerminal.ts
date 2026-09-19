@@ -30,6 +30,9 @@ export interface RemoteTerminal {
 
 const QUEUE_MARK = new Uint8Array(0);
 
+/** Shared with the grid-fit measurement, which must size the same face xterm renders. */
+export const MOBILE_FONT_FAMILY = "ui-monospace, Menlo, monospace";
+
 /**
  * Attaches at call time, not in an effect: the connection is single-attach and
  * a StrictMode remount would otherwise attach twice. xterm lives here too, so a
@@ -43,7 +46,7 @@ export function openRemoteTerminal(
     cols: 80,
     rows: 24,
     theme: buildTerminalTheme(),
-    fontFamily: "ui-monospace, Menlo, monospace",
+    fontFamily: MOBILE_FONT_FAMILY,
     fontSize: 12,
   });
   let state: RemoteTerminalState = { ctrl: false, end: null };
@@ -103,6 +106,15 @@ export function openRemoteTerminal(
       if (opened) return;
       opened = true;
       term.open(node);
+      // iOS would otherwise capitalise, autocorrect and predict shell input.
+      const ta = term.textarea;
+      if (ta) {
+        ta.setAttribute("autocapitalize", "off");
+        ta.setAttribute("autocorrect", "off");
+        ta.setAttribute("autocomplete", "off");
+        ta.setAttribute("spellcheck", "false");
+        ta.setAttribute("enterkeyhint", "send");
+      }
     },
     toggleCtrl() {
       set({ ctrl: !state.ctrl });
