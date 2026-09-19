@@ -113,7 +113,7 @@ pub fn preflight_verdict(runner: Option<Runner>, docker_daemon: bool) -> Result<
     }
 }
 
-fn answers(prog: &str, args: &[&str]) -> bool {
+pub(crate) fn answers(prog: &str, args: &[&str]) -> bool {
     Command::new(prog)
         .args(args)
         .stdout(Stdio::null())
