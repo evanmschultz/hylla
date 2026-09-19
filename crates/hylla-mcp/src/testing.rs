@@ -19,6 +19,7 @@ pub(crate) fn one_request_limits() -> BatchLimits {
     BatchLimits {
         max_batch_tokens: NonZeroUsize::new(usize::MAX).expect("non-zero"),
         max_batch_items: None,
+        max_batch_bytes: None,
     }
 }
 

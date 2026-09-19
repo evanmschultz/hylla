@@ -765,6 +765,7 @@ fn run_pipe_helper(mode: &str) {
                 batch: BatchLimits {
                     max_batch_tokens: NonZeroUsize::new(32).expect("nonzero token budget"),
                     max_batch_items: Some(NonZeroUsize::new(1).expect("nonzero item budget")),
+                    max_batch_bytes: None,
                 },
             },
             TokenCounter::resolve(hylla_llm::CL100K_BASE).expect("helper tokenizer"),

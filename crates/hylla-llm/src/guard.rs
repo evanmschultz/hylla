@@ -30,7 +30,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use crate::batch::{BatchLimits, BatchPlan, plan_batches};
+use crate::batch::{BatchLimits, BatchPlan, ItemCost, plan_batches};
 use crate::traits::{Embedder, LlmError};
 
 /// Per-model cap the guard enforces before embedding (SPEC §1.1.25 — thresholds
@@ -131,7 +131,7 @@ where
 
     // Pre-flight partition: over-cap inputs never leave the machine.
     let mut sendable: Vec<(usize, &str)> = Vec::with_capacity(inputs.len());
-    let mut counts: Vec<usize> = Vec::with_capacity(inputs.len());
+    let mut counts: Vec<ItemCost> = Vec::with_capacity(inputs.len());
     for (i, &text) in inputs.iter().enumerate() {
         let tokens = count_tokens(text);
         if tokens > cap {
@@ -153,13 +153,16 @@ where
             });
         } else {
             sendable.push((i, text));
-            counts.push(tokens);
+            counts.push(ItemCost {
+                tokens,
+                bytes: text.len(),
+            });
         }
     }
 
     let budget = config.batch.max_batch_tokens.get();
     let plan = plan_batches(&counts, config.batch);
-    report_partition(embedder, &plan, &counts, budget);
+    report_partition(embedder, &plan, &counts, config.batch);
 
     for range in plan {
         // Serial by construction: each sub-batch reborrows `out`, so the next
@@ -185,18 +188,29 @@ where
 /// A single-range plan is not a split and is not reported: a warning on every
 /// unsplit call would bury the over-cap warnings this same contract exists to
 /// make visible.
-fn report_partition(embedder: &dyn Embedder, plan: &BatchPlan, counts: &[usize], budget: usize) {
+fn report_partition(
+    embedder: &dyn Embedder,
+    plan: &BatchPlan,
+    counts: &[ItemCost],
+    limits: BatchLimits,
+) {
     if plan.len() < 2 {
         return;
     }
     let totals: Vec<usize> = plan
         .iter()
-        .map(|range| counts[range.clone()].iter().sum())
+        .map(|range| counts[range.clone()].iter().map(|c| c.tokens).sum())
+        .collect();
+    let byte_totals: Vec<usize> = plan
+        .iter()
+        .map(|range| counts[range.clone()].iter().map(|c| c.bytes).sum())
         .collect();
     tracing::warn!(
         batches = plan.len(),
-        budget,
+        budget = limits.max_batch_tokens.get(),
+        byte_budget = ?limits.max_batch_bytes.map(std::num::NonZeroUsize::get),
         totals = ?totals,
+        byte_totals = ?byte_totals,
         model = embedder.model_id(),
         basis = "preflight_partition",
         "embedding batch split into sub-requests: reported before the first request (DL-227, §1.1.22 NO SILENT CAPS)"
@@ -531,6 +545,7 @@ mod tests {
         BatchLimits {
             max_batch_tokens: NonZeroUsize::new(usize::MAX).expect("non-zero"),
             max_batch_items: None,
+            max_batch_bytes: None,
         }
     }
 
@@ -538,6 +553,143 @@ mod tests {
         BatchLimits {
             max_batch_tokens: NonZeroUsize::new(tokens).expect("test budget is non-zero"),
             max_batch_items: items.map(|i| NonZeroUsize::new(i).expect("test item cap non-zero")),
+            max_batch_bytes: None,
+        }
+    }
+
+    /// Provider double enforcing the per-request cap the way the FD-B3 refusal
+    /// shows OpenAI does: `sum(utf8_bytes) / 4` against 300,000, answered with
+    /// the provider's own aggregate body. Every issued request is recorded as
+    /// `(items, cl100k_tokens, bytes)` so a test can read what left the machine.
+    struct ByteEstimatingProvider {
+        requests: Mutex<Vec<(usize, usize, usize)>>,
+    }
+
+    #[async_trait]
+    impl Embedder for ByteEstimatingProvider {
+        async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
+            let counter = crate::TokenCounter::resolve(crate::CL100K_BASE).expect("cl100k");
+            let tokens: usize = inputs.iter().map(|t| counter.count(t)).sum();
+            let bytes: usize = inputs.iter().map(|t| t.len()).sum();
+            self.requests
+                .lock()
+                .expect("requests")
+                .push((inputs.len(), tokens, bytes));
+            if bytes.div_ceil(4) > 300_000 {
+                return Err(LlmError::Status {
+                    status: 400,
+                    body: format!(
+                        "{{\"error\":{{\"message\":\"Requested {} tokens, max 300000 tokens per request\",\"type\":\"max_tokens_per_request\",\"param\":null,\"code\":\"max_tokens_per_request\"}}}}",
+                        bytes.div_ceil(4)
+                    ),
+                });
+            }
+            Ok(inputs.iter().map(|_| vec![0.0]).collect())
+        }
+
+        fn model_id(&self) -> &str {
+            "byte-estimating-double"
+        }
+    }
+
+    /// English scientific prose: the shape FD-B3 SciFact fed the guard, where
+    /// cl100k runs ~4.7 bytes per token and the provider's bytes/4 figure
+    /// therefore exceeds the true token count.
+    const PROSE: &str = "Alterations of the architecture of cerebral white matter in the developing human brain can affect cortical development and result in functional disabilities. A line scan diffusion-weighted magnetic resonance imaging sequence with diffusion tensor analysis was applied to measure the apparent diffusion coefficient.";
+
+    fn prose_batch(n: usize) -> Vec<&'static str> {
+        vec![PROSE; n]
+    }
+
+    #[tokio::test]
+    async fn token_only_budget_admits_a_request_the_byte_estimating_provider_refuses() {
+        // The FD-B3 failure, replayed offline: a batch within 300,000 cl100k
+        // tokens is refused because the provider counts bytes/4.
+        let counter = crate::TokenCounter::resolve(crate::CL100K_BASE).expect("cl100k");
+        let per_item = counter.count(PROSE);
+        assert!(
+            PROSE.len().div_ceil(4) > per_item,
+            "prose must be byte-heavy"
+        );
+        let n = 300_000 / per_item;
+        let provider = ByteEstimatingProvider {
+            requests: Mutex::new(Vec::new()),
+        };
+        // No item bound: at this item size 2048 items would bind first and hide
+        // the token-versus-byte gap under test.
+        let cfg = GuardConfig {
+            max_input_tokens: 8191,
+            margin: 0,
+            batch: limits(300_000, None),
+        };
+        let err = guard_embed(&provider, &prose_batch(n), &cfg, |t| counter.count(t))
+            .await
+            .expect_err("token-only planning sends a request over the provider's byte estimate");
+        assert_eq!(classify_length_fault(&err), Some(LengthFault::Aggregate));
+    }
+
+    #[tokio::test]
+    async fn declared_byte_budget_keeps_every_request_inside_the_provider_cap() {
+        let counter = crate::TokenCounter::resolve(crate::CL100K_BASE).expect("cl100k");
+        let per_item = counter.count(PROSE);
+        let n = 300_000 / per_item;
+        let provider = ByteEstimatingProvider {
+            requests: Mutex::new(Vec::new()),
+        };
+        let mut batch = limits(300_000, None);
+        batch.max_batch_bytes = Some(NonZeroUsize::new(1_200_000).expect("non-zero"));
+        let cfg = GuardConfig {
+            max_input_tokens: 8191,
+            margin: 0,
+            batch,
+        };
+        let out = guard_embed(&provider, &prose_batch(n), &cfg, |t| counter.count(t))
+            .await
+            .expect("every planned request fits the provider's byte estimate");
+        assert_eq!(out.len(), n);
+        let requests = provider.requests.lock().expect("requests").clone();
+        assert!(requests.len() >= 2, "byte axis must split: {requests:?}");
+        for (_, tokens, bytes) in &requests {
+            assert!(*bytes <= 1_200_000, "request over byte budget: {bytes}");
+            assert!(*tokens <= 300_000, "request over token budget: {tokens}");
+        }
+        assert_eq!(requests.iter().map(|r| r.0).sum::<usize>(), n);
+    }
+
+    #[tokio::test]
+    async fn byte_budget_boundary_is_inclusive_and_one_byte_over_splits() {
+        // Two inputs whose bytes sum to exactly the budget ride one request; one
+        // byte more splits them. Tokens are far under their own budget, so only
+        // the byte axis can decide.
+        let a = "a".repeat(600);
+        let b = "b".repeat(400);
+        let c = "c".repeat(401);
+        let counter = crate::TokenCounter::resolve(crate::CL100K_BASE).expect("cl100k");
+        let mut batch = limits(1_000_000, None);
+        batch.max_batch_bytes = Some(NonZeroUsize::new(1000).expect("non-zero"));
+        let cfg = GuardConfig {
+            max_input_tokens: 8191,
+            margin: 0,
+            batch,
+        };
+        for (inputs, expected) in [
+            (vec![a.as_str(), b.as_str()], vec![2usize]),
+            (vec![a.as_str(), c.as_str()], vec![1, 1]),
+        ] {
+            let provider = ByteEstimatingProvider {
+                requests: Mutex::new(Vec::new()),
+            };
+            guard_embed(&provider, &inputs, &cfg, |t| counter.count(t))
+                .await
+                .expect("small requests embed");
+            let shape: Vec<usize> = provider
+                .requests
+                .lock()
+                .expect("requests")
+                .iter()
+                .map(|r| r.0)
+                .collect();
+            assert_eq!(shape, expected);
         }
     }
 

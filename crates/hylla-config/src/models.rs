@@ -13,6 +13,7 @@
 //! max_input_tokens = 8192           # embedding algos only (optional)
 //! max_batch_tokens = 300000         # embedding algos only (optional)
 //! max_batch_items = 2048            # embedding algos only (optional)
+//! max_batch_bytes = 1200000         # embedding algos only (optional)
 //! embedding_dim = 1536              # embedding algos only (optional; vector index width)
 //! tokenizer = "cl100k_base"         # embedding algos only (optional)
 //! fallback_policy = "resummarize"   # resummarize|split|reject (optional)
@@ -35,7 +36,8 @@
 //!   PER-ITEM `.max_input_tokens` cap in the operator's error. Absence stays a
 //!   genuine `None` at this layer; the shipped definition, not this file,
 //!   supplies the concrete budget.
-//! - `.max_batch_items` ≤ 0 = [`ConfigError::InvalidCap`], keyed the same way.
+//! - `.max_batch_items` / `.max_batch_bytes` ≤ 0 = [`ConfigError::InvalidCap`],
+//!   keyed the same way.
 //!   Absence falls through to the shipped `embeddings.batch` definition here
 //!   (DL-227), so the item bound reaches a planner without a compiled default —
 //!   the number stays in an operator-editable asset.
@@ -225,6 +227,13 @@ pub struct ModelEntry {
     /// request (DL-227). `None` therefore means neither the declaration NOR the
     /// definition layer was present — an honestly unconfigured cascade.
     pub max_batch_items: Option<Resolved<u64>>,
+    /// Embedding AGGREGATE per-request UTF-8 BYTE total (`> 0`), embedding algos
+    /// only. Binds where [`Self::max_batch_tokens`] cannot: a provider that
+    /// enforces its per-request cap as a byte-derived estimate refuses requests a
+    /// true token count admits, and no local tokenizer reproduces that estimate.
+    /// Falls through to the shipped `embeddings.batch` definition exactly as
+    /// [`Self::max_batch_items`] does.
+    pub max_batch_bytes: Option<Resolved<u64>>,
     /// Vector-index dimensionality (`1..=u32::MAX`), embedding algos only, if
     /// configured. Stored as [`NonZeroU32`] — the EXACT type the storage adapter
     /// `configure_embedding_dim` consumes (`F32_BLOB(n)`, dim = parameter never a
@@ -518,6 +527,10 @@ impl AlgoModelSetting {
 /// look configured to [`algo_probe_keys`].
 const BATCH_ITEMS_DEFINITION_KEY: &str = "embeddings.batch.max_batch_items";
 
+/// Algo-independent keypath of the shipped batch-byte bound, outside `models.*`
+/// for the same reason as [`BATCH_ITEMS_DEFINITION_KEY`].
+const BATCH_BYTES_DEFINITION_KEY: &str = "embeddings.batch.max_batch_bytes";
+
 /// Gate a resolved cap at `> 0`, naming the exact keypath that broke.
 ///
 /// Keyed rather than algo-keyed because a batch bound may arrive from either the
@@ -631,6 +644,15 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
             .transpose()?,
     };
 
+    let bytes_key = format!("models.{algo_id}.max_batch_bytes");
+    let max_batch_bytes = match cascade.resolve_optional::<i64>(&bytes_key)? {
+        Some(declared) => Some(positive_cap(declared, &bytes_key)?),
+        None => cascade
+            .resolve_optional::<i64>(BATCH_BYTES_DEFINITION_KEY)?
+            .map(|r| positive_cap(r, BATCH_BYTES_DEFINITION_KEY))
+            .transpose()?,
+    };
+
     let embedding_dim = cascade
         .resolve_optional::<i64>(&format!("models.{algo_id}.embedding_dim"))?
         .map(|r| {
@@ -698,6 +720,7 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
         max_input_tokens,
         max_batch_tokens,
         max_batch_items,
+        max_batch_bytes,
         embedding_dim,
         tokenizer,
         fallback_policy,
@@ -705,7 +728,7 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
     })
 }
 
-/// The NINE leaf fields a `models.<algo_id>` table can carry, in the exact
+/// The TEN leaf fields a `models.<algo_id>` table can carry, in the exact
 /// order [`ModelEntry`] declares them.
 ///
 /// Single-sourced so every consumer that must NAME what it probed (the
@@ -713,22 +736,23 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
 /// the FE devserver) reports the SAME inventory this crate actually reads —
 /// a hand-copied list in a consumer would drift into a claim wider or narrower
 /// than the probe set (§1.1.22 no vaguer-than-provable reporting).
-pub const MODEL_ENTRY_LEAF_FIELDS: [&str; 9] = [
+pub const MODEL_ENTRY_LEAF_FIELDS: [&str; 10] = [
     "model",
     "reasoning_effort",
     "max_input_tokens",
     "max_batch_tokens",
     "max_batch_items",
+    "max_batch_bytes",
     "embedding_dim",
     "tokenizer",
     "fallback_policy",
     "margin",
 ];
 
-/// The EXACT ten cascade keys that decide whether `models.<algo_id>` is
+/// The EXACT eleven cascade keys that decide whether `models.<algo_id>` is
 /// configured AT ALL: the BARE key first (so a legacy scalar routes into
 /// [`resolve_algo_model`]'s loud migrate error rather than reading as absence)
-/// followed by the nine [`MODEL_ENTRY_LEAF_FIELDS`] leaves.
+/// followed by the ten [`MODEL_ENTRY_LEAF_FIELDS`] leaves.
 ///
 /// Fails loud with [`ConfigError::InvalidAlgoId`] BEFORE constructing any
 /// keypath — a non-canonical id would address a different family than
@@ -1062,6 +1086,79 @@ mod tests {
                     if key == "models.embed.max_batch_items" && value == 0
             ),
             "zero item bound must name the model keypath, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn absent_max_batch_bytes_resolves_through_the_shipped_definition() {
+        let c = defined_cascade("[models.embed_content]\nmodel = \"a/b\"\n");
+        let bytes = resolve_algo_model(&c, "embed_content")
+            .unwrap()
+            .max_batch_bytes
+            .expect("definition answers an undeclared algo");
+        assert_eq!(bytes.value, 1_200_000);
+        assert_eq!(bytes.provenance, Provenance::Default);
+    }
+
+    #[test]
+    fn declared_max_batch_bytes_reaches_the_entry_with_its_declaring_layer() {
+        let mut c = defined_cascade("[models.embed_content]\nmodel = \"a/b\"\n");
+        c.push(Layer::from_pairs(
+            vec![(
+                "HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_BYTES".to_owned(),
+                "4096".to_owned(),
+            )]
+            .into_iter(),
+        ));
+        let bytes = resolve_algo_model(&c, "embed_content")
+            .unwrap()
+            .max_batch_bytes
+            .expect("declared byte bound");
+        assert_eq!(bytes.value, 4096);
+        assert_eq!(
+            bytes.provenance,
+            Provenance::Env("HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_BYTES".to_owned())
+        );
+    }
+
+    #[test]
+    fn editing_the_definition_asset_changes_the_byte_bound_that_arrives() {
+        let edited = crate::EMBED_BATCH_DEFAULTS_TOML.replace("1200000", "999");
+        let mut c = cascade_of(&edited);
+        c.push(Layer::defaults("[models.embed_content]\nmodel = \"a/b\"\n").unwrap());
+        assert_eq!(
+            resolve_algo_model(&c, "embed_content")
+                .unwrap()
+                .max_batch_bytes
+                .expect("edited definition answers")
+                .value,
+            999
+        );
+    }
+
+    #[test]
+    fn non_positive_max_batch_bytes_is_a_loud_keyed_invalid_cap() {
+        let c = defined_cascade("[models.embed]\nmodel = \"a/b\"\nmax_batch_bytes = 0\n");
+        let err = resolve_algo_model(&c, "embed").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ConfigError::InvalidCap { ref key, value }
+                    if key == "models.embed.max_batch_bytes" && value == 0
+            ),
+            "zero byte bound must name the model keypath, got {err:?}"
+        );
+        let broken = cascade_of(&crate::EMBED_BATCH_DEFAULTS_TOML.replace("1200000", "-5"));
+        let mut broken = broken;
+        broken.push(Layer::defaults("[models.embed]\nmodel = \"a/b\"\n").unwrap());
+        let err = resolve_algo_model(&broken, "embed").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ConfigError::InvalidCap { ref key, value }
+                    if key == "embeddings.batch.max_batch_bytes" && value == -5
+            ),
+            "a broken definition must name the definition keypath, got {err:?}"
         );
     }
 
@@ -1618,11 +1715,11 @@ mod tests {
 
     // --- E4C-1B0F: the promoted shared optional-width resolver ---------------
 
-    /// The canonical inventory is the BARE key first, then the nine leaves in
+    /// The canonical inventory is the BARE key first, then the ten leaves in
     /// [`ModelEntry`] order — the exact set [`resolve_optional_embedding_dim`]
     /// probes and every consumer names in its absence diagnostic.
     #[test]
-    fn algo_probe_keys_are_the_bare_key_plus_nine_leaves() {
+    fn algo_probe_keys_are_the_bare_key_plus_ten_leaves() {
         let keys = algo_probe_keys("embed_content").unwrap();
         assert_eq!(
             keys,
@@ -1633,6 +1730,7 @@ mod tests {
                 "models.embed_content.max_input_tokens",
                 "models.embed_content.max_batch_tokens",
                 "models.embed_content.max_batch_items",
+                "models.embed_content.max_batch_bytes",
                 "models.embed_content.embedding_dim",
                 "models.embed_content.tokenizer",
                 "models.embed_content.fallback_policy",
