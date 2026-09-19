@@ -125,8 +125,23 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
             path: read_path.clone(),
             source,
         })?;
+        self.build_bytes(artifact, version, file_path, &src).await
+    }
+
+    /// [`Self::build_file`] over `src`, the bytes of root-relative
+    /// `file_path`.
+    ///
+    /// # Errors
+    /// See [`DocBuildError`]'s variants.
+    pub async fn build_bytes(
+        &self,
+        artifact: &ArtifactRef,
+        version: Snapshot,
+        file_path: &Utf8Path,
+        src: &[u8],
+    ) -> Result<DocBuildOutput, DocBuildError<R::Error>> {
         let tree = Adapter::new()
-            .parse(Lang::Markdown, &src)
+            .parse(Lang::Markdown, src)
             .map_err(|source| DocBuildError::Parse {
                 path: file_path.to_owned(),
                 source,
@@ -135,9 +150,9 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
         let hasher = XxHasher;
         // bage's XxHasher always emits a 16-char lowercase-hex xxh64 digest
         // — same internal invariant `crate::parser::FileParser` relies on.
-        let file_raw_hash = HashHex::parse(raw_hash(&hasher, &src))
+        let file_raw_hash = HashHex::parse(raw_hash(&hasher, src))
             .expect("bage XxHasher always emits a well-formed 16-char hex digest");
-        let file_norm_hash = HashHex::parse(norm_hash(&hasher, &src))
+        let file_norm_hash = HashHex::parse(norm_hash(&hasher, src))
             .expect("bage XxHasher always emits a well-formed 16-char hex digest");
 
         let scope = Scope::Artifact(artifact.clone());
@@ -152,7 +167,7 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
 
         let mut sections = Vec::new();
         let mut counters: HashMap<Option<usize>, u32> = HashMap::new();
-        collect_sections(&tree.root, &src, None, &mut counters, &mut sections);
+        collect_sections(&tree.root, src, None, &mut counters, &mut sections);
 
         let mut dedup = SlugDeduper::new();
         let mut resolved_ids: Vec<NodeId> = Vec::with_capacity(sections.len());
@@ -196,7 +211,7 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
             }
 
             let region_hash =
-                HashHex::parse(hash_region(&src, section.start_byte, section.end_byte))
+                HashHex::parse(hash_region(src, section.start_byte, section.end_byte))
                     .expect("bage region_hash is always a well-formed 16-char hex digest");
             let locator = Locator {
                 file_path: file_path.to_owned(),

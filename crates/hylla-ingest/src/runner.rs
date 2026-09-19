@@ -6,7 +6,7 @@
 //! bage-vs-markdown-vs-doc fork [`crate::router::route`] already decided.
 
 use bage::parser::Lang;
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8PathBuf;
 use hylla_doc::DocLoader;
 use hylla_model::{ArtifactRef, Edge, HashHex, Node, Snapshot};
 use hylla_storage::BlobStore;
@@ -19,6 +19,7 @@ use crate::builder::registry::NodeLookup;
 use crate::parser::{FileParser, ParseFileError};
 use crate::report::{SkipReason, SkippedFile};
 use crate::router::Route;
+use crate::source::SourceTree;
 use crate::walker::WalkedFile;
 
 /// Errors running one walked file through its route's builder. Generic over
@@ -135,8 +136,9 @@ pub enum FileOutcome {
 /// it is not — so ingesting a code-only repo never needs the native pdfium
 /// library bound.
 ///
-/// `root` is the walk root `walked.path` is relative to; the file is read at
-/// `root/walked.path` and keyed on `walked.path`.
+/// The file's bytes come from `source` (the declared branch's blob, or the
+/// disk file for a non-git root) and are keyed on root-relative
+/// `walked.path`.
 ///
 /// # Errors
 /// Propagates [`RunFileError`] from whichever builder this route dispatches
@@ -149,7 +151,7 @@ pub async fn run_file<R, L, B>(
     blobs: &B,
     artifact: &ArtifactRef,
     version: Snapshot,
-    root: &Utf8Path,
+    source: &SourceTree,
     walked: &WalkedFile,
 ) -> Result<FileOutcome, RunFileError<R::Error, L::Error>>
 where
@@ -165,8 +167,14 @@ where
                     reason: SkipReason::NoDocLoaderConfigured,
                 }));
             };
+            let bytes = source
+                .read(&walked.path)
+                .map_err(|source| DocLoadBuildError::Read {
+                    path: walked.path.clone(),
+                    source,
+                })?;
             let out = DocLoadBuilder::new(loader)
-                .build_file_in(artifact, version, root, &walked.path, blobs)
+                .build_bytes(artifact, version, &walked.path, bytes, blobs)
                 .await?;
             let blobs_stored = u64::from(out.raw.is_some()) + out.pages.len() as u64;
             Ok(FileOutcome::Built(FileBuildOutput {
@@ -178,7 +186,7 @@ where
             }))
         }
         Route::Bage(_) => Ok(FileOutcome::Built(
-            run_bage_file(parser, code_reader, artifact, version, root, walked).await?,
+            run_bage_file(parser, code_reader, artifact, version, source, walked).await?,
         )),
     }
 }
@@ -204,7 +212,7 @@ pub async fn run_bage_file<R>(
     code_reader: &R,
     artifact: &ArtifactRef,
     version: Snapshot,
-    root: &Utf8Path,
+    source: &SourceTree,
     walked: &WalkedFile,
 ) -> Result<FileBuildOutput, BageBuildError<R::Error>>
 where
@@ -212,8 +220,14 @@ where
 {
     match walked.route {
         Route::Bage(Lang::Markdown) => {
+            let src = source
+                .read(&walked.path)
+                .map_err(|source| DocBuildError::Read {
+                    path: walked.path.clone(),
+                    source,
+                })?;
             let out = DocBuilder::new(code_reader)
-                .build_file_in(artifact, version, root, &walked.path)
+                .build_bytes(artifact, version, &walked.path, &src)
                 .await?;
             Ok(FileBuildOutput {
                 nodes: out.nodes,
@@ -224,12 +238,19 @@ where
             })
         }
         Route::Bage(_) => {
-            let parsed = parser.parse_file_in(root, &walked.path).map_err(|source| {
-                BageBuildError::Parse {
+            let parse_failed = |source| BageBuildError::Parse {
+                path: walked.path.clone(),
+                source,
+            };
+            let src = source.read(&walked.path).map_err(|source| {
+                parse_failed(ParseFileError::Read {
                     path: walked.path.clone(),
                     source,
-                }
+                })
             })?;
+            let parsed = parser
+                .parse_bytes(&walked.path, &src)
+                .map_err(parse_failed)?;
             // Captured BEFORE `parsed` is consumed — the linkage re-read is
             // cross-checked against these first-read bytes (TOCTOU guard).
             let file_raw_hash = Some(parsed.file_raw_hash.clone());
@@ -339,7 +360,7 @@ mod tests {
             &blobs,
             &artifact(),
             Snapshot::new(1),
-            &root,
+            &SourceTree::dir(root.clone()),
             &walked,
         )
         .await
@@ -379,7 +400,7 @@ mod tests {
             &blobs,
             &artifact(),
             Snapshot::new(1),
-            &root,
+            &SourceTree::dir(root.clone()),
             &walked,
         )
         .await
@@ -420,7 +441,7 @@ mod tests {
             &blobs,
             &artifact(),
             Snapshot::new(1),
-            &root,
+            &SourceTree::dir(root.clone()),
             &walked,
         )
         .await

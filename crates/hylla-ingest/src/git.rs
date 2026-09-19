@@ -182,7 +182,7 @@ fn deny_repo_local_config(meta: &gix::config::file::Metadata) -> bool {
 /// [`deny_repo_local_config`] empties the external filter-driver set. A bare or
 /// absent worktree is [`GitError::NotAGitRepo`] to preserve the old
 /// `--is-inside-work-tree` contract that all provenance ops required.
-fn open_worktree(repo_root: &Utf8Path) -> Result<gix::Repository, GitError> {
+pub(crate) fn open_worktree(repo_root: &Utf8Path) -> Result<gix::Repository, GitError> {
     let options = gix::open::Options::isolated().filter_config_section(deny_repo_local_config);
     // Open cause is deliberately dropped: any failure to open a worktree repo at
     // `root` collapses to the single boolean "not a git repo" verdict the old
@@ -272,6 +272,65 @@ pub fn head_provenance(repo_root: &Utf8Path) -> Result<CommitProvenance, GitErro
     let hash = head_hash(repo_root)?;
     let ordinal = first_parent_ordinal(repo_root, &hash)?;
     Ok(CommitProvenance { ordinal, hash })
+}
+
+/// What `HEAD` names in a work tree. Ingest compares it against the declared
+/// branch, so every state that is not a local branch stays distinguishable
+/// rather than collapsing into a name that could accidentally match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckedOut {
+    /// `HEAD` is attached to `refs/heads/<name>`, born or unborn.
+    Branch(String),
+    /// `HEAD` is attached to a ref outside `refs/heads`; carries the full name.
+    OtherRef(String),
+    /// `HEAD` points straight at an object; carries its full hash.
+    Detached {
+        /// The object `HEAD` points to.
+        commit: String,
+    },
+}
+
+impl CheckedOut {
+    /// Whether this is exactly the local branch `branch`.
+    #[must_use]
+    pub fn is_branch(&self, branch: &str) -> bool {
+        matches!(self, Self::Branch(name) if name == branch)
+    }
+}
+
+impl std::fmt::Display for CheckedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Branch(name) => write!(f, "branch `{name}`"),
+            Self::OtherRef(name) => write!(f, "non-branch ref `{name}`"),
+            Self::Detached { commit } => write!(f, "detached HEAD at `{commit}`"),
+        }
+    }
+}
+
+/// What `HEAD` names in `repo_root`'s work tree. Reads refs only; runs nothing.
+///
+/// # Errors
+/// [`GitError::NotAGitRepo`] on a non-git root; [`GitError::Command`] when
+/// `HEAD` cannot be read.
+pub fn checked_out_branch(repo_root: &Utf8Path) -> Result<CheckedOut, GitError> {
+    let repo = open_worktree(repo_root)?;
+    let head = repo.head().map_err(|e| op_failed("read HEAD", e))?;
+    let name = match head.kind {
+        gix::head::Kind::Symbolic(reference) => reference.name,
+        gix::head::Kind::Unborn(name) => name,
+        gix::head::Kind::Detached { target, .. } => {
+            return Ok(CheckedOut::Detached {
+                commit: target.to_string(),
+            });
+        }
+    };
+    Ok(match name.as_ref().category_and_short_name() {
+        Some((gix::reference::Category::LocalBranch, short)) => {
+            CheckedOut::Branch(short.to_string())
+        }
+        _ => CheckedOut::OtherRef(name.as_bstr().to_string()),
+    })
 }
 
 /// Whether `repo_root`'s work tree has uncommitted changes to tracked files OR
@@ -529,6 +588,48 @@ mod tests {
             Err(GitError::NotAGitRepo { .. })
         ));
         assert!(matches!(is_dirty(&root), Err(GitError::NotAGitRepo { .. })));
+    }
+
+    #[test]
+    fn checked_out_branch_reports_every_head_state() {
+        let (_d, root) = init_repo();
+        let head = root.join(".git").join("HEAD");
+        std::fs::write(head.as_std_path(), "ref: refs/heads/trunk\n").expect("point HEAD");
+        assert_eq!(
+            checked_out_branch(&root).unwrap(),
+            CheckedOut::Branch("trunk".into()),
+            "unborn branch is still the branch HEAD names"
+        );
+
+        let repo = open(&root);
+        let c1 = commit_head(&repo, "c1", empty_tree(&repo), &[]);
+        assert_eq!(
+            checked_out_branch(&root).unwrap(),
+            CheckedOut::Branch("trunk".into())
+        );
+        assert!(checked_out_branch(&root).unwrap().is_branch("trunk"));
+        assert!(!checked_out_branch(&root).unwrap().is_branch("main"));
+
+        std::fs::write(head.as_std_path(), "ref: refs/tags/v1\n").expect("point HEAD at tag");
+        assert_eq!(
+            checked_out_branch(&root).unwrap(),
+            CheckedOut::OtherRef("refs/tags/v1".into())
+        );
+        assert!(!checked_out_branch(&root).unwrap().is_branch("v1"));
+
+        std::fs::write(head.as_std_path(), format!("{c1}\n")).expect("detach HEAD");
+        assert_eq!(
+            checked_out_branch(&root).unwrap(),
+            CheckedOut::Detached {
+                commit: c1.to_string()
+            }
+        );
+
+        let plain = TempDir::new().unwrap();
+        assert!(matches!(
+            checked_out_branch(&path(&plain)),
+            Err(GitError::NotAGitRepo { .. })
+        ));
     }
 
     #[test]

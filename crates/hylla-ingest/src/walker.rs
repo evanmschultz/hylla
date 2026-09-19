@@ -16,6 +16,7 @@ use thiserror::Error;
 
 use crate::router::{self, Route};
 use crate::skiplist;
+use crate::source::SourceTree;
 
 /// Errors surfaced while walking a repo root.
 #[derive(Debug, Error)]
@@ -103,6 +104,38 @@ pub fn walk(root: &Utf8Path) -> Result<Vec<WalkedFile>, WalkError> {
         files.push(WalkedFile { path, route });
     }
     Ok(files)
+}
+
+/// The files one ingest reads from `source`, routed and in path order.
+///
+/// A git source lists the declared head's tree: tracked files are the branch
+/// whatever `.gitignore` says, and untracked ones never appear. The same
+/// hidden-path, skip-list and surface-ownership filters as [`walk`] apply, so
+/// one tree yields one file set whether read from git or from disk.
+///
+/// # Errors
+/// As [`walk`] for a directory source; a git source cannot fail here.
+pub fn walk_source(source: &SourceTree) -> Result<Vec<WalkedFile>, WalkError> {
+    let Some(tracked) = source.tracked_files() else {
+        return walk(source.root());
+    };
+    Ok(tracked
+        .filter(|path| {
+            !is_hidden(path)
+                && !skiplist::is_skipped(path)
+                && !crate::surfaces::classify::is_surface_owned(path)
+        })
+        .map(|path| WalkedFile {
+            path: path.to_owned(),
+            route: router::route(path),
+        })
+        .collect())
+}
+
+/// A path with a dot-named component: the set [`walk`]'s `ignore` walker
+/// leaves out by default, applied to tree paths so both sources agree.
+pub(crate) fn is_hidden(path: &Utf8Path) -> bool {
+    path.components().any(|c| c.as_str().starts_with('.'))
 }
 
 /// `walked` with the walk root stripped. The `ignore` walker prefixes every

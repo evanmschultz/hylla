@@ -22,6 +22,7 @@ pub mod retraction;
 pub mod router;
 pub mod runner;
 pub mod skiplist;
+pub mod source;
 pub mod surfaces {
     //! Build-surface walkers: `.github/workflows` CI, `Dockerfile`s, and
     //! dependency lockfiles — flat, whole-file nodes for build artifacts the
@@ -50,7 +51,8 @@ pub use content_runtime::{
 };
 pub use evict_inventory::{FileRootInventory, KindRoots, file_root_inventory};
 pub use git::{
-    CommitProvenance, GitError, first_parent_ordinal, head_hash, head_provenance, is_dirty,
+    CheckedOut, CommitProvenance, GitError, checked_out_branch, first_parent_ordinal, head_hash,
+    head_provenance, is_dirty,
 };
 pub use lsp::detect::{
     DetectedServer, LanguageServerMissing, LanguageServers, ServerCandidate, UnrunnableServer,
@@ -65,9 +67,10 @@ pub use router::Route;
 pub use runner::{
     BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file, run_file,
 };
+pub use source::{GitSource, SourceError, SourceTree};
 pub use surfaces::dockerfile::{DockerfileError, DockerfileWalker};
 pub use surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
 pub use surfaces::lockfile::{
     LockfileDependencyReport, LockfileError, LockfileSurface, LockfileWalker,
 };
-pub use walker::{WalkError, WalkedFile, walk};
+pub use walker::{WalkError, WalkedFile, walk, walk_source};

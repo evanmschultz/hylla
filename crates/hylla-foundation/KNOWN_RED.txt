@@ -2,7 +2,6 @@
 # One line per test: <target>::<test> | <owning unit> | <why it is red>.
 # This list only shrinks. A listed test that passes must be removed here in the
 # same change that makes it pass; nothing is ever added back or skipped.
-branch::ingest_refuses_when_checked_out_branch_differs | U5 | ingest of `main` with `feature` checked out succeeds; no branch guard
 branch::ingest_reads_declared_branch_objects_not_worktree | U6 | an uncommitted worktree function reaches the graph; ingest walks the worktree, not git objects
 containers_ids::container_tier_node_contains_units | U10 | no node above the file: Go package `geometry` (two files) has no container
 containers_ids::no_code_file_nodes | U10 | ingest mints one `code.File` node per file

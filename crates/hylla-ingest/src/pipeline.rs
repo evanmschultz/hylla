@@ -57,6 +57,7 @@ use crate::resolve::{Project, ResolveError};
 use crate::runner::{
     self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file,
 };
+use crate::source::SourceTree;
 use crate::surfaces::dockerfile::{DockerfileError, DockerfileWalker};
 use crate::surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
 use crate::surfaces::lockfile::{LockfileError, LockfileWalker};
@@ -335,6 +336,50 @@ where
         /// The repo root whose work tree is dirty.
         repo: Utf8PathBuf,
     },
+    /// The work tree is not on the declared branch. An ingest records one
+    /// branch; reading another's bytes under its name would publish a graph of
+    /// work that branch does not hold. Raised before any write.
+    #[error(
+        "ingest refused: declared branch `{declared}` but {checked_out} is checked out at {repo}; check out `{declared}` or declare the branch that is checked out"
+    )]
+    BranchNotCheckedOut {
+        /// The repo root that was probed.
+        repo: Utf8PathBuf,
+        /// The branch the ingest declared.
+        declared: String,
+        /// What `HEAD` actually names.
+        checked_out: crate::git::CheckedOut,
+    },
+    /// The declared branch's committed tree could not be opened or compared
+    /// with the checkout. Raised before any write.
+    #[error("ingest refused: read declared branch at {repo}: {source}")]
+    Source {
+        /// The repo root.
+        repo: Utf8PathBuf,
+        /// The cause.
+        #[source]
+        source: crate::source::SourceError,
+    },
+    /// Tracked files on disk differ from the declared branch's head. Ingest
+    /// reads the head's blobs while language servers read the disk, so a
+    /// divergent checkout would build edges from bytes the graph does not
+    /// hold. Holds whatever `allow_dirty` says; untracked files never count.
+    /// Raised before any write; names every divergent path.
+    #[error(
+        "ingest refused: {} tracked file(s) at {repo} differ from declared branch `{branch}` at {commit}; language servers read the checkout, so it must equal the branch: {}",
+        paths.len(),
+        paths.iter().map(|p| p.as_str()).collect::<Vec<_>>().join(", ")
+    )]
+    CheckoutDiffersFromBranch {
+        /// The repo root.
+        repo: Utf8PathBuf,
+        /// The declared branch.
+        branch: String,
+        /// The head commit ingest reads.
+        commit: String,
+        /// Every tracked path whose checkout differs, in path order.
+        paths: Vec<Utf8PathBuf>,
+    },
     /// The V7 pre-ingest working-band reconcile sweep itself failed
     /// ([`Storage::reconcile_working_band`]). Surfaced as a typed cause so a
     /// failure to CLEAN stranded GDD residue aborts the ingest LOUDLY rather
@@ -574,10 +619,12 @@ where
     ///
     /// `allow_dirty == false` (the default every other entry point here passes)
     /// REJECTS a dirty git work tree with [`IngestError::DirtyTree`] BEFORE any
-    /// walk/build/apply. `allow_dirty == true` ingests the dirty tree anyway
-    /// (the caller is responsible for recording NO snapshot↔version mapping, per
-    /// F11 — a dirty tree matches no commit). A non-git root has no dirtiness
-    /// notion and is always admitted regardless of this flag.
+    /// walk/build/apply. `allow_dirty == true` admits untracked files only:
+    /// ingest reads the declared branch's objects, and a tracked file whose
+    /// checkout differs from them is refused with
+    /// [`IngestError::CheckoutDiffersFromBranch`] whatever this flag says. A
+    /// non-git root has no dirtiness notion and is always admitted regardless
+    /// of this flag.
     ///
     /// # Errors
     /// See [`IngestError`] — adds [`IngestError::DirtyTree`] on top of
@@ -770,6 +817,27 @@ where
             });
         }
 
+        // Independent of `allow_dirty`: a dirty tree is still the declared
+        // branch's work, another branch's tree never is. A non-git root carries
+        // no branch and is admitted, exactly as the dirty check admits it.
+        match crate::git::checked_out_branch(repo) {
+            Ok(checked_out) if checked_out.is_branch(&artifact.branch) => {}
+            Ok(checked_out) => {
+                return Err(IngestError::BranchNotCheckedOut {
+                    repo: repo.to_owned(),
+                    declared: artifact.branch.to_string(),
+                    checked_out,
+                });
+            }
+            Err(crate::git::GitError::NotAGitRepo { .. }) => {}
+            Err(source) => {
+                return Err(IngestError::Git {
+                    repo: repo.to_owned(),
+                    source,
+                });
+            }
+        }
+
         // Dirty-tree default-reject (ratified): a dirty git work tree matches no
         // commit, so ingesting it without `allow_dirty` would later record a
         // provenance-lying mapping. Checked BEFORE the forward-guard/reconcile/
@@ -793,6 +861,22 @@ where
                 }
             }
         }
+
+        let source_error = |source| IngestError::Source {
+            repo: repo.to_owned(),
+            source,
+        };
+        let source = SourceTree::open(repo, &artifact.branch).map_err(source_error)?;
+        let diverged = source.checkout_divergence().map_err(source_error)?;
+        if !diverged.is_empty() {
+            return Err(IngestError::CheckoutDiffersFromBranch {
+                repo: repo.to_owned(),
+                branch: artifact.branch.to_string(),
+                commit: source.commit().unwrap_or_default(),
+                paths: diverged,
+            });
+        }
+        let source = Arc::new(source);
 
         let head = match self.storage.get_artifact(&artifact).await {
             Ok(meta) => {
@@ -869,7 +953,7 @@ where
 
         // Walked ahead of reconcile, which writes: a code language whose declared
         // server cannot run must refuse with the store untouched.
-        let walked = walker::walk(repo).map_err(|source| IngestError::Walk {
+        let walked = walker::walk_source(&source).map_err(|source| IngestError::Walk {
             repo: repo.to_owned(),
             source,
         })?;
@@ -966,7 +1050,7 @@ where
                 self.blobs.as_ref(),
                 &artifact,
                 version,
-                repo,
+                &source,
                 file,
             )
             .await?;
@@ -993,7 +1077,7 @@ where
                 let parser = Arc::clone(&self.parser);
                 let artifact = artifact.clone();
                 let cancel = cancel.clone();
-                let root = repo.to_owned();
+                let source = Arc::clone(&source);
                 set.spawn(async move {
                     let mut out = Vec::new();
                     loop {
@@ -1009,7 +1093,7 @@ where
                             reader.as_ref(),
                             &artifact,
                             version,
-                            &root,
+                            &source,
                             &file,
                         )
                         .await;
@@ -1022,11 +1106,19 @@ where
                         // re-read is cross-checked (mid-ingest edit = fail-loud,
                         // not a content/edge split-brain).
                         let facts = match &res {
-                            Ok(out) => parser.extract_linkage_in(
-                                &root,
-                                &file.path,
-                                out.file_raw_hash.as_ref(),
-                            ),
+                            Ok(out) => source
+                                .read(&file.path)
+                                .map_err(|source| crate::parser::ParseFileError::Read {
+                                    path: file.path.clone(),
+                                    source,
+                                })
+                                .and_then(|src| {
+                                    parser.extract_linkage_bytes(
+                                        &file.path,
+                                        &src,
+                                        out.file_raw_hash.as_ref(),
+                                    )
+                                }),
                             Err(_) => Ok(None),
                         };
                         out.push((idx, file.path, res, facts));
@@ -1119,7 +1211,7 @@ where
         // ids are stable per (artifact, path)). Per-surface unresolved counts
         // fold into the report below (NO SILENT CAPS).
         let lockfile_surface = LockfileWalker
-            .walk_surface(repo, &artifact, version)
+            .walk_surface_source(&source, &artifact, version)
             .map_err(|source| IngestError::LockfileSurface {
                 repo: repo.to_owned(),
                 source: Box::new(source),
@@ -1129,7 +1221,7 @@ where
         let lockfile_dependencies = lockfile_surface.dependency_reports;
 
         let workflows = GhActionsWalker
-            .walk(repo, &artifact, version)
+            .walk_source(&source, &artifact, version)
             .map_err(|source| IngestError::GhActionsSurface {
                 repo: repo.to_owned(),
                 source,
@@ -1138,7 +1230,7 @@ where
         edges.extend(workflows.edges);
 
         let dockerfiles = DockerfileWalker
-            .walk(repo, &artifact, version)
+            .walk_source(&source, &artifact, version)
             .map_err(|source| IngestError::DockerfileSurface {
                 repo: repo.to_owned(),
                 source,
@@ -1185,11 +1277,12 @@ where
                     unreachable!("configured capability always produces a ready plan")
                 };
                 Some(
-                    resolve_embedding_inputs(plan, |path| read_embedding_source(repo, path))
-                        .map_err(|source| IngestError::EmbeddingAfterReconcile {
+                    resolve_embedding_inputs(plan, |path| source.read(path)).map_err(|source| {
+                        IngestError::EmbeddingAfterReconcile {
                             reconcile: Box::new(reconcile.clone()),
                             source: EmbeddingExecutionError::Resolve(Box::new(source)),
-                        })?,
+                        }
+                    })?,
                 )
             }
         };
@@ -1470,32 +1563,9 @@ type BageWorkerItem = (
 /// Locators are root-relative, so an absolute one is a builder defect and is
 /// refused, never read. Parent traversal and paths which resolve outside
 /// `repo` fail before the source bytes are read.
+#[cfg(test)]
 fn read_embedding_source(repo: &Utf8Path, path: &Utf8Path) -> std::io::Result<Vec<u8>> {
-    if path
-        .components()
-        .any(|component| component.as_str() == "..")
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("embedding locator `{path}` contains parent traversal"),
-        ));
-    }
-    if path.is_absolute() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("embedding locator `{path}` is absolute; locators are root-relative"),
-        ));
-    }
-    let source = repo.join(path);
-    let canonical_repo = std::fs::canonicalize(repo.as_std_path())?;
-    let canonical_source = std::fs::canonicalize(source.as_std_path())?;
-    if !canonical_source.starts_with(&canonical_repo) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("embedding locator `{path}` resolves outside repo `{repo}`"),
-        ));
-    }
-    std::fs::read(canonical_source)
+    SourceTree::dir(repo).read(path)
 }
 
 /// Retry-stable logical operation identity for fallback-event provenance.
@@ -2312,19 +2382,109 @@ mod tests {
         );
     }
 
-    /// The explicit `allow_dirty` override ingests a dirty git tree instead of
-    /// rejecting it (the F11 escape hatch). The pipeline itself records no
-    /// snapshot↔version mapping (that is a CLI-layer concern the caller
-    /// suppresses under `allow_dirty`); this proves only that the gate is
-    /// bypassed and real content lands.
+    /// A detached HEAD is on no branch, so no declared branch can match it; the
+    /// refusal names the commit and writes nothing, `allow_dirty` or not.
     #[tokio::test]
-    async fn allow_dirty_override_ingests_a_dirty_tree() {
+    async fn detached_head_is_refused_naming_it_before_any_write() {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
-        gix::init(root.as_std_path()).expect("gix init");
+        let repo = gix::init(root.as_std_path()).expect("gix init");
+        let tree = repo
+            .write_object(gix::objs::Tree::empty())
+            .expect("write empty tree")
+            .detach();
+        let sig = gix::actor::SignatureRef {
+            name: "T".into(),
+            email: "t@t.test".into(),
+            time: "1700000000 +0000",
+        };
+        let commit = repo
+            .commit_as(sig, sig, "HEAD", "c1", tree, None::<gix::ObjectId>)
+            .expect("commit")
+            .detach();
+        std::fs::write(root.join(".git/HEAD").as_std_path(), format!("{commit}\n"))
+            .expect("detach HEAD");
+
+        let artifact = ArtifactRef::new("github.com/me/detached", "main").unwrap();
+        let storage = store().await;
+        let (blobs, _bd) = blob_store();
+        let p = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+
+        let err = p
+            .ingest_allow_dirty(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                true,
+            )
+            .await
+            .expect_err("detached HEAD must be refused");
+        match &err {
+            IngestError::BranchNotCheckedOut {
+                declared,
+                checked_out: crate::git::CheckedOut::Detached { commit: named },
+                ..
+            } => {
+                assert_eq!(declared, "main");
+                assert_eq!(named, &commit.to_string());
+            }
+            other => panic!("expected BranchNotCheckedOut(Detached), got {other:?}"),
+        }
+        let text = err.to_string();
+        assert!(
+            text.contains("detached HEAD") && text.contains(&commit.to_string()),
+            "refusal must name the detached HEAD: {text}"
+        );
+        let read = Storage::get_artifact(&storage, &artifact).await;
+        assert!(
+            matches!(read, Err(StorageError::ArtifactNotFound(_))),
+            "refused ingest must write nothing, got {read:?}"
+        );
+    }
+
+    /// A git work tree on `main` whose head commits `files` flat at the root,
+    /// every file checked out. Returns the head commit.
+    fn commit_main(root: &Utf8Path, files: &[(&str, &str)]) -> gix::ObjectId {
+        let repo = gix::init(root.as_std_path()).expect("gix init");
         std::fs::write(
-            root.join("lib.rs").as_std_path(),
-            "fn f() -> i32 {\n    1\n}\n",
+            root.join(".git/HEAD").as_std_path(),
+            "ref: refs/heads/main\n",
+        )
+        .expect("HEAD on main");
+        let mut tree = gix::objs::Tree::empty();
+        for (name, body) in files {
+            tree.entries.push(gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Blob.into(),
+                filename: (*name).into(),
+                oid: repo.write_blob(body.as_bytes()).expect("blob").detach(),
+            });
+            std::fs::write(root.join(name).as_std_path(), body).expect("checkout");
+        }
+        tree.entries.sort();
+        let tree = repo.write_object(&tree).expect("tree").detach();
+        let sig = gix::actor::SignatureRef {
+            name: "T".into(),
+            email: "t@t.test".into(),
+            time: "1700000000 +0000",
+        };
+        repo.commit_as(sig, sig, "HEAD", "c1", tree, None::<gix::ObjectId>)
+            .expect("commit")
+            .detach()
+    }
+
+    /// The explicit `allow_dirty` override admits a tree dirty only with
+    /// untracked files, and ingest reads the declared branch's objects: the
+    /// untracked file is not part of `main` and never reaches the graph.
+    #[tokio::test]
+    async fn allow_dirty_override_ingests_the_branch_and_ignores_untracked_files() {
+        use futures::StreamExt;
+
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        commit_main(&root, &[("lib.rs", "fn tracked() -> i32 {\n    1\n}\n")]);
+        std::fs::write(
+            root.join("extra.rs").as_std_path(),
+            "fn untracked_only() -> i32 {\n    2\n}\n",
         )
         .expect("write untracked file");
 
@@ -2341,16 +2501,75 @@ mod tests {
                 true,
             )
             .await
-            .expect("allow_dirty override must ingest the dirty tree");
-        assert!(
-            report.files_ingested >= 1,
-            "real content landed: {report:?}"
-        );
+            .expect("allow_dirty admits untracked-only dirt");
+        assert_eq!(report.files_walked, 1, "only the tracked file: {report:?}");
         assert!(report.reconcile.is_clean(), "first ingest sweeps nothing");
-        // Recorded artifact proves the apply happened.
-        Storage::get_artifact(&storage, &artifact)
+        let names: Vec<String> = storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .map(|n| n.expect("node").core.name.to_string())
+            .collect()
+            .await;
+        assert!(names.iter().any(|n| n == "tracked"), "{names:?}");
+        assert!(!names.iter().any(|n| n == "untracked_only"), "{names:?}");
+    }
+
+    /// Language servers read the checkout while ingest reads the branch, so a
+    /// tracked file whose disk bytes differ from the head refuses the ingest,
+    /// `allow_dirty` or not, naming the file and writing nothing.
+    #[tokio::test]
+    async fn tracked_file_differing_from_branch_head_is_refused_before_any_write() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        let head = commit_main(
+            &root,
+            &[
+                ("a.rs", "fn a() -> i32 {\n    1\n}\n"),
+                ("b.rs", "fn b() -> i32 {\n    2\n}\n"),
+            ],
+        );
+        std::fs::write(
+            root.join("b.rs").as_std_path(),
+            "fn b() -> i32 {\n    2\n}\n\nfn worktree_only() {}\n",
+        )
+        .expect("edit tracked file");
+
+        let artifact = ArtifactRef::new("github.com/me/diverged", "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let p = embedding_pipeline(storage.clone(), blobs);
+
+        let err = p
+            .ingest_allow_dirty(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                true,
+            )
             .await
-            .expect("artifact recorded after allow_dirty ingest");
+            .expect_err("a divergent tracked file must refuse");
+        match &err {
+            IngestError::CheckoutDiffersFromBranch {
+                branch,
+                commit,
+                paths,
+                ..
+            } => {
+                assert_eq!(branch, "main");
+                assert_eq!(commit, &head.to_string());
+                assert_eq!(paths, &vec![Utf8PathBuf::from("b.rs")]);
+            }
+            other => panic!("expected CheckoutDiffersFromBranch, got {other:?}"),
+        }
+        let text = err.to_string();
+        assert!(text.contains("b.rs") && !text.contains("a.rs"), "{text}");
+        let read = Storage::get_artifact(&storage, &artifact).await;
+        assert!(
+            matches!(read, Err(StorageError::ArtifactNotFound(_))),
+            "refused ingest must write nothing, got {read:?}"
+        );
     }
 
     /// A re-ingest RECONCILES stranded GDD working-band residue before applying:

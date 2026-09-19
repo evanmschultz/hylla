@@ -20,6 +20,7 @@ use hylla_model::{
 use thiserror::Error;
 
 use crate::builder::BuildOutput;
+use crate::source::SourceTree;
 use crate::surfaces::locator::whole_file_locator;
 
 /// Shared contract for the three build-surface walkers
@@ -37,6 +38,16 @@ pub trait SurfaceWalker {
     fn walk(
         &self,
         root: &Utf8Path,
+        artifact: &ArtifactRef,
+        version: Snapshot,
+    ) -> Result<BuildOutput, Self::Error>;
+
+    /// [`SurfaceWalker::walk`] over an ingest's [`SourceTree`]: a git source
+    /// matches the declared head's tracked paths and reads their blobs; a
+    /// directory source walks the disk as [`SurfaceWalker::walk`] does.
+    fn walk_source(
+        &self,
+        source: &SourceTree,
         artifact: &ArtifactRef,
         version: Snapshot,
     ) -> Result<BuildOutput, Self::Error>;
@@ -138,31 +149,67 @@ impl SurfaceWalker for GhActionsWalker {
                 source,
             })?;
             let rel = crate::walker::root_relative(root, &path).map_err(GhActionsError::Root)?;
-            let locator =
-                whole_file_locator(&rel, &src).map_err(|source| GhActionsError::Locator {
-                    path: path.clone(),
-                    source,
-                })?;
-            let name = rel.file_name().unwrap_or(rel.as_str());
-            let id = NodeIdBuilder::new(artifact).segment(rel.as_str()).build();
-            out.nodes.push(Node {
-                core: NodeCore {
-                    id,
-                    scope: Scope::Artifact(artifact.clone()),
-                    kind: "ci.Workflow".into(),
-                    name: name.into(),
-                    locator: Some(locator),
-                    content: None,
-                    veracity: None,
-                    embedding_rejected: false,
-                },
-                version: SnapshotWindow::open(version),
-                enrichment: None,
-            });
+            out.nodes
+                .push(workflow_node(artifact, version, &rel, &src)?);
         }
 
         Ok(out)
     }
+
+    fn walk_source(
+        &self,
+        source: &SourceTree,
+        artifact: &ArtifactRef,
+        version: Snapshot,
+    ) -> Result<BuildOutput, GhActionsError> {
+        let Some(tracked) = source.tracked_files() else {
+            return self.walk(source.root(), artifact, version);
+        };
+        let workflows = Utf8Path::new(".github/workflows");
+        let paths: Vec<Utf8PathBuf> = tracked
+            .filter(|path| path.parent() == Some(workflows) && is_workflow_yaml_ext(path))
+            .map(Utf8Path::to_path_buf)
+            .collect();
+        let mut out = BuildOutput::default();
+        for rel in paths {
+            let src = source.read(&rel).map_err(|source| GhActionsError::Read {
+                path: rel.clone(),
+                source,
+            })?;
+            out.nodes
+                .push(workflow_node(artifact, version, &rel, &src)?);
+        }
+        Ok(out)
+    }
+}
+
+/// The `ci.Workflow` node for the workflow at root-relative `rel`.
+fn workflow_node(
+    artifact: &ArtifactRef,
+    version: Snapshot,
+    rel: &Utf8Path,
+    src: &[u8],
+) -> Result<Node, GhActionsError> {
+    let locator = whole_file_locator(rel, src).map_err(|source| GhActionsError::Locator {
+        path: rel.to_owned(),
+        source,
+    })?;
+    let name = rel.file_name().unwrap_or(rel.as_str());
+    let id = NodeIdBuilder::new(artifact).segment(rel.as_str()).build();
+    Ok(Node {
+        core: NodeCore {
+            id,
+            scope: Scope::Artifact(artifact.clone()),
+            kind: "ci.Workflow".into(),
+            name: name.into(),
+            locator: Some(locator),
+            content: None,
+            veracity: None,
+            embedding_rejected: false,
+        },
+        version: SnapshotWindow::open(version),
+        enrichment: None,
+    })
 }
 
 #[cfg(test)]

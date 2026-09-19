@@ -268,17 +268,30 @@ impl FileParser {
             path: read_path.clone(),
             source,
         })?;
+        self.parse_bytes(file_path, &src)
+    }
+
+    /// Parses `src` as the bytes of root-relative `file_path`. Where the bytes
+    /// come from — a git blob or a disk file — is the caller's decision.
+    ///
+    /// # Errors
+    /// As [`Self::parse_file_in`], minus the read.
+    pub fn parse_bytes(
+        &self,
+        file_path: &Utf8Path,
+        src: &[u8],
+    ) -> Result<ParsedFile, ParseFileError> {
         // Content grounding (SPEC §6.2) needs a lossless `str` view of the
         // exact bytes. bage still parses/hashes raw bytes, so a non-UTF-8
         // file is NOT a parse failure (would regress ingest of odd-encoding
         // files + the GDD anchor hash-parity fixtures); instead `content`
         // is `None` — honest absence, never a lossy `from_utf8_lossy`
         // substitution that would break "content == EXACT source slice".
-        let text: Option<&str> = std::str::from_utf8(&src).ok();
+        let text: Option<&str> = std::str::from_utf8(src).ok();
         let lang = Lang::for_path(file_path.as_str());
         let tree = self
             .adapter
-            .parse(lang, &src)
+            .parse(lang, src)
             .map_err(|source| ParseFileError::Parse {
                 path: file_path.to_owned(),
                 lang,
@@ -294,16 +307,16 @@ impl FileParser {
         // (format!("{:016x}", ...)) — HashHex::parse cannot reject it, so an
         // internal-invariant `expect` documents that rather than threading a
         // dead error branch through this function's signature.
-        let file_raw_hash = HashHex::parse(raw_hash(&self.hasher, &src))
+        let file_raw_hash = HashHex::parse(raw_hash(&self.hasher, src))
             .expect("bage XxHasher always emits a well-formed 16-char hex digest");
-        let file_norm_hash = HashHex::parse(norm_hash(&self.hasher, &src))
+        let file_norm_hash = HashHex::parse(norm_hash(&self.hasher, src))
             .expect("bage XxHasher always emits a well-formed 16-char hex digest");
 
         let blocks = inspect::read_blocks(&opened, false)
             .into_iter()
             .map(|block| {
-                let start_col = byte_col(&src, block.start_byte);
-                let end_col = byte_col(&src, block.end_byte);
+                let start_col = byte_col(src, block.start_byte);
+                let end_col = byte_col(src, block.end_byte);
                 let region_hash = HashHex::parse(block.region_hash.clone())
                     .expect("bage region_hash is always a well-formed 16-char hex digest");
                 let locator = Locator {
@@ -362,8 +375,8 @@ impl FileParser {
         let sites = inspect::tier2_sites(&opened)
             .into_iter()
             .map(|site| {
-                let start_col = byte_col(&src, site.start_byte);
-                let end_col = byte_col(&src, site.end_byte);
+                let start_col = byte_col(src, site.start_byte);
+                let end_col = byte_col(src, site.end_byte);
                 let region_hash = HashHex::parse(site.region_hash.clone())
                     .expect("bage region_hash is always a well-formed 16-char hex digest");
                 let locator = Locator {
@@ -460,8 +473,22 @@ impl FileParser {
             path: read_path.clone(),
             source,
         })?;
+        self.extract_linkage_bytes(file_path, &src, expected_raw_hash)
+    }
+
+    /// [`Self::extract_linkage`] over `src`, the bytes of root-relative
+    /// `file_path`.
+    ///
+    /// # Errors
+    /// As [`Self::extract_linkage`], minus the read.
+    pub fn extract_linkage_bytes(
+        &self,
+        file_path: &Utf8Path,
+        src: &[u8],
+        expected_raw_hash: Option<&HashHex>,
+    ) -> Result<Option<FileFacts>, ParseFileError> {
         if let Some(expected) = expected_raw_hash {
-            let digest = raw_hash(&self.hasher, &src);
+            let digest = raw_hash(&self.hasher, src);
             // bage's raw_hash is a fixed 16-hex-char digest, so parse cannot fail
             // on well-formed output; a malformed digest is a bage regression, NOT
             // a content change — surface it as its OWN typed variant carrying the
@@ -482,7 +509,7 @@ impl FileParser {
         let lang = Lang::for_path(file_path.as_str());
         let tree = self
             .adapter
-            .parse(lang, &src)
+            .parse(lang, src)
             .map_err(|source| ParseFileError::Parse {
                 path: file_path.to_owned(),
                 lang,

@@ -13,6 +13,7 @@ use ignore::WalkBuilder;
 use thiserror::Error;
 
 use crate::builder::BuildOutput;
+use crate::source::SourceTree;
 use crate::surfaces::gh_actions::SurfaceWalker;
 use crate::surfaces::locator::whole_file_locator;
 
@@ -108,30 +109,68 @@ impl SurfaceWalker for DockerfileWalker {
                     source,
                 })?;
             let rel = crate::walker::root_relative(root, &path).map_err(DockerfileError::Root)?;
-            let locator =
-                whole_file_locator(&rel, &src).map_err(|source| DockerfileError::Locator {
-                    path: path.clone(),
-                    source,
-                })?;
-            let id = NodeIdBuilder::new(artifact).segment(rel.as_str()).build();
-            out.nodes.push(Node {
-                core: NodeCore {
-                    id,
-                    scope: Scope::Artifact(artifact.clone()),
-                    kind: "build.Dockerfile".into(),
-                    name: name.into(),
-                    locator: Some(locator),
-                    content: None,
-                    veracity: None,
-                    embedding_rejected: false,
-                },
-                version: SnapshotWindow::open(version),
-                enrichment: None,
-            });
+            out.nodes
+                .push(dockerfile_node(artifact, version, &rel, &src)?);
         }
 
         Ok(out)
     }
+
+    fn walk_source(
+        &self,
+        source: &SourceTree,
+        artifact: &ArtifactRef,
+        version: Snapshot,
+    ) -> Result<BuildOutput, DockerfileError> {
+        let Some(tracked) = source.tracked_files() else {
+            return self.walk(source.root(), artifact, version);
+        };
+        let paths: Vec<Utf8PathBuf> = tracked
+            .filter(|path| {
+                !crate::walker::is_hidden(path) && path.file_name().is_some_and(is_dockerfile_name)
+            })
+            .map(Utf8Path::to_path_buf)
+            .collect();
+        let mut out = BuildOutput::default();
+        for rel in paths {
+            let src = source.read(&rel).map_err(|source| DockerfileError::Read {
+                path: rel.clone(),
+                source,
+            })?;
+            out.nodes
+                .push(dockerfile_node(artifact, version, &rel, &src)?);
+        }
+        Ok(out)
+    }
+}
+
+/// The `build.Dockerfile` node for the Dockerfile at root-relative `rel`.
+fn dockerfile_node(
+    artifact: &ArtifactRef,
+    version: Snapshot,
+    rel: &Utf8Path,
+    src: &[u8],
+) -> Result<Node, DockerfileError> {
+    let locator = whole_file_locator(rel, src).map_err(|source| DockerfileError::Locator {
+        path: rel.to_owned(),
+        source,
+    })?;
+    let name = rel.file_name().unwrap_or(rel.as_str());
+    let id = NodeIdBuilder::new(artifact).segment(rel.as_str()).build();
+    Ok(Node {
+        core: NodeCore {
+            id,
+            scope: Scope::Artifact(artifact.clone()),
+            kind: "build.Dockerfile".into(),
+            name: name.into(),
+            locator: Some(locator),
+            content: None,
+            veracity: None,
+            embedding_rejected: false,
+        },
+        version: SnapshotWindow::open(version),
+        enrichment: None,
+    })
 }
 
 #[cfg(test)]
