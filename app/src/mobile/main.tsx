@@ -4,6 +4,13 @@ import "../styles/globals.css";
 import * as React from "react";
 import ReactDOM from "react-dom/client";
 import { MobileApp } from "./MobileApp";
+import { MobileShell } from "./MobileShell";
+import { applyMobileTheme } from "./mobileTheme";
+import { trackVisualViewport } from "./viewport";
+
+applyMobileTheme(document.documentElement);
+// App lifetime: the page never unmounts, so the listener is never released.
+trackVisualViewport(document.documentElement);
 
 // Named throw instead of a source-less TypeError from createRoot(null).
 const mobileRoot = document.getElementById("mobile-root");
@@ -15,6 +22,8 @@ if (!mobileRoot) {
 
 ReactDOM.createRoot(mobileRoot).render(
   <React.StrictMode>
-    <MobileApp />
+    <MobileShell>
+      <MobileApp />
+    </MobileShell>
   </React.StrictMode>,
 );

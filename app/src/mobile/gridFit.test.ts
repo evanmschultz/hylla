@@ -1,0 +1,152 @@
+import { describe, expect, it } from "vitest";
+import {
+  FIT_MIN_FONT,
+  followsCursor,
+  gridFontSize,
+  gridPans,
+  MAX_FONT,
+  pinScrollTop,
+  READ_MIN_FONT,
+} from "./gridFit";
+import { barKeyBytes, ctrlChord } from "./keys";
+import { viewportBox } from "./viewport";
+
+const CELL = { advance: 0.6, line: 1.25 };
+const ADV = CELL.advance;
+// iPhone 17 Pro grid areas (CSS px) once banner, header and key bar are drawn.
+const PORTRAIT = { width: 402, height: 540 };
+const LANDSCAPE = { width: 874, height: 230 };
+const TALL = { width: 874, height: 2000 };
+
+const rowsHeight = (rows: number, font: number) => rows * CELL.line * font;
+
+describe("gridFontSize", () => {
+  it("read keeps a wide desktop grid legible, so it pans", () => {
+    const f = gridFontSize("read", PORTRAIT, 120, 30, CELL) as number;
+    expect(f).toBe(READ_MIN_FONT);
+    expect(gridPans(PORTRAIT.width, 120, ADV, f)).toBe(true);
+  });
+
+  it("fit puts every column on screen", () => {
+    const f = gridFontSize("fit", PORTRAIT, 120, 30, CELL) as number;
+    expect(f).toBeLessThan(READ_MIN_FONT);
+    expect(gridPans(PORTRAIT.width, 120, ADV, f)).toBe(false);
+  });
+
+  it("fit never drops below the noise floor; below it the grid pans", () => {
+    const f = gridFontSize("fit", PORTRAIT, 400, 30, CELL) as number;
+    expect(f).toBe(FIT_MIN_FONT);
+    expect(gridPans(PORTRAIT.width, 400, ADV, f)).toBe(true);
+  });
+
+  it("a small grid with room on both axes caps at the max font", () => {
+    for (const mode of ["read", "fit"] as const) {
+      expect(gridFontSize(mode, TALL, 37, 24, CELL)).toBe(MAX_FONT);
+    }
+  });
+
+  it("row height caps the font: a tall narrow desktop grid is not sized by width alone", () => {
+    // 37x55 in portrait: width alone would allow 18px, twice the height the grid area has.
+    const byWidthOnly = PORTRAIT.width / (37 * ADV);
+    const f = gridFontSize("read", PORTRAIT, 37, 55, CELL) as number;
+    expect(byWidthOnly).toBeGreaterThan(MAX_FONT);
+    expect(f).toBeLessThan(MAX_FONT);
+    // Legibility wins over the last rows: read stops at its floor, and pinning shows the cursor.
+    expect(f).toBe(READ_MIN_FONT);
+    const fit = gridFontSize("fit", PORTRAIT, 37, 55, CELL) as number;
+    expect(rowsHeight(55, fit)).toBeLessThanOrEqual(PORTRAIT.height);
+  });
+
+  it("a grid whose rows fit at a legible size fits both axes in read mode", () => {
+    const f = gridFontSize("read", PORTRAIT, 37, 24, CELL) as number;
+    expect(f).toBeGreaterThanOrEqual(READ_MIN_FONT);
+    expect(rowsHeight(24, f)).toBeLessThanOrEqual(PORTRAIT.height);
+    expect(gridPans(PORTRAIT.width, 37, ADV, f)).toBe(false);
+  });
+
+  it("landscape: an 80x24 prompt is legible and wide enough not to pan", () => {
+    const f = gridFontSize("read", LANDSCAPE, 80, 24, CELL) as number;
+    expect(f).toBeGreaterThanOrEqual(READ_MIN_FONT);
+    expect(gridPans(LANDSCAPE.width, 80, ADV, f)).toBe(false);
+  });
+
+  it("returns null before layout rather than a zero or infinite font", () => {
+    expect(gridFontSize("read", { width: 0, height: 540 }, 80, 24, CELL)).toBeNull();
+    expect(gridFontSize("read", { width: 402, height: 0 }, 80, 24, CELL)).toBeNull();
+    expect(gridFontSize("read", PORTRAIT, 0, 24, CELL)).toBeNull();
+    expect(gridFontSize("read", PORTRAIT, 80, 0, CELL)).toBeNull();
+    expect(gridFontSize("fit", PORTRAIT, 80, 24, { advance: 0, line: 1.25 })).toBeNull();
+    expect(gridFontSize("fit", PORTRAIT, 80, 24, { advance: 0.6, line: 0 })).toBeNull();
+  });
+});
+
+describe("cursor pinning", () => {
+  const RH = 13.75; // 11px font x 1.25
+  const GRID = 55 * RH;
+  const VIEW = 540;
+
+  it("a cursor near the top needs no scroll", () => {
+    expect(pinScrollTop(2, RH, GRID, VIEW)).toBe(0);
+  });
+
+  it("a cursor below the fold scrolls until its row's bottom meets the view's bottom", () => {
+    const top = pinScrollTop(50, RH, GRID, VIEW);
+    expect(top).toBeCloseTo(51 * RH - VIEW);
+    expect(51 * RH - top).toBeLessThanOrEqual(VIEW);
+    expect(50 * RH - top).toBeGreaterThanOrEqual(0);
+  });
+
+  it("never scrolls past the grid's end", () => {
+    expect(pinScrollTop(54, RH, GRID, VIEW)).toBe(GRID - VIEW);
+    expect(pinScrollTop(54, RH, 300, VIEW)).toBe(0);
+  });
+
+  it("scrolling up more than a row stops following; returning resumes", () => {
+    const pin = pinScrollTop(50, RH, GRID, VIEW);
+    expect(followsCursor(pin, pin, RH)).toBe(true);
+    expect(followsCursor(pin - RH / 2, pin, RH)).toBe(true);
+    expect(followsCursor(pin - RH * 3, pin, RH)).toBe(false);
+    expect(followsCursor(GRID - VIEW, pin, RH)).toBe(true);
+  });
+});
+
+describe("viewportBox", () => {
+  it("full visual viewport is no keyboard", () => {
+    expect(viewportBox(874, 874, 0)).toEqual({
+      top: 0,
+      height: 874,
+      keyboard: false,
+    });
+  });
+
+  it("a keyboard-sized shrink with an offset pins the shell to the visible band", () => {
+    expect(viewportBox(874, 520.4, 180.6)).toEqual({
+      top: 181,
+      height: 520,
+      keyboard: true,
+    });
+  });
+
+  it("a toolbar-sized shrink is not a keyboard", () => {
+    expect(viewportBox(874, 800, 0).keyboard).toBe(false);
+  });
+});
+
+describe("key mapping", () => {
+  it("bar arrows follow DECCKM and Ctrl", () => {
+    expect(barKeyBytes("up", false, false)).toBe("\x1b[A");
+    expect(barKeyBytes("up", true, false)).toBe("\x1bOA");
+    expect(barKeyBytes("left", true, true)).toBe("\x1b[1;5D");
+    expect(barKeyBytes("esc", false, true)).toBe("\x1b");
+    expect(barKeyBytes("tab", false, false)).toBe("\t");
+  });
+
+  it("Ctrl chords map letters to C0 and refuse multi-char input", () => {
+    expect(ctrlChord("c")).toBe("\x03");
+    expect(ctrlChord("C")).toBe("\x03");
+    expect(ctrlChord(" ")).toBe("\x00");
+    expect(ctrlChord("?")).toBe("\x7f");
+    expect(ctrlChord("1")).toBeNull();
+    expect(ctrlChord("ab")).toBeNull();
+  });
+});

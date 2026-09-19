@@ -26,14 +26,19 @@ export function PairScreen({ onPair, error }: Props): React.ReactElement {
   }
 
   return (
-    <main className="flex min-h-dvh flex-col justify-center gap-6 p-6">
+    <main className="flex flex-1 flex-col justify-center gap-6 overflow-y-auto p-6">
       <header className="flex flex-col gap-1">
         <h1 className="text-xl font-semibold">Pair with Hylla</h1>
         <p className="text-sm text-muted-foreground">
-          Open Hylla on your desktop and paste the pairing link it shows
-          (http://host:port/#t=...).
+          Use this phone to watch and type into the terminals open in Hylla on
+          your desktop.
         </p>
       </header>
+      <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm text-muted-foreground">
+        <li>On the desktop, open Hylla Settings → Pairing.</li>
+        <li>Copy the pairing link it shows.</li>
+        <li>Paste it below and tap Pair. You only do this once.</li>
+      </ol>
       <form className="flex flex-col gap-3" onSubmit={submit}>
         <label htmlFor="pairing-code" className="text-sm font-medium">
           Pairing code
@@ -46,7 +51,15 @@ export function PairScreen({ onPair, error }: Props): React.ReactElement {
           autoCorrect="off"
           autoComplete="off"
           spellCheck={false}
+          inputMode="url"
+          enterKeyHint="go"
+          placeholder="http://…/#t=…"
+          // The link is a credential: masked so a shoulder or a screenshot does not carry it.
+          className={trimmed ? "[-webkit-text-security:disc]" : undefined}
         />
+        <p className="text-xs text-muted-foreground">
+          Pairing link from the desktop (hidden once pasted)
+        </p>
         <Button type="submit" disabled={!trimmed || busy}>
           Pair
         </Button>

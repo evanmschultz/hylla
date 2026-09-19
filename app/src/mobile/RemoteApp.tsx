@@ -28,7 +28,18 @@ type Props = {
   link: string;
   /** Test seam: a socket factory in place of the browser WebSocket. */
   connectOptions?: ConnectOptions;
+  /** Drops the stored pairing; absent where nothing persists it. */
+  onForget?: () => void;
 };
+
+/** `host:port` only: the token in the fragment never reaches the screen. */
+function desktopOf(link: string): string {
+  try {
+    return new URL(link).host;
+  } catch {
+    return "desktop";
+  }
+}
 
 function ended(e: unknown): Phase {
   const err =
@@ -41,7 +52,11 @@ function ended(e: unknown): Phase {
   return { kind: "ended", ...describeEnd(err.close ?? null, err) };
 }
 
-export function RemoteApp({ link, connectOptions }: Props): React.ReactElement {
+export function RemoteApp({
+  link,
+  connectOptions,
+  onForget,
+}: Props): React.ReactElement {
   const [phase, setPhase] = React.useState<Phase>({ kind: "connecting" });
   const [generation, setGeneration] = React.useState(0);
   // Every connection this build can open is plaintext; the transport says so.
@@ -103,13 +118,13 @@ export function RemoteApp({ link, connectOptions }: Props): React.ReactElement {
   }
 
   return (
-    <main className="flex h-dvh flex-col">
+    <main className="flex min-h-0 flex-1 flex-col">
       {insecure ? (
         <p
           role="status"
-          className="bg-destructive px-3 py-1 text-center text-xs font-semibold text-white"
+          className="shrink-0 bg-destructive/80 px-3 py-0.5 text-center text-[11px] font-medium text-white"
         >
-          INSECURE: plaintext link over the local network
+          Insecure: plaintext link over the local network
         </p>
       ) : null}
       {(() => {
@@ -121,7 +136,15 @@ export function RemoteApp({ link, connectOptions }: Props): React.ReactElement {
               </p>
             );
           case "sessions":
-            return <Sessions sessions={phase.sessions} onOpen={open} />;
+            return (
+              <Sessions
+                sessions={phase.sessions}
+                desktop={desktopOf(link)}
+                onOpen={open}
+                onRefresh={reconnect}
+                onForget={onForget}
+              />
+            );
           case "terminal":
             return <TerminalScreen remote={phase.remote} onBack={reconnect} />;
           case "ended":
@@ -132,6 +155,11 @@ export function RemoteApp({ link, connectOptions }: Props): React.ReactElement {
                   <AlertDescription>{phase.detail}</AlertDescription>
                 </Alert>
                 <Button onClick={reconnect}>Reconnect</Button>
+                {onForget ? (
+                  <Button variant="outline" onClick={onForget}>
+                    Pair with a different desktop
+                  </Button>
+                ) : null}
               </div>
             );
         }

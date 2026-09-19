@@ -7,19 +7,12 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
+    <meta name="color-scheme" content="dark" />
     <title>Hylla</title>
     <script>
-      (function () {
-        try {
-          var resolved = window.matchMedia("(prefers-color-scheme: dark)")
-            .matches
-            ? "dark"
-            : "light";
-          document.documentElement.classList.add(resolved);
-          document.documentElement.style.backgroundColor =
-            resolved === "dark" ? "#0a0a0a" : "#ffffff";
-        } catch (e) {}
-      })();
+      // Dark before the bundle loads so the first paint is not a white flash.
+      document.documentElement.classList.add("dark");
+      document.documentElement.style.backgroundColor = "#0a0a0a";
     </script>
   </head>
 
