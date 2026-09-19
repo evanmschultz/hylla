@@ -23,6 +23,8 @@ export type PairingView =
       state: "on";
       /** The v2 link holding the one-time offer, the shape the phone pairs from. */
       link: string;
+      /** `link` as a QR code, SVG markup. */
+      qrSvg: string;
       expiresAtUnix: number;
       /** The desktop key's fingerprint, which a paired phone shows for it. */
       fingerprint: string;
@@ -81,6 +83,8 @@ export function PairingPanel({
   const [confirming, setConfirming] = useState(false);
   /** Kept apart from `state` so a failed action leaves the list to retry from. */
   const [actionError, setActionError] = useState<string | null>(null);
+  /** Keyed by link so a fresh offer starts hidden again: the QR is the secret, readable from across a room. */
+  const [revealedLink, setRevealedLink] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -121,6 +125,10 @@ export function PairingPanel({
   };
 
   const off = state.kind === "ready" && state.view.state === "off";
+  const offerLink =
+    state.kind === "ready" && state.view.state === "on"
+      ? state.view.link
+      : null;
 
   return (
     <div className="flex flex-col gap-5">
@@ -187,15 +195,40 @@ export function PairingPanel({
               One phone can pair with this link. Expires{" "}
               {when(state.view.expiresAtUnix)}
             </span>
-            <span className="text-[11px] text-muted-foreground">
-              This desktop:{" "}
-              <code
-                data-testid="pairing-fingerprint"
-                className="select-text font-mono"
-              >
-                {state.view.fingerprint}
-              </code>
-            </span>
+            <div
+              data-testid="pairing-qr-block"
+              className="flex flex-col items-start gap-2"
+            >
+              {revealedLink === state.view.link ? (
+                <>
+                  <img
+                    src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(state.view.qrSvg)}`}
+                    alt="QR code of the pairing link"
+                    className="size-48 rounded-md bg-white p-2"
+                  />
+                  <span className="text-[11px] text-muted-foreground">
+                    Scan with the Hylla app, not the Camera app
+                  </span>
+                </>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setRevealedLink(offerLink)}
+                >
+                  Show QR code
+                </Button>
+              )}
+              <span className="text-[11px] text-muted-foreground">
+                This desktop:{" "}
+                <code
+                  data-testid="pairing-fingerprint"
+                  className="select-text font-mono"
+                >
+                  {state.view.fingerprint}
+                </code>
+              </span>
+            </div>
           </div>
           <div className="flex flex-col gap-2">
             <h3 className="text-[12px] font-medium">Paired phones</h3>
