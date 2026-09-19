@@ -33,7 +33,8 @@ use hylla_model::{
     VectorSearchMode,
 };
 use hylla_storage::{
-    EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, StorageError, VectorIndex,
+    CasDriftCause, EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, StorageError,
+    VectorIndex,
 };
 use libsql::{Row, Transaction, TransactionBehavior, Value};
 
@@ -846,6 +847,7 @@ pub(crate) async fn close_retired_embedding_windows(
         if !is_embedding_committed_snapshot(retirement.close_at) {
             return Err(LibsqlError::CasDrift {
                 id: retirement.node_id.clone(),
+                cause: CasDriftCause::MalformedIntent,
                 detail: "structural embedding retirement carries a negative or GDD working-band close snapshot"
                     .to_string(),
             });
@@ -868,6 +870,7 @@ pub(crate) async fn close_retired_embedding_windows(
                 if open.insert(facet, row.get::<i64>(1)?).is_some() {
                     return Err(LibsqlError::CasDrift {
                         id: retirement.node_id.clone(),
+                        cause: CasDriftCause::CorruptHistory,
                         detail: format!(
                             "structurally retired node has multiple open embedding rows for facet {}",
                             facet.as_str()
@@ -882,6 +885,7 @@ pub(crate) async fn close_retired_embedding_windows(
             if open_start > close_at {
                 return Err(LibsqlError::CasDrift {
                     id: retirement.node_id.clone(),
+                    cause: CasDriftCause::CorruptHistory,
                     detail: format!(
                         "structurally retired node has future open embedding row at {open_start}, after close snapshot {close_at}"
                     ),
@@ -925,6 +929,7 @@ pub(crate) async fn close_retired_embedding_windows(
             if changed != 1 {
                 return Err(LibsqlError::CasDrift {
                     id: retirement.node_id.clone(),
+                    cause: CasDriftCause::CorruptHistory,
                     detail: "structurally retired embedding row changed during close".to_string(),
                 });
             }
@@ -1060,6 +1065,7 @@ async fn open_embedding_windows_with_bounding_node(
         if let Some(prior) = seen.get(&key).map(|index| &bounded[*index]) {
             return Err(LibsqlError::CasDrift {
                 id: candidate.node_id.clone(),
+                cause: CasDriftCause::CorruptHistory,
                 detail: format!(
                     "open embedding row at {} lies inside more than one node window: {} and {}",
                     candidate.version_start,
@@ -1189,6 +1195,7 @@ pub(crate) async fn sweep_orphan_embedding_windows(
         if !candidate.bounded {
             return Err(LibsqlError::CasDrift {
                 id: candidate.node_id.clone(),
+                cause: CasDriftCause::CorruptHistory,
                 detail: format!(
                     "open embedding row at {}, with no node window containing that snapshot",
                     candidate.version_start
@@ -1203,6 +1210,7 @@ pub(crate) async fn sweep_orphan_embedding_windows(
         if close_value < 0 {
             return Err(LibsqlError::CasDrift {
                 id: candidate.node_id.clone(),
+                cause: CasDriftCause::CorruptHistory,
                 detail: format!("bounding node window carries the corrupt close {close_value}"),
             });
         }
@@ -1238,6 +1246,7 @@ pub(crate) async fn sweep_orphan_embedding_windows(
         if changed != 1 {
             return Err(LibsqlError::CasDrift {
                 id: candidate.node_id.clone(),
+                cause: CasDriftCause::CorruptHistory,
                 detail: "orphan embedding row changed during sweep".to_string(),
             });
         }
@@ -1248,6 +1257,7 @@ pub(crate) async fn sweep_orphan_embedding_windows(
     if let Some(survivor) = survivors.iter().find(|row| !deferred.contains(row)) {
         return Err(LibsqlError::CasDrift {
             id: survivor.0.clone(),
+            cause: CasDriftCause::CorruptHistory,
             detail: format!(
                 "{} open embedding rows still lack a live node after the sweep",
                 survivors.len()
@@ -1559,6 +1569,7 @@ impl LibsqlStorage {
             if !ids.insert((write.node_id.clone(), write.facet)) {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: format!(
                         "embedding outcome batch carries a duplicate node identity for facet {}",
                         write.facet.as_str()
@@ -1572,6 +1583,7 @@ impl LibsqlStorage {
             {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
                     detail: "an over-cap summary is split, never recorded as a reject".to_string(),
                 });
             }
@@ -1641,6 +1653,7 @@ impl LibsqlStorage {
             let Some(row) = rows.next().await? else {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::TargetAbsent,
                     detail: "embedding target has no open node row".to_string(),
                 });
             };
@@ -1662,6 +1675,7 @@ impl LibsqlStorage {
             if rows.next().await?.is_some() {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::CorruptHistory,
                     detail: "embedding target has multiple open node rows".to_string(),
                 });
             }
@@ -1670,12 +1684,14 @@ impl LibsqlStorage {
             if !is_embedding_committed_snapshot(open_snapshot) {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::AnchorDrift,
                     detail: "embedding target is negative or a live working-band row".to_string(),
                 });
             }
             if open_snapshot != write.expected_version_start {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::AnchorDrift,
                     detail: "embedding target version_start drifted".to_string(),
                 });
             }
@@ -1688,6 +1704,7 @@ impl LibsqlStorage {
             if open_fingerprint != write.expected_content_fingerprint {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::AnchorDrift,
                     detail: "embedding target content fingerprint drifted".to_string(),
                 });
             }
@@ -1705,6 +1722,7 @@ impl LibsqlStorage {
                     if !matches!(core.embedding_eligibility(), EmbeddingEligibility::Eligible) {
                         return Err(LibsqlError::CasDrift {
                             id: write.node_id.clone(),
+                            cause: CasDriftCause::MalformedIntent,
                             detail: "embedding target is structurally ineligible".to_string(),
                         });
                     }
@@ -1720,6 +1738,7 @@ impl LibsqlStorage {
                     if !enriched || summary_len.unwrap_or(0) == 0 {
                         return Err(LibsqlError::CasDrift {
                             id: write.node_id.clone(),
+                            cause: CasDriftCause::MalformedIntent,
                             detail: "summary embedding target has no accepted summary".to_string(),
                         });
                     }
@@ -1747,6 +1766,7 @@ impl LibsqlStorage {
             if vector_rows.next().await?.is_some() {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::CorruptHistory,
                     detail: "embedding target has multiple open vector rows".to_string(),
                 });
             }
@@ -1756,6 +1776,7 @@ impl LibsqlStorage {
             {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::CorruptHistory,
                     detail: "embedding target has a negative or working-band vector head"
                         .to_string(),
                 });
@@ -1763,6 +1784,7 @@ impl LibsqlStorage {
             if vector_head.is_some_and(|head| head > write.expected_version_start.value()) {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
+                    cause: CasDriftCause::AnchorDrift,
                     detail: "embedding target has a newer open vector row".to_string(),
                 });
             }
@@ -1863,6 +1885,7 @@ impl LibsqlStorage {
                         if changed != 1 {
                             return Err(LibsqlError::CasDrift {
                                 id: write.node_id.clone(),
+                                cause: CasDriftCause::CorruptHistory,
                                 detail: "embedding target changed during batch write".to_string(),
                             });
                         }
@@ -1923,6 +1946,7 @@ impl LibsqlStorage {
                     if changed != 1 {
                         return Err(LibsqlError::CasDrift {
                             id: write.node_id.clone(),
+                            cause: CasDriftCause::CorruptHistory,
                             detail: "embedding target changed during batch write".to_string(),
                         });
                     }
@@ -5129,7 +5153,7 @@ mod tests {
             .await
             .expect_err("future vector head must fail loud");
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, detail }
+            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if id == &victim.core.id && detail.contains("future open embedding row")),
             "future vector drift names the exact victim: {error:?}"
         );
@@ -5172,7 +5196,7 @@ mod tests {
             .await
             .expect_err("multiple opens must fail loud");
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, detail }
+            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if id == &victim.core.id && detail.contains("multiple open embedding rows")),
             "duplicate-open drift names the exact victim: {error:?}"
         );
@@ -5433,7 +5457,7 @@ mod tests {
         drop(tx);
 
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, detail }
+            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if *id == sound && detail.contains("no node window containing")),
             "an unparented row is a typed per-node CasDrift: {error:?}"
         );
@@ -5463,7 +5487,7 @@ mod tests {
         drop(tx);
 
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, detail }
+            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if *id == sound && detail.contains("corrupt")),
             "a negative bounding close is a typed per-node CasDrift: {error:?}"
         );
@@ -5638,7 +5662,7 @@ mod tests {
         );
         let err = outcome.expect_err("re-opening inside the closed window must be refused");
         assert!(
-            matches!(&err, LibsqlError::CasDrift { id, detail }
+            matches!(&err, LibsqlError::CasDrift { id, cause: CasDriftCause::WindowOverlap, detail }
                 if *id == node.core.id
                     && detail.contains(&format!("[{},HEAD)", c2.value()))
                     && detail.contains(&format!("[{},{})", s1().value(), c3.value()))),
@@ -5695,7 +5719,7 @@ mod tests {
         drop(tx);
 
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, detail }
+            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if *id == sound
                     && detail.contains("more than one node window")
                     && detail.contains(&format!("[{},{})", s1().value(), s4.value()))
@@ -5763,7 +5787,7 @@ mod tests {
         );
         let error = outcome.expect_err("two multiplied embeddings must fail loud, not be swept");
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, detail }
+            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if (*id == alpha.core.id || *id == beta.core.id)
                     && detail.contains("more than one node window")
                     && detail.contains(&format!("[{},{})", s1().value(), s4.value()))
@@ -5842,7 +5866,7 @@ mod tests {
         drop(tx);
 
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, detail }
+            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if *id == sound && detail.contains("no node window containing")),
             "backwards window is a typed per-node CasDrift: {error:?}"
         );
@@ -6286,7 +6310,7 @@ mod tests {
             .await
             .expect_err("a summary vector for an unsummarized node must fail loud");
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, detail }
+            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::MalformedIntent, detail }
                 if *id == bare.core.id && detail.contains("no accepted summary")),
             "{error:?}"
         );
@@ -6303,7 +6327,7 @@ mod tests {
             .await
             .expect_err("an over-cap summary is refused");
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, detail }
+            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::MalformedIntent, detail }
                 if *id == summarized.core.id && detail.contains("over-cap summary")),
             "{error:?}"
         );

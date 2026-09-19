@@ -53,7 +53,8 @@ use hylla_storage::traits::{
     WorkingEdgeClose, WorkingEdgeOpen, WorkingSetOpIdentity, edge_content_fingerprint,
 };
 use hylla_storage::{
-    WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingOpen, WorkingSetOp,
+    CasDriftCause, WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingOpen,
+    WorkingSetOp,
 };
 use libsql::{Transaction, TransactionBehavior};
 
@@ -119,14 +120,14 @@ fn edge_conflict(
 /// structurally un-promotable, a typed zero-write reject. Corpus-scope mode-2
 /// metadata is expected to ride the corpus-SENTINEL `ArtifactRef` (an artifact
 /// scope) at the MCP layer (U2 idiom, D3), so a genuine corpus scope reaching
-/// here is a caller bug. Surfaced as a [`LibsqlError::CasDrift`] carrying `id`
-/// with an explicit reason — the existing typed-variant space (DL-70 lane-2
-/// note: reuse rather than add a `StorageError` variant to the sibling lane's
-/// `error.rs`), the same LOUD reject the advance CAS legs already mint.
+/// here is a caller bug. Surfaced as a [`LibsqlError::CasDrift`] with
+/// [`CasDriftCause::WorkingBandAuthority`], so a caller tells it from a genuine
+/// compare-and-set drift by the typed cause, not the detail.
 fn require_artifact_scope(scope: &hylla_model::Scope, id: &NodeId) -> Result<(), LibsqlError> {
     if scope.is_corpus() {
         return Err(LibsqlError::CasDrift {
             id: id.clone(),
+            cause: CasDriftCause::WorkingBandAuthority,
             detail: "working-band mint requires an artifact-keyed scope, got Scope::Corpus \
                      (corpus-scope metadata rides the corpus-sentinel ArtifactRef at the MCP \
                      layer — DL-70 ruling 5)"
@@ -2908,8 +2909,12 @@ mod tests {
             .await
             .expect_err("a corpus-scoped node open must reject");
         assert!(
-            matches!(err, LibsqlError::CasDrift { id, .. } if id == node_id),
-            "node open reject must be CasDrift naming the node"
+            matches!(
+                err,
+                LibsqlError::CasDrift { id, cause: CasDriftCause::WorkingBandAuthority, .. }
+                    if id == node_id
+            ),
+            "node open reject must be a WorkingBandAuthority CasDrift naming the node"
         );
 
         // Edge open carrying `Scope::Corpus`.
@@ -2921,8 +2926,12 @@ mod tests {
             .await
             .expect_err("a corpus-scoped edge open must reject");
         assert!(
-            matches!(err, LibsqlError::CasDrift { id, .. } if id == from),
-            "edge open reject must be CasDrift naming the edge's from"
+            matches!(
+                err,
+                LibsqlError::CasDrift { id, cause: CasDriftCause::WorkingBandAuthority, .. }
+                    if id == from
+            ),
+            "edge open reject must be a WorkingBandAuthority CasDrift naming the edge's from"
         );
 
         // Pre-txn reject ⇒ zero rows for the identity.

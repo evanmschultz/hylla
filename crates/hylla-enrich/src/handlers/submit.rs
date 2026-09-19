@@ -634,7 +634,10 @@ mod tests {
         .expect_err("stale target must drift");
         assert!(matches!(
             err,
-            HandlerError::Store(hylla_storage_libsql::LibsqlError::CasDrift { .. })
+            HandlerError::Store(hylla_storage_libsql::LibsqlError::CasDrift {
+                cause: hylla_storage::CasDriftCause::AnchorDrift,
+                ..
+            })
         ));
         let saved = storage
             .get_node(&scope, &target.core.id)

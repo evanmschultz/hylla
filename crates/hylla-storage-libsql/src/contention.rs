@@ -238,6 +238,7 @@ mod tests {
             id: hylla_model::NodeIdBuilder::new(&hylla_model::corpus_concept_namespace())
                 .segment("x")
                 .build(),
+            cause: hylla_storage::CasDriftCause::AnchorDrift,
             detail: String::new(),
         }
     }

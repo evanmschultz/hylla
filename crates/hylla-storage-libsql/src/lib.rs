@@ -523,16 +523,17 @@ pub enum LibsqlError {
     #[error("failed to (de)serialize a stored JSON column: {0}")]
     Json(#[from] serde_json::Error),
 
-    /// `apply_cas`'s compare-and-set predicate did not hold:
-    /// the target node's open row drifted (concurrent mutation, eviction, or
-    /// ABA caught by `version_start`) between the GDD file-edit resolve and
-    /// the graph write. Loud, zero writes — mirrors
+    /// A guarded or invariant-checked write was refused, zero writes: a failed
+    /// `apply_cas` predicate, or a window/working-band/stored-history invariant
+    /// any write path enforces. `cause` says which — mirrors
     /// [`hylla_storage::StorageError::CasDrift`].
-    #[error("CAS drift on node {id}: {detail}")]
+    #[error("CAS refusal on node {id} ({cause}): {detail}")]
     CasDrift {
-        /// The node whose open row failed the compare-and-set.
+        /// The node (or edge `from`) the refusal names.
         id: NodeId,
-        /// Which field drifted, for diagnostics (callers branch on variant).
+        /// Why the write was refused — the field callers branch on.
+        cause: hylla_storage::CasDriftCause,
+        /// Human diagnostics only; never parsed.
         detail: String,
     },
 
@@ -845,8 +846,8 @@ impl From<LibsqlError> for hylla_storage::StorageError {
             LibsqlError::NodeNotFound { scope, id } => {
                 hylla_storage::StorageError::NodeNotFound { scope, id }
             }
-            LibsqlError::CasDrift { id, detail } => {
-                hylla_storage::StorageError::CasDrift { id, detail }
+            LibsqlError::CasDrift { id, cause, detail } => {
+                hylla_storage::StorageError::CasDrift { id, cause, detail }
             }
             LibsqlError::EmbeddingNonFinite {
                 node_id,

@@ -19,7 +19,6 @@
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use hylla_model::{ApplyReport, ChangeSet, Edge, EdgeQuery, Node, NodeId, NodeQuery, Scope};
-use hylla_storage::REMEDY_MARKER;
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -206,25 +205,6 @@ const TARGET_INELIGIBLE_REFUSAL: &str =
 /// and expose its id, hash, or changed field.
 const SUBMISSION_RETRYABLE_REFUSAL: &str =
     "submission not applied: retry this item with fresh enrichment context";
-
-/// The remedy clause of a CAS-drift detail, when the adapter rendered one.
-///
-/// The marker is the PORT's ([`hylla_storage::REMEDY_MARKER`]), never a local
-/// spelling: a second copy would drift and this carry would silently find
-/// nothing. Every marker-bearing producer interpolates only a static kind label
-/// with the clobbered working row's i64 band snapshot, or the working `contains`
-/// edge's i64 start — never a node id, never a content fingerprint — and the
-/// clause is closed-enum fixed prose sitting at the detail's tail, which is what
-/// makes a tail-only carry safe to hand an agent.
-///
-/// Carried across the boundary because a working-band refusal stays refused
-/// until the GDD session promotes: a bare "retryable" makes the agent retry
-/// forever against a condition that is not transient. The head is still
-/// dropped — the scope gate's content-free property is why only the tail
-/// crosses.
-fn remedy_tail(detail: &str) -> Option<&str> {
-    detail.find(REMEDY_MARKER).map(|at| &detail[at..])
-}
 
 /// The fixed public error for a context failure after the visible target has
 /// been pinned. It deliberately excludes all child and store details.
@@ -430,13 +410,17 @@ fn submit_handler_rejection(
                 ineligible_reason_str(reason),
             )
         }
+        // A working-band refusal stays refused until the GDD session promotes,
+        // so its remedy must cross or a bare "retryable" loops forever. Only the
+        // typed cause's fixed remedy prose crosses; the detail never does, since
+        // it may name ids and fingerprints the scope gate withholds.
         hylla_enrich::HandlerError::Store(hylla_storage::StorageError::CasDrift {
-            detail, ..
+            cause, ..
         }) => SubmitOutcomeDto::rejected_tag_only(
             node_id,
-            remedy_tail(&detail).map_or_else(
+            cause.remedy_clause().map_or_else(
                 || SUBMISSION_RETRYABLE_REFUSAL.to_string(),
-                |tail| format!("{SUBMISSION_RETRYABLE_REFUSAL}. {tail}"),
+                |clause| format!("{SUBMISSION_RETRYABLE_REFUSAL}. {clause}"),
             ),
             "retryable",
         ),
@@ -1528,6 +1512,9 @@ mod tests {
             "caller-supplied-target-id".into(),
             hylla_enrich::HandlerError::Store(hylla_storage::StorageError::CasDrift {
                 id: storage_id.clone(),
+                cause: hylla_storage::CasDriftCause::FrontierMidEdit {
+                    remedy: hylla_storage::ClobberRemedy::EnrichmentSubmit,
+                },
                 detail,
             }),
         );
@@ -1563,6 +1550,7 @@ mod tests {
             "caller-supplied-target-id".into(),
             hylla_enrich::HandlerError::Store(hylla_storage::StorageError::CasDrift {
                 id: storage_id,
+                cause: hylla_storage::CasDriftCause::AnchorDrift,
                 detail: "changed content fingerprint deadbeefdeadbeef".into(),
             }),
         );
@@ -1572,6 +1560,48 @@ mod tests {
         for forbidden in ["changed content fingerprint", "deadbeefdeadbeef"] {
             assert!(!bare_rendered.contains(forbidden), "{bare_rendered}");
         }
+    }
+
+    /// The remedy an agent is handed comes from the TYPED cause, never from
+    /// slicing the detail: a remedy-bearing cause whose prose omits the marker
+    /// still delivers its remedy, and a remedy-less cause whose prose happens to
+    /// contain the marker delivers nothing from that prose.
+    #[test]
+    fn cas_drift_submit_mapper_takes_the_remedy_from_the_typed_cause() {
+        let storage_id = NodeIdBuilder::new(&artifact())
+            .segment("secret-cas-anchor")
+            .build();
+        let typed = submit_handler_rejection(
+            "caller-supplied-target-id".into(),
+            hylla_enrich::HandlerError::Store(hylla_storage::StorageError::CasDrift {
+                id: storage_id.clone(),
+                cause: hylla_storage::CasDriftCause::WorkingBandClobber {
+                    remedy: hylla_storage::ClobberRemedy::EnrichmentSubmit,
+                },
+                detail: "a session holds the row".into(),
+            }),
+        );
+        assert_eq!(
+            typed.error.as_deref(),
+            Some(
+                "submission not applied: retry this item with fresh enrichment context. To \
+                 proceed: re-request enrichment context once the GDD session has promoted, then \
+                 resubmit against the fresh anchors."
+            )
+        );
+
+        let prose_only = submit_handler_rejection(
+            "caller-supplied-target-id".into(),
+            hylla_enrich::HandlerError::Store(hylla_storage::StorageError::CasDrift {
+                id: storage_id,
+                cause: hylla_storage::CasDriftCause::AnchorDrift,
+                detail: "drifted. To proceed: leak secret-cas-anchor".into(),
+            }),
+        );
+        assert_eq!(
+            prose_only.error.as_deref(),
+            Some(SUBMISSION_RETRYABLE_REFUSAL)
+        );
     }
 
     /// The remedy on the wire must come from the ADAPTER'S OWN producer, driven
