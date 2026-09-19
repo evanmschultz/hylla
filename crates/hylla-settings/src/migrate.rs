@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! TWENTY-FIVE versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! TWENTY-SIX versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -39,7 +39,8 @@
 //! `shipped_seed_rows`, the per-key record of shipped defaults ever seeded, v24
 //! `unit_language_rules`, the per-language `requires_server` declaration, v25
 //! moves the unedited shipped JavaScript/TSX/TypeScript server rows to
-//! `tsc --lsp --stdio`). Each
+//! `tsc --lsp --stdio`, v26 `enrichment_claims`, the leased per-node holds on
+//! the enrichment ready frontier). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -54,7 +55,7 @@ use serde_json::Value as JsonValue;
 use crate::{SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 25;
+pub const SCHEMA_VERSION: i64 = 26;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -882,6 +883,29 @@ UPDATE lsp_servers
    AND root_markers IS NULL
 "#;
 
+/// The v26 table: `enrichment_claims`, one row per node an enrichment caller
+/// holds off the shared ready frontier until its lease expires.
+///
+/// Coordination, not completion: a summary is durable on the node itself, so a
+/// lost row costs at most a duplicated unit, never a lost summary. Per node
+/// rather than per unit, because a cycle's members complete one submission at a
+/// time and each releases only itself. Expiry is a stored instant compared at
+/// read time, so a restart keeps a live lease and re-offers a lapsed one with no
+/// sweep. Additive and self-idempotent. FROZEN once shipped.
+const DDL_V26_ENRICHMENT_CLAIMS: &str = r#"
+CREATE TABLE IF NOT EXISTS enrichment_claims (
+    artifact_id   TEXT NOT NULL CHECK(length(artifact_id) > 0),
+    branch        TEXT NOT NULL CHECK(length(branch) > 0),
+    node_id       TEXT NOT NULL CHECK(length(node_id) > 0),
+    claim_id      TEXT NOT NULL CHECK(length(claim_id) > 0),
+    caller        TEXT NOT NULL CHECK(length(caller) > 0),
+    claimed_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL CHECK(expires_at_ms > claimed_at_ms),
+    uuid          TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6)))),
+    PRIMARY KEY (artifact_id, branch, node_id)
+);
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -1498,7 +1522,11 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                     .await?;
             }
         }
-        // Unreachable while SCHEMA_VERSION == 25: every gap has a step above.
+        25 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(DDL_V26_ENRICHMENT_CLAIMS).await?;
+        }
+        // Unreachable while SCHEMA_VERSION == 26: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"

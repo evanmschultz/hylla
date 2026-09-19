@@ -17,11 +17,11 @@ description = "Returns a node's containment children + their summaries as ground
 
 [tools.hylla_submit_summary]
 presence = "keep"
-description = "Writes a grounded summary; rejected until every containment child is already summarized."
+description = "Writes a grounded summary; rejected until every containment child is already summarized, or while another caller_id holds the node's claim; an accepted write releases the claim."
 
 [tools.hylla_enrichment_ready]
 presence = "keep"
-description = "Returns the current dep-leveled ready-queue frontier for enrichment."
+description = "Returns the nodes ready to summarize now: every containment child and every import target of each is already satisfied. With claim, takes up to max_units for caller_id under the declared lease; no other caller is offered them until submitted, released, or expired."
 
 # --- minimum read access to inspect a node before summarizing it ---------
 

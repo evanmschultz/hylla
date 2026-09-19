@@ -465,7 +465,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_submit_summary",
-        summary: "Writes a grounded summary; rejected if any CONTAINMENT child is unsummarized.",
+        summary: "Writes a grounded summary; rejected if any CONTAINMENT child is unsummarized, or if another caller_id holds the node's claim; an accepted write releases the claim.",
         category: ToolCategory::Enrichment,
         mutating: true,
         authority: AuthorityClass::Wm,
@@ -473,7 +473,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_enrichment_ready",
-        summary: "Returns the current dep-leveled ready-queue frontier for enrichment.",
+        summary: "Returns the nodes ready to summarize now: every containment child and every import target of each is already satisfied. With claim, takes up to max_units for caller_id under the declared lease; no other caller is offered them until submitted, released, or expired.",
         category: ToolCategory::Enrichment,
         mutating: false,
         authority: AuthorityClass::R,

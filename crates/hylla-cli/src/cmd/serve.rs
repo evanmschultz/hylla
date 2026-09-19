@@ -285,6 +285,12 @@ async fn build_server(
     hylla_workflow::seed_shipped_defaults(&settings)
         .await
         .context("seed the shipped default workflow definitions and prompts")?;
+    // Insert-if-absent: the ready tool's claims refuse without a declared lease,
+    // and a user's edit or removal survives.
+    settings
+        .seed_default_enrichment_claim_policy()
+        .await
+        .context("seed the shipped enrichment claim policy")?;
     // Unit rules were seeded by `open_settings_db`; eligibility and the tier-2
     // pairing scopes read whatever rows the user holds, edits included.
     let unit_rules = settings
