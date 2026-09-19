@@ -21,6 +21,10 @@ import fcntl
 import os
 import re
 import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import reap  # noqa: E402
 
 PREFIX = "cas-wt-"
 BRANCH_PREFIX = "cas/"
@@ -75,9 +79,19 @@ def _check_job(job):
         raise WorktreeError(f"job name {job!r} is not a safe branch/path component")
 
 
-def create(repo, job, base="HEAD", pid=None):
-    """A locked worktree at `lanes/cas-wt-<job>` on new branch `cas/<job>`; returns its path."""
+def create(repo, job, base="HEAD", pid=None, tmp_root=None, env=None, free=None):
+    """A locked worktree at `lanes/cas-wt-<job>` on new branch `cas/<job>`; returns its path.
+
+    Refuses first, before any git write, when the scratch volume or the repository's volume is under
+    the declared `CASCADE_MIN_FREE_GIB`: a lane's cargo target dir is where the disk goes.
+    """
     _check_job(job)
+    try:
+        reap._check_id("lane", job)
+        reap.check_free([reap._root(tmp_root), common_dir(repo)], env=env, root=tmp_root,
+                        free=free or reap.free_bytes)
+    except reap.ReapError as e:
+        raise WorktreeError(str(e)) from e
     sha = _git(repo, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
     root = lanes_root(repo)
     os.makedirs(root, exist_ok=True)
@@ -91,8 +105,12 @@ def create(repo, job, base="HEAD", pid=None):
     return path
 
 
-def remove(repo, job, delete_branch=True):
-    """Remove the job's worktree; delete its branch only if fully merged. Returns what it did."""
+def remove(repo, job, delete_branch=True, tmp_root=None):
+    """Remove the job's worktree, then its cargo target dirs; delete its branch only if fully merged.
+
+    The target dirs go only once git no longer lists the worktree, and inside the lock, so a
+    concurrent `create` of the same name cannot have its fresh build dir reaped. Returns what it did.
+    """
     _check_job(job)
     path = os.path.join(lanes_root(repo), PREFIX + job)
     done = []
@@ -102,6 +120,16 @@ def remove(repo, job, delete_branch=True):
             _git(repo, "worktree", "remove", "--force", path)
             done.append(f"removed {path}")
         _git(repo, "worktree", "prune")
+        if os.path.lexists(path) or any(
+                lane["worktree"].rsplit("/", 1)[-1] == PREFIX + job for lane in list_lanes(repo)):
+            done.append(f"KEPT target dirs of {job}: worktree still present")
+        else:
+            try:
+                report = reap.reap_lane(job, root=tmp_root)
+                done += [f"deleted {p}" for p in report["deleted"]]
+                done += [f"REFUSED {p}: {why}" for p, why in report["refused"]]
+            except reap.ReapError as e:
+                done.append(f"REFUSED target dirs of {job}: {e}")
         if delete_branch:
             p = subprocess.run(["git", "-C", repo, "branch", "-d", BRANCH_PREFIX + job],
                                capture_output=True, text=True)

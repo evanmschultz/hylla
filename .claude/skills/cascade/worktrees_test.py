@@ -43,8 +43,35 @@ def attempt(fn):
         return None, e
 
 
-with tempfile.TemporaryDirectory() as tmp:
+def mkdirs(*paths):
+    for p in paths:
+        os.makedirs(os.path.join(p, "debug"), exist_ok=True)
+
+
+# The scratch root must sit under /private/tmp (reap refuses any other), so it is a fresh dir there.
+with tempfile.TemporaryDirectory() as tmp, \
+        tempfile.TemporaryDirectory(dir="/private/tmp", prefix="wt-test-") as scratch:
     repo = fresh_repo(tmp)
+    wt.reap.TMP_ROOT = scratch
+
+    # DISK GUARD: runs before any git write
+    os.environ.pop(wt.reap.MIN_FREE_VAR, None)
+    _, err = attempt(lambda: wt.create(repo, "guard"))
+    check("create refuses when the free-space minimum is undeclared, naming the variable",
+          isinstance(err, wt.WorktreeError) and wt.reap.MIN_FREE_VAR in str(err), repr(err))
+    mkdirs(os.path.join(scratch, "hylla-gate-lane-big"))
+    _, err = attempt(lambda: wt.create(repo, "guard", env={wt.reap.MIN_FREE_VAR: "5"},
+                                       free=lambda p: 2**30))
+    check("create refuses below the declared minimum and lists the largest scratch",
+          isinstance(err, wt.WorktreeError) and "hylla-gate-lane-big" in str(err)
+          and "below the declared minimum" in str(err), repr(err))
+    check("a refused create leaves no worktree and no branch",
+          not os.path.exists(os.path.join(wt.lanes_root(repo), "cas-wt-guard"))
+          and git(repo, "branch", "--list", "cas/guard").strip() == "", "")
+    _, err = attempt(lambda: wt.create(repo, "x-tauri", env={wt.reap.MIN_FREE_VAR: "0"}))
+    check("a lane name ending -tauri is refused (it would alias another lane's tauri dir)",
+          isinstance(err, wt.WorktreeError), repr(err))
+    os.environ[wt.reap.MIN_FREE_VAR] = "0"
 
     # CREATE
     path = wt.create(repo, "job1")
@@ -63,9 +90,29 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the main working tree stays clean", git(repo, "status", "--short").strip() == "",
           git(repo, "status", "--short"))
 
-    # REMOVE, merged: branch goes with it
+    # REMOVE, merged: branch and target dirs go with it
+    lane_t = os.path.join(scratch, "hylla-gate-lane-job1")
+    lane_tt = lane_t + "-tauri"
+    neighbour = os.path.join(scratch, "hylla-gate-lane-job10")
+    standing = os.path.join(scratch, "hylla-gate")
+    mkdirs(lane_t, lane_tt, neighbour, standing)
     done = wt.remove(repo, "job1")
     check("remove deletes the worktree", not os.path.exists(path), str(done))
+    check("remove deletes the lane's target dirs and reports them",
+          not os.path.exists(lane_t) and not os.path.exists(lane_tt)
+          and f"deleted {lane_t}" in done and f"deleted {lane_tt}" in done, str(done))
+    check("remove leaves a neighbouring lane's and the standing target dirs",
+          os.path.isdir(neighbour) and os.path.isdir(standing), str(done))
+
+    # REMOVE that fails: target dirs survive
+    ghost = os.path.join(wt.lanes_root(repo), "cas-wt-ghost")
+    os.makedirs(ghost)
+    ghost_t = os.path.join(scratch, "hylla-gate-lane-ghost")
+    mkdirs(ghost_t)
+    _, err = attempt(lambda: wt.remove(repo, "ghost"))
+    check("a failed worktree removal raises and never reaps the target dirs",
+          isinstance(err, wt.WorktreeError) and os.path.isdir(ghost_t), repr(err))
+    subprocess.run(["rm", "-rf", ghost], check=True)
     check("remove deletes a merged branch",
           "cas/job1" not in git(repo, "branch", "--list", "cas/job1"), str(done))
 
