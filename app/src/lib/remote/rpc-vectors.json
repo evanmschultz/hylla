@@ -1,0 +1,129 @@
+{
+  "accepted": [
+    {
+      "name": "call_empty_args",
+      "direction": "phone",
+      "hex": "10000000017b22636d64223a226765745f6c61756e63685f646972222c2261726773223a7b7d7d",
+      "frame": { "kind": "CALL", "id": 1, "cmd": "get_launch_dir", "args": {} }
+    },
+    {
+      "name": "call_max_id_non_ascii",
+      "direction": "phone",
+      "hex": "10ffffffff7b22636d64223a2266735f77726974655f66696c65222c2261726773223a7b2270617468223a222f746d702fc3a52e747874222c22636f6e74656e74223a22e697a5e69cace8aa9e20e29c93227d7d",
+      "frame": {
+        "kind": "CALL",
+        "id": 4294967295,
+        "cmd": "fs_write_file",
+        "args": { "path": "/tmp/å.txt", "content": "日本語 ✓" }
+      }
+    },
+    {
+      "name": "call_raw",
+      "direction": "phone",
+      "hex": "110000000700287b22636d64223a227074795f7772697465222c2268656164657273223a7b226964223a2233227d7d68690a",
+      "frame": { "kind": "CALL_RAW", "id": 7, "cmd": "pty_write", "headers": { "id": "3" }, "body_hex": "68690a" }
+    },
+    {
+      "name": "call_raw_zero_length_body",
+      "direction": "phone",
+      "hex": "110000000000207b22636d64223a227074795f7772697465222c2268656164657273223a7b7d7d",
+      "frame": { "kind": "CALL_RAW", "id": 0, "cmd": "pty_write", "headers": {}, "body_hex": "" }
+    },
+    {
+      "name": "ok_json_null",
+      "direction": "desktop",
+      "hex": "10000000016e756c6c",
+      "frame": { "kind": "OK_JSON", "id": 1, "value": null }
+    },
+    {
+      "name": "ok_json_non_ascii",
+      "direction": "desktop",
+      "hex": "10000000027b226e616d65223a22c3b6222c226e223a5b312c325d7d",
+      "frame": { "kind": "OK_JSON", "id": 2, "value": { "name": "ö", "n": [1, 2] } }
+    },
+    {
+      "name": "ok_raw",
+      "direction": "desktop",
+      "hex": "110000000300ff",
+      "frame": { "kind": "OK_RAW", "id": 3, "bytes_hex": "00ff" }
+    },
+    {
+      "name": "ok_raw_empty_max_id",
+      "direction": "desktop",
+      "hex": "11ffffffff",
+      "frame": { "kind": "OK_RAW", "id": 4294967295, "bytes_hex": "" }
+    },
+    {
+      "name": "err",
+      "direction": "desktop",
+      "hex": "1200000005226e6f207375636820636f6d6d616e643a20c3a922",
+      "frame": { "kind": "ERR", "id": 5, "message": "no such command: é" }
+    },
+    {
+      "name": "ch_json",
+      "direction": "desktop",
+      "hex": "2000000009000000007b2264617461223a5b312c325d7d",
+      "frame": { "kind": "CH_JSON", "channel": 9, "index": 0, "payload": { "data": [1, 2] } }
+    },
+    {
+      "name": "ch_raw",
+      "direction": "desktop",
+      "hex": "2100000009000000011b5b41",
+      "frame": { "kind": "CH_RAW", "channel": 9, "index": 1, "bytes_hex": "1b5b41" }
+    },
+    {
+      "name": "ch_raw_empty_max_ids",
+      "direction": "desktop",
+      "hex": "21ffffffffffffffff",
+      "frame": { "kind": "CH_RAW", "channel": 4294967295, "index": 4294967295, "bytes_hex": "" }
+    },
+    {
+      "name": "ch_end",
+      "direction": "desktop",
+      "hex": "220000000900000002",
+      "frame": { "kind": "CH_END", "channel": 9, "index": 2 }
+    },
+    {
+      "name": "event",
+      "direction": "desktop",
+      "hex": "30000000047b226576656e74223a2268796c6c613a2f2f6368616e676564222c226964223a31322c227061796c6f6164223a7b2270617468223a22c3bc227d7d",
+      "frame": { "kind": "EVENT", "handler": 4, "event": "hylla://changed", "id": 12, "payload": { "path": "ü" } }
+    }
+  ],
+  "refused": [
+    { "name": "empty_phone", "direction": "phone", "hex": "", "kind": null, "reason": "empty" },
+    { "name": "empty_desktop", "direction": "desktop", "hex": "", "kind": null, "reason": "empty" },
+    { "name": "unknown_phone_kind", "direction": "phone", "hex": "1200000001", "kind": null, "reason": "unknown_kind" },
+    { "name": "unknown_desktop_kind", "direction": "desktop", "hex": "1300000001", "kind": null, "reason": "unknown_kind" },
+    { "name": "call_short_id", "direction": "phone", "hex": "100000", "kind": "CALL", "reason": "truncated" },
+    { "name": "call_no_json", "direction": "phone", "hex": "1000000001", "kind": "CALL", "reason": "truncated" },
+    {
+      "name": "call_trailing_garbage",
+      "direction": "phone",
+      "hex": "10000000017b22636d64223a2261222c2261726773223a7b7d7d7878",
+      "kind": "CALL",
+      "reason": "json"
+    },
+    { "name": "call_missing_args", "direction": "phone", "hex": "10000000017b22636d64223a2261227d", "kind": "CALL", "reason": "json" },
+    { "name": "call_raw_header_past_end", "direction": "phone", "hex": "110000000100107b7d", "kind": "CALL_RAW", "reason": "truncated" },
+    {
+      "name": "call_raw_header_not_string",
+      "direction": "phone",
+      "hex": "1100000001001d7b22636d64223a2261222c2268656164657273223a7b2278223a317d7d",
+      "kind": "CALL_RAW",
+      "reason": "json"
+    },
+    { "name": "ok_raw_short_id", "direction": "desktop", "hex": "1100", "kind": "OK_RAW", "reason": "truncated" },
+    { "name": "err_not_a_string", "direction": "desktop", "hex": "120000000135", "kind": "ERR", "reason": "json" },
+    { "name": "ch_json_no_index", "direction": "desktop", "hex": "2000000009", "kind": "CH_JSON", "reason": "truncated" },
+    { "name": "ch_end_trailing_byte", "direction": "desktop", "hex": "22000000090000000200", "kind": "CH_END", "reason": "trailing" },
+    { "name": "event_short_handler", "direction": "desktop", "hex": "30000000", "kind": "EVENT", "reason": "truncated" },
+    {
+      "name": "event_trailing_garbage",
+      "direction": "desktop",
+      "hex": "30000000047b226576656e74223a2261222c226964223a312c227061796c6f6164223a6e756c6c7d7d",
+      "kind": "EVENT",
+      "reason": "json"
+    }
+  ]
+}
