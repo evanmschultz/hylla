@@ -332,14 +332,17 @@ enum ContentEmbedding {
     Unresolvable(Arc<ContentRuntimeError>),
 }
 
-/// Where a host's language-server declarations come from. Read on every
-/// ingest, so a server declared while the host runs is honoured without a
-/// restart.
+/// Where a host's ingest declarations come from: language servers and the
+/// per-language units that decide what is embedded. Read on every ingest, so a
+/// declaration edited while the host runs is honoured without a restart.
 #[async_trait]
 pub trait LanguageServerSource: Send + Sync {
     /// Every declared server, keyed by language, candidates in try order, plus
     /// the languages declared as requiring one.
     async fn language_servers(&self) -> Result<hylla_ingest::LanguageServers, FeError>;
+
+    /// Every language's unit declaration.
+    async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError>;
 }
 
 /// settings.db is the declaration both desktop and devserver hosts hold.
@@ -372,6 +375,14 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
             }))
             .requiring_server(requiring),
         )
+    }
+
+    async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError> {
+        let rules = self
+            .unit_rules_all()
+            .await
+            .map_err(|e| FeError::UnitDeclarations(Box::new(e)))?;
+        hylla_ingest::EmbeddingUnits::new(rules).map_err(|e| FeError::UnitDeclarations(Box::new(e)))
     }
 }
 
@@ -531,12 +542,21 @@ impl LiveFeApi {
         let snapshot =
             select_release_candidate(self.storage.as_ref(), &req.artifact, release).await?;
         let mapping = exact_release_mapping(snapshot, release);
-        let language_servers = match &self.language_servers {
-            Some(source) => source.language_servers().await?,
-            None => hylla_ingest::LanguageServers::default(),
+        // Without a source nothing is declared: an embedding ingest refuses any
+        // parser node rather than guessing its class.
+        let (language_servers, embedding_units) = match &self.language_servers {
+            Some(source) => (
+                source.language_servers().await?,
+                source.embedding_units().await?,
+            ),
+            None => (
+                hylla_ingest::LanguageServers::default(),
+                hylla_ingest::EmbeddingUnits::default(),
+            ),
         };
         let report = code_only_pipeline(self.storage.clone(), runtime)
             .with_language_servers(language_servers)
+            .with_embedding_units(embedding_units)
             .ingest_with_publication(&req.repo, req.artifact.clone(), snapshot, Some(mapping))
             .await
             .map_err(map_code_ingest_error)?;
@@ -969,10 +989,15 @@ mod tests {
 
     /// The FE api a host wires when it HAS a declaration — the shared
     /// `hylla-ingest` fixture runtime, so every fe-api site embeds at one
-    /// declared width with one declared model.
+    /// declared width with one declared model — and the shipped unit
+    /// declaration a seeded settings.db holds, because without one an
+    /// embedding ingest refuses every parser node.
     fn embedding_api(storage: Arc<dyn Storage>) -> LiveFeApi {
         LiveFeApi::new(storage)
             .with_content_embedding(Ok(hylla_ingest::testing::content_embedding_runtime()))
+            .with_language_server_source(Arc::new(FixedServers(
+                hylla_ingest::LanguageServers::default(),
+            )))
     }
 
     /// Persisted vectors, read back through the REAL index rather than a
@@ -2080,6 +2105,10 @@ mod tests {
         async fn language_servers(&self) -> Result<hylla_ingest::LanguageServers, FeError> {
             Ok(self.0.clone())
         }
+
+        async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError> {
+            Ok(hylla_ingest::testing::shipped_embedding_units())
+        }
     }
 
     fn absent_rust_server() -> Arc<dyn LanguageServerSource> {
@@ -3101,6 +3130,7 @@ mod tests {
             storage.clone(),
             Some(hylla_ingest::testing::content_embedding_runtime()),
         )
+        .with_embedding_units(hylla_ingest::testing::shipped_embedding_units())
         .ingest(&repo, artifact.clone(), snapshot)
         .await
         .expect("legacy no-publication ingest finalizes");

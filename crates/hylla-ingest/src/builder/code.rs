@@ -43,6 +43,7 @@
 //!    exactly the misattribution shape above wearing a different hat; a
 //!    genuine tie mints a fresh identity for every party to it instead.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use camino::Utf8Path;
@@ -709,12 +710,16 @@ fn decl_node(
     }
 }
 
+/// Kind of the stub this builder mints for an import target; it shares the
+/// `code.` prefix with parser kinds but no parser emits it.
+pub(crate) const IMPORT_TARGET_KIND: &str = "code.ImportTarget";
+
 fn import_target_node(id: &NodeId, scope: &Scope, target: &str, version: Snapshot) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
             scope: scope.clone(),
-            kind: "code.ImportTarget".into(),
+            kind: IMPORT_TARGET_KIND.into(),
             name: target.into(),
             locator: None,
             content: None,
@@ -1140,6 +1145,37 @@ fn module_path(spec: &str) -> &str {
     spec
 }
 
+/// The module-level imports `imp` stands for. bage reports a Rust `use` with no
+/// path prefix (`use Kind as K;`, `use {a, b};`) with an EMPTY `source_specifier`
+/// because each ITEM is itself a module path, so such an import splits into one
+/// whole-module import per item; resolving the empty specifier instead would
+/// collapse every one onto a single nameless target. A nested glob item
+/// (`use {a::*}`) keeps its glob meaning under its own prefix. An item naming no
+/// module (a bare `*`) and a prefixless import with no items name nothing to
+/// link, so they contribute nothing rather than a guessed target.
+fn module_imports(imp: &ImportFact) -> Vec<Cow<'_, ImportFact>> {
+    if !imp.source_specifier.is_empty() {
+        return vec![Cow::Borrowed(imp)];
+    }
+    imp.items
+        .iter()
+        .filter_map(|item| {
+            let (spec, glob) = match item.name.strip_suffix("::*") {
+                Some(prefix) => (prefix, true),
+                None => (item.name.as_str(), false),
+            };
+            (!spec.is_empty() && spec != "*").then(|| {
+                Cow::Owned(ImportFact {
+                    source_specifier: spec.to_string(),
+                    items: Vec::new(),
+                    glob,
+                    re_export: imp.re_export,
+                })
+            })
+        })
+        .collect()
+}
+
 /// The source-side symbol names an import brings in. An import with named
 /// `items` yields one per item's SOURCE name; a bare/glob/side-effect import
 /// (empty `items`) OR a WHOLE-MODULE import (see [`is_whole_module_import`])
@@ -1520,7 +1556,8 @@ pub fn link_imports(
         let Some(from_id) = file_ids.get(&linkage.file_path) else {
             continue;
         };
-        for imp in &linkage.imports {
+        for imp in linkage.imports.iter().flat_map(module_imports) {
+            let imp = imp.as_ref();
             let res = resolve::resolve(
                 lang,
                 &linkage.file_path,
@@ -2865,6 +2902,44 @@ mod xfile_tests {
             glob,
             re_export: false,
         }
+    }
+
+    /// A prefixless import splits into one whole-module import per item, a
+    /// nested glob keeps its glob under its own prefix, and an item or import
+    /// naming no module yields nothing; a prefixed import passes through intact.
+    #[test]
+    fn module_imports_splits_prefixless_use_per_item() {
+        use super::module_imports;
+
+        let prefixed = import("crate::a", vec![item("B", None)], false);
+        let kept = module_imports(&prefixed);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].as_ref(), &prefixed);
+
+        let group = import(
+            "",
+            vec![
+                item("alpha", None),
+                item("Kind", Some("K")),
+                item("sync::*", None),
+                item("*", None),
+            ],
+            false,
+        );
+        let split: Vec<(String, bool, usize)> = module_imports(&group)
+            .iter()
+            .map(|i| (i.source_specifier.clone(), i.glob, i.items.len()))
+            .collect();
+        assert_eq!(
+            split,
+            vec![
+                ("alpha".to_string(), false, 0),
+                ("Kind".to_string(), false, 0),
+                ("sync".to_string(), true, 0),
+            ]
+        );
+
+        assert!(module_imports(&import("", vec![], false)).is_empty());
     }
 
     /// `local_leaf` mirrors bage's `last_segment` (the bare identifier bage tags

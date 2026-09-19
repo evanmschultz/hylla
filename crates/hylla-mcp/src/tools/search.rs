@@ -1336,7 +1336,8 @@ mod tests {
                 camino::Utf8PathBuf::from_path_buf(blobs.path().to_path_buf()).expect("utf8"),
             ),
         )
-        .with_content_embedding(crate::testing::content_embedding_runtime());
+        .with_content_embedding(crate::testing::content_embedding_runtime())
+        .with_embedding_units(crate::testing::shipped_embedding_units());
         let report = pipeline
             .ingest(
                 &camino::Utf8PathBuf::from_path_buf(repo.path().to_path_buf()).expect("utf8"),

@@ -166,7 +166,8 @@ async fn ingest(root: &Utf8Path) -> Ingested {
     );
     let pipeline: IngestPipeline<LibsqlStorage, PdfiumDocLoader, FsBlobStore> =
         IngestPipeline::new(storage.clone(), None, blobs)
-            .with_content_embedding(testing::content_embedding_runtime());
+            .with_content_embedding(testing::content_embedding_runtime())
+            .with_embedding_units(testing::shipped_embedding_units());
     pipeline
         .ingest(root, artifact(), Snapshot::committed(1).expect("snapshot"))
         .await

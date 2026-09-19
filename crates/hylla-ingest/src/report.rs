@@ -130,6 +130,9 @@ impl EmbeddingReceiptSeed {
                     EmbeddingOmissionReason::NonUtf8Source => {
                         EmbeddingOmissionReasonWire::NonUtf8Source
                     }
+                    EmbeddingOmissionReason::DeclaredNotUnit => {
+                        EmbeddingOmissionReasonWire::DeclaredNotUnit
+                    }
                 },
             })
             .collect();
@@ -492,6 +495,8 @@ pub enum EmbeddingOmissionReason {
     /// A source file whose bytes did not decode as UTF-8 — it HAS bytes, so
     /// reporting it as `NoContent` would be a falsehood.
     NonUtf8Source,
+    /// The language's declaration classes the kind container or graph-only.
+    DeclaredNotUnit,
 }
 
 impl From<EmbeddingIneligibleReason> for EmbeddingOmissionReason {
@@ -500,6 +505,7 @@ impl From<EmbeddingIneligibleReason> for EmbeddingOmissionReason {
             EmbeddingIneligibleReason::Bookkeeping => Self::Bookkeeping,
             EmbeddingIneligibleReason::NoContent => Self::NoContent,
             EmbeddingIneligibleReason::NonUtf8Source => Self::NonUtf8Source,
+            EmbeddingIneligibleReason::DeclaredNotUnit => Self::DeclaredNotUnit,
         }
     }
 }
@@ -896,6 +902,7 @@ pub(crate) enum EmbeddingOmissionReasonWire {
     Bookkeeping,
     NoContent,
     NonUtf8Source,
+    DeclaredNotUnit,
     #[serde(other)]
     Unknown,
 }
@@ -987,6 +994,9 @@ impl EmbeddingRunReport {
                             EmbeddingOmissionReason::NonUtf8Source => {
                                 EmbeddingOmissionReasonWire::NonUtf8Source
                             }
+                            EmbeddingOmissionReason::DeclaredNotUnit => {
+                                EmbeddingOmissionReasonWire::DeclaredNotUnit
+                            }
                         },
                     })
                     .collect(),
@@ -1056,6 +1066,9 @@ impl EmbeddingRunReport {
                 EmbeddingOmissionReasonWire::NoContent => EmbeddingOmissionReason::NoContent,
                 EmbeddingOmissionReasonWire::NonUtf8Source => {
                     EmbeddingOmissionReason::NonUtf8Source
+                }
+                EmbeddingOmissionReasonWire::DeclaredNotUnit => {
+                    EmbeddingOmissionReason::DeclaredNotUnit
                 }
                 EmbeddingOmissionReasonWire::Unknown => return Ok(Self::unknown()),
             };
@@ -1231,8 +1244,8 @@ mod tests {
 
     use super::*;
     use crate::embedding::{
-        ContentFallback, EmbeddingCapability, EmbeddingPlan, lower_content_outcomes,
-        plan_content_embeddings, resolve_embedding_inputs,
+        ContentFallback, EmbeddingCapability, EmbeddingPlan, EmbeddingUnits,
+        lower_content_outcomes, plan_content_embeddings, resolve_embedding_inputs,
     };
 
     fn embedding_scope() -> Scope {
@@ -1303,6 +1316,7 @@ mod tests {
                 dim: std::num::NonZeroU32::new(2).unwrap(),
             },
             &embedding_scope(),
+            &EmbeddingUnits::default(),
             [
                 &over_cap,
                 &invalid_utf8,

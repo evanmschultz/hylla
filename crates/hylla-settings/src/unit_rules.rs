@@ -51,6 +51,15 @@ fn seed_rules() -> Result<Vec<SeedDeclaration>, SettingsError> {
     parse_seed(SEED_UNIT_RULES)
 }
 
+/// The shipped per-language declarations exactly as a freshly seeded
+/// settings.db holds them, for a caller that holds no settings.db of its own.
+///
+/// # Errors
+/// A malformed shipped seed.
+pub fn shipped_unit_rules() -> Result<Vec<UnitRules>, SettingsError> {
+    Ok(seed_rules()?.into_iter().map(|d| d.rules).collect())
+}
+
 fn parse_seed(src: &str) -> Result<Vec<SeedDeclaration>, SettingsError> {
     let corrupt = |msg: String| SettingsError::CorruptRow(format!("shipped unit-rule seed: {msg}"));
     let seed: BTreeMap<String, SeedLanguage> = serde_json::from_str(src)?;

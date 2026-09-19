@@ -23,11 +23,13 @@ use hylla_llm::{
         resolve_fallback,
     },
 };
+use hylla_model::node::CODE_FILE_KIND;
 use hylla_model::{
-    EmbeddingEligibility, EmbeddingIneligibleReason, HashHex, Locator, Node, NodeId, Scope,
-    Snapshot,
+    EmbeddingEligibility, EmbeddingIneligibleReason, HashHex, Locator, Node, NodeCore, NodeId,
+    Scope, Snapshot, UnitClass, UnitRuleError, UnitRules, declared_spelling,
 };
 use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
+use smol_str::SmolStr;
 use thiserror::Error;
 
 /// Whether the selected storage/model route can accept vectors.
@@ -749,14 +751,83 @@ pub enum EmbeddingLowerError {
         /// Reported over-cap inputs that require the structural split operation.
         events: Vec<FallbackEvent>,
     },
+    /// Declared `reject` refuses the whole ingest: a graph missing an eligible
+    /// node's vector is invalid, so a parked over-cap row is never a success.
+    #[error("content embedding refused under fallback `reject`: {}", over_cap_summary(.events))]
+    OverCapRefused {
+        /// Every over-cap input, named by node.
+        events: Vec<FallbackEvent>,
+    },
+}
+
+/// Counts, the largest known size, and every offending node — the operator
+/// needs all of them to decide whether to raise the cap or split the content.
+fn over_cap_summary(events: &[FallbackEvent]) -> String {
+    let cap = events.first().map_or(0, |event| event.cap);
+    let largest = events.iter().filter_map(|event| event.tokens).max();
+    let nodes = events
+        .iter()
+        .map(|event| match event.tokens {
+            Some(tokens) => format!("{} ({tokens} tokens)", event.node),
+            None => format!("{} (provider-reported)", event.node),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let largest = largest.map_or_else(|| "unknown".to_owned(), |tokens| tokens.to_string());
+    format!(
+        "{} input(s) over the model's {cap}-token cap (largest {largest} tokens): {nodes}",
+        events.len()
+    )
+}
+
+/// Over-cap inputs found by the local counter before any provider call.
+///
+/// Both content policies end in a refusal when any input is over cap, so
+/// detecting it here spends nothing on the siblings a refusal would discard.
+///
+/// # Errors
+/// [`EmbeddingLowerError::OverCapRefused`] under `reject`,
+/// [`EmbeddingLowerError::SplitDeferred`] under `split`, each carrying one
+/// event per offender in prepared order.
+pub fn refuse_over_cap_preflight(
+    runtime: &ContentEmbeddingRuntime,
+    prepared: &PreparedEmbeddingBatch,
+    run_id: &str,
+) -> Result<(), EmbeddingLowerError> {
+    let cap = runtime.guard().effective_cap();
+    let fallback = runtime.fallback();
+    let events: Vec<FallbackEvent> = prepared
+        .inputs()
+        .iter()
+        .filter_map(|input| {
+            let tokens = runtime.token_counter().count(input.text());
+            (tokens > cap).then(|| FallbackEvent {
+                node: input.target().node_id.to_string(),
+                field: FallbackField::Content,
+                model: runtime.model().to_owned(),
+                tokens: Some(u64::try_from(tokens).expect("usize token counts fit in u64")),
+                cap,
+                policy: fallback.policy_token().to_owned(),
+                outcome: fallback.action(),
+                run_id: run_id.to_owned(),
+            })
+        })
+        .collect();
+    if events.is_empty() {
+        return Ok(());
+    }
+    Err(match fallback {
+        ContentFallback::Reject => EmbeddingLowerError::OverCapRefused { events },
+        ContentFallback::Split => EmbeddingLowerError::SplitDeferred { events },
+    })
 }
 
 impl EmbeddingLowerError {
-    /// Reported split events when lowering deferred the complete batch.
+    /// Reported over-cap events when lowering deferred or refused the batch.
     #[must_use]
     pub fn fallback_events(&self) -> Option<&[FallbackEvent]> {
         match self {
-            Self::SplitDeferred { events } => Some(events),
+            Self::SplitDeferred { events } | Self::OverCapRefused { events } => Some(events),
             Self::OutcomeCountMismatch { .. }
             | Self::VectorDimensionMismatch { .. }
             | Self::BlankModel
@@ -886,6 +957,102 @@ pub enum EmbeddingPlanError {
         /// Duplicate identity.
         node_id: NodeId,
     },
+    /// The node's language declares no class for its parser kind, so nothing
+    /// says whether its content is an embedding unit.
+    #[error("node {node_id} (kind `{kind}`): {source}")]
+    UndeclaredUnitKind {
+        /// Unclassifiable node.
+        node_id: NodeId,
+        /// Its stored kind.
+        kind: SmolStr,
+        /// The declaration miss, naming language and kind as declared.
+        #[source]
+        source: UnitRuleError,
+    },
+    /// A parser-kind node carries no source file to route a language from.
+    #[error("node {node_id} (kind `{kind}`) has no source file to route a language from")]
+    UnroutableUnitKind {
+        /// Unclassifiable node.
+        node_id: NodeId,
+        /// Its stored kind.
+        kind: SmolStr,
+    },
+}
+
+/// Refusal to hold a per-language unit declaration.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum EmbeddingUnitsError {
+    /// Two declarations name one language; which governs would be an accident
+    /// of order.
+    #[error("unit rules for language `{language}` were supplied twice")]
+    DuplicateLanguage {
+        /// The repeated language.
+        language: String,
+    },
+}
+
+/// The per-language declaration deciding which parser kinds carry a content
+/// vector: only a kind declared `unit` does. Ingest reads no settings, so the
+/// host loads the declaration and hands it in; an empty set declares nothing,
+/// and a parser node it cannot classify fails the plan rather than being
+/// guessed into or out of the index.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EmbeddingUnits {
+    rules: BTreeMap<String, UnitRules>,
+}
+
+impl EmbeddingUnits {
+    /// Holds one declaration per language.
+    ///
+    /// # Errors
+    /// [`EmbeddingUnitsError::DuplicateLanguage`] when two declarations name
+    /// one language.
+    pub fn new(
+        declarations: impl IntoIterator<Item = UnitRules>,
+    ) -> Result<Self, EmbeddingUnitsError> {
+        let mut rules = BTreeMap::new();
+        for declared in declarations {
+            let language = declared.language().to_string();
+            if rules.insert(language.clone(), declared).is_some() {
+                return Err(EmbeddingUnitsError::DuplicateLanguage { language });
+            }
+        }
+        Ok(Self { rules })
+    }
+
+    /// The declared class of a parser-kind node; `None` for kinds Hylla's own
+    /// builders mint, whose embedding follows structure alone because no
+    /// parser declaration can speak for them.
+    fn class_of(&self, node: &NodeCore) -> Result<Option<UnitClass>, EmbeddingPlanError> {
+        let kind = node.kind.as_str();
+        if kind == CODE_FILE_KIND || kind == crate::builder::code::IMPORT_TARGET_KIND {
+            return Ok(None);
+        }
+        let Some(parser_kind) = kind.strip_prefix("code.") else {
+            return Ok(None);
+        };
+        let language = crate::router::node_language(node).ok_or_else(|| {
+            EmbeddingPlanError::UnroutableUnitKind {
+                node_id: node.id.clone(),
+                kind: node.kind.clone(),
+            }
+        })?;
+        let spelling = declared_spelling(parser_kind);
+        let found = match self.rules.get(language) {
+            Some(rules) => rules.classify(&spelling),
+            None => Err(UnitRuleError::UndeclaredKind {
+                language: language.to_string(),
+                kind: spelling,
+            }),
+        };
+        found
+            .map(Some)
+            .map_err(|source| EmbeddingPlanError::UndeclaredUnitKind {
+                node_id: node.id.clone(),
+                kind: node.kind.clone(),
+                source,
+            })
+    }
 }
 
 /// Batch-fatal failure while resolving locator-only inputs.
@@ -968,10 +1135,12 @@ pub enum EmbeddingResolveError {
 ///
 /// `Vectorless` returns before inspecting payload/locator data. Configured plans
 /// require one scope and a lineage compatible with both legacy raw snapshots and
-/// scaled committed bands; every configured node identity is unique.
+/// scaled committed bands; every configured node identity is unique. A parser
+/// node enters only when `units` declares its kind a `unit`.
 pub fn plan_content_embeddings<'a>(
     capability: EmbeddingCapability,
     scope: &Scope,
+    units: &EmbeddingUnits,
     nodes: impl IntoIterator<Item = &'a Node>,
 ) -> Result<EmbeddingPlan, EmbeddingPlanError> {
     let mut nodes: Vec<&Node> = nodes.into_iter().collect();
@@ -1018,7 +1187,18 @@ pub fn plan_content_embeddings<'a>(
     let mut ineligible = Vec::new();
     for node in nodes {
         let version_start = node.version.version_start;
-        match node.core.embedding_eligibility() {
+        let declared_not_unit = units
+            .class_of(&node.core)?
+            .is_some_and(|class| !class.embeds_content());
+        let eligibility = match node.core.embedding_eligibility() {
+            // Bookkeeping and absent bytes stay the structural answer: a
+            // declaration cannot give a node text it does not have.
+            EmbeddingEligibility::Eligible if declared_not_unit => {
+                EmbeddingEligibility::Ineligible(EmbeddingIneligibleReason::DeclaredNotUnit)
+            }
+            structural => structural,
+        };
+        match eligibility {
             EmbeddingEligibility::Ineligible(reason) => ineligible.push(IneligibleEmbedding {
                 node_id: node.core.id.clone(),
                 reason,
@@ -1640,6 +1820,125 @@ mod tests {
         node
     }
 
+    fn text_units(line: UnitClass) -> EmbeddingUnits {
+        EmbeddingUnits::new([UnitRules::new("text", [("line".to_string(), line)]).unwrap()])
+            .unwrap()
+    }
+
+    fn text_line(name: &str, content: &str) -> Node {
+        let bytes = content.as_bytes();
+        kinded(
+            "code.line",
+            name,
+            Some(content),
+            Some(locator("notes.txt", bytes, 0, bytes.len() as u64)),
+        )
+    }
+
+    fn planned_ids(plan: &EmbeddingReadPlan) -> Vec<String> {
+        plan.entries
+            .iter()
+            .map(|e| e.target().node_id.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn declared_graph_only_kind_is_omitted_and_reported() {
+        let file = kinded(CODE_FILE_KIND, "notes.txt", Some("a line\n"), None);
+        let line = text_line("line", "a line");
+        let plan = ready(
+            plan_content_embeddings(
+                configured(),
+                &scope(),
+                &text_units(UnitClass::GraphOnly),
+                [&file, &line],
+            )
+            .unwrap(),
+        );
+        assert_eq!(planned_ids(&plan), vec![file.core.id.to_string()]);
+        assert_eq!(
+            plan.ineligible,
+            vec![IneligibleEmbedding {
+                node_id: line.core.id.clone(),
+                reason: EmbeddingIneligibleReason::DeclaredNotUnit,
+            }]
+        );
+    }
+
+    #[test]
+    fn declared_container_kind_embeds_no_content() {
+        let line = text_line("line", "a line");
+        let plan = ready(
+            plan_content_embeddings(
+                configured(),
+                &scope(),
+                &text_units(UnitClass::Container),
+                [&line],
+            )
+            .unwrap(),
+        );
+        assert!(planned_ids(&plan).is_empty());
+    }
+
+    #[test]
+    fn declared_unit_kind_is_embedded() {
+        let line = text_line("line", "a line");
+        let plan = ready(
+            plan_content_embeddings(
+                configured(),
+                &scope(),
+                &text_units(UnitClass::Unit),
+                [&line],
+            )
+            .unwrap(),
+        );
+        assert_eq!(planned_ids(&plan), vec![line.core.id.to_string()]);
+    }
+
+    #[test]
+    fn undeclared_parser_kind_fails_the_plan_naming_language_and_kind() {
+        let line = text_line("line", "a line");
+        let err =
+            plan_content_embeddings(configured(), &scope(), &EmbeddingUnits::default(), [&line])
+                .unwrap_err();
+        assert_eq!(
+            err,
+            EmbeddingPlanError::UndeclaredUnitKind {
+                node_id: line.core.id.clone(),
+                kind: "code.line".into(),
+                source: UnitRuleError::UndeclaredKind {
+                    language: "text".into(),
+                    kind: "line".into(),
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn parser_kind_without_a_source_file_is_unroutable() {
+        let orphan = kinded("code.line", "orphan", Some("a line"), None);
+        assert!(matches!(
+            plan_content_embeddings(
+                configured(),
+                &scope(),
+                &text_units(UnitClass::Unit),
+                [&orphan],
+            ),
+            Err(EmbeddingPlanError::UnroutableUnitKind { .. })
+        ));
+    }
+
+    #[test]
+    fn a_language_declared_twice_is_refused() {
+        let rules = UnitRules::new("text", []).unwrap();
+        assert_eq!(
+            EmbeddingUnits::new([rules.clone(), rules]),
+            Err(EmbeddingUnitsError::DuplicateLanguage {
+                language: "text".into()
+            })
+        );
+    }
+
     /// Anchors the helper to every arm of the model oracle's precedence table.
     #[test]
     fn eligible_count_locks_the_four_precedence_arms() {
@@ -1718,8 +2017,13 @@ mod tests {
     #[test]
     fn vectorless_returns_before_reader_or_requests() {
         let nodes = [node("a", Some("text"), None, Snapshot::new(1))];
-        let plan =
-            plan_content_embeddings(EmbeddingCapability::Vectorless, &scope(), &nodes).unwrap();
+        let plan = plan_content_embeddings(
+            EmbeddingCapability::Vectorless,
+            &scope(),
+            &EmbeddingUnits::default(),
+            &nodes,
+        )
+        .unwrap();
         assert_eq!(plan, EmbeddingPlan::Vectorless { nodes_seen: 1 });
     }
 
@@ -1727,8 +2031,13 @@ mod tests {
     fn vectorless_bypasses_hostile_configured_input() {
         let mut hostile = node("hostile", Some("text"), None, Snapshot::new(-1));
         hostile.core.scope = Scope::Corpus;
-        let plan =
-            plan_content_embeddings(EmbeddingCapability::Vectorless, &scope(), [&hostile]).unwrap();
+        let plan = plan_content_embeddings(
+            EmbeddingCapability::Vectorless,
+            &scope(),
+            &EmbeddingUnits::default(),
+            [&hostile],
+        )
+        .unwrap();
         assert_eq!(plan, EmbeddingPlan::Vectorless { nodes_seen: 1 });
     }
 
@@ -1736,8 +2045,14 @@ mod tests {
     fn shuffled_nodes_have_canonical_retry_equal_targets() {
         let a = node("a", Some("alpha"), None, Snapshot::new(3));
         let z = node("z", Some("zeta"), None, Snapshot::new(3));
-        let first = ready(plan_content_embeddings(configured(), &scope(), [&z, &a]).unwrap());
-        let retry = ready(plan_content_embeddings(configured(), &scope(), [&a, &z]).unwrap());
+        let first = ready(
+            plan_content_embeddings(configured(), &scope(), &EmbeddingUnits::default(), [&z, &a])
+                .unwrap(),
+        );
+        let retry = ready(
+            plan_content_embeddings(configured(), &scope(), &EmbeddingUnits::default(), [&a, &z])
+                .unwrap(),
+        );
         let first =
             resolve_embedding_inputs(first, |_| unreachable!("direct content needs no read"))
                 .unwrap();
@@ -1758,7 +2073,10 @@ mod tests {
     #[test]
     fn direct_content_preserves_exact_whitespace_without_read() {
         let nodes = [node("a", Some("  exact\n "), None, Snapshot::new(7))];
-        let plan = ready(plan_content_embeddings(configured(), &scope(), &nodes).unwrap());
+        let plan = ready(
+            plan_content_embeddings(configured(), &scope(), &EmbeddingUnits::default(), &nodes)
+                .unwrap(),
+        );
         assert_eq!(plan.read_requests().count(), 0);
         let batch =
             resolve_embedding_inputs(plan, |_| unreachable!("direct content needs no read"))
@@ -1770,12 +2088,28 @@ mod tests {
     fn batch_preserves_plan_scope_dimension_and_retry_identity() {
         let original = node("a", Some("alpha"), None, Snapshot::new(7));
         let first = resolve_embedding_inputs(
-            ready(plan_content_embeddings(configured_dim(8), &scope(), [&original]).unwrap()),
+            ready(
+                plan_content_embeddings(
+                    configured_dim(8),
+                    &scope(),
+                    &EmbeddingUnits::default(),
+                    [&original],
+                )
+                .unwrap(),
+            ),
             |_| unreachable!("direct content needs no read"),
         )
         .unwrap();
         let retry = resolve_embedding_inputs(
-            ready(plan_content_embeddings(configured_dim(8), &scope(), [&original]).unwrap()),
+            ready(
+                plan_content_embeddings(
+                    configured_dim(8),
+                    &scope(),
+                    &EmbeddingUnits::default(),
+                    [&original],
+                )
+                .unwrap(),
+            ),
             |_| unreachable!("direct content needs no read"),
         )
         .unwrap();
@@ -1784,7 +2118,15 @@ mod tests {
         assert_eq!(first.dimension(), NonZeroU32::new(8).unwrap());
 
         let wide = resolve_embedding_inputs(
-            ready(plan_content_embeddings(configured_dim(16), &scope(), [&original]).unwrap()),
+            ready(
+                plan_content_embeddings(
+                    configured_dim(16),
+                    &scope(),
+                    &EmbeddingUnits::default(),
+                    [&original],
+                )
+                .unwrap(),
+            ),
             |_| unreachable!("direct content needs no read"),
         )
         .unwrap();
@@ -1802,7 +2144,13 @@ mod tests {
         );
         let alternate = resolve_embedding_inputs(
             ready(
-                plan_content_embeddings(configured_dim(8), &alternate_scope, [&alternate]).unwrap(),
+                plan_content_embeddings(
+                    configured_dim(8),
+                    &alternate_scope,
+                    &EmbeddingUnits::default(),
+                    [&alternate],
+                )
+                .unwrap(),
             ),
             |_| unreachable!("direct content needs no read"),
         )
@@ -1815,7 +2163,15 @@ mod tests {
     fn public_debug_redacts_source_text() {
         let sentinel = "SENTINEL_EMBEDDING_SOURCE_TEXT";
         let source = node("a", Some(sentinel), None, Snapshot::new(1));
-        let plan = ready(plan_content_embeddings(configured(), &scope(), [&source]).unwrap());
+        let plan = ready(
+            plan_content_embeddings(
+                configured(),
+                &scope(),
+                &EmbeddingUnits::default(),
+                [&source],
+            )
+            .unwrap(),
+        );
         let plan_debug = format!("{plan:?}");
         assert!(!plan_debug.contains(sentinel));
         assert!(plan_debug.contains("direct_count"));
@@ -1836,7 +2192,10 @@ mod tests {
         let loc = locator("doc.md", bytes, start as u64, end as u64);
         let a = node("a", None, Some(loc.clone()), Snapshot::new(1));
         let b = node("b", None, Some(loc), Snapshot::new(1));
-        let plan = ready(plan_content_embeddings(configured(), &scope(), [&b, &a]).unwrap());
+        let plan = ready(
+            plan_content_embeddings(configured(), &scope(), &EmbeddingUnits::default(), [&b, &a])
+                .unwrap(),
+        );
         let calls = Cell::new(0);
         let batch = resolve_embedding_inputs(plan, |path| {
             calls.set(calls.get() + 1);
@@ -1861,7 +2220,10 @@ mod tests {
         let mut conflicting = locator("same", bytes, 0, 4);
         conflicting.file_raw_hash = HashHex::parse("0000000000000000").unwrap();
         let b = node("b", None, Some(conflicting), Snapshot::new(1));
-        let plan = ready(plan_content_embeddings(configured(), &scope(), [&a, &b]).unwrap());
+        let plan = ready(
+            plan_content_embeddings(configured(), &scope(), &EmbeddingUnits::default(), [&a, &b])
+                .unwrap(),
+        );
         let calls = Cell::new(0);
         let error = resolve_embedding_inputs(plan, |_| {
             calls.set(calls.get() + 1);
@@ -1883,6 +2245,7 @@ mod tests {
             plan_content_embeddings(
                 configured(),
                 &scope(),
+                &EmbeddingUnits::default(),
                 [&node("a", None, Some(loc.clone()), Snapshot::new(1))],
             )
             .unwrap(),
@@ -1894,6 +2257,7 @@ mod tests {
             plan_content_embeddings(
                 configured(),
                 &scope(),
+                &EmbeddingUnits::default(),
                 [&node("a", None, Some(loc), Snapshot::new(1))],
             )
             .unwrap(),
@@ -2004,6 +2368,7 @@ mod tests {
             plan_content_embeddings(
                 configured(),
                 &scope(),
+                &EmbeddingUnits::default(),
                 [&invalid, &structural_blank, &valid],
             )
             .unwrap(),
@@ -2045,6 +2410,7 @@ mod tests {
                 plan_content_embeddings(
                     configured(),
                     &scope(),
+                    &EmbeddingUnits::default(),
                     [&valid, &structural_blank, &blank],
                 )
                 .unwrap(),
@@ -2076,22 +2442,42 @@ mod tests {
     fn negative_and_working_lineage_reject_but_raw_legacy_is_accepted() {
         let negative = node("a", Some("x"), None, Snapshot::new(-1));
         assert!(matches!(
-            plan_content_embeddings(configured(), &scope(), [&negative]),
+            plan_content_embeddings(
+                configured(),
+                &scope(),
+                &EmbeddingUnits::default(),
+                [&negative]
+            ),
             Err(EmbeddingPlanError::InvalidLineage { .. })
         ));
         let working = node("a", Some("x"), None, Snapshot::working(1, 1).unwrap());
         assert!(matches!(
-            plan_content_embeddings(configured(), &scope(), [&working]),
+            plan_content_embeddings(
+                configured(),
+                &scope(),
+                &EmbeddingUnits::default(),
+                [&working]
+            ),
             Err(EmbeddingPlanError::InvalidLineage { .. })
         ));
         let legacy = node("a", Some("x"), None, Snapshot::new(42));
         assert!(matches!(
-            plan_content_embeddings(configured(), &scope(), [&legacy]),
+            plan_content_embeddings(
+                configured(),
+                &scope(),
+                &EmbeddingUnits::default(),
+                [&legacy]
+            ),
             Ok(EmbeddingPlan::Ready(_))
         ));
         let committed = node("a", Some("x"), None, Snapshot::committed(1).unwrap());
         assert!(matches!(
-            plan_content_embeddings(configured(), &scope(), [&committed]),
+            plan_content_embeddings(
+                configured(),
+                &scope(),
+                &EmbeddingUnits::default(),
+                [&committed]
+            ),
             Ok(EmbeddingPlan::Ready(_))
         ));
     }
@@ -2101,13 +2487,23 @@ mod tests {
         let a = node("a", Some("x"), None, Snapshot::new(1));
         let duplicate = a.clone();
         assert!(matches!(
-            plan_content_embeddings(configured(), &scope(), [&a, &duplicate]),
+            plan_content_embeddings(
+                configured(),
+                &scope(),
+                &EmbeddingUnits::default(),
+                [&a, &duplicate]
+            ),
             Err(EmbeddingPlanError::DuplicateNodeId { .. })
         ));
         let mut wrong_scope = node("b", Some("x"), None, Snapshot::new(1));
         wrong_scope.core.scope = Scope::Corpus;
         assert!(matches!(
-            plan_content_embeddings(configured(), &scope(), [&wrong_scope]),
+            plan_content_embeddings(
+                configured(),
+                &scope(),
+                &EmbeddingUnits::default(),
+                [&wrong_scope]
+            ),
             Err(EmbeddingPlanError::ScopeMismatch { .. })
         ));
     }
@@ -2117,8 +2513,18 @@ mod tests {
         let eligible = node("same", Some("content"), None, Snapshot::new(1));
         let mut blank = eligible.clone();
         blank.core.content = Some(" \t".to_owned());
-        let forward = plan_content_embeddings(configured(), &scope(), [&eligible, &blank]);
-        let reverse = plan_content_embeddings(configured(), &scope(), [&blank, &eligible]);
+        let forward = plan_content_embeddings(
+            configured(),
+            &scope(),
+            &EmbeddingUnits::default(),
+            [&eligible, &blank],
+        );
+        let reverse = plan_content_embeddings(
+            configured(),
+            &scope(),
+            &EmbeddingUnits::default(),
+            [&blank, &eligible],
+        );
         assert_eq!(forward, reverse);
         assert!(matches!(
             forward,
@@ -2130,7 +2536,12 @@ mod tests {
         let mut no_content = bookkeeping.clone();
         no_content.core.content = None;
         assert!(matches!(
-            plan_content_embeddings(configured(), &scope(), [&bookkeeping, &no_content]),
+            plan_content_embeddings(
+                configured(),
+                &scope(),
+                &EmbeddingUnits::default(),
+                [&bookkeeping, &no_content]
+            ),
             Err(EmbeddingPlanError::DuplicateNodeId { .. })
         ));
     }
@@ -2146,11 +2557,21 @@ mod tests {
         });
 
         assert_eq!(
-            plan_content_embeddings(configured(), &scope(), [&z, &a_duplicate, &z_duplicate, &a],),
+            plan_content_embeddings(
+                configured(),
+                &scope(),
+                &EmbeddingUnits::default(),
+                [&z, &a_duplicate, &z_duplicate, &a],
+            ),
             expected
         );
         assert_eq!(
-            plan_content_embeddings(configured(), &scope(), [&a_duplicate, &z_duplicate, &a, &z],),
+            plan_content_embeddings(
+                configured(),
+                &scope(),
+                &EmbeddingUnits::default(),
+                [&a_duplicate, &z_duplicate, &a, &z],
+            ),
             expected
         );
     }
@@ -2160,8 +2581,15 @@ mod tests {
         let mut bookkeeping = node("slot", Some("unexpected"), None, Snapshot::new(1));
         bookkeeping.core.kind = SmolStr::new(hylla_model::SLOT_ANCHOR_KIND);
         let blank = node("blank", Some("  \t"), None, Snapshot::new(1));
-        let plan =
-            ready(plan_content_embeddings(configured(), &scope(), [&bookkeeping, &blank]).unwrap());
+        let plan = ready(
+            plan_content_embeddings(
+                configured(),
+                &scope(),
+                &EmbeddingUnits::default(),
+                [&bookkeeping, &blank],
+            )
+            .unwrap(),
+        );
         assert_eq!(plan.eligible_count(), 0);
         assert_eq!(plan.ineligible().len(), 2);
         assert_eq!(
@@ -2190,7 +2618,10 @@ mod tests {
             Some(locator("z", z_bytes, 0, 1)),
             Snapshot::new(1),
         );
-        let plan = ready(plan_content_embeddings(configured(), &scope(), [&z, &a]).unwrap());
+        let plan = ready(
+            plan_content_embeddings(configured(), &scope(), &EmbeddingUnits::default(), [&z, &a])
+                .unwrap(),
+        );
         let files = BTreeMap::from([
             (Utf8PathBuf::from("a"), a_bytes.to_vec()),
             (Utf8PathBuf::from("z"), z_bytes.to_vec()),
@@ -2209,7 +2640,15 @@ mod tests {
 
     fn prepared_direct(nodes: &[Node], dimension: u32) -> PreparedEmbeddingBatch {
         resolve_embedding_inputs(
-            ready(plan_content_embeddings(configured_dim(dimension), &scope(), nodes).unwrap()),
+            ready(
+                plan_content_embeddings(
+                    configured_dim(dimension),
+                    &scope(),
+                    &EmbeddingUnits::default(),
+                    nodes,
+                )
+                .unwrap(),
+            ),
             |_| unreachable!("direct content needs no read"),
         )
         .unwrap()
@@ -2418,8 +2857,13 @@ mod tests {
         let make_batch = || {
             resolve_embedding_inputs(
                 ready(
-                    plan_content_embeddings(configured(), &scope(), [&invalid, &blank, &valid])
-                        .unwrap(),
+                    plan_content_embeddings(
+                        configured(),
+                        &scope(),
+                        &EmbeddingUnits::default(),
+                        [&invalid, &blank, &valid],
+                    )
+                    .unwrap(),
                 ),
                 |_| Ok(bytes.to_vec()),
             )

@@ -11,8 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use hylla_model::node::{NodeCore, SLOT_ANCHOR_KIND};
-use hylla_model::unit_rules::declared_spelling;
-use hylla_model::{NodeId, UnitClass, UnitRuleError, UnitRules};
+use hylla_model::{NodeId, UnitClass, UnitRuleError, UnitRules, declared_spelling};
 use smol_str::SmolStr;
 use thiserror::Error;
 
@@ -319,15 +318,6 @@ mod tests {
                 "{kind} must not deadlock its parent"
             );
         }
-    }
-
-    #[test]
-    fn analysis_site_kind_reads_the_declared_snake_case_spelling() {
-        assert_eq!(
-            declared_spelling("ResourceAcquisition"),
-            "resource_acquisition"
-        );
-        assert_eq!(declared_spelling("function_item"), "function_item");
     }
 
     #[test]

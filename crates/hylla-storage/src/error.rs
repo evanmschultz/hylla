@@ -1268,7 +1268,9 @@ mod tests {
 
     #[test]
     fn validation_error_converts_via_from() {
-        let node_err = hylla_model::NodeError::EmptyName;
+        let node_err = hylla_model::NodeError::EmptyKind {
+            id: hylla_model::NodeCore::default().id,
+        };
         let cs_err = hylla_model::ChangeSetError::Node(node_err);
         let err: StorageError = cs_err.into();
         assert!(matches!(err, StorageError::Validation(_)));

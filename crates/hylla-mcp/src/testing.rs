@@ -107,6 +107,40 @@ pub(crate) fn eligibility_policy() -> hylla_enrich::DeclaredEligibilityPolicy {
         .expect("one language")
 }
 
+/// A settings.db holding the shipped unit declaration, for a server whose
+/// ingest embeds real parser output. Every language is then declared as NOT
+/// requiring a language server and no server row is seeded, so a fixture
+/// ingest never depends on a server installed on the test host.
+pub(crate) async fn unit_declared_settings() -> hylla_settings::SettingsDb {
+    let settings = hylla_settings::SettingsDb::open_in_memory()
+        .await
+        .expect("in-memory settings.db");
+    settings
+        .seed_default_unit_rules()
+        .await
+        .expect("shipped unit-rule seed");
+    let languages = settings
+        .unit_language_requirements()
+        .await
+        .expect("read the seeded server requirements");
+    for language in languages.keys() {
+        settings
+            .unit_language_set_requires_server(language, false)
+            .await
+            .expect("declare the language serverless");
+    }
+    settings
+}
+
+/// The shipped unit declaration in the ingest crate's own type, for a fixture
+/// that drives the pipeline directly rather than through the ingest tool.
+pub(crate) fn shipped_embedding_units() -> hylla_ingest::EmbeddingUnits {
+    hylla_ingest::EmbeddingUnits::new(
+        hylla_settings::shipped_unit_rules().expect("shipped unit-rule seed parses"),
+    )
+    .expect("the shipped seed declares each language once")
+}
+
 /// The pairing declaration for hand-built fixtures: every node routes to
 /// language `fixture`, whose tier-2 sites sit under a `function_item` unit.
 pub(crate) fn pairing_units() -> hylla_checks::DeclaredUnits {

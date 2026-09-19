@@ -146,7 +146,8 @@ async fn configured_pipeline_persists_vectors_and_reports_completed_counts() {
     )
     .expect("validated embedding runtime");
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-        .with_content_embedding(runtime);
+        .with_content_embedding(runtime)
+        .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = fixture_repo();
     let artifact = ArtifactRef::new("example/configured", "main").expect("artifact");
 
@@ -221,7 +222,8 @@ async fn runtime_storage_dimension_mismatch_rejects_before_provider_or_candidate
     )
     .expect("runtime itself is valid");
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-        .with_content_embedding(runtime);
+        .with_content_embedding(runtime)
+        .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = fixture_repo();
     let artifact = ArtifactRef::new("example/dimension-mismatch", "main").expect("artifact");
 
@@ -276,7 +278,8 @@ async fn split_fallback_defers_after_clean_reconcile_without_candidate_artifact_
     )
     .expect("split runtime is valid");
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-        .with_content_embedding(runtime);
+        .with_content_embedding(runtime)
+        .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = fixture_repo();
     let artifact = ArtifactRef::new("example/split-deferred", "main").expect("artifact");
 
@@ -291,7 +294,7 @@ async fn split_fallback_defers_after_clean_reconcile_without_candidate_artifact_
     match error {
         IngestError::EmbeddingAfterReconcile {
             reconcile,
-            source: EmbeddingExecutionError::Lower(source),
+            source: EmbeddingExecutionError::Preflight(source),
         } => {
             assert!(reconcile.is_clean(), "fresh store has no working residue");
             assert!(matches!(*source, EmbeddingLowerError::SplitDeferred { .. }));
@@ -311,6 +314,235 @@ async fn split_fallback_defers_after_clean_reconcile_without_candidate_artifact_
         Storage::get_artifact(&storage, &artifact).await,
         Err(StorageError::ArtifactNotFound(_))
     ));
+}
+
+/// One small function under the cap beside one far over it, so a guard that
+/// embeds survivors and parks the offender would make a real request.
+fn over_cap_repo() -> TempDir {
+    let dir = TempDir::new().expect("repo tempdir");
+    let numbers = (0..4_000)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    std::fs::write(
+        dir.path().join("lib.rs"),
+        format!(
+            "pub fn answer() -> u32 {{ 42 }}\n\npub fn huge() -> usize {{ [{numbers}].len() }}\n"
+        ),
+    )
+    .expect("write over-cap fixture source");
+    dir
+}
+
+/// Under `reject` an over-cap input is a loud refusal, not a terminal row: the
+/// ingest stops before a single request reaches the provider and before any
+/// candidate, embedding row or checkpoint is written, and it names the node.
+#[tokio::test]
+async fn reject_refuses_over_cap_content_before_any_provider_request_or_write() {
+    let dimension = NonZeroU32::new(DIMENSION).expect("non-zero dimension");
+    let storage = store(Some(dimension)).await;
+    let (blobs, _blob_dir) = blob_store();
+    let (base_url, requests) =
+        hylla_test_support::fixture_server::spawn_counting_echo_embeddings_server(
+            usize::try_from(DIMENSION).expect("dimension fits usize"),
+        );
+    let embedder = hylla_llm::OpenAiCompat::bounded(
+        format!("{base_url}/v1"),
+        MODEL,
+        None,
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(5),
+    )
+    .expect("bounded fixture embedder");
+    let runtime = ContentEmbeddingRuntime::new(
+        embedder,
+        GuardConfig {
+            max_input_tokens: 256,
+            margin: 0,
+            batch: hylla_ingest::testing::one_request_limits(),
+        },
+        TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
+        MODEL,
+        dimension,
+        FallbackPolicy::Reject,
+    )
+    .expect("reject runtime is valid");
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_content_embedding(runtime)
+        .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
+    let repo = over_cap_repo();
+    let artifact = ArtifactRef::new("example/reject-over-cap", "main").expect("artifact");
+
+    let result = pipeline
+        .ingest(
+            &utf8_root(&repo),
+            artifact.clone(),
+            Snapshot::committed(1).expect("committed snapshot"),
+        )
+        .await;
+    let sent = requests.load(Ordering::SeqCst);
+    let error = result.expect_err("over-cap content under reject must refuse the ingest");
+    let rendered = error.to_string();
+    assert!(
+        rendered.contains("example/reject-over-cap@main/lib.rs/huge ("),
+        "refusal must name the offending node, got: {rendered}"
+    );
+    match error {
+        IngestError::EmbeddingAfterReconcile {
+            source: EmbeddingExecutionError::Preflight(source),
+            ..
+        } => match *source {
+            EmbeddingLowerError::OverCapRefused { events } => {
+                let nodes: Vec<&str> = events.iter().map(|event| event.node.as_str()).collect();
+                assert!(
+                    nodes.contains(&"example/reject-over-cap@main/lib.rs/huge"),
+                    "offenders must include the huge function, got {nodes:?}"
+                );
+                assert!(
+                    !nodes.iter().any(|node| node.ends_with("/answer")),
+                    "an under-cap sibling is not an offender, got {nodes:?}"
+                );
+                assert!(events.iter().all(|event| event.cap == 256
+                    && event.tokens.is_some_and(|tokens| tokens > 256)
+                    && event.policy == "reject"));
+            }
+            other => panic!("expected OverCapRefused, got {other:?}"),
+        },
+        other => panic!("expected a preflight refusal, got {other:?}"),
+    }
+    assert_eq!(sent, 0, "no request may reach the provider");
+    assert_eq!(
+        storage
+            .graph_head(Some(Scope::Artifact(artifact.clone())))
+            .await
+            .expect("graph head"),
+        Default::default(),
+        "refusal must precede structural apply"
+    );
+    assert!(matches!(
+        Storage::get_artifact(&storage, &artifact).await,
+        Err(StorageError::ArtifactNotFound(_))
+    ));
+    assert_eq!(
+        storage
+            .ingest_checkpoint(&artifact)
+            .await
+            .expect("read refusal checkpoint"),
+        None,
+        "refusal must not create a durable checkpoint"
+    );
+    let hits = storage
+        .vector()
+        .expect("configured vector capability")
+        .top_k(
+            &[0.5, 0.5],
+            NonZeroU32::new(1_000).expect("non-zero top_k"),
+            Some(&Scope::Artifact(artifact)),
+        )
+        .await
+        .expect("real vector query");
+    assert!(hits.is_empty(), "refusal must write no embedding row");
+}
+
+/// Real captured provider 400 for an over-length input.
+const LENGTH_REJECTION: &str =
+    include_str!("../../hylla-llm/tests/fixtures/openai_input_too_long_400.json");
+
+/// Refuses, with the provider's own length bytes, any request carrying `huge`
+/// — the case a local counter under-counts and only the provider catches.
+struct LengthRefusingEmbedder {
+    calls: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Embedder for LengthRefusingEmbedder {
+    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        if inputs.iter().any(|input| input.contains("huge")) {
+            return Err(LlmError::Status {
+                status: 400,
+                body: LENGTH_REJECTION.to_owned(),
+            });
+        }
+        Ok(inputs.iter().map(|_| vec![0.25, 0.75]).collect())
+    }
+
+    fn model_id(&self) -> &str {
+        MODEL
+    }
+}
+
+/// An offender the provider isolates after the local preflight passed it is
+/// refused the same way: no terminal row, no candidate, no checkpoint.
+#[tokio::test]
+async fn reject_refuses_provider_isolated_over_cap_content_before_apply() {
+    let dimension = NonZeroU32::new(DIMENSION).expect("non-zero dimension");
+    let storage = store(Some(dimension)).await;
+    let (blobs, _blob_dir) = blob_store();
+    let embedder = Arc::new(LengthRefusingEmbedder {
+        calls: AtomicUsize::new(0),
+    });
+    let runtime = ContentEmbeddingRuntime::new(
+        BoundedEmbedder::from_untimed_for_tests(embedder.clone()),
+        GuardConfig {
+            max_input_tokens: 1_000_000,
+            margin: 0,
+            batch: hylla_ingest::testing::one_request_limits(),
+        },
+        TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
+        MODEL,
+        dimension,
+        FallbackPolicy::Reject,
+    )
+    .expect("reject runtime is valid");
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_content_embedding(runtime)
+        .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
+    let repo = over_cap_repo();
+    let artifact = ArtifactRef::new("example/provider-over-cap", "main").expect("artifact");
+
+    let error = pipeline
+        .ingest(
+            &utf8_root(&repo),
+            artifact.clone(),
+            Snapshot::committed(1).expect("committed snapshot"),
+        )
+        .await
+        .expect_err("provider-isolated over-cap content under reject must refuse");
+    match error {
+        IngestError::EmbeddingAfterReconcile {
+            source: EmbeddingExecutionError::Lower(source),
+            ..
+        } => match *source {
+            EmbeddingLowerError::OverCapRefused { events } => {
+                assert!(
+                    events.iter().any(|event| event.node
+                        == "example/provider-over-cap@main/lib.rs/huge"
+                        && event.tokens.is_none()),
+                    "provider-isolated offender must be named, got {events:?}"
+                );
+            }
+            other => panic!("expected OverCapRefused, got {other:?}"),
+        },
+        other => panic!("expected a post-provider refusal, got {other:?}"),
+    }
+    assert!(embedder.calls.load(Ordering::Relaxed) > 0);
+    assert_eq!(
+        storage
+            .graph_head(Some(Scope::Artifact(artifact.clone())))
+            .await
+            .expect("graph head"),
+        Default::default(),
+        "refusal must precede structural apply"
+    );
+    assert_eq!(
+        storage
+            .ingest_checkpoint(&artifact)
+            .await
+            .expect("read refusal checkpoint"),
+        None,
+        "refusal must not create a durable checkpoint"
+    );
 }
 
 #[tokio::test]
@@ -333,7 +565,8 @@ async fn provider_failure_returns_typed_error_after_clean_reconcile_without_cand
     )
     .expect("configured failing runtime is valid");
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-        .with_content_embedding(runtime);
+        .with_content_embedding(runtime)
+        .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = fixture_repo();
     let artifact = ArtifactRef::new("example/provider-failure", "main").expect("artifact");
 

@@ -149,12 +149,13 @@ mod tests {
         cs.nodes.push(node("a"));
         let mut bad = node("b");
         bad.core.name = SmolStr::default();
+        let expected = NodeError::EmptyName {
+            id: bad.core.id.clone(),
+            kind: bad.core.kind.clone(),
+        };
         cs.nodes.push(bad);
 
-        assert_eq!(
-            cs.validate().unwrap_err(),
-            ChangeSetError::Node(NodeError::EmptyName)
-        );
+        assert_eq!(cs.validate().unwrap_err(), ChangeSetError::Node(expected));
     }
 
     #[test]

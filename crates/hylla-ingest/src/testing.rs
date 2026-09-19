@@ -16,7 +16,7 @@ use hylla_llm::{
     TokenCounter,
 };
 
-use crate::embedding::ContentEmbeddingRuntime;
+use crate::embedding::{ContentEmbeddingRuntime, EmbeddingUnits};
 
 /// Test model identity. [`ContentEmbeddingRuntime::new`] demands byte-identity
 /// with `Embedder::model_id`, so the same constant feeds both.
@@ -73,6 +73,17 @@ impl Embedder for FixedEmbedder {
     fn model_id(&self) -> &str {
         MODEL
     }
+}
+
+/// The shipped per-language unit declaration, as a host reading a freshly
+/// seeded settings.db hands it to [`crate::IngestPipeline::with_embedding_units`].
+///
+/// # Panics
+/// On a malformed shipped seed, which its own crate's tests already refuse.
+#[must_use]
+pub fn shipped_embedding_units() -> EmbeddingUnits {
+    EmbeddingUnits::new(hylla_settings::shipped_unit_rules().expect("shipped seed parses"))
+        .expect("the shipped seed declares each language once")
 }
 
 /// A resolved [`ContentEmbeddingRuntime`] carrying declared TEST values that
@@ -164,6 +175,7 @@ mod tests {
         let artifact = ArtifactRef::new("example/testing-runtime", "main").expect("artifact");
         let report = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_content_embedding(content_embedding_runtime())
+            .with_embedding_units(shipped_embedding_units())
             .ingest(
                 &repo,
                 artifact.clone(),

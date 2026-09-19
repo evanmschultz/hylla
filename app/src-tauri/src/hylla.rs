@@ -669,6 +669,29 @@ pub fn init_state(desktop: &DesktopSettings) -> Result<HyllaState, StartupError>
     tauri::async_runtime::block_on(build_state_with(desktop, None)).map_err(StartupError)
 }
 
+/// The shipped unit declaration with every language declared serverless and no
+/// server row: an embedding ingest classifies real parser output as production
+/// does, without depending on a language server installed on the test host.
+#[cfg(test)]
+async fn serverless_unit_declarations() -> SettingsDb {
+    let settings = SettingsDb::open_in_memory().await.expect("settings");
+    settings
+        .seed_default_unit_rules()
+        .await
+        .expect("shipped unit-rule seed");
+    let languages = settings
+        .unit_language_requirements()
+        .await
+        .expect("seeded server requirements");
+    for language in languages.keys() {
+        settings
+            .unit_language_set_requires_server(language, false)
+            .await
+            .expect("declare the language serverless");
+    }
+    settings
+}
+
 /// A real state whose corpus embeds through the shared in-process runtime, so
 /// an ingest of eligible content lands vectors rather than the DL-161 refusal.
 /// `root` holds the runner's stores and must outlive the state.
@@ -688,7 +711,8 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Libsq
     let storage = Arc::new(storage);
     let api: Arc<dyn FeApi> = Arc::new(
         LiveFeApi::new(storage.clone())
-            .with_content_embedding(Ok(testing::content_embedding_runtime())),
+            .with_content_embedding(Ok(testing::content_embedding_runtime()))
+            .with_language_server_source(Arc::new(serverless_unit_declarations().await)),
     );
     let settings = SettingsDb::open_in_memory().await.expect("settings");
     let harness_ts_donor = seed_and_capture_donor(&settings).await.expect("donor");

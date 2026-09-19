@@ -9,7 +9,6 @@ content::file_bytes_reproduce_exactly_from_graph | U18b | ordered leaf segments 
 content::content_stored_once | U18b | file nodes duplicate their children's content (5294 bytes stored for a 2468-byte artifact)
 content::span_edges_round_trip_order_and_offsets | U18a (Q2) | `contains` edges carry no (ordinal, start, end) span
 embedding::function_node_holds_content_and_summary_vectors_independently | U15 | only the `content` facet is written for `area_sum`; its summary vector waits on U17 (summaries embedded on submit)
-embedding::statement_node_has_no_vector | U16 | the `let` statement inside `total_area` holds a content vector
 embedding::embedding_rule_traceable_to_language_declaration | U16 | the ingest report names no per-language embedding-rule declaration
 embedding::function_unit_has_content_and_summary_vectors | U17 | summaries are not embedded on submit; no facet column
 embedding::container_has_summary_vector_only | U17 | containers hold a content vector; no facet column to tell summary from content
