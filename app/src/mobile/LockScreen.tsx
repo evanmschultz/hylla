@@ -1,0 +1,61 @@
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { LockIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import type * as React from "react";
+
+type Props = {
+  host: string;
+  /** Why the last unlock, or the lock declaration, left the phone locked. */
+  error: string | null;
+  busy: boolean;
+  onUnlock: () => void;
+};
+
+/**
+ * Drawn in place of the terminal while the phone is locked. The native gate is
+ * what refuses the desktop; this screen only asks for the unlock.
+ */
+export function LockScreen({
+  host,
+  error,
+  busy,
+  onUnlock,
+}: Props): React.ReactElement {
+  return (
+    <main className="flex flex-1 flex-col items-center justify-center gap-6 overflow-y-auto p-6">
+      <HugeiconsIcon icon={LockIcon} size={32} aria-hidden="true" />
+      <header className="flex flex-col items-center gap-1 text-center">
+        <h1 className="text-xl font-semibold">Hylla is locked</h1>
+        <p className="text-sm text-muted-foreground">
+          Unlock to reach <span className="font-mono">{host}</span>.
+        </p>
+      </header>
+      {error !== null ? (
+        <Alert variant="destructive" data-tone="error">
+          <AlertTitle>Still locked</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
+      <Button onClick={onUnlock} disabled={busy}>
+        Unlock
+      </Button>
+    </main>
+  );
+}
+
+/**
+ * Painted while the app is in the background, so the app switcher's snapshot
+ * holds no terminal.
+ */
+export function PrivacyCover(): React.ReactElement {
+  return (
+    <div
+      data-testid="privacy-cover"
+      aria-hidden="true"
+      className="flex flex-1 items-center justify-center bg-background"
+    >
+      <HugeiconsIcon icon={LockIcon} size={32} aria-hidden="true" />
+    </div>
+  );
+}

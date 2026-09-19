@@ -159,6 +159,14 @@ impl InProcessDesktop {
             .expect("responder admitted within the bound")
             .expect("responder alive")
     }
+
+    /// The next admission within `wait`, or `None`: how a test shows a phone did NOT get in.
+    pub async fn admitted_within(&mut self, wait: Duration) -> Option<Admitted> {
+        tokio::time::timeout(wait, self.admitted.recv())
+            .await
+            .ok()
+            .flatten()
+    }
 }
 
 async fn serve(

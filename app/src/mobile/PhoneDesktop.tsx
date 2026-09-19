@@ -9,6 +9,7 @@ import { type DialOptions, dialDesktop } from "./desktopLink";
 import { installRpcLink } from "./ipc/link";
 
 type Link =
+  | { kind: "held" }
   | { kind: "connecting" }
   | { kind: "live" }
   | { kind: "lost"; reason: string };
@@ -18,6 +19,11 @@ type Props = {
   desktop: { host: string; fingerprint: string };
   onForget?: () => void;
   dialOptions?: DialOptions;
+  /**
+   * The phone is locked: no dial starts, since the native gate would refuse it.
+   * A link already open is left to the native lock's declared `on_lock_link`.
+   */
+  locked?: boolean;
 };
 
 function message(e: unknown): string {
@@ -58,8 +64,11 @@ export function PhoneDesktop({
   desktop,
   onForget,
   dialOptions,
+  locked = false,
 }: Props): React.ReactElement {
   const [state, setState] = React.useState<Link>({ kind: "connecting" });
+  const lockedRef = React.useRef(locked);
+  lockedRef.current = locked;
   const [App, setApp] = React.useState<React.ComponentType | null>(null);
   const [generation, setGeneration] = React.useState(0);
   const options = React.useRef(dialOptions);
@@ -70,6 +79,10 @@ export function PhoneDesktop({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: generation is the reconnect trigger.
   React.useEffect(() => {
+    if (lockedRef.current) {
+      setState({ kind: "held" });
+      return;
+    }
     let live = true;
     let client: RpcClient | null = null;
     setState({ kind: "connecting" });
@@ -103,11 +116,25 @@ export function PhoneDesktop({
 
   const reconnect = React.useCallback(() => setGeneration((g) => g + 1), []);
 
+  // The unlock itself is the user's act: a link the lock held back, or one the
+  // native lock closed, dials on it.
+  const waiting = state.kind === "held" || state.kind === "lost";
+  const waitingRef = React.useRef(waiting);
+  waitingRef.current = waiting;
+  const wasLocked = React.useRef(locked);
+  React.useEffect(() => {
+    const unlocked = wasLocked.current && !locked;
+    wasLocked.current = locked;
+    if (unlocked && waitingRef.current) reconnect();
+  }, [locked, reconnect]);
+
   const lost = state.kind === "lost";
   React.useEffect(() => {
     if (!lost) return;
     const onVisible = () => {
-      if (document.visibilityState === "visible") reconnect();
+      if (document.visibilityState === "visible" && !lockedRef.current) {
+        reconnect();
+      }
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
@@ -152,7 +179,7 @@ export function PhoneDesktop({
             <App />
           </AppCrash>
         </div>
-      ) : state.kind === "connecting" ? (
+      ) : state.kind === "connecting" || state.kind === "held" ? (
         <p className="p-4 text-sm text-muted-foreground">
           Connecting to desktop...
         </p>
