@@ -361,6 +361,8 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
                 ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
                 ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
+                ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
+                ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
             ]
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v.to_owned())),

@@ -19,26 +19,36 @@ mod pty;
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::Response;
+use futures_util::FutureExt;
 use hylla_config::Cascade;
 use serde_json::{Map, Value};
 use tauri::{AppHandle, Runtime};
-use tokio::sync::watch;
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::{mpsc, watch, Notify, Semaphore};
+use tokio::task::JoinSet;
 
 use super::auth::{CLOSE_REJECTED, REJECTED_REASON};
 use super::server::{upgrade, RemoteError, Shared};
-use super::terminal::{close, finish_close, revoked};
-use frames::{DesktopFrame, PhoneFrame};
+use super::terminal::{close, finish_close, positive, revoked};
+use frames::{DesktopFrame, FrameError, PhoneFrame};
 
 /// Commands a paired phone may invoke: exact names, or `prefix|*` for every
 /// command of one plugin. Required once a bind is declared.
 pub const COMMANDS_KEY: &str = "remote_terminal.commands";
+/// Frames one connection may have waiting for the phone to read. Required once
+/// a bind is declared.
+pub const OUTBOUND_FRAMES_KEY: &str = "remote_terminal.outbound_frames";
+/// Calls one connection may have running at once. Required once a bind is
+/// declared.
+pub const CONCURRENT_CALLS_KEY: &str = "remote_terminal.concurrent_calls";
 
 // Post-auth closes: the client has proven the token, so each may say what it is.
 const CLOSE_REVOKED: (u16, &str) = (CLOSE_REJECTED, REJECTED_REASON);
@@ -46,6 +56,105 @@ const CLOSE_UNSUPPORTED: (u16, &str) = (1003, "unsupported");
 const CLOSE_INVALID_FRAME: (u16, &str) = (1007, "invalid_frame");
 /// An answer that cannot even be framed as ERR leaves the call unanswerable.
 const CLOSE_UNANSWERABLE: (u16, &str) = (1011, "unanswerable");
+/// The phone stopped reading; waiting on it would stall whatever produces
+/// frames, a PTY included.
+const CLOSE_OUTBOUND_FULL: (u16, &str) = (4005, "outbound_full");
+
+#[derive(Debug, Clone, Copy)]
+struct CallLimits {
+    outbound_frames: usize,
+    concurrent_calls: usize,
+}
+
+impl CallLimits {
+    fn declared(cascade: &Cascade) -> Result<Self, RemoteError> {
+        let outbound_frames = positive(cascade, OUTBOUND_FRAMES_KEY)?;
+        // Past this the queue cannot be built, and that must refuse the launch
+        // rather than panic on the first connection.
+        if outbound_frames > Semaphore::MAX_PERMITS {
+            return Err(RemoteError::InvalidLimit {
+                key: OUTBOUND_FRAMES_KEY,
+                value: outbound_frames.to_string(),
+                reason: "exceeds the largest queue tokio can build",
+            });
+        }
+        Ok(Self {
+            outbound_frames,
+            concurrent_calls: positive(cascade, CONCURRENT_CALLS_KEY)?,
+        })
+    }
+}
+
+/// Where a connection's frames wait for the phone. Pushing never waits, so a
+/// producer is never held by a phone that stopped reading: a full queue ends
+/// the connection instead.
+#[derive(Clone)]
+pub(super) struct Outbound {
+    frames: mpsc::Sender<Vec<u8>>,
+    ending: Arc<Ending>,
+}
+
+#[derive(Default)]
+struct Ending {
+    /// The first reason wins; later ones describe the same collapse.
+    reason: Mutex<Option<(u16, &'static str)>>,
+    notify: Notify,
+}
+
+#[derive(Debug)]
+pub(super) enum PushError {
+    Unframable(FrameError),
+    /// The connection is ending; nothing more reaches the phone.
+    Closed,
+}
+
+impl Outbound {
+    fn new(bound: usize) -> (Self, mpsc::Receiver<Vec<u8>>) {
+        let (frames, queued) = mpsc::channel(bound);
+        let ending = Arc::default();
+        (Self { frames, ending }, queued)
+    }
+
+    pub(super) fn push(&self, frame: &DesktopFrame) -> Result<(), PushError> {
+        let bytes = frame.encode().map_err(PushError::Unframable)?;
+        match self.frames.try_send(bytes) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => {
+                self.end(CLOSE_OUTBOUND_FULL);
+                Err(PushError::Closed)
+            }
+            Err(TrySendError::Closed(_)) => Err(PushError::Closed),
+        }
+    }
+
+    fn end(&self, reason: (u16, &'static str)) {
+        let mut slot = self
+            .ending
+            .reason
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if slot.is_none() {
+            log::warn!("remote rpc: closing the connection: {}", reason.1);
+            *slot = Some(reason);
+            self.ending.notify.notify_one();
+        }
+    }
+
+    /// Only the serve loop waits here: `notify_one` wakes a single waiter.
+    async fn ended(&self) -> (u16, &'static str) {
+        loop {
+            self.ending.notify.notified().await;
+            let reason = *self
+                .ending
+                .reason
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(reason) = reason {
+                return reason;
+            }
+        }
+    }
+}
 
 /// What the phone sent with the command.
 #[allow(
@@ -70,7 +179,8 @@ enum Reply {
 }
 
 type ArmFuture = Pin<Box<dyn Future<Output = Result<Reply, String>> + Send>>;
-type Arm = Box<dyn Fn(Args) -> ArmFuture + Send + Sync>;
+/// `Outbound` carries the call's CH and EVENT frames, which may outlive its answer.
+type Arm = Box<dyn Fn(Args, Outbound) -> ArmFuture + Send + Sync>;
 
 /// Filled by each group's `register`, so adding a command never edits this file.
 #[derive(Default)]
@@ -81,12 +191,12 @@ struct Table {
 impl Table {
     fn add<F, Fut>(&mut self, cmd: &'static str, arm: F)
     where
-        F: Fn(Args) -> Fut + Send + Sync + 'static,
+        F: Fn(Args, Outbound) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Reply, String>> + Send + 'static,
     {
         let previous = self
             .arms
-            .insert(cmd, Box::new(move |args| Box::pin(arm(args))));
+            .insert(cmd, Box::new(move |args, out| Box::pin(arm(args, out))));
         // Two arms for one name means one of them silently never runs.
         assert!(
             previous.is_none(),
@@ -164,6 +274,7 @@ impl Allowlist {
 pub(super) struct Dispatcher {
     allow: Allowlist,
     arms: HashMap<&'static str, Arm>,
+    limits: CallLimits,
 }
 
 impl std::fmt::Debug for Dispatcher {
@@ -171,6 +282,7 @@ impl std::fmt::Debug for Dispatcher {
         f.debug_struct("Dispatcher")
             .field("allow", &self.allow)
             .field("arms", &self.arms.len())
+            .field("limits", &self.limits)
             .finish()
     }
 }
@@ -181,6 +293,7 @@ impl Dispatcher {
         app: &AppHandle<R>,
     ) -> Result<Self, RemoteError> {
         let allow = Allowlist::declared(cascade)?;
+        let limits = CallLimits::declared(cascade)?;
         let mut table = Table::default();
         channel::register(&mut table, app);
         cmd_fs::register(&mut table, app);
@@ -192,35 +305,40 @@ impl Dispatcher {
         Ok(Self {
             allow,
             arms: table.arms,
+            limits,
         })
     }
 
-    async fn dispatch(&self, call: PhoneFrame) -> (u32, Result<Reply, String>) {
-        let (id, cmd, args) = match call {
-            PhoneFrame::Call { id, cmd, args } => (id, cmd, Args::Json(args)),
-            PhoneFrame::CallRaw {
-                id,
-                cmd,
-                headers,
-                body,
-            } => (id, cmd, Args::Raw { headers, body }),
-        };
-        if !self.allow.admits(&cmd) {
-            return (
-                id,
-                Err(format!("{cmd:?} is not declared in {COMMANDS_KEY}")),
-            );
+    async fn dispatch(&self, cmd: &str, args: Args, out: Outbound) -> Result<Reply, String> {
+        if !self.allow.admits(cmd) {
+            return Err(format!("{cmd:?} is not declared in {COMMANDS_KEY}"));
         }
-        let Some(arm) = self.arms.get(cmd.as_str()) else {
-            return (
-                id,
-                Err(format!(
-                    "{cmd:?} is declared in {COMMANDS_KEY} but is not yet remotable"
-                )),
-            );
+        let Some(arm) = self.arms.get(cmd) else {
+            return Err(format!(
+                "{cmd:?} is declared in {COMMANDS_KEY} but is not yet remotable"
+            ));
         };
-        (id, arm(args).await)
+        arm(args, out).await
     }
+}
+
+/// One call, start to answer. A panicking arm still answers, so the phone's
+/// promise for that id never hangs.
+async fn run_call(rpc: Arc<Dispatcher>, call: PhoneFrame, out: Outbound) {
+    let (id, cmd, args) = match call {
+        PhoneFrame::Call { id, cmd, args } => (id, cmd, Args::Json(args)),
+        PhoneFrame::CallRaw {
+            id,
+            cmd,
+            headers,
+            body,
+        } => (id, cmd, Args::Raw { headers, body }),
+    };
+    let outcome = AssertUnwindSafe(rpc.dispatch(&cmd, args, out.clone()))
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|_| Err(format!("{cmd:?} panicked on the desktop")));
+    answer(&out, id, outcome);
 }
 
 pub(super) async fn handle(
@@ -235,11 +353,52 @@ pub(super) async fn handle(
 
 /// `epoch` must have been subscribed while the admitting secret was current,
 /// so a re-key between admission and here still ends the connection.
+///
+/// Each call runs as its own task and answers by id when it finishes. Every
+/// return drops `calls`, which aborts whatever is still running.
 async fn serve(mut socket: WebSocket, rpc: Arc<Dispatcher>, mut epoch: watch::Receiver<u64>) {
+    let (out, mut queued) = Outbound::new(rpc.limits.outbound_frames);
+    let mut calls = JoinSet::new();
     loop {
-        let frame = tokio::select! {
+        let admit = calls.len() < rpc.limits.concurrent_calls;
+        // Unbiased, so streamed output never starves the phone's input and a
+        // busy phone never starves the output.
+        let traffic = async {
+            tokio::select! {
+                Some(bytes) = queued.recv() => Step::Send(bytes),
+                Some(finished) = calls.join_next() => Step::Finished(finished),
+                // Past the limit the phone's next frame waits unread.
+                frame = socket.recv(), if admit => Step::Received(frame),
+            }
+        };
+        let step = tokio::select! {
+            biased;
             () = revoked(&mut epoch) => return close(&mut socket, CLOSE_REVOKED).await,
-            frame = socket.recv() => frame,
+            reason = out.ended() => return close(&mut socket, reason).await,
+            step = traffic => step,
+        };
+        let frame = match step {
+            Step::Send(bytes) => {
+                // A phone that stops reading stalls this send; revocation and
+                // a full queue must still end the connection meanwhile.
+                let sent = tokio::select! {
+                    biased;
+                    () = revoked(&mut epoch) => return,
+                    _ = out.ended() => return,
+                    sent = socket.send(Message::Binary(bytes.into())) => sent,
+                };
+                if sent.is_err() {
+                    return;
+                }
+                continue;
+            }
+            Step::Finished(finished) => {
+                if let Err(e) = finished {
+                    log::debug!("remote rpc: a call ended unanswered: {e}");
+                }
+                continue;
+            }
+            Step::Received(frame) => frame,
         };
         let bytes = match frame {
             Some(Ok(Message::Binary(bytes))) => bytes,
@@ -255,53 +414,56 @@ async fn serve(mut socket: WebSocket, rpc: Arc<Dispatcher>, mut epoch: watch::Re
                 return close(&mut socket, CLOSE_INVALID_FRAME).await;
             }
         };
-        let (id, outcome) = tokio::select! {
-            () = revoked(&mut epoch) => return close(&mut socket, CLOSE_REVOKED).await,
-            answered = rpc.dispatch(call) => answered,
-        };
-        let Some(answer) = answer_frame(id, outcome) else {
-            return close(&mut socket, CLOSE_UNANSWERABLE).await;
-        };
-        if socket.send(Message::Binary(answer.into())).await.is_err() {
-            return;
-        }
+        calls.spawn(run_call(rpc.clone(), call, out.clone()));
     }
 }
 
+enum Step {
+    Send(Vec<u8>),
+    Finished(Result<(), tokio::task::JoinError>),
+    Received(Option<Result<Message, axum::Error>>),
+}
+
 /// A reply too large to frame still reaches the phone, as ERR on its call id.
-fn answer_frame(id: u32, outcome: Result<Reply, String>) -> Option<Vec<u8>> {
+fn answer(out: &Outbound, id: u32, outcome: Result<Reply, String>) {
     let frame = match outcome {
         Ok(Reply::Json(value)) => DesktopFrame::OkJson { id, value },
         Ok(Reply::Raw(bytes)) => DesktopFrame::OkRaw { id, bytes },
         Err(message) => DesktopFrame::Error { id, message },
     };
-    match frame.encode() {
-        Ok(bytes) => Some(bytes),
-        Err(e) => {
-            log::debug!("remote rpc: call id={id} answered with ERR: {e}");
-            DesktopFrame::Error {
-                id,
-                message: e.to_string(),
-            }
-            .encode()
-            .ok()
-        }
+    let Err(PushError::Unframable(e)) = out.push(&frame) else {
+        // Closed means the connection is already ending with its own reason.
+        return;
+    };
+    log::debug!("remote rpc: call id={id} answered with ERR: {e}");
+    let fallback = DesktopFrame::Error {
+        id,
+        message: e.to_string(),
+    };
+    if let Err(PushError::Unframable(_)) = out.push(&fallback) {
+        out.end(CLOSE_UNANSWERABLE);
     }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use std::net::SocketAddr;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use futures_util::{SinkExt, StreamExt};
     use hylla_config::{Cascade, Layer};
+    use tokio::sync::watch;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::Message as WsMessage;
     use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
     use super::frames::{DesktopFrame, PhoneFrame};
-    use super::COMMANDS_KEY;
+    use super::{
+        CallLimits, Dispatcher, Outbound, Reply, Table, COMMANDS_KEY, CONCURRENT_CALLS_KEY,
+        OUTBOUND_FRAMES_KEY,
+    };
     use crate::modules::remote::{mock_app_handle, start_if_declared, RemoteAuth, RemoteServer};
 
     type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -310,7 +472,16 @@ mod tests {
     const SECRET: [u8; 32] = [9; 32];
     const COMMANDS_ENV: &str = "HYLLA_REMOTE_TERMINAL__COMMANDS";
 
+    const BOUNDS: [(&str, &str); 2] = [
+        ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
+        ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
+    ];
+
     fn declaration(commands: Option<&str>) -> Cascade {
+        declared_with(commands, &BOUNDS)
+    }
+
+    fn declared_with(commands: Option<&str>, bounds: &[(&'static str, &'static str)]) -> Cascade {
         let mut cascade = Cascade::new();
         cascade.push(Layer::from_pairs(
             [
@@ -323,6 +494,7 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
             ]
             .into_iter()
+            .chain(bounds.iter().copied())
             .chain(commands.map(|c| (COMMANDS_ENV, c)))
             .map(|(k, v)| (k.to_owned(), v.to_owned())),
         ));
@@ -498,6 +670,208 @@ mod tests {
                 admitted("plugin:process|restart"),
             ),
             (true, true, false, false, false, false, false, false),
+        );
+    }
+
+    /// Frees the gate `wait` blocks on; counts a `wait` dropped before it ran out.
+    #[derive(Default)]
+    struct Gates {
+        gate: tokio::sync::Notify,
+        cancelled: std::sync::atomic::AtomicUsize,
+    }
+
+    struct Unfinished(Arc<Gates>, bool);
+
+    impl Drop for Unfinished {
+        fn drop(&mut self) {
+            if !self.1 {
+                self.0.cancelled.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// `wait` blocks until a `release` runs; `flood` pushes one frame more than
+    /// the queue holds, without ever yielding.
+    fn gated(limits: CallLimits) -> (Dispatcher, Arc<Gates>) {
+        let gates = Arc::new(Gates::default());
+        let mut table = Table::default();
+        let held = gates.clone();
+        table.add("wait", move |_, _| {
+            let gates = held.clone();
+            async move {
+                let mut guard = Unfinished(gates.clone(), false);
+                gates.gate.notified().await;
+                guard.1 = true;
+                Ok(Reply::Json(serde_json::json!("waited")))
+            }
+        });
+        let held = gates.clone();
+        table.add("release", move |_, _| {
+            held.gate.notify_one();
+            async { Ok(Reply::Json(serde_json::json!("released"))) }
+        });
+        let frames = limits.outbound_frames;
+        table.add("flood", move |_, out: Outbound| async move {
+            for index in 0..=frames {
+                let frame = DesktopFrame::ChJson {
+                    channel: 7,
+                    index: u32::try_from(index).expect("a small index"),
+                    payload: serde_json::json!(index),
+                };
+                if out.push(&frame).is_err() {
+                    break;
+                }
+            }
+            Ok(Reply::Json(serde_json::json!("flooded")))
+        });
+        let allow = super::Allowlist {
+            exact: ["wait", "release", "flood"].map(str::to_owned).into(),
+            prefixes: Vec::new(),
+        };
+        let rpc = Dispatcher {
+            allow,
+            arms: table.arms,
+            limits,
+        };
+        (rpc, gates)
+    }
+
+    /// `serve` alone, behind no AUTH: the call loop is what is under test.
+    async fn serve_bare(rpc: Dispatcher) -> (SocketAddr, watch::Sender<u64>) {
+        let rpc = Arc::new(rpc);
+        let (epoch, admitted) = watch::channel(0);
+        let router = axum::Router::new().route(
+            "/rpc",
+            axum::routing::get(move |ws: axum::extract::ws::WebSocketUpgrade| {
+                let (rpc, admitted) = (rpc.clone(), admitted.clone());
+                async move { ws.on_upgrade(move |socket| super::serve(socket, rpc, admitted)) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let addr = listener.local_addr().expect("the bound address");
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        (addr, epoch)
+    }
+
+    async fn send(ws: &mut Ws, frame: PhoneFrame) {
+        let bytes = frame.encode().expect("the CALL encodes");
+        ws.send(WsMessage::Binary(bytes.into()))
+            .await
+            .expect("the CALL is sent");
+    }
+
+    fn ok(id: u32, value: &str) -> Answer {
+        Answer::Frame(DesktopFrame::OkJson {
+            id,
+            value: serde_json::json!(value),
+        })
+    }
+
+    // One thread: `flood` fills the queue before the serve loop can drain it.
+    #[tokio::test]
+    async fn two_slow_calls_answer_out_of_order_by_id_and_a_full_outbound_queue_closes_the_connection(
+    ) {
+        let (rpc, gates) = gated(CallLimits {
+            outbound_frames: 4,
+            concurrent_calls: 4,
+        });
+        crate::modules::remote::log_capture::install();
+        let (addr, _epoch) = serve_bare(rpc).await;
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/rpc"))
+            .await
+            .expect("the upgrade");
+
+        send(&mut ws, plain(1, "wait")).await;
+        send(&mut ws, plain(2, "release")).await;
+        let first = next(&mut ws).await;
+        let second = next(&mut ws).await;
+
+        send(&mut ws, plain(3, "wait")).await;
+        send(&mut ws, plain(4, "flood")).await;
+        let flooded = next(&mut ws).await;
+        let mut cancelled = 0;
+        for _ in 0..200 {
+            cancelled = gates.cancelled.load(Ordering::SeqCst);
+            if cancelled > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let warned = crate::modules::remote::log_capture::take()
+            .iter()
+            .any(|line| line.starts_with("WARN") && line.contains("outbound_full"));
+
+        assert_eq!(
+            (first, second, flooded, cancelled, warned),
+            (
+                ok(2, "released"),
+                ok(1, "waited"),
+                Answer::Closed(4005, "outbound_full".to_owned()),
+                1,
+                true,
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn the_declared_concurrency_limit_holds_a_call_past_it_until_one_finishes() {
+        let (rpc, gates) = gated(CallLimits {
+            outbound_frames: 4,
+            concurrent_calls: 1,
+        });
+        let (addr, _epoch) = serve_bare(rpc).await;
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/rpc"))
+            .await
+            .expect("the upgrade");
+
+        send(&mut ws, plain(1, "wait")).await;
+        send(&mut ws, plain(2, "release")).await;
+        let held = tokio::time::timeout(Duration::from_millis(300), ws.next()).await;
+        gates.gate.notify_one();
+        let first = next(&mut ws).await;
+        let second = next(&mut ws).await;
+
+        assert_eq!(
+            (held.is_err(), first, second),
+            (true, ok(1, "waited"), ok(2, "released")),
+        );
+    }
+
+    #[tokio::test]
+    async fn a_declared_bind_without_the_rpc_bounds_refuses_the_launch_naming_them() {
+        let refusal = |bounds: &[(&'static str, &'static str)]| {
+            let cascade = declared_with(Some("pty_list_shells"), bounds);
+            async move {
+                match start_if_declared(
+                    &cascade,
+                    RemoteAuth::from_bytes(SECRET),
+                    &mock_app_handle(),
+                )
+                .await
+                {
+                    Ok(server) => format!("started: {server:?}"),
+                    Err(e) => e.to_string(),
+                }
+            }
+        };
+        let no_queue = refusal(&BOUNDS[1..]).await;
+        let no_limit = refusal(&BOUNDS[..1]).await;
+        let zero_queue =
+            refusal(&[BOUNDS[1], ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "0")]).await;
+        let zero_limit =
+            refusal(&[BOUNDS[0], ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "0")]).await;
+
+        assert_eq!(
+            (
+                no_queue.contains(OUTBOUND_FRAMES_KEY),
+                no_limit.contains(CONCURRENT_CALLS_KEY),
+                zero_queue.contains(OUTBOUND_FRAMES_KEY),
+                zero_limit.contains(CONCURRENT_CALLS_KEY),
+            ),
+            (true, true, true, true),
+            "{no_queue}\n{no_limit}\n{zero_queue}\n{zero_limit}"
         );
     }
 

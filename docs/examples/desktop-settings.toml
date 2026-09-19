@@ -58,6 +58,16 @@ osc_max_bytes = 4096
 # CSI parameter bytes scanned for a terminal reply in phone input. At least 1.
 reply_hold_max = 64
 
+# Frames one phone app connection may have waiting to be read: call answers,
+# terminal output and desktop events. When a phone falls this far behind, its
+# connection is closed (code 4005 `outbound_full`) rather than slowing the
+# terminals feeding it; the phone reconnects. At least 1.
+outbound_frames = 1024
+
+# Commands one phone app connection may have running at once. Past this, the
+# phone's next command waits until one finishes. At least 1.
+concurrent_calls = 16
+
 # Commands the paired phone app may run on this desktop: exact names, or
 # `prefix|*` for every command of one plugin (e.g. `plugin:event|*`). An array
 # or one comma-separated string. A command not listed is refused, naming it.

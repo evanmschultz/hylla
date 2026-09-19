@@ -10,7 +10,7 @@ mod terminal;
 
 pub use auth::RemoteAuth;
 pub use pairing::{Pairing, PairingError};
-pub use rpc::COMMANDS_KEY;
+pub use rpc::{COMMANDS_KEY, CONCURRENT_CALLS_KEY, OUTBOUND_FRAMES_KEY};
 pub use server::{
     declared_expiry_recheck, start_if_declared, RemoteError, RemoteServer, BIND_KEY,
     EXPIRY_RECHECK_KEY, ORIGINS_KEY,

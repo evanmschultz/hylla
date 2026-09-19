@@ -130,6 +130,8 @@ async fn lan_server_admits_only_the_token_from_an_allowed_origin_and_is_off_when
             ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
             ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
             ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
+            ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
+            ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
         ]),
         RemoteAuth::from_bytes(secret),
         app.handle(),
