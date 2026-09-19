@@ -47,6 +47,38 @@ pub(crate) fn is_retryable_lock(error: &libsql::Error) -> bool {
     )
 }
 
+/// What a failed attempt says about whether a fresh attempt can clear it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    /// [`is_retryable_lock`]: a rival holds the lock.
+    Lock,
+    /// A non-error code (`SQLITE_OK`, `SQLITE_ROW`, `SQLITE_DONE`) standing in
+    /// for a failed step's real one.
+    ///
+    /// libsql builds a failed step's error from the connection's LATEST code,
+    /// read after the step returns, so a statement another task runs on the
+    /// same connection in between overwrites it — usually the very reader whose
+    /// shared lock refused the write. The real failure is unknown; only a fresh
+    /// attempt can learn it, so it spends the same budget a lock does.
+    LostCode,
+    /// Deterministic: a retry repeats it.
+    Other,
+}
+
+fn classify(error: &libsql::Error) -> Failure {
+    if is_retryable_lock(error) {
+        return Failure::Lock;
+    }
+    match error {
+        libsql::Error::SqliteFailure(code, _)
+            if *code >= 0 && matches!(*code & 0xff, 0 | 100 | 101) =>
+        {
+            Failure::LostCode
+        }
+        _ => Failure::Other,
+    }
+}
+
 /// Capped exponential delay after `retry_number`.
 ///
 /// Separated from the sleep so a test can derive the budget's total wall time
@@ -247,13 +279,19 @@ where
     RetryFuture: Future<Output = ()>,
 {
     for attempt in 1..=LOCK_RETRY_MAX_ATTEMPTS {
-        match run().await {
+        let error = match run().await {
             Ok(answer) => return Ok(answer),
-            Err(error) if is_retryable_lock(&error) && attempt < LOCK_RETRY_MAX_ATTEMPTS => {
+            Err(error) => error,
+        };
+        match classify(&error) {
+            Failure::Other => return Err(SettingsError::Backend(error)),
+            Failure::Lock | Failure::LostCode if attempt < LOCK_RETRY_MAX_ATTEMPTS => {
                 on_retry(attempt).await;
                 cooperative_lock_backoff(attempt).await;
             }
-            Err(error) if is_retryable_lock(&error) => {
+            // Unknown failure at exhaustion: never reported as contention.
+            Failure::LostCode => return Err(SettingsError::Backend(error)),
+            Failure::Lock => {
                 let libsql::Error::SqliteFailure(code, _) = error else {
                     unreachable!("is_retryable_lock admits only SqliteFailure")
                 };
@@ -262,7 +300,6 @@ where
                     primary_code: code & 0xff,
                 });
             }
-            Err(error) => return Err(SettingsError::Backend(error)),
         }
     }
     unreachable!("the bounded lock-retry loop always returns")
@@ -679,6 +716,114 @@ mod tests {
             "a constraint failure must surface as Backend"
         );
         assert_eq!(calls.get(), 1, "a non-lock error must not be retried");
+    }
+
+    fn lost(code: i32) -> libsql::Error {
+        libsql::Error::SqliteFailure(code, "not an error".into())
+    }
+
+    /// A lost code is retried, so the fresh attempt reports what really
+    /// happened — here the write succeeding once the rival is gone.
+    #[tokio::test]
+    async fn a_lost_code_retries_so_the_next_attempt_reports_the_real_outcome() {
+        for code in [0, 100, 101] {
+            let calls = std::cell::Cell::new(0_u32);
+            let affected = super::execute_with_lock_retry(
+                || {
+                    calls.set(calls.get() + 1);
+                    std::future::ready(if calls.get() == 1 {
+                        Err(lost(code))
+                    } else {
+                        Ok(1)
+                    })
+                },
+                |_| std::future::ready(()),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("code {code}: lost code must be retried, got {e:?}"));
+            assert_eq!(affected, 1, "code {code}");
+            assert_eq!(calls.get(), 2, "code {code}: exactly one retry");
+        }
+    }
+
+    /// Still lost when the budget runs out: the failure is unknown, so it is
+    /// returned raw — calling it contention would hide a real fault behind a
+    /// lock nobody showed was there.
+    #[tokio::test]
+    async fn a_code_still_lost_at_exhaustion_is_returned_raw_never_called_contention() {
+        let calls = std::cell::Cell::new(0_u32);
+        let outcome = super::execute_with_lock_retry(
+            || {
+                calls.set(calls.get() + 1);
+                std::future::ready(Err::<u64, _>(lost(101)))
+            },
+            |_| std::future::ready(()),
+        )
+        .await;
+        assert!(
+            matches!(
+                outcome,
+                Err(SettingsError::Backend(libsql::Error::SqliteFailure(101, _)))
+            ),
+            "got {outcome:?}"
+        );
+        assert_eq!(
+            calls.get(),
+            LOCK_RETRY_MAX_ATTEMPTS,
+            "bounded by the budget"
+        );
+    }
+
+    /// A genuine failure hidden behind a lost code surfaces on the retry,
+    /// unretried from there.
+    #[tokio::test]
+    async fn a_genuine_failure_behind_a_lost_code_surfaces_on_the_retry() {
+        let calls = std::cell::Cell::new(0_u32);
+        let outcome = super::execute_with_lock_retry(
+            || {
+                calls.set(calls.get() + 1);
+                std::future::ready(Err::<u64, _>(if calls.get() == 1 {
+                    lost(0)
+                } else {
+                    constraint()
+                }))
+            },
+            |_| std::future::ready(()),
+        )
+        .await;
+        assert!(
+            matches!(
+                outcome,
+                Err(SettingsError::Backend(libsql::Error::SqliteFailure(19, _)))
+            ),
+            "got {outcome:?}"
+        );
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn lock_families_lost_codes_and_deterministic_failures_classify_apart() {
+        for code in [5, 6, 261, 262, 517] {
+            assert_eq!(super::classify(&lost(code)), super::Failure::Lock, "{code}");
+        }
+        for code in [0, 100, 101] {
+            assert_eq!(
+                super::classify(&lost(code)),
+                super::Failure::LostCode,
+                "{code}"
+            );
+        }
+        for code in [1, 11, 19, 787, -1, -256] {
+            assert_eq!(
+                super::classify(&lost(code)),
+                super::Failure::Other,
+                "{code}"
+            );
+        }
+        assert_eq!(
+            super::classify(&libsql::Error::Misuse("x".into())),
+            super::Failure::Other
+        );
     }
 
     /// Puts the row the claim UPDATE re-stamps in place BEFORE the lock is taken,

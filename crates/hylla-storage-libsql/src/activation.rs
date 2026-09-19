@@ -101,6 +101,8 @@ impl LibsqlStorage {
         if ids.is_empty() {
             return Ok(out);
         }
+        // Across every chunk, so the map is one committed state.
+        let _read_guard = self.lock_read().await;
         for chunk in ids.chunks(ACTIVATIONS_IN_CHUNK) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
             let sql = format!(

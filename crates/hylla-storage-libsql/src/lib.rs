@@ -970,14 +970,16 @@ impl From<LibsqlError> for hylla_storage::StorageError {
 /// `Arc` (see libsql's own `Connection` doc). Every clone shares that ONE
 /// connection and one write gate, so mutating operations serialize for their
 /// full outer transaction/statement sequence and cannot interleave through
-/// aliases of this handle. Independently opened stores retain independent
+/// aliases of this handle, and reads take the same gate so none runs inside
+/// another task's open transaction. Independently opened stores retain independent
 /// gates; SQLite/libsql remains the concurrency authority between those
 /// distinct connections.
 #[derive(Clone)]
 pub struct LibsqlStorage {
     pub(crate) conn: Connection,
-    /// Serializes complete write operations across clones that alias `conn`.
-    /// This is deliberately per constructed store, not process-global.
+    /// Serializes complete write operations, and every read statement, across
+    /// clones that alias `conn`. This is deliberately per constructed store,
+    /// not process-global.
     pub(crate) write_gate: Arc<Mutex<()>>,
     /// The CONFIGURED vector-index dimensionality (`F32_BLOB(n)` width), or
     /// unset. Dim is a PARAMETER supplied via
@@ -1076,6 +1078,22 @@ impl LibsqlStorage {
     /// across their entire statement sequence or transaction. Helpers that
     /// run inside a caller-owned transaction must never acquire it again.
     pub(crate) async fn lock_write(&self) -> MutexGuard<'_, ()> {
+        self.write_gate.lock().await
+    }
+
+    /// Acquires the SAME gate for a read.
+    ///
+    /// Transaction state belongs to the one raw connection every clone shares,
+    /// so an ungated statement runs INSIDE another task's open transaction and
+    /// sees its half-written rows. A second connection would isolate reads but
+    /// cannot share a `:memory:` database, and under the rollback journal its
+    /// shared lock would turn in-process reads into lock contention for writers.
+    /// Readers wait out an open write instead; SQLite serializes statements on
+    /// one connection regardless, so the gate costs no read parallelism.
+    ///
+    /// Held for the whole of a bounded read. Never acquire it inside a region
+    /// already holding it: the gate is not reentrant.
+    pub(crate) async fn lock_read(&self) -> MutexGuard<'_, ()> {
         self.write_gate.lock().await
     }
 

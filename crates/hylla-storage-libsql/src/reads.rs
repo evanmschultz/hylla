@@ -71,6 +71,7 @@ impl LibsqlStorage {
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND node_id = ?4 AND version_end IS NULL"
         );
+        let _read_guard = self.lock_read().await;
         let mut rows = self
             .conn
             .query(&sql, (scope_kind, artifact_id, branch, id.as_str()))
@@ -108,6 +109,7 @@ impl LibsqlStorage {
         band: i64,
     ) -> Result<Option<i64>, LibsqlError> {
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        let _read_guard = self.lock_read().await;
         let mut rows = self
             .conn
             .query(
@@ -181,6 +183,7 @@ impl LibsqlStorage {
         // edge-remove-only crashed session as FRESH (`row_count = 0` while
         // `max_working` is populated), silently continuing a dead session's band.
         // The `OR` dedupes per row (a row opened AND closed in-session counts once).
+        let _read_guard = self.lock_read().await;
         let mut rows = self
             .conn
             .query(
@@ -265,6 +268,9 @@ impl LibsqlStorage {
     /// # Errors
     /// [`LibsqlError::Backend`] on a driver/transport failure.
     pub async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, LibsqlError> {
+        // One guard over both aggregates: a write committing between them would
+        // pair one table's pre-write count with the other's post-write count.
+        let _read_guard = self.lock_read().await;
         let (node_count, node_max) = self.head_count_max("nodes", scope.as_ref()).await?;
         let (edge_count, edge_max) = self.head_count_max("edges", scope.as_ref()).await?;
         Ok(GraphHead {
@@ -319,7 +325,7 @@ impl LibsqlStorage {
     /// matching row; there is no implicit page-size cap.
     pub fn nodes(&self, q: NodeQuery) -> BoxStream<'static, Result<Node, LibsqlError>> {
         let (sql, params) = nodes_sql(&q, None, None);
-        Box::pin(row_stream(self.conn.clone(), sql, params, row_to_node))
+        Box::pin(row_stream(self.read_handle(), sql, params, row_to_node))
     }
 
     /// Streams the ID ONLY of every node matching `q` — the same rows and the
@@ -333,7 +339,7 @@ impl LibsqlStorage {
     /// the two answers cannot drift.
     pub fn node_ids(&self, q: NodeQuery) -> BoxStream<'static, Result<NodeId, LibsqlError>> {
         let (sql, params) = node_ids_sql(&q);
-        Box::pin(row_stream(self.conn.clone(), sql, params, row_to_node_id))
+        Box::pin(row_stream(self.read_handle(), sql, params, row_to_node_id))
     }
 
     /// Reads one bounded page of nodes matching `q`. `limit` is the ONLY
@@ -353,6 +359,7 @@ impl LibsqlStorage {
         let fetch_limit = i64::from(limit.get()) + 1;
         let (sql, params) = nodes_sql(&q, after_id.as_deref(), Some(fetch_limit));
 
+        let _read_guard = self.lock_read().await;
         let mut rows = self.conn.query(&sql, params).await?;
         let mut items = Vec::new();
         while let Some(row) = rows.next().await? {
@@ -368,7 +375,7 @@ impl LibsqlStorage {
     /// cursor-drained-by-default contract this mirrors.
     pub fn edges(&self, q: EdgeQuery) -> BoxStream<'static, Result<Edge, LibsqlError>> {
         let (sql, params) = edges_sql(&q, None, None);
-        Box::pin(row_stream(self.conn.clone(), sql, params, row_to_edge))
+        Box::pin(row_stream(self.read_handle(), sql, params, row_to_edge))
     }
 
     /// Reads one bounded page of edges matching `q` — see
@@ -388,6 +395,7 @@ impl LibsqlStorage {
         let fetch_limit = i64::from(limit.get()) + 1;
         let (sql, params) = edges_sql(&q, after_key.as_ref(), Some(fetch_limit));
 
+        let _read_guard = self.lock_read().await;
         let mut rows = self.conn.query(&sql, params).await?;
         let mut items = Vec::new();
         while let Some(row) = rows.next().await? {
@@ -410,36 +418,64 @@ impl LibsqlStorage {
 /// not `async`, so the query can't be issued eagerly before the stream
 /// exists).
 ///
-/// `Connection` is a cheap `Clone` over an internal `Arc` (see
-/// `LibsqlStorage::conn`'s own doc), so the stream owns its own handle rather
-/// than borrowing `&self` — this is what lets the returned stream be
-/// `'static` instead of tied to `self`'s lifetime.
+/// The stream owns its handle rather than borrowing `&self`, which is what
+/// lets it be `'static`.
+///
+/// The gate is taken per STEP, never across the drain: a caller that writes
+/// through the same handle while holding an undrained stream would otherwise
+/// deadlock on the non-reentrant gate. A step therefore never runs inside an
+/// open transaction, while a write may commit between two steps — the same
+/// committed-state guarantee a paged read gives between pages.
 fn row_stream<T>(
-    conn: Connection,
+    handle: ReadHandle,
     sql: String,
     params: Vec<Value>,
     decode: fn(&Row) -> Result<T, LibsqlError>,
 ) -> impl futures::Stream<Item = Result<T, LibsqlError>> {
+    let gate = handle.gate;
     try_unfold(
-        RowStreamState::Pending { conn, sql, params },
-        move |state| async move {
-            let mut rows = match state {
-                RowStreamState::Pending { conn, sql, params } => {
-                    #[cfg(test)]
-                    record_issued_statement(&sql);
-                    conn.query(&sql, params).await?
+        RowStreamState::Pending {
+            conn: handle.conn,
+            sql,
+            params,
+        },
+        move |state| {
+            let gate = std::sync::Arc::clone(&gate);
+            async move {
+                let _read_guard = gate.lock_owned().await;
+                let mut rows = match state {
+                    RowStreamState::Pending { conn, sql, params } => {
+                        #[cfg(test)]
+                        record_issued_statement(&sql);
+                        conn.query(&sql, params).await?
+                    }
+                    RowStreamState::Started(rows) => rows,
+                };
+                match rows.next().await? {
+                    Some(row) => {
+                        let item = decode(&row)?;
+                        Ok(Some((item, RowStreamState::Started(rows))))
+                    }
+                    None => Ok(None),
                 }
-                RowStreamState::Started(rows) => rows,
-            };
-            match rows.next().await? {
-                Some(row) => {
-                    let item = decode(&row)?;
-                    Ok(Some((item, RowStreamState::Started(rows))))
-                }
-                None => Ok(None),
             }
         },
     )
+}
+
+/// What a `'static` read stream carries in place of `&LibsqlStorage`.
+struct ReadHandle {
+    conn: Connection,
+    gate: std::sync::Arc<tokio::sync::Mutex<()>>,
+}
+
+impl LibsqlStorage {
+    fn read_handle(&self) -> ReadHandle {
+        ReadHandle {
+            conn: self.conn.clone(),
+            gate: std::sync::Arc::clone(&self.write_gate),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2357,5 +2393,182 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, LibsqlError::CorruptRow(_)));
+    }
+
+    /// Which read the racing task issues against the half-revised node.
+    #[derive(Clone, Copy)]
+    enum RacingRead {
+        GetNode,
+        Stream,
+    }
+
+    /// Head `version_start`s the read returned for the one revised identity.
+    async fn racing_read(
+        storage: &LibsqlStorage,
+        read: RacingRead,
+        scope: &Scope,
+        id: &NodeId,
+    ) -> Result<Vec<i64>, LibsqlError> {
+        match read {
+            RacingRead::GetNode => storage
+                .get_node(scope, id)
+                .await
+                .map(|n| vec![n.version.version_start.value()]),
+            RacingRead::Stream => {
+                let q = NodeQuery {
+                    scope: Some(scope.clone()),
+                    ..Default::default()
+                };
+                storage
+                    .nodes(q)
+                    .map(|r| r.map(|n| n.version.version_start.value()))
+                    .collect::<Vec<_>>()
+                    .await
+                    .into_iter()
+                    .collect()
+            }
+        }
+    }
+
+    /// One handle, two tasks. Task A revises a node the way `apply` does —
+    /// close the open window, then insert the successor — and parks between
+    /// the two statements while task B reads. B shares A's connection, so an
+    /// ungated read runs inside A's open transaction and finds no open row.
+    /// Many rounds, because one lucky schedule proves nothing.
+    async fn a_read_never_sees_a_half_revised_node(read: RacingRead) {
+        const ROUNDS: i64 = 40;
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        apply(
+            &storage,
+            make_changeset(scope.clone(), vec![make_node(&artifact, "revised", 1)]),
+        )
+        .await;
+        let id = NodeIdBuilder::new(&artifact).segment("revised").build();
+        let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+        let key = (
+            scope_kind.to_owned(),
+            artifact_id.to_owned(),
+            branch.to_owned(),
+            id.as_str().to_owned(),
+        );
+
+        for round in 0..ROUNDS {
+            let prior = round + 1;
+            let next = round + 2;
+            let (paused_tx, paused_rx) = tokio::sync::oneshot::channel();
+            let (resume_tx, resume_rx) = tokio::sync::oneshot::channel::<()>();
+
+            let writer = storage.clone();
+            let wkey = key.clone();
+            let task_a = tokio::spawn(async move {
+                let _gate = writer.lock_write().await;
+                let tx = writer
+                    .conn
+                    .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+                    .await
+                    .expect("begin");
+                let (sk, aid, br, nid) = wkey;
+                tx.execute(
+                    "UPDATE nodes SET version_end = ?5
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                       AND node_id = ?4 AND version_end IS NULL",
+                    (sk.clone(), aid.clone(), br.clone(), nid.clone(), next),
+                )
+                .await
+                .expect("close window");
+                paused_tx.send(()).expect("announce pause");
+                resume_rx.await.expect("resume");
+                tx.execute(
+                    "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
+                         file_path, locator_json, version_start, version_end, enrichment_json,
+                         enrichment_status, review_due, review_pass, content, veracity,
+                         embedding_rejected)
+                     SELECT scope_kind, artifact_id, branch, node_id, kind, name,
+                         file_path, locator_json, ?5, NULL, enrichment_json,
+                         enrichment_status, review_due, review_pass, content, veracity,
+                         embedding_rejected
+                     FROM nodes
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                       AND node_id = ?4 AND version_end = ?5",
+                    (sk, aid, br, nid, next),
+                )
+                .await
+                .expect("insert successor");
+                tx.commit().await.expect("commit");
+            });
+
+            paused_rx.await.expect("writer paused mid-revision");
+            let reader = storage.clone();
+            let (rscope, rid) = (scope.clone(), id.clone());
+            let mut task_b =
+                tokio::spawn(async move { racing_read(&reader, read, &rscope, &rid).await });
+            // Room for an ungated read to run inside A's open transaction.
+            let early = tokio::time::timeout(std::time::Duration::from_millis(30), &mut task_b)
+                .await
+                .ok();
+            resume_tx.send(()).expect("resume writer");
+            task_a.await.expect("writer task");
+            let seen = match early {
+                Some(joined) => joined.expect("reader task"),
+                None => task_b.await.expect("reader task"),
+            };
+
+            let seen = seen.unwrap_or_else(|e| {
+                panic!("round {round}: read observed an open transaction: {e}")
+            });
+            assert_eq!(
+                seen.len(),
+                1,
+                "round {round}: exactly one head row, got {seen:?}"
+            );
+            assert!(
+                seen[0] == prior || seen[0] == next,
+                "round {round}: read {seen:?}, committed states are {prior} and {next}"
+            );
+        }
+    }
+
+    /// A gate held across the whole drain would deadlock a caller that writes
+    /// through the same handle before finishing its stream.
+    #[tokio::test]
+    async fn a_write_through_the_handle_completes_while_a_stream_is_undrained() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        apply(
+            &storage,
+            make_changeset(scope.clone(), make_many_nodes(&artifact, 3, 1)),
+        )
+        .await;
+        let mut stream = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        stream.next().await.expect("first row").expect("decode");
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            storage.apply(make_changeset(
+                scope,
+                vec![make_node(&artifact, "written_mid_drain", 2)],
+            )),
+        )
+        .await
+        .expect("a write must not wait on an undrained stream")
+        .expect("apply");
+        let rest = stream.collect::<Vec<_>>().await;
+        assert!(rest.iter().all(Result::is_ok), "drain resumes: {rest:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn get_node_never_sees_another_tasks_open_revision() {
+        a_read_never_sees_a_half_revised_node(RacingRead::GetNode).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nodes_stream_never_sees_another_tasks_open_revision() {
+        a_read_never_sees_a_half_revised_node(RacingRead::Stream).await;
     }
 }
