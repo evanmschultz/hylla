@@ -1,0 +1,187 @@
+use std::net::SocketAddr;
+
+use hylla_remote_link::link::{LinkField, LinkFormatError, PairingLink, PairingSecret};
+
+const KEY: [u8; 32] = [0xab; 32];
+const SECRET: [u8; 32] = [
+    0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+    0x0f, 0x1e, 0x2d, 0x3c, 0x4b, 0x5a, 0x69, 0x78, 0x87, 0x96, 0xa5, 0xb4, 0xc3, 0xd2, 0xe1, 0xf0,
+];
+const SECRET_HEX: &str = "00112233445566778899aabbccddeeff0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+
+fn k_hex() -> String {
+    "ab".repeat(32)
+}
+
+fn addr() -> SocketAddr {
+    "192.168.1.20:4953".parse().unwrap()
+}
+
+fn link(fragment: &str) -> String {
+    format!("http://192.168.1.20:4953/#{fragment}")
+}
+
+fn refused(raw: &str) -> LinkFormatError {
+    PairingLink::parse(raw).expect_err("link must be refused")
+}
+
+#[test]
+fn a_v2_link_round_trips_and_a_v1_token_link_is_refused() {
+    let minted = PairingLink::new(addr(), KEY, PairingSecret::from_bytes(SECRET)).unwrap();
+    let text = minted.to_link_string();
+    assert_eq!(text, link(&format!("v=2&k={}&p={SECRET_HEX}", k_hex())));
+
+    let parsed = PairingLink::parse(&text).unwrap();
+    assert_eq!(parsed.addr(), addr());
+    assert_eq!(parsed.desktop_key(), &KEY);
+    assert_eq!(parsed.secret().as_bytes(), &SECRET);
+
+    let v1 = link(&format!("t={SECRET_HEX}"));
+    assert_eq!(refused(&v1), LinkFormatError::V1TokenLink);
+    let v1_mixed = link(&format!("v=2&k={}&p={SECRET_HEX}&t={SECRET_HEX}", k_hex()));
+    assert_eq!(refused(&v1_mixed), LinkFormatError::V1TokenLink);
+}
+
+#[test]
+fn an_ipv6_host_round_trips() {
+    let v6: SocketAddr = "[fe80::1]:4953".parse().unwrap();
+    let minted = PairingLink::new(v6, KEY, PairingSecret::from_bytes(SECRET)).unwrap();
+    let parsed = PairingLink::parse(&minted.to_link_string()).unwrap();
+    assert_eq!(parsed.addr(), v6);
+
+    let scoped: SocketAddr = "[fe80::1%3]:4953".parse().unwrap();
+    let minted = PairingLink::new(scoped, KEY, PairingSecret::from_bytes(SECRET)).unwrap();
+    let parsed = PairingLink::parse(&minted.to_link_string()).unwrap();
+    assert_eq!(parsed.addr(), scoped);
+}
+
+#[test]
+fn missing_key_or_secret_is_named() {
+    assert_eq!(
+        refused(&link(&format!("v=2&p={SECRET_HEX}"))),
+        LinkFormatError::Missing(LinkField::DesktopKey)
+    );
+    assert_eq!(
+        refused(&link(&format!("v=2&k={}", k_hex()))),
+        LinkFormatError::Missing(LinkField::Secret)
+    );
+    assert_eq!(
+        refused(&link(&format!("k={}&p={SECRET_HEX}", k_hex()))),
+        LinkFormatError::Missing(LinkField::Version)
+    );
+}
+
+#[test]
+fn wrong_lengths_are_named_with_the_field_and_length() {
+    assert_eq!(
+        refused(&link(&format!("v=2&k={}&p={SECRET_HEX}", "ab".repeat(31)))),
+        LinkFormatError::WrongLength {
+            field: LinkField::DesktopKey,
+            len: 62
+        }
+    );
+    assert_eq!(
+        refused(&link(&format!("v=2&k={}&p={SECRET_HEX}00", k_hex()))),
+        LinkFormatError::WrongLength {
+            field: LinkField::Secret,
+            len: 66
+        }
+    );
+}
+
+#[test]
+fn non_hex_is_named_with_the_field() {
+    let bad_secret = format!("{}zz", &SECRET_HEX[..62]);
+    assert_eq!(
+        refused(&link(&format!("v=2&k={}&p={bad_secret}", k_hex()))),
+        LinkFormatError::NotHex(LinkField::Secret)
+    );
+    let bad_key = format!("{}g0", "ab".repeat(31));
+    assert_eq!(
+        refused(&link(&format!("v=2&k={bad_key}&p={SECRET_HEX}"))),
+        LinkFormatError::NotHex(LinkField::DesktopKey)
+    );
+}
+
+#[test]
+fn unknown_version_is_refused() {
+    assert_eq!(
+        refused(&link(&format!("v=3&k={}&p={SECRET_HEX}", k_hex()))),
+        LinkFormatError::UnsupportedVersion("3".to_owned())
+    );
+}
+
+#[test]
+fn duplicate_keys_are_refused() {
+    assert_eq!(
+        refused(&link(&format!(
+            "v=2&k={}&k={}&p={SECRET_HEX}",
+            k_hex(),
+            k_hex()
+        ))),
+        LinkFormatError::Duplicate(LinkField::DesktopKey)
+    );
+    assert_eq!(
+        refused(&link(&format!("v=2&v=2&k={}&p={SECRET_HEX}", k_hex()))),
+        LinkFormatError::Duplicate(LinkField::Version)
+    );
+}
+
+#[test]
+fn unknown_fields_and_malformed_pairs_are_refused() {
+    assert_eq!(
+        refused(&link(&format!("v=2&k={}&p={SECRET_HEX}&x=1", k_hex()))),
+        LinkFormatError::UnknownField("x".to_owned())
+    );
+    assert_eq!(
+        refused(&link(&format!("v=2&k={}&p", k_hex()))),
+        LinkFormatError::MalformedPair
+    );
+}
+
+#[test]
+fn the_url_shape_is_enforced() {
+    let frag = format!("v=2&k={}&p={SECRET_HEX}", k_hex());
+    assert_eq!(
+        refused(&format!("https://192.168.1.20:4953/#{frag}")),
+        LinkFormatError::NotHttp
+    );
+    assert_eq!(
+        refused("http://192.168.1.20:4953/"),
+        LinkFormatError::MissingFragment
+    );
+    assert_eq!(
+        refused(&format!("http://host.local:4953/#{frag}")),
+        LinkFormatError::BadAddress
+    );
+    assert_eq!(
+        refused(&format!("http://0.0.0.0:4953/#{frag}")),
+        LinkFormatError::UnspecifiedHost
+    );
+    let unspecified: SocketAddr = "0.0.0.0:4953".parse().unwrap();
+    assert_eq!(
+        PairingLink::new(unspecified, KEY, PairingSecret::from_bytes(SECRET)).unwrap_err(),
+        LinkFormatError::UnspecifiedHost
+    );
+}
+
+#[test]
+fn no_error_or_debug_output_carries_the_secret() {
+    let parsed = PairingLink::parse(&link(&format!("v=2&k={}&p={SECRET_HEX}", k_hex()))).unwrap();
+    let debug = format!("{parsed:?} {:?}", parsed.secret());
+    assert!(!debug.contains(SECRET_HEX), "{debug}");
+    assert!(debug.contains("redacted"), "{debug}");
+
+    let bad_secret = format!("{}zz", &SECRET_HEX[..62]);
+    let raws = [
+        link(&format!("v=2&k={}&p={bad_secret}", k_hex())),
+        link(&format!("v=2&k={}&p={SECRET_HEX}00", k_hex())),
+        link(&format!("v=9&k={}&p={SECRET_HEX}", k_hex())),
+        link(&format!("t={SECRET_HEX}")),
+    ];
+    for raw in raws {
+        let err = refused(&raw);
+        let shown = format!("{err} {err:?}");
+        assert!(!shown.contains(&SECRET_HEX[..62]), "{shown}");
+    }
+}
