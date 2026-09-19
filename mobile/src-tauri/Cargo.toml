@@ -28,3 +28,6 @@ hylla-remote-link = { path = "../../crates/hylla-remote-link" }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 security-framework = "3.7.0"
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
