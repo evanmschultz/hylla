@@ -1,38 +1,27 @@
-import {
-  ConnectionError,
-  parsePairingLink,
-  type WebSocketLike,
-} from "@/lib/remote/connection";
-import { decodeClose, encodeClientFrame } from "@/lib/remote/frames";
+import { ConnectionError, type WebSocketLike } from "@/lib/remote/connection";
+import { decodeClose } from "@/lib/remote/frames";
+import { openNativeLink } from "@/lib/remote/nativeLink";
 import { createRpcClient, type RpcClient } from "@/lib/remote/rpcClient";
 
+/** The desktop's command endpoint; the sealed handshake binds it. */
+export const RPC_PATH = "/rpc";
+
 export interface DialOptions {
-  /** Test seam: a socket factory in place of the browser WebSocket. */
-  createSocket?: (url: string) => WebSocketLike;
+  /** Test seam: opens the link at a desktop endpoint path in place of the native link. */
+  openLink?: (path: string) => WebSocketLike;
 }
 
 /**
- * Opens the desktop's `/rpc` and proves the pairing token as its first frame.
- * The desktop answers AUTH with nothing, so a refused token surfaces later as
- * the client's close; only a socket that never opens rejects here.
+ * Opens the pinned desktop's `/rpc` over the native sealed link. The handshake
+ * is the admission, so the client is live as soon as the link opens; a link
+ * that never opens rejects here with the native side's reason.
  */
-export function dialDesktop(
-  link: string,
-  options: DialOptions = {},
-): Promise<RpcClient> {
-  let endpoint: ReturnType<typeof parsePairingLink>;
-  try {
-    endpoint = parsePairingLink(link);
-  } catch (e) {
-    return Promise.reject(e);
-  }
-  const url = new URL("/rpc", endpoint.wsUrl).href;
-  const create =
-    options.createSocket ?? ((u: string) => new WebSocket(u) as WebSocketLike);
+export function dialDesktop(options: DialOptions = {}): Promise<RpcClient> {
+  const open = options.openLink ?? openNativeLink;
   return new Promise((resolve, reject) => {
     let socket: WebSocketLike;
     try {
-      socket = create(url);
+      socket = open(RPC_PATH);
     } catch (e) {
       reject(e);
       return;
@@ -42,7 +31,6 @@ export function dialDesktop(
     socket.addEventListener("open", () => {
       opened = true;
       try {
-        socket.send(encodeClientFrame({ kind: "auth", token: endpoint.token }));
         resolve(createRpcClient(socket));
       } catch (e) {
         socket.close(1000);
@@ -54,7 +42,7 @@ export function dialDesktop(
       reject(
         new ConnectionError(
           "closed-before-auth",
-          `the desktop at ${new URL(url).host} did not answer (${ev.code})`,
+          `the desktop did not answer (${ev.code}${ev.reason ? ` ${ev.reason}` : ""})`,
           decodeClose(ev.code, ev.reason),
         ),
       );

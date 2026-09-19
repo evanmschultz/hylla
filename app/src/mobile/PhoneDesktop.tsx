@@ -80,7 +80,7 @@ export function PhoneDesktop({
     let client: RpcClient | null = null;
     setState({ kind: "connecting" });
     (async () => {
-      client = await dialDesktop(link, options.current);
+      client = await dialDesktop(options.current);
       if (!live) {
         client.close();
         return;
@@ -121,12 +121,6 @@ export function PhoneDesktop({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <p
-        role="status"
-        className="shrink-0 bg-destructive/80 px-3 py-0.5 text-center text-[11px] font-medium text-white"
-      >
-        Insecure: plaintext link over the local network
-      </p>
       {state.kind === "lost" ? (
         <div
           role="alert"

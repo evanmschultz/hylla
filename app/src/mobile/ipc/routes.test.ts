@@ -83,10 +83,18 @@ describe("mobile invoke routing", () => {
       "plugin:opener|open_url",
       "plugin:event|emit",
       "plugin:event|emit_to",
+      "link_pair",
+      "link_open",
+      "link_send",
+      "link_close",
+      "link_forget",
+      "link_status",
+      "link_device_public_key",
     ]) {
       expect(isPhoneLocal(cmd), cmd).toBe(true);
     }
     for (const cmd of [
+      "link_other",
       "pty_open",
       "pty_close_all",
       "plugin:event|listen",

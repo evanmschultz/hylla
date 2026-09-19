@@ -29,6 +29,14 @@ const LOCAL_PLUGINS = [
 const LOCAL_COMMANDS = new Set([
   "plugin:resources|close",
   "plugin:opener|open_url",
+  // The phone's own sealed link: routed to the desktop, `link_send` would ride itself.
+  "link_pair",
+  "link_open",
+  "link_send",
+  "link_close",
+  "link_forget",
+  "link_status",
+  "link_device_public_key",
 ]);
 // `emit` and `emit_to` reach phone-side listeners; `listen` rides the desktop.
 const LOCAL_PREFIXES = [

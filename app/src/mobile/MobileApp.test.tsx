@@ -2,6 +2,7 @@
 
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -12,7 +13,8 @@ import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { decodeClientFrame } from "@/lib/remote/frames";
+import { CLIENT_TAG } from "@/lib/remote/frames";
+import { FakeNativeLink } from "@/lib/remote/nativeLinkFake.test-support";
 import {
   decodePhoneFrame,
   encodeDesktopFrame,
@@ -69,6 +71,9 @@ function mockStore(disk: Record<string, unknown>): Call[] {
         for (const k of Object.keys(disk)) delete disk[k];
         Object.assign(disk, structuredClone(memory));
         return null;
+      case "link_open":
+        // A paired app dials the desktop at once; the phone's LAN is not reachable here.
+        return new Promise(() => {});
       default:
         throw new Error(`unanswered IPC command: ${cmd}`);
     }
@@ -88,17 +93,15 @@ async function pairWith(value: string): Promise<void> {
   fireEvent.click(screen.getByRole("button", { name: /pair/i }));
 }
 
-// A paired app dials the desktop at once; the phone's LAN is not reachable here.
-class InertSocket {
-  binaryType = "blob";
-  constructor(readonly url: string) {}
-  addEventListener() {}
-  send() {}
-  close() {}
+// The phone's link is native: nothing may reach for a browser WebSocket.
+class NoWebSocket {
+  constructor() {
+    throw new Error("the phone opened a browser WebSocket");
+  }
 }
 
 beforeEach(() => {
-  vi.stubGlobal("WebSocket", InertSocket);
+  vi.stubGlobal("WebSocket", NoWebSocket);
 });
 
 afterEach(() => {
@@ -248,57 +251,38 @@ describe("mobile entry", () => {
   }, 240_000);
 });
 
-type Listener = (ev: never) => void;
-
 /**
- * The desktop's `/rpc` as the phone sees it: AUTH first, then CALL frames each
- * answered by id. Like the running desktop today, it answers `get_launch_dir`
- * and refuses the rest as undeclared.
+ * The desktop's `/rpc` as the phone sees it through its native sealed link:
+ * CALL frames each answered by id, and no AUTH. Like the running desktop today,
+ * it answers `get_launch_dir` and refuses the rest as undeclared.
  */
-class DesktopSocket {
-  static opened: DesktopSocket[] = [];
-  binaryType = "blob";
-  readonly listeners = new Map<string, Listener[]>();
-  auth: string | null = null;
+class NativeDesktop {
+  readonly link = new FakeNativeLink();
   readonly calls: PhoneFrame[] = [];
 
-  constructor(readonly url: string) {
-    DesktopSocket.opened.push(this);
-    queueMicrotask(() => this.fire("open", {}));
-  }
-
-  addEventListener(type: string, fn: Listener) {
-    this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]);
-  }
-
-  fire(type: string, ev: unknown) {
-    for (const fn of this.listeners.get(type) ?? []) fn(ev as never);
-  }
-
-  send(data: Uint8Array) {
-    if (this.auth === null) {
-      const f = decodeClientFrame(data);
-      if (f.kind !== "auth") throw new Error(`first frame was ${f.kind}`);
-      this.auth = f.token;
-      return;
-    }
-    const call = decodePhoneFrame(data);
-    this.calls.push(call);
-    const reply =
-      call.cmd === "get_launch_dir"
-        ? encodeDesktopFrame({ kind: "OK_JSON", id: call.id, value: "/work" })
-        : encodeDesktopFrame({
-            kind: "ERR",
-            id: call.id,
-            message: `"${call.cmd}" is not declared in remote_terminal.commands`,
-          });
-    queueMicrotask(() => this.fire("message", { data: reply.buffer }));
-  }
-
-  close(code = 1000, reason = "") {
-    queueMicrotask(() => this.fire("close", { code, reason }));
+  constructor() {
+    this.link.onSend = (frame) => {
+      if (frame[0] === CLIENT_TAG.AUTH) {
+        throw new Error("an AUTH frame crossed the native link");
+      }
+      const call = decodePhoneFrame(frame);
+      this.calls.push(call);
+      const reply =
+        call.cmd === "get_launch_dir"
+          ? encodeDesktopFrame({ kind: "OK_JSON", id: call.id, value: "/work" })
+          : encodeDesktopFrame({
+              kind: "ERR",
+              id: call.id,
+              message: `"${call.cmd}" is not declared in remote_terminal.commands`,
+            });
+      queueMicrotask(() => {
+        if (this.link.live) this.link.deliver(reply);
+      });
+    };
   }
 }
+
+let desktop: NativeDesktop;
 
 class MemoryStorage implements Storage {
   readonly #items = new Map<string, string>();
@@ -326,6 +310,8 @@ class MemoryStorage implements Storage {
 function mockPhoneLocal(disk: Record<string, unknown>): void {
   mockIPC(
     (cmd, args) => {
+      const linked = desktop.link.handle(cmd, args);
+      if (linked !== undefined) return linked;
       const a = (args ?? {}) as { key?: string };
       switch (cmd) {
         case "plugin:store|load":
@@ -354,16 +340,16 @@ async function bootPaired() {
   // The status bar is App's own: nothing in the phone shell draws a footer.
   // First mount transforms the whole desktop module graph.
   await screen.findByRole("contentinfo", undefined, { timeout: 60_000 });
-  const socket = DesktopSocket.opened[DesktopSocket.opened.length - 1];
-  if (!socket) throw new Error("the paired boot opened no socket");
-  return socket;
+  if (desktop.link.opened.length === 0) {
+    throw new Error("the paired boot opened no link");
+  }
+  return desktop;
 }
 
 describe("phone boot", () => {
   beforeEach(() => {
     attempted.length = 0;
-    DesktopSocket.opened = [];
-    vi.stubGlobal("WebSocket", DesktopSocket);
+    desktop = new NativeDesktop();
     // Node's own flag-gated `localStorage` global shadows jsdom's with undefined.
     vi.stubGlobal("localStorage", new MemoryStorage());
     // jsdom implements neither; the desktop shell reads both on mount.
@@ -411,8 +397,7 @@ describe("phone boot", () => {
   it("a paired boot mounts App; its first remote calls include get_launch_dir and never pty_close_all", async () => {
     const socket = await bootPaired();
 
-    expect(socket.url).toBe("ws://192.168.1.20:4953/rpc");
-    expect(socket.auth).toBe("0123456789abcdef".repeat(4));
+    expect(socket.link.opened).toEqual(["/rpc"]);
     // App's own first tab opens its shell on the desktop, over the link.
     await waitFor(() =>
       expect(socket.calls.map((c) => c.cmd)).toContain("pty_open"),
@@ -421,7 +406,7 @@ describe("phone boot", () => {
     expect(remote[0]).toBe("get_launch_dir");
     expect(remote).not.toContain("pty_close_all");
     expect(attempted).not.toContain("pty_close_all");
-    expect(screen.getByRole("status").textContent).toMatch(/insecure/i);
+    expect(screen.queryByText(/insecure: plaintext/i)).toBe(null);
   }, 90_000);
 
   it("the phone build mounts no AI chat surface and never invokes secrets_* or ai_http_*", async () => {
@@ -446,16 +431,16 @@ describe("phone boot", () => {
 
   it("a dropped link shows a reconnect banner and Reconnect dials the desktop again", async () => {
     const socket = await bootPaired();
-    socket.fire("close", { code: 1006, reason: "" });
+    act(() => socket.link.end({ kind: "error", message: "desktop went away" }));
 
     const again = await screen.findByRole("button", { name: /reconnect/i });
+    expect(screen.getByText(/desktop went away/)).toBeTruthy();
     expect(screen.getByRole("contentinfo")).toBeTruthy();
     fireEvent.click(again);
 
-    await waitFor(() => expect(DesktopSocket.opened.length).toBe(2));
+    await waitFor(() => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]));
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: /reconnect/i })).toBe(null),
     );
-    expect(DesktopSocket.opened[1].auth).toBe("0123456789abcdef".repeat(4));
   }, 90_000);
 });

@@ -66,11 +66,12 @@ class FakeSocket implements WebSocketLike {
     this.emit("message", { data: frame.slice().buffer });
   }
 
-  /** Client frames after AUTH, decoded. */
+  /** Every client frame, decoded; the sealed link carries no AUTH. */
   frames() {
-    return this.sent
-      .filter((b) => b[0] !== CLIENT_TAG.AUTH)
-      .map((b) => decodeClientFrame(b));
+    if (this.sent.some((b) => b[0] === CLIENT_TAG.AUTH)) {
+      throw new Error("an AUTH frame crossed the native link");
+    }
+    return this.sent.map((b) => decodeClientFrame(b));
   }
 
   inputs(): number[][] {
@@ -86,8 +87,8 @@ function mountApp(): () => FakeSocket {
     <RemoteApp
       link={LINK}
       connectOptions={{
-        createSocket: (url) => {
-          const s = new FakeSocket(url);
+        openLink: (path) => {
+          const s = new FakeSocket(path);
           sockets.push(s);
           return s;
         },
@@ -260,13 +261,13 @@ describe("mobile remote screens", () => {
     expect(screen.getByRole("button", { name: /reconnect/i })).toBeTruthy();
   });
 
-  it("the INSECURE label stays visible on every screen", () => {
+  it("the native sealed link shows no INSECURE label on any screen", () => {
     const socket = mountApp();
-    expect(screen.getByText(/insecure/i).textContent).toMatch(/plaintext/i);
+    expect(screen.queryByText(/insecure/i)).toBe(null);
     toSessionList(socket());
-    expect(screen.getByText(/insecure/i)).toBeTruthy();
+    expect(screen.queryByText(/insecure/i)).toBe(null);
     fireEvent.click(screen.getByRole("button", { name: /session 3/i }));
-    expect(screen.getByText(/insecure/i)).toBeTruthy();
+    expect(screen.queryByText(/insecure/i)).toBe(null);
   });
 
   it("every close code and connection failure maps to a distinct message", () => {

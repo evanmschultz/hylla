@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { CLIENT_TAG, decodeClientFrame } from "@/lib/remote/frames";
+import { decodeClientFrame } from "@/lib/remote/frames";
 import type {
   SocketEventMap,
   WebSocketLike,
@@ -36,7 +36,6 @@ class FakeSocket implements WebSocketLike {
   }
   typed(): string {
     return this.sent
-      .filter((b) => b[0] !== CLIENT_TAG.AUTH)
       .map((b) => decodeClientFrame(b))
       .flatMap((f) => (f.kind === "input" ? [f.data] : []))
       .map((d) => new TextDecoder().decode(d))
@@ -50,8 +49,8 @@ function attached(): { socket: FakeSocket; ta: HTMLTextAreaElement } {
     <RemoteApp
       link={LINK}
       connectOptions={{
-        createSocket: (url) => {
-          socket = new FakeSocket(url);
+        openLink: (path) => {
+          socket = new FakeSocket(path);
           return socket;
         },
       }}
