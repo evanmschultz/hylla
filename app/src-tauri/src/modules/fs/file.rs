@@ -406,6 +406,28 @@ pub async fn fs_write_file(
     expected_version: Option<String>,
     app: tauri::AppHandle,
 ) -> Result<WriteResult, String> {
+    write_file_announced(
+        &app,
+        path,
+        content,
+        workspace,
+        source,
+        require_existing,
+        expected_version,
+    )
+}
+
+/// The command's body over any runtime, so a paired phone's save announces
+/// `fs:file-written` exactly as a desktop save does.
+pub(crate) fn write_file_announced<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    path: String,
+    content: String,
+    workspace: Option<WorkspaceEnv>,
+    source: Option<String>,
+    require_existing: Option<bool>,
+    expected_version: Option<String>,
+) -> Result<WriteResult, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let target = resolve_path(&path, &workspace);
     let result = write_file_conditional_sync(
