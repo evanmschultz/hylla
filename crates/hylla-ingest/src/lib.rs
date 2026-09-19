@@ -9,6 +9,11 @@ pub mod content_runtime;
 pub mod embedding;
 pub mod evict_inventory;
 pub mod git;
+pub mod lsp {
+    //! Language servers a code ingest builds its edges from.
+
+    pub mod detect;
+}
 pub mod parser;
 pub mod pipeline;
 pub mod report;
@@ -46,6 +51,9 @@ pub use content_runtime::{
 pub use evict_inventory::{FileRootInventory, KindRoots, file_root_inventory};
 pub use git::{
     CommitProvenance, GitError, first_parent_ordinal, head_hash, head_provenance, is_dirty,
+};
+pub use lsp::detect::{
+    DetectedServer, LanguageServerMissing, LanguageServers, ServerCandidate, UnrunnableServer,
 };
 pub use parser::{FileParser, ParseFileError, ParsedBlock, ParsedFile};
 pub use pipeline::{IngestError, IngestPipeline};

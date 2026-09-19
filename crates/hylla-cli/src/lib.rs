@@ -6,4 +6,5 @@
 //! never re-implement it.
 
 pub mod cmd;
+pub mod failure;
 pub mod report;

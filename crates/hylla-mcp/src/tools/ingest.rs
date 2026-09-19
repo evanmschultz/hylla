@@ -37,7 +37,10 @@ use camino::Utf8PathBuf;
 use futures::stream::BoxStream;
 use hylla_blob_fs::FsBlobStore;
 use hylla_doc::{DocLoadError, PdfiumDocLoader};
-use hylla_ingest::{IngestError, IngestPipeline, SkipReason, SkippedFile};
+use hylla_ingest::{
+    IngestError, IngestPipeline, LanguageServerMissing, LanguageServers, ServerCandidate,
+    SkipReason, SkippedFile,
+};
 use hylla_model::release::{ReleaseStamp, SemverParseError, Version};
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, DriftFinding, Edge, EdgeQuery, Node, NodeId, NodeQuery,
@@ -111,6 +114,43 @@ pub(crate) enum IngestToolError {
          without summaries."
     )]
     EnrichmentUnavailable,
+    /// The declared language servers could not be read from settings.db.
+    #[error("read the declared language servers ingest detects: {0}")]
+    LanguageServerDeclarations(#[source] hylla_settings::SettingsError),
+}
+
+/// Every server declaration in settings.db, in declared candidate order, as the
+/// ingest crate's own type: ingest reads no settings itself, so each host that
+/// runs an ingest resolves its declarations through this one mapping.
+///
+/// # Errors
+/// The settings read failed.
+pub async fn declared_language_servers(
+    settings: &hylla_settings::SettingsDb,
+) -> Result<LanguageServers, hylla_settings::SettingsError> {
+    let declarations = settings.lsp_declarations(None).await?;
+    Ok(LanguageServers::new(declarations.items.into_iter().map(
+        |decl| {
+            let candidates = decl
+                .candidates()
+                .iter()
+                .map(|c| ServerCandidate {
+                    command: c.command.clone(),
+                    args: c.args.clone(),
+                    install_hint: c.install_hint.clone(),
+                })
+                .collect();
+            (decl.language().to_owned(), candidates)
+        },
+    )))
+}
+
+/// The typed refusal as JSON-RPC error `data`, so a client reads the install
+/// hint as a field rather than parsing the message.
+fn language_server_missing_data(missing: &LanguageServerMissing) -> serde_json::Value {
+    let mut data = serde_json::to_value(missing).expect("LanguageServerMissing serializes");
+    data["type"] = serde_json::Value::from("language_server_missing");
+    data
 }
 
 /// Boxes at the conversion boundary so `?` on a bare
@@ -148,6 +188,15 @@ impl From<IngestToolError> for rmcp::ErrorData {
         // fixes it, and `internal_error` renders opaquely.
         if matches!(err, IngestToolError::EnrichmentUnavailable) {
             return rmcp::ErrorData::invalid_params(message, None);
+        }
+        // An absent server is fixed by installing it, which the caller does.
+        if let IngestToolError::Ingest(inner) = &err
+            && let IngestError::LanguageServerMissing(missing) = inner.as_ref()
+        {
+            return rmcp::ErrorData::invalid_params(
+                message,
+                Some(language_server_missing_data(missing)),
+            );
         }
         match storage_cause {
             Some(StorageError::IngestPayloadVersionUnsupported { .. }) => {
@@ -700,7 +749,16 @@ impl HyllaServer {
 
         let adapter = StorageAdapter(storage.clone());
         let doc_loader = resolve_doc_loader()?;
-        let mut pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(adapter, doc_loader, blobs);
+        // Read per call, so a server declared after `serve` started is honoured.
+        // A server built without settings.db holds no declarations to enforce.
+        let language_servers = match &self.settings {
+            Some(settings) => declared_language_servers(settings)
+                .await
+                .map_err(IngestToolError::LanguageServerDeclarations)?,
+            None => LanguageServers::default(),
+        };
+        let mut pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(adapter, doc_loader, blobs)
+            .with_language_servers(language_servers);
         // Withholding the embedder is what makes `structural` structural; the
         // pipeline still fail-louds on eligible content rather than publishing
         // it vector-less.

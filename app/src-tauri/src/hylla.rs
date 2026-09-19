@@ -533,13 +533,17 @@ async fn build_state_from(
     // defaults while MCP blends on the declaration makes one corpus answer two
     // ways. Malformed = the typed refusal, never a silent default.
     let w = hylla_config::resolve_weights_config(cascade)?;
-    let api = LiveFeApi::new(storage).with_blend_weights(hylla_search::BlendWeights {
-        veracity_weight: w.veracity_weight.value,
-        activation_weight: w.activation_weight.value,
-        ucb_c: w.ucb_c.value,
-        decay_half_life_snapshots: w.decay_half_life_snapshots.value,
-        decay_floor: w.decay_floor.value,
-    });
+    let api = LiveFeApi::new(storage)
+        .with_blend_weights(hylla_search::BlendWeights {
+            veracity_weight: w.veracity_weight.value,
+            activation_weight: w.activation_weight.value,
+            ucb_c: w.ucb_c.value,
+            decay_half_life_snapshots: w.decay_half_life_snapshots.value,
+            decay_floor: w.decay_floor.value,
+        })
+        // Read per ingest from the same settings.db, so a server the user
+        // declares while the app runs is honoured without a relaunch.
+        .with_language_server_source(Arc::new(settings.clone()));
     let api = match &embedding_dim {
         Some(dim) => {
             let resolved = resolve_content_embedding_runtime(cascade, dim);
