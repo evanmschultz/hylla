@@ -9,10 +9,12 @@
 //! directory behind.
 
 mod declaration;
-mod judgments;
+pub mod judgments;
 mod metrics;
+pub mod prep;
 mod provenance;
 mod retriever;
+pub mod search;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
@@ -73,8 +75,42 @@ pub enum BenchError {
         cutoff: usize,
         depth: usize,
     },
-    #[error("unknown retriever kind {0:?}; available: grep")]
+    #[error("unknown retriever kind {0:?}; available: grep, trec-run")]
     UnknownRetriever(String),
+    #[error("retriever kind trec-run requires both `run` and `run_sha256`")]
+    RunFileRequired,
+    #[error("retriever kind {0:?} reads no run file; `run`/`run_sha256` would be ignored")]
+    RunFileNotAllowed(String),
+    #[error("run file {path} hash mismatch: declared {declared}, actual {actual}")]
+    RunHashMismatch {
+        path: PathBuf,
+        declared: String,
+        actual: String,
+    },
+    #[error("run {path}:{line}: {reason}")]
+    MalformedRun {
+        path: PathBuf,
+        line: usize,
+        reason: String,
+    },
+    #[error("source {path}:{line}: {reason}")]
+    MalformedSource {
+        path: PathBuf,
+        line: usize,
+        reason: String,
+    },
+    #[error("document id {0:?} is not one flat ASCII file name ([A-Za-z0-9._-]+)")]
+    UnsafeDocId(String),
+    #[error("document id {0:?} collides with another id on a case-insensitive filesystem")]
+    DocIdCollision(String),
+    #[error("source qrels judge query {0:?}, which the source query set lacks")]
+    SourceUnknownQuery(String),
+    #[error("source qrels for {qid:?} judge document {doc:?}, which the source corpus lacks")]
+    SourceUnknownDoc { qid: String, doc: String },
+    #[error("run ranks query {0:?}, which the query set does not declare")]
+    RunUnknownQuery(String),
+    #[error("run for {qid:?} ranks document {doc:?}, which the corpus does not declare")]
+    RunUnknownDoc { qid: String, doc: String },
     #[error("queries {path}:{line}: {reason}")]
     MalformedQueries {
         path: PathBuf,
@@ -136,6 +172,11 @@ pub struct ModelId {
 #[serde(deny_unknown_fields)]
 pub struct RetrieverDecl {
     pub kind: String,
+    /// The ranked list a `trec-run` retriever scores.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -245,7 +286,9 @@ pub fn run(declaration: &Path, run_dir: &Path, repo: &Path) -> Result<RunRecord,
             depth: decl.depth,
         });
     }
-    let retriever = Retriever::from_kind(&decl.retriever.kind)?;
+    let mut retriever_decl = decl.retriever;
+    retriever_decl.run = retriever_decl.run.map(|p| resolve(base, &p));
+    let retriever = Retriever::from_decl(&retriever_decl, retriever_decl.run.as_deref())?;
 
     let corpus_root = resolve(base, &decl.corpus.root);
     let docs = verify_corpus(&corpus_root, &decl.corpus.files)?;
@@ -257,6 +300,7 @@ pub fn run(declaration: &Path, run_dir: &Path, repo: &Path) -> Result<RunRecord,
     let qrels_text = read_text(&qrels_path)?;
     let qrels = judgments::parse_qrels(&qrels_path, &qrels_text)?;
     judgments::cross_check(&queries, &qrels, &docs)?;
+    retriever.check(&queries, &docs)?;
 
     if run_dir.exists() {
         return Err(BenchError::RunDirExists(run_dir.to_path_buf()));
@@ -275,12 +319,12 @@ pub fn run(declaration: &Path, run_dir: &Path, repo: &Path) -> Result<RunRecord,
     let mut per_query: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
     let mut sums: BTreeMap<String, f64> = BTreeMap::new();
     for q in &queries {
-        let hits = retriever.retrieve(&q.text, &docs, decl.depth);
+        let hits = retriever.retrieve(q, &docs, decl.depth);
         for h in &hits {
             let _ = writeln!(
                 trec,
                 "{} Q0 {} {} {} {}",
-                q.id, h.doc, h.rank, h.score, decl.retriever.kind
+                q.id, h.doc, h.rank, h.score, retriever_decl.kind
             ); // writing to a String cannot fail
         }
         let ranked: Vec<&str> = hits.iter().map(|h| h.doc.as_str()).collect();
@@ -318,7 +362,7 @@ pub fn run(declaration: &Path, run_dir: &Path, repo: &Path) -> Result<RunRecord,
             path: qrels_path,
             sha256: sha256_hex(qrels_text.as_bytes()),
         },
-        retriever: decl.retriever,
+        retriever: retriever_decl,
         depth: decl.depth,
         metrics: decl.metrics,
         models: decl.models,
