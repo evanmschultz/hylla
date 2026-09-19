@@ -125,6 +125,7 @@ impl IntoResponse for FeError {
             // configuration error as a server fault.
             FeError::MissingEmbeddingDeclaration { .. }
             | FeError::UnresolvableContentEmbedding(_)
+            | FeError::LanguageServerMissing(_)
             | FeError::IngestRootMissing { .. } => StatusCode::BAD_REQUEST,
             // Retained checkpoint this build cannot read: the REQUEST is
             // well-formed and the server is healthy, so neither 400 nor 500
@@ -136,11 +137,14 @@ impl IntoResponse for FeError {
             }
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
-        (
-            status,
-            Json(serde_json::json!({ "error": self.to_string() })),
-        )
-            .into_response()
+        let mut body = serde_json::json!({ "error": self.to_string() });
+        // The refusal rides as data beside the message, so a client reads the
+        // install hint without parsing prose.
+        if let FeError::LanguageServerMissing(missing) = &self {
+            body["language_server_missing"] =
+                serde_json::to_value(missing).expect("LanguageServerMissing serializes");
+        }
+        (status, Json(body)).into_response()
     }
 }
 
@@ -278,6 +282,7 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
         IngestError::MissingEmbeddingDeclaration { eligible_nodes } => {
             FeError::MissingEmbeddingDeclaration { eligible_nodes }
         }
+        IngestError::LanguageServerMissing(missing) => FeError::LanguageServerMissing(missing),
         IngestError::ReadArtifact(source)
         | IngestError::Apply(source)
         | IngestError::UpsertArtifact(source)
@@ -327,6 +332,41 @@ enum ContentEmbedding {
     Unresolvable(Arc<ContentRuntimeError>),
 }
 
+/// Where a host's language-server declarations come from. Read on every
+/// ingest, so a server declared while the host runs is honoured without a
+/// restart.
+#[async_trait]
+pub trait LanguageServerSource: Send + Sync {
+    /// Every declared server, keyed by language, candidates in try order.
+    async fn language_servers(&self) -> Result<hylla_ingest::LanguageServers, FeError>;
+}
+
+/// settings.db is the declaration both desktop and devserver hosts hold.
+#[cfg(feature = "work-board")]
+#[async_trait]
+impl LanguageServerSource for hylla_settings::SettingsDb {
+    async fn language_servers(&self) -> Result<hylla_ingest::LanguageServers, FeError> {
+        let declarations = self
+            .lsp_declarations(None)
+            .await
+            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
+        Ok(hylla_ingest::LanguageServers::new(
+            declarations.items.into_iter().map(|decl| {
+                let candidates = decl
+                    .candidates()
+                    .iter()
+                    .map(|c| hylla_ingest::ServerCandidate {
+                        command: c.command.clone(),
+                        args: c.args.clone(),
+                        install_hint: c.install_hint.clone(),
+                    })
+                    .collect();
+                (decl.language().to_owned(), candidates)
+            }),
+        ))
+    }
+}
+
 /// The real [`FeApi`] implementation, backed by one shared [`Storage`]
 /// adapter.
 ///
@@ -338,6 +378,7 @@ pub struct LiveFeApi {
     storage: Arc<dyn Storage>,
     content_embedding: ContentEmbedding,
     weights: hylla_search::BlendWeights,
+    language_servers: Option<Arc<dyn LanguageServerSource>>,
 }
 
 impl LiveFeApi {
@@ -348,7 +389,18 @@ impl LiveFeApi {
             storage,
             content_embedding: ContentEmbedding::NotDeclared,
             weights: *SEARCH_BLEND_WEIGHTS,
+            language_servers: None,
         }
+    }
+
+    /// Takes the host's language-server declarations. Every walked code
+    /// language declared there must have a runnable server or the ingest
+    /// refuses with [`FeError::LanguageServerMissing`] before any write;
+    /// without a source no language declares a server.
+    #[must_use]
+    pub fn with_language_server_source(mut self, source: Arc<dyn LanguageServerSource>) -> Self {
+        self.language_servers = Some(source);
+        self
     }
 
     /// Takes the host's OPERATOR-RESOLVED blend weights.
@@ -471,7 +523,12 @@ impl LiveFeApi {
         let snapshot =
             select_release_candidate(self.storage.as_ref(), &req.artifact, release).await?;
         let mapping = exact_release_mapping(snapshot, release);
+        let language_servers = match &self.language_servers {
+            Some(source) => source.language_servers().await?,
+            None => hylla_ingest::LanguageServers::default(),
+        };
         let report = code_only_pipeline(self.storage.clone(), runtime)
+            .with_language_servers(language_servers)
             .ingest_with_publication(&req.repo, req.artifact.clone(), snapshot, Some(mapping))
             .await
             .map_err(map_code_ingest_error)?;
@@ -2001,6 +2058,86 @@ mod tests {
         assert!(
             message.contains("content-embedding declaration"),
             "body names the missing declaration, got {message}"
+        );
+    }
+
+    const ABSENT_SERVER: &str = "hylla-fe-api-absent-language-server";
+    const INSTALL_HINT: &str = "cargo install hylla-fe-api-absent-language-server";
+
+    /// A fixed declaration standing in for the host's settings.db.
+    struct FixedServers(hylla_ingest::LanguageServers);
+
+    #[async_trait]
+    impl LanguageServerSource for FixedServers {
+        async fn language_servers(&self) -> Result<hylla_ingest::LanguageServers, FeError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    fn absent_rust_server() -> Arc<dyn LanguageServerSource> {
+        Arc::new(FixedServers(hylla_ingest::LanguageServers::new([(
+            "rust".to_owned(),
+            vec![hylla_ingest::ServerCandidate {
+                command: ABSENT_SERVER.to_owned(),
+                args: vec![],
+                install_hint: Some(INSTALL_HINT.to_owned()),
+            }],
+        )])))
+    }
+
+    /// The desktop and devserver ingest refuses code whose declared server
+    /// cannot run with the typed FE error, before any write, and the HTTP wire
+    /// carries it as a 400 whose body holds the install hint as text and data.
+    #[tokio::test]
+    async fn ingest_with_missing_server_is_a_typed_fe_error_with_install_hint() {
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone()).with_language_server_source(absent_rust_server());
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        let error = api
+            .ingest_start(IngestRequest {
+                repo,
+                artifact: ArtifactRef::new("github.com/hylla-io/no-server", "main").unwrap(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect_err("ingest with rust's server absent must refuse");
+        let FeError::LanguageServerMissing(missing) = &error else {
+            panic!("expected FeError::LanguageServerMissing, got {error:?}");
+        };
+        assert_eq!(missing.language, "rust");
+        assert_eq!(missing.expected[0].command, ABSENT_SERVER);
+        assert_eq!(
+            missing.expected[0].install_hint.as_deref(),
+            Some(INSTALL_HINT)
+        );
+        // The desktop IPC flattens to Display, so the hint must live there too.
+        assert!(error.to_string().contains(INSTALL_HINT), "{error}");
+        assert!(
+            storage.list_artifacts().await.expect("list").is_empty(),
+            "a refused ingest wrote an artifact"
+        );
+
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("json envelope");
+        assert!(
+            json["error"]
+                .as_str()
+                .is_some_and(|m| m.contains(INSTALL_HINT)),
+            "{json}"
+        );
+        let refusal = &json["language_server_missing"];
+        assert_eq!(refusal["language"], "rust", "{json}");
+        assert_eq!(
+            refusal["expected"][0]["install_hint"], INSTALL_HINT,
+            "{json}"
         );
     }
 

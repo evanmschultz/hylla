@@ -141,6 +141,14 @@ pub enum FeError {
     #[error("content-embedding declaration unresolvable: {0}")]
     #[non_exhaustive]
     UnresolvableContentEmbedding(Arc<ContentRuntimeError>),
+    /// A walked code language's declared server cannot run. Caller
+    /// configuration: installing the server is the fix, and the payload names
+    /// every candidate tried with its install hint. Zero nodes published.
+    #[error(transparent)]
+    LanguageServerMissing(hylla_ingest::LanguageServerMissing),
+    /// The host's language-server declarations could not be read.
+    #[error("read the declared language servers ingest detects: {0}")]
+    LanguageServerDeclarations(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The ingest ROOT does not name a directory. CALLER input — the FE user
     /// types this path — so letting it reach the walk renders it as an opaque
     /// storage-backend error the response mapper answers `500`, sending an

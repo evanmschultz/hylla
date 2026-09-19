@@ -466,13 +466,9 @@ async fn main() -> Result<(), BoxError> {
     // serves reaches a declared embedder or the process never starts.
     let content_embedding = hylla_ingest::resolve_content_embedding_runtime(&cascade, &corpus_dim)?;
     let storage: Arc<dyn Storage> = Arc::new(storage);
-    let api: Arc<dyn FeApi> =
-        Arc::new(live_api(&cascade, storage)?.with_content_embedding(Ok(content_embedding)));
 
-    if std::env::args().any(|arg| arg == "--seed-fixture") {
-        seed_fixture(api.as_ref()).await?;
-    }
-
+    // Opened before the api so every ingest, the fixture seed included, is
+    // checked against the declared language servers.
     let dirs = declared_data_dirs(&cascade)?;
     // Default harness profiles are seeded idempotently so the FE harness list
     // is never empty and the router state has its `updated_at` donor.
@@ -481,6 +477,17 @@ async fn main() -> Result<(), BoxError> {
     // Insert-if-absent: a user's edit to a shipped default survives every restart.
     hylla_workflow::seed_shipped_defaults(&settings).await?;
     settings.seed_default_ingest_declarations().await?;
+
+    let api: Arc<dyn FeApi> = Arc::new(
+        live_api(&cascade, storage)?
+            .with_content_embedding(Ok(content_embedding))
+            .with_language_server_source(Arc::new(settings.clone())),
+    );
+
+    if std::env::args().any(|arg| arg == "--seed-fixture") {
+        seed_fixture(api.as_ref()).await?;
+    }
+
     let work = open_work(dirs.as_ref(), &cascade).await?;
 
     let state = hylla_fe_api::router::RouterState::new(api, settings.clone(), work).await?;

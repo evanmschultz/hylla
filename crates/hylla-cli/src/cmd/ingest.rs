@@ -39,7 +39,8 @@ use hylla_blob_fs::FsBlobStore;
 use hylla_config::Resolved;
 use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::{
-    CommitProvenance, GitError, IngestPipeline, IngestReport, head_provenance, normalize_doi,
+    CommitProvenance, GitError, IngestError, IngestPipeline, IngestReport, head_provenance,
+    normalize_doi,
 };
 use hylla_model::{ArtifactRef, NodeQuery, ReleaseStamp, Scope, Snapshot, Version};
 use hylla_storage::{SnapshotVersion, Storage, StorageError};
@@ -329,7 +330,11 @@ pub async fn run(
         common::resolve_dirs_and_embedding_dim(config_path).await?;
     // Opening seeds the shipped unit rules and server declarations, so the data
     // dir an ingest writes never lacks the declarations its graph is read by.
-    drop(common::open_settings_db(config_path).await?);
+    let settings = common::open_settings_db(config_path).await?;
+    let language_servers = hylla_mcp::tools::ingest::declared_language_servers(&settings)
+        .await
+        .context("read the declared language servers ingest detects")?;
+    drop(settings);
     let write_contention = common::resolve_write_contention(&cascade)?;
     let storage = common::open_corpus_storage_at_dim(
         &dirs.corpus_db,
@@ -350,7 +355,8 @@ pub async fn run(
     let blobs = FsBlobStore::new(dirs.blobs.path.clone());
 
     let doc_loader = resolve_doc_loader(config_path)?;
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs);
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs)
+        .with_language_servers(language_servers);
     // A PRESENT declaration resolves through the SHARED
     // `resolve_content_embedding_runtime`, against the SAME cascade the corpus
     // width came from — the identical call `serve` makes at serve.rs:145, so
@@ -388,9 +394,16 @@ pub async fn run(
     // `record_release_mapping` below never runs and no provenance-lying mapping
     // row is recorded. `--allow-dirty` ingests the dirty tree and (F11) records
     // no mapping row either.
+    // The refusal is lifted out of `IngestError`: its transparent variant
+    // forwards `source()`, so left wrapped the typed refusal is never a chain
+    // element and `--json` could not report it as data.
     let report = pipeline
         .ingest_allow_dirty(&args.repo, artifact.clone(), snapshot, args.allow_dirty)
         .await
+        .map_err(|err| match err {
+            IngestError::LanguageServerMissing(missing) => anyhow::Error::new(missing),
+            other => anyhow::Error::new(other),
+        })
         .with_context(|| format!("ingest {}", args.repo))?;
 
     // Mapping recorded AFTER a successful ingest so a failed ingest never

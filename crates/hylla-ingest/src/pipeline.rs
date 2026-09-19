@@ -50,6 +50,7 @@ use crate::embedding::{
     EmbeddingPlanError, EmbeddingResolveError, eligible_content_count, lower_content_outcomes,
     plan_content_embeddings, resolve_embedding_inputs,
 };
+use crate::lsp::detect::{self as lsp_detect, LanguageServerMissing, LanguageServers};
 use crate::parser::{FileFacts, FileLinkage, FileParser};
 use crate::report::{EmbeddingReceiptSeed, EmbeddingRunReportError, IngestReport, SkippedFile};
 use crate::resolve::{Project, ResolveError};
@@ -340,6 +341,10 @@ where
     /// than proceeding to apply on top of a partial working state.
     #[error("reconcile stranded working-band rows: {0}")]
     Reconcile(#[source] StorageError),
+    /// A walked code language declares a server and none of its candidates
+    /// can run. Raised before reconciliation, so a refusal writes nothing.
+    #[error(transparent)]
+    LanguageServerMissing(#[from] LanguageServerMissing),
     /// A walked project-config file (`tsconfig.json`) that the XH2 cross-file
     /// resolver needs did not parse. Fail-loud (never a silent no-alias
     /// fallback): a silently-skipped alias map would fabricate `External`
@@ -480,6 +485,7 @@ where
     blobs: Arc<B>,
     parser: Arc<FileParser>,
     content_embedding: Option<ContentEmbeddingRuntime>,
+    language_servers: LanguageServers,
     #[cfg(test)]
     stop_after_candidate_apply_once: AtomicBool,
 }
@@ -513,9 +519,19 @@ where
             blobs: Arc::new(blobs),
             parser: Arc::new(FileParser::new()),
             content_embedding: None,
+            language_servers: LanguageServers::default(),
             #[cfg(test)]
             stop_after_candidate_apply_once: AtomicBool::new(false),
         }
+    }
+
+    /// The caller's server declarations. Every walked language declared here
+    /// must have a runnable candidate or the ingest refuses before any write;
+    /// without this call no language declares a server.
+    #[must_use]
+    pub fn with_language_servers(mut self, servers: LanguageServers) -> Self {
+        self.language_servers = servers;
+        self
     }
 
     /// Enables the validated content-embedding stage while preserving
@@ -851,6 +867,20 @@ where
             }
         }
 
+        // Walked ahead of reconcile, which writes: a code language whose declared
+        // server cannot run must refuse with the store untouched.
+        let walked = walker::walk(repo).map_err(|source| IngestError::Walk {
+            repo: repo.to_owned(),
+            source,
+        })?;
+        lsp_detect::detect(
+            walked.iter().filter_map(|file| match file.route {
+                Route::Bage(lang) => Some(lang.name()),
+                Route::Doc => None,
+            }),
+            &self.language_servers,
+        )?;
+
         // V7 reconcile: sweep any stranded GDD working-band residue (crashed/
         // abandoned session, F2 divergence, band-ahead crash residual) BEFORE
         // this ingest applies — a partial working state can never survive an
@@ -879,8 +909,7 @@ where
         }
 
         // Pin the complete artifact-scoped mutation domain AFTER reconcile (which
-        // is itself a mutation) and BEFORE filesystem walking, graph planning, or
-        // provider work. The candidate transaction compares this exact epoch under
+        // is itself a mutation) and BEFORE graph planning or provider work. The candidate transaction compares this exact epoch under
         // its write lock, closing same-snapshot/in-place races that head or
         // high-water checks cannot observe. Matching checkpoint replay still reads
         // the current value here, but storage deliberately ignores the retry-local
@@ -890,11 +919,6 @@ where
             .artifact_mutation_epoch(&artifact)
             .await
             .map_err(IngestError::ReadCheckpoint)?;
-
-        let walked = walker::walk(repo).map_err(|source| IngestError::Walk {
-            repo: repo.to_owned(),
-            source,
-        })?;
 
         let mut prior_nodes = HashMap::new();
         let checkpoint_started_without_base =

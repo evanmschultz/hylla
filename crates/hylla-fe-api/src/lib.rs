@@ -33,7 +33,7 @@ pub use hylla_work::Author;
 #[cfg(feature = "work-board")]
 pub use hylla_work::{WorkError, WorkGraph};
 
-pub use api::{FeApi, LiveFeApi};
+pub use api::{FeApi, LanguageServerSource, LiveFeApi};
 pub use dto::{
     ArtifactSummary, CardAnswerOutcome, CardAnswerRequest, DECL_LEVEL_EXCLUDED_KINDS,
     EnrichmentCoverage, FeError, GraphNode, GraphView, GraphViewQuery, IngestRequest,
@@ -53,6 +53,9 @@ pub use hylla_ingest::{
     ContentRuntimeError, EMBED_CONTENT_ALGO, embedding::ContentEmbeddingRuntime,
     resolve_content_embedding_runtime,
 };
+/// Re-exported so a host names the refusal and builds declarations without a
+/// private `hylla-ingest` edge.
+pub use hylla_ingest::{LanguageServerMissing, LanguageServers, ServerCandidate};
 /// The log seam both front ends install, re-exported so neither host needs its
 /// own dep edge to it.
 ///

@@ -14,10 +14,7 @@ embedding::statement_node_has_no_vector | U16 | the `let` statement inside `tota
 embedding::embedding_rule_traceable_to_language_declaration | U16 | the ingest report names no per-language embedding-rule declaration
 embedding::function_unit_has_content_and_summary_vectors | U17 | summaries are not embedded on submit; no facet column
 embedding::container_has_summary_vector_only | U17 | containers hold a content vector; no facet column to tell summary from content
-errors::ingest_refuses_when_server_absent_names_server_and_install_hint | U2 | ingest succeeds with rust's declared server absent; servers are never detected
-errors::refused_ingest_leaves_store_untouched | U2 | no refusal happens, so the fixture is written
 errors::ingest_refuses_when_server_never_ready | U7 | ingest succeeds with a declared server that never answers; no LSP session exists
-errors::cli_ingest_missing_server_error_reaches_user_with_install_hint | U3 | `hylla ingest` exits successfully with rust's server absent
 gdd::ni_gdd_root_relative | U4g (Q8) | the GDD edit result path and every node id/locator after the edit carry the absolute checkout root
 gdd::gdd_edit_to_callee_marks_callers_stale | U14g | a GDD edit to callee `area_sum` leaves caller `total_area` and its container summarised; no artifact node exists
 levels::level_zero_is_function_with_no_internal_deps | U11 | levels are nesting depth; stdlib-only and fixture-calling Go functions are all level 1

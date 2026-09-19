@@ -3,7 +3,8 @@
 //! [`hylla_cli::cmd::run`].
 
 use clap::Parser;
-use hylla_cli::cmd::{Cli, run};
+use hylla_cli::cmd::{Cli, Commands, run};
+use hylla_cli::failure::Failure;
 use hylla_log::{LogBridge, LogSink, init_logging_to};
 
 #[tokio::main]
@@ -20,6 +21,8 @@ async fn main() -> std::process::ExitCode {
     }
     let cli = Cli::parse();
     let json = cli.json;
+    // `serve` owns stdout for JSON-RPC, so even its failure object stays off it.
+    let json_failure = json && !matches!(cli.command, Commands::Serve(_));
 
     match run(cli).await {
         Ok(Some(report)) => {
@@ -32,7 +35,7 @@ async fn main() -> std::process::ExitCode {
         }
         Ok(None) => std::process::ExitCode::SUCCESS,
         Err(err) => {
-            tracing::error!("{err:#}");
+            Failure::from_error(&err).print(json_failure);
             std::process::ExitCode::FAILURE
         }
     }
