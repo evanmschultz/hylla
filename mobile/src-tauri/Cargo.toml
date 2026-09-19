@@ -24,6 +24,7 @@ tauri-plugin-store = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-clipboard-manager = "2"
+hylla-remote-link = { path = "../../crates/hylla-remote-link" }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 security-framework = "3.7.0"
