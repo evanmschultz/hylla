@@ -1,7 +1,822 @@
 //! Hylla graph and settings commands over RPC.
+//!
+//! Each arm calls the desktop's own `#[tauri::command]` function with the
+//! managed state, so a phone call and a webview call cannot answer
+//! differently. Arguments are read by the camelCase key the webview sends,
+//! under Tauri's own rules: an absent key is `None` for an optional argument
+//! and a refusal naming the key otherwise.
 
-use tauri::{AppHandle, Runtime};
+use serde::de::{DeserializeOwned, Deserializer, Error as _, Visitor};
+use serde::Serialize;
+use serde_json::Value;
+use tauri::{AppHandle, Manager, Runtime, State};
 
-use super::Table;
+use super::{Args, Reply, Table};
+use crate::hylla::{self, HyllaState};
+use crate::{settings_cmds, settings_groups, trust};
 
-pub(super) fn register<R: Runtime>(_table: &mut Table, _app: &AppHandle<R>) {}
+/// One named argument of one command, deserialized as Tauri's `CommandItem`
+/// does, so the phone meets the webview's refusals word for word.
+struct Item<'a> {
+    cmd: &'static str,
+    key: &'static str,
+    args: &'a Args,
+}
+
+impl<'a> Item<'a> {
+    fn json(&self) -> serde_json::Result<&'a Value> {
+        match self.args {
+            Args::Raw { .. } => Err(self.bytes_payload()),
+            Args::Json(map) => map.get(self.key).ok_or_else(|| {
+                serde_json::Error::custom(format!(
+                    "command {} missing required key {}",
+                    self.cmd, self.key
+                ))
+            }),
+        }
+    }
+
+    fn bytes_payload(&self) -> serde_json::Error {
+        serde_json::Error::custom(format!(
+            "command {} expected a value for key {} but the IPC call used a bytes payload",
+            self.cmd, self.key
+        ))
+    }
+}
+
+macro_rules! pass {
+    ($($method:ident($($arg:ident: $ty:ty),*)),* $(,)?) => {$(
+        fn $method<V: Visitor<'de>>(self, $($arg: $ty,)* visitor: V) -> Result<V::Value, Self::Error> {
+            self.json()?.$method($($arg,)* visitor)
+        }
+    )*};
+}
+
+impl<'de> Deserializer<'de> for Item<'de> {
+    type Error = serde_json::Error;
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        match self.args {
+            Args::Raw { .. } => Err(self.bytes_payload()),
+            Args::Json(map) => match map.get(self.key) {
+                Some(value) => value.deserialize_option(visitor),
+                None => visitor.visit_none(),
+            },
+        }
+    }
+
+    pass! {
+        deserialize_any(), deserialize_bool(), deserialize_i8(), deserialize_i16(),
+        deserialize_i32(), deserialize_i64(), deserialize_u8(),
+        deserialize_u16(), deserialize_u32(), deserialize_u64(),
+        deserialize_f32(), deserialize_f64(), deserialize_char(), deserialize_str(),
+        deserialize_string(), deserialize_bytes(), deserialize_byte_buf(),
+        deserialize_unit(), deserialize_unit_struct(name: &'static str),
+        deserialize_newtype_struct(name: &'static str), deserialize_seq(),
+        deserialize_tuple(len: usize),
+        deserialize_tuple_struct(name: &'static str, len: usize), deserialize_map(),
+        deserialize_struct(name: &'static str, fields: &'static [&'static str]),
+        deserialize_enum(name: &'static str, variants: &'static [&'static str]),
+        deserialize_identifier(), deserialize_ignored_any(),
+    }
+}
+
+fn arg<T: DeserializeOwned>(
+    cmd: &'static str,
+    key: &'static str,
+    args: &Args,
+) -> Result<T, String> {
+    T::deserialize(Item { cmd, key, args })
+        .map_err(|e| format!("invalid args `{key}` for command `{cmd}`: {e}"))
+}
+
+/// A string error arrives as itself; a structured one as its JSON text, the
+/// one form a string-carrying ERR frame can hold without losing its fields.
+fn error_text<E: Serialize>(err: E) -> String {
+    match serde_json::to_value(&err) {
+        Ok(Value::String(text)) => text,
+        Ok(value) => value.to_string(),
+        Err(e) => e.to_string(),
+    }
+}
+
+fn answer<T: Serialize, E: Serialize>(got: Result<T, E>) -> Result<Reply, String> {
+    let ok = got.map_err(error_text)?;
+    as_webview_sees(&ok).map(Reply::Json)
+}
+
+/// Tauri hands the webview `serde_json::to_string` of the answer, and the frame
+/// re-prints a `Value`, so the `Value` must print that exact text. Parsing the
+/// text keeps an `f32` at its short form, which `to_value` would widen; for an
+/// `f64` the parser, lacking `float_roundtrip`, can land a ULP off, where
+/// `to_value` is exact. A mismatch in both is refused rather than sent altered.
+fn as_webview_sees<T: Serialize>(ok: &T) -> Result<Value, String> {
+    let text = serde_json::to_string(ok).map_err(|e| e.to_string())?;
+    let prints = |value: &Value| serde_json::to_string(value).is_ok_and(|t| t == text);
+    let parsed: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    if prints(&parsed) {
+        return Ok(parsed);
+    }
+    let direct = serde_json::to_value(ok).map_err(|e| e.to_string())?;
+    if prints(&direct) {
+        return Ok(direct);
+    }
+    Err("the answer's numbers do not survive the JSON frame exactly".to_owned())
+}
+
+/// A desktop that failed to build its graph backend refuses the launch, so a
+/// missing state is a wiring defect; it is still an answer, never a panic.
+fn managed<R: Runtime>(app: &AppHandle<R>) -> Result<State<'_, HyllaState>, String> {
+    app.try_state::<HyllaState>()
+        .ok_or_else(|| "the Hylla graph backend is not running on this desktop".to_owned())
+}
+
+/// `key`s are the webview's camelCase names, in the command's parameter order.
+macro_rules! remote {
+    ($table:expr, $app:expr, $($module:ident::$cmd:ident($($key:literal),*)),* $(,)?) => {$({
+        let app = $app.clone();
+        $table.add(stringify!($cmd), move |args: Args| {
+            let app = app.clone();
+            async move {
+                // An argument-less command reads nothing from its args.
+                let _ = &args;
+                let state = managed(&app)?;
+                answer(
+                    $module::$cmd(state, $(arg(stringify!($cmd), $key, &args)?),*).await,
+                )
+            }
+        });
+    })*};
+}
+
+pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
+    remote!(
+        table,
+        app,
+        hylla::hylla_list_artifacts(),
+        hylla::hylla_graph_view("query"),
+        hylla::hylla_search("query"),
+        hylla::hylla_node_detail("scope", "id"),
+        hylla::hylla_graph_stats("scope"),
+        hylla::hylla_graph_head("scope"),
+        hylla::hylla_ingest_start("request"),
+        hylla::hylla_enrichment_coverage("artifact"),
+        hylla::hylla_card_answer("request"),
+        trust::hylla_trust_check("path"),
+        trust::hylla_trust_set("path", "kind", "decision"),
+        trust::hylla_trust_list("limit"),
+        settings_cmds::hylla_harness_list(),
+        settings_cmds::hylla_harness_upsert("profile"),
+        settings_cmds::hylla_harness_delete("name"),
+        settings_cmds::hylla_prompt_list("promptGroup"),
+        settings_cmds::hylla_prompt_upsert("promptGroup", "nodeType", "action", "template"),
+        settings_cmds::hylla_prompt_get("promptGroup", "nodeType", "action"),
+        settings_cmds::hylla_prompt_delete("promptGroup", "nodeType", "action"),
+        settings_groups::hylla_group_create("name"),
+        settings_groups::hylla_group_get("name"),
+        settings_groups::hylla_group_list(),
+        settings_groups::hylla_group_delete("name"),
+        settings_cmds::hylla_model_settings_list(),
+        settings_cmds::hylla_model_settings_upsert("setting", "createOnly"),
+        settings_cmds::hylla_model_settings_delete("algoId"),
+        settings_cmds::hylla_workflow_events("after", "runId", "limit"),
+        settings_cmds::hylla_kanban_board(),
+        settings_cmds::hylla_workflow_upsert("definition"),
+        settings_cmds::hylla_workflow_list(),
+        settings_cmds::hylla_workflow_get("id"),
+        settings_cmds::hylla_routes_set("route"),
+        settings_cmds::hylla_routes_list(),
+    );
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::net::SocketAddr;
+    use std::time::Duration;
+
+    use futures_util::{SinkExt, StreamExt};
+    use hylla_config::{Cascade, Layer};
+    use serde::de::DeserializeOwned;
+    use serde_json::{json, Value};
+    use tauri::Manager;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+    use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+    use super::super::frames::{DesktopFrame, PhoneFrame};
+    use super::super::{Table, COMMANDS_KEY};
+    use crate::hylla::{self, HyllaState};
+    use crate::modules::remote::{mock_app_handle, start_if_declared, RemoteAuth};
+    use crate::{settings_cmds, settings_groups, trust};
+
+    type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+    const ORIGIN: &str = "tauri://localhost";
+    const SECRET: [u8; 32] = [7; 32];
+
+    /// This group's slice of the example allowlist: every `hylla_*` entry.
+    fn example_hylla_commands() -> BTreeSet<String> {
+        let path = camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/examples/desktop-settings.toml");
+        let mut example = Cascade::new();
+        example.push(Layer::from_file(&path).expect("the example parses"));
+        example
+            .resolve::<Vec<String>>(COMMANDS_KEY)
+            .expect("the example lists its commands")
+            .value
+            .into_iter()
+            .filter(|c| c.starts_with("hylla_"))
+            .collect()
+    }
+
+    fn registered() -> BTreeSet<String> {
+        let mut table = Table::default();
+        super::register(&mut table, &mock_app_handle());
+        table.arms.keys().map(|k| (*k).to_owned()).collect()
+    }
+
+    #[test]
+    fn every_command_in_the_example_allowlist_has_a_dispatch_arm() {
+        let example = example_hylla_commands();
+        let arms = registered();
+        assert!(!example.is_empty(), "the example lists no hylla_* command");
+        assert_eq!(
+            (
+                example.difference(&arms).collect::<Vec<_>>(),
+                arms.difference(&example).collect::<Vec<_>>(),
+            ),
+            (Vec::<&String>::new(), Vec::<&String>::new()),
+            "(listed without an arm, armed without a listing)"
+        );
+    }
+
+    /// Without the graph backend every arm answers with the refusal, not a panic.
+    #[tokio::test]
+    async fn an_arm_on_a_desktop_without_the_graph_backend_refuses_naming_it() {
+        let mut table = Table::default();
+        super::register(&mut table, &mock_app_handle());
+        let arm = table.arms.get("hylla_harness_list").expect("an arm");
+        let got = arm(super::super::Args::Json(serde_json::Map::new())).await;
+        assert!(
+            matches!(&got, Err(m) if m.contains("graph backend is not running")),
+            "{:?}",
+            got.map(|_| "answered")
+        );
+    }
+
+    /// The text the webview would parse is the text the frame prints.
+    #[test]
+    fn an_answer_prints_as_tauri_prints_it() {
+        let printed = |v: Value| serde_json::to_string(&v).expect("prints");
+        assert_eq!(
+            (
+                super::as_webview_sees(&55.299_686_f32).map(printed),
+                super::as_webview_sees(&(0.1_f64 + 0.2)).map(printed),
+            ),
+            (
+                Ok("55.299686".to_owned()),
+                Ok("0.30000000000000004".to_owned())
+            ),
+        );
+    }
+
+    fn declaration(commands: &str) -> Cascade {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::from_pairs(
+            [
+                ("HYLLA_REMOTE_TERMINAL__BIND", "127.0.0.1:0"),
+                ("HYLLA_REMOTE_TERMINAL__ORIGINS", ORIGIN),
+                ("HYLLA_REMOTE_TERMINAL__REPLAY_RING_BYTES", "65536"),
+                ("HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS", "64"),
+                ("HYLLA_REMOTE_TERMINAL__OSC_SELECTORS", "0,2,8"),
+                ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
+                ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
+                ("HYLLA_REMOTE_TERMINAL__COMMANDS", commands),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned())),
+        ));
+        cascade
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    async fn phone(addr: SocketAddr) -> Ws {
+        let mut request = format!("ws://{addr}/rpc")
+            .into_client_request()
+            .expect("a client request");
+        request
+            .headers_mut()
+            .insert("Origin", ORIGIN.parse().expect("an origin"));
+        let (mut ws, _) = tokio_tungstenite::connect_async(request)
+            .await
+            .expect("the upgrade");
+        let mut auth = vec![0x01, 0x01];
+        auth.extend_from_slice(hex(&SECRET).as_bytes());
+        ws.send(WsMessage::Binary(auth.into()))
+            .await
+            .expect("the AUTH frame");
+        ws
+    }
+
+    type Answer = Result<Value, String>;
+
+    struct Phone {
+        ws: Ws,
+        next_id: u32,
+    }
+
+    impl Phone {
+        async fn send(&mut self, frame: impl FnOnce(u32) -> PhoneFrame) -> Result<Value, String> {
+            self.next_id += 1;
+            let id = self.next_id;
+            let bytes = frame(id).encode().expect("the CALL encodes");
+            self.ws
+                .send(WsMessage::Binary(bytes.into()))
+                .await
+                .expect("the CALL is sent");
+            let answer = tokio::time::timeout(Duration::from_secs(60), self.ws.next())
+                .await
+                .expect("an answer in time");
+            let Some(Ok(WsMessage::Binary(b))) = answer else {
+                panic!("call {id}: not a binary answer: {answer:?}");
+            };
+            match DesktopFrame::decode(&b).expect("a desktop frame") {
+                DesktopFrame::OkJson { id: got, value } if got == id => Ok(value),
+                DesktopFrame::Error { id: got, message } if got == id => Err(message),
+                other => panic!("call {id}: unexpected answer {other:?}"),
+            }
+        }
+
+        async fn call(&mut self, cmd: &str, args: Value) -> Result<Value, String> {
+            let Value::Object(args) = args else {
+                panic!("args are a JSON object")
+            };
+            self.send(|id| PhoneFrame::Call {
+                id,
+                cmd: cmd.to_owned(),
+                args,
+            })
+            .await
+        }
+
+        async fn raw(&mut self, cmd: &str) -> Result<Value, String> {
+            self.send(|id| PhoneFrame::CallRaw {
+                id,
+                cmd: cmd.to_owned(),
+                headers: Vec::new(),
+                body: b"{}".to_vec(),
+            })
+            .await
+        }
+    }
+
+    /// The direct answer passed through the same JSON text the frame carries.
+    /// This decoder parses floats without `float_roundtrip`, so a score can
+    /// land one ULP off the value it was printed from; the phone's
+    /// `JSON.parse` does not, and equal text is what equal answers means here.
+    fn wire<T: serde::Serialize>(ok: T) -> Value {
+        let text = serde_json::to_string(&ok).expect("the answer serializes");
+        serde_json::from_str(&text).expect("the answer parses")
+    }
+
+    /// What the desktop webview receives from the same command: the `Ok` value
+    /// as serde renders it, and a string error as itself.
+    fn seen<T: serde::Serialize>(got: Result<T, String>) -> Result<Value, String> {
+        got.map(wire)
+    }
+
+    /// A structured error reaches the phone as its serialized JSON text.
+    fn seen_typed<T: serde::Serialize, E: serde::Serialize>(
+        got: Result<T, E>,
+    ) -> Result<Value, String> {
+        got.map(wire)
+            .map_err(|e| serde_json::to_string(&e).expect("the error serializes"))
+    }
+
+    fn from<T: DeserializeOwned>(v: &Value) -> T {
+        serde_json::from_value(v.clone()).expect("the test's own args deserialize")
+    }
+
+    fn fixture_repo(dir: &std::path::Path) -> String {
+        std::fs::write(
+            dir.join("lib.rs"),
+            "fn alpha() -> i32 { beta() }\nfn beta() -> i32 { 1 }\nfn gamma() -> i32 { 2 }\n",
+        )
+        .expect("write the fixture");
+        dir.to_str().expect("utf-8 fixture").to_owned()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn c_group_over_rpc_equals_the_direct_call() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let repo_dir = tempfile::tempdir().expect("tempdir");
+        let repo = fixture_repo(repo_dir.path());
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+
+        let commands = example_hylla_commands()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(",");
+        let server = start_if_declared(
+            &declaration(&commands),
+            RemoteAuth::from_bytes(SECRET),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(server.addr()).await,
+            next_id: 0,
+        };
+
+        let mut pairs: Vec<(&str, Answer, Answer)> = Vec::new();
+        let art_a = json!({"artifact_id": "github.com/hylla-io/phone-a", "branch": "main"});
+        let art_b = json!({"artifact_id": "github.com/hylla-io/phone-b", "branch": "main"});
+        let scope_a = json!({"Artifact": art_a});
+
+        // Graph: the phone ingests A, the desktop ingests the same bytes as B.
+        let ingest =
+            |artifact: &Value| json!({"repo": repo, "artifact": artifact, "version": "0.0.1"});
+        let r = p
+            .call("hylla_ingest_start", json!({"request": ingest(&art_a)}))
+            .await;
+        let d = seen(hylla::hylla_ingest_start(st(), from(&ingest(&art_b))).await);
+        assert!(
+            matches!(&r, Ok(v) if v["nodes_written"].as_u64() > Some(0)),
+            "the phone's ingest wrote nothing: {r:?}"
+        );
+        pairs.push(("hylla_ingest_start", r, d));
+
+        let r = p.call("hylla_list_artifacts", json!({})).await;
+        let d = seen(hylla::hylla_list_artifacts(st()).await);
+        pairs.push(("hylla_list_artifacts", r, d));
+
+        let view = json!({"scope": scope_a, "kinds": [], "include_concept_groups": false});
+        let r = p.call("hylla_graph_view", json!({"query": view})).await;
+        let d = seen(hylla::hylla_graph_view(st(), from(&view)).await);
+        let node_id = r.as_ref().expect("a graph view")["nodes"][0]["id"].clone();
+        pairs.push(("hylla_graph_view", r, d));
+
+        let r = p
+            .call(
+                "hylla_node_detail",
+                json!({"scope": scope_a, "id": node_id}),
+            )
+            .await;
+        let d = seen(hylla::hylla_node_detail(st(), from(&scope_a), from(&node_id)).await);
+        pairs.push(("hylla_node_detail", r, d));
+
+        let search = json!({
+            "query": "alpha", "fields": [], "imports": null, "language": null, "kind": null,
+            "scope": scope_a, "snapshot": null, "after": null
+        });
+        let r = p.call("hylla_search", json!({"query": search})).await;
+        let d = seen(hylla::hylla_search(st(), from(&search)).await);
+        pairs.push(("hylla_search", r, d));
+
+        let r = p.call("hylla_graph_stats", json!({"scope": scope_a})).await;
+        let d = seen(hylla::hylla_graph_stats(st(), Some(from(&scope_a))).await);
+        pairs.push(("hylla_graph_stats", r, d));
+        // An omitted optional key is `None`, as Tauri reads it.
+        let r = p.call("hylla_graph_stats", json!({})).await;
+        let d = seen(hylla::hylla_graph_stats(st(), None).await);
+        pairs.push(("hylla_graph_stats(no scope)", r, d));
+
+        let r = p.call("hylla_graph_head", json!({"scope": scope_a})).await;
+        let d = seen(hylla::hylla_graph_head(st(), Some(from(&scope_a))).await);
+        pairs.push(("hylla_graph_head", r, d));
+
+        let r = p
+            .call("hylla_enrichment_coverage", json!({"artifact": art_a}))
+            .await;
+        let d = seen(hylla::hylla_enrichment_coverage(st(), from(&art_a)).await);
+        pairs.push(("hylla_enrichment_coverage", r, d));
+
+        let answer = json!({
+            "card_id": "hylla.work@main/card/no-such-card",
+            "question_id": "hylla.work@main/question/q",
+            "text": "yes"
+        });
+        let r = p
+            .call("hylla_card_answer", json!({"request": answer}))
+            .await;
+        let d = seen(hylla::hylla_card_answer(st(), from(&answer)).await);
+        assert!(r.is_err(), "an unknown card is refused: {r:?}");
+        pairs.push(("hylla_card_answer", r, d));
+
+        // Trust: each side writes its own path, then both read both.
+        let w = root.path().join("w");
+        let w_deep = w.join("deep");
+        let (w, w_deep) = (
+            w.to_str().expect("utf-8").to_owned(),
+            w_deep.to_str().expect("utf-8").to_owned(),
+        );
+        let r = p
+            .call(
+                "hylla_trust_set",
+                json!({"path": w, "kind": "dir", "decision": "trusted"}),
+            )
+            .await;
+        let d = seen(
+            trust::hylla_trust_set(st(), w_deep.clone(), "repo".into(), "denied".into()).await,
+        );
+        pairs.push(("hylla_trust_set", r, d));
+        let r = p
+            .call(
+                "hylla_trust_set",
+                json!({"path": w, "kind": "folder", "decision": "trusted"}),
+            )
+            .await;
+        let d =
+            seen(trust::hylla_trust_set(st(), w.clone(), "folder".into(), "trusted".into()).await);
+        pairs.push(("hylla_trust_set(bad kind)", r, d));
+        for probe in [format!("{w}/x"), format!("{w_deep}/y")] {
+            let r = p.call("hylla_trust_check", json!({"path": probe})).await;
+            let d = seen(trust::hylla_trust_check(st(), probe).await);
+            pairs.push(("hylla_trust_check", r, d));
+        }
+        let r = p.call("hylla_trust_list", json!({"limit": null})).await;
+        let d = seen(trust::hylla_trust_list(st(), None).await);
+        assert_eq!(
+            r.as_ref().map(|v| v["items"].as_array().map(Vec::len)),
+            Ok(Some(2)),
+            "both sides' trust writes landed"
+        );
+        pairs.push(("hylla_trust_list", r, d));
+
+        // Harness profiles.
+        let listed = p.call("hylla_harness_list", json!({})).await;
+        let d = seen(settings_cmds::hylla_harness_list(st()).await);
+        let seeded = listed.as_ref().expect("a harness list")[0].clone();
+        pairs.push(("hylla_harness_list", listed, d));
+        let profile = |name: &str| {
+            let mut p = seeded.clone();
+            p["name"] = json!(name);
+            p
+        };
+        let r = p
+            .call(
+                "hylla_harness_upsert",
+                json!({"profile": profile("phone-h")}),
+            )
+            .await;
+        let d = seen(settings_cmds::hylla_harness_upsert(st(), from(&profile("desk-h"))).await);
+        pairs.push(("hylla_harness_upsert", r, d));
+        let r = p.call("hylla_harness_list", json!({})).await;
+        let d = seen(settings_cmds::hylla_harness_list(st()).await);
+        pairs.push(("hylla_harness_list(after)", r, d));
+
+        // Agent routes bind a harness row by name.
+        let route = |agent: &str| {
+            json!({
+                "agent_type": agent, "kind": "claude-code", "profile_name": "phone-h",
+                "model": "claude-opus-5", "base_policy_ref": "default",
+                "upstream_command": "claude", "upstream_args": ["-p"],
+                "upstream_env_names": ["ANTHROPIC_API_KEY"]
+            })
+        };
+        let r = p
+            .call("hylla_routes_set", json!({"route": route("phone-agent")}))
+            .await;
+        let d = seen(settings_cmds::hylla_routes_set(st(), from(&route("desk-agent"))).await);
+        pairs.push(("hylla_routes_set", r, d));
+        let r = p.call("hylla_routes_list", json!({})).await;
+        let d = seen(settings_cmds::hylla_routes_list(st()).await);
+        pairs.push(("hylla_routes_list", r, d));
+
+        let r = p
+            .call("hylla_harness_delete", json!({"name": "desk-h"}))
+            .await;
+        assert_eq!(r, Ok(json!(true)), "the phone removed the desktop's row");
+        let r = p
+            .call("hylla_harness_delete", json!({"name": "desk-h"}))
+            .await;
+        let d = seen(settings_cmds::hylla_harness_delete(st(), "desk-h".into()).await);
+        pairs.push(("hylla_harness_delete", r, d));
+
+        // Prompt groups: the typed refusal reaches the phone as its JSON.
+        let r = p
+            .call("hylla_group_create", json!({"name": "rust-project"}))
+            .await;
+        let d = seen_typed(settings_groups::hylla_group_create(st(), "math-books".into()).await);
+        pairs.push(("hylla_group_create", r, d));
+        let r = p.call("hylla_group_list", json!({})).await;
+        let d = seen_typed(settings_groups::hylla_group_list(st()).await);
+        pairs.push(("hylla_group_list", r, d));
+        let r = p
+            .call("hylla_group_get", json!({"name": "math-books"}))
+            .await;
+        let d = seen_typed(settings_groups::hylla_group_get(st(), "math-books".into()).await);
+        pairs.push(("hylla_group_get", r, d));
+        let r = p
+            .call("hylla_group_get", json!({"name": "no-such-group"}))
+            .await;
+        let d = seen_typed(settings_groups::hylla_group_get(st(), "no-such-group".into()).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("\"kind\":\"not_found\"")),
+            "{r:?}"
+        );
+        pairs.push(("hylla_group_get(missing)", r, d));
+
+        // Prompts, keyed by camelCase argument names exactly as the webview sends them.
+        let r = p
+            .call(
+                "hylla_prompt_upsert",
+                json!({"promptGroup": "rust-project", "nodeType": "code.function",
+                       "action": "summarize", "template": "phone ⟪HYLLA_DATA⟫"}),
+            )
+            .await;
+        let d = seen(
+            settings_cmds::hylla_prompt_upsert(
+                st(),
+                Some("math-books".into()),
+                "code.function".into(),
+                "summarize".into(),
+                "desk ⟪HYLLA_DATA⟫".into(),
+            )
+            .await,
+        );
+        pairs.push(("hylla_prompt_upsert", r, d));
+        let r = p
+            .call(
+                "hylla_prompt_get",
+                json!({"promptGroup": "rust-project", "nodeType": "code.function", "action": "summarize"}),
+            )
+            .await;
+        let d = seen(
+            settings_cmds::hylla_prompt_get(
+                st(),
+                Some("rust-project".into()),
+                "code.function".into(),
+                "summarize".into(),
+            )
+            .await,
+        );
+        assert!(
+            matches!(&r, Ok(v) if v["template"] == "phone ⟪HYLLA_DATA⟫"),
+            "{r:?}"
+        );
+        pairs.push(("hylla_prompt_get", r, d));
+        let r = p
+            .call(
+                "hylla_prompt_get",
+                json!({"nodeType": "code.nothing", "action": "summarize"}),
+            )
+            .await;
+        let d = seen(
+            settings_cmds::hylla_prompt_get(st(), None, "code.nothing".into(), "summarize".into())
+                .await,
+        );
+        pairs.push(("hylla_prompt_get(missing)", r, d));
+        let r = p.call("hylla_prompt_list", json!({})).await;
+        let d = seen(settings_cmds::hylla_prompt_list(st(), None).await);
+        pairs.push(("hylla_prompt_list", r, d));
+        let r = p
+            .call(
+                "hylla_prompt_delete",
+                json!({"promptGroup": "math-books", "nodeType": "code.function", "action": "summarize"}),
+            )
+            .await;
+        let d = seen(
+            settings_cmds::hylla_prompt_delete(
+                st(),
+                Some("rust-project".into()),
+                "code.function".into(),
+                "summarize".into(),
+            )
+            .await,
+        );
+        pairs.push(("hylla_prompt_delete", r, d));
+        let r = p
+            .call("hylla_group_delete", json!({"name": "rust-project"}))
+            .await;
+        let d = seen_typed(settings_groups::hylla_group_delete(st(), "math-books".into()).await);
+        pairs.push(("hylla_group_delete", r, d));
+
+        // Model settings.
+        let model = |algo: &str| json!({"algo_id": algo, "setting": {"model": "openai/gpt-5", "reasoning_effort": "medium"}});
+        let r = p
+            .call(
+                "hylla_model_settings_upsert",
+                json!({"setting": model("summary")}),
+            )
+            .await;
+        let d = seen(
+            settings_cmds::hylla_model_settings_upsert(st(), from(&model("concepts")), None).await,
+        );
+        pairs.push(("hylla_model_settings_upsert", r, d));
+        let r = p
+            .call(
+                "hylla_model_settings_upsert",
+                json!({"setting": model("summary"), "createOnly": true}),
+            )
+            .await;
+        let d = seen(
+            settings_cmds::hylla_model_settings_upsert(st(), from(&model("summary")), Some(true))
+                .await,
+        );
+        assert!(r.is_err(), "create-only over an existing row: {r:?}");
+        pairs.push(("hylla_model_settings_upsert(createOnly)", r, d));
+        let r = p.call("hylla_model_settings_list", json!({})).await;
+        let d = seen(settings_cmds::hylla_model_settings_list(st()).await);
+        pairs.push(("hylla_model_settings_list", r, d));
+        let r = p
+            .call("hylla_model_settings_delete", json!({"algoId": "summary"}))
+            .await;
+        let d = seen(settings_cmds::hylla_model_settings_delete(st(), "concepts".into()).await);
+        pairs.push(("hylla_model_settings_delete", r, d));
+
+        // Workflows, events and the board.
+        let r = p
+            .call("hylla_workflow_get", json!({"id": "plan-build-review"}))
+            .await;
+        let d = seen(settings_cmds::hylla_workflow_get(st(), "plan-build-review".into()).await);
+        let shipped = r.clone().expect("the shipped workflow");
+        pairs.push(("hylla_workflow_get", r, d));
+        let copy = |id: &str| {
+            let mut def = shipped.clone();
+            def["id"] = json!(id);
+            def
+        };
+        let r = p
+            .call(
+                "hylla_workflow_upsert",
+                json!({"definition": copy("phone-flow")}),
+            )
+            .await;
+        let d = seen(settings_cmds::hylla_workflow_upsert(st(), copy("desk-flow")).await);
+        pairs.push(("hylla_workflow_upsert", r, d));
+        let r = p.call("hylla_workflow_list", json!({})).await;
+        let d = seen(settings_cmds::hylla_workflow_list(st()).await);
+        assert!(
+            matches!(&r, Ok(v) if ["phone-flow", "desk-flow"].iter().all(|id|
+                v.as_array().is_some_and(|rows| rows.iter().any(|w| w["id"] == *id)))),
+            "{r:?}"
+        );
+        pairs.push(("hylla_workflow_list", r, d));
+        let r = p
+            .call(
+                "hylla_workflow_events",
+                json!({"after": null, "runId": null, "limit": 5}),
+            )
+            .await;
+        let d = seen(settings_cmds::hylla_workflow_events(st(), None, None, Some(5)).await);
+        pairs.push(("hylla_workflow_events", r, d));
+        let r = p.call("hylla_kanban_board", json!({})).await;
+        let d = seen(settings_cmds::hylla_kanban_board(st()).await);
+        pairs.push(("hylla_kanban_board", r, d));
+
+        // Argument handling matches Tauri's own refusals.
+        let r = p.call("hylla_search", json!({})).await;
+        pairs.push((
+            "hylla_search(missing key)",
+            r,
+            Err("invalid args `query` for command `hylla_search`: command hylla_search missing required key query".to_owned()),
+        ));
+        let r = p
+            .call(
+                "hylla_prompt_get",
+                json!({"node_type": "code.function", "action": "summarize"}),
+            )
+            .await;
+        pairs.push((
+            "hylla_prompt_get(snake_case key)",
+            r,
+            Err("invalid args `nodeType` for command `hylla_prompt_get`: command hylla_prompt_get missing required key nodeType".to_owned()),
+        ));
+        let r = p.raw("hylla_trust_check").await;
+        pairs.push((
+            "hylla_trust_check(bytes payload)",
+            r,
+            Err("invalid args `path` for command `hylla_trust_check`: command hylla_trust_check expected a value for key path but the IPC call used a bytes payload".to_owned()),
+        ));
+
+        let mismatched: Vec<String> = pairs
+            .iter()
+            .filter(|(_, r, d)| r != d)
+            .map(|(name, r, d)| format!("{name}:\n  rpc    {r:?}\n  direct {d:?}"))
+            .collect();
+        let covered: BTreeSet<String> = pairs
+            .iter()
+            .map(|(name, _, _)| name.split('(').next().unwrap_or(name).to_owned())
+            .collect();
+        let uncovered: Vec<String> = example_hylla_commands()
+            .difference(&covered)
+            .cloned()
+            .collect();
+        assert_eq!(
+            (mismatched, uncovered),
+            (Vec::<String>::new(), Vec::<String>::new()),
+            "(rpc answers differing from the direct call, commands never called)"
+        );
+    }
+}

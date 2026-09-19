@@ -651,6 +651,67 @@ pub fn init_state(desktop: &DesktopSettings) -> Result<HyllaState, StartupError>
     tauri::async_runtime::block_on(build_state_with(desktop, None)).map_err(StartupError)
 }
 
+/// A real state whose corpus embeds through the shared in-process runtime, so
+/// an ingest of eligible content lands vectors rather than the DL-161 refusal.
+/// `root` holds the runner's stores and must outlive the state.
+#[cfg(test)]
+pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<LibsqlStorage>) {
+    use hylla_fe_api::testing;
+
+    let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    // Width BEFORE schema — `ensure_schema` renders `F32_BLOB(dim)`, and the
+    // runtime/storage width must match or an embed never reaches a row.
+    storage
+        .configure_embedding_dim(testing::dimension())
+        .expect("configure embedding dimension");
+    Storage::ensure_schema(&storage)
+        .await
+        .expect("ensure_schema");
+    let storage = Arc::new(storage);
+    let api: Arc<dyn FeApi> = Arc::new(
+        LiveFeApi::new(storage.clone())
+            .with_content_embedding(Ok(testing::content_embedding_runtime())),
+    );
+    let settings = SettingsDb::open_in_memory().await.expect("settings");
+    let harness_ts_donor = seed_and_capture_donor(&settings).await.expect("donor");
+    let root_text = root.to_str().expect("utf-8 root");
+    let mut cascade = Cascade::new();
+    push_shipped_defaults(&mut cascade);
+    cascade.push(
+        Layer::defaults(&format!(
+            "data_dir = {root_text:?}\n[lagom]\npolicy_root = {root_text:?}\n"
+        ))
+        .expect("valid toml"),
+    );
+    let answers = answer_readiness(&cascade);
+    assert_eq!(answers, AnswerReadiness::Configured);
+    let dirs = resolve_data_dirs(&cascade, None).expect("resolve");
+    assert!(dirs.root.path.as_std_path().starts_with(root));
+    std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("root");
+    let card_answer = CardAnswerRunner::open(
+        settings.clone(),
+        AuditDb::open_in_memory().await.expect("audit"),
+        dirs,
+        cascade,
+        Author::new(DEVELOPER).expect("author"),
+    )
+    .await
+    .expect("runner");
+    (
+        HyllaState {
+            api,
+            settings,
+            harness_ts_donor,
+            work: WorkGraph::from_storage(LibsqlStorage::open_in_memory().await.expect("work"))
+                .await
+                .expect("work schema"),
+            card_answer,
+            answers,
+        },
+        storage,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use hylla_config::PathProvenance;
@@ -682,55 +743,9 @@ mod tests {
     /// would only ever observe the DL-161 refusal.
     /// The returned dir holds the runner's stores; it lives as long as the state does.
     async fn state() -> (HyllaState, Arc<LibsqlStorage>, tempfile::TempDir) {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
-        // Width BEFORE schema — `ensure_schema` renders `F32_BLOB(dim)`, and the
-        // runtime/storage width must match or an embed never reaches a row.
-        storage
-            .configure_embedding_dim(testing::dimension())
-            .expect("configure embedding dimension");
-        Storage::ensure_schema(&storage)
-            .await
-            .expect("ensure_schema");
-        let storage = Arc::new(storage);
-        let api: Arc<dyn FeApi> = Arc::new(
-            LiveFeApi::new(storage.clone())
-                .with_content_embedding(Ok(testing::content_embedding_runtime())),
-        );
-        let settings = SettingsDb::open_in_memory().await.expect("settings");
-        let harness_ts_donor = seed_and_capture_donor(&settings).await.expect("donor");
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path().to_str().expect("utf-8 tempdir");
-        let cascade = explicit_cascade(&format!(
-            "data_dir = {root:?}\n[lagom]\npolicy_root = {root:?}\n"
-        ));
-        let answers = answer_readiness(&cascade);
-        assert_eq!(answers, AnswerReadiness::Configured);
-        let dirs = resolve_data_dirs(&cascade, None).expect("resolve");
-        assert!(dirs.root.path.as_std_path().starts_with(dir.path()));
-        std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("root");
-        let card_answer = CardAnswerRunner::open(
-            settings.clone(),
-            AuditDb::open_in_memory().await.expect("audit"),
-            dirs,
-            cascade,
-            Author::new(DEVELOPER).expect("author"),
-        )
-        .await
-        .expect("runner");
-        (
-            HyllaState {
-                api,
-                settings,
-                harness_ts_donor,
-                work: WorkGraph::from_storage(LibsqlStorage::open_in_memory().await.expect("work"))
-                    .await
-                    .expect("work schema"),
-                card_answer,
-                answers,
-            },
-            storage,
-            dir,
-        )
+        let (state, storage) = test_state(dir.path()).await;
+        (state, storage, dir)
     }
 
     /// Acceptance (a): `build_state_with(Some(base))` twice sequentially, with an
