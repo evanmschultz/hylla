@@ -147,7 +147,10 @@ export function PhoneDesktop({
         </div>
       ) : null}
       {App ? (
-        <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div
+          data-phone-frame
+          className="relative min-h-0 flex-1 overflow-hidden"
+        >
           <AppCrash>
             <App />
           </AppCrash>

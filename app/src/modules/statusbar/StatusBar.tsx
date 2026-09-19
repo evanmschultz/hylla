@@ -1,3 +1,9 @@
+import { Button } from "@/components/ui/button";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import {
   Tooltip,
   TooltipContent,
@@ -11,7 +17,7 @@ import {
 } from "@/modules/ai/components/AiStatusBarControls";
 import { LspStatusPill } from "@/modules/lsp";
 import type { WorkspaceEnv } from "@/modules/workspace";
-import { IncognitoIcon } from "@hugeicons/core-free-icons";
+import { IncognitoIcon, MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { CwdBreadcrumb } from "./CwdBreadcrumb";
 import { DiagnosticsBadge } from "./DiagnosticsBadge";
@@ -27,6 +33,8 @@ type Props = {
   /** Only rendered when the AI panel is open and a key is loaded. */
   hasComposer: boolean;
   privateActive: boolean;
+  /** Phone width: breadcrumb only, everything else behind one overflow. */
+  compact?: boolean;
 };
 
 export function StatusBar({
@@ -38,9 +46,65 @@ export function StatusBar({
   onOpenMini,
   hasComposer,
   privateActive,
+  compact = false,
 }: Props) {
   const panelOpen = useChatStore((s) => s.panelOpen);
   const openPanel = useChatStore((s) => s.openPanel);
+
+  if (compact) {
+    return (
+      <footer className="flex h-11 shrink-0 items-center gap-1 border-t border-border/60 bg-card/60 pl-3 text-[11px]">
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+          <CwdBreadcrumb
+            cwd={cwd}
+            filePath={filePath}
+            home={home}
+            onCd={onCd}
+          />
+          {privateActive ? (
+            <HugeiconsIcon
+              icon={IncognitoIcon}
+              size={13}
+              strokeWidth={2}
+              className="shrink-0 text-amber-700 dark:text-amber-400"
+              aria-label="Private: hidden from AI"
+            />
+          ) : null}
+        </div>
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-11 shrink-0 text-muted-foreground"
+              aria-label="More status"
+            >
+              <HugeiconsIcon
+                icon={MoreHorizontalIcon}
+                size={16}
+                strokeWidth={1.75}
+              />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent
+            side="top"
+            align="end"
+            className="flex w-auto max-w-[90vw] flex-col items-start gap-2 p-2 text-[11px]"
+          >
+            <WorkspaceEnvSelector onSelect={onWorkspaceChange} />
+            <LspStatusPill filePath={filePath ?? null} />
+            <DiagnosticsBadge filePath={filePath ?? null} />
+            <AgentStatusPill onClick={onOpenMini} />
+            {panelOpen && hasComposer ? (
+              <AiStatusBarControls />
+            ) : (
+              <AiOpenButton onOpen={openPanel} />
+            )}
+          </PopoverContent>
+        </Popover>
+      </footer>
+    );
+  }
 
   return (
     <footer className="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-card/60 pl-3 pr-4 text-[11px]">

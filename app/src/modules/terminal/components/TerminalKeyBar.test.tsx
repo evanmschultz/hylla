@@ -1,0 +1,276 @@
+// @vitest-environment jsdom
+
+import type { Tab } from "@/modules/tabs";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetModifiers } from "../lib/keyBar";
+
+type FakeTerm = {
+  cols: number;
+  rows: number;
+  options: Record<string, unknown>;
+  modes: { applicationCursorKeysMode: boolean; bracketedPasteMode: boolean };
+  write: (d: string | Uint8Array, cb?: () => void) => void;
+  resize: (c: number, r: number) => void;
+  onResize: () => { dispose: () => void };
+  reset: () => void;
+  clear: () => void;
+  blur: () => void;
+};
+
+const pool = vi.hoisted(() => {
+  const state: {
+    bound: Map<number, { term: FakeTerm }>;
+    adapter: {
+      resolveLeaf(id: number): { writeToPty(d: string): void } | null;
+    } | null;
+  } = { bound: new Map(), adapter: null };
+  const makeTerm = (): FakeTerm => ({
+    cols: 80,
+    rows: 24,
+    options: {},
+    modes: { applicationCursorKeysMode: false, bracketedPasteMode: false },
+    write: (_d, cb) => cb?.(),
+    resize: () => {},
+    onResize: () => ({ dispose: () => {} }),
+    reset: () => {},
+    clear: () => {},
+    blur: () => {},
+  });
+  return { state, makeTerm };
+});
+
+vi.mock("../lib/rendererPool", () => {
+  const noop = () => {};
+  return {
+    acquireSlot: (p: { leafId: number }) => {
+      const slot = { term: pool.makeTerm() };
+      pool.state.bound.set(p.leafId, slot);
+      return slot;
+    },
+    configureRendererPool: (a: typeof pool.state.adapter) => {
+      pool.state.adapter = a;
+    },
+    getLiveSlotForLeaf: (id: number) => pool.state.bound.get(id) ?? null,
+    getSlotForLeaf: (id: number) => pool.state.bound.get(id) ?? null,
+    releaseSlot: (id: number) => {
+      pool.state.bound.delete(id);
+      return null;
+    },
+    disposeLeafSlot: (id: number) => {
+      pool.state.bound.delete(id);
+    },
+    discardRetainedSlot: noop,
+    isLeafAltScreen: () => false,
+    parkLeafSlot: noop,
+    refreshLeafSlot: noop,
+    setSlotFocused: noop,
+    focusSlot: noop,
+    poolSize: () => 0,
+    poolSlotStats: () => [],
+    applyBackgroundActive: noop,
+    applyCursorBlink: noop,
+    applyFontFamily: noop,
+    applyFontSize: noop,
+    applyFontWeight: noop,
+    applyLetterSpacing: noop,
+    applyTheme: noop,
+    applyScrollback: noop,
+    applyWebglPreference: noop,
+  };
+});
+
+vi.mock("@/lib/fonts", () => ({ ensureMonoFontsLoaded: async () => {} }));
+vi.mock("@/modules/workspace", () => ({ currentWorkspaceEnv: () => null }));
+vi.mock("@/modules/settings/preferences", () => {
+  const prefs: Record<string, unknown> = {
+    terminalShell: "",
+    terminalFontSize: 14,
+  };
+  const usePreferencesStore = Object.assign(
+    (sel: (p: Record<string, unknown>) => unknown) => sel(prefs),
+    {
+      getState: () => prefs,
+      setState: (p: Record<string, unknown>) => Object.assign(prefs, p),
+    },
+  );
+  return { usePreferencesStore };
+});
+vi.mock("@/modules/settings/store", () => ({
+  setTerminalFontSize: async () => {},
+  TERMINAL_FONT_SIZE_MIN: 8,
+  TERMINAL_FONT_SIZE_MAX: 32,
+}));
+
+let writes: string[] = [];
+const decoder = new TextDecoder();
+
+beforeEach(() => {
+  Object.defineProperty(document, "fonts", {
+    configurable: true,
+    value: { ready: Promise.resolve() },
+  });
+  writes = [];
+  mockIPC((cmd, args) => {
+    if (cmd.startsWith("plugin:event|")) return null;
+    if (cmd === "pty_write") writes.push(decoder.decode(args as Uint8Array));
+    if (cmd === "pty_open") return 41;
+    return null;
+  });
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  cleanup();
+  resetModifiers();
+  const mod = await import("../lib/useTerminalSession");
+  for (const s of mod.terminalDebugStats().sessions)
+    mod.disposeSession(s.leafId);
+  clearMocks();
+  pool.state.bound.clear();
+});
+
+let nextLeaf = 5000;
+
+/** A live local session, its pty attached, so writes reach `pty_write`. */
+async function liveLeaf(): Promise<number> {
+  const mod = await import("../lib/useTerminalSession");
+  const leafId = nextLeaf++;
+  const container = { current: document.createElement("div") };
+  renderHook(() =>
+    mod.useTerminalSession({ leafId, container, visible: true }),
+  );
+  await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+  await waitFor(() =>
+    expect(
+      mod.terminalDebugStats().sessions.find((s) => s.leafId === leafId)?.pty,
+    ).toBe(true),
+  );
+  writes = [];
+  return leafId;
+}
+
+const typed = (leafId: number, data: string) =>
+  pool.state.adapter?.resolveLeaf(leafId)?.writeToPty(data);
+
+function tabsFor(leafId: number): Tab[] {
+  return [
+    {
+      id: 1,
+      kind: "terminal",
+      title: "zsh",
+      paneTree: { kind: "leaf", id: leafId },
+      activeLeafId: leafId,
+    },
+    { id: 2, kind: "editor", title: "a.ts", path: "/a.ts" },
+  ] as unknown as Tab[];
+}
+
+async function barFor(leafId: number) {
+  const { ActiveTerminalKeyBar } = await import("./TerminalKeyBar");
+  return render(
+    <ActiveTerminalKeyBar tabs={tabsFor(leafId)} activeId={1} compact />,
+  );
+}
+
+describe("TerminalKeyBar", () => {
+  it("shown for an active terminal tab in compact only; Ctrl then c sends \\x03 via pty_write", async () => {
+    const leafId = await liveLeaf();
+    const { ActiveTerminalKeyBar } = await import("./TerminalKeyBar");
+    const tabs = tabsFor(leafId);
+    const view = render(
+      <ActiveTerminalKeyBar tabs={tabs} activeId={1} compact={false} />,
+    );
+    expect(screen.queryByRole("toolbar")).toBeNull();
+    view.rerender(<ActiveTerminalKeyBar tabs={tabs} activeId={2} compact />);
+    expect(screen.queryByRole("toolbar")).toBeNull();
+    view.rerender(<ActiveTerminalKeyBar tabs={tabs} activeId={1} compact />);
+    expect(screen.getByRole("toolbar", { name: "Terminal keys" })).toBeTruthy();
+
+    const ctrl = screen.getByRole("button", { name: "Ctrl" });
+    fireEvent.click(ctrl);
+    expect(ctrl.getAttribute("aria-pressed")).toBe("true");
+    expect(ctrl.dataset.state).toBe("once");
+    // The soft keyboard's letter arrives through xterm's onData, not the bar.
+    act(() => typed(leafId, "c"));
+    expect(writes).toEqual(["\x03"]);
+    expect(ctrl.getAttribute("aria-pressed")).toBe("false");
+    act(() => typed(leafId, "c"));
+    expect(writes).toEqual(["\x03", "c"]);
+  });
+
+  it("long-press locks Ctrl across keys until tapped off", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    vi.useFakeTimers();
+    const ctrl = screen.getByRole("button", { name: "Ctrl" });
+    fireEvent.pointerDown(ctrl);
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    fireEvent.pointerUp(ctrl);
+    fireEvent.click(ctrl);
+    expect(ctrl.dataset.state).toBe("locked");
+    expect(ctrl.getAttribute("aria-pressed")).toBe("true");
+    act(() => typed(leafId, "c"));
+    act(() => typed(leafId, "d"));
+    fireEvent.click(screen.getByRole("button", { name: "Up" }));
+    expect(writes).toEqual(["\x03", "\x04", "\x1b[1;5A"]);
+    expect(ctrl.dataset.state).toBe("locked");
+    fireEvent.click(ctrl);
+    expect(ctrl.dataset.state).toBe("off");
+    act(() => typed(leafId, "e"));
+    expect(writes[writes.length - 1]).toBe("e");
+  });
+
+  it("Compose sends its text as one paste", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    const term = pool.state.bound.get(leafId)?.term as FakeTerm;
+    term.modes.bracketedPasteMode = true;
+    fireEvent.click(screen.getByRole("button", { name: "Compose" }));
+    const box = screen.getByRole("textbox", { name: "Compose" });
+    expect(box.getAttribute("autocorrect")).toBe("on");
+    fireEvent.change(box, { target: { value: "fix the bug\nthen test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(writes).toEqual(["\x1b[200~fix the bug\rthen test\x1b[201~"]);
+    expect(screen.queryByRole("textbox", { name: "Compose" })).toBeNull();
+  });
+
+  it("arrow repeats while held: first at 0.5 s, then every 0.1 s", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    vi.useFakeTimers();
+    const up = screen.getByRole("button", { name: "Up" });
+    fireEvent.pointerDown(up);
+    expect(writes).toEqual(["\x1b[A"]);
+    act(() => {
+      vi.advanceTimersByTime(499);
+    });
+    expect(writes).toHaveLength(1);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(writes).toHaveLength(2);
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(writes).toHaveLength(4);
+    fireEvent.pointerUp(up);
+    // The click that ends the press must not add a key the hold already sent.
+    fireEvent.click(up);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(writes).toHaveLength(4);
+  });
+});

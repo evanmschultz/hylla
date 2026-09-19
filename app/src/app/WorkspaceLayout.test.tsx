@@ -1,0 +1,150 @@
+// @vitest-environment jsdom
+
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  COMPACT_QUERY,
+  useCompactLayout,
+  useSidebarDrawer,
+  WorkspaceLayout,
+} from "./WorkspaceLayout";
+
+type Listener = () => void;
+
+/** A viewport whose width the test moves, as the phone rotating would. */
+function stubViewport(initialCompact: boolean) {
+  let compact = initialCompact;
+  const listeners = new Set<Listener>();
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    get matches() {
+      return query === COMPACT_QUERY ? compact : false;
+    },
+    media: query,
+    onchange: null,
+    addEventListener: (_: string, fn: Listener) => listeners.add(fn),
+    removeEventListener: (_: string, fn: Listener) => listeners.delete(fn),
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  }));
+  return (next: boolean) => {
+    compact = next;
+    act(() => {
+      for (const fn of listeners) fn();
+    });
+  };
+}
+
+function Harness({ onDockedToggle }: { onDockedToggle: () => void }) {
+  const compact = useCompactLayout();
+  const { drawerOpen, setDrawerOpen, toggleSidebar, closeDrawerAfter } =
+    useSidebarDrawer(compact, onDockedToggle);
+  const [opened, setOpened] = useState<string | null>(null);
+  const openFile = closeDrawerAfter((path: string) => setOpened(path));
+  return (
+    <>
+      <button type="button" onClick={toggleSidebar}>
+        Toggle sidebar
+      </button>
+      <WorkspaceLayout
+        compact={compact}
+        drawerOpen={drawerOpen}
+        onDrawerOpenChange={setDrawerOpen}
+        docked={{
+          panelRef: { current: null },
+          defaultSize: "240px",
+          minSize: "160px",
+          maxSize: "480px",
+          onResize: () => {},
+        }}
+        sidebar={
+          <button type="button" onClick={() => openFile("/w/a.txt")}>
+            a.txt
+          </button>
+        }
+        workspace={<div data-testid="surface">{opened ?? "shell"}</div>}
+      />
+    </>
+  );
+}
+
+beforeEach(() => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("WorkspaceLayout", () => {
+  it("compact: the sidebar is a closed Sheet; the header toggle opens it; opening a file closes it", async () => {
+    stubViewport(true);
+    const docked = vi.fn();
+    const { container } = render(<Harness onDockedToggle={docked} />);
+
+    expect(screen.getByTestId("surface").textContent).toBe("shell");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText("a.txt")).toBeNull();
+    expect(
+      container.querySelector('[data-slot="resizable-handle"]'),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByText("Toggle sidebar"));
+    const drawer = await screen.findByRole("dialog");
+    expect(drawer.getAttribute("data-side")).toBe("left");
+    expect(drawer.contains(screen.getByText("a.txt"))).toBe(true);
+    expect(docked).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText("a.txt"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByTestId("surface").textContent).toBe("/w/a.txt");
+  });
+
+  it("desktop width renders the resizable layout unchanged", () => {
+    stubViewport(false);
+    const docked = vi.fn();
+    const { container } = render(<Harness onDockedToggle={docked} />);
+
+    const group = container.querySelector(
+      '[data-slot="resizable-panel-group"]',
+    );
+    expect(group).not.toBeNull();
+    const panels = group?.querySelectorAll('[data-slot="resizable-panel"]');
+    expect(panels?.length).toBe(2);
+    expect(panels?.[0]?.contains(screen.getByText("a.txt"))).toBe(true);
+    expect(panels?.[1]?.contains(screen.getByTestId("surface"))).toBe(true);
+    expect(
+      container.querySelector('[data-slot="resizable-handle"]'),
+    ).not.toBeNull();
+
+    fireEvent.click(screen.getByText("Toggle sidebar"));
+    expect(docked).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("crossing the breakpoint keeps the workspace mounted", () => {
+    const resize = stubViewport(false);
+    render(<Harness onDockedToggle={() => {}} />);
+    const before = screen.getByTestId("surface");
+    resize(true);
+    expect(screen.getByTestId("surface")).toBe(before);
+    resize(false);
+    expect(screen.getByTestId("surface")).toBe(before);
+  });
+});

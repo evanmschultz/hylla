@@ -13,6 +13,7 @@ import {
 } from "../block/lib/blockDecorations";
 import type { BlockMode } from "../block/lib/modeMachine";
 import { DormantRing } from "./dormantRing";
+import { applyTypedModifiers } from "./keyBar";
 import {
   createShellIntegrationState,
   registerCwdHandler,
@@ -375,12 +376,13 @@ configureRendererPool({
     const s = sessions.get(leafId);
     if (!s) return null;
     return {
-      writeToPty: (data) => {
+      writeToPty: (typed) => {
         // Shell spawn failed (bad cwd, missing binary): Enter retries.
         if (s.spawnFailed) {
-          if (data.includes("\r")) void respawnSession(leafId);
+          if (typed.includes("\r")) void respawnSession(leafId);
           return;
         }
+        const data = applyTypedModifiers(typed);
         if (s.pty) void s.pty.write(data);
         else queuePendingInput(s, data);
       },
