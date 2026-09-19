@@ -2,6 +2,8 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { initLaunchDir } from "@/lib/launchDir";
 import type { RpcClient } from "@/lib/remote/rpcClient";
+import { LockIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import * as React from "react";
 import { type DialOptions, dialDesktop } from "./desktopLink";
 import { installRpcLink } from "./ipc/link";
@@ -12,7 +14,8 @@ type Link =
   | { kind: "lost"; reason: string };
 
 type Props = {
-  link: string;
+  /** The pinned desktop; the native link dials it, this side only names it. */
+  desktop: { host: string; fingerprint: string };
   onForget?: () => void;
   dialOptions?: DialOptions;
 };
@@ -45,15 +48,6 @@ class AppCrash extends React.Component<
   }
 }
 
-/** `host:port` only: the token in the fragment never reaches the screen. */
-function desktopOf(link: string): string {
-  try {
-    return new URL(link).host;
-  } catch {
-    return "desktop";
-  }
-}
-
 /**
  * The phone's boot after pairing: every desktop command rides the paired link,
  * and the desktop's own App is what renders. It mounts once, on the first live
@@ -61,7 +55,7 @@ function desktopOf(link: string): string {
  * Reconnecting is the user's act or the return to foreground, never a timer.
  */
 export function PhoneDesktop({
-  link,
+  desktop,
   onForget,
   dialOptions,
 }: Props): React.ReactElement {
@@ -105,7 +99,7 @@ export function PhoneDesktop({
       live = false;
       client?.close();
     };
-  }, [link, generation]);
+  }, [desktop.host, desktop.fingerprint, generation]);
 
   const reconnect = React.useCallback(() => setGeneration((g) => g + 1), []);
 
@@ -121,6 +115,15 @@ export function PhoneDesktop({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      <p
+        role="status"
+        aria-label="Encrypted link"
+        title={`Encrypted link to ${desktop.host}`}
+        className="flex shrink-0 items-center justify-center gap-1 px-3 text-[10px] text-muted-foreground"
+      >
+        <HugeiconsIcon icon={LockIcon} size={10} aria-hidden="true" />
+        <span className="truncate font-mono">{desktop.fingerprint}</span>
+      </p>
       {state.kind === "lost" ? (
         <div
           role="alert"
@@ -128,14 +131,14 @@ export function PhoneDesktop({
           className="flex shrink-0 items-center gap-2 bg-destructive/15 px-3 py-1 text-xs"
         >
           <span className="min-w-0 flex-1 truncate">
-            Lost {desktopOf(link)}: {state.reason}
+            Lost {desktop.host}: {state.reason}
           </span>
           <Button size="xs" onClick={reconnect}>
             Reconnect
           </Button>
           {!mounted && onForget ? (
             <Button size="xs" variant="outline" onClick={onForget}>
-              Pair again
+              Pair with a different desktop
             </Button>
           ) : null}
         </div>
@@ -158,7 +161,7 @@ export function PhoneDesktop({
           <Alert variant="destructive" data-tone="error">
             <AlertTitle>Desktop not reachable</AlertTitle>
             <AlertDescription>
-              The phone could not reach {desktopOf(link)}.
+              The phone could not reach {desktop.host}.
             </AlertDescription>
           </Alert>
         </div>

@@ -5,8 +5,31 @@ import {
 import type { CloseInfo } from "@/lib/remote/frames";
 import type { PtySession } from "./pty-bridge";
 
+/**
+ * Who may type into an attached desktop session. `open` is the state before
+ * any refusal: the desktop grants the lease to the first view silently.
+ */
+export type TypingLeaseState =
+  | { kind: "open" }
+  | { kind: "held"; holder: string }
+  | { kind: "lost"; holder: string }
+  | { kind: "taking-over" }
+  | { kind: "failed"; reason: string };
+
+export interface TypingLease {
+  current(): TypingLeaseState;
+  subscribe(fn: (state: TypingLeaseState) => void): () => void;
+  /** Resolves once the desktop has moved the lease; its failure lands in `current()`. */
+  takeOver(): Promise<void>;
+}
+
 /** A desktop terminal session this leaf mirrors; the desktop owns its lifetime and size. */
-export type RemoteTarget = { connection: RemoteConnection; sessionId: number };
+export type RemoteTarget = {
+  connection: RemoteConnection;
+  sessionId: number;
+  /** Absent where one connection is one typist and no lease exists. */
+  lease?: TypingLease;
+};
 
 export type RemoteHandlers = {
   onData: (bytes: Uint8Array) => void;

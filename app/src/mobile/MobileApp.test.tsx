@@ -44,19 +44,31 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => {
   };
 });
 
-const LINK = `http://192.168.1.20:4953/#t=${"0123456789abcdef".repeat(4)}`;
+const KEY = "0123456789abcdef".repeat(4);
+const SECRET = "fedcba9876543210".repeat(4);
+const LINK = `http://192.168.1.20:4953/#v=2&k=${KEY}&p=${SECRET}`;
+const V1_LINK = `http://192.168.1.20:4953/#t=${KEY}`;
+const PINNED = { host: "192.168.1.20:4953", fingerprint: "ab12-cd34-ef56" };
 
 type Call = { cmd: string; args: unknown };
 
 /**
+ * The phone's own commands: its native link (`link`) and its store plugin.
  * `disk` survives only what `plugin:store|save` flushes; `set` lands in a
  * per-load memory copy, as the real plugin does with autoSave off.
  */
-function mockStore(disk: Record<string, unknown>): Call[] {
+function mockPhone(
+  disk: Record<string, unknown>,
+  link: FakeNativeLink = new FakeNativeLink(),
+): Call[] {
   const calls: Call[] = [];
   let memory: Record<string, unknown> = {};
   mockIPC((cmd, args) => {
     calls.push({ cmd, args });
+    // A paired app dials the desktop at once; the phone's LAN is not reachable here.
+    if (cmd === "link_open") return new Promise(() => {});
+    const linked = link.handle(cmd, args);
+    if (linked !== undefined) return linked;
     const a = (args ?? {}) as { key?: string; value?: unknown };
     switch (cmd) {
       case "plugin:store|load":
@@ -64,16 +76,20 @@ function mockStore(disk: Record<string, unknown>): Call[] {
         return 1;
       case "plugin:store|get":
         return a.key && a.key in memory ? [memory[a.key], true] : [null, false];
+      case "plugin:store|has":
+        return Boolean(a.key && a.key in memory);
       case "plugin:store|set":
         if (a.key) memory[a.key] = a.value;
         return null;
+      case "plugin:store|delete": {
+        const had = Boolean(a.key && a.key in memory);
+        if (a.key) delete memory[a.key];
+        return had;
+      }
       case "plugin:store|save":
         for (const k of Object.keys(disk)) delete disk[k];
         Object.assign(disk, structuredClone(memory));
         return null;
-      case "link_open":
-        // A paired app dials the desktop at once; the phone's LAN is not reachable here.
-        return new Promise(() => {});
       default:
         throw new Error(`unanswered IPC command: ${cmd}`);
     }
@@ -87,10 +103,23 @@ async function freshMobileApp() {
   return (await import("./MobileApp")).MobileApp;
 }
 
-async function pairWith(value: string): Promise<void> {
-  const input = await screen.findByRole("textbox", { name: /pairing code/i });
+async function pairWith(value: string, label?: string): Promise<void> {
+  const input = await screen.findByRole("textbox", { name: /pairing link/i });
   fireEvent.change(input, { target: { value } });
-  fireEvent.click(screen.getByRole("button", { name: /pair/i }));
+  if (label !== undefined) {
+    fireEvent.change(screen.getByRole("textbox", { name: /device name/i }), {
+      target: { value: label },
+    });
+  }
+  fireEvent.click(screen.getByRole("button", { name: /^pair$/i }));
+}
+
+/** Every byte the phone asked its store to hold, as one string to search. */
+function stored(calls: Call[], disk: Record<string, unknown>): string {
+  const writes = calls.filter(
+    (c) => c.cmd === "plugin:store|set" || c.cmd === "plugin:store|save",
+  );
+  return JSON.stringify([writes, disk]);
 }
 
 // The phone's link is native: nothing may reach for a browser WebSocket.
@@ -113,101 +142,159 @@ afterEach(() => {
 });
 
 describe("mobile entry", () => {
-  it("renders the pair screen with no stored pairing and invokes only store commands on mount", async () => {
-    const calls = mockStore({});
+  it("renders the pair screen when no desktop is pinned, asking only link_status and the store", async () => {
+    const calls = mockPhone({});
     const MobileApp = await freshMobileApp();
 
     render(<MobileApp />);
 
     expect(
-      await screen.findByRole("textbox", { name: /pairing code/i }),
+      await screen.findByRole("textbox", { name: /pairing link/i }),
     ).toBeTruthy();
-    expect(calls.length).toBeGreaterThan(0);
-    expect(calls.filter((c) => !c.cmd.startsWith("plugin:store|"))).toEqual([]);
+    expect(calls.map((c) => c.cmd)).toContain("link_status");
+    expect(
+      calls.filter(
+        (c) => c.cmd !== "link_status" && !c.cmd.startsWith("plugin:store|"),
+      ),
+    ).toEqual([]);
   });
 
-  it("saves a pasted pairing link durably: a relaunch reading only saved state skips the pair screen", async () => {
+  it("pairing hands the link to link_pair and persists no pairing secret in the store", async () => {
     const disk: Record<string, unknown> = {};
-    const calls = mockStore(disk);
+    const link = new FakeNativeLink();
+    link.pairAnswer = PINNED;
+    const calls = mockPhone(disk, link);
     const MobileApp = await freshMobileApp();
 
     render(<MobileApp />);
-    await pairWith(`  ${LINK}  `);
+    await pairWith(`  ${LINK}  `, "Evan's iPhone");
 
-    await waitFor(() =>
-      expect(screen.queryByRole("textbox", { name: /pairing code/i })).toBe(
-        null,
-      ),
-    );
-    const cmds = calls.map((c) => c.cmd);
-    expect(cmds.lastIndexOf("plugin:store|save")).toBeGreaterThan(
-      cmds.lastIndexOf("plugin:store|set"),
-    );
-    expect(disk.pairing).toEqual({ link: LINK });
+    // The pinned desktop is shown so the user can compare it with the desktop's panel.
+    expect(await screen.findByText(PINNED.fingerprint)).toBeTruthy();
+    expect(screen.getByText(PINNED.host)).toBeTruthy();
+    expect(link.pairs).toEqual([
+      { link: LINK, label: "Evan's iPhone", path: "/rpc" },
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: /it matches/i }));
+    expect(await screen.findByText(/connecting to desktop/i)).toBeTruthy();
 
+    const held = stored(calls, disk);
+    expect(held).not.toContain(SECRET);
+    expect(held).not.toContain(KEY);
+    expect(held).not.toContain("#v=2");
+    expect(disk).toEqual({});
+
+    // A relaunch learns the pin from the native side alone.
     cleanup();
     clearMocks();
-    mockStore(disk);
+    mockPhone(disk, link);
     const Relaunched = await freshMobileApp();
     render(<Relaunched />);
-
     expect(await screen.findByText(/connecting to desktop/i)).toBeTruthy();
-    expect(screen.queryByRole("textbox", { name: /pairing code/i })).toBe(null);
+    expect(screen.queryByRole("textbox", { name: /pairing link/i })).toBe(null);
   });
 
-  it("refuses a code that is not a pairing link with a visible alert and stores nothing", async () => {
+  it("a v1 link is refused with an update-the-desktop message", async () => {
     const disk: Record<string, unknown> = {};
-    const calls = mockStore(disk);
+    const link = new FakeNativeLink();
+    const calls = mockPhone(disk, link);
+    const MobileApp = await freshMobileApp();
+
+    render(<MobileApp />);
+    await pairWith(V1_LINK);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/update hylla on the desktop/i);
+    expect(link.pairs).toEqual([]);
+    expect(stored(calls, disk)).not.toContain(KEY);
+    expect(screen.getByRole("textbox", { name: /pairing link/i })).toBeTruthy();
+  });
+
+  it("shows the native side's refusal of a link verbatim and pins nothing", async () => {
+    const link = new FakeNativeLink();
+    link.refusePair = "pairing link has no # fragment";
+    mockPhone({}, link);
     const MobileApp = await freshMobileApp();
 
     render(<MobileApp />);
     await pairWith("HYL-1234-ABCD");
 
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toMatch(/pairing link/i);
-    expect(
-      calls.filter(
-        (c) => c.cmd === "plugin:store|set" || c.cmd === "plugin:store|save",
-      ),
-    ).toEqual([]);
-    expect(disk).toEqual({});
-    expect(screen.getByRole("textbox", { name: /pairing code/i })).toBeTruthy();
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /no # fragment/,
+    );
+    expect(link.paired).toBe(null);
   });
 
-  it("refuses a link whose token is not 64 hex", async () => {
-    const disk: Record<string, unknown> = {};
-    mockStore(disk);
+  it("the device name defaults from the platform and is sent as the label", async () => {
+    Object.defineProperty(navigator, "platform", {
+      configurable: true,
+      value: "iPhone",
+    });
+    try {
+      const link = new FakeNativeLink();
+      mockPhone({}, link);
+      const MobileApp = await freshMobileApp();
+
+      render(<MobileApp />);
+      await pairWith(LINK);
+
+      await screen.findByRole("button", { name: /it matches/i });
+      expect(link.pairs).toEqual([
+        { link: LINK, label: "iPhone", path: "/rpc" },
+      ]);
+    } finally {
+      // The own property shadows jsdom's prototype getter; removing it restores that.
+      delete (navigator as { platform?: string }).platform;
+    }
+  });
+
+  it("'Pair with a different desktop' calls link_forget and returns to the pair screen", async () => {
+    const link = new FakeNativeLink();
+    const calls = mockPhone({}, link);
     const MobileApp = await freshMobileApp();
 
     render(<MobileApp />);
-    await pairWith("http://192.168.1.20:4953/#t=abc123");
+    await pairWith(LINK);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /pair with a different desktop/i,
+      }),
+    );
 
-    expect((await screen.findByRole("alert")).textContent).toMatch(/64-hex/);
-    expect(disk).toEqual({});
+    expect(
+      await screen.findByRole("textbox", { name: /pairing link/i }),
+    ).toBeTruthy();
+    expect(calls.map((c) => c.cmd)).toContain("link_forget");
+    expect(link.paired).toBe(null);
   });
 
-  it("skips the pair screen when a valid pairing is already stored", async () => {
-    mockStore({ pairing: { link: LINK } });
+  it("a pinned desktop skips the pair screen and shows its fingerprint as the secure indicator", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    mockPhone({}, link);
     const MobileApp = await freshMobileApp();
 
     render(<MobileApp />);
 
     expect(await screen.findByText(/connecting to desktop/i)).toBeTruthy();
-    expect(screen.queryByRole("textbox", { name: /pairing code/i })).toBe(null);
+    const secure = screen.getByRole("status", { name: /encrypted link/i });
+    expect(secure.textContent).toContain(PINNED.fingerprint);
+    expect(screen.queryByText(/insecure/i)).toBe(null);
+    expect(screen.queryByRole("textbox", { name: /pairing link/i })).toBe(null);
   });
 
-  it("surfaces a stored pairing that no longer parses as an alert", async () => {
-    mockStore({ pairing: { link: "HYL-1234-ABCD" } });
+  it("removes a pairing link an older build left in the store", async () => {
+    const disk: Record<string, unknown> = { pairing: { link: V1_LINK } };
+    mockPhone(disk);
     const MobileApp = await freshMobileApp();
 
     render(<MobileApp />);
 
-    expect((await screen.findByRole("alert")).textContent).toMatch(
-      /pair again/i,
-    );
+    await screen.findByRole("textbox", { name: /pairing link/i });
+    await waitFor(() => expect(disk).toEqual({}));
   });
 
-  it("surfaces a store failure as an alert", async () => {
+  it("surfaces a link_status failure as an alert", async () => {
     mockIPC(() => {
       throw new Error("store unavailable");
     });
@@ -306,7 +393,7 @@ class MemoryStorage implements Storage {
   }
 }
 
-/** Plugins the phone answers itself; the store holds the pairing. */
+/** Plugins the phone answers itself; the native link holds the pin. */
 function mockPhoneLocal(disk: Record<string, unknown>): void {
   mockIPC(
     (cmd, args) => {
@@ -334,7 +421,8 @@ function mockPhoneLocal(disk: Record<string, unknown>): void {
 }
 
 async function bootPaired() {
-  mockPhoneLocal({ pairing: { link: LINK } });
+  desktop.link.paired = PINNED;
+  mockPhoneLocal({});
   const MobileApp = await freshMobileApp();
   render(<MobileApp />);
   // The status bar is App's own: nothing in the phone shell draws a footer.
