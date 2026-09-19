@@ -1,0 +1,53 @@
+[package]
+name = "hylla-foundation"
+description = "Foundation tests: the founding ingest model asserted end to end over a real multi-language fixture; red until built, never skipped"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+# Test-only: every dependency is a dev-dependency so no production crate graph
+# can ever pull this crate or anything it enables.
+[dev-dependencies]
+hylla-checks = { path = "../hylla-checks" }
+hylla-cli = { path = "../hylla-cli" }
+hylla-enrich = { path = "../hylla-enrich" }
+# Resolves the served GDD surface's content-embedding runtime from the same
+# declaration the fixture ingest used.
+hylla-ingest = { path = "../hylla-ingest" }
+# The GDD edit leg is `pub(crate)` inside the server; it is reached the way an
+# agent reaches it, over MCP.
+hylla-mcp = { path = "../hylla-mcp" }
+hylla-model = { path = "../hylla-model" }
+hylla-settings = { path = "../hylla-settings" }
+hylla-storage = { path = "../hylla-storage" }
+hylla-storage-libsql = { path = "../hylla-storage-libsql" }
+hylla-test-support = { path = "../hylla-test-support" }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+# The kinds the parser emits for the fixture are read from the parser itself,
+# never listed here.
+bage = { workspace = true }
+camino = { workspace = true }
+# Drives the real `hylla` command tree (`Cli::try_parse_from` + `cmd::run`) so
+# the user-facing error rendering is what the CLI test reads.
+clap = { workspace = true }
+futures = { workspace = true }
+# The fixture repo is authored in-process with pure-Rust git: no `git` binary,
+# no user gitconfig deciding the default branch.
+gix = { workspace = true, features = ["sha1", "tree-editor", "index"] }
+# Vector rows are read straight off the corpus file: `LibsqlStorage` keeps its
+# connection private and the facet/content questions are about raw rows.
+libsql = { workspace = true }
+# Serves the real `HyllaServer` over an in-process pipe; the test speaks
+# JSON-RPC lines to it exactly as a stdio client does.
+rmcp = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["io-util"] }
+
+[lints]
+workspace = true

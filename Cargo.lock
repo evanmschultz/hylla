@@ -2530,6 +2530,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "hylla-foundation"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bage",
+ "camino",
+ "clap",
+ "futures",
+ "gix",
+ "hylla-checks",
+ "hylla-cli",
+ "hylla-enrich",
+ "hylla-ingest",
+ "hylla-mcp",
+ "hylla-model",
+ "hylla-settings",
+ "hylla-storage",
+ "hylla-storage-libsql",
+ "hylla-test-support",
+ "libsql",
+ "rmcp",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "hylla-gdd"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,11 @@
+[package]
+name = "foundation_rust"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Its own workspace root: the fixture sits inside the Hylla tree but is never a
+# member, and rust-analyzer must load it standalone from a temp checkout.
+[workspace]
+
+[dependencies]

@@ -1,0 +1,45 @@
+# Foundation tests red because the founding behaviour is absent (DL-348 item 10).
+# One line per test: <target>::<test> | <owning unit> | <why it is red>.
+# This list only shrinks. A listed test that passes must be removed here in the
+# same change that makes it pass; nothing is ever added back or skipped.
+branch::ingest_refuses_when_checked_out_branch_differs | U5 | ingest of `main` with `feature` checked out succeeds; no branch guard
+branch::ingest_reads_declared_branch_objects_not_worktree | U6 | an uncommitted worktree function reaches the graph; ingest walks the worktree, not git objects
+containers_ids::ids_identical_across_two_checkout_directories | U4 | ids embed the absolute checkout path, so two checkouts of one commit disagree
+containers_ids::no_id_or_path_contains_checkout_root | U4 | node ids and locator paths carry the absolute checkout root
+containers_ids::container_tier_node_contains_units | U10 | no node above the file: Go package `geometry` (two files) has no container
+containers_ids::no_code_file_nodes | U10 | ingest mints one `code.File` node per file
+content::file_bytes_reproduce_exactly_from_graph | U18b | ordered leaf segments drop interstitial bytes; files do not reproduce from the graph
+content::content_stored_once | U18b | file nodes duplicate their children's content (5294 bytes stored for a 2468-byte artifact)
+content::span_edges_round_trip_order_and_offsets | U18a (Q2) | `contains` edges carry no (ordinal, start, end) span
+embedding::function_node_holds_content_and_summary_vectors_independently | U15 | node_embeddings has no facet column; one vector per node
+embedding::statement_node_has_no_vector | U16 | the `let` statement inside `total_area` holds a content vector
+embedding::embedding_rule_traceable_to_language_declaration | U16 | the ingest report names no per-language embedding-rule declaration
+embedding::function_unit_has_content_and_summary_vectors | U17 | summaries are not embedded on submit; no facet column
+embedding::container_has_summary_vector_only | U17 | containers hold a content vector; no facet column to tell summary from content
+errors::ingest_refuses_when_server_absent_names_server_and_install_hint | U2 | ingest succeeds with rust's declared server absent; servers are never detected
+errors::refused_ingest_leaves_store_untouched | U2 | no refusal happens, so the fixture is written
+errors::ingest_refuses_when_server_never_ready | U7 | ingest succeeds with a declared server that never answers; no LSP session exists
+errors::cli_ingest_missing_server_error_reaches_user_with_install_hint | U3 | `hylla ingest` exits successfully with rust's server absent
+errors::each_code_language_declares_command_and_install_hint | U1b | a fresh data dir seeds no server definition or install hint for any language
+gdd::ni_gdd_root_relative | U4g (Q8) | the GDD edit result path and every node id/locator after the edit carry the absolute checkout root
+gdd::gdd_edit_to_callee_marks_callers_stale | U14g | a GDD edit to callee `area_sum` leaves caller `total_area` and its container summarised; no artifact node exists
+levels::level_zero_is_function_with_no_internal_deps | U11 | levels are nesting depth; stdlib-only and fixture-calling Go functions are all level 1
+levels::caller_level_exceeds_callee_level | U11 | caller `report` and callee `square_area` share level 1; calls do not feed levels
+levels::artifact_node_is_highest_level | U10, U11 | no artifact node exists
+levels::container_level_follows_ruled_rule | U11b (Q1 unruled) | no package container exists; assertion encodes the Q1 recommendation pending the developer's ruling
+lsp::calls_edge_cross_file_rust | U8 | no `calls` edges are built
+lsp::calls_edge_cross_file_python | U8p | no `calls` edges are built
+lsp::calls_edge_cross_file_typescript | U8t | no `calls` edges are built
+lsp::calls_edge_cross_file_javascript | U8j | no `calls` edges are built
+lsp::calls_edge_cross_file_go | U8g | no `calls` edges are built
+lsp::no_cross_file_edge_has_static_provenance | U9 | 10 cross-file edges come from static xfile_imports / xfile_references resolution
+lsp::implements_edge_from_server_rust | U9c | no `implements` edges are built
+pairing::pairing_not_false_positive_across_statement_node | U20 | `File::open` bound by `let file` is paired within the `let` statement node, not the function, so the `drop(file)` in the same function is missed
+search::exact_vector_search_returns_true_top_k_beyond_search_l | U19 | default vector search is ANN: k=675 returns about 200 rows (201 and 203 observed across runs), silently under-returning
+search::ann_mode_reports_itself_approximate | U19b | approximate-index hits carry no statement that they are approximate
+search::keyword_index_holds_no_second_copy | U18c | FTS5 table is self-contained; `nodes_fts_content` duplicates node content
+summaries::callee_change_marks_callers_containers_and_artifact_for_resummary | U14 | no artifact node to mark (callers read as stale only because re-ingest drops every summary)
+summaries::unrelated_function_keeps_summary | U14 | re-ingest drops every summary, including unrelated `trimmed_len`
+summaries::caller_enrichment_context_contains_callee_summary | U12 | enrichment context carries containment children only, never callee summaries
+summaries::statement_node_is_never_summarized | U13 | the `let` statement inside `total_area` is offered for summary at level 1
+unit_rules::every_bage_kind_in_foundation_fixture_classifies_once | U1a | settings.db has no `unit_kind_rules` in this base; U1a on main adds the table and `seed_default_unit_rules`, but nothing on the production settings open path calls the seed, so a fresh data dir stays empty until one does
