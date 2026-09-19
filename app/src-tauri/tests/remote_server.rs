@@ -11,7 +11,8 @@ use hylla_config::{Cascade, Layer};
 use hylla_remote_link::client::SealedClient;
 use hylla_remote_link::handshake::{Initiator, StaticKeypair};
 use hylla_remote_link::link::PairingLink;
-use hylla_remote_link::record::{Inbound, LinkBounds};
+use hylla_remote_link::pacing::KeystrokePolicy;
+use hylla_remote_link::record::{Inbound, LinkBounds, RecordBuckets};
 use terax_lib::modules::remote::{start_if_declared, LinkStore, LinkTtls};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
@@ -20,6 +21,8 @@ const REJECTED: u16 = 4000;
 /// The desktop's frame bound and admission window, as a phone must learn them from it.
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
+/// The declared record padding; uneven sizes, so a pass proves the phone read the declaration.
+const BUCKETS: &str = "61,700,9001,65519";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
@@ -151,6 +154,14 @@ async fn lan_server_admits_only_a_sealed_handshake_from_an_allowed_origin_and_is
             ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
             ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
             ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
+            ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8"),
+            ("HYLLA_REMOTE_TERMINAL__HANDSHAKES_PER_SOURCE", "64"),
+            ("HYLLA_REMOTE_TERMINAL__HANDSHAKE_WINDOW_SECS", "60"),
+            ("HYLLA_REMOTE_TERMINAL__RECORD_BUCKETS", BUCKETS),
+            ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_TICK_MS", "7"),
+            ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MIN_MS", "11"),
+            ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MAX_MS", "29"),
+            ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_RECORD_BYTES", "700"),
         ]),
         store(),
         app.handle(),
@@ -238,9 +249,12 @@ async fn lan_server_admits_only_a_sealed_handshake_from_an_allowed_origin_and_is
     let mut client = SealedClient::pair(&link, &phone, "integration phone", "/ws")
         .await
         .expect("the genuine pairing admits");
+    let buckets = RecordBuckets::new(vec![61, 700, 9001, 65519]).expect("buckets");
     let declared = LinkBounds {
         max_frame: MAX_FRAME,
         handshake_timeout: AUTH_TIMEOUT,
+        keystrokes: KeystrokePolicy::from_millis(7, 11, 29, 700, &buckets).expect("pacing"),
+        buckets,
     };
     assert_eq!(
         (link.handshake_timeout(), client.bounds()),

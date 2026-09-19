@@ -19,12 +19,13 @@ mod pty;
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::net::SocketAddr;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use futures_util::FutureExt;
@@ -359,12 +360,18 @@ async fn run_call(rpc: Arc<Dispatcher>, call: PhoneFrame, out: Outbound) {
 
 pub(super) async fn handle(
     State(shared): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    upgrade(shared, &headers, ws, PATH, |socket, shared, revocation| {
-        serve(socket, shared.rpc.clone(), revocation)
-    })
+    upgrade(
+        shared,
+        peer,
+        &headers,
+        ws,
+        PATH,
+        |socket, shared, revocation| serve(socket, shared.rpc.clone(), revocation),
+    )
 }
 
 /// Each call runs as its own task and answers by id when it finishes. Every
@@ -474,7 +481,9 @@ mod tests {
     };
     use crate::modules::remote::auth::OriginAllowList;
     use crate::modules::remote::mock_app_handle;
-    use crate::modules::remote::server::{router, Shared};
+    use crate::modules::remote::server::{
+        declared_buckets, declared_gate, declared_keystrokes, router, serve, Shared,
+    };
     use crate::modules::remote::share::SessionLimits;
     use crate::modules::remote::testing::{self, Phone, Served};
 
@@ -504,6 +513,14 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__OSC_SELECTORS", "0,2,8"),
                 ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
                 ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
+                ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8"),
+                ("HYLLA_REMOTE_TERMINAL__HANDSHAKES_PER_SOURCE", "64"),
+                ("HYLLA_REMOTE_TERMINAL__HANDSHAKE_WINDOW_SECS", "60"),
+                ("HYLLA_REMOTE_TERMINAL__RECORD_BUCKETS", "64,256,1024,65519"),
+                ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_TICK_MS", "1"),
+                ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MIN_MS", "2"),
+                ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MAX_MS", "5"),
+                ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_RECORD_BYTES", "256"),
             ]
             .into_iter()
             .chain(bounds.iter().copied())
@@ -799,10 +816,17 @@ mod tests {
     async fn serve_bare(rpc: Dispatcher) -> Bare {
         let dir = tempfile::tempdir().expect("a temp dir");
         let limits = SessionLimits::declared(&declaration(None)).expect("the session limits");
+        let gate = declared_gate(&declaration(None)).expect("the handshake gate");
+        let buckets = declared_buckets(&declaration(None)).expect("the record buckets");
+        let keystrokes =
+            declared_keystrokes(&declaration(None), &buckets).expect("the keystroke pacing");
         let shared = Shared::new(
             testing::store_in(dir.path()),
             OriginAllowList::new(Vec::new()),
             limits,
+            gate,
+            buckets,
+            keystrokes,
             Arc::new(rpc),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -810,7 +834,7 @@ mod tests {
             .expect("a loopback port");
         let addr = listener.local_addr().expect("the bound address");
         let router = router(shared.clone());
-        tokio::spawn(async move { axum::serve(listener, router).await });
+        tokio::spawn(serve(listener, router));
         Bare {
             addr,
             shared,

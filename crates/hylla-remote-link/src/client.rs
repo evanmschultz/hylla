@@ -3,7 +3,11 @@
 //! everything the caller sends or receives is sealed.
 //!
 //! The phone compiles no bound of its own: the handshake bound comes from the pairing link (then
-//! from the desktop's last ADMIT), and the frame bound from each ADMIT.
+//! from the desktop's last ADMIT), and the frame bound and keystroke pacing from each ADMIT.
+//!
+//! A frame small enough for one paced record leaves on the desktop's declared tick, and chaff
+//! follows it for a random tail (see [`crate::pacing`]). [`SealedClient::send`] returns once its
+//! frame has left; [`SealedClient::recv`] keeps the tail's chaff flowing while it waits.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -17,6 +21,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::handshake::{Initiator, KEY_LEN, LinkError, MAX_NOISE_MESSAGE, Session, StaticKeypair};
 use crate::link::PairingLink;
+use crate::pacing::{InputPacer, OsTail, PacingError};
 use crate::record::{Inbound, LinkBounds, RecordCodec, RecordError};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -52,6 +57,8 @@ pub enum ClientError {
     Handshake(#[source] LinkError),
     #[error("sealed record failed")]
     Record(#[source] RecordError),
+    #[error("keystroke pacing failed")]
+    Pacing(#[source] PacingError),
 }
 
 /// A link the desktop has admitted: keys derived, CONFIRM sent, ADMIT received.
@@ -59,6 +66,7 @@ pub enum ClientError {
 pub struct SealedClient {
     ws: Socket,
     codec: RecordCodec,
+    pacer: InputPacer,
     addr: SocketAddr,
     bounds: LinkBounds,
 }
@@ -145,9 +153,11 @@ impl SealedClient {
         let (ws, codec, bounds) = tokio::time::timeout(handshake_timeout, attempt)
             .await
             .map_err(|_| ClientError::HandshakeTimeout(handshake_timeout))??;
+        let tail = OsTail::new().map_err(ClientError::Pacing)?;
         Ok(Self {
             ws,
             codec,
+            pacer: InputPacer::new(bounds.keystrokes, Box::new(tail)),
             addr,
             bounds,
         })
@@ -173,32 +183,101 @@ impl SealedClient {
         }
     }
 
+    /// Returns once the frame has left. A paced frame waits for its tick, at most one tick plus
+    /// one per frame queued ahead of it; a bulk frame leaves at once, after anything queued.
+    /// NOT cancel-safe: a caller that cancels it must end the link.
     pub async fn send(&mut self, frame: &[u8]) -> Result<(), ClientError> {
-        for record in self.codec.seal_frame(frame).map_err(ClientError::Record)? {
+        if !self.pacer.paces(frame) {
+            let mut records = self
+                .pacer
+                .drain(&mut self.codec)
+                .map_err(ClientError::Pacing)?;
+            records.extend(self.codec.seal_frame(frame).map_err(ClientError::Record)?);
+            for record in records {
+                send_binary(&mut self.ws, record).await?;
+            }
+            return Ok(());
+        }
+        self.pacer.enqueue(frame.to_vec(), now());
+        while self.pacer.has_queued() {
+            self.tick().await?;
+        }
+        Ok(())
+    }
+
+    /// Waits for the next paced record's tick and sends it.
+    async fn tick(&mut self) -> Result<(), ClientError> {
+        if let Some(due) = self.pacer.deadline() {
+            tokio::time::sleep_until(tokio::time::Instant::from_std(due)).await;
+        }
+        if let Some(record) = self
+            .pacer
+            .on_tick(now(), &mut self.codec)
+            .map_err(ClientError::Pacing)?
+        {
             send_binary(&mut self.ws, record).await?;
         }
         Ok(())
     }
 
     /// Next complete app frame, or the desktop's sealed CLOSE. Unbounded in time on purpose: an
-    /// idle terminal is not a failure.
+    /// idle terminal is not a failure. Sends the chaff tail while it waits. Cancel-safe: a chaff
+    /// record is sealed only once the socket can take it, in the same poll, so cancelling never
+    /// strands a sealed record and never skips a nonce.
     pub async fn recv(&mut self) -> Result<Inbound, ClientError> {
         loop {
-            let record = next_binary(&mut self.ws, Phase::Admitted).await?;
+            let record = match self.pacer.deadline() {
+                None => next_binary(&mut self.ws, Phase::Admitted).await?,
+                Some(due) => {
+                    let due = tokio::time::Instant::from_std(due);
+                    tokio::select! {
+                        record = next_binary(&mut self.ws, Phase::Admitted) => record?,
+                        () = tokio::time::sleep_until(due) => {
+                            self.chaff().await?;
+                            continue;
+                        }
+                    }
+                }
+            };
             if let Some(inbound) = self.codec.open(&record).map_err(ClientError::Record)? {
                 return Ok(inbound);
             }
         }
     }
 
-    /// Sends the sealed CLOSE, then a bare 1000 WebSocket close; the closing handshake is bounded
-    /// by the desktop's declared handshake timeout.
+    async fn chaff(&mut self) -> Result<(), ClientError> {
+        let Self {
+            ws, codec, pacer, ..
+        } = self;
+        std::future::poll_fn(|cx| {
+            futures::ready!(ws.poll_ready_unpin(cx)).map_err(ClientError::WebSocket)?;
+            let sealed = pacer.on_tick(now(), codec).map_err(ClientError::Pacing)?;
+            if let Some(record) = sealed {
+                ws.start_send_unpin(Message::binary(record))
+                    .map_err(ClientError::WebSocket)?;
+            }
+            std::task::Poll::Ready(Ok::<_, ClientError>(()))
+        })
+        .await?;
+        // A cancelled flush leaves the record buffered for the next write to flush.
+        ws.flush().await.map_err(ClientError::WebSocket)
+    }
+
+    /// Sends anything still queued, the sealed CLOSE, then a bare 1000 WebSocket close; the
+    /// closing handshake is bounded by the desktop's declared handshake timeout.
     pub async fn close(mut self, code: u16, reason: &str) -> Result<(), ClientError> {
-        let record = self
-            .codec
-            .seal_close(code, reason)
-            .map_err(ClientError::Record)?;
-        send_binary(&mut self.ws, record).await?;
+        let mut records = self
+            .pacer
+            .drain(&mut self.codec)
+            .map_err(ClientError::Pacing)?;
+        records.push(
+            self.codec
+                .seal_close(code, reason)
+                .map_err(ClientError::Record)?,
+        );
+        for record in records {
+            send_binary(&mut self.ws, record).await?;
+        }
         let bare = CloseFrame {
             code: CloseCode::Normal,
             reason: "".into(),
@@ -228,6 +307,11 @@ impl SealedClient {
 enum Phase {
     Handshake,
     Admitted,
+}
+
+/// Tokio's clock, so a paused test runtime drives pacing.
+fn now() -> std::time::Instant {
+    tokio::time::Instant::now().into_std()
 }
 
 fn check_path(path: &str) -> Result<(), ClientError> {

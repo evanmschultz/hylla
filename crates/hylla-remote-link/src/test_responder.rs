@@ -108,7 +108,7 @@ impl InProcessDesktop {
             ..DesktopState::default()
         }));
         let (tx, admitted) = mpsc::unbounded_channel();
-        let (k, s, p) = (keys.clone(), state.clone(), path.to_owned());
+        let (k, s, p, b) = (keys.clone(), state.clone(), path.to_owned(), bounds.clone());
         tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
                 tokio::spawn(serve(
@@ -116,7 +116,7 @@ impl InProcessDesktop {
                     k.clone(),
                     s.clone(),
                     p.clone(),
-                    bounds,
+                    b.clone(),
                     tx.clone(),
                 ));
             }
@@ -230,9 +230,9 @@ async fn serve(
     let mode = session.mode();
     let label = session.device_label().map(str::to_owned);
     let handshake_hash = *session.handshake_hash();
-    let mut codec = RecordCodec::new(session, bounds.max_frame);
+    let mut codec = RecordCodec::new(session, bounds.max_frame, bounds.buckets.clone());
     let admit = codec
-        .seal_admit(bounds.handshake_timeout)
+        .seal_admit(bounds.handshake_timeout, &bounds.keystrokes)
         .expect("seal admit");
     if ws.send(Message::binary(admit)).await.is_err() {
         return;

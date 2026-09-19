@@ -23,9 +23,12 @@
 # Socket address the paired-phone server listens on. Absent = the server is
 # OFF and no socket is bound. Once this is declared, every key below except
 # `origins` is required, and a missing or invalid one stops the launch.
-# The link is PLAINTEXT: anyone on the network who sees the traffic can read
-# and type into the terminal. Prefer this machine's LAN address over 0.0.0.0;
-# with an unspecified address only `origins` entries are admitted.
+# Every record after the handshake is encrypted and authenticated (SECURITY.md,
+# "Phone link", says what that does and does not hide). At home and on shared
+# networks, prefer this machine's Tailscale 100.x address, so the port is not
+# on the LAN at all; away from home, Tailscale is required. Prefer an explicit
+# address over 0.0.0.0; with an unspecified address only `origins` entries are
+# admitted.
 bind = "192.168.1.20:4960"
 
 # Comma-separated exact origins admitted beside the bound address itself.
@@ -70,6 +73,47 @@ outbound_frames = 1024
 # Commands one phone app connection may have running at once. Past this, the
 # phone's next command waits until one finishes. At least 1.
 concurrent_calls = 16
+
+# Connections the desktop will hold mid-handshake at once, from every source
+# together. Each costs key-exchange work and a socket until it is admitted or
+# refused, so past this a new connection is refused at once (and logged)
+# rather than waited on. At least 1.
+pending_handshakes = 8
+
+# Handshakes one network address may start per `handshake_window_secs`. Past
+# this that address is refused (and logged) until its window ends; other
+# addresses are unaffected. At least 1.
+handshakes_per_source = 30
+
+# The window, in seconds, `handshakes_per_source` counts over. At least 1.
+handshake_window_secs = 60
+
+# Sizes, in bytes, every encrypted record is padded up to, strictly ascending.
+# An observer of the link then sees which size a message fit, never its exact
+# length. The phone learns these from the desktop when it connects. Each must
+# exceed 3 and none may exceed 65519; the largest must also fit the desktop's
+# admission record (47 bytes plus 2 per size). Fewer, larger sizes hide more
+# and cost more bandwidth. An array or one comma-separated string.
+record_buckets = [64, 256, 1024, 4096, 16384, 65519]
+
+# Keystroke-timing protection, after OpenSSH 9.5's ObscureKeystrokeTiming,
+# whose defaults these are (20 ms; chaff for 1024 to 3072 ms). While you type
+# on the phone it sends exactly one record every `keystroke_tick_ms`, a real
+# keystroke or a dummy, and keeps sending dummies for a random time between
+# the two chaff bounds after the last real one; while it does, this desktop
+# holds its output (the shell's echo) to the same tick. Added delay: under one
+# tick for a keystroke, plus one tick per keystroke queued ahead of it, and
+# under one tick for its echo. Cost: one `keystroke_record_bytes` record per
+# tick during typing and the tail (256 bytes every 20 ms is about 13 KB/s).
+# The phone learns these from the desktop when it connects. Each at least 1;
+# chaff min no greater than chaff max.
+keystroke_tick_ms = 20
+keystroke_chaff_min_ms = 1024
+keystroke_chaff_max_ms = 3072
+# The one size every paced record is padded to: one of `record_buckets`. A
+# phone message larger than this less 3 bytes (a paste) is sent at once,
+# unpaced. 256 holds a keystroke message with room to spare.
+keystroke_record_bytes = 256
 
 # Commands the paired phone app may run on this desktop: exact names, or
 # `prefix|*` for every command of one plugin (e.g. `plugin:event|*`). An array

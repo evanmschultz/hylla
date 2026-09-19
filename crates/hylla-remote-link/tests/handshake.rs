@@ -1,8 +1,8 @@
 //! Handshake acceptance: PAIR and RESUME against real snow, with every tamper that must fail.
 
 use hylla_remote_link::handshake::{
-    Initiator, LinkError, MAX_DEVICE_LABEL_BYTES, Mode, PAIR_PATTERN, PROLOGUE_TAG, PSK_LEN,
-    Responder, Session, StaticKeypair, WIRE_VERSION,
+    Initiator, LinkError, MAC1_LEN, MAX_DEVICE_LABEL_BYTES, Mode, PAIR_PATTERN, PROLOGUE_TAG,
+    PSK_LEN, Responder, Session, StaticKeypair, WIRE_VERSION, frame_hello,
 };
 
 const PATH: &[u8] = b"/term";
@@ -59,6 +59,17 @@ fn with_mode_byte(hello: &[u8], mode: u8) -> Vec<u8> {
     out
 }
 
+/// Noise message 1 alone, without the version, mode and mac1 framing.
+fn noise_of(hello: &[u8]) -> &[u8] {
+    &hello[2..hello.len() - MAC1_LEN]
+}
+
+/// Re-framed with a valid mac1 for `desktop`: what a sender who knows the desktop's public key
+/// can put on the wire, so Noise itself is what must refuse.
+fn reframed(hello: &[u8], mode: Mode, desktop: &StaticKeypair) -> Vec<u8> {
+    frame_hello(mode, desktop.public(), noise_of(hello)).expect("framed")
+}
+
 #[test]
 fn a_flipped_mode_byte_wrong_psk_or_foreign_desktop_key_fails_and_the_genuine_pair_agrees_on_the_handshake_hash()
  {
@@ -83,17 +94,36 @@ fn a_flipped_mode_byte_wrong_psk_or_foreign_desktop_key_fails_and_the_genuine_pa
     assert_eq!(desktop.device_label(), None);
     assert_agree(phone, desktop, &p);
 
-    // Flipped mode byte, both directions.
+    // Flipped mode byte, both directions: mac1 refuses the bare flip, and the prologue refuses
+    // a flip re-framed by someone who knows the desktop key.
     let (_, hello) = pair_hello(&p, "x");
     let flipped = with_mode_byte(&hello, Mode::Resume as u8);
     assert!(matches!(
         Responder::read_hello(&p.desktop, PATH, &flipped, Some(&PSK)),
+        Err(LinkError::Mac1Mismatch)
+    ));
+    assert!(matches!(
+        Responder::read_hello(
+            &p.desktop,
+            PATH,
+            &reframed(&hello, Mode::Resume, &p.desktop),
+            Some(&PSK)
+        ),
         Err(LinkError::Handshake(_))
     ));
     let (_, hello) = resume_hello(&p);
     let flipped = with_mode_byte(&hello, Mode::Pair as u8);
     assert!(matches!(
         Responder::read_hello(&p.desktop, PATH, &flipped, Some(&PSK)),
+        Err(LinkError::Mac1Mismatch)
+    ));
+    assert!(matches!(
+        Responder::read_hello(
+            &p.desktop,
+            PATH,
+            &reframed(&hello, Mode::Pair, &p.desktop),
+            Some(&PSK)
+        ),
         Err(LinkError::Handshake(_))
     ));
 
@@ -105,16 +135,35 @@ fn a_flipped_mode_byte_wrong_psk_or_foreign_desktop_key_fails_and_the_genuine_pa
         Err(LinkError::Handshake(_))
     ));
 
-    // The phone pinned a foreign desktop key: the real desktop cannot read it.
+    // The phone pinned a foreign desktop key: the real desktop cannot read it, at mac1 or,
+    // re-framed, at Noise.
     let foreign = StaticKeypair::generate().expect("foreign");
     let (_, hello) = Initiator::pair(&p.phone, foreign.public(), &PSK, "x", PATH).expect("hello");
     assert!(matches!(
         Responder::read_hello(&p.desktop, PATH, &hello, Some(&PSK)),
+        Err(LinkError::Mac1Mismatch)
+    ));
+    assert!(matches!(
+        Responder::read_hello(
+            &p.desktop,
+            PATH,
+            &reframed(&hello, Mode::Pair, &p.desktop),
+            Some(&PSK)
+        ),
         Err(LinkError::Handshake(_))
     ));
     let (_, hello) = Initiator::resume(&p.phone, foreign.public(), PATH).expect("hello");
     assert!(matches!(
         Responder::read_hello(&p.desktop, PATH, &hello, None),
+        Err(LinkError::Mac1Mismatch)
+    ));
+    assert!(matches!(
+        Responder::read_hello(
+            &p.desktop,
+            PATH,
+            &reframed(&hello, Mode::Resume, &p.desktop),
+            None
+        ),
         Err(LinkError::Handshake(_))
     ));
 
@@ -122,6 +171,15 @@ fn a_flipped_mode_byte_wrong_psk_or_foreign_desktop_key_fails_and_the_genuine_pa
     let (_, hello) = pair_hello(&p, "x");
     assert!(matches!(
         Responder::read_hello(&foreign, PATH, &hello, Some(&PSK)),
+        Err(LinkError::Mac1Mismatch)
+    ));
+    assert!(matches!(
+        Responder::read_hello(
+            &foreign,
+            PATH,
+            &reframed(&hello, Mode::Pair, &foreign),
+            Some(&PSK)
+        ),
         Err(LinkError::Handshake(_))
     ));
 
@@ -176,18 +234,31 @@ fn a_malformed_first_message_is_a_typed_refusal() {
         Responder::read_hello(&p.desktop, PATH, &hello[..1], None),
         Err(LinkError::Truncated)
     ));
-    let mut v1 = hello.clone();
-    v1[0] = 0x01;
-    assert!(matches!(
-        Responder::read_hello(&p.desktop, PATH, &v1, None),
-        Err(LinkError::UnsupportedVersion(0x01))
-    ));
+    for old in [0x01, 0x02] {
+        let mut stale = hello.clone();
+        stale[0] = old;
+        assert!(matches!(
+            Responder::read_hello(&p.desktop, PATH, &stale, None),
+            Err(LinkError::UnsupportedVersion(v)) if v == old
+        ));
+    }
     assert!(matches!(
         Responder::read_hello(&p.desktop, PATH, &with_mode_byte(&hello, 0x7f), None),
         Err(LinkError::UnknownMode(0x7f))
     ));
+    // Too short to carry any noise beside the mac1.
+    assert!(matches!(
+        Responder::read_hello(&p.desktop, PATH, &hello[..2 + MAC1_LEN], None),
+        Err(LinkError::Truncated)
+    ));
     assert!(matches!(
         Responder::read_hello(&p.desktop, PATH, &hello[..10], None),
+        Err(LinkError::Truncated)
+    ));
+    let short =
+        frame_hello(Mode::Resume, p.desktop.public(), &noise_of(&hello)[..8]).expect("framed");
+    assert!(matches!(
+        Responder::read_hello(&p.desktop, PATH, &short, None),
         Err(LinkError::Handshake(_))
     ));
     let (_, pair) = pair_hello(&p, "x");
@@ -243,8 +314,7 @@ fn a_resume_hello_carrying_a_payload_is_refused() {
     .expect("snow initiator");
     let mut buf = vec![0u8; 65535];
     let n = hs.write_message(b"smuggled", &mut buf).expect("write");
-    let mut hello = vec![WIRE_VERSION, Mode::Resume as u8];
-    hello.extend_from_slice(&buf[..n]);
+    let hello = frame_hello(Mode::Resume, p.desktop.public(), &buf[..n]).expect("framed");
     assert!(matches!(
         Responder::read_hello(&p.desktop, PATH, &hello, None),
         Err(LinkError::UnexpectedPayload)
@@ -264,7 +334,5 @@ fn crafted_pair_hello(p: &Parties, payload: &[u8]) -> Vec<u8> {
         .expect("snow initiator");
     let mut buf = vec![0u8; 65535];
     let n = hs.write_message(payload, &mut buf).expect("write");
-    let mut hello = vec![WIRE_VERSION, Mode::Pair as u8];
-    hello.extend_from_slice(&buf[..n]);
-    hello
+    frame_hello(Mode::Pair, p.desktop.public(), &buf[..n]).expect("framed")
 }

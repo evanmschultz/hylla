@@ -6,23 +6,29 @@ use std::time::Duration;
 
 use hylla_remote_link::client::{ClientError, PinnedDesktop, SealedClient};
 use hylla_remote_link::handshake::{Mode, PSK_LEN, StaticKeypair};
-use hylla_remote_link::record::{Inbound, LinkBounds};
+use hylla_remote_link::pacing::KeystrokePolicy;
+use hylla_remote_link::record::{Inbound, LinkBounds, RecordBuckets};
 use hylla_remote_link::test_responder::{InProcessDesktop, REJECT_CODE, REJECT_REASON};
 use tokio::net::TcpListener;
 
 const PATH: &str = "/term";
 /// Distinct from any bound the client could hold on its own, so a pass proves it read the
 /// desktop's declaration.
-const BOUNDS: LinkBounds = LinkBounds {
-    max_frame: 3 * 1024 * 1024 + 7,
-    handshake_timeout: Duration::from_millis(4321),
-};
+fn declared_bounds() -> LinkBounds {
+    let buckets = RecordBuckets::new(vec![61, 777, 40_009]).expect("buckets");
+    LinkBounds {
+        max_frame: 3 * 1024 * 1024 + 7,
+        handshake_timeout: Duration::from_millis(4321),
+        keystrokes: KeystrokePolicy::from_millis(3, 41, 97, 777, &buckets).expect("policy"),
+        buckets,
+    }
+}
 const PSK: [u8; PSK_LEN] = [0x5a; PSK_LEN];
 const DESKTOP_CLOSE_CODE: u16 = 4100;
 const DESKTOP_CLOSE_REASON: &str = "desktop ended the session";
 
 async fn desktop_with_offer() -> InProcessDesktop {
-    InProcessDesktop::start(PATH, BOUNDS, Some(PSK)).await
+    InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)).await
 }
 
 fn patterned(len: usize) -> Vec<u8> {
@@ -56,14 +62,14 @@ async fn the_client_pairs_then_resumes_against_an_in_process_responder() {
     assert_eq!(&seen.handshake_hash, client.session().handshake_hash());
     assert_eq!(client.session().remote_static(), desktop.public());
     // The bounds are the desktop's, carried sealed in ADMIT.
-    assert_eq!(client.bounds(), &BOUNDS);
+    assert_eq!(client.bounds(), &declared_bounds());
     let pinned = client.pinned();
     assert_eq!(
         pinned,
         PinnedDesktop {
             addr: desktop.addr(),
             public: *desktop.public(),
-            handshake_timeout: BOUNDS.handshake_timeout,
+            handshake_timeout: declared_bounds().handshake_timeout,
         }
     );
 
@@ -100,7 +106,7 @@ async fn the_client_pairs_then_resumes_against_an_in_process_responder() {
     let mut resumed = SealedClient::resume(&pinned, &phone, PATH)
         .await
         .expect("resume");
-    assert_eq!(resumed.bounds(), &BOUNDS);
+    assert_eq!(resumed.bounds(), &declared_bounds());
     let seen = desktop.next_admitted().await;
     assert_eq!(seen.mode, Mode::Resume);
     assert_eq!(&seen.phone, phone.public());

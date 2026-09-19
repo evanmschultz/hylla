@@ -96,6 +96,74 @@ Pre-1.0: only the latest release receives security fixes.
   re-evaluation trigger in `docs/MVP_DECISIONS_LOG.md`. Which of the workspace's current pins
   actually carry that record has not been audited — a named gap, not a claim.
 
+## Phone link
+
+The phone app reaches the desktop over one WebSocket port (`remote_terminal.bind`). After the
+handshake, every message is a Noise transport record: `Noise_IK_25519_ChaChaPoly_BLAKE2s` to resume,
+`Noise_IKpsk1_…` to pair with the one-time secret in the pairing QR code or link
+(`crates/hylla-remote-link`). The Noise library is `snow`, pinned exactly. Its README says it is
+unaudited; the primitives it calls (RustCrypto, curve25519-dalek) are separately audited crates.
+
+**Threat model.** Someone on the same network, or a compromised Tailscale peer, who can see, time,
+drop, replay, reorder and inject packets, and open connections to the port. Out of scope: a
+compromised phone or desktop, someone holding the unlocked phone, and anyone who saw a pairing QR
+code or link before it was used or expired. Anyone who saw it can pair in your place.
+
+**What it protects, and the test that locks each property:**
+
+| Property | Test |
+|---|---|
+| Both ends prove their keys; a wrong key, wrong pairing secret or flipped mode fails | `a_flipped_mode_byte_wrong_psk_or_foreign_desktop_key_fails_and_the_genuine_pair_agrees_on_the_handshake_hash` |
+| A replayed first handshake message cannot complete admission | `a_replayed_message_1_cannot_produce_a_valid_confirm` |
+| A replayed, reordered, truncated or bit-flipped record ends the link | `a_4_mib_frame_round_trips_in_fragments_and_a_replayed_reordered_or_bit_flipped_record_is_refused` |
+| Our handshake interoperates with an independent Noise implementation and derives the same handshake hash | `our_pair_and_resume_handshakes_interoperate_with_noise_protocol_and_derive_the_same_handshake_hash` |
+| Hostile handshake and record bytes are refused with an error, never a panic | `responder_hello_corpus_replays_without_panic` |
+| A hello without a MAC keyed by the desktop's public key is dropped before any Diffie-Hellman | `a_hello_with_a_wrong_mac1_is_closed_before_any_dh_and_a_correct_one_proceeds` |
+| Unfinished handshakes and per-address handshake rate are capped at declared limits | `the_n_plus_first_pending_handshake_is_refused_until_one_ends`, `a_source_past_its_declared_handshake_rate_is_refused_until_its_window_passes`, `the_n_plus_first_concurrent_unadmitted_handshake_is_refused_and_logged` |
+| Every record is padded to a declared size bucket; nonzero padding is refused | `every_sealed_record_length_is_a_declared_bucket_and_nonzero_padding_is_refused` |
+| While you type, the phone sends one fixed-size record per declared tick, real or dummy, and dummies for a random tail after the last key, so the typing rhythm does not reach the network | `while_typing_the_phone_emits_one_bucketed_record_per_tick_regardless_of_keystroke_timing` |
+| While you type, the desktop's output, including the shell's echo, leaves only on that tick | `during_an_input_burst_desktop_output_records_leave_only_on_tick_boundaries` |
+
+Keystroke pacing follows OpenSSH 9.5's `ObscureKeystrokeTiming` ("sending interactive traffic at
+fixed intervals (default: every 20ms) … fake "chaff" keystrokes for a random interval after the
+last real keystroke", openssh.com/txt/release-9.5). The example settings use its defaults: 20 ms,
+and a tail of 1024 to 3072 ms (`readconf.h`). The attack it answers is Song, Wagner and Tian,
+"Timing Analysis of Keystrokes and Timing Attacks on SSH" (USENIX Security 2001). Every interval
+and size is a desktop setting, carried to the phone sealed; none is compiled in, and a missing one
+stops the server from starting.
+
+**Added latency.** A keystroke waits under one tick, plus one tick for each keystroke queued ahead
+of it. Its echo waits under one more tick. At 20 ms that is under 40 ms per round trip for steady
+typing. A phone message too big for one paced record (a paste) is sent at once, without pacing.
+
+**What it does not protect:**
+
+- **Sizes, after bucketing.** An observer sees which bucket each record fits, how many records
+  there are, and the total volume. Pastes, bulk output and file transfers are visible at bucket
+  granularity.
+- **Timing, after chaff.** An observer sees that typing happened, when it started, and roughly when
+  it stopped (the last key plus a random 1 to 3 s). A paste is sent unpaced, so its timing is
+  visible. The desktop sends no dummy records: during typing it holds output to the tick but sends
+  nothing on a tick with no output. **Which ticks carry an echo is therefore visible, so the gaps
+  between keystrokes can still be read from the echo, rounded to the tick (20 ms).** Only sub-tick
+  timing is hidden on that side. Closing this needs the desktop to send a dummy record on every
+  empty tick during typing, which is not built.
+- **Denial of service on the LAN is reduced, not removed.** The pre-handshake MAC and the declared
+  caps stop unauthenticated connections from making the desktop do key-exchange work, and bound how
+  many can wait. Anyone on the network can still open connections up to those caps, use up one
+  address's handshake allowance, or drop and reset your packets. Binding to a Tailscale address
+  (below) removes the port from the LAN.
+- **The library is unaudited.** The differential and hostile-input tests narrow that risk. They do
+  not replace an audit.
+
+**Network: use Tailscale under the link, not instead of it.** A direct LAN connection works and is
+encrypted end to end by the link itself. **At home and on shared networks, we recommend setting
+`remote_terminal.bind` to this machine's Tailscale address** (Tailscale assigns addresses from
+`100.64.0.0/10`). The port then is not on the LAN, and only devices on your tailnet can reach it.
+**To use the phone away from home, Tailscale is required.** Never forward the port on your router.
+Our encryption stays on top of Tailscale's, so a compromised tailnet peer still cannot read or
+inject anything.
+
 ## What we can't promise
 
 Hylla orchestrates agents that run with **your** permissions through **your** harnesses and API

@@ -353,7 +353,8 @@ mod tests {
     use std::sync::{mpsc, Arc};
 
     use hylla_remote_link::handshake::{fingerprint, Mode, PSK_LEN};
-    use hylla_remote_link::record::{Inbound, LinkBounds};
+    use hylla_remote_link::pacing::KeystrokePolicy;
+    use hylla_remote_link::record::{Inbound, LinkBounds, RecordBuckets};
     use hylla_remote_link::test_responder::InProcessDesktop;
     use serde_json::{json, Value};
     use tauri::async_runtime::block_on;
@@ -369,10 +370,15 @@ mod tests {
 
     const PATH: &str = "/ws";
     /// Values no phone would pick on its own: a pass proves they came from the desktop.
-    const BOUNDS: LinkBounds = LinkBounds {
-        max_frame: 2 * 1024 * 1024 + 3,
-        handshake_timeout: Duration::from_millis(3217),
-    };
+    fn declared_bounds() -> LinkBounds {
+        let buckets = RecordBuckets::new(vec![53, 999, 30_011]).expect("buckets");
+        LinkBounds {
+            max_frame: 2 * 1024 * 1024 + 3,
+            handshake_timeout: Duration::from_millis(3217),
+            keystrokes: KeystrokePolicy::from_millis(3, 13, 31, 999, &buckets).expect("pacing"),
+            buckets,
+        }
+    }
     const PSK: [u8; PSK_LEN] = [0x42; PSK_LEN];
     const CHANNEL_ID: u32 = 7;
     const WAIT: Duration = Duration::from_secs(5);
@@ -416,7 +422,7 @@ mod tests {
         let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .expect("webview");
-        let desktop = block_on(InProcessDesktop::start(PATH, BOUNDS, Some(PSK)));
+        let desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
         desktop.state().refuse_admission = true;
         let link = desktop.link(*desktop.public(), PSK).to_link_string();
 
@@ -454,7 +460,7 @@ mod tests {
         let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .expect("webview");
-        let mut desktop = block_on(InProcessDesktop::start(PATH, BOUNDS, Some(PSK)));
+        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
         let whole = desktop.link(*desktop.public(), PSK).to_link_string();
         let (without_h, _) = whole.rsplit_once("&h=").expect("the link carries h");
 
@@ -517,7 +523,7 @@ mod tests {
         let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .expect("webview");
-        let mut desktop = block_on(InProcessDesktop::start(PATH, BOUNDS, Some(PSK)));
+        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
         let expected = json!({
             "host": desktop.addr().to_string(),
             "fingerprint": fingerprint(desktop.public()).expect("fingerprint"),
@@ -544,7 +550,7 @@ mod tests {
         assert_eq!(json_of(status), expected);
         // The pin holds the handshake bound the desktop declared, not one the phone chose.
         let pin = decode_pin(&store.get(PIN_ACCOUNT).expect("pin")).expect("pin decodes");
-        assert_eq!(pin.handshake_timeout, BOUNDS.handshake_timeout);
+        assert_eq!(pin.handshake_timeout, declared_bounds().handshake_timeout);
 
         // RESUME against the pin; the desktop's frame arrives on the channel as raw bytes.
         invoke(
