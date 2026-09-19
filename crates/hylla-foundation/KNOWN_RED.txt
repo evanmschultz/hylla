@@ -12,7 +12,6 @@ embedding::function_node_holds_content_and_summary_vectors_independently | U15 |
 embedding::embedding_rule_traceable_to_language_declaration | U16 | the ingest report names no per-language embedding-rule declaration
 embedding::function_unit_has_content_and_summary_vectors | U17 | summaries are not embedded on submit; no facet column
 embedding::container_has_summary_vector_only | U17 | containers hold a content vector; no facet column to tell summary from content
-errors::ingest_refuses_when_server_never_ready | U7 | ingest succeeds with a declared server that never answers; no LSP session exists
 gdd::ni_gdd_root_relative | U4g (Q8) | the GDD edit result path and every node id/locator after the edit carry the absolute checkout root
 gdd::gdd_edit_to_callee_marks_callers_stale | U14g | a GDD edit to callee `area_sum` leaves caller `total_area` and its container summarised; no artifact node exists
 levels::level_zero_is_function_with_no_internal_deps | U11 | levels are nesting depth; stdlib-only and fixture-calling Go functions are all level 1

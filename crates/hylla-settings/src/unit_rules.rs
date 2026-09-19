@@ -338,8 +338,8 @@ impl SettingsDb {
         Ok(kinds + languages)
     }
 
-    /// Seeds every shipped declaration ingest and enrichment read — unit rules
-    /// and language-server declarations — writing only keys never seeded
+    /// Seeds every shipped declaration ingest and enrichment read — unit rules,
+    /// language-server declarations and their session bounds — writing only keys never seeded
     /// before, so removals and edits survive. One entry point so
     /// no startup path can seed one half and forget the other. Returns the
     /// count inserted.
@@ -347,7 +347,9 @@ impl SettingsDb {
     /// # Errors
     /// Either seed's failure; the first one stops the call.
     pub async fn seed_default_ingest_declarations(&self) -> Result<usize, SettingsError> {
-        Ok(self.seed_default_unit_rules().await? + self.seed_default_lsp_servers().await?)
+        Ok(self.seed_default_unit_rules().await?
+            + self.seed_default_lsp_servers().await?
+            + self.seed_default_lsp_session_bounds().await?)
     }
 }
 
