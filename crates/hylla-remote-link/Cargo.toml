@@ -1,0 +1,21 @@
+# hylla-remote-link — the encrypted, authenticated phone-desktop link: Noise handshake,
+# sealed record codec and pairing-link format, shared by the desktop and the phone shell.
+[package]
+name = "hylla-remote-link"
+description = "Encrypted, mutually authenticated phone-desktop link (Noise) for Hylla"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+# WHY exact: an unaudited crypto library (its README says so) is pinned exactly so no
+# resolver update changes the handshake under us; bump only by a reviewed change.
+# RUSTSEC-2024-0011 affects < 0.9.5 only. See docs/MVP_DECISIONS_LOG.md DL-349.
+snow = "=0.10.0"
+thiserror = { workspace = true }
+
+[lints]
+workspace = true
