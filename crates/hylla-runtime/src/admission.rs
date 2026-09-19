@@ -2,7 +2,8 @@
 //!
 //! [`capability_hash`] is the ONE digest mint and admit share. [`mint_root_admission`] builds a
 //! [`MintedCapability`] with no store and no clock; [`mint_and_record_root`] persists the lineage
-//! row first, so a live capability is always attributable.
+//! row first, so a live capability is always attributable. [`mint_resume_child`] mints the CHILD a
+//! developer's resume is attributed to, descending from the run's own admission.
 //!
 //! NOT BUILT HERE, and nothing on this path substitutes for it: the pre-run authority gate —
 //! declared-policy load, trust check, refusal when a declared guarantee is unenforceable on the
@@ -181,6 +182,10 @@ pub enum AdmissionError {
         /// guarantee: `String::leak` hands back `&'static str`, so the bound forbids nothing.
         column: &'static str,
     },
+    /// A child admission would sit one past the largest depth `i64` represents. Stored depth has
+    /// no declared ceiling, so this is the representation's limit, not a policy.
+    #[error("the parent admission is at the largest representable depth")]
+    DepthExhausted,
     /// Reading `audit.db` failed — a lookup that never ran is not evidence of non-admission.
     #[error(transparent)]
     Audit(#[from] AuditError),
@@ -266,24 +271,8 @@ pub async fn admit(
                 // EQUALITY, both directions. `<=` or `>=` here silently grants a range.
                 Err(AdmissionError::ScopeMismatch { column: "snapshot" })
             } else {
-                let decoded = serde_json::from_str::<Vec<String>>(&record.definition_ancestry);
-                match decoded {
-                    // The decode error is DROPPED, not forwarded: its `Display` carries the
-                    // offending value out of the column.
-                    Err(_) => Err(AdmissionError::AncestryNotDecodable {
-                        column: "definition_ancestry",
-                    }),
-                    Ok(ancestry)
-                        if ancestry
-                            .iter()
-                            .any(|granted| granted == requested_definition_id) =>
-                    {
-                        Ok(record)
-                    }
-                    Ok(_) => Err(AdmissionError::DefinitionNotInAncestry {
-                        requested_definition_id: requested_definition_id.to_string(),
-                    }),
-                }
+                check_ancestry(&record, requested_definition_id)?;
+                Ok(record)
             }
         }
         AdmissionLineage::Absent => Err(AdmissionError::NotAdmitted),
@@ -293,11 +282,89 @@ pub async fn admit(
     }
 }
 
+/// The admission's ancestry, decoded; the decode error is DROPPED, not forwarded, because its
+/// `Display` carries the offending value out of the column.
+fn decoded_ancestry(record: &AdmissionRecord) -> Result<Vec<String>, AdmissionError> {
+    serde_json::from_str::<Vec<String>>(&record.definition_ancestry).map_err(|_| {
+        AdmissionError::AncestryNotDecodable {
+            column: "definition_ancestry",
+        }
+    })
+}
+
+/// Whether `record`'s ancestry grants `requested_definition_id` — the WHAT axis of [`admit`],
+/// decided over DECODED elements so a granted id that merely contains the request grants nothing.
+///
+/// # Errors
+/// [`AdmissionError::AncestryNotDecodable`] or [`AdmissionError::DefinitionNotInAncestry`].
+pub fn check_ancestry(
+    record: &AdmissionRecord,
+    requested_definition_id: &str,
+) -> Result<(), AdmissionError> {
+    if decoded_ancestry(record)?
+        .iter()
+        .any(|granted| granted == requested_definition_id)
+    {
+        Ok(())
+    } else {
+        Err(AdmissionError::DefinitionNotInAncestry {
+            requested_definition_id: requested_definition_id.to_string(),
+        })
+    }
+}
+
+/// Mint a CHILD admission descending from `parent`: the developer's resume of a suspended run,
+/// which holds no capability of its own and so must not borrow the root's.
+///
+/// PURE, like [`mint_root_admission`]. The child inherits the parent's scope verbatim — a resume
+/// continues a run and never moves it — and its ancestry is the parent's plus `definition_id`, one
+/// append per admission. `parent_agent_run_id` stays `None`: the trigger was the developer, not an
+/// audited agent run, and naming one would fabricate a join.
+///
+/// Refuses a `definition_id` the parent never granted, so a child cannot widen what its lineage
+/// may run.
+///
+/// # Errors
+/// [`AdmissionError::AncestryNotDecodable`] or [`AdmissionError::DefinitionNotInAncestry`] over
+/// the parent's ancestry; [`AdmissionError::DepthExhausted`] when the parent sits at the largest
+/// representable depth.
+pub fn mint_resume_child(
+    parent: &AdmissionRecord,
+    definition_id: &str,
+    created_ms: i64,
+) -> Result<MintedCapability, AdmissionError> {
+    check_ancestry(parent, definition_id)?;
+    let mut ancestry = decoded_ancestry(parent)?;
+    ancestry.push(definition_id.to_owned());
+    let depth = parent
+        .depth
+        .checked_add(1)
+        .ok_or(AdmissionError::DepthExhausted)?;
+    let token = Uuid::new_v4().to_string();
+    Ok(MintedCapability {
+        record: AdmissionRecord {
+            workflow_run_id: format!("{}:resume:{}", parent.workflow_run_id, Uuid::new_v4()),
+            root_workflow_run_id: parent.root_workflow_run_id.clone(),
+            parent_workflow_run_id: Some(parent.workflow_run_id.clone()),
+            parent_agent_run_id: None,
+            depth,
+            definition_ancestry: serde_json::to_string(&ancestry)
+                .expect("a Vec<String> is always representable as JSON"),
+            capability_hash: capability_hash(token.as_bytes()),
+            created_ms,
+            artifact_id: parent.artifact_id.clone(),
+            branch: parent.branch.clone(),
+            snapshot: parent.snapshot,
+        },
+        token,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         AdmissionError, MintedCapability, admit, capability_hash, mint_and_record_root,
-        mint_root_admission,
+        mint_resume_child, mint_root_admission,
     };
     use hylla_audit::{AdmissionLineage, AdmissionRecord, AuditDb};
     use tempfile::TempDir;
@@ -1790,5 +1857,60 @@ mod tests {
         assert_ne!(first.token, "wf-run-4");
         assert_ne!(first.token, second.token);
         assert_ne!(first.record.capability_hash, second.record.capability_hash);
+    }
+
+    /// A child descends one level from its parent over the parent's exact scope, appends the
+    /// resumed definition to the ancestry, and binds a token of its own.
+    #[test]
+    fn mint_resume_child_descends_one_level_over_the_parents_scope() {
+        let root = mint_root_admission("wf-run-5", "def-a", "art", "main", 9, 0).record;
+        let child = mint_resume_child(&root, "def-a", 5).expect("granted definition");
+        assert_eq!(child.record.root_workflow_run_id, "wf-run-5");
+        assert_eq!(
+            child.record.parent_workflow_run_id.as_deref(),
+            Some("wf-run-5")
+        );
+        assert_eq!(child.record.parent_agent_run_id, None);
+        assert_eq!(child.record.depth, 1);
+        assert_eq!(child.record.definition_ancestry, r#"["def-a","def-a"]"#);
+        assert_eq!(
+            (
+                child.record.artifact_id.as_str(),
+                child.record.branch.as_str(),
+                child.record.snapshot
+            ),
+            ("art", "main", 9)
+        );
+        assert_eq!(child.record.created_ms, 5);
+        assert_ne!(child.record.workflow_run_id, "wf-run-5");
+        assert_eq!(
+            child.record.capability_hash,
+            capability_hash(child.token.as_bytes())
+        );
+        assert_ne!(child.record.capability_hash, root.capability_hash);
+    }
+
+    /// A child cannot widen what its lineage may run.
+    #[test]
+    fn mint_resume_child_refuses_a_definition_the_parent_never_granted() {
+        let root = mint_root_admission("wf-run-6", "def-a", "art", "main", 9, 0).record;
+        match mint_resume_child(&root, "def-b", 5) {
+            Err(AdmissionError::DefinitionNotInAncestry {
+                requested_definition_id,
+            }) => assert_eq!(requested_definition_id, "def-b"),
+            other => panic!("got {:?}", other.map(|m| m.record)),
+        }
+    }
+
+    /// Stored depth declares no ceiling; the representation's own limit is a typed refusal,
+    /// never a wrap to a negative depth.
+    #[test]
+    fn mint_resume_child_refuses_past_the_largest_depth() {
+        let mut root = mint_root_admission("wf-run-7", "def-a", "art", "main", 9, 0).record;
+        root.depth = i64::MAX;
+        assert!(matches!(
+            mint_resume_child(&root, "def-a", 5),
+            Err(AdmissionError::DepthExhausted)
+        ));
     }
 }

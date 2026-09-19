@@ -77,6 +77,18 @@ pub struct GateOpen {
     pub waiting_event: String,
 }
 
+/// What a run was driven with, pinned so a resume of any of its gates can refuse
+/// anything else: a different seed re-keys every conditional's cache, and a
+/// changed definition runs steps nobody suspended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayBinding {
+    /// The run's replay seed.
+    pub hook_seed: u64,
+    /// SHA-256 hex of the exact definition the run executed. Opaque here: this
+    /// crate cannot see the definition type, so the caller owns the digest.
+    pub definition_hash: String,
+}
+
 /// One `workflow_gates` row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GateRow {
@@ -94,6 +106,15 @@ pub struct GateRow {
 
 const COLUMNS: &str = "run_id, step_key, workflow_id, recipient, timeout_ms, deadline_ms, \
                        on_expiry, waiting_event, status, answer, settled_event, uuid";
+
+/// SQLite INTEGER is signed; the seed round-trips bit-for-bit through the cast.
+fn seed_to_sql(seed: u64) -> i64 {
+    seed as i64
+}
+
+fn seed_from_sql(stored: i64) -> u64 {
+    stored as u64
+}
 
 impl SettingsDb {
     /// Records a newly suspended gate in state `waiting`.
@@ -225,6 +246,68 @@ impl SettingsDb {
         )
         .await
     }
+
+    /// Records `binding` as the replay binding of `run_id`, once. Every gate the
+    /// run opens afterwards carries it.
+    ///
+    /// Write-once: a run already bound keeps its binding, and the binding ON
+    /// RECORD is returned, so the caller compares and refuses a re-key rather
+    /// than this store silently keeping either side.
+    ///
+    /// # Errors
+    /// Driver failures, including a blank `run_id` or `definition_hash` refused
+    /// by the column CHECKs.
+    pub async fn run_replay_bind(
+        &self,
+        run_id: &str,
+        binding: &ReplayBinding,
+    ) -> Result<ReplayBinding, SettingsError> {
+        let params = vec![
+            Value::Text(run_id.to_string()),
+            Value::Integer(seed_to_sql(binding.hook_seed)),
+            Value::Text(binding.definition_hash.clone()),
+        ];
+        execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "INSERT INTO workflow_run_replay (run_id, hook_seed, definition_hash) \
+                     VALUES (?1, ?2, ?3) ON CONFLICT(run_id) DO NOTHING",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
+        self.run_replay_get(run_id).await?.ok_or_else(|| {
+            SettingsError::CorruptRow(format!(
+                "workflow_run_replay row for run {run_id:?} vanished after its write"
+            ))
+        })
+    }
+
+    /// The replay binding of `run_id`; miss = `Ok(None)`.
+    ///
+    /// # Errors
+    /// Driver failures.
+    pub async fn run_replay_get(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<ReplayBinding>, SettingsError> {
+        let mut rows = self
+            .conn()
+            .query(
+                "SELECT hook_seed, definition_hash FROM workflow_run_replay WHERE run_id = ?1",
+                [Value::Text(run_id.to_string())],
+            )
+            .await?;
+        match rows.next().await? {
+            Some(row) => Ok(Some(ReplayBinding {
+                hook_seed: seed_from_sql(row.get(0)?),
+                definition_hash: row.get(1)?,
+            })),
+            None => Ok(None),
+        }
+    }
 }
 
 fn row_to_gate(row: &Row) -> Result<GateRow, SettingsError> {
@@ -329,6 +412,54 @@ mod tests {
                 .items
                 .is_empty()
         );
+    }
+
+    /// A binding survives reopening the file bit-for-bit across the full `u64`
+    /// seed range, and an unbound run reads back as none.
+    #[tokio::test]
+    async fn a_replay_binding_survives_reopen_bit_for_bit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let binding = ReplayBinding {
+            hook_seed: u64::MAX - 6,
+            definition_hash: "ab".repeat(32),
+        };
+        {
+            let db = SettingsDb::open(&path).await.expect("open");
+            assert_eq!(
+                db.run_replay_bind("r", &binding).await.expect("bind"),
+                binding
+            );
+        }
+        let db = SettingsDb::open(&path).await.expect("reopen");
+        assert_eq!(db.run_replay_get("r").await.expect("get"), Some(binding));
+        assert_eq!(
+            db.run_replay_get("never-bound").await.expect("get"),
+            None,
+            "no binding is invented"
+        );
+    }
+
+    /// A second bind never re-keys the run: the binding on record comes back.
+    #[tokio::test]
+    async fn a_replay_binding_is_write_once() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let first = ReplayBinding {
+            hook_seed: 7,
+            definition_hash: "a".repeat(64),
+        };
+        let second = ReplayBinding {
+            hook_seed: 8,
+            definition_hash: "b".repeat(64),
+        };
+        db.run_replay_bind("r", &first).await.expect("first bind");
+        assert_eq!(
+            db.run_replay_bind("r", &second).await.expect("second bind"),
+            first
+        );
+        assert_eq!(db.run_replay_get("r").await.expect("get"), Some(first));
+        assert_eq!(db.run_replay_get("other").await.expect("get"), None);
     }
 
     /// Re-opening a gate is refused, and a waiting event absent from the log

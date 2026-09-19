@@ -51,7 +51,7 @@ mod workflow;
 pub use composite::CompositeRow;
 pub use error::SettingsError;
 pub use event_log::EventRow;
-pub use gate::{GateOpen, GateRow, GateStatus};
+pub use gate::{GateOpen, GateRow, GateStatus, ReplayBinding};
 pub use granularity::{GranularityError, NodeTypeGranularity};
 pub use harness::{ApiAuthMode, HarnessProfile, OutputMode};
 pub use lsp::LspServer;
@@ -168,7 +168,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 20);
+        assert_eq!(v, 21);
 
         for table in [
             "settings",
@@ -187,6 +187,7 @@ mod tests {
             "workflow_board_columns",
             "workflow_event_names",
             "workflow_gates",
+            "workflow_run_replay",
         ] {
             let mut rows = db
                 .conn()

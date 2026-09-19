@@ -71,7 +71,7 @@ pub mod run {
     use hylla_config::providers::{EnvVarName, resolve_secret_from_env};
     use hylla_config::{Cascade, DataDirs};
     use hylla_harness::{AuthMode, HarnessProfile, SpawnEngine, WorkflowAgentSpawner};
-    use hylla_settings::SettingsDb;
+    use hylla_settings::{GateStatus, ReplayBinding, SettingsDb};
     use hylla_work::Author;
     use hylla_workflow::engine::RunAdmission;
     use hylla_workflow::{
@@ -80,7 +80,7 @@ pub mod run {
     };
 
     use crate::RuntimeError;
-    use crate::admission::{AdmissionError, admit};
+    use crate::admission::{AdmissionError, admit, check_ancestry, mint_resume_child};
     use crate::routes::{RouteInputs, lower_route};
     use crate::step::{RenderedPrompts, StepSpawner, declared_routes, resolve_step_credentials};
     use crate::work_projection::{ProjectionError, WorkProjection};
@@ -169,6 +169,10 @@ pub mod run {
         definition: WorkflowDefinition,
         /// The lineage the capability resolved to. Its scope IS the run's scope.
         record: AdmissionRecord,
+        /// The run this admission drives. The record's own id for a root admission; the PARENT's
+        /// for a resume child, whose row needs an id of its own while the run it continues keeps
+        /// its identity.
+        run_id: String,
     }
 
     impl AdmittedRun {
@@ -181,6 +185,11 @@ pub mod run {
         pub fn definition(&self) -> &WorkflowDefinition {
             &self.definition
         }
+
+        /// The run this admission drives.
+        pub fn run_id(&self) -> &str {
+            &self.run_id
+        }
     }
 
     /// The proof `hylla-workflow` mints a [`RunSpec`] from. This impl is the seam DL-283 asks
@@ -191,7 +200,7 @@ pub mod run {
     /// capability was not minted for.
     impl RunAdmission for AdmittedRun {
         fn run_id(&self) -> &str {
-            &self.record.workflow_run_id
+            &self.run_id
         }
 
         fn definition(&self) -> &WorkflowDefinition {
@@ -229,7 +238,65 @@ pub mod run {
         snapshot: i64,
     ) -> Result<AdmittedRun, AdmissionError> {
         let record = admit(audit, token, &definition.id, artifact_id, branch, snapshot).await?;
-        Ok(AdmittedRun { definition, record })
+        Ok(AdmittedRun {
+            run_id: record.workflow_run_id.clone(),
+            definition,
+            record,
+        })
+    }
+
+    /// SHA-256 hex of `definition`'s canonical JSON — the exact definition a run executed, as
+    /// its replay binding pins it. Canonical so key order cannot move it; over the RESOLVED
+    /// definition so a changed composite moves it too.
+    pub fn definition_hash(definition: &WorkflowDefinition) -> String {
+        use sha2::{Digest, Sha256};
+        let value = serde_json::to_value(definition)
+            .expect("a workflow definition of strings, ints, maps and vecs always serializes");
+        Sha256::digest(hylla_workflow::canonical_json(&value).as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// Record `presented` as `run_id`'s replay binding unless one exists, and refuse when the
+    /// binding on record is not the presented one.
+    ///
+    /// # Errors
+    /// [`RuntimeError::DefinitionChanged`] or [`RuntimeError::SeedMismatch`] naming the run and
+    /// `gate`; [`RuntimeError::Settings`] when the store fails.
+    async fn bind_replay(
+        settings: &SettingsDb,
+        run_id: &str,
+        workflow_id: &str,
+        presented: &ReplayBinding,
+    ) -> Result<(), RuntimeError> {
+        let on_record = settings.run_replay_bind(run_id, presented).await?;
+        replay_matches(&on_record, presented, run_id, None, workflow_id)
+    }
+
+    /// Refuse a presented replay binding that differs from the one on record. The definition is
+    /// compared first: a changed definition is the wider divergence.
+    fn replay_matches(
+        on_record: &ReplayBinding,
+        presented: &ReplayBinding,
+        run_id: &str,
+        gate: Option<&str>,
+        workflow_id: &str,
+    ) -> Result<(), RuntimeError> {
+        if on_record.definition_hash != presented.definition_hash {
+            return Err(RuntimeError::DefinitionChanged {
+                run_id: run_id.to_owned(),
+                gate: gate.map(str::to_owned),
+                workflow_id: workflow_id.to_owned(),
+            });
+        }
+        if on_record.hook_seed != presented.hook_seed {
+            return Err(RuntimeError::SeedMismatch {
+                run_id: run_id.to_owned(),
+                gate: gate.map(str::to_owned),
+            });
+        }
+        Ok(())
     }
 
     /// Everything the SPAWNER needs — every field a caller-resolved DECLARATION, never a value
@@ -402,13 +469,28 @@ pub mod run {
     /// The durable evidence a run happened is the settings event log the emitter writes, not this
     /// return value.
     ///
+    /// The run's REPLAY BINDING — `hook_seed` and [`definition_hash`] — is recorded before
+    /// anything is driven, so every gate the run opens is resumable against it; a re-drive
+    /// presenting another seed or definition is refused, never allowed to re-key the run.
+    ///
     /// # Errors
-    /// [`RuntimeError::Engine`] when the run cannot be driven at all.
+    /// [`RuntimeError::SeedMismatch`] or [`RuntimeError::DefinitionChanged`] when the run is
+    /// already bound to another; [`RuntimeError::Engine`] when the run cannot be driven at all.
     pub async fn run_admitted(
         admitted: &AdmittedRun,
         composition: RunComposition,
         cancel: CancelToken,
     ) -> Result<RunReport, RuntimeError> {
+        bind_replay(
+            composition.emitter.settings(),
+            admitted.run_id(),
+            &admitted.definition().id,
+            &ReplayBinding {
+                hook_seed: composition.hook_seed,
+                definition_hash: definition_hash(admitted.definition()),
+            },
+        )
+        .await?;
         let engine = Engine::new(
             composition.spawner,
             StepCache::new(composition.step_cache_root),
@@ -437,7 +519,7 @@ pub mod run {
         mut projection: WorkProjection<S>,
         cancel: CancelToken,
     ) -> Result<(RunReport, WorkProjection<S>), RuntimeError> {
-        let driven = admitted.record().workflow_run_id.as_str();
+        let driven = admitted.run_id();
         if projection.run_id() != driven {
             return Err(ProjectionError::ForeignRun {
                 projection: projection.run_id().to_owned(),
@@ -478,7 +560,7 @@ pub mod run {
         definition: WorkflowDefinition,
     ) -> Result<AdmittedRun, AdmissionError> {
         let lineage = lineage_of_run(audit, token, run_id).await?;
-        admit_run(
+        let mut admitted = admit_run(
             audit,
             token,
             definition,
@@ -486,7 +568,44 @@ pub mod run {
             &lineage.branch,
             lineage.snapshot,
         )
-        .await
+        .await?;
+        run_id.clone_into(&mut admitted.run_id);
+        Ok(admitted)
+    }
+
+    /// Admit the DEVELOPER's resume of `parent`'s run, which presents no capability: mint a
+    /// CHILD admission descending from `parent`, record it in `audit.db` BEFORE it is spent, then
+    /// spend it through [`admit`] like any other — so the resume is attributable and passes the
+    /// one admission check.
+    ///
+    /// The child's token is used once, here, and dropped: nothing outside this call can present
+    /// it.
+    ///
+    /// # Errors
+    /// Whatever [`mint_resume_child`] or [`admit`] refuses; [`AdmissionError::Audit`] when the
+    /// child cannot be recorded.
+    async fn admit_developer_resume(
+        audit: &AuditDb,
+        parent: &AdmissionRecord,
+        definition: WorkflowDefinition,
+        created_ms: i64,
+    ) -> Result<AdmittedRun, AdmissionError> {
+        let child = mint_resume_child(parent, &definition.id, created_ms)?;
+        audit.record_admission(&child.record).await?;
+        let record = admit(
+            audit,
+            &child.token,
+            &definition.id,
+            &parent.artifact_id,
+            &parent.branch,
+            parent.snapshot,
+        )
+        .await?;
+        Ok(AdmittedRun {
+            definition,
+            record,
+            run_id: parent.workflow_run_id.clone(),
+        })
     }
 
     /// The lineage `token` binds, refused unless it is `run_id`'s. Read-only.
@@ -519,11 +638,14 @@ pub mod run {
     /// so the process that suspended the run need not be the one resuming it. Completed steps
     /// replay from the cache without a spawn.
     ///
+    /// Private: reached only through [`resume_run`], whose checks against the run's replay
+    /// binding a direct caller would skip.
+    ///
     /// # Errors
     /// [`RuntimeError::Engine`] carrying `GateNotWaiting`, `GateExpired` or
     /// `GateWorkflowMismatch` when the gate cannot take this answer — refused before the answer
     /// is recorded; otherwise as [`run_admitted_projected`].
-    pub async fn resume_admitted_projected<S: hylla_storage::Storage>(
+    async fn resume_admitted_projected<S: hylla_storage::Storage>(
         admitted: &AdmittedRun,
         composition: RunComposition,
         mut projection: WorkProjection<S>,
@@ -531,7 +653,7 @@ pub mod run {
         answer: serde_json::Value,
         cancel: CancelToken,
     ) -> Result<(RunReport, WorkProjection<S>), RuntimeError> {
-        let driven = admitted.record().workflow_run_id.as_str();
+        let driven = admitted.run_id();
         if projection.run_id() != driven {
             return Err(ProjectionError::ForeignRun {
                 projection: projection.run_id().to_owned(),
@@ -624,6 +746,13 @@ pub mod run {
         /// The presented capability does not authorize this run.
         #[error(transparent)]
         Admission(#[from] AdmissionError),
+        /// A developer resume named a run with no admission, so there is no lineage for its
+        /// child admission to descend from.
+        #[error("run {run_id:?} was never admitted")]
+        RunNotAdmitted {
+            /// The run that resolved to no admission.
+            run_id: String,
+        },
         /// No definition is declared under the id.
         #[error("no workflow declared under id {workflow_id:?}")]
         UnknownDefinition {
@@ -735,7 +864,7 @@ pub mod run {
             work,
             host.settings.clone(),
             host.author.clone(),
-            admitted.record().workflow_run_id.clone(),
+            admitted.run_id().to_owned(),
         );
         let emitter = host
             .emitter(bound(bounds.emitter_capacity.value, "emitter_capacity")?)
@@ -798,17 +927,15 @@ pub mod run {
         Ok(report)
     }
 
-    /// Answer the gate `gate` of the suspended run `run_id` and continue it to completion,
-    /// failure, or its next gate — the ONE resume path every answering surface shares.
+    /// Answer the gate `gate` of the suspended run `run_id` with a CAPABILITY minted for that
+    /// run — the orchestrator's resume. Shares every check and the drive with
+    /// [`resume_as_developer`] through [`resume_run`].
     ///
-    /// Authority is checked before `settings.db` is read. The definition is the one the gate
-    /// recorded when it opened, so a resume cannot switch the run onto another. `hook_seed` must
-    /// be the seed the run was started with: a different one re-keys every conditional's cache.
+    /// Authority is checked before `settings.db` is read. `hook_seed` must be the seed the run was
+    /// driven with: a different one re-keys every conditional's cache and is refused.
     ///
     /// # Errors
-    /// [`DeclaredRunError::Admission`] when the token does not bind this run;
-    /// [`DeclaredRunError::Runtime`] carrying `GateNotWaiting` (absent, answered, expired) or
-    /// `GateExpired` when the gate cannot take the answer; otherwise the refusal named.
+    /// As [`resume_run`]; [`DeclaredRunError::Admission`] when the token does not bind this run.
     pub async fn resume_declared(
         host: &DeclaredRunHost,
         token: &str,
@@ -817,16 +944,94 @@ pub mod run {
         answer: serde_json::Value,
         hook_seed: u64,
     ) -> Result<RunReport, DeclaredRunError> {
-        lineage_of_run(&host.audit, token, run_id).await?;
-        let row = host.settings.gate_get(run_id, gate).await?.ok_or_else(|| {
-            RuntimeError::from(hylla_workflow::EngineError::GateNotWaiting {
-                run_id: run_id.to_owned(),
-                step_key: gate.to_owned(),
-                state: "absent",
-            })
-        })?;
-        let definition = load_definition(&host.settings, &row.open.workflow_id).await?;
-        let admitted = admit_resume(&host.audit, token, run_id, definition).await?;
+        resume_run(
+            host,
+            run_id,
+            gate,
+            answer,
+            ResumeAuthority::Capability { token, hook_seed },
+        )
+        .await
+    }
+
+    /// Answer the gate `gate` of the suspended run `run_id` as the DEVELOPER, by run id alone: no
+    /// capability is presented. Shares every check and the drive with [`resume_declared`] through
+    /// [`resume_run`].
+    ///
+    /// The resume is attributed to a CHILD admission, recorded in `audit.db` with lineage to the
+    /// run's own admission, and minted only once every check below has passed — a refused resume
+    /// leaves no admission behind. The seed is the one the run was driven with, read off its
+    /// replay binding.
+    ///
+    /// # Errors
+    /// As [`resume_run`]; [`DeclaredRunError::RunNotAdmitted`] when the run has no admission.
+    pub async fn resume_as_developer(
+        host: &DeclaredRunHost,
+        run_id: &str,
+        gate: &str,
+        answer: serde_json::Value,
+    ) -> Result<RunReport, DeclaredRunError> {
+        resume_run(host, run_id, gate, answer, ResumeAuthority::Developer).await
+    }
+
+    /// Who is resuming, and what they present.
+    enum ResumeAuthority<'a> {
+        /// A capability minted for the run, and the seed the caller claims the run was driven
+        /// with.
+        Capability {
+            /// The presented bearer token.
+            token: &'a str,
+            /// The presented seed, checked against the binding on record.
+            hook_seed: u64,
+        },
+        /// The developer: no token, the run's own admission as the grant, the recorded seed.
+        Developer,
+    }
+
+    /// THE ONE RESUME PATH. Every check runs BEFORE admission, in this order: the grant (the
+    /// token's lineage, or the run's own admission), the gate row, its definition, the grant's
+    /// ancestry, the gate's state and deadline, the run's replay binding. Only then is the resume
+    /// admitted and driven.
+    ///
+    /// # Errors
+    /// [`DeclaredRunError::Admission`] for a token that does not bind this run or a gate naming a
+    /// workflow the grant never admitted; [`DeclaredRunError::UnknownDefinition`];
+    /// [`DeclaredRunError::Runtime`] carrying `GateNotWaiting` (absent, answered, expired),
+    /// `GateExpired`, [`RuntimeError::ReplayUnbound`], [`RuntimeError::DefinitionChanged`] or
+    /// [`RuntimeError::SeedMismatch`]; otherwise the refusal named.
+    async fn resume_run(
+        host: &DeclaredRunHost,
+        run_id: &str,
+        gate: &str,
+        answer: serde_json::Value,
+        authority: ResumeAuthority<'_>,
+    ) -> Result<RunReport, DeclaredRunError> {
+        let (grant, presented_seed) = match &authority {
+            ResumeAuthority::Capability { token, hook_seed } => (
+                lineage_of_run(&host.audit, token, run_id).await?,
+                Some(*hook_seed),
+            ),
+            ResumeAuthority::Developer => (
+                host.audit
+                    .admission_by_run_id(run_id)
+                    .await
+                    .map_err(AdmissionError::from)?
+                    .ok_or_else(|| DeclaredRunError::RunNotAdmitted {
+                        run_id: run_id.to_owned(),
+                    })?,
+                None,
+            ),
+        };
+        let (definition, hook_seed) =
+            resumable(&host.settings, &grant, run_id, gate, presented_seed).await?;
+        let admitted = match authority {
+            ResumeAuthority::Capability { token, .. } => {
+                admit_resume(&host.audit, token, run_id, definition).await?
+            }
+            ResumeAuthority::Developer => {
+                admit_developer_resume(&host.audit, &grant, definition, now_unix_ms()).await?
+            }
+        };
         let (composition, projection) = compose(host, &admitted, hook_seed).await?;
         let (report, _) = resume_admitted_projected(
             &admitted,
@@ -838,6 +1043,70 @@ pub mod run {
         )
         .await?;
         Ok(report)
+    }
+
+    /// Every pre-admission check of [`resume_run`] past the grant. Read-only, so a refusal costs
+    /// no durable state. Returns the gate's definition and the seed to drive with.
+    ///
+    /// The gate's state and deadline are checked here although the engine re-checks both at the
+    /// answer: a developer resume mints an admission, and a refusal must come before the mint.
+    async fn resumable(
+        settings: &SettingsDb,
+        grant: &AdmissionRecord,
+        run_id: &str,
+        gate: &str,
+        presented_seed: Option<u64>,
+    ) -> Result<(WorkflowDefinition, u64), DeclaredRunError> {
+        let not_waiting = |state| {
+            RuntimeError::from(hylla_workflow::EngineError::GateNotWaiting {
+                run_id: run_id.to_owned(),
+                step_key: gate.to_owned(),
+                state,
+            })
+        };
+        let row = settings
+            .gate_get(run_id, gate)
+            .await?
+            .ok_or_else(|| not_waiting("absent"))?;
+        let definition = load_definition(settings, &row.open.workflow_id).await?;
+        check_ancestry(grant, &definition.id)?;
+        match row.status {
+            GateStatus::Waiting => {}
+            GateStatus::Answered => return Err(not_waiting("answered").into()),
+            GateStatus::Expired => return Err(not_waiting("expired").into()),
+        }
+        if now_unix_ms() >= row.open.deadline_ms {
+            return Err(
+                RuntimeError::from(hylla_workflow::EngineError::GateExpired {
+                    run_id: run_id.to_owned(),
+                    step_key: gate.to_owned(),
+                    deadline_ms: row.open.deadline_ms,
+                })
+                .into(),
+            );
+        }
+        let on_record =
+            settings
+                .run_replay_get(run_id)
+                .await?
+                .ok_or_else(|| RuntimeError::ReplayUnbound {
+                    run_id: run_id.to_owned(),
+                    gate: gate.to_owned(),
+                })?;
+        let presented = ReplayBinding {
+            hook_seed: presented_seed.unwrap_or(on_record.hook_seed),
+            definition_hash: definition_hash(&definition),
+        };
+        replay_matches(&on_record, &presented, run_id, Some(gate), &definition.id)?;
+        Ok((definition, presented.hook_seed))
+    }
+
+    /// Wall-clock Unix milliseconds — the clock gate deadlines and admission rows are stated in.
+    fn now_unix_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+            .unwrap_or(0)
     }
 
     #[cfg(test)]
@@ -1120,6 +1389,40 @@ pub enum RuntimeError {
         #[source]
         source: url::ParseError,
     },
+    /// A drive or resume presented a `hook_seed` other than the one the run was driven with.
+    /// Refused, never re-keyed: another seed re-keys every conditional's cache, and the run would
+    /// silently diverge from the one it claims to continue. Names the run and, on a resume, the
+    /// gate; neither seed is rendered.
+    #[error("run {run_id:?}{}: hook_seed is not the seed the run was driven with", gate_suffix(.gate))]
+    SeedMismatch {
+        /// The run.
+        run_id: String,
+        /// The gate being answered; `None` for a re-drive.
+        gate: Option<String>,
+    },
+    /// The definition declared under the run's workflow id is no longer the exact definition the
+    /// run executed. Refused: continuing would run steps nobody suspended.
+    #[error(
+        "run {run_id:?}{}: workflow {workflow_id:?} changed since the run was driven",
+        gate_suffix(.gate)
+    )]
+    DefinitionChanged {
+        /// The run.
+        run_id: String,
+        /// The gate being answered; `None` for a re-drive.
+        gate: Option<String>,
+        /// The workflow id whose declaration changed.
+        workflow_id: String,
+    },
+    /// The run carries no replay binding, so nothing can show a resume continues it rather than
+    /// re-keying it. Refused rather than trusted.
+    #[error("run {run_id:?} gate {gate:?}: no replay binding is recorded for the run")]
+    ReplayUnbound {
+        /// The run.
+        run_id: String,
+        /// The gate being answered.
+        gate: String,
+    },
     /// Probing a declared upstream for its live tool definitions failed. Carries the declared
     /// PROGRAM only — never `env`, whose values are secrets (DL-164) — plus the typed stage that
     /// broke, so an operator sees whether the server was missing, silent, or malformed.
@@ -1132,6 +1435,13 @@ pub enum RuntimeError {
         #[source]
         fault: crate::upstream::UpstreamProbeFault,
     },
+}
+
+/// ` gate "<key>"` when a gate is named, nothing otherwise.
+fn gate_suffix(gate: &Option<String>) -> String {
+    gate.as_ref()
+        .map(|gate| format!(" gate {gate:?}"))
+        .unwrap_or_default()
 }
 
 impl From<crate::work_projection::ProjectionError> for RuntimeError {

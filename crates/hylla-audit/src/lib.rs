@@ -872,28 +872,13 @@ impl AuditDb {
         let conn = self.acquire().await?;
         let mut rows = conn
             .query(
-                "SELECT workflow_run_id, root_workflow_run_id, parent_workflow_run_id, \
-                 parent_agent_run_id, depth, definition_ancestry, capability_hash, created_ms, \
-                 artifact_id, branch, snapshot \
-                 FROM workflow_admissions WHERE capability_hash = ?1 ORDER BY workflow_run_id",
+                &format!("{ADMISSION_SELECT} WHERE capability_hash = ?1 ORDER BY workflow_run_id"),
                 [text(capability_hash)],
             )
             .await?;
         let mut found = Vec::new();
         while let Some(row) = rows.next().await? {
-            found.push(AdmissionRecord {
-                workflow_run_id: row.get(0)?,
-                root_workflow_run_id: row.get(1)?,
-                parent_workflow_run_id: row.get::<Option<String>>(2)?,
-                parent_agent_run_id: row.get::<Option<String>>(3)?,
-                depth: row.get(4)?,
-                definition_ancestry: row.get(5)?,
-                capability_hash: row.get(6)?,
-                created_ms: row.get(7)?,
-                artifact_id: row.get(8)?,
-                branch: row.get(9)?,
-                snapshot: row.get(10)?,
-            });
+            found.push(admission_from_row(&row)?);
         }
         if found.len() > 1 {
             return Ok(AdmissionLineage::Ambiguous {
@@ -904,6 +889,56 @@ impl AuditDb {
             Some(record) => AdmissionLineage::Unique(record),
             None => AdmissionLineage::Absent,
         })
+    }
+
+    /// The admission recorded for `workflow_run_id` — the parent a CHILD admission
+    /// descends from, found by the run's own identity when no capability is
+    /// presented. Miss = `Ok(None)`; the primary key makes MANY unrepresentable.
+    ///
+    /// # Errors
+    /// Backend failures, or [`AuditError::CorruptRow`].
+    pub async fn admission_by_run_id(
+        &self,
+        workflow_run_id: &str,
+    ) -> Result<Option<AdmissionRecord>, AuditError> {
+        let conn = self.acquire().await?;
+        let mut rows = conn
+            .query(
+                &format!("{ADMISSION_SELECT} WHERE workflow_run_id = ?1"),
+                [text(workflow_run_id)],
+            )
+            .await?;
+        match rows.next().await? {
+            Some(row) => Ok(Some(admission_from_row(&row)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Every admission descended from `root_workflow_run_id`, the root itself
+    /// included, ordered by depth then id — the lineage as one query. Cursor is
+    /// drained (no `LIMIT`), so a descendant cannot hide behind a cap.
+    ///
+    /// # Errors
+    /// Backend failures, or [`AuditError::CorruptRow`].
+    pub async fn admissions_under_root(
+        &self,
+        root_workflow_run_id: &str,
+    ) -> Result<Vec<AdmissionRecord>, AuditError> {
+        let conn = self.acquire().await?;
+        let mut rows = conn
+            .query(
+                &format!(
+                    "{ADMISSION_SELECT} WHERE root_workflow_run_id = ?1 \
+                     ORDER BY depth, workflow_run_id"
+                ),
+                [text(root_workflow_run_id)],
+            )
+            .await?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next().await? {
+            found.push(admission_from_row(&row)?);
+        }
+        Ok(found)
     }
 
     /// Every PERSISTED cell of one admission row as `(column, text)`, in the
@@ -957,6 +992,28 @@ impl AuditDb {
             Db::File(_) => panic!("conn() test accessor is the memory substrate only"),
         }
     }
+}
+
+/// The `workflow_admissions` column list, in [`admission_from_row`] order.
+const ADMISSION_SELECT: &str = "SELECT workflow_run_id, root_workflow_run_id, \
+     parent_workflow_run_id, parent_agent_run_id, depth, definition_ancestry, capability_hash, \
+     created_ms, artifact_id, branch, snapshot FROM workflow_admissions";
+
+/// Decodes one [`ADMISSION_SELECT`] row.
+fn admission_from_row(row: &libsql::Row) -> Result<AdmissionRecord, AuditError> {
+    Ok(AdmissionRecord {
+        workflow_run_id: row.get(0)?,
+        root_workflow_run_id: row.get(1)?,
+        parent_workflow_run_id: row.get::<Option<String>>(2)?,
+        parent_agent_run_id: row.get::<Option<String>>(3)?,
+        depth: row.get(4)?,
+        definition_ancestry: row.get(5)?,
+        capability_hash: row.get(6)?,
+        created_ms: row.get(7)?,
+        artifact_id: row.get(8)?,
+        branch: row.get(9)?,
+        snapshot: row.get(10)?,
+    })
 }
 
 /// The `runs` column list, in [`run_from_row`] order.
@@ -2669,6 +2726,43 @@ mod tests {
                 .await
                 .expect("lookup"),
             AdmissionLineage::Absent
+        );
+    }
+
+    /// A run's own admission is found by its id, and its lineage by its root:
+    /// depth-then-id order, a foreign root excluded, the root row included.
+    #[tokio::test]
+    async fn admission_reads_by_run_id_and_by_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = file_db(&dir).await;
+        let mut root = admission("wf-root", 0);
+        root.parent_workflow_run_id = None;
+        root.parent_agent_run_id = None;
+        let deeper = admission("wf-a", 2);
+        let child = admission("wf-z", 1);
+        let mut foreign = admission("wf-foreign", 1);
+        foreign.root_workflow_run_id = "wf-other-root".to_owned();
+        for row in [&deeper, &foreign, &child, &root] {
+            db.record_admission(row).await.expect("admit");
+        }
+
+        assert_eq!(
+            db.admission_by_run_id("wf-z").await.expect("by id"),
+            Some(child.clone())
+        );
+        assert_eq!(
+            db.admission_by_run_id("wf-none").await.expect("by id"),
+            None
+        );
+        assert_eq!(
+            db.admissions_under_root("wf-root").await.expect("lineage"),
+            vec![root, child, deeper]
+        );
+        assert!(
+            db.admissions_under_root("wf-none")
+                .await
+                .expect("lineage")
+                .is_empty()
         );
     }
 

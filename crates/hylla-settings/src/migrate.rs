@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! TWENTY versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! TWENTY-ONE versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -32,7 +32,8 @@
 //! `workflow_event_names`, the declared event vocabulary seeded with the
 //! shipped default names and columns, v19 `workflow_events.caused_by`, the
 //! recorded cause of each event, v20 `workflow_gates`, the durable continuation
-//! state of a run suspended at a human gate). Each
+//! state of a run suspended at a human gate, v21 `workflow_run_replay`, the
+//! seed and definition digest a resume must match). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -47,7 +48,7 @@ use serde_json::Value as JsonValue;
 use crate::{SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 20;
+pub const SCHEMA_VERSION: i64 = 21;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -755,6 +756,29 @@ INSERT OR IGNORE INTO workflow_event_names (name, scope, board_column) VALUES
     ('human_gate_expired', 'gate', NULL);
 "#;
 
+/// The v21 DDL: `workflow_run_replay`, the REPLAY BINDING of a workflow run —
+/// the `hook_seed` it was driven with and the SHA-256 of the exact definition it
+/// executed.
+///
+/// A resume that re-keys either one silently diverges from the run it claims
+/// to continue: a different seed re-keys every conditional's cache, a changed
+/// definition runs steps nobody suspended. Keyed by RUN, not by gate: the row is
+/// written BEFORE the run is driven, so every gate the run can open already has
+/// a binding to be checked against, and no crash between opening a gate and
+/// recording a binding can leave a gate nothing can check.
+///
+/// `hook_seed` is a `u64` stored bit-for-bit in SQLite's signed INTEGER.
+///
+/// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent. FROZEN once shipped.
+const DDL_V21: &str = r#"
+CREATE TABLE IF NOT EXISTS workflow_run_replay (
+    run_id          TEXT PRIMARY KEY NOT NULL CHECK(length(run_id) > 0),
+    hook_seed       INTEGER NOT NULL,
+    definition_hash TEXT NOT NULL CHECK(length(definition_hash) > 0),
+    uuid            TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))))
+);
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -1335,7 +1359,11 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // Additive CREATE-IF-NOT-EXISTS + INSERT OR IGNORE — self-idempotent.
             tx.execute_batch(DDL_V20).await?;
         }
-        // Unreachable while SCHEMA_VERSION == 20: every gap has a step above.
+        20 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(DDL_V21).await?;
+        }
+        // Unreachable while SCHEMA_VERSION == 21: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
