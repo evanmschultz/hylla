@@ -4,7 +4,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useEffect, useState } from "react";
 import {
   type DesktopSessionInfo,
-  desktopSessionConnection,
+  desktopSession,
   listDesktopSessions,
 } from "./lib/desktopSession";
 
@@ -69,10 +69,7 @@ export function DesktopSessions({ device, onAttach }: Props) {
               <button
                 type="button"
                 onClick={() =>
-                  onAttach({
-                    connection: desktopSessionConnection(device),
-                    sessionId: s.id,
-                  })
+                  onAttach({ ...desktopSession(device), sessionId: s.id })
                 }
                 className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-foreground/[0.06]"
               >

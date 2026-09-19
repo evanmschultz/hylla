@@ -202,14 +202,14 @@ describe("desktop sessions in the drawer", () => {
 
   it("typing into an attached session writes to that desktop pty", async () => {
     invoke.mockResolvedValue(null);
-    const { desktopSessionConnection } = await import(
+    const { desktopSession } = await import(
       "@/modules/sidebar/lib/desktopSession"
     );
     const { attachRemote } = await import(
       "@/modules/terminal/lib/remote-bridge"
     );
     const pty = attachRemote(
-      { connection: desktopSessionConnection("iPhone"), sessionId: 9 },
+      { ...desktopSession("iPhone"), sessionId: 9 },
       {
         onData: () => {},
         onSize: () => {},

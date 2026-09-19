@@ -9,11 +9,25 @@ import type { LinkEnd } from "./nativeLink";
 
 type Internals = { runCallback(id: number, data: unknown): void };
 
+/** `Paired` in `mobile/src-tauri/src/link_commands.rs`. */
+export type FakePaired = { host: string; fingerprint: string };
+
 export class FakeNativeLink {
   readonly opened: string[] = [];
   readonly sent: Uint8Array[] = [];
   readonly calls: string[] = [];
+  /** Every `link_pair` argument object, in order. */
+  readonly pairs: unknown[] = [];
   closes = 0;
+  /** The pinned desktop `link_status` reports; `link_pair` sets it, `link_forget` clears it. */
+  paired: FakePaired | null = null;
+  /** What a successful `link_pair` pins. */
+  pairAnswer: FakePaired = {
+    host: "192.168.1.20:4953",
+    fingerprint: "ab12-cd34",
+  };
+  /** Set to make the next `link_pair` reject with this message. */
+  refusePair: string | null = null;
   /** Set to make the next `link_open` reject with this message. */
   refuseOpen: string | null = null;
   /** Runs on every `link_send`, after it is recorded. */
@@ -49,6 +63,22 @@ export class FakeNativeLink {
       case "link_close":
         this.closes += 1;
         this.channel = null;
+        return null;
+      case "link_status":
+        return this.paired;
+      case "link_pair": {
+        this.pairs.push(args);
+        if (this.refusePair !== null) {
+          const why = this.refusePair;
+          this.refusePair = null;
+          throw why;
+        }
+        this.paired = this.pairAnswer;
+        return this.paired;
+      }
+      case "link_forget":
+        this.channel = null;
+        this.paired = null;
         return null;
       default:
         throw `unanswered link command: ${cmd}`;

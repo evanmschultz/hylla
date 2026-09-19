@@ -58,8 +58,6 @@ export function RemoteApp({
 }: Props): React.ReactElement {
   const [phase, setPhase] = React.useState<Phase>({ kind: "connecting" });
   const [generation, setGeneration] = React.useState(0);
-  // The transport reports its own security; the native sealed link is never insecure.
-  const [insecure, setInsecure] = React.useState(false);
   const conn = React.useRef<{ c: RemoteConnection; release: () => void }>(null);
   const options = React.useRef(connectOptions);
   options.current = connectOptions;
@@ -73,7 +71,6 @@ export function RemoteApp({
       setPhase(ended(e));
       return;
     }
-    setInsecure(c.transport.insecure);
     setPhase({ kind: "connecting" });
     let lastError: ConnectionError | null = null;
     const offs = [
@@ -118,14 +115,6 @@ export function RemoteApp({
 
   return (
     <main className="flex min-h-0 flex-1 flex-col">
-      {insecure ? (
-        <p
-          role="status"
-          className="shrink-0 bg-destructive/80 px-3 py-0.5 text-center text-[11px] font-medium text-white"
-        >
-          Insecure: plaintext link over the local network
-        </p>
-      ) : null}
       {(() => {
         switch (phase.kind) {
           case "connecting":

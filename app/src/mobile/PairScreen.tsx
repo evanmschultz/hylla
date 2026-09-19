@@ -1,25 +1,30 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { thisDevice } from "@/modules/sidebar/lib/desktopSession";
 import * as React from "react";
 
 type Props = {
-  onPair: (link: string) => Promise<void>;
+  onPair: (link: string, label: string) => Promise<void>;
   error: string | null;
 };
 
-/** Paste-only for now: the desktop shows the code, the phone never guesses it. */
+/** Paste-only for now: the desktop shows the link, the phone never guesses it. */
 export function PairScreen({ onPair, error }: Props): React.ReactElement {
   const [code, setCode] = React.useState("");
+  // The desktop lists enrolled phones by this name, and a typist refused by
+  // this phone is told it.
+  const [label, setLabel] = React.useState(thisDevice);
   const [busy, setBusy] = React.useState(false);
   const trimmed = code.trim();
+  const name = label.trim();
 
   async function submit(e: React.FormEvent): Promise<void> {
     e.preventDefault();
-    if (!trimmed || busy) return;
+    if (!trimmed || !name || busy) return;
     setBusy(true);
     try {
-      await onPair(trimmed);
+      await onPair(trimmed, name);
     } finally {
       setBusy(false);
     }
@@ -40,11 +45,11 @@ export function PairScreen({ onPair, error }: Props): React.ReactElement {
         <li>Paste it below and tap Pair. You only do this once.</li>
       </ol>
       <form className="flex flex-col gap-3" onSubmit={submit}>
-        <label htmlFor="pairing-code" className="text-sm font-medium">
-          Pairing code
+        <label htmlFor="pairing-link" className="text-sm font-medium">
+          Pairing link
         </label>
         <Input
-          id="pairing-code"
+          id="pairing-link"
           value={code}
           onChange={(e) => setCode(e.target.value)}
           autoCapitalize="off"
@@ -52,15 +57,25 @@ export function PairScreen({ onPair, error }: Props): React.ReactElement {
           autoComplete="off"
           spellCheck={false}
           inputMode="url"
-          enterKeyHint="go"
-          placeholder="http://…/#t=…"
-          // The link is a credential: masked so a shoulder or a screenshot does not carry it.
+          enterKeyHint="next"
+          placeholder="http://…/#v=2&k=…&p=…"
+          // The link carries a one-time secret: masked so a shoulder or a screenshot does not carry it.
           className={trimmed ? "[-webkit-text-security:disc]" : undefined}
         />
         <p className="text-xs text-muted-foreground">
           Pairing link from the desktop (hidden once pasted)
         </p>
-        <Button type="submit" disabled={!trimmed || busy}>
+        <label htmlFor="device-name" className="text-sm font-medium">
+          Device name
+        </label>
+        <Input
+          id="device-name"
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+          autoComplete="off"
+          enterKeyHint="go"
+        />
+        <Button type="submit" disabled={!trimmed || !name || busy}>
           Pair
         </Button>
       </form>
