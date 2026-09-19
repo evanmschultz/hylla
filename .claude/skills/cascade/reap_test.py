@@ -5,9 +5,11 @@ root outside /private/tmp. The falsifier section re-runs cases with one guard kn
 them to go RED, so each guard is shown to be load-bearing on its own.
 """
 
+import atexit
 import contextlib
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +17,11 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import reap  # noqa: E402
+
+# Every scratch root below lives in BOX, and reap refuses any root or delete outside it.
+BOX = tempfile.mkdtemp(dir="/private/tmp", prefix="reap-test-box-")
+atexit.register(shutil.rmtree, BOX, True)
+os.environ[reap.CONFINE_VAR] = BOX
 
 UID = 4242
 # Spelled out, not read from reap.STANDING, so a falsifier emptying that set cannot empty the test.
@@ -78,7 +85,7 @@ def unit_world(root):
 def run_cases(label):
     """Every behavioural case; returns {case: passed}. Used plain and under each falsifier."""
     res = {}
-    with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="reap-test-") as root:
+    with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
         own, keep = unit_world(root)
         rep = reap.reap_unit("U1", root=root, uid=UID)
         res["exact unit match: U1's scratch deleted"] = all(not os.path.exists(p) for p in own)
@@ -89,7 +96,7 @@ def run_cases(label):
         res["a second reap is a no-op, not an error"] = reap.reap_unit(
             "U1", root=root, uid=UID) == {"deleted": [], "refused": []}
 
-    with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="reap-test-") as root:
+    with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
         # APFS is case-insensitive: a joined path for u1 would OPEN U1's dir. Names are compared as
         # listed, so reaping u1 must leave U1 alone.
         own, keep = unit_world(root)
@@ -101,7 +108,7 @@ def run_cases(label):
             and all(os.path.exists(p) for p in own + keep)
             and os.path.isdir(os.path.join(root, "hylla-gate-lane-AB")))
 
-    with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="reap-test-") as root:
+    with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
         lane = [os.path.join(root, "hylla-gate-lane-ab"), os.path.join(root, "hylla-gate-lane-ab-tauri")]
         other = [os.path.join(root, n) for n in ("hylla-gate-lane-abc", "hylla-gate-lane-a",
                                                  "hylla-gate-lane", "hylla-gate-mut-ab")]
@@ -111,7 +118,7 @@ def run_cases(label):
             all(not os.path.exists(p) for p in lane) and sorted(rep["deleted"]) == sorted(lane))
         res["reap_lane leaves look-alike lanes"] = all(os.path.isdir(p) for p in other)
 
-    with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="reap-test-") as root:
+    with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
         # A standing name handed straight to the deleter, with the pattern guard neutralised, must
         # still be refused: the standing exclusion stands on its own.
         mk(*(os.path.join(root, n) for n in STANDING))
@@ -126,7 +133,7 @@ def run_cases(label):
         res["standing dirs refused even when the pattern guard accepts everything"] = (
             not rep["deleted"] and all(os.path.isdir(os.path.join(root, n)) for n in STANDING))
 
-    with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="reap-test-") as root:
+    with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
         victim = os.path.join(root, "victim")
         mk(victim)
         os.symlink(victim, os.path.join(root, "hylla-gate-mut-S1"))
@@ -150,7 +157,9 @@ def run_cases(label):
 
     for bad_root in ("/", "/Users", "/private/tmp/../../Users", "/private/tmpx", "/private"):
         _, err = attempt(lambda r=bad_root: reap.reap_unit("U1", root=r, uid=UID))
-        res[f"root {bad_root} outside /private/tmp is refused"] = isinstance(err, reap.ReapError)
+        # The confinement refusal is excluded, so this still falsifies the /private/tmp guard alone.
+        res[f"root {bad_root} outside /private/tmp is refused"] = (
+            isinstance(err, reap.ReapError) and not isinstance(err, reap.ConfinementError))
     for bad in ("", "..", ".", "a/b", "U1-tauri", "-x", "U 1"):
         _, err = attempt(lambda b=bad: reap.reap_unit(b, root="/private/tmp/nonexistent-reap", uid=UID))
         res[f"unit id {bad!r} is refused"] = isinstance(err, reap.ReapError)
@@ -221,7 +230,7 @@ falsify("symlink refusal removed",
 
 # ORPHANS: report only, every line a safe reap argv
 with tempfile.TemporaryDirectory() as tmp, \
-        tempfile.TemporaryDirectory(dir="/private/tmp", prefix="reap-test-") as root:
+        tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
     repo = fresh_repo(tmp)
     lanes = os.path.join(tmp, "lanes")
     git(repo, "worktree", "add", "-q", "-b", "cas/u7-live", os.path.join(lanes, "cas-wt-u7-live"))
@@ -265,7 +274,7 @@ for bad in ("", "  ", "lots", "-1", "nan", "inf"):
     _, err = attempt(lambda b=bad: reap.min_free_bytes({reap.MIN_FREE_VAR: b}))
     check(f"declaration {bad!r} is refused", isinstance(err, reap.DiskGuardError), repr(err))
 check("declared GiB converts to bytes", reap.min_free_bytes({reap.MIN_FREE_VAR: "1.5"}) == 3 * 2**29)
-with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="reap-test-") as root:
+with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
     mk(os.path.join(root, "hylla-gate-lane-fat"))
     _, err = attempt(lambda: reap.check_free([root], env={reap.MIN_FREE_VAR: "10"}, root=root,
                                              uid=UID, free=lambda p: 9 * 2**30))
@@ -367,7 +376,7 @@ KEPT = ("hylla-gate-lane-qr-phone-mobile", "hylla-gate-lane-qr-phone-tauri", "hy
 
 def run_sweep_cases():
     res = {}
-    with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="reap-test-") as root, \
+    with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
             tempfile.TemporaryDirectory() as outside:
         repo, registry, p = sweep_world(root, outside)
         plan = run_sweep(root, repo, registry, p, dry_run=True)
@@ -429,7 +438,7 @@ def run_sweep_cases():
             os.path.join(p["hylla-gate-mobile"], "debug", "incremental"))
         res["standing dirs themselves are never deleted"] = all(os.path.isdir(p[s]) for s in STANDING)
 
-    with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="reap-test-") as root, \
+    with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
             tempfile.TemporaryDirectory() as outside:
         repo, registry, p = sweep_world(root, outside)
         before = sorted(os.listdir(root))
@@ -449,7 +458,7 @@ def run_sweep_cases():
         res["no session id keeps every session dir and says so"] = (
             all(os.path.isdir(p[s]) for s in (CUR, OLD, NEW))
             and any("session undetermined" in n for n in rep["notes"]))
-    with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="reap-test-") as root, \
+    with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
             tempfile.TemporaryDirectory() as outside:
         repo, registry, p = sweep_world(root, outside)
         rep = run_sweep(root, os.path.join(outside, "not-a-repo"), registry, p)
@@ -530,7 +539,7 @@ def lock_is_free(repo):
 
 def run_race_cases():
     res = {}
-    with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="reap-test-") as root, \
+    with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
             tempfile.TemporaryDirectory() as outside:
         repo = fresh_repo(outside)
         old_lane = os.path.join(root, "hylla-gate-lane-gone")
@@ -573,7 +582,7 @@ for name, ok in run_race_cases().items():
     check(f"sweep race: {name}", ok)
 
 # DELETE FAILURES (N1): a failure is recorded, the sweep continues, and the CLI exits non-zero.
-with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="reap-test-") as root, \
+with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
         tempfile.TemporaryDirectory() as outside:
     repo = fresh_repo(outside)
     stuck, ok_dir = os.path.join(root, "cas-a-ro"), os.path.join(root, "cas-b-ok")
@@ -603,7 +612,7 @@ with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="reap-test-") as roo
               code != 0 and f"deleted {ok_dir}" in out and "FAILED" in out and stuck in out, out)
 
 # REAL LSOF: the escape hazard is live, and the sweep keeps what real lsof cannot name verbatim.
-with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="reap-test-") as root, \
+with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
         tempfile.TemporaryDirectory() as outside:
     root = os.path.realpath(root)
     repo = fresh_repo(outside)
@@ -630,6 +639,54 @@ with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="reap-test-") as roo
     check("real lsof: the busy dir is kept", os.path.isdir(busy), str(rep["deleted"]))
     check("real lsof: the idle dir is deleted (the sweep still reaps)", not os.path.lexists(idle),
           str(rep["kept"]))
+
+# CONFINEMENT: no test can reach the real scratch root, whatever root it forgets to pass.
+def run_confine_cases():
+    res = {}
+    absent = os.path.join(reap.ALLOWED_ROOT, f"reap-confine-probe-{os.getpid()}-absent")
+    _, err = attempt(lambda: reap._remove(absent))
+    res["_remove outside the box refuses before touching the path"] = isinstance(
+        err, reap.ConfinementError)
+    _, err = attempt(lambda: reap.reap_lane(f"confine-probe-{os.getpid()}", root=None))
+    res["reap_lane on the default (real) root refuses"] = isinstance(err, reap.ConfinementError)
+    return res
+
+
+for name, ok in run_confine_cases().items():
+    check(f"confine: {name}", ok)
+with tempfile.TemporaryDirectory() as outside:
+    removed, real_remove = [], reap._remove
+    reap._remove = lambda p: removed.append(p)
+    try:
+        _, err = attempt(lambda: reap.sweep(root=None, repo=fresh_repo(outside), uid=UID,
+                                            env={reap.IDLE_VAR: "0"}, lsof=listing("/nowhere"),
+                                            registry=os.path.join(outside, "l.json")))
+    finally:
+        reap._remove = real_remove
+    check("confine: a sweep of the default (real) root refuses before listing or deleting anything",
+          isinstance(err, reap.ConfinementError) and removed == [], f"{err!r} {removed}")
+with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
+    outside_box = os.path.join(reap.ALLOWED_ROOT, "reap-confine-probe-elsewhere")
+    _, err = attempt(lambda: reap.reap_unit("U1", root=root, uid=UID))
+    check("confine: a root inside the box is accepted", err is None, repr(err))
+    saved_box = os.environ.pop(reap.CONFINE_VAR)
+    try:
+        _, err = attempt(lambda: reap._confine(outside_box))
+    finally:
+        os.environ[reap.CONFINE_VAR] = saved_box
+    check("confine: with no declared box the guard is a no-op", err is None, repr(err))
+    _, err = attempt(lambda: reap._confine(BOX))
+    check("confine: the box itself is not inside the box", isinstance(err, reap.ConfinementError),
+          repr(err))
+
+saved_confine = reap._confine
+reap._confine = lambda path: None
+try:
+    confine_res = run_confine_cases()
+finally:
+    reap._confine = saved_confine
+check("FALSIFIER confinement removed turns RED",
+      not any(confine_res.values()), str(confine_res))
 
 # LIVE REGISTRY
 with tempfile.TemporaryDirectory() as tmp:

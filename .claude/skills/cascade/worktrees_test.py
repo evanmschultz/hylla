@@ -3,8 +3,10 @@
 Every case runs in a fresh temp repo, never this project's, so no test can touch real branches.
 """
 
+import atexit
 import fcntl
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +14,12 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import worktrees as wt  # noqa: E402
+
+# Every scratch root lives in BOX, and reap refuses any root or delete outside it: a create that
+# forgets its scratch root fails loud rather than sweeping the real /private/tmp.
+BOX = tempfile.mkdtemp(dir="/private/tmp", prefix="wt-test-box-")
+atexit.register(shutil.rmtree, BOX, True)
+os.environ[wt.reap.CONFINE_VAR] = BOX
 
 checks = []
 
@@ -50,9 +58,9 @@ def mkdirs(*paths):
         os.makedirs(os.path.join(p, "debug"), exist_ok=True)
 
 
-# The scratch root must sit under /private/tmp (reap refuses any other), so it is a fresh dir there.
+# The scratch root must sit under /private/tmp (reap refuses any other), so it is a fresh dir in BOX.
 with tempfile.TemporaryDirectory() as tmp, \
-        tempfile.TemporaryDirectory(dir="/private/tmp", prefix="wt-test-") as scratch:
+        tempfile.TemporaryDirectory(dir=BOX, prefix="wt-test-") as scratch:
     repo = fresh_repo(tmp)
     wt.reap.TMP_ROOT = scratch
 
@@ -62,7 +70,7 @@ with tempfile.TemporaryDirectory() as tmp, \
     check("create refuses when the free-space minimum is undeclared, naming the variable",
           isinstance(err, wt.WorktreeError) and wt.reap.MIN_FREE_VAR in str(err), repr(err))
     _, err = attempt(lambda: wt.create(repo, "guard", env={wt.reap.MIN_FREE_VAR: "5"},
-                                       free=lambda p: 2**30))
+                                       free=lambda p: 2**30, tmp_root=scratch))
     check("below the minimum with no declared idle window, create refuses naming it",
           isinstance(err, wt.WorktreeError) and wt.reap.IDLE_VAR in str(err), repr(err))
 
@@ -94,7 +102,8 @@ with tempfile.TemporaryDirectory() as tmp, \
         os.utime(d, (two_days_ago, two_days_ago))
     wt.reap.live_add("BIG", reg)
     freed = lambda p: 10 * 2**30 if not os.path.exists(dead) else 2**30  # noqa: E731
-    path = attempt(lambda: wt.create(repo, "swept", env=env, free=freed, sweep=fake_sweep))
+    path = attempt(lambda: wt.create(repo, "swept", env=env, free=freed, sweep=fake_sweep,
+                                     tmp_root=scratch))
     check("create sweeps, re-measures, and succeeds when the sweep frees enough",
           path[1] is None and os.path.isdir(path[0]) and not os.path.exists(dead) and len(sweeps) == 1,
           repr(path))
@@ -105,28 +114,31 @@ with tempfile.TemporaryDirectory() as tmp, \
           sweeps and sweeps[0]["lock_free"] is False, str(sweeps))
     check("create's sweep does not re-take the lock it already holds",
           sweeps and sweeps[0].get("hold_worktrees_lock") is False, str(sweeps))
-    wt.remove(repo, "swept")
+    wt.remove(repo, "swept", tmp_root=scratch)
 
+    # Canned sweep results name paths in the test's own scratch, never a real /private/tmp path.
     def failing_sweep(**kw):
-        raise PermissionError(13, "Permission denied", "/private/tmp/x")
+        raise PermissionError(13, "Permission denied", os.path.join(scratch, "x"))
 
     _, err = attempt(lambda: wt.create(repo, "oserr", env=env, free=lambda p: 2**30,
-                                       sweep=failing_sweep))
+                                       sweep=failing_sweep, tmp_root=scratch))
     check("an OSError from the automatic sweep becomes a WorktreeError",
           isinstance(err, wt.WorktreeError) and "Permission denied" in str(err), repr(err))
 
+    stuck = os.path.join(scratch, "hylla-stuck")
+
     def partial_sweep(**kw):
         return {"deleted": [], "kept": [], "notes": [], "dry_run": False,
-                "failed": [("/private/tmp/hylla-stuck", "Permission denied")]}
+                "failed": [(stuck, "Permission denied")]}
 
     _, err = attempt(lambda: wt.create(repo, "partial", env=env, free=lambda p: 2**30,
-                                       sweep=partial_sweep))
+                                       sweep=partial_sweep, tmp_root=scratch))
     check("a refusal after a sweep with failed deletes names each failure",
-          isinstance(err, wt.WorktreeError) and "/private/tmp/hylla-stuck" in str(err)
+          isinstance(err, wt.WorktreeError) and stuck in str(err)
           and "Permission denied" in str(err), repr(err))
 
     _, err = attempt(lambda: wt.create(repo, "guard", env=env, free=lambda p: 2**30,
-                                       sweep=fake_sweep))
+                                       sweep=fake_sweep, tmp_root=scratch))
     check("create refuses when still short after the sweep, listing what it kept and why",
           isinstance(err, wt.WorktreeError) and "below the declared minimum" in str(err)
           and f"kept {live_unit}: unit is in the live registry" in str(err)
@@ -135,9 +147,35 @@ with tempfile.TemporaryDirectory() as tmp, \
           not os.path.exists(os.path.join(wt.lanes_root(repo), "cas-wt-guard"))
           and git(repo, "branch", "--list", "cas/guard").strip() == "", "")
     n = len(sweeps)
-    attempt(lambda: wt.create(repo, "roomy", env=env, free=lambda p: 10 * 2**30, sweep=fake_sweep))
+    attempt(lambda: wt.create(repo, "roomy", env=env, free=lambda p: 10 * 2**30, sweep=fake_sweep,
+                              tmp_root=scratch))
     check("create does not sweep when the volume is above the minimum", len(sweeps) == n, str(sweeps))
-    wt.remove(repo, "roomy")
+    wt.remove(repo, "roomy", tmp_root=scratch)
+    check("every automatic sweep ran on the test's own scratch root, never the default",
+          sweeps and all(s.get("root") == scratch for s in sweeps), str(sweeps))
+
+    # GUARD: with the default root restored to the real /private/tmp and no root passed, create
+    # refuses before sweeping anything.
+    spied = []
+    wt.reap.TMP_ROOT = wt.reap.ALLOWED_ROOT
+    try:
+        _, err = attempt(lambda: wt.create(repo, "realroot", env=env, free=lambda p: 2**30,
+                                           sweep=lambda **kw: spied.append(kw) or {}))
+    finally:
+        wt.reap.TMP_ROOT = scratch
+    check("a create reaching the real scratch root refuses under the test confinement, unswept",
+          isinstance(err, wt.WorktreeError) and wt.reap.CONFINE_VAR in str(err) and spied == []
+          and not os.path.exists(os.path.join(wt.lanes_root(repo), "cas-wt-realroot")), repr(err))
+    # The deleter is a recorder here, so even a broken guard deletes nothing real.
+    removed, real_remove = [], wt.reap._remove
+    wt.reap._remove = removed.append
+    try:
+        _, err = attempt(lambda: wt.reap.sweep(root=wt.reap.ALLOWED_ROOT, repo=repo, env=env,
+                                               lsof=lsof_text, registry=reg, dry_run=True))
+    finally:
+        wt.reap._remove = real_remove
+    check("reap.sweep of the real root refuses under the test confinement",
+          isinstance(err, wt.reap.ConfinementError) and removed == [], repr(err))
     _, err = attempt(lambda: wt.create(repo, "x-tauri", env={wt.reap.MIN_FREE_VAR: "0"}))
     check("a lane name ending -tauri is refused (it would alias another lane's tauri dir)",
           isinstance(err, wt.WorktreeError), repr(err))
@@ -234,7 +272,7 @@ def branches(repo):
 
 # STALE: every merged shape, every kept shape, and --delete removing exactly the merged set.
 with tempfile.TemporaryDirectory() as tmp, \
-        tempfile.TemporaryDirectory(dir="/private/tmp", prefix="wt-test-") as scratch:
+        tempfile.TemporaryDirectory(dir=BOX, prefix="wt-test-") as scratch:
     wt.reap.TMP_ROOT = scratch
     os.environ[wt.reap.MIN_FREE_VAR] = "0"
     repo = fresh_repo(tmp)
@@ -528,6 +566,106 @@ for label, clone_args, fetch_spec in (("heads refspec", ["--bare"], "+refs/heads
             check("remote: a push URL differing from the fetch URL refuses remote deletion",
                   "push URLs" in (report["remote_error"] or "")
                   and "refs/heads/r-merged2" in remote_heads(remote), str(report["remote_error"]))
+
+# REPOSITORY IDENTITY: one key per GitHub repository whatever the spelling; anything else verbatim.
+SAME = ("https://github.com/o/r", "https://github.com/o/r.git", "https://github.com/o/r/",
+        "git@github.com:o/r.git", "git@github.com:o/r", "ssh://git@github.com/o/r.git",
+        "github.com:o/r.git", "https://x-access-token:T@github.com/o/r.git")
+check("repo_key: every GitHub spelling of o/r is one key",
+      {wt.repo_key(u) for u in SAME} == {"github:o/r"}, str({u: wt.repo_key(u) for u in SAME}))
+for a, b in (("https://github.com/o/r", "https://github.com/o/r2"),
+             ("https://github.com/o/r", "https://github.com/O/r"),
+             ("https://github.com/o/r", "https://github.com.evil.example/o/r"),
+             ("https://github.com/o/r", "https://github.com/o/r/extra"),
+             ("git@gitlab.com:o/r.git", "https://gitlab.com/o/r"),
+             ("alice@host:r", "bob@host:r"), ("ssh://alice@host/r", "host:r"),
+             ("/srv/a.git", "/srv/b.git")):
+    check(f"repo_key: {a} and {b} are different repositories", wt.repo_key(a) != wt.repo_key(b),
+          f"{wt.repo_key(a)} {wt.repo_key(b)}")
+
+
+def seeded_bare(path, *branches):
+    """A bare repository at `path` holding main plus each branch at main's tip; returns that tip."""
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", path], check=True)
+    seed = fresh_repo(os.path.dirname(path) + os.sep + "seed-" + os.path.basename(path))
+    for b in branches:
+        git(seed, "branch", b)
+    git(seed, "push", "-q", path, "main", *branches)
+    return git(seed, "rev-parse", "main").strip()
+
+
+# PUSH TARGET: pushInsteadOf rewrites even an explicit push URL, so the delete checks where it goes.
+with tempfile.TemporaryDirectory() as tmp:
+    bare, other = os.path.join(tmp, "remote.git"), os.path.join(tmp, "other.git")
+    tip = seeded_bare(bare, "r-merged")
+    subprocess.run(["git", "clone", "-q", "--bare", bare, other], check=True)
+    repo = fresh_repo(os.path.join(tmp, "work"))
+    git(repo, "remote", "add", "origin", "alias:remote")
+    git(repo, "config", f"url.{bare}.insteadOf", "alias:remote")
+    git(repo, "config", f"url.{other}.pushInsteadOf", bare)
+    item = [{"branch": "r-merged", "tip": tip, "class": "MERGED"}]
+    check("push target: git reports the pushInsteadOf destination, not the URL passed",
+          wt.push_target(repo, bare, "refs/heads/r-merged", tip) == other, "")
+    acts = wt._delete_remote_merged(repo, "origin", "main", item)
+    check("push target: an insteadOf + pushInsteadOf chain to another repository refuses the delete",
+          "refs/heads/r-merged" in remote_heads(bare) and "refs/heads/r-merged" in remote_heads(other)
+          and len(acts) == 1 and acts[0].startswith("KEPT remote origin/r-merged: a push would go to")
+          and other in acts[0], str(acts))
+    report = wt.stale(repo, registry=os.path.join(tmp, "live.json"), delete_remote=True,
+                      pr_heads=lambda r, m: set())
+    check("push target: stale --delete-remote over the chain deletes in neither repository",
+          "refs/heads/r-merged" in remote_heads(bare) and "refs/heads/r-merged" in remote_heads(other)
+          and report["remote_actions"] and all(a.startswith("KEPT") for a in report["remote_actions"]),
+          f"{report['remote_error']} {report['remote_actions']}")
+    git(repo, "config", "--unset", f"url.{other}.pushInsteadOf")
+    acts = wt._delete_remote_merged(repo, "origin", "main", item)
+    check("push target: control, without the rewrite the same delete goes through",
+          "refs/heads/r-merged" not in remote_heads(bare) and "refs/heads/r-merged" in remote_heads(other)
+          and acts == [f"deleted remote branch origin/r-merged (was {tip[:10]})"], str(acts))
+
+# GITHUB https -> ssh pushInsteadOf, served offline: a fake ssh runs the pack command in a local
+# directory laid out like github.com, so `git@github.com:o/r.git` is <gh>/o/r.git.
+with tempfile.TemporaryDirectory() as tmp:
+    gh = os.path.join(tmp, "gh")
+    os.makedirs(os.path.join(gh, "o"))
+    os.makedirs(os.path.join(gh, "evil"))
+    tip = seeded_bare(os.path.join(gh, "o", "r.git"), "r-gh", "r-chain")
+    subprocess.run(["git", "clone", "-q", "--bare", os.path.join(gh, "o", "r.git"),
+                    os.path.join(gh, "evil", "r.git")], check=True)
+    fake_ssh = os.path.join(tmp, "fake-ssh")
+    with open(fake_ssh, "w") as fh:
+        fh.write('#!/bin/sh\ncase "$1" in *github.com) ;; *) exit 1 ;; esac\n'
+                 f'cd "{gh}" || exit 1\ncmd=$2\nexec sh -c "git ${{cmd#git-}}"\n')
+    os.chmod(fake_ssh, 0o755)
+    saved_env = {k: os.environ.get(k) for k in ("GIT_SSH_COMMAND", "GIT_SSH_VARIANT")}
+    os.environ.update(GIT_SSH_COMMAND=fake_ssh, GIT_SSH_VARIANT="simple")
+    try:
+        repo = fresh_repo(os.path.join(tmp, "work"))
+        git(repo, "remote", "add", "origin", "https://github.com/o/r.git")
+        git(repo, "config", "url.git@github.com:.pushInsteadOf", "https://github.com/")
+        item = [{"branch": "r-gh", "tip": tip, "class": "MERGED"}]
+        to = wt.push_target(repo, "https://github.com/o/r.git", "refs/heads/r-gh", tip)
+        acts, err = attempt(lambda: wt._delete_remote_merged(repo, "origin", "main", item))
+        check("github: the https -> ssh pushInsteadOf reaches the same repository and deletes",
+              err is None and wt.repo_key(to) == "github:o/r" and to != "https://github.com/o/r.git"
+              and "refs/heads/r-gh" not in remote_heads(os.path.join(gh, "o", "r.git"))
+              and acts == [f"deleted remote branch origin/r-gh (was {tip[:10]})"], f"{to} {acts}")
+
+        git(repo, "remote", "set-url", "origin", "ghalias:o/r.git")
+        git(repo, "config", "url.https://github.com/.insteadOf", "ghalias:")
+        git(repo, "config", "url.git@github.com:evil/r.git.pushInsteadOf", "https://github.com/o/r.git")
+        item = [{"branch": "r-chain", "tip": tip, "class": "MERGED"}]
+        acts, err = attempt(lambda: wt._delete_remote_merged(repo, "origin", "main", item))
+        check("github: a chain rewriting the push to another GitHub repository sharing the tip refuses",
+              err is None and "refs/heads/r-chain" in remote_heads(os.path.join(gh, "o", "r.git"))
+              and "refs/heads/r-chain" in remote_heads(os.path.join(gh, "evil", "r.git"))
+              and len(acts) == 1 and "a push would go to github.com:evil/r.git" in acts[0], str(acts))
+    finally:
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 with tempfile.TemporaryDirectory() as tmp:
     repo = os.path.join(tmp, "trunk")

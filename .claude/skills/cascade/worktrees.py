@@ -30,7 +30,9 @@ branch's tip. A branch with an open pull request is OPEN-PR, and when open-PR st
 UNDECIDABLE. `--delete-remote` fetches with `--prune` first, through an explicit refspec so pruning
 can only reach `refs/remotes/<remote>/*` whatever the fetch config says, then deletes MERGED remote
 branches only, leased to the classified tip, so a push that moved it since is refused. It refuses a
-remote whose push URL differs from its fetch URL. Report mode is read-only.
+remote whose push URL names a different repository than its fetch URL, and refuses each delete whose
+dry-run push target, with every `insteadOf`/`pushInsteadOf` applied, is not the classified repository.
+Report mode is read-only.
 
     python3 -B worktrees.py stale [--delete] [--delete-remote] [--repo PATH] [--base BRANCH]
                                   [--remote NAME]
@@ -526,18 +528,66 @@ def _fetch_prune(repo, remote):
                             f"{p.stderr.decode(errors='replace').strip()}")
 
 
+# Every spelling of a github.com repository, including the userinfo-stripped `github.com:o/r` that
+# `git push --porcelain` prints for an scp-style URL. GitHub names a repository by owner/repo alone,
+# so user and transport do not change which repository a URL reaches.
+_GITHUB_ID = re.compile(r"^(?:https://(?:[^@/]+@)?github\.com/|ssh://(?:[^@/]+@)?github\.com/"
+                        r"|(?:[^@/:]+@)?github\.com:)([^/]+/[^/]+?)(?:\.git)?/?$")
+
+
+def repo_key(url):
+    """What decides "same repository": `github:<owner>/<repo>` for any github.com spelling, else the
+    URL verbatim. Case is kept, and any other host must match byte for byte: `alice@h:r` and
+    `bob@h:r` are different home-relative repositories, so a URL whose userinfo was stripped never
+    matches its original and the delete is refused."""
+    m = _GITHUB_ID.match(url)
+    return f"github:{m.group(1)}" if m else f"url:{url}"
+
+
 def _one_url(repo, remote):
-    """The remote's single URL; refuses unless fetch and push reach one and the same URL.
+    """The remote's single fetch URL; refuses unless fetch and push reach one and the same repository.
 
     Classification reads the fetch URL; `pushurl`, `pushInsteadOf` or a second `url` would send the
-    deletes to a repository nobody classified.
+    deletes to a repository nobody classified. A push URL differing only in GitHub spelling (the
+    common https-to-ssh `pushInsteadOf`) is the same repository and passes.
     """
     urls = {kind: _git(repo, "remote", "get-url", "--all", *flags, remote).split()
             for kind, flags in (("fetch", ()), ("push", ("--push",)))}
-    if len(urls["fetch"]) != 1 or urls["push"] != urls["fetch"]:
+    if (len(urls["fetch"]) != 1 or len(urls["push"]) != 1
+            or repo_key(urls["push"][0]) != repo_key(urls["fetch"][0])):
         raise WorktreeError(f"{remote} fetch URLs {urls['fetch']} and push URLs {urls['push']} differ "
                             "or are several; remote deletion refused")
     return urls["fetch"][0]
+
+
+_PUSH_FLAGS = ("--porcelain", "--no-follow-tags", "--no-recurse-submodules")
+
+
+def _porcelain(p):
+    """(the `To <url>` targets, {dst ref: status flag}) from `git push --porcelain` output."""
+    tos, flags = [], {}
+    for line in p.stdout.decode(errors="replace").splitlines():
+        if line.startswith("To "):
+            tos.append(line[3:])
+        elif line[:1] and line[1:2] == "\t":
+            _, _, rest = line.partition("\t")
+            flags[rest.split("\t", 1)[0].rsplit(":", 1)[-1]] = line[0]
+    return tos, flags
+
+
+def push_target(repo, url, ref, tip):
+    """Where `git push <url> --delete <ref>` would go, asked of git itself with every config applied.
+
+    `url.*.pushInsteadOf` rewrites even an explicit push URL, so the URL passed is not evidence of the
+    destination; a dry run's `To` line is. Raises unless exactly one target is named.
+    """
+    p = _run(repo, "push", "--dry-run", *_PUSH_FLAGS, f"--force-with-lease={ref}:{tip}", url,
+             "--delete", ref, timeout=NET_TIMEOUT)
+    tos, _ = _porcelain(p)
+    if len(set(tos)) != 1:
+        raise WorktreeError(f"dry-run push to {url} named targets {tos}, not exactly one: "
+                            f"{p.stderr.decode(errors='replace').strip()}")
+    return tos[0]
 
 
 def _delete_remote_merged(repo, remote, head, items):
@@ -546,8 +596,13 @@ def _delete_remote_merged(repo, remote, head, items):
     Pushes to the URL, never the remote name: by name, a successful delete also deletes the local
     ref the remote's fetch refspec maps it to, which is `refs/heads/<b>` in a mirror or a
     `+refs/heads/*:refs/heads/*` clone, and `remote.<r>.mirror` would refuse every refspec.
+
+    Each delete first asks git where it would push (`push_target`) and is refused unless that is the
+    classified fetch URL's repository (`repo_key`); the real push's own `To` line is checked again,
+    and a delete that landed elsewhere anyway is reported as such, never as success.
     """
     url = _one_url(repo, remote)
+    want = repo_key(url)
     acts = []
     for it in (i for i in items if i["class"] == "MERGED"):
         b = it["branch"]
@@ -555,10 +610,25 @@ def _delete_remote_merged(repo, remote, head, items):
             acts.append(f"KEPT remote {remote}/{b}: the default branch")
             continue
         ref = f"refs/heads/{b}"
-        p = _run(repo, "push", "--no-follow-tags", "--no-recurse-submodules",
-                 f"--force-with-lease={ref}:{it['tip']}", url, "--delete", ref, timeout=NET_TIMEOUT)
-        acts.append(f"deleted remote branch {remote}/{b} (was {it['tip'][:10]})" if p.returncode == 0
-                    else f"KEPT remote {remote}/{b}: {p.stderr.decode(errors='replace').strip()}")
+        try:
+            to = push_target(repo, url, ref, it["tip"])
+        except WorktreeError as e:
+            acts.append(f"KEPT remote {remote}/{b}: push target unverifiable: {e}")
+            continue
+        if repo_key(to) != want:
+            acts.append(f"KEPT remote {remote}/{b}: a push would go to {to}, not the classified {url}")
+            continue
+        p = _run(repo, "push", *_PUSH_FLAGS, f"--force-with-lease={ref}:{it['tip']}", url,
+                 "--delete", ref, timeout=NET_TIMEOUT)
+        tos, flags = _porcelain(p)
+        if any(repo_key(t) != want for t in tos):
+            acts.append(f"FAILED remote {remote}/{b}: the push went to {tos}, not the classified "
+                        f"{url} (status {flags.get(ref, '?')})")
+        elif p.returncode == 0 and tos and flags.get(ref) == "-":
+            acts.append(f"deleted remote branch {remote}/{b} (was {it['tip'][:10]})")
+        else:
+            out = (p.stderr + p.stdout).decode(errors="replace").strip()
+            acts.append(f"KEPT remote {remote}/{b}: {out}")
     return acts
 
 

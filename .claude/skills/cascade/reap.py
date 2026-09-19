@@ -39,6 +39,10 @@ that says a lane dir is unowned and the delete. The lsof snapshot is taken BEFOR
 lane registered while lsof runs is still seen by the listing. `create` sweeps inside its own hold
 and passes `hold_worktrees_lock=False`; flock does not nest across file descriptions.
 
+CASCADE_REAP_CONFINE_ROOT, when set, confines every root and every delete to that dir and raises
+otherwise, never recorded as a mere failure: the test suites set it so that a test forgetting to pass
+its own root fails loud instead of sweeping the real scratch.
+
 A failed delete is recorded and the sweep continues: one unremovable dir must not strand the rest of
 a full disk. The CLI prints every deletion and every failure and exits non-zero on any failure.
 
@@ -105,6 +109,25 @@ class DiskGuardError(ReapError):
     pass
 
 
+class ConfinementError(ReapError):
+    pass
+
+
+# Set by the test suites to their own scratch dir: every root reap reads and every path it deletes
+# must then lie inside it, so no test can sweep or delete the real scratch whatever it forgets to pass.
+CONFINE_VAR = "CASCADE_REAP_CONFINE_ROOT"
+
+
+def _confine(path):
+    """Refuse `path` outside the declared confinement dir; a no-op when none is declared."""
+    box = (os.environ.get(CONFINE_VAR) or "").strip()
+    if not box:
+        return
+    real, box_real = os.path.realpath(path), os.path.realpath(box)
+    if not real.startswith(box_real + os.sep):
+        raise ConfinementError(f"{path!r} is outside {CONFINE_VAR}={box!r}; refusing")
+
+
 def _check_id(kind, ident):
     # A trailing -tauri would make `<x>-tauri`'s main target dir the tauri dir of `<x>`.
     if not isinstance(ident, str) or not _ID.match(ident) or ident.endswith(TAURI):
@@ -121,6 +144,7 @@ def _root(root):
     root = TMP_ROOT if root is None else root
     if not _inside_allowed(root):
         raise ReapError(f"scratch root {root!r} resolves outside {ALLOWED_ROOT}; refusing")
+    _confine(root)
     return root
 
 
@@ -162,6 +186,7 @@ def _delete(path, container, report):
     if why:
         report["refused"].append((path, why))
         return
+    _confine(path)
     shutil.rmtree(path)
     report["deleted"].append(path)
 
@@ -510,6 +535,7 @@ def _sweep_guard(path, container):
 
 
 def _remove(path):
+    _confine(path)
     if os.path.isdir(path) and not os.path.islink(path):
         shutil.rmtree(path)
     else:
@@ -651,6 +677,7 @@ def _trim_standing(path, held, report, dry_run, du):
             continue
         size = du(t)
         if not dry_run:
+            _confine(t)
             try:
                 shutil.rmtree(t)
             except OSError as e:
