@@ -77,7 +77,8 @@ concurrent_calls = 16
 # Pairing already grants a shell, so this is not a privilege boundary: it keeps
 # accidents and secrets off a plaintext link. This list is everything the
 # desktop UI uses EXCEPT `secrets_*`, `pty_close_all` (would end every desktop
-# terminal), `open_settings_window`, `remote_pairing_*`, and the updater,
+# terminal), `open_settings_window`, `remote_pairing_*`,
+# `remote_device_revoke`, `remote_link_rotate`, and the updater,
 # autostart, window-state and process plugins. `ai_http_*` carries AI keys in
 # its headers over this plaintext link; drop it to keep them on the desktop.
 commands = [
@@ -85,6 +86,8 @@ commands = [
   "pty_open", "pty_write", "pty_resize", "pty_close",
   "pty_has_foreground_process", "pty_has_foreground_job",
   "pty_shell_name", "pty_list_shells",
+  # attaching the desktop's own terminals, with the typing lease
+  "remote_sessions", "remote_pty_attach", "remote_pty_take_over",
   # files
   "list_subdirs", "fs_read_dir", "fs_read_file", "fs_write_file", "fs_stat",
   "fs_canonicalize", "fs_create_file", "fs_create_dir", "fs_rename",

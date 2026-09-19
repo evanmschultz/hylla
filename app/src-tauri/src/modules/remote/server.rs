@@ -24,7 +24,7 @@ use tokio::task::JoinHandle;
 use super::auth::{OriginAllowList, AUTH_TIMEOUT, CLOSE_REJECTED, REJECTED_REASON};
 use super::link::SealedSocket;
 use super::link_store::{LinkStore, LinkStoreError, Offer};
-use super::pairing::{Pairing, PairingError};
+use super::pairing::{PairedDevice, Pairing, PairingError};
 use super::share::SessionLimits;
 use super::{pairing, rpc, terminal};
 use crate::modules::pty::fanout::{self, FanoutConfigError, FanoutLimits};
@@ -164,6 +164,15 @@ impl RemoteServer {
         Ok(())
     }
 
+    /// Unenrolls one phone. Every connection re-checks its own device on the
+    /// bump, so only that phone's sessions end.
+    pub fn revoke(&self, device_id: &str) -> Result<(), LinkStoreError> {
+        let mut store = self.shared.store();
+        store.revoke(device_id)?;
+        self.shared.epoch.send_modify(|n| *n += 1);
+        Ok(())
+    }
+
     /// Drops what has expired, ending the connections of any device that did.
     /// Returns the earliest expiry still ahead, when the next prune is due.
     pub fn prune_expired(&self, now: SystemTime) -> Result<Option<SystemTime>, LinkStoreError> {
@@ -250,7 +259,12 @@ impl Shared {
         };
         let link = PairingLink::new(addr, *store.keypair().public(), secret)
             .map_err(|_| PairingError::UnspecifiedHost(addr))?;
-        Ok(Pairing::new(link, expires_at))
+        let devices = store
+            .devices()
+            .iter()
+            .map(PairedDevice::of)
+            .collect::<Result<Vec<_>, _>>()?;
+        Pairing::new(link, expires_at, devices)
     }
 
     fn device_live(store: &LinkStore, public: &[u8; KEY_LEN], now: SystemTime) -> bool {

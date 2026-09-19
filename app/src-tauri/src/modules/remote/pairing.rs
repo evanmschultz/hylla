@@ -6,8 +6,9 @@ use std::net::SocketAddr;
 use std::time::SystemTime;
 
 use axum::http::StatusCode;
+use hylla_remote_link::handshake::{fingerprint, LinkError};
 
-use super::link_store::LinkStoreError;
+use super::link_store::{Device, LinkStoreError};
 
 /// Seconds a minted pairing offer stays valid. Required once a bind is
 /// declared: an undeclared lifetime would be a compiled one.
@@ -21,6 +22,7 @@ pub(super) async fn handle() -> StatusCode {
 pub enum PairingError {
     Store(LinkStoreError),
     UnspecifiedHost(SocketAddr),
+    Fingerprint(LinkError),
 }
 
 impl fmt::Display for PairingError {
@@ -31,6 +33,7 @@ impl fmt::Display for PairingError {
                 f,
                 "remote terminal is bound to {addr}, which a phone cannot dial; declare an explicit address to show a pairing link"
             ),
+            Self::Fingerprint(e) => write!(f, "no key fingerprint to show: {e}"),
         }
     }
 }
@@ -42,6 +45,7 @@ impl PairingError {
         match self {
             Self::Store(e) => e.is_state(),
             Self::UnspecifiedHost(_) => false,
+            Self::Fingerprint(_) => true,
         }
     }
 }
@@ -50,8 +54,32 @@ impl std::error::Error for PairingError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Store(e) => Some(e),
+            Self::Fingerprint(e) => Some(e),
             Self::UnspecifiedHost(_) => None,
         }
+    }
+}
+
+/// An enrolled phone as the panel lists it: its key only as the fingerprint
+/// the phone shows for itself, so the operator can tell which to revoke.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairedDevice {
+    pub id: String,
+    pub label: String,
+    pub enrolled_at: SystemTime,
+    pub expires_at: SystemTime,
+    pub fingerprint: String,
+}
+
+impl PairedDevice {
+    pub(super) fn of(device: &Device) -> Result<Self, PairingError> {
+        Ok(Self {
+            id: device.id.clone(),
+            label: device.label.clone(),
+            enrolled_at: device.enrolled_at,
+            expires_at: device.expires_at,
+            fingerprint: fingerprint(&device.public).map_err(PairingError::Fingerprint)?,
+        })
     }
 }
 
@@ -60,11 +88,24 @@ impl std::error::Error for PairingError {
 pub struct Pairing {
     link: hylla_remote_link::link::PairingLink,
     expires_at: SystemTime,
+    fingerprint: String,
+    devices: Vec<PairedDevice>,
 }
 
 impl Pairing {
-    pub(super) fn new(link: hylla_remote_link::link::PairingLink, expires_at: SystemTime) -> Self {
-        Self { link, expires_at }
+    /// Read under the same store lock as the offer, so the list and the link
+    /// describe one moment.
+    pub(super) fn new(
+        link: hylla_remote_link::link::PairingLink,
+        expires_at: SystemTime,
+        devices: Vec<PairedDevice>,
+    ) -> Result<Self, PairingError> {
+        Ok(Self {
+            fingerprint: fingerprint(link.desktop_key()).map_err(PairingError::Fingerprint)?,
+            link,
+            expires_at,
+            devices,
+        })
     }
 
     pub fn link(&self) -> String {
@@ -74,6 +115,16 @@ impl Pairing {
     pub fn expires_at(&self) -> SystemTime {
         self.expires_at
     }
+
+    /// The desktop key's fingerprint, which a paired phone shows for the
+    /// desktop it pinned.
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    pub fn devices(&self) -> &[PairedDevice] {
+        &self.devices
+    }
 }
 
 impl fmt::Debug for Pairing {
@@ -82,6 +133,8 @@ impl fmt::Debug for Pairing {
             .field("addr", &self.link.addr())
             .field("secret", &"<redacted>")
             .field("expires_at", &self.expires_at)
+            .field("fingerprint", &self.fingerprint)
+            .field("devices", &self.devices)
             .finish()
     }
 }
