@@ -1,6 +1,9 @@
 //! Phone-side WebSocket adapter: one binary WebSocket message carries exactly one Noise message,
-//! handshake or transport. The link is usable only after CONFIRM has been sent; everything the
-//! caller sends or receives afterwards is sealed.
+//! handshake or transport. The link is usable only once the desktop's sealed ADMIT has arrived;
+//! everything the caller sends or receives is sealed.
+//!
+//! The phone compiles no bound of its own: the handshake bound comes from the pairing link (then
+//! from the desktop's last ADMIT), and the frame bound from each ADMIT.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -14,20 +17,16 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::handshake::{Initiator, KEY_LEN, LinkError, MAX_NOISE_MESSAGE, Session, StaticKeypair};
 use crate::link::PairingLink;
-use crate::record::{Inbound, RecordCodec, RecordError};
+use crate::record::{Inbound, LinkBounds, RecordCodec, RecordError};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-/// Every value is the caller's declaration; none has a default.
-#[derive(Clone, Debug)]
-pub struct ClientConfig {
-    /// Endpoint path, leading `/` included; bound into the handshake prologue, so it must match
-    /// the path the desktop serves byte for byte.
-    pub path: String,
-    /// Largest reassembled app frame in either direction; must equal the desktop's bound.
-    pub max_frame: usize,
-    /// Bounds connect, both handshake messages and CONFIRM together. A silent desktop is
-    /// otherwise an unbounded hang.
+/// Everything the phone keeps to RESUME: where the desktop is, the key it authenticated, and
+/// the handshake bound it last declared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PinnedDesktop {
+    pub addr: SocketAddr,
+    pub public: [u8; KEY_LEN],
     pub handshake_timeout: Duration,
 }
 
@@ -55,54 +54,72 @@ pub enum ClientError {
     Record(#[source] RecordError),
 }
 
-/// An admitted-from-the-phone's-side link: keys derived, CONFIRM sent.
+/// A link the desktop has admitted: keys derived, CONFIRM sent, ADMIT received.
 #[derive(Debug)]
 pub struct SealedClient {
     ws: Socket,
     codec: RecordCodec,
-    handshake_timeout: Duration,
+    addr: SocketAddr,
+    bounds: LinkBounds,
 }
 
 impl SealedClient {
-    /// PAIR from a v2 link: pins the link's desktop key and proves the one-time secret.
+    /// PAIR from a v2 link: pins the link's desktop key and proves the one-time secret. `path`
+    /// is bound into the handshake prologue, so it must match the desktop's byte for byte.
     pub async fn pair(
         link: &PairingLink,
         local: &StaticKeypair,
         device_label: &str,
-        config: &ClientConfig,
+        path: &str,
     ) -> Result<Self, ClientError> {
-        check_path(&config.path)?;
+        check_path(path)?;
         let (initiator, hello) = Initiator::pair(
             local,
             link.desktop_key(),
             link.secret().as_bytes(),
             device_label,
-            config.path.as_bytes(),
+            path.as_bytes(),
         )
         .map_err(ClientError::Handshake)?;
-        Self::establish(link.addr(), initiator, hello, config).await
+        Self::establish(
+            link.addr(),
+            path,
+            link.handshake_timeout(),
+            initiator,
+            hello,
+        )
+        .await
     }
 
-    /// RESUME an enrolled phone against the desktop key pinned at pairing.
+    /// RESUME an enrolled phone against the desktop pinned at pairing.
     pub async fn resume(
-        addr: SocketAddr,
-        desktop_public: &[u8; KEY_LEN],
+        desktop: &PinnedDesktop,
         local: &StaticKeypair,
-        config: &ClientConfig,
+        path: &str,
     ) -> Result<Self, ClientError> {
-        check_path(&config.path)?;
-        let (initiator, hello) = Initiator::resume(local, desktop_public, config.path.as_bytes())
+        check_path(path)?;
+        let (initiator, hello) = Initiator::resume(local, &desktop.public, path.as_bytes())
             .map_err(ClientError::Handshake)?;
-        Self::establish(addr, initiator, hello, config).await
+        Self::establish(
+            desktop.addr,
+            path,
+            desktop.handshake_timeout,
+            initiator,
+            hello,
+        )
+        .await
     }
 
+    /// `handshake_timeout` bounds connect, both handshake messages, CONFIRM and ADMIT together;
+    /// a silent desktop is otherwise an unbounded hang.
     async fn establish(
         addr: SocketAddr,
+        path: &str,
+        handshake_timeout: Duration,
         initiator: Initiator,
         hello: Vec<u8>,
-        config: &ClientConfig,
     ) -> Result<Self, ClientError> {
-        let url = format!("ws://{addr}{}", config.path);
+        let url = format!("ws://{addr}{path}");
         let attempt = async {
             // One WebSocket message is one Noise message, so nothing larger is ever legitimate.
             let ws_config = WebSocketConfig::default()
@@ -118,21 +135,42 @@ impl SealedClient {
                 .read_reply(&reply)
                 .map_err(ClientError::Handshake)?;
             send_binary(&mut ws, confirm).await?;
-            Ok::<_, ClientError>((ws, session))
+            // The desktop refuses after CONFIRM with the uniform close, so only ADMIT proves
+            // admission.
+            let admit = next_binary(&mut ws, Phase::Handshake).await?;
+            let (codec, bounds) =
+                RecordCodec::admitted(session, &admit).map_err(ClientError::Record)?;
+            Ok::<_, ClientError>((ws, codec, bounds))
         };
-        let (ws, session) = tokio::time::timeout(config.handshake_timeout, attempt)
+        let (ws, codec, bounds) = tokio::time::timeout(handshake_timeout, attempt)
             .await
-            .map_err(|_| ClientError::HandshakeTimeout(config.handshake_timeout))??;
+            .map_err(|_| ClientError::HandshakeTimeout(handshake_timeout))??;
         Ok(Self {
             ws,
-            codec: RecordCodec::new(session, config.max_frame),
-            handshake_timeout: config.handshake_timeout,
+            codec,
+            addr,
+            bounds,
         })
     }
 
     /// Remote static key and handshake hash, for pinning and channel binding.
     pub fn session(&self) -> &Session {
         self.codec.session()
+    }
+
+    /// The bounds the desktop declared in its ADMIT.
+    pub fn bounds(&self) -> &LinkBounds {
+        &self.bounds
+    }
+
+    /// What to pin to RESUME this desktop: the key the handshake authenticated and the handshake
+    /// bound its ADMIT declared.
+    pub fn pinned(&self) -> PinnedDesktop {
+        PinnedDesktop {
+            addr: self.addr,
+            public: *self.session().remote_static(),
+            handshake_timeout: self.bounds.handshake_timeout,
+        }
     }
 
     pub async fn send(&mut self, frame: &[u8]) -> Result<(), ClientError> {
@@ -154,7 +192,7 @@ impl SealedClient {
     }
 
     /// Sends the sealed CLOSE, then a bare 1000 WebSocket close; the closing handshake is bounded
-    /// by the declared handshake timeout.
+    /// by the desktop's declared handshake timeout.
     pub async fn close(mut self, code: u16, reason: &str) -> Result<(), ClientError> {
         let record = self
             .codec
@@ -165,7 +203,7 @@ impl SealedClient {
             code: CloseCode::Normal,
             reason: "".into(),
         };
-        let bound = self.handshake_timeout;
+        let bound = self.bounds.handshake_timeout;
         let finish = async {
             self.ws
                 .close(Some(bare))

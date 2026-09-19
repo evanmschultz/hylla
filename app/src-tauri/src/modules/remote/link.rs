@@ -44,6 +44,19 @@ impl SealedSocket {
         }
     }
 
+    /// The first record after admission: tells the phone it was admitted and declares this
+    /// desktop's frame bound and admission timeout, sealed so no one between can alter them.
+    pub(super) async fn admit(&mut self) -> Result<(), LinkDown> {
+        let record = self.codec.seal_admit(AUTH_TIMEOUT).map_err(|e| {
+            log::debug!("remote link: the admission did not seal: {e}");
+            LinkDown
+        })?;
+        self.socket
+            .send(Message::Binary(record.into()))
+            .await
+            .map_err(|_| LinkDown)
+    }
+
     /// Cancel-safe: the only await is the socket read, and a partial frame
     /// waits in the codec, not here.
     pub(super) async fn recv(&mut self) -> Incoming {
