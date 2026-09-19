@@ -9,7 +9,23 @@
 //! HYLLA_TEST_OLLAMA=1 cargo nextest run -p hylla-llm --run-ignored ignored-only
 //! ```
 
+use std::time::Duration;
+
 use hylla_llm::{ChatModel, Embedder, OpenAiCompat};
+
+/// A cold local model load can take minutes; the bound only has to end a hang.
+const LIVE_BOUND: Duration = Duration::from_secs(600);
+
+fn local(model: &str) -> OpenAiCompat {
+    OpenAiCompat::new(
+        "http://localhost:11434/v1",
+        model,
+        None,
+        LIVE_BOUND,
+        LIVE_BOUND,
+    )
+    .expect("timed client builds")
+}
 
 /// Bails out loudly (not silently) when the live-Ollama tier isn't opted in,
 /// so a bare `cargo nextest run -p hylla-llm` still marks this `#[ignore]`d
@@ -29,7 +45,7 @@ fn require_ollama_opt_in() {
 async fn embed_round_trips_against_real_ollama() {
     require_ollama_opt_in();
 
-    let adapter = OpenAiCompat::new("http://localhost:11434/v1", "qwen3-embedding:8b");
+    let adapter = local("qwen3-embedding:8b");
     let inputs = ["hello world", "second string"];
     let vectors = adapter
         .embed(&inputs)
@@ -48,7 +64,7 @@ async fn embed_round_trips_against_real_ollama() {
 async fn generate_round_trips_against_real_ollama() {
     require_ollama_opt_in();
 
-    let adapter = OpenAiCompat::new("http://localhost:11434/v1", "qwen3:30b");
+    let adapter = local("qwen3:30b");
     let reply = adapter
         .generate("Reply with exactly the single word: OK")
         .await

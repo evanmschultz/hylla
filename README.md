@@ -359,8 +359,11 @@ stored template is not yet used by any generation path.
 **Concepts.** `hylla_submit_concepts` selects a sense per concept: automatic (only when exactly one
 sense matches), an exact `sense_id`, or a new sense with a UUIDv4 `mint_key` you generate — reuse the
 same key when you retry. `hylla_link_corpus` is the analogy-linking tool: you supply the concept
-cards, embedding and judge endpoints and models, per-model thresholds and a candidate budget. It is
-a legacy direct-HTTP path without configured timeouts, not the planned harness-driven pipeline.
+cards, the embedding and judge models, the names of the `[providers.<name>]` tables serving them,
+per-model thresholds and a candidate budget. Each provider table declares its `base_url`,
+`auth_mode`, optional `key_env_var`, and a required `timeout_ms` and `connect_timeout_ms` — a missing
+timeout is refused, and a provider that exceeds it fails the call with an `llm-timeout` error. It is
+a legacy direct-HTTP path, not the planned harness-driven pipeline.
 
 **Retractions.** `hylla ingest retractions --artifact-id ID [--branch NAME] [--rw-csv FILE]` reads
 a Retraction Watch CSV you supply (none is bundled). `--query-doi DOI` (repeatable) with `--live`

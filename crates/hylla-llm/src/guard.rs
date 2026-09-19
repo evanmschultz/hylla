@@ -538,6 +538,14 @@ mod tests {
     use super::*;
     use crate::openai_compat::OpenAiCompat;
 
+    /// Generous for a loopback fixture; a hang still ends red.
+    const TEST_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+    fn timed(base_url: impl Into<String>, model: &str) -> OpenAiCompat {
+        OpenAiCompat::new(base_url, model, None, TEST_BOUND, TEST_BOUND)
+            .expect("timed client builds")
+    }
+
     /// Budget wide enough that every survivor rides ONE request — the shape the
     /// per-item-cap tests below were written against, kept unchanged so the
     /// aggregate budget is not silently under test where the per-item cap is.
@@ -823,7 +831,7 @@ mod tests {
         // guarantee layer does not depend on an accurate local count.
         let body = include_bytes!("../tests/fixtures/openai_input_too_long_400.json").to_vec();
         let base_url = spawn_repeating_fixture_server(400, body);
-        let adapter = OpenAiCompat::new(base_url, "text-embedding-3-small");
+        let adapter = timed(base_url, "text-embedding-3-small");
         // Cap huge + counter 0 → nothing rejected pre-flight; the provider is the
         // sole arbiter and rejects the whole batch on length.
         let cfg = GuardConfig {
@@ -1400,7 +1408,7 @@ mod tests {
     async fn captured_aggregate_400_is_batch_fatal_and_marks_no_input_too_long() {
         let base_url =
             spawn_repeating_fixture_server(400, EB_P1_AGGREGATE_400_BODY.as_bytes().to_vec());
-        let adapter = OpenAiCompat::new(base_url, "text-embedding-3-small");
+        let adapter = timed(base_url, "text-embedding-3-small");
         let cfg = GuardConfig {
             max_input_tokens: 1_000_000,
             margin: 0,
@@ -1428,7 +1436,7 @@ mod tests {
         // over-cap so exactly 2 (indices 0,2) are sent → count matches fixture.
         let fixture = include_str!("../tests/fixtures/embeddings_response.json");
         let base_url = spawn_fixture_server(200, fixture.as_bytes().to_vec());
-        let adapter = OpenAiCompat::new(base_url, "qwen3-embedding:8b");
+        let adapter = timed(base_url, "qwen3-embedding:8b");
         let cfg = GuardConfig {
             max_input_tokens: 10,
             margin: 0,
@@ -1459,7 +1467,7 @@ mod tests {
         // effective_cap 0 → every input TooLong; sendable is empty so the
         // adapter (pointed at a dead port) is never called. Proves no silent
         // pass-through and no spurious network round-trip.
-        let adapter = OpenAiCompat::new("http://127.0.0.1:0", "qwen3-embedding:8b");
+        let adapter = timed("http://127.0.0.1:0", "qwen3-embedding:8b");
         let cfg = GuardConfig {
             max_input_tokens: 5,
             margin: 5,
@@ -1504,7 +1512,7 @@ mod tests {
             200,
             br#"{"object":"list","data":[{"embedding":[1.0,0.0]}]}"#.to_vec(),
         );
-        let adapter = OpenAiCompat::new(base_url, "text-embedding-3-small");
+        let adapter = timed(base_url, "text-embedding-3-small");
         let long = "tokenization ".repeat(20); // many BPE tokens, > cap 5
         let refs: Vec<&str> = vec!["hi", long.as_str()];
         let cfg = GuardConfig {
@@ -1535,7 +1543,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_inputs_yield_empty_outcomes() {
-        let adapter = OpenAiCompat::new("http://127.0.0.1:0", "m");
+        let adapter = timed("http://127.0.0.1:0", "m");
         let cfg = GuardConfig {
             max_input_tokens: 100,
             margin: 0,
@@ -1551,7 +1559,7 @@ mod tests {
     async fn non_length_status_error_propagates_as_err() {
         // A 500 (non-length) must fail the call, not become a TooLong slot.
         let base_url = spawn_fixture_server(500, b"internal error".to_vec());
-        let adapter = OpenAiCompat::new(base_url, "m");
+        let adapter = timed(base_url, "m");
         let cfg = GuardConfig {
             max_input_tokens: 100,
             margin: 0,
@@ -1565,7 +1573,7 @@ mod tests {
 
     /// Env-gated live bisect against the REAL OpenAI embeddings API (DL-41: OUR
     /// embeddings tests hit the OpenAI API, NEVER Ollama). Bearer auth is wired
-    /// ([`OpenAiCompat::with_api_key`]), so this exercises the authed hosted
+    /// ([`OpenAiCompat::new`]'s `api_key`), so this exercises the authed hosted
     /// path end-to-end: a genuinely over-length input isolated to a
     /// provider-decided `TooLong { tokens: None, .. }` slot while short siblings
     /// embed. `HYLLA_EMBED_GUARD_LIVE_URL`/`_MODEL` override the endpoint/model
@@ -1594,7 +1602,11 @@ mod tests {
         let model = std::env::var("HYLLA_EMBED_GUARD_MODEL")
             .unwrap_or_else(|_| "text-embedding-3-small".to_string());
         let endpoint = url.clone();
-        let adapter = OpenAiCompat::with_api_key(url, model, api_key);
+        // A hosted round trip over a deliberately huge input: the bound only has
+        // to end a hang, never race a healthy provider.
+        let live_bound = std::time::Duration::from_secs(120);
+        let adapter = OpenAiCompat::new(url, model, Some(api_key), live_bound, live_bound)
+            .expect("timed client builds");
         // effective_cap is 0 here (margin 1 of limit 1), which under a real
         // counter rejects every non-empty input in pre-flight; the counter below
         // is what leaves the provider the sole arbiter of the long input.
