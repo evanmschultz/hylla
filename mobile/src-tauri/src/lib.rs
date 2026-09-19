@@ -1,6 +1,7 @@
 //! Hylla Mobile: a Tauri v2 iOS shell. Slice one hosts a single bundled page;
 //! native surfaces are `tauri-plugin-store` (board URL persistence) and the link identity.
 
+pub mod link_commands;
 pub mod link_identity;
 
 /// App entry. On iOS the `mobile_entry_point` attribute exports this as the
@@ -11,9 +12,18 @@ pub mod link_identity;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::new().build())
+        .manage(link_identity::Secrets(std::sync::Arc::new(
+            link_identity::Keychain,
+        )))
+        .manage(link_commands::LinkSession::default())
         .invoke_handler(tauri::generate_handler![
             link_identity::link_device_public_key,
-            link_identity::link_forget
+            link_commands::link_pair,
+            link_commands::link_open,
+            link_commands::link_send,
+            link_commands::link_close,
+            link_commands::link_forget,
+            link_commands::link_status
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

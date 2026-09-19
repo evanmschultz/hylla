@@ -66,9 +66,37 @@ pub fn to_hex(bytes: &[u8]) -> String {
 /// write would otherwise overwrite the earlier key via the Keychain's update-on-duplicate.
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Where the link's secrets live, one entry per account under [`SERVICE`]. The seam exists so
+/// host tests run the link commands against memory; the real store is the iOS Keychain.
+pub trait SecretStore: Send + Sync {
+    fn read(&self, account: &str) -> Result<Option<Vec<u8>>, IdentityError>;
+    fn write(&self, account: &str, bytes: &[u8]) -> Result<(), IdentityError>;
+    /// Deleting an absent entry succeeds.
+    fn delete(&self, account: &str) -> Result<(), IdentityError>;
+}
+
+/// Tauri-managed handle on the store every link command uses.
+#[derive(Clone)]
+pub struct Secrets(pub std::sync::Arc<dyn SecretStore>);
+
+/// The iOS Keychain; every other platform refuses with [`IdentityError::Unsupported`].
+pub struct Keychain;
+
+impl SecretStore for Keychain {
+    fn read(&self, account: &str) -> Result<Option<Vec<u8>>, IdentityError> {
+        keychain::read(account)
+    }
+    fn write(&self, account: &str, bytes: &[u8]) -> Result<(), IdentityError> {
+        keychain::write(account, bytes)
+    }
+    fn delete(&self, account: &str) -> Result<(), IdentityError> {
+        keychain::delete(account)
+    }
+}
+
 #[cfg(target_os = "ios")]
 mod keychain {
-    use super::{IdentityError, ACCOUNT, SERVICE};
+    use super::{IdentityError, SERVICE};
     use security_framework::access_control::{ProtectionMode, SecAccessControl};
     use security_framework::passwords::{
         delete_generic_password_options, generic_password, set_generic_password_options,
@@ -79,9 +107,9 @@ mod keychain {
     #[allow(non_upper_case_globals)]
     const errSecItemNotFound: i32 = -25300;
 
-    fn options() -> PasswordOptions {
-        let mut o = PasswordOptions::new_generic_password(SERVICE, ACCOUNT);
-        // Some(false): only the device-local store, so the key never rides iCloud Keychain.
+    fn options(account: &str) -> PasswordOptions {
+        let mut o = PasswordOptions::new_generic_password(SERVICE, account);
+        // Some(false): only the device-local store, so no entry ever rides iCloud Keychain.
         o.set_access_synchronized(Some(false));
         o
     }
@@ -90,16 +118,16 @@ mod keychain {
         IdentityError::Keychain { status: e.code() }
     }
 
-    pub fn read() -> Result<Option<Vec<u8>>, IdentityError> {
-        match generic_password(options()) {
+    pub fn read(account: &str) -> Result<Option<Vec<u8>>, IdentityError> {
+        match generic_password(options(account)) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(e) if e.code() == errSecItemNotFound => Ok(None),
             Err(e) => Err(status(e)),
         }
     }
 
-    pub fn write(private: &[u8]) -> Result<(), IdentityError> {
-        let mut o = options();
+    pub fn write(account: &str, bytes: &[u8]) -> Result<(), IdentityError> {
+        let mut o = options(account);
         // ThisDeviceOnly: excluded from backups and device migration; readable only unlocked.
         let access = SecAccessControl::create_with_protection(
             Some(ProtectionMode::AccessibleWhenUnlockedThisDeviceOnly),
@@ -107,11 +135,11 @@ mod keychain {
         )
         .map_err(status)?;
         o.set_access_control(access);
-        set_generic_password_options(private, o).map_err(status)
+        set_generic_password_options(bytes, o).map_err(status)
     }
 
-    pub fn delete() -> Result<(), IdentityError> {
-        match delete_generic_password_options(options()) {
+    pub fn delete(account: &str) -> Result<(), IdentityError> {
+        match delete_generic_password_options(options(account)) {
             Ok(()) => Ok(()),
             Err(e) if e.code() == errSecItemNotFound => Ok(()),
             Err(e) => Err(status(e)),
@@ -122,46 +150,71 @@ mod keychain {
 #[cfg(not(target_os = "ios"))]
 mod keychain {
     use super::IdentityError;
-    pub fn read() -> Result<Option<Vec<u8>>, IdentityError> {
+    pub fn read(_: &str) -> Result<Option<Vec<u8>>, IdentityError> {
         Err(IdentityError::Unsupported)
     }
-    pub fn write(_: &[u8]) -> Result<(), IdentityError> {
+    pub fn write(_: &str, _: &[u8]) -> Result<(), IdentityError> {
         Err(IdentityError::Unsupported)
     }
-    pub fn delete() -> Result<(), IdentityError> {
+    pub fn delete(_: &str) -> Result<(), IdentityError> {
         Err(IdentityError::Unsupported)
     }
 }
 
 /// Loads the device key, generating and storing it on first use only.
-pub fn load_or_create() -> Result<StaticKeypair, IdentityError> {
+pub fn load_or_create(store: &dyn SecretStore) -> Result<StaticKeypair, IdentityError> {
     let _guard = LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(stored) = keychain::read()? {
+    if let Some(stored) = store.read(ACCOUNT)? {
         return decode(&stored);
     }
     let kp = StaticKeypair::generate().map_err(IdentityError::Crypto)?;
-    keychain::write(kp.private())?;
+    store.write(ACCOUNT, kp.private())?;
     Ok(kp)
 }
 
-pub fn forget() -> Result<(), IdentityError> {
+pub fn forget(store: &dyn SecretStore) -> Result<(), IdentityError> {
     let _guard = LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    keychain::delete()
+    store.delete(ACCOUNT)
 }
 
 /// Public key only; the private half never crosses into the webview.
 #[tauri::command]
-pub fn link_device_public_key() -> Result<String, IdentityError> {
-    load_or_create().map(|kp| to_hex(kp.public()))
+pub fn link_device_public_key(secrets: tauri::State<'_, Secrets>) -> Result<String, IdentityError> {
+    load_or_create(secrets.0.as_ref()).map(|kp| to_hex(kp.public()))
 }
 
-#[tauri::command]
-pub fn link_forget() -> Result<(), IdentityError> {
-    forget()
+/// Host-test stand-in for the Keychain.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct MemoryStore(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
+
+#[cfg(test)]
+impl MemoryStore {
+    pub(crate) fn get(&self, account: &str) -> Option<Vec<u8>> {
+        self.0.lock().unwrap().get(account).cloned()
+    }
+}
+
+#[cfg(test)]
+impl SecretStore for MemoryStore {
+    fn read(&self, account: &str) -> Result<Option<Vec<u8>>, IdentityError> {
+        Ok(self.get(account))
+    }
+    fn write(&self, account: &str, bytes: &[u8]) -> Result<(), IdentityError> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(account.to_owned(), bytes.to_vec());
+        Ok(())
+    }
+    fn delete(&self, account: &str) -> Result<(), IdentityError> {
+        self.0.lock().unwrap().remove(account);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
