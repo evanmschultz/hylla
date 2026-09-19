@@ -578,7 +578,8 @@ impl IntoResponse for SettingsHttpError {
                     // the delete's race budget, or a write statement that met
                     // a rival connection's lock on every retry.
                     SettingsError::DeleteRaceExhausted { .. }
-                    | SettingsError::LockRetryExhausted { .. } => {
+                    | SettingsError::LockRetryExhausted { .. }
+                    | SettingsError::OpenLockContended { .. } => {
                         StatusCode::SERVICE_UNAVAILABLE
                     }
                 };

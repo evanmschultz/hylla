@@ -1,5 +1,9 @@
-//! Corpus write-lock contention policy: a shipped, operator-editable
-//! definition plus the fail-loud resolver that turns it into numbers.
+//! Write-lock contention policy: a shipped, operator-editable definition plus
+//! the fail-loud resolver that turns it into numbers.
+//!
+//! Governs every SQLite file two Hylla processes share: the corpus, `work.db`,
+//! and the `settings.db` OPEN, whose whole pragma-and-migration sequence is
+//! re-run `max_attempts` times with this backoff while a rival holds the lock.
 //!
 //! Two processes may write one corpus file — the CLI beside the devserver or
 //! the desktop app — and SQLite arbitrates between them with a lock. How long a

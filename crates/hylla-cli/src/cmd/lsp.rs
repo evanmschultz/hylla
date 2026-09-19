@@ -116,9 +116,7 @@ pub async fn run(config_path: Option<&Utf8Path>, args: LspArgs) -> anyhow::Resul
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create settings.db parent directory {parent}"))?;
     }
-    let db = SettingsDb::open(&settings.path)
-        .await
-        .with_context(|| format!("open settings.db at {}", settings.path))?;
+    let db = common::open_settings_at(&common::build_cascade(config_path)?, &settings.path).await?;
     // A listing on a fresh data dir must show what ingest will use.
     db.seed_default_ingest_declarations()
         .await

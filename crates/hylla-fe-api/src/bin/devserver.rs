@@ -49,7 +49,7 @@ use hylla_fe_api::{AuditDb, Author, FeApi, IngestRequest, LiveFeApi, WorkGraph};
 use hylla_ingest::ContentRuntimeError;
 use hylla_model::ArtifactRef;
 use hylla_runtime::work_projection::WorkProjection;
-use hylla_settings::SettingsDb;
+use hylla_settings::{OpenLockBudget, SettingsDb};
 use hylla_storage::Storage;
 use hylla_storage_libsql::LibsqlStorage;
 use hylla_workflow::EventEmitter;
@@ -102,18 +102,26 @@ fn declared_data_dirs(cascade: &Cascade) -> Result<Option<DataDirs>, BoxError> {
 
 /// `--settings-db` wins; else the declared data dir's `settings.db`, where the runs an answer
 /// resumes keep their gates; else in-memory, which Playwright seeds per test.
-async fn open_settings(dirs: Option<&DataDirs>) -> Result<SettingsDb, BoxError> {
+///
+/// A persistent file opens under the declared `storage.write.*` budget: another
+/// process — a second devserver projecting runs, the CLI — may hold it mid-write.
+async fn open_settings(dirs: Option<&DataDirs>, cascade: &Cascade) -> Result<SettingsDb, BoxError> {
+    let budget = || -> Result<OpenLockBudget, BoxError> {
+        Ok(OpenLockBudget::from_declared(
+            &hylla_config::resolve_storage_write_contention(cascade)?,
+        )?)
+    };
     Ok(match (settings_db_path_arg()?, dirs) {
         (Some(path), _) => {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
             tracing::info!(%path, "opening persistent settings.db");
-            SettingsDb::open(&path).await?
+            SettingsDb::open_with_lock_budget(&path, budget()?).await?
         }
         (None, Some(dirs)) => {
             tracing::info!(path = %dirs.settings_db.path, "opening the data dir's settings.db");
-            SettingsDb::open(&dirs.settings_db.path).await?
+            SettingsDb::open_with_lock_budget(&dirs.settings_db.path, budget()?).await?
         }
         (None, None) => SettingsDb::open_in_memory().await?,
     })
@@ -206,7 +214,7 @@ async fn project_logged_runs(cascade: &Cascade) -> Result<(), BoxError> {
         )
         .into());
     }
-    let settings = open_settings(dirs.as_ref()).await?;
+    let settings = open_settings(dirs.as_ref(), cascade).await?;
     let work = open_work(dirs.as_ref(), cascade).await?;
     let capacity = hylla_config::resolve_workflow_run_bounds(cascade)?
         .emitter_capacity
@@ -560,7 +568,7 @@ async fn main() -> Result<(), BoxError> {
     let dirs = declared_data_dirs(&cascade)?;
     // Default harness profiles are seeded idempotently so the FE harness list
     // is never empty and the router state has its `updated_at` donor.
-    let settings = open_settings(dirs.as_ref()).await?;
+    let settings = open_settings(dirs.as_ref(), &cascade).await?;
     settings.seed_default_harness_profiles().await?;
     // Insert-if-absent: a user's edit to a shipped default survives every restart.
     hylla_workflow::seed_shipped_defaults(&settings).await?;
