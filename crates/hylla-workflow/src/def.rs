@@ -516,6 +516,16 @@ impl CompositeLibrary {
         Ok(lib)
     }
 
+    /// The composite declared under `name`, if any.
+    pub fn get(&self, name: &str) -> Option<&CompositeDef> {
+        self.defs.get(name)
+    }
+
+    /// Every declared composite, sorted by name.
+    pub fn defs(&self) -> impl Iterator<Item = &CompositeDef> {
+        self.defs.values()
+    }
+
     /// Every declared composite name, sorted.
     pub fn declared(&self) -> Vec<&str> {
         self.defs.keys().map(String::as_str).collect()

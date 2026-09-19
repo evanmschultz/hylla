@@ -1,0 +1,134 @@
+{
+  "id": "plan-build-review",
+  "name": "plan → review → build → review → human commit",
+  "schema_version": 3,
+  "graph": {
+    "nodes": [
+      {
+        "kind": "agent",
+        "id": "plan",
+        "agent_type": "planner",
+        "prompt": { "group": "workflow", "node_type": "plan", "action": "draft" },
+        "inputs": {}
+      },
+      {
+        "kind": "agent",
+        "id": "plan_review",
+        "agent_type": "reviewer",
+        "prompt": { "group": "workflow", "node_type": "plan", "action": "review" },
+        "inputs": {
+          "plan": { "step": "plan", "field": null }
+        }
+      },
+      {
+        "kind": "conditional",
+        "id": "plan_rework",
+        "inputs": {
+          "review": { "step": "plan_review", "field": null }
+        },
+        "arms": [
+          {
+            "predicate": "hylla.input.review !== null && typeof hylla.input.review === 'object' && hylla.input.review.verdict === 'revise'",
+            "body": {
+              "nodes": [
+                {
+                  "kind": "agent",
+                  "id": "plan_revise",
+                  "agent_type": "planner",
+                  "prompt": { "group": "workflow", "node_type": "plan", "action": "revise" },
+                  "inputs": {
+                    "plan": { "step": "plan", "field": null },
+                    "review": { "step": "plan_review", "field": null }
+                  }
+                }
+              ],
+              "edges": []
+            }
+          },
+          {
+            "predicate": null,
+            "body": { "nodes": [], "edges": [] }
+          }
+        ]
+      },
+      {
+        "kind": "agent",
+        "id": "build",
+        "agent_type": "builder",
+        "prompt": { "group": "workflow", "node_type": "build", "action": "implement" },
+        "inputs": {
+          "plan": { "step": "plan", "field": null },
+          "plan_review": { "step": "plan_review", "field": null },
+          "plan_rework": { "step": "plan_rework", "field": null }
+        }
+      },
+      {
+        "kind": "agent",
+        "id": "build_review",
+        "agent_type": "reviewer",
+        "prompt": { "group": "workflow", "node_type": "build", "action": "review" },
+        "inputs": {
+          "plan": { "step": "plan", "field": null },
+          "plan_rework": { "step": "plan_rework", "field": null },
+          "build": { "step": "build", "field": null }
+        }
+      },
+      {
+        "kind": "conditional",
+        "id": "build_rework",
+        "inputs": {
+          "review": { "step": "build_review", "field": null }
+        },
+        "arms": [
+          {
+            "predicate": "hylla.input.review !== null && typeof hylla.input.review === 'object' && hylla.input.review.verdict === 'revise'",
+            "body": {
+              "nodes": [
+                {
+                  "kind": "agent",
+                  "id": "build_revise",
+                  "agent_type": "builder",
+                  "prompt": { "group": "workflow", "node_type": "build", "action": "revise" },
+                  "inputs": {
+                    "build": { "step": "build", "field": null },
+                    "review": { "step": "build_review", "field": null }
+                  }
+                }
+              ],
+              "edges": []
+            }
+          },
+          {
+            "predicate": null,
+            "body": { "nodes": [], "edges": [] }
+          }
+        ]
+      },
+      {
+        "kind": "agent",
+        "id": "commit",
+        "agent_type": "committer",
+        "prompt": { "group": "workflow", "node_type": "commit", "action": "propose" },
+        "inputs": {
+          "plan": { "step": "plan", "field": null },
+          "build": { "step": "build", "field": null },
+          "build_review": { "step": "build_review", "field": null },
+          "build_rework": { "step": "build_rework", "field": null }
+        },
+        "gate": {
+          "recipient": "developer",
+          "timeout_ms": 604800000,
+          "on_expiry": "fail"
+        }
+      }
+    ],
+    "edges": [
+      { "from": "plan", "to": "plan_review" },
+      { "from": "plan_review", "to": "plan_rework" },
+      { "from": "plan_rework", "to": "build" },
+      { "from": "build", "to": "build_review" },
+      { "from": "build_review", "to": "build_rework" },
+      { "from": "build_rework", "to": "commit" }
+    ]
+  }
+}

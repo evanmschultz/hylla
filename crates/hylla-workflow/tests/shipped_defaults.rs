@@ -1,0 +1,201 @@
+//! Hylla's own process ships as editable rows in a fresh `settings.db`, never
+//! as compiled behaviour: the default definition lists, loads and validates,
+//! every prompt key it and the shipped composites reference resolves through the
+//! same registry reads a run renders from, and re-seeding never reverts an edit.
+
+use std::collections::BTreeSet;
+
+use camino::Utf8PathBuf;
+use hylla_settings::{ProfileName, SettingsDb};
+use hylla_workflow::{
+    CompositeLibrary, GateExpiry, Graph, Node, PromptKey, WorkflowDefinition,
+    seed_shipped_defaults, shipped_default_definitions, validate,
+};
+
+const DEFAULT_ID: &str = "plan-build-review";
+
+/// A settings file in its own tempdir: nothing here resolves the platform data
+/// dir, so no test can reach real state.
+async fn fresh_db(dir: &tempfile::TempDir) -> SettingsDb {
+    let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+    SettingsDb::open(&path)
+        .await
+        .expect("open fresh settings.db")
+}
+
+fn agent_keys(graph: &Graph, out: &mut BTreeSet<PromptKey>) {
+    for node in &graph.nodes {
+        match node {
+            Node::Agent { prompt, .. } => {
+                out.insert(prompt.clone());
+            }
+            Node::Parallel { body, .. } | Node::Pipeline { body, .. } | Node::Loop { body, .. } => {
+                agent_keys(body, out)
+            }
+            Node::Conditional { arms, .. } => {
+                for arm in arms {
+                    agent_keys(&arm.body, out);
+                }
+            }
+        }
+    }
+}
+
+/// Resolves `key` exactly as a run's prompt render does: the group must be
+/// registered, then the full key must hold a body.
+async fn resolves(db: &SettingsDb, key: &PromptKey) -> Result<String, String> {
+    let group = ProfileName::parse(&key.group).map_err(|e| format!("{key:?}: {e}"))?;
+    db.group_get(&group)
+        .await
+        .map_err(|e| format!("{key:?}: {e}"))?;
+    db.prompt_get(&group, &key.node_type, &key.action)
+        .await
+        .map(|row| row.template)
+        .map_err(|e| format!("{key:?}: {e}"))
+}
+
+#[tokio::test]
+async fn fresh_settings_db_ships_the_default_process_as_editable_definitions() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = fresh_db(&dir).await;
+    assert!(
+        db.workflow_list(None).await.expect("list").items.is_empty(),
+        "a fresh file starts with no definitions"
+    );
+
+    let report = seed_shipped_defaults(&db).await.expect("seed");
+    assert_eq!(report.definitions_inserted, 1);
+    assert!(report.prompts_inserted >= 9, "{report:?}");
+
+    // Listed.
+    let listed = db.workflow_list(None).await.expect("list");
+    assert!(!listed.truncated);
+    assert_eq!(
+        listed
+            .items
+            .iter()
+            .map(|d| d.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![DEFAULT_ID]
+    );
+
+    // Returned by the settings read and validated by the typed load gate.
+    let def = WorkflowDefinition::load_declared(
+        &db,
+        DEFAULT_ID,
+        &CompositeLibrary::shipped().expect("lib"),
+    )
+    .await
+    .expect("load")
+    .expect("present");
+    validate(&def).expect("the default validates");
+
+    // Shape: plan → review → build → review → human commit, each review able
+    // to send work back, the commit gated on the developer with a declared
+    // timeout that fails the run.
+    let ids: Vec<&str> = def.graph.nodes.iter().map(Node::id).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "plan",
+            "plan_review",
+            "plan_rework",
+            "build",
+            "build_review",
+            "build_rework",
+            "commit"
+        ]
+    );
+    for rework in ["plan_rework", "build_rework"] {
+        let node = def
+            .graph
+            .nodes
+            .iter()
+            .find(|n| n.id() == rework)
+            .expect("rework");
+        let Node::Conditional { arms, .. } = node else {
+            panic!("{rework} must be a conditional");
+        };
+        assert!(
+            arms[0].predicate.is_some() && !arms[0].body.nodes.is_empty(),
+            "{rework}: the first arm sends the work back"
+        );
+    }
+    let gate = def
+        .graph
+        .nodes
+        .iter()
+        .find(|n| n.id() == "commit")
+        .and_then(Node::gate)
+        .expect("commit is gated");
+    assert_eq!(gate.recipient.as_deref(), Some("developer"));
+    assert!(gate.timeout_ms.is_some_and(|t| t > 0));
+    assert_eq!(gate.on_expiry, Some(GateExpiry::Fail));
+
+    // Every prompt key the default, judge and fusion reference resolves.
+    let mut keys = BTreeSet::new();
+    agent_keys(&def.graph, &mut keys);
+    let lib = CompositeLibrary::shipped().expect("lib");
+    for name in ["judge", "fusion"] {
+        agent_keys(&lib.get(name).expect("shipped composite").body, &mut keys);
+    }
+    assert!(keys.contains(&PromptKey::new("workflow", "judge", "score")));
+    assert!(keys.contains(&PromptKey::new("workflow", "fusion", "compose")));
+    for key in &keys {
+        let body = resolves(&db, key)
+            .await
+            .unwrap_or_else(|e| panic!("unresolved: {e}"));
+        assert!(!body.trim().is_empty(), "{key:?}: empty body");
+    }
+
+    // Every shipped definition is the one seeded, by id.
+    let shipped = shipped_default_definitions().expect("shipped");
+    assert_eq!(shipped.len(), 1);
+    assert_eq!(shipped[0].id, DEFAULT_ID);
+}
+
+#[tokio::test]
+async fn reseeding_keeps_a_users_edits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = fresh_db(&dir).await;
+    seed_shipped_defaults(&db).await.expect("seed");
+
+    let mut def = WorkflowDefinition::load(&db, DEFAULT_ID)
+        .await
+        .expect("load")
+        .expect("present");
+    def.name = "my own process".into();
+    def.persist(&db).await.expect("edit definition");
+    let group = ProfileName::parse("workflow").expect("group");
+    db.prompt_upsert(&group, "plan", "draft", "my own plan prompt")
+        .await
+        .expect("edit prompt");
+
+    let again = seed_shipped_defaults(&db).await.expect("re-seed");
+    assert_eq!(again.definitions_inserted, 0);
+    assert_eq!(again.prompts_inserted, 0);
+
+    let kept = WorkflowDefinition::load(&db, DEFAULT_ID)
+        .await
+        .expect("load")
+        .expect("present");
+    assert_eq!(kept.name, "my own process");
+    assert_eq!(
+        db.prompt_get(&group, "plan", "draft")
+            .await
+            .expect("get")
+            .template,
+        "my own plan prompt"
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_default_is_reseeded_but_nothing_else_moves() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = fresh_db(&dir).await;
+    seed_shipped_defaults(&db).await.expect("seed");
+    assert!(db.workflow_delete(DEFAULT_ID).await.expect("delete"));
+    let again = seed_shipped_defaults(&db).await.expect("re-seed");
+    assert_eq!(again.definitions_inserted, 1);
+    assert_eq!(again.prompts_inserted, 0);
+}

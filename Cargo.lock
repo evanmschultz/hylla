@@ -2845,12 +2845,14 @@ dependencies = [
 name = "hylla-workflow"
 version = "0.1.0"
 dependencies = [
+ "camino",
  "hylla-settings",
  "pretty_assertions",
  "rquickjs",
  "schemars",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "xxhash-rust",

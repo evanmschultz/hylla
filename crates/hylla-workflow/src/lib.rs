@@ -49,6 +49,7 @@
 pub mod audit_agent;
 pub mod board;
 pub mod def;
+pub mod defaults;
 pub mod engine;
 pub mod event;
 pub mod fusion;
@@ -68,6 +69,10 @@ pub use def::{
     Edge, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, SchemaShapeError, WorkflowDefinition,
     canonical_json, conditional_input_hash, definition_json_schema, executable_node_kinds,
     input_hash,
+};
+pub use defaults::{
+    SeedError, SeedReport, ShippedPrompt, seed_shipped_defaults, shipped_default_definitions,
+    shipped_prompts,
 };
 pub use engine::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Engine,
