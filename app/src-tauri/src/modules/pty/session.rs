@@ -6,12 +6,13 @@ use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use tauri::ipc::{Channel, Response};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use super::agent_detect::{AgentDetector, AgentSignal};
 use super::da_filter::DaFilter;
 use super::fanout::{Fanout, FanoutLimits};
 use super::shell_init;
+use super::Owner;
 use crate::modules::workspace::WorkspaceEnv;
 
 const AGENT_EVENT: &str = "terax:agent-signal";
@@ -55,6 +56,7 @@ pub struct Session {
     pub(super) exited: Arc<AtomicBool>,
     /// `None` when no fanout bound is declared.
     pub fanout: Option<Arc<Fanout>>,
+    pub(super) owner: Owner,
 }
 
 impl Drop for Session {
@@ -159,9 +161,10 @@ fn run_flusher(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn spawn(
+pub fn spawn<R: Runtime>(
     id: u32,
-    app: AppHandle,
+    app: AppHandle<R>,
+    owner: Owner,
     cols: u16,
     rows: u16,
     cwd: Option<String>,
@@ -196,6 +199,7 @@ pub fn spawn(
         id,
         &cascade,
         cmd,
+        owner,
         PtySize {
             rows,
             cols,
@@ -208,10 +212,12 @@ pub fn spawn(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_command(
     id: u32,
     cascade: &hylla_config::Cascade,
     cmd: CommandBuilder,
+    owner: Owner,
     size: PtySize,
     host: SessionHost,
     on_data: Channel<Response>,
@@ -264,6 +270,7 @@ pub(super) fn spawn_command(
         master: Mutex::new(pair.master),
         exited: exited.clone(),
         fanout: fanout.clone(),
+        owner,
     });
 
     let pending: Arc<Pending> =
@@ -442,6 +449,7 @@ mod tests {
             master: Mutex::new(pair.master),
             exited: Arc::new(AtomicBool::new(false)),
             fanout: None,
+            owner: Owner::Desktop,
         });
 
         assert!(
@@ -492,6 +500,7 @@ mod tests {
             master: Mutex::new(pair.master),
             exited: Arc::new(AtomicBool::new(false)),
             fanout: None,
+            owner: Owner::Desktop,
         });
 
         drop_session(session);
@@ -529,6 +538,7 @@ mod tests {
             7001,
             &cascade,
             CommandBuilder::new("/bin/cat"),
+            Owner::Desktop,
             PtySize {
                 rows: 24,
                 cols: 80,

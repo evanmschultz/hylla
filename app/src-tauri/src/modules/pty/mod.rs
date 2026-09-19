@@ -45,6 +45,26 @@ impl PtyState {
     }
 }
 
+/// Who opened a PTY. A phone may drive only what it opened: a desktop session
+/// reaches it through the attach path, which keeps its lease and sanitizing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Owner {
+    Desktop,
+    Remote,
+}
+
+/// `pty_open`'s arguments, as the desktop UI sends them.
+pub(crate) struct OpenRequest {
+    pub cols: u16,
+    pub rows: u16,
+    pub cwd: Option<String>,
+    pub workspace: Option<WorkspaceEnv>,
+    pub blocks: Option<bool>,
+    pub shell: Option<String>,
+    pub on_data: Channel<Response>,
+    pub on_exit: Channel<i32>,
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn pty_open(
@@ -60,13 +80,43 @@ pub async fn pty_open(
     on_data: Channel<Response>,
     on_exit: Channel<i32>,
 ) -> Result<u32, String> {
+    let request = OpenRequest {
+        cols,
+        rows,
+        cwd,
+        workspace,
+        blocks,
+        shell,
+        on_data,
+        on_exit,
+    };
+    open(app, &state, &registry, Owner::Desktop, request).await
+}
+
+pub(crate) async fn open<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: &PtyState,
+    registry: &WorkspaceRegistry,
+    owner: Owner,
+    request: OpenRequest,
+) -> Result<u32, String> {
+    let OpenRequest {
+        cols,
+        rows,
+        cwd,
+        workspace,
+        blocks,
+        shell,
+        on_data,
+        on_exit,
+    } = request;
     let workspace = WorkspaceEnv::from_option(workspace);
     let blocks = blocks.unwrap_or(false);
-    let cwd = user_spawn_cwd_or_home(&registry, cwd.as_deref(), &workspace);
+    let cwd = user_spawn_cwd_or_home(registry, cwd.as_deref(), &workspace);
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     let session = tauri::async_runtime::spawn_blocking(move || {
         session::spawn(
-            id, app, cols, rows, cwd, workspace, blocks, shell, on_data, on_exit,
+            id, app, owner, cols, rows, cwd, workspace, blocks, shell, on_data, on_exit,
         )
         .map(|(s, _)| s)
     })
@@ -98,7 +148,7 @@ pub async fn pty_open(
                 .expect("spawn pty drop thread");
         }
     }
-    log::info!("pty opened id={id} cols={cols} rows={rows}");
+    log::info!("pty opened id={id} cols={cols} rows={rows} owner={owner:?}");
     Ok(id)
 }
 
@@ -251,6 +301,58 @@ pub(crate) fn remote_attach(id: u32) -> Option<RemoteAttach> {
     })
 }
 
+/// The phone's own session `id`. A desktop session is refused by name, never
+/// reported absent, so the phone learns to attach instead.
+fn remote_owned(sessions: &Sessions, cmd: &str, id: u32) -> Result<Arc<Session>, String> {
+    let session = sessions.read().unwrap().get(&id).cloned().ok_or_else(|| {
+        log::warn!("{cmd}: unknown id={id}");
+        "no session".to_string()
+    })?;
+    refuse_unowned(&session, cmd, id)?;
+    Ok(session)
+}
+
+fn refuse_unowned(session: &Session, cmd: &str, id: u32) -> Result<(), String> {
+    match session.owner {
+        Owner::Remote => Ok(()),
+        Owner::Desktop => Err(format!(
+            "{cmd}: pty {id} belongs to the desktop; a phone reaches it only by attaching"
+        )),
+    }
+}
+
+pub(crate) fn remote_write(state: &PtyState, id: u32, bytes: &[u8]) -> Result<(), String> {
+    let session = remote_owned(&state.sessions, "pty_write", id)?;
+    write_input(&session, bytes).map_err(|e| {
+        log::debug!("pty_write id={id} failed: {e}");
+        e.to_string()
+    })
+}
+
+pub(crate) fn remote_resize(state: &PtyState, id: u32, cols: u16, rows: u16) -> Result<(), String> {
+    let session = remote_owned(&state.sessions, "pty_resize", id)?;
+    resize(&session, id, cols, rows)
+}
+
+/// An id no longer live answers Ok, as the desktop's own close does.
+pub(crate) fn remote_close(state: &PtyState, id: u32) -> Result<(), String> {
+    let session = {
+        let mut sessions = state.sessions.write().unwrap();
+        match sessions.get(&id) {
+            Some(s) => refuse_unowned(s, "pty_close", id)?,
+            None => {
+                log::debug!("pty_close: unknown id={id}");
+                return Ok(());
+            }
+        }
+        sessions.remove(&id)
+    };
+    if let Some(s) = session {
+        close_session(id, s);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn pty_resize(
     state: tauri::State<PtyState>,
@@ -268,6 +370,10 @@ pub fn pty_resize(
             log::warn!("pty_resize: unknown id={id}");
             "no session".to_string()
         })?;
+    resize(&session, id, cols, rows)
+}
+
+fn resize(session: &Session, id: u32, cols: u16, rows: u16) -> Result<(), String> {
     let result = session
         .master
         .lock()
@@ -289,29 +395,33 @@ pub fn pty_resize(
 pub fn pty_close(state: tauri::State<PtyState>, id: u32) -> Result<(), String> {
     let session = state.sessions.write().unwrap().remove(&id);
     if let Some(s) = session {
-        if let Err(e) = s.killer.lock().unwrap().kill() {
-            // Non-fatal: the child may already have exited on its own (e.g. the
-            // user ran `exit`). Log so this isn't invisible during debugging.
-            log::debug!("pty_close: kill id={id} returned {e}");
-        }
-        log::info!("pty closed id={id}");
-        // Detached: on Windows `ClosePseudoConsole` can block until conhost
-        // drains, which would freeze this Tauri worker thread and stall IPC.
-        thread::Builder::new()
-            .name(format!("terax-pty-drop-{id}"))
-            .spawn(move || {
-                let t0 = std::time::Instant::now();
-                session::drop_session(s);
-                log::info!(
-                    "pty session id={id} dropped in {}ms",
-                    t0.elapsed().as_millis()
-                );
-            })
-            .expect("spawn pty drop thread");
+        close_session(id, s);
     } else {
         log::debug!("pty_close: unknown id={id}");
     }
     Ok(())
+}
+
+fn close_session(id: u32, s: Arc<Session>) {
+    if let Err(e) = s.killer.lock().unwrap().kill() {
+        // Non-fatal: the child may already have exited on its own (e.g. the
+        // user ran `exit`). Log so this isn't invisible during debugging.
+        log::debug!("pty_close: kill id={id} returned {e}");
+    }
+    log::info!("pty closed id={id}");
+    // Detached: on Windows `ClosePseudoConsole` can block until conhost
+    // drains, which would freeze this Tauri worker thread and stall IPC.
+    thread::Builder::new()
+        .name(format!("terax-pty-drop-{id}"))
+        .spawn(move || {
+            let t0 = std::time::Instant::now();
+            session::drop_session(s);
+            log::info!(
+                "pty session id={id} dropped in {}ms",
+                t0.elapsed().as_millis()
+            );
+        })
+        .expect("spawn pty drop thread");
 }
 
 #[tauri::command]
@@ -468,6 +578,7 @@ pub(crate) mod test_support {
             id,
             &cascade,
             cmd,
+            Owner::Desktop,
             PtySize {
                 rows: 24,
                 cols: 80,

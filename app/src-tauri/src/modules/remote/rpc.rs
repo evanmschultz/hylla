@@ -839,6 +839,285 @@ mod tests {
         );
     }
 
+    const ON_DATA: u32 = 41;
+    const ON_EXIT: u32 = 42;
+    const PTY_COMMANDS: &str = "pty_open,pty_write,pty_resize,pty_close";
+
+    /// What `pty_open` reads from the app: PTY state, a workspace registry, and
+    /// settings declaring the fanout, all under `root`.
+    fn pty_app(root: &std::path::Path) -> tauri::App<tauri::test::MockRuntime> {
+        let root = camino::Utf8Path::from_path(root).expect("a utf-8 temp dir");
+        std::fs::write(
+            root.join("desktop-settings.toml"),
+            "[remote_terminal]\nreplay_ring_bytes = 1048576\nbroadcast_chunks = 256\n",
+        )
+        .expect("the settings file");
+        let mut locate = Cascade::new();
+        locate.push(Layer::from_pairs(std::iter::once((
+            "HYLLA_DATA_DIR".to_owned(),
+            root.to_string(),
+        ))));
+        let settings = crate::desktop_settings::DesktopSettings::load(&locate)
+            .expect("the temp settings load");
+        tauri::test::mock_builder()
+            .manage(crate::modules::pty::PtyState::default())
+            .manage(crate::modules::workspace::WorkspaceRegistry::default())
+            .manage(settings)
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("the mock app builds")
+    }
+
+    fn open_args() -> serde_json::Map<String, serde_json::Value> {
+        let serde_json::Value::Object(args) = serde_json::json!({
+            "cols": 80,
+            "rows": 24,
+            "cwd": null,
+            "workspace": null,
+            "blocks": false,
+            // Enumerated in /etc/shells and integration-free, so the spawn
+            // writes nothing under the home directory.
+            "shell": "/bin/sh",
+            "onData": format!("__CHANNEL__:{ON_DATA}"),
+            "onExit": format!("__CHANNEL__:{ON_EXIT}"),
+        }) else {
+            unreachable!("a json object literal")
+        };
+        args
+    }
+
+    /// The phone's view: `onData` in arrival order, and every call's answer.
+    #[derive(Default)]
+    struct Received {
+        indices: Vec<u32>,
+        output: Vec<u8>,
+        answers: Vec<DesktopFrame>,
+        stray: Vec<Answer>,
+    }
+
+    impl Received {
+        fn answered(&self, id: u32) -> Option<&DesktopFrame> {
+            self.answers.iter().find(|f| {
+                matches!(f, DesktopFrame::OkJson { id: got, .. } | DesktopFrame::Error { id: got, .. } if *got == id)
+            })
+        }
+    }
+
+    async fn receive_until(ws: &mut Ws, got: &mut Received, done: impl Fn(&Received) -> bool) {
+        while !done(got) {
+            match next(ws).await {
+                Answer::Frame(DesktopFrame::ChRaw {
+                    channel: ON_DATA,
+                    index,
+                    bytes,
+                }) => {
+                    got.indices.push(index);
+                    got.output.extend_from_slice(&bytes);
+                }
+                Answer::Frame(
+                    answer @ (DesktopFrame::OkJson { .. } | DesktopFrame::Error { .. }),
+                ) => got.answers.push(answer),
+                stray => {
+                    got.stray.push(stray);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn occurrences(hay: &[u8], needle: &[u8]) -> usize {
+        hay.windows(needle.len()).filter(|w| *w == needle).count()
+    }
+
+    /// Whether the viewer's rendered bytes come to show `needle` twice: the
+    /// shell's echo of the command plus its output.
+    async fn fed(
+        sub: &mut crate::modules::pty::fanout::Subscriber,
+        screen: &mut Vec<u8>,
+        needle: &[u8],
+    ) -> bool {
+        use crate::modules::pty::fanout::Delivery;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while occurrences(screen, needle) < 2 {
+            match tokio::time::timeout_at(deadline, sub.recv()).await {
+                Ok(Some(Delivery::Output(chunk))) => screen.extend_from_slice(&chunk),
+                Ok(Some(Delivery::Resync(replay))) => *screen = replay.bytes,
+                Ok(None) | Err(_) => return false,
+            }
+        }
+        true
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pty_open_over_rpc_streams_output_in_index_order_and_a_dropped_phone_leaves_the_fanout_fed(
+    ) {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let server = start_if_declared(
+            &declaration(Some(PTY_COMMANDS)),
+            RemoteAuth::from_bytes(SECRET),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut ws = phone(server.addr(), ORIGIN, SECRET).await;
+        let mut got = Received::default();
+
+        send(
+            &mut ws,
+            PhoneFrame::Call {
+                id: 1,
+                cmd: "pty_open".to_owned(),
+                args: open_args(),
+            },
+        )
+        .await;
+        receive_until(&mut ws, &mut got, |g| g.answered(1).is_some()).await;
+        let pty = match got.answered(1) {
+            Some(DesktopFrame::OkJson { value, .. }) => value
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+                .expect("pty_open answers a u32 id"),
+            other => panic!("pty_open answered {other:?}; stray {:?}", got.stray),
+        };
+        let attach = crate::modules::pty::remote_attach(pty).expect("the opened pty is shared");
+        let mut screen = attach.replay.bytes;
+        let mut sub = attach.subscriber;
+
+        send(
+            &mut ws,
+            PhoneFrame::CallRaw {
+                id: 2,
+                cmd: "pty_write".to_owned(),
+                headers: vec![("x-pty-id".to_owned(), pty.to_string())],
+                body: b"echo hi\r".to_vec(),
+            },
+        )
+        .await;
+        receive_until(&mut ws, &mut got, |g| {
+            g.answered(2).is_some() && occurrences(&g.output, b"hi") >= 2
+        })
+        .await;
+
+        drop(ws);
+        // Long enough for the serve loop to see the close and drop its queue.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let mut after = Vec::new();
+        for i in 0..3 {
+            let mark = format!("mark{i}");
+            crate::modules::pty::test_support::desktop_write(
+                pty,
+                format!("echo {mark}\r").as_bytes(),
+            )
+            .expect("the desktop writes its input");
+            after.push(fed(&mut sub, &mut screen, mark.as_bytes()).await);
+        }
+        let closed = crate::modules::pty::pty_close(tauri::Manager::state(&app), pty);
+
+        let in_order: Vec<u32> = (0..).take(got.indices.len()).collect();
+        assert_eq!(
+            (
+                got.answered(2).cloned(),
+                got.indices == in_order && !in_order.is_empty(),
+                occurrences(&got.output, b"hi") >= 2,
+                after,
+                closed,
+                got.stray.len(),
+            ),
+            (
+                Some(DesktopFrame::OkJson {
+                    id: 2,
+                    value: serde_json::Value::Null,
+                }),
+                true,
+                true,
+                vec![true, true, true],
+                Ok(()),
+                0,
+            ),
+            "indices {:?}\nphone {:?}\nviewer {:?}\nstray {:?}",
+            got.indices,
+            String::from_utf8_lossy(&got.output),
+            String::from_utf8_lossy(&screen),
+            got.stray,
+        );
+    }
+
+    /// Writing, resizing or closing a desktop PTY from here would skip the
+    /// attach path's lease and sanitizing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_cannot_write_resize_or_close_a_desktop_owned_pty() {
+        const DESKTOP_PTY: u32 = 9101;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let spawned = crate::modules::pty::test_support::spawn(
+            DESKTOP_PTY,
+            portable_pty::CommandBuilder::new("/bin/cat"),
+            tauri::ipc::Channel::new(|_| Ok(())),
+        );
+        let server = start_if_declared(
+            &declaration(Some(PTY_COMMANDS)),
+            RemoteAuth::from_bytes(SECRET),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut ws = phone(server.addr(), ORIGIN, SECRET).await;
+        let id = serde_json::json!(DESKTOP_PTY);
+
+        let write = call(
+            &mut ws,
+            PhoneFrame::CallRaw {
+                id: 1,
+                cmd: "pty_write".to_owned(),
+                headers: vec![("x-pty-id".to_owned(), DESKTOP_PTY.to_string())],
+                body: b"x".to_vec(),
+            },
+        )
+        .await;
+        let mut sized = serde_json::Map::new();
+        sized.insert("id".to_owned(), id.clone());
+        sized.insert("cols".to_owned(), serde_json::json!(10));
+        sized.insert("rows".to_owned(), serde_json::json!(5));
+        let resize = call(
+            &mut ws,
+            PhoneFrame::Call {
+                id: 2,
+                cmd: "pty_resize".to_owned(),
+                args: sized,
+            },
+        )
+        .await;
+        let mut closing = serde_json::Map::new();
+        closing.insert("id".to_owned(), id);
+        let close = call(
+            &mut ws,
+            PhoneFrame::Call {
+                id: 3,
+                cmd: "pty_close".to_owned(),
+                args: closing,
+            },
+        )
+        .await;
+        let still_listed = crate::modules::pty::remote_attach(DESKTOP_PTY).is_some();
+
+        let refused = |answer: &Answer, id: u32, cmd: &str| {
+            err_naming(answer, id, &[cmd, "belongs to the desktop"])
+        };
+        assert_eq!(
+            (
+                refused(&write, 1, "pty_write"),
+                refused(&resize, 2, "pty_resize"),
+                refused(&close, 3, "pty_close"),
+                still_listed,
+                spawned.alive(),
+            ),
+            (true, true, true, true, true),
+            "write {write:?}\nresize {resize:?}\nclose {close:?}"
+        );
+    }
+
     #[tokio::test]
     async fn a_declared_bind_without_the_rpc_bounds_refuses_the_launch_naming_them() {
         let refusal = |bounds: &[(&'static str, &'static str)]| {
