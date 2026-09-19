@@ -31,6 +31,7 @@ pub mod provenance;
 pub mod providers;
 pub mod storage_write;
 pub mod thresholds;
+pub mod vector_search;
 pub mod weights;
 pub mod workflow_run;
 
@@ -65,6 +66,10 @@ pub use storage_write::{
     STORAGE_WRITE_DEFAULTS_TOML, StorageWriteContention, resolve_storage_write_contention,
 };
 pub use thresholds::{ModelThresholds, ThresholdTable};
+pub use vector_search::{
+    VECTOR_SEARCH_CANDIDATES_KEY, VECTOR_SEARCH_MODE_KEY, VectorSearchConfig,
+    VectorSearchDeclaration, resolve_vector_search,
+};
 pub use weights::{WEIGHTS_DEFAULTS_TOML, WeightsConfig, resolve_weights_config};
 pub use workflow_run::{
     BASE_BACKOFF_MS_KEY, EMITTER_CAPACITY_KEY, MAX_BACKOFF_MS_KEY, MAX_RETRIES_KEY,
@@ -214,6 +219,21 @@ pub enum ConfigError {
         value: f64,
         domain: &'static str,
     },
+
+    /// `search.vector.mode` named neither `exact` nor `approximate`. Refused
+    /// rather than read as exact: the operator asked for something, and
+    /// guessing which would hide the typo.
+    #[error("vector search mode `{value}` is not one of exact|approximate (no silent default)")]
+    UnsupportedVectorSearchMode { value: String },
+
+    /// An approximate-mode parameter was declared while approximate is not.
+    /// Nothing would read it, so the operator's belief that it is set would
+    /// be silently false.
+    #[error(
+        "config key `{key}` tunes the approximate vector index, but `search.vector.mode` \
+         does not declare `approximate`; nothing would read it"
+    )]
+    VectorSearchParameterWithoutApproximate { key: String },
 
     /// The git commit identity was PARTIALLY configured — exactly one of
     /// `gdd.commit_name` / `gdd.commit_email` was set. The GDD-commit signature

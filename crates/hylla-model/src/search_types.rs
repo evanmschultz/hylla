@@ -108,6 +108,39 @@ pub struct SearchHit {
     /// caller can tell a content match from a summary match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matched_facet: Option<EmbeddingFacet>,
+    /// Vector hits state how they were found: `Some(true)` = the declared
+    /// approximate index, whose result set may omit true nearest neighbours and
+    /// is never complete; `Some(false)` = exact scan. `None` on a non-vector
+    /// path. Per hit, so a merged or re-ranked list cannot lose the statement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approximate: Option<bool>,
+}
+
+/// How a vector search chooses its neighbours.
+///
+/// Absent declaration = [`VectorSearchMode::Exact`] (DL-345 item 6): exact is
+/// never silently traded for speed. Approximate is reachable only by
+/// declaration and carries its own parameter, never a compiled one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "mode")]
+pub enum VectorSearchMode {
+    /// Every open row in scope is scored; the true top `k`.
+    #[default]
+    Exact,
+    /// ANN index lookup; recall below 1, results say so.
+    Approximate {
+        /// Index rows requested before HEAD/scope filtering. Rows filtered
+        /// out still spend this budget, so the answer may hold fewer than `k`.
+        candidates: std::num::NonZeroU32,
+    },
+}
+
+impl VectorSearchMode {
+    /// Whether hits from this mode must be reported approximate.
+    #[must_use]
+    pub const fn is_approximate(self) -> bool {
+        matches!(self, Self::Approximate { .. })
+    }
 }
 
 /// What a stored node vector was embedded from.
@@ -248,6 +281,7 @@ mod tests {
             score: 0.87,
             veracity: Some(0.5),
             matched_facet: None,
+            approximate: None,
         };
         assert_eq!(hit.id, id);
         assert_eq!(hit.language.as_deref(), Some("go"));
@@ -268,6 +302,7 @@ mod tests {
             score: 1.0,
             veracity: None,
             matched_facet: None,
+            approximate: None,
         };
         let plain = serde_json::to_value(&hit).unwrap();
         assert!(plain.get("matched_facet").is_none());
@@ -283,5 +318,24 @@ mod tests {
             );
         }
         assert_eq!(EmbeddingFacet::parse("Content"), None);
+    }
+
+    #[test]
+    fn vector_search_mode_is_exact_unless_declared_approximate() {
+        assert_eq!(VectorSearchMode::default(), VectorSearchMode::Exact);
+        assert!(!VectorSearchMode::default().is_approximate());
+        let declared = VectorSearchMode::Approximate {
+            candidates: std::num::NonZeroU32::new(64).unwrap(),
+        };
+        assert!(declared.is_approximate());
+        let json = serde_json::to_value(declared).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"mode": "approximate", "candidates": 64})
+        );
+        assert_eq!(
+            serde_json::from_value::<VectorSearchMode>(json).unwrap(),
+            declared
+        );
     }
 }

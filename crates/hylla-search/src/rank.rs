@@ -305,6 +305,7 @@ mod tests {
             score,
             veracity: None,
             matched_facet: None,
+            approximate: None,
         }
     }
 

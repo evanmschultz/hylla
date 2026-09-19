@@ -28,7 +28,9 @@ use std::num::NonZeroU32;
 
 use async_trait::async_trait;
 use hylla_model::node::EmbeddingEligibility;
-use hylla_model::{EmbeddingFacet, Locator, NodeCore, NodeId, Scope, SearchHit, Snapshot};
+use hylla_model::{
+    EmbeddingFacet, Locator, NodeCore, NodeId, Scope, SearchHit, Snapshot, VectorSearchMode,
+};
 use hylla_storage::{
     EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, StorageError, VectorIndex,
 };
@@ -1234,7 +1236,7 @@ impl LibsqlStorage {
             .map_err(LibsqlError::from)?;
         let mut out = Vec::new();
         while let Some(row) = rows.next().await.map_err(LibsqlError::from)? {
-            out.push(embedding_row_to_hit(&row).map_err(StorageError::from)?);
+            out.push(embedding_row_to_hit(&row, false).map_err(StorageError::from)?);
         }
         Ok(out)
     }
@@ -1277,52 +1279,29 @@ impl LibsqlStorage {
     }
 
     /// APPROXIMATE nearest neighbours through the `libsql_vector_idx` DiskANN
-    /// index. Not the default: a search visits at most the index's `search_l`
-    /// candidates, so recall is below 1 and results cap near `search_l`. It is
-    /// reachable only once a declared approximate mode selects it and reports
-    /// itself approximate.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "held for the declared approximate mode")
-    )]
-    pub(crate) async fn approximate_top_k(
+    /// index. Never the default: a search visits at most the index's `search_l`
+    /// candidates, so recall is below 1 and results cap near `search_l`. Only a
+    /// declared [`VectorSearchMode::Approximate`] selects it, and every hit
+    /// reports itself approximate.
+    async fn approximate_top_k(
         &self,
         embedding: &[f32],
         k: NonZeroU32,
         scope: Option<&Scope>,
+        candidates: NonZeroU32,
     ) -> Result<Vec<SearchHit>, StorageError> {
-        // One guard over readiness, count and ranking: the count sizes the
-        // candidate pool, so a write landing between them could under-fill it.
         let _read_guard = self.lock_read().await;
         let (literal, where_clause, scope_params) = self
             .vector_query_parts(embedding, scope)
             .await
             .map_err(StorageError::from)?;
 
-        // `vector_top_k` takes no filter, so HEAD and scope filter its output.
-        // Asking for every row keeps closed or out-of-scope rows from taking
-        // the requested slots — it does NOT make the result exact: the index
-        // still stops at `search_l` candidates.
-        //
-        // `COUNT(node_id)`, never `COUNT(*)`: the vector expression index has an
-        // empty b-tree yet can be planned as covering for a bare `COUNT(*)`,
-        // reading 0 on a populated table depending on `ANALYZE` state. A zero
-        // here would silently empty every search.
-        let mut count_rows = self
-            .conn
-            .query("SELECT COUNT(node_id) FROM node_embeddings", ())
-            .await
-            .map_err(LibsqlError::from)?;
-        let total: i64 = match count_rows.next().await.map_err(LibsqlError::from)? {
-            Some(row) => row.get(0).map_err(LibsqlError::from)?,
-            None => 0,
-        };
-        if total == 0 {
-            return Ok(Vec::new());
-        }
-        let fetch_k: i64 = total;
-
-        let mut params: Vec<Value> = vec![Value::Text(literal), Value::Integer(fetch_k)];
+        // `vector_top_k` takes no filter, so HEAD and scope filter its output
+        // after the declared candidate budget is spent.
+        let mut params: Vec<Value> = vec![
+            Value::Text(literal),
+            Value::Integer(i64::from(candidates.get())),
+        ];
         params.extend(scope_params);
 
         // `vector_top_k` exposes only `rowid` and its order does not survive
@@ -1364,7 +1343,7 @@ impl LibsqlStorage {
             if !seen.insert(identity) {
                 continue;
             }
-            out.push(embedding_row_to_hit(&row).map_err(StorageError::from)?);
+            out.push(embedding_row_to_hit(&row, true).map_err(StorageError::from)?);
         }
         Ok(out)
     }
@@ -1380,8 +1359,10 @@ impl VectorIndex for LibsqlStorage {
             .expect("vector() returns Some(&dyn VectorIndex) only when a width is configured")
     }
 
-    /// Returns the EXACT `k` nearest [`SearchHit`]s to `embedding`, optionally
-    /// restricted to `scope`, each node once at its nearer facet.
+    /// Returns the `k` nearest [`SearchHit`]s to `embedding` under `mode`,
+    /// optionally restricted to `scope`, each node once at its nearer facet.
+    /// [`VectorSearchMode::Exact`] scans every open row;
+    /// [`VectorSearchMode::Approximate`] asks the ANN index.
     ///
     /// # Errors
     /// Returns [`StorageError::Backend`] wrapping the typed, downcastable
@@ -1392,13 +1373,20 @@ impl VectorIndex for LibsqlStorage {
     /// [`LibsqlError::VectorSchemaMissing`] if the width is configured but the
     /// index DDL never ran (configure-after-ensure); or [`LibsqlError::Backend`]
     /// on a libsql/vector query failure.
-    async fn top_k(
+    async fn top_k_in(
         &self,
         embedding: &[f32],
         k: NonZeroU32,
         scope: Option<&Scope>,
+        mode: VectorSearchMode,
     ) -> Result<Vec<SearchHit>, StorageError> {
-        self.exact_top_k(embedding, k, scope).await
+        match mode {
+            VectorSearchMode::Exact => self.exact_top_k(embedding, k, scope).await,
+            VectorSearchMode::Approximate { candidates } => {
+                self.approximate_top_k(embedding, k, scope, candidates)
+                    .await
+            }
+        }
     }
 
     /// Exact, all-or-none terminal embedding batch through the public port.
@@ -2119,7 +2107,7 @@ fn vector_literal(embedding: &[f32]) -> String {
 /// embedding). Such rows carry NO similarity signal, so they sort LAST
 /// (`NULLS LAST` in the query) and score `0.0` (worst) — a value COMPUTED from
 /// the undefined distance, distinct from the pre-fix unconditional hardcode.
-fn embedding_row_to_hit(row: &Row) -> Result<SearchHit, LibsqlError> {
+fn embedding_row_to_hit(row: &Row, approximate: bool) -> Result<SearchHit, LibsqlError> {
     let node_id: String = row.get(0)?;
     let id = parse_node_id(&node_id)?;
     let distance: Option<f64> = row.get(1)?;
@@ -2138,6 +2126,7 @@ fn embedding_row_to_hit(row: &Row) -> Result<SearchHit, LibsqlError> {
         // it looks the node up via `get_node`.
         veracity: None,
         matched_facet: Some(facet),
+        approximate: Some(approximate),
     })
 }
 
@@ -2566,21 +2555,59 @@ mod tests {
     }
 
     /// Why the index path is not the default: on the same fixture it returns
-    /// fewer than `k`, with no error.
+    /// fewer than `k`, with no error — and every hit says it is approximate.
     #[tokio::test]
     async fn approximate_top_k_under_returns_past_search_l() {
         let storage = store().await;
         let (query, _) = seed_ranked_arc(&storage).await;
 
         let hits = storage
-            .approximate_top_k(&query, NonZeroU32::new(ARC_K as u32).expect("k > 0"), None)
+            .top_k_in(
+                &query,
+                NonZeroU32::new(ARC_K as u32).expect("k > 0"),
+                None,
+                approximate(ARC_ROWS),
+            )
             .await
-            .expect("approximate_top_k");
+            .expect("approximate top_k");
         assert!(
             hits.len() < ARC_K,
             "index search is expected to stop near search_l; got {}",
             hits.len()
         );
+        assert!(!hits.is_empty(), "precondition: the index answered");
+        assert!(
+            hits.iter().all(|h| h.approximate == Some(true)),
+            "an approximate hit claimed to be exact: {hits:?}"
+        );
+    }
+
+    /// No mode argument selects the exact scan, and its hits say exact.
+    #[tokio::test]
+    async fn top_k_without_a_mode_runs_the_exact_path() {
+        let storage = store().await;
+        let (query, brute_force) = seed_ranked_arc(&storage).await;
+        let k = NonZeroU32::new(ARC_K as u32).expect("k > 0");
+
+        let default = storage.top_k(&query, k, None).await.expect("top_k");
+        let exact = storage
+            .top_k_in(&query, k, None, VectorSearchMode::Exact)
+            .await
+            .expect("exact top_k");
+        assert_eq!(default, exact, "no mode must be the exact mode");
+        let got: Vec<NodeId> = default.iter().map(|h| h.id.clone()).collect();
+        assert_eq!(got, brute_force);
+        assert!(
+            default.iter().all(|h| h.approximate == Some(false)),
+            "an exact hit did not state it is exact"
+        );
+    }
+
+    fn approximate(candidates: usize) -> VectorSearchMode {
+        VectorSearchMode::Approximate {
+            candidates: NonZeroU32::new(u32::try_from(candidates).expect("fits"))
+                .expect("candidates > 0"),
+        }
     }
 
     const ARC_ROWS: usize = 700;

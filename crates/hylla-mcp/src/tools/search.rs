@@ -420,6 +420,10 @@ pub struct SearchOutput {
     pub truncated: bool,
     /// Opaque resume token for the next page, if `truncated`.
     pub next_cursor: Option<String>,
+    /// True when the operator-declared approximate vector index answered:
+    /// the hits may omit true nearest neighbours and the set is never
+    /// complete. False for keyword retrieval and exact vector search.
+    pub approximate: bool,
 }
 
 #[tool_router(router = search_tool_router, vis = "pub(crate)")]
@@ -436,7 +440,9 @@ impl HyllaServer {
         description = "Scope-filtered search over the graph. Default is keyword retrieval at the \
                        requested snapshot pin. Supplying `mode` selects vector nearest-neighbour \
                        over persisted embeddings instead (one query, never a blend of both) and \
-                       requires `mode.k`. Vector mode fails loud, never falling back to keyword, \
+                       requires `mode.k`. Vector search is exact unless the operator declared \
+                       the approximate index; then output `approximate` is true, and the hits \
+                       may miss true neighbours and are never complete. Vector mode fails loud, never falling back to keyword, \
                        on a corpus with no embeddings. It also refuses, rather than discards, \
                        every request input an unpaged HEAD-only top-k cannot carry: `fields`, \
                        `imports`, `language`, `kind`, `version_range`, `cursor`, and a \
@@ -486,7 +492,7 @@ impl HyllaServer {
             other => unreachable!("resolve_bounded_read always yields At(_): {other:?}"),
         };
         let artifact_scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
-        let (hits, truncated, next_cursor) = match params.mode {
+        let (hits, truncated, next_cursor, approximate) = match params.mode {
             Some(mode) => {
                 // SEMANTIC, not syntactic: re-resolve the SAME artifact+branch at
                 // `@LATEST` through the one authority path, so a pin that already
@@ -510,14 +516,18 @@ impl HyllaServer {
                     .into_iter()
                     .next()
                     .ok_or(ToolError::EmptyQueryEmbedding)?;
+                let vector_mode = self.vector_search();
                 let hits = hylla_search::vector_search(
                     self.storage(),
                     &embedding,
                     k,
                     Some(&artifact_scope),
+                    vector_mode,
                 )
                 .await?;
-                (hits, false, None)
+                // The declared mode decides the statement, not the hits: an
+                // approximate search returning zero rows is still approximate.
+                (hits, false, None, vector_mode.is_approximate())
             }
             None => {
                 let query = hylla_model::SearchQuery {
@@ -544,7 +554,7 @@ impl HyllaServer {
                 };
                 let page =
                     hylla_search::search_weighted(self.storage(), query, &weights, now).await?;
-                (page.items, page.truncated, page.next_cursor)
+                (page.items, page.truncated, page.next_cursor, false)
             }
         };
 
@@ -593,6 +603,7 @@ impl HyllaServer {
             items,
             truncated,
             next_cursor: next_cursor.map(|c| c.to_string()),
+            approximate,
         })
     }
 }
@@ -1396,6 +1407,50 @@ mod tests {
         assert_eq!(got, want, "vector mode must serve the persisted rows");
         assert!(!vector.truncated);
         assert_eq!(vector.next_cursor, None, "top-k is unpaged");
+        assert!(
+            !vector.approximate,
+            "an undeclared server must run the exact path and say so"
+        );
+        assert!(!keyword.approximate);
+    }
+
+    /// Only an installed declaration selects the approximate index, and the
+    /// wire output then states it.
+    #[tokio::test]
+    async fn hylla_search_vector_mode_is_approximate_only_by_declaration() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/mcp-vector-ann", "main").expect("artifact");
+        let (server, _storage, _blobs) = ingested_server(&artifact).await;
+        let params = || SearchParams {
+            mode: Some(VectorMode { k: 64 }),
+            ..params_at("anything", &artifact, "@LATEST")
+        };
+
+        let undeclared = server.run_search(params()).await.expect("exact search");
+        assert!(!undeclared.approximate);
+
+        let exact_declared = server
+            .clone()
+            .with_vector_search(hylla_config::VectorSearchDeclaration::Exact)
+            .run_search(params())
+            .await
+            .expect("declared exact search");
+        assert!(!exact_declared.approximate);
+
+        let declared = server
+            .with_vector_search(hylla_config::VectorSearchDeclaration::Approximate {
+                candidates: std::num::NonZeroU32::new(64).expect("64"),
+            })
+            .run_search(params())
+            .await
+            .expect("declared approximate search");
+        assert!(
+            !declared.items.is_empty(),
+            "precondition: the index answered"
+        );
+        assert!(declared.approximate);
+        let wire = serde_json::to_value(&declared).expect("serialize output");
+        assert_eq!(wire["approximate"], serde_json::Value::Bool(true));
     }
 
     /// A pin spelled `snapshot:N` where N IS head must SUCCEED — a syntactic

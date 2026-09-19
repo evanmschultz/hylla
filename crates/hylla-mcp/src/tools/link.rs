@@ -289,6 +289,7 @@ impl HyllaServer {
             items,
             truncated: page.truncated,
             next_cursor: page.next_cursor.map(|c| c.to_string()),
+            approximate: false,
         })
     }
 }
