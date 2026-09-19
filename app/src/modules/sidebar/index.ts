@@ -1,3 +1,5 @@
+export { DesktopSessions } from "./DesktopSessions";
+export { PhoneDrawerSection } from "./PhoneDrawerSection";
 export { SIDEBAR_RAIL_HEIGHT, SidebarRail } from "./SidebarRail";
 export type { SidebarViewId } from "./types";
 export {

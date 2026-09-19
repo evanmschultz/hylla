@@ -1,0 +1,225 @@
+// @vitest-environment jsdom
+
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
+import { createElement } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+type Raw = { message?: unknown; end?: true; index: number };
+const callbacks = new Map<number, (raw: Raw) => void>();
+const invoke = vi.fn(
+  async (_cmd: string, _args?: unknown, _opts?: unknown) => null as unknown,
+);
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (cmd: string, args?: unknown, opts?: unknown) =>
+    invoke(cmd, args, opts),
+  transformCallback: (fn: (raw: Raw) => void) => {
+    const id = callbacks.size + 1;
+    callbacks.set(id, fn);
+    return id;
+  },
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async () => () => {},
+}));
+
+const constructed = vi.fn();
+const getByLabel = vi.fn(async (_label: string) => null);
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  WebviewWindow: class {
+    static getByLabel = getByLabel;
+    constructor(label: string, options: unknown) {
+      constructed(label, options);
+    }
+    once(event: string, fn: (e: unknown) => void) {
+      if (event === "tauri://created") fn({});
+      return Promise.resolve(() => {});
+    }
+  },
+}));
+
+function viewport(compact: boolean): void {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: compact && query === "(max-width: 767px)",
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  }));
+}
+
+async function load() {
+  vi.resetModules();
+  const { openFeature } = await import("./openFeature");
+  const { useTabs } = await import("./useTabs");
+  return { openFeature, useTabs };
+}
+
+beforeEach(() => {
+  constructed.mockClear();
+  getByLabel.mockClear();
+  invoke.mockReset();
+  callbacks.clear();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+describe("graph and kanban open as tabs on the phone", () => {
+  it("compact: open graph adds a graph tab and never constructs a WebviewWindow", async () => {
+    viewport(true);
+    const { openFeature, useTabs } = await load();
+    const { result } = renderHook(() => useTabs());
+
+    await act(() => openFeature("graph", result.current.openFeatureTab));
+    const graph = result.current.tabs.filter((t) => t.kind === "graph");
+    expect(graph).toHaveLength(1);
+    expect(result.current.activeId).toBe(graph[0].id);
+
+    await act(() => openFeature("graph", result.current.openFeatureTab));
+    expect(result.current.tabs.filter((t) => t.kind === "graph")).toHaveLength(
+      1,
+    );
+    expect(constructed).not.toHaveBeenCalled();
+    expect(getByLabel).not.toHaveBeenCalled();
+  });
+
+  it("compact: open kanban adds a kanban tab and never constructs a WebviewWindow", async () => {
+    viewport(true);
+    const { openFeature, useTabs } = await load();
+    const { result } = renderHook(() => useTabs());
+
+    await act(() => openFeature("kanban", result.current.openFeatureTab));
+    const kanban = result.current.tabs.filter((t) => t.kind === "kanban");
+    expect(kanban).toHaveLength(1);
+    expect(result.current.activeId).toBe(kanban[0].id);
+    expect(constructed).not.toHaveBeenCalled();
+  });
+
+  it("the phone build opens a tab even at desktop width", async () => {
+    viewport(false);
+    vi.stubEnv("MODE", "mobile");
+    const { openFeature, useTabs } = await load();
+    const { result } = renderHook(() => useTabs());
+
+    await act(() => openFeature("graph", result.current.openFeatureTab));
+    expect(result.current.tabs.some((t) => t.kind === "graph")).toBe(true);
+    expect(constructed).not.toHaveBeenCalled();
+  });
+
+  it("desktop width keeps the separate window and adds no tab", async () => {
+    viewport(false);
+    const { openFeature, useTabs } = await load();
+    const { result } = renderHook(() => useTabs());
+
+    await act(() => openFeature("kanban", result.current.openFeatureTab));
+    expect(constructed).toHaveBeenCalledWith(
+      "kanban",
+      expect.objectContaining({ url: "kanban.html" }),
+    );
+    expect(result.current.tabs.some((t) => t.kind === "kanban")).toBe(false);
+  });
+});
+
+describe("desktop sessions in the drawer", () => {
+  it("drawer desktop-sessions row attaches the session in a terminal tab", async () => {
+    viewport(true);
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "remote_sessions") {
+        return [{ id: 7, cols: 80, rows: 24, shell_pid: 4242 }];
+      }
+      if (cmd === "remote_pty_attach") return { cols: 100, rows: 30 };
+      return null;
+    });
+    const { useTabs } = await load();
+    const { DesktopSessions } = await import(
+      "@/modules/sidebar/DesktopSessions"
+    );
+    const { attachRemote } = await import(
+      "@/modules/terminal/lib/remote-bridge"
+    );
+    const tabs = renderHook(() => useTabs());
+    render(
+      createElement(DesktopSessions, {
+        device: "iPhone",
+        onAttach: tabs.result.current.attachDesktopSessionTab,
+      }),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /Session 7/ }));
+    const attached = tabs.result.current.tabs.find(
+      (t) => t.kind === "terminal" && t.remote !== undefined,
+    );
+    if (attached?.kind !== "terminal" || !attached.remote) {
+      throw new Error("no attached terminal tab");
+    }
+    expect(tabs.result.current.activeId).toBe(attached.id);
+    expect(attached.remote.sessionId).toBe(7);
+
+    const seen: string[] = [];
+    const pty = attachRemote(attached.remote, {
+      onData: (bytes) => seen.push(`data:${new TextDecoder().decode(bytes)}`),
+      onSize: (c, r) => seen.push(`size:${c}x${r}`),
+      onReplayBegin: (t) => seen.push(`replay:${t}`),
+      onClose: (info) => seen.push(`close:${info?.kind}`),
+    });
+    const call = invoke.mock.calls.find(([c]) => c === "remote_pty_attach");
+    const args = call?.[1] as { id: number; device: string; onData: string };
+    expect(args.id).toBe(7);
+    expect(args.device).toBe("iPhone");
+    const channel = Number(args.onData.replace("__CHANNEL__:", ""));
+    const deliver = callbacks.get(channel);
+    if (!deliver) throw new Error("onData is not a registered channel");
+
+    deliver({ message: { size: { cols: 100, rows: 30 } }, index: 0 });
+    deliver({ message: new TextEncoder().encode("hi").buffer, index: 2 });
+    deliver({ message: { replay: "begin", truncated: false }, index: 1 });
+    deliver({ end: true, index: 3 });
+    expect(seen).toEqual([
+      "size:100x30",
+      "replay:false",
+      "data:hi",
+      "close:session-ended",
+    ]);
+
+    await pty.write("ls\r");
+    const write = invoke.mock.calls.find(([c]) => c === "pty_write");
+    expect(write).toBeUndefined();
+  });
+
+  it("typing into an attached session writes to that desktop pty", async () => {
+    invoke.mockResolvedValue(null);
+    const { desktopSessionConnection } = await import(
+      "@/modules/sidebar/lib/desktopSession"
+    );
+    const { attachRemote } = await import(
+      "@/modules/terminal/lib/remote-bridge"
+    );
+    const pty = attachRemote(
+      { connection: desktopSessionConnection("iPhone"), sessionId: 9 },
+      {
+        onData: () => {},
+        onSize: () => {},
+        onReplayBegin: () => {},
+        onClose: () => {},
+      },
+    );
+    await pty.write("ls\r");
+    const write = invoke.mock.calls.find(([c]) => c === "pty_write");
+    expect(new TextDecoder().decode(write?.[1] as Uint8Array)).toBe("ls\r");
+    expect(write?.[2]).toEqual({ headers: { "x-pty-id": "9" } });
+  });
+});

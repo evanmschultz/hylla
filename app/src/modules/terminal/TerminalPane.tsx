@@ -9,6 +9,7 @@ import {
 } from "react";
 import { BlockOverlay } from "./block/BlockOverlay";
 import { BlockWatermark } from "./block/BlockWatermark";
+import type { RemoteTarget } from "./lib/remote-bridge";
 import {
   focusLeafInput,
   submitToLeaf,
@@ -32,6 +33,8 @@ type Props = {
   initialCwd?: string;
   /** Enable command-block decorations (OSC 133) for this terminal. */
   blocks?: boolean;
+  /** A desktop session this pane mirrors instead of spawning a shell. */
+  remote?: RemoteTarget;
   onSearchReady?: (leafId: number, addon: SearchAddon) => void;
   onExit?: (leafId: number, code: number) => void;
   onCwd?: (leafId: number, cwd: string) => void;
@@ -45,6 +48,7 @@ export const TerminalPane = memo(
       focused = true,
       initialCwd,
       blocks = false,
+      remote,
       onSearchReady,
       onExit,
       onCwd,
@@ -62,6 +66,7 @@ export const TerminalPane = memo(
       focused,
       initialCwd,
       blocks,
+      remote,
       onSearchReady: (a) => onSearchReady?.(leafId, a),
       onExit: (c) => onExit?.(leafId, c),
       onCwd: (c) => onCwd?.(leafId, c),

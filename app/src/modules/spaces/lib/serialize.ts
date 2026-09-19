@@ -57,7 +57,8 @@ function serializeNode(node: PaneNode, activeLeafId: number): SerializedNode {
 export function isSerializableTab(tab: Tab): boolean {
   switch (tab.kind) {
     case "terminal":
-      return !tab.private;
+      // A mirrored desktop session would restore as a fresh local shell.
+      return !tab.private && tab.remote === undefined;
     case "editor":
     case "preview":
     case "markdown":

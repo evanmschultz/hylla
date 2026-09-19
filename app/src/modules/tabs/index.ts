@@ -1,3 +1,4 @@
+export { openFeature } from "./lib/openFeature";
 export { labelFor } from "./lib/tabLabel";
 export {
   type TabSwitcherState,
@@ -8,6 +9,8 @@ export {
   type AiDiffTab,
   DEFAULT_SPACE_ID,
   type EditorTab,
+  type FeatureKind,
+  type FeatureTab,
   type GitCommitFileDiffTab,
   type GitDiffTab,
   type GitHistoryTab,

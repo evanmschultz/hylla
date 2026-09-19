@@ -11,6 +11,7 @@ import {
   siblingLeafOf,
   splitLeaf,
 } from "@/modules/terminal/lib/panes";
+import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import { disposeSession } from "@/modules/terminal/lib/useTerminalSession";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -35,6 +36,17 @@ export type TerminalTab = TabBase & {
   private?: boolean;
   /** User-set label that overrides the cwd-derived name. Survives cd. */
   customTitle?: string;
+  /** A desktop session this tab mirrors; the desktop owns its shell and size. */
+  remote?: RemoteTarget;
+};
+
+/** In-app graph and kanban: the phone cannot show a second window. */
+export type FeatureKind = "graph" | "kanban";
+
+export type FeatureTab = TabBase & {
+  id: number;
+  kind: FeatureKind;
+  title: string;
 };
 
 export type EditorTab = TabBase & {
@@ -119,7 +131,13 @@ export type Tab =
   | AiDiffTab
   | GitDiffTab
   | GitHistoryTab
-  | GitCommitFileDiffTab;
+  | GitCommitFileDiffTab
+  | FeatureTab;
+
+const FEATURE_TITLE: Record<FeatureKind, string> = {
+  graph: "Graph",
+  kanban: "Kanban",
+};
 
 export type TabPatch = Partial<{
   title: string;
@@ -700,6 +718,52 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     return targetId;
   }, []);
 
+  // One per kind: a second graph tab would poll the same backend twice.
+  const openFeatureTab = useCallback((kind: FeatureKind) => {
+    const curr = tabsRef.current;
+    const existing = curr.find((t) => t.kind === kind);
+    if (existing) {
+      setActiveId(existing.id);
+      return existing.id;
+    }
+    const id = nextIdRef.current++;
+    const nextTabs: Tab[] = [
+      ...curr,
+      {
+        id,
+        kind,
+        spaceId: activeSpaceIdRef.current,
+        title: FEATURE_TITLE[kind],
+      } satisfies FeatureTab,
+    ];
+    tabsRef.current = nextTabs;
+    setTabs(nextTabs);
+    setActiveId(id);
+    return id;
+  }, []);
+
+  const attachDesktopSessionTab = useCallback((remote: RemoteTarget) => {
+    const tabId = nextIdRef.current++;
+    const leafId = nextIdRef.current++;
+    const nextTabs: Tab[] = [
+      ...tabsRef.current,
+      {
+        id: tabId,
+        kind: "terminal",
+        spaceId: activeSpaceIdRef.current,
+        title: `desktop ${remote.sessionId}`,
+        customTitle: `desktop ${remote.sessionId}`,
+        paneTree: { kind: "leaf", id: leafId },
+        activeLeafId: leafId,
+        remote,
+      } satisfies TerminalTab,
+    ];
+    tabsRef.current = nextTabs;
+    setTabs(nextTabs);
+    setActiveId(tabId);
+    return tabId;
+  }, []);
+
   const setOverrideLanguage = useCallback((id: number, lang: string | null) => {
     setTabs((curr) =>
       curr.map((t) => {
@@ -945,6 +1009,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
             ...(patch.title !== undefined && { title: patch.title }),
           };
         }
+        if (x.kind === "graph" || x.kind === "kanban") return x;
         // editor tab: auto-promote from preview the moment the file becomes dirty.
         const autoPin =
           patch.dirty === true && (x as EditorTab).preview
@@ -1161,6 +1226,8 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     pinTab,
     newPreviewTab,
     newMarkdownTab,
+    openFeatureTab,
+    attachDesktopSessionTab,
     setMarkdownView,
     openAiDiffTab,
     openGitDiffTab,

@@ -3,10 +3,13 @@ import { AiDiffStack, EditorStack, GitDiffStack } from "@/modules/editor";
 import { GitHistoryStack } from "@/modules/git-history";
 import { MarkdownStack } from "@/modules/markdown";
 import { PreviewStack } from "@/modules/preview";
-import type { Tab } from "@/modules/tabs";
+import type { FeatureKind, Tab } from "@/modules/tabs";
 import { TerminalStack } from "@/modules/terminal";
 import type { ComponentProps } from "react";
 import { useCompactLayout } from "../WorkspaceLayout";
+import { FeatureSurface } from "./FeatureSurface";
+
+const FEATURE_KINDS: readonly FeatureKind[] = ["graph", "kanban"];
 
 type TerminalStackProps = ComponentProps<typeof TerminalStack>;
 type EditorStackProps = ComponentProps<typeof EditorStack>;
@@ -170,6 +173,23 @@ export function WorkspaceSurface({
           onSearchHandle={onGitHistorySearchHandle}
         />
       </div>
+      {FEATURE_KINDS.map((feature) => {
+        // Mounted only while its tab exists, so a closed tab stops its polling.
+        if (!tabs.some((t) => t.kind === feature)) return null;
+        const shown = kind === feature;
+        return (
+          <div
+            key={feature}
+            className={cn(
+              "absolute inset-0",
+              !shown && "invisible pointer-events-none",
+            )}
+            aria-hidden={!shown}
+          >
+            <FeatureSurface kind={feature} />
+          </div>
+        );
+      })}
     </div>
   );
 }
