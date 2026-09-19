@@ -91,6 +91,19 @@ removes it; run `sweep --dry-run` first to see the plan.
   sweeps (never trimming the standing dirs) and refuses only if still short, naming what it kept.
   The sweep holds the lock lanes register under, so a lane cannot appear mid-sweep and lose its dir.
 - A delete that fails is reported and the sweep carries on; the command then exits non-zero.
+- **Branches are trash once merged, LOCAL AND REMOTE** (HYLLA §6): a merged branch is removed
+  locally and from the remote; an open pull request is closed or merged, never left. Every sweep
+  ends with the `python3 -B .claude/skills/cascade/worktrees.py stale [--repo PATH]` report: each
+  local branch but the default one and each worktree, as MERGED (ancestor, squash-merged tree or
+  whitespace-exact patch, or no diff, against `refs/heads/<default>` — never a same-named tag),
+  LIVE (a locked `cas-wt-*` lane, or a branch in the live registry) or UNMERGED (with unique-commit
+  and uncommitted-file counts), plus the workflow tool's `.claude/worktrees/*` leftovers; then each
+  branch of the default remote but its default one, as MERGED, OPEN-PR, LIVE, UNMERGED, or
+  UNDECIDABLE (open-PR state unreadable through `gh`, or commits not fetched). `stale --delete`
+  removes local MERGED branches and their worktrees only; a worktree with uncommitted files, or
+  with ignored files outside `target/`, `node_modules/` and `graphify-out/`, is kept and reported,
+  never forced. `stale --delete-remote` fetches with `--prune`, then deletes remote MERGED branches
+  only, leased to the tip it classified; never the default branch, never a tag.
 
 ## Security issues
 

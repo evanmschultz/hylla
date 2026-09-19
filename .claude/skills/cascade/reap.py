@@ -54,6 +54,9 @@ unit mid-review can sit untouched for hours. The registry lives in the git commo
     python3 -B reap.py orphans            print `lane <x>` / `unit <y>` lines, each a valid reap argv
     python3 -B reap.py free               check the declared free-space minimum
 
+Every sweep ends with the `worktrees.py stale` report (report only): merged branches and leftover
+worktrees are git trash, and a sweep is where someone is already looking at trash.
+
 --trim-standing also deletes the standing dirs' `*/incremental`, `llvm-cov-target` and `doc`
 subtrees when nothing holds the standing dir: cargo rebuilds them, and they are most of its growth.
 """
@@ -687,6 +690,23 @@ def _print_report(report):
     return 1 if report["refused"] else 0
 
 
+def print_git_trash(repo=None):
+    """The `worktrees.py stale` report, local and remote, never a delete: a sweep surfaces git trash,
+    a human removes it.
+
+    Imported here, not at module top: worktrees imports reap. A failed report, local or remote, exits
+    non-zero rather than letting a sweep look clean over git state nobody read.
+    """
+    import worktrees
+    try:
+        report = worktrees.stale(repo or REPO)
+        print(worktrees.format_stale(report))
+        return 1 if report["remote_error"] else 0
+    except (worktrees.WorktreeError, OSError) as e:
+        print(f"FAILED git trash report: {e}")
+        return 1
+
+
 def main(argv):
     if len(argv) == 2 and argv[0] == "unit":
         return _print_report(reap_unit(argv[1]))
@@ -709,7 +729,8 @@ def main(argv):
             else:
                 print(__doc__, file=sys.stderr)
                 return 2
-        return _print_sweep(sweep(**kw))
+        code = _print_sweep(sweep(**kw))
+        return max(code, print_git_trash())
     if len(argv) == 3 and argv[:2] == ["live", "add"]:
         live_add(argv[2])
         print(f"live {argv[2]}")

@@ -220,6 +220,323 @@ with tempfile.TemporaryDirectory() as tmp, \
 
     wt.remove(repo, "running")
 
+
+def commit_file(repo, name, text="x\n"):
+    with open(os.path.join(repo, name), "w") as fh:
+        fh.write(text)
+    git(repo, "add", name)
+    git(repo, "commit", "-q", "-m", name)
+
+
+def branches(repo):
+    return set(git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/").split())
+
+
+# STALE: every merged shape, every kept shape, and --delete removing exactly the merged set.
+with tempfile.TemporaryDirectory() as tmp, \
+        tempfile.TemporaryDirectory(dir="/private/tmp", prefix="wt-test-") as scratch:
+    wt.reap.TMP_ROOT = scratch
+    os.environ[wt.reap.MIN_FREE_VAR] = "0"
+    repo = fresh_repo(tmp)
+    reg = os.path.join(tmp, "live.json")
+
+    git(repo, "checkout", "-q", "-b", "anc")
+    commit_file(repo, "anc.txt")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge anc", "anc")
+
+    git(repo, "checkout", "-q", "-b", "squash")
+    commit_file(repo, "sq1.txt")
+    commit_file(repo, "sq2.txt")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--squash", "squash")
+    git(repo, "commit", "-q", "-m", "squash")
+
+    git(repo, "checkout", "-q", "-b", "squash-behind")
+    commit_file(repo, "sb.txt")
+    git(repo, "checkout", "-q", "main")
+    commit_file(repo, "main-moved.txt")
+    git(repo, "merge", "-q", "--squash", "squash-behind")
+    git(repo, "commit", "-q", "-m", "squash behind")
+
+    git(repo, "checkout", "-q", "-b", "empty")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "nothing")
+    git(repo, "checkout", "-q", "main")
+
+    unm = os.path.join(tmp, "unm")
+    git(repo, "worktree", "add", "-q", "-b", "unmerged", unm, "main")
+    commit_file(unm, "u.txt")
+    with open(os.path.join(unm, "wip.txt"), "w") as fh:
+        fh.write("wip\n")
+
+    wf_root = os.path.join(repo, ".claude", "worktrees")
+    wf_clean, wf_dirty = os.path.join(wf_root, "wf_clean"), os.path.join(wf_root, "wf_dirty")
+    git(repo, "worktree", "add", "-q", "-b", "worktree-wf_clean", wf_clean, "main")
+    git(repo, "worktree", "add", "-q", "-b", "worktree-wf_dirty", wf_dirty, "main")
+    with open(os.path.join(wf_dirty, "a.txt"), "w") as fh:
+        fh.write("edited\n")
+    detached = os.path.join(tmp, "det")
+    git(repo, "worktree", "add", "-q", "--detach", detached, "main")
+
+    lane = wt.create(repo, "lane1")
+    git(repo, "branch", "cas/u7-work", "main")
+    wt.reap.live_add("U7", reg)
+
+    report = wt.stale(repo, registry=reg)
+    cls = {it["branch"]: it for it in report["items"]}
+    check("stale: the default branch is not listed", "main" not in cls, str(sorted(cls, key=str)))
+    check("stale: merged by ancestry", cls["anc"]["class"] == "MERGED"
+          and "ancestor" in cls["anc"]["reason"], str(cls.get("anc")))
+    check("stale: squash-merged, same tree", cls["squash"]["class"] == "MERGED"
+          and "tree equals" in cls["squash"]["reason"], str(cls.get("squash")))
+    check("stale: squash-merged after the default branch moved, same net patch",
+          cls["squash-behind"]["class"] == "MERGED" and "net patch" in cls["squash-behind"]["reason"],
+          str(cls.get("squash-behind")))
+    check("stale: a branch with no diff against the default branch", cls["empty"]["class"] == "MERGED"
+          and "no diff" in cls["empty"]["reason"], str(cls.get("empty")))
+    check("stale: unmerged with its unique commit and uncommitted file counts",
+          cls["unmerged"]["class"] == "UNMERGED"
+          and cls["unmerged"]["reason"] == "1 unique commits, 1 uncommitted files", str(cls.get("unmerged")))
+    check("stale: a locked cas-wt lane is LIVE", cls["cas/lane1"]["class"] == "LIVE", str(cls.get("cas/lane1")))
+    check("stale: a branch named in the live registry is LIVE though merged",
+          cls["cas/u7-work"]["class"] == "LIVE", str(cls.get("cas/u7-work")))
+    check("stale: a detached merged worktree is listed",
+          cls[None]["class"] == "MERGED" and os.path.realpath(cls[None]["worktree"]) == os.path.realpath(detached), str(cls.get(None)))
+    wf = sorted(it["branch"] for it in report["items"] if it["workflow"])
+    check("stale: workflow-tool worktrees are reported as such",
+          wf == ["worktree-wf_clean", "worktree-wf_dirty"], str(wf))
+    text = wt.format_stale(report)
+    check("stale: the printed report names the workflow section and says report only",
+          "workflow-tool" in text and "report only" in text and "wf_dirty" in text, text)
+    before = branches(repo)
+    check("stale without --delete deletes nothing", report["actions"] == [] and before >= {
+        "anc", "squash", "squash-behind", "empty", "worktree-wf_clean"}, str(before))
+    _, err = attempt(lambda: wt.stale(repo, base="nope", registry=reg))
+    check("stale refuses an unknown --base", isinstance(err, wt.WorktreeError), repr(err))
+
+    report = wt.stale(repo, delete=True, registry=reg)
+    after = branches(repo)
+    check("stale --delete removes exactly the merged branches",
+          before - after == {"anc", "squash", "squash-behind", "empty", "worktree-wf_clean"},
+          f"deleted {sorted(before - after)}; actions {report['actions']}")
+    check("stale --delete removes a clean merged worktree and a detached merged one",
+          not os.path.exists(wf_clean) and not os.path.exists(detached), str(report["actions"]))
+    check("stale --delete never forces a dirty worktree, and reports it",
+          os.path.isfile(os.path.join(wf_dirty, "a.txt")) and "worktree-wf_dirty" in after
+          and any("KEPT worktree-wf_dirty" in a and "uncommitted" in a for a in report["actions"]),
+          str(report["actions"]))
+    check("stale --delete keeps the locked lane, the live-registry branch and the unmerged work",
+          os.path.isdir(lane) and {"cas/lane1", "cas/u7-work", "unmerged"} <= after
+          and os.path.isfile(os.path.join(unm, "wip.txt")), str(after))
+    wt.remove(repo, "lane1")
+
+# WHITESPACE, A TAG SHADOWING THE DEFAULT BRANCH, AND IGNORED FILES: each would delete unmerged work.
+with tempfile.TemporaryDirectory() as tmp:
+    repo = fresh_repo(tmp)
+    reg = os.path.join(tmp, "live.json")
+    with open(os.path.join(repo, ".gitignore"), "w") as fh:
+        fh.write("*.env\ntarget/\n")
+    git(repo, "add", ".gitignore")
+    git(repo, "commit", "-q", "-m", "ignore")
+
+    git(repo, "switch", "-q", "-c", "ws")
+    commit_file(repo, "w.txt", "x  y\n")
+    git(repo, "switch", "-q", "main")
+    commit_file(repo, "w.txt", "x y\n")
+    commit_file(repo, "later.txt")
+
+    git(repo, "switch", "-q", "-c", "tagged")
+    commit_file(repo, "t.txt")
+    git(repo, "tag", "main")
+    git(repo, "switch", "-q", "main")
+
+    ign, bld = os.path.join(tmp, "ign"), os.path.join(tmp, "bld")
+    git(repo, "worktree", "add", "-q", "-b", "ign", ign, "refs/heads/main")
+    git(repo, "worktree", "add", "-q", "-b", "bld", bld, "refs/heads/main")
+    with open(os.path.join(ign, "secret.env"), "w") as fh:
+        fh.write("KEY=1\n")
+    os.makedirs(os.path.join(bld, "target", "debug"))
+    with open(os.path.join(bld, "target", "debug", "out.o"), "w") as fh:
+        fh.write("o\n")
+
+    report = wt.stale(repo, registry=reg)
+    cls = {it["branch"]: it for it in report["items"]}
+    check("stale: a branch differing only in whitespace from a patch on main is UNMERGED",
+          cls["ws"]["class"] == "UNMERGED", str(cls.get("ws")))
+    check("stale: a tag named main does not stand in for refs/heads/main",
+          cls["tagged"]["class"] == "UNMERGED"
+          and report["base"] == "main", str(cls.get("tagged")))
+    check("stale: a merged worktree's non-build ignored files are recorded, build output is not",
+          cls["ign"]["ignored"] == ["secret.env"] and cls["bld"]["ignored"] == [],
+          f"{cls['ign'].get('ignored')} {cls['bld'].get('ignored')}")
+    report = wt.stale(repo, delete=True, registry=reg)
+    after = branches(repo)
+    check("stale --delete keeps whitespace-different and tag-shadowed work",
+          {"ws", "tagged"} <= after, str(after))
+    check("stale --delete keeps a merged worktree holding an ignored secret, and says why",
+          os.path.isfile(os.path.join(ign, "secret.env")) and "ign" in after
+          and any("KEPT ign" in a and "secret.env" in a for a in report["actions"]),
+          str(report["actions"]))
+    check("stale --delete removes a merged worktree whose only ignored files are build output",
+          not os.path.exists(bld) and "bld" not in after, str(report["actions"]))
+
+
+def remote_heads(bare):
+    out = subprocess.run(["git", "ls-remote", bare], capture_output=True, text=True, check=True).stdout
+    return {ref for _, ref in (line.split("\t") for line in out.splitlines())}
+
+
+# REMOTE: a local bare repository stands in for the remote; gh is an injected function.
+with tempfile.TemporaryDirectory() as tmp:
+    repo = fresh_repo(tmp)
+    reg = os.path.join(tmp, "live.json")
+    bare = os.path.join(tmp, "remote.git")
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", bare], check=True)
+    git(repo, "remote", "add", "origin", bare)
+
+    git(repo, "branch", "r-merged", "main")
+    git(repo, "switch", "-q", "-c", "r-squash")
+    commit_file(repo, "rs.txt")
+    git(repo, "switch", "-q", "main")
+    git(repo, "merge", "-q", "--squash", "r-squash")
+    git(repo, "commit", "-q", "-m", "squash r-squash")
+    git(repo, "switch", "-q", "-c", "r-unmerged")
+    commit_file(repo, "ru.txt")
+    git(repo, "switch", "-q", "main")
+    git(repo, "branch", "r-pr", "main")
+    git(repo, "tag", "v1")
+    git(repo, "push", "-q", "origin", "main", "r-merged", "r-squash", "r-unmerged", "r-pr", "v1")
+
+    other = os.path.join(tmp, "other")
+    subprocess.run(["git", "clone", "-q", bare, other], check=True)
+    git(other, "config", "user.email", "t@example.invalid")
+    git(other, "config", "user.name", "t")
+    git(other, "switch", "-q", "-c", "r-foreign")
+    commit_file(other, "rf.txt")
+    git(other, "push", "-q", "origin", "r-foreign")
+
+    prs = lambda repo, remote: {"r-pr"}  # noqa: E731
+
+    def gh_down(repo, remote):
+        raise wt.WorktreeError("gh: not found")
+
+    start = remote_heads(bare)
+    report = wt.stale(repo, registry=reg, pr_heads=prs)
+    rc = {it["branch"]: it["class"] for it in report["remote_items"]}
+    check("remote: classified against the remote default branch, which is not listed",
+          report["remote"] == "origin" and report["remote_base"] == "main" and "main" not in rc,
+          str(report))
+    check("remote: merged by ancestry and by squash are MERGED",
+          rc.get("r-merged") == "MERGED" and rc.get("r-squash") == "MERGED", str(rc))
+    check("remote: unique commits are UNMERGED, an open PR is OPEN-PR, an unfetched tip UNDECIDABLE",
+          rc.get("r-unmerged") == "UNMERGED" and rc.get("r-pr") == "OPEN-PR"
+          and rc.get("r-foreign") == "UNDECIDABLE", str(rc))
+    check("remote: report mode deletes nothing on the remote and fetches nothing",
+          remote_heads(bare) == start and report["remote_actions"] == []
+          and git(repo, "for-each-ref", "refs/remotes/origin/r-foreign").strip() == "", str(report))
+    text = wt.format_stale(report)
+    check("remote: the printed report has a remote section and says report only",
+          "remote origin (default branch main)" in text and "OPEN-PR" in text
+          and "stale --delete-remote removes MERGED" in text, text)
+
+    report = wt.stale(repo, registry=reg, delete_remote=True, pr_heads=gh_down)
+    check("remote: a gh failure makes every remote branch UNDECIDABLE and deletes none",
+          remote_heads(bare) == start and report["remote_items"]
+          and all(it["class"] == "UNDECIDABLE" for it in report["remote_items"]), str(report))
+    report = wt.stale(repo, registry=reg)
+    check("remote: the real gh query refuses a non-GitHub remote, keeping every branch",
+          all(it["class"] == "UNDECIDABLE" and "not a GitHub remote" in it["reason"]
+              for it in report["remote_items"]), str(report["remote_items"]))
+
+    report = wt.stale(repo, registry=reg, delete_remote=True, pr_heads=prs)
+    left = remote_heads(bare)
+    check("remote --delete-remote deletes exactly the MERGED branches",
+          start - left == {"refs/heads/r-merged", "refs/heads/r-squash"},
+          f"{sorted(start - left)} {report['remote_actions']}")
+    check("remote --delete-remote keeps main, tags, UNMERGED, OPEN-PR and the fetched foreign work",
+          {"refs/heads/main", "refs/tags/v1", "refs/heads/r-unmerged", "refs/heads/r-pr",
+           "refs/heads/r-foreign"} <= left
+          and {it["branch"]: it["class"] for it in report["remote_items"]}.get("r-foreign") == "UNMERGED",
+          f"{sorted(left)} {report['remote_items']}")
+
+    git(repo, "push", "-q", "origin", "main:refs/heads/r-lease")
+    moved = git(repo, "rev-parse", "main~1").strip()
+    acts = wt._delete_remote_merged(repo, "origin", "main", [
+        {"branch": "r-lease", "tip": moved, "class": "MERGED"},
+        {"branch": "main", "tip": moved, "class": "MERGED"}])
+    check("remote: a tip that moved since classification is refused by the lease; main never goes",
+          {"refs/heads/r-lease", "refs/heads/main"} <= remote_heads(bare)
+          and any("KEPT remote origin/r-lease" in a for a in acts)
+          and any("KEPT remote origin/main" in a for a in acts), str(acts))
+
+# FETCH CONFIG MAPPING ONTO refs/heads: --delete-remote's prune must never reach a local branch.
+def ref_sha(repo, ref):
+    p = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", ref],
+                       capture_output=True, text=True)
+    return p.stdout.strip() or None
+
+
+for label, clone_args, fetch_spec in (("heads refspec", ["--bare"], "+refs/heads/*:refs/heads/*"),
+                                      ("mirror clone", ["--mirror"], None)):
+    with tempfile.TemporaryDirectory() as tmp:
+        seed = fresh_repo(tmp)
+        remote = os.path.join(tmp, "remote.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", remote], check=True)
+        git(seed, "branch", "shared")
+        git(seed, "branch", "r-merged")
+        git(seed, "push", "-q", remote, "main", "shared", "r-merged")
+        proj = os.path.join(tmp, "proj.git")
+        subprocess.run(["git", "clone", "-q", *clone_args, remote, proj], check=True)
+        if fetch_spec:
+            git(proj, "config", "remote.origin.fetch", fetch_spec)
+        git(proj, "config", "user.email", "t@example.invalid")
+        git(proj, "config", "user.name", "t")
+        lane = os.path.join(tmp, "lane")
+        git(proj, "worktree", "add", "-q", "-b", "lane", lane, "main")
+        commit_file(lane, "l.txt")
+        git(lane, "switch", "-q", "-c", "wip-other", "main")
+        commit_file(lane, "w.txt")
+        git(lane, "switch", "-q", "shared")
+        commit_file(lane, "s.txt")
+        git(lane, "switch", "-q", "lane")
+        git(seed, "switch", "-q", "-c", "r-new")
+        commit_file(seed, "rn.txt")
+        git(seed, "switch", "-q", "main")
+        git(seed, "push", "-q", remote, "r-new")
+        kept = {b: ref_sha(proj, f"refs/heads/{b}") for b in ("lane", "wip-other", "shared", "main")}
+        reg = os.path.join(tmp, "live.json")
+        no_prs = lambda repo, remote: set()  # noqa: E731
+
+        for delete in (False, True):
+            report = wt.stale(proj, registry=reg, delete=delete, delete_remote=True, pr_heads=no_prs)
+            now = {b: ref_sha(proj, f"refs/heads/{b}") for b in kept}
+            check(f"remote fetch ({label}, delete={delete}): ran, and fetched into refs/remotes only",
+                  report["remote_error"] is None and ref_sha(proj, "refs/remotes/origin/r-new")
+                  and ref_sha(proj, "refs/heads/r-new") is None, f"{report['remote_error']}")
+            check(f"remote fetch ({label}, delete={delete}): local-only and diverged branches and "
+                  "their unpushed commits survive",
+                  now == kept and all(wt._has_commit(proj, s) for s in kept.values())
+                  and os.path.isfile(os.path.join(lane, "l.txt")), f"{kept} -> {now}")
+        check(f"remote fetch ({label}): the merged remote branches, one sharing a diverged local "
+              "branch's name, were push-deleted",
+              not {"refs/heads/r-merged", "refs/heads/shared"} & remote_heads(remote),
+              str(report["remote_actions"]))
+        if fetch_spec:
+            git(seed, "push", "-q", remote, "main:refs/heads/r-merged2")
+            git(proj, "remote", "set-url", "--push", "origin", os.path.join(tmp, "elsewhere.git"))
+            report = wt.stale(proj, registry=reg, delete_remote=True, pr_heads=no_prs)
+            check("remote: a push URL differing from the fetch URL refuses remote deletion",
+                  "push URLs" in (report["remote_error"] or "")
+                  and "refs/heads/r-merged2" in remote_heads(remote), str(report["remote_error"]))
+
+with tempfile.TemporaryDirectory() as tmp:
+    repo = os.path.join(tmp, "trunk")
+    os.makedirs(repo)
+    git(repo, "init", "-q", "-b", "trunk")
+    _, err = attempt(lambda: wt.default_branch(repo))
+    check("stale refuses to guess a default branch that is neither origin/HEAD, main nor master",
+          isinstance(err, wt.WorktreeError), repr(err))
+
 for name, ok, detail in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n        {detail}"))
 print("RESULT:", "PASS" if all(ok for _, ok, _ in checks) else "FAIL")

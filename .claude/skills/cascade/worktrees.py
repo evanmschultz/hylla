@@ -14,10 +14,31 @@ WHY THESE FLAGS, each measured or documented (docs/evidence/AGENT_ISOLATION_RESE
 NOTHING HERE DELETES A BRANCH WITH UNMERGED WORK. `remove` uses `branch -d`, which refuses unmerged
 commits; recovery REPORTS leftover branches rather than force-deleting them, because an abandoned
 branch and an unmerged finished one look identical from here.
+
+`stale` finds merged-branch trash `branch -d` cannot see: squash merges leave the tip off the default
+branch's history, and Claude Code's workflow tool leaves `.claude/worktrees/*` behind. Only a branch
+PROVEN merged (ancestor, empty diff, or a tree / whitespace-exact net patch already on the default
+branch) is ever deleted, and only with `--delete`. Its worktree goes first, never forced: uncommitted
+files keep it, and so do ignored files other than build output, which `worktree remove` would delete.
+
+The default branch is resolved to a SHA from `refs/heads/<base>` once: a bare name loses to a tag of
+the same name in git's ref lookup, and a tag holding unmerged work would then read as merged.
+
+Remote branches of the default remote are classified the same way against the REMOTE default
+branch's tip. A branch with an open pull request is OPEN-PR, and when open-PR state cannot be read
+(no `gh`, a failure, a non-GitHub remote, a possibly truncated list) every remote branch is
+UNDECIDABLE. `--delete-remote` fetches with `--prune` first, through an explicit refspec so pruning
+can only reach `refs/remotes/<remote>/*` whatever the fetch config says, then deletes MERGED remote
+branches only, leased to the classified tip, so a push that moved it since is refused. It refuses a
+remote whose push URL differs from its fetch URL. Report mode is read-only.
+
+    python3 -B worktrees.py stale [--delete] [--delete-remote] [--repo PATH] [--base BRANCH]
+                                  [--remote NAME]
 """
 
 import contextlib
 import fcntl
+import json
 import os
 import re
 import subprocess
@@ -179,18 +200,24 @@ def _alive(pid):
         return True
 
 
-def list_lanes(repo):
-    """Every job worktree git knows about, with its lock reason."""
+def list_worktrees(repo):
+    """Every worktree git knows about, in git's order (main or bare entry first), as porcelain dicts."""
     out, cur = [], {}
     for line in _git(repo, "worktree", "list", "--porcelain").splitlines() + [""]:
         if not line:
-            if cur.get("worktree", "").rsplit("/", 1)[-1].startswith(PREFIX):
+            if cur:
                 out.append(cur)
             cur = {}
             continue
         key, _, val = line.partition(" ")
         cur[key] = val
     return out
+
+
+def list_lanes(repo):
+    """Every job worktree git knows about, with its lock reason."""
+    return [w for w in list_worktrees(repo)
+            if w.get("worktree", "").rsplit("/", 1)[-1].startswith(PREFIX)]
 
 
 def recover(repo):
@@ -218,3 +245,468 @@ def recover(repo):
             if ref not in live:
                 report["orphan_branches"].append(ref)
     return report
+
+
+# Claude Code's workflow tool isolates agents here and never removes what it made.
+WORKFLOW_MARK = os.sep + os.path.join(".claude", "worktrees") + os.sep
+WORKFLOW_BRANCH = "worktree-"
+
+
+# Network calls get a bound: a hung remote or `gh` must fail loud, never stall a sweep.
+NET_TIMEOUT = 120
+# Build output the repositories' .gitignore files list; anything else ignored may be a secret or notes.
+BUILD_DIRS = frozenset({"target", "node_modules", "graphify-out"})
+# A `gh pr list` returning this many rows may have been cut short; that is unknown, never "no PR".
+GH_LIMIT = 1000
+
+
+def _run(repo, *args, stdin=None, timeout=None):
+    try:
+        return subprocess.run(["git", "-C", repo, *args], capture_output=True, input=stdin,
+                              timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        raise WorktreeError(f"git {' '.join(args)}: timed out after {timeout}s") from e
+
+
+def _yes_no(repo, *args):
+    """rc 0 is yes and rc 1 is no; anything else is an error, never read as either."""
+    p = _run(repo, *args)
+    if p.returncode not in (0, 1):
+        raise WorktreeError(f"git {' '.join(args)}: {p.stderr.decode(errors='replace').strip()}")
+    return p.returncode == 0
+
+
+def _patch_ids(repo, diff_bytes):
+    # --verbatim: --stable strips whitespace, so a whitespace-only difference would read as merged.
+    p = _run(repo, "patch-id", "--verbatim", stdin=diff_bytes)
+    if p.returncode:
+        raise WorktreeError(f"git patch-id: {p.stderr.decode(errors='replace').strip()}")
+    return [line.split() for line in p.stdout.decode().splitlines() if line.strip()]
+
+
+def default_branch(repo):
+    """origin/HEAD's branch when it exists locally, else `main`, else `master`; refuses past that."""
+    p = _run(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+    names = [p.stdout.decode().strip().split("/", 1)[-1]] if p.returncode == 0 else []
+    for name in names + ["main", "master"]:
+        if name and _yes_no(repo, "show-ref", "--verify", "--quiet", f"refs/heads/{name}"):
+            return name
+    raise WorktreeError("cannot determine the default branch (no origin/HEAD, main or master); "
+                        "pass --base")
+
+
+# Same diff flags on both sides, or equal changes would hash differently.
+_DIFF = ("--no-color", "--no-ext-diff", "--no-renames")
+
+
+def _base_history(repo, base, mb, cache):
+    """Trees and net-patch ids of base's first-parent commits since `mb`, `mb` itself included."""
+    key = (base, mb)
+    if key not in cache:
+        trees = {}
+        for line in _git(repo, "log", "--first-parent", "--format=%H %T", f"{mb}..{base}").splitlines():
+            sha, tree = line.split()
+            trees.setdefault(tree, sha)
+        trees.setdefault(_git(repo, "rev-parse", f"{mb}^{{tree}}").strip(), mb)
+        log = _run(repo, "log", "--first-parent", "-p", "--diff-merges=first-parent", *_DIFF,
+                   f"{mb}..{base}")
+        if log.returncode:
+            raise WorktreeError(f"git log -p: {log.stderr.decode(errors='replace').strip()}")
+        patches = {}
+        for pid, sha in _patch_ids(repo, log.stdout):
+            patches.setdefault(pid, sha)
+        cache[key] = (trees, patches)
+    return cache[key]
+
+
+def merged_reason(repo, base, tip, cache=None, label=None):
+    """Why `tip` holds no work `base` lacks, or None. `base` and `tip` are SHAs; `label` names base.
+
+    Squash merges defeat ancestry, so a tree or a net patch already on base's first-parent history
+    since the merge-base counts too: either way deleting the branch loses nothing.
+    """
+    cache = {} if cache is None else cache
+    name = label or base
+    if _yes_no(repo, "merge-base", "--is-ancestor", tip, base):
+        return f"tip is an ancestor of {name}"
+    if _yes_no(repo, "diff", "--quiet", *_DIFF, base, tip):
+        return f"no diff against {name}"
+    p = _run(repo, "merge-base", base, tip)
+    if p.returncode:
+        return None
+    mb = p.stdout.decode().strip()
+    trees, patches = _base_history(repo, base, mb, cache)
+    tree = _git(repo, "rev-parse", f"{tip}^{{tree}}").strip()
+    if tree in trees:
+        return f"tree equals {trees[tree][:10]} on {name}'s first-parent history (squash-merged)"
+    diff = _run(repo, "diff", *_DIFF, mb, tip)
+    if diff.returncode:
+        raise WorktreeError(f"git diff {mb} {tip}: {diff.stderr.decode(errors='replace').strip()}")
+    for pid, _ in _patch_ids(repo, diff.stdout):
+        if pid in patches:
+            return f"net patch equals {patches[pid][:10]} on {name} (squash-merged)"
+    return None
+
+
+def _dirty(path):
+    return len([line for line in _git(path, "status", "--porcelain").splitlines() if line.strip()])
+
+
+def _ignored(path):
+    """Ignored paths `worktree remove` would delete, less whole build-output dirs."""
+    out = _git(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+    return [e for e in out.split("\0") if e
+            and not (e.endswith("/") and e.rstrip("/").rsplit("/", 1)[-1] in BUILD_DIRS)]
+
+
+def _branch_sha(repo, base):
+    """The SHA of `refs/heads/<base>`, never a same-named tag's."""
+    ref = "refs/heads/" + base.removeprefix("refs/heads/")
+    p = _run(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    if p.returncode:
+        raise WorktreeError(f"no local branch {ref}")
+    return p.stdout.decode().strip()
+
+
+def _is_workflow(branch, path):
+    return bool((path and WORKFLOW_MARK in path + os.sep) or (branch or "").startswith(WORKFLOW_BRANCH))
+
+
+def _merged_or_not(repo, base_sha, tip, cache, label, extra=""):
+    why = merged_reason(repo, base_sha, tip, cache, label)
+    if why:
+        return "MERGED", why
+    unique = int(_git(repo, "rev-list", "--count", f"{base_sha}..{tip}").strip())
+    return "UNMERGED", f"{unique} unique commits{extra}"
+
+
+def _classify(repo, base, base_sha, units, cache):
+    here = [os.path.realpath(p) for p in (repo, os.getcwd())]
+    base_ref = "refs/heads/" + base
+    by_ref, detached = {}, []
+    for i, w in enumerate(list_worktrees(repo)):
+        if "bare" in w:
+            continue
+        real = os.path.realpath(w["worktree"])
+        # The main worktree, and any worktree the caller stands in, is never removed.
+        w["protected"] = i == 0 or any(h == real or h.startswith(real + os.sep) for h in here)
+        if w.get("branch"):
+            by_ref[w["branch"]] = w
+        elif not w["protected"]:
+            detached.append(w)
+    heads = [line.split(" ", 1)[::-1] for line in
+             _git(repo, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/").splitlines()]
+    cands = [(ref.removeprefix("refs/heads/"), sha, by_ref.get(ref)) for ref, sha in heads
+             if ref != base_ref]
+    cands += [(None, w["HEAD"], w) for w in detached]
+    items = []
+    for branch, tip, w in cands:
+        path = w["worktree"] if w else None
+        exists = bool(path and os.path.isdir(path))
+        it = {"branch": branch, "tip": tip, "worktree": path, "wt": w,
+              "workflow": _is_workflow(branch, path), "locked": bool(w and "locked" in w),
+              "dirty": _dirty(path) if exists else 0, "missing": bool(path and not exists),
+              "ignored": _ignored(path) if exists else []}
+        if path and os.path.basename(path).startswith(PREFIX) and it["locked"]:
+            it["class"], it["reason"] = "LIVE", f"locked lane worktree ({w.get('locked') or 'no reason'})"
+        elif branch and reap._owned_by(branch.removeprefix(BRANCH_PREFIX), units):
+            it["class"], it["reason"] = "LIVE", "named in the reap live registry"
+        else:
+            it["class"], it["reason"] = _merged_or_not(
+                repo, base_sha, tip, cache, base, f", {it['dirty']} uncommitted files")
+        items.append(it)
+    return items
+
+
+def default_remote(repo):
+    """`origin`, else the only remote, else None; several remotes with no origin is a refusal."""
+    names = _git(repo, "remote").split()
+    if "origin" in names or not names:
+        return "origin" if names else None
+    if len(names) == 1:
+        return names[0]
+    raise WorktreeError(f"several remotes and no origin ({', '.join(names)}); pass --remote")
+
+
+_GITHUB = re.compile(r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+                     r"([^/]+/[^/]+?)(?:\.git)?/?$")
+
+
+def gh_open_pr_heads(repo, remote):
+    """Head branch names of every open pull request on the remote's GitHub repository.
+
+    Raises when the answer is unknown, so the caller keeps every remote branch.
+    """
+    url = _git(repo, "remote", "get-url", remote).strip()
+    m = _GITHUB.match(url)
+    if not m:
+        raise WorktreeError(f"{remote} ({url}) is not a GitHub remote gh can query")
+    try:
+        p = subprocess.run(["gh", "pr", "list", "-R", m.group(1), "--state", "open",
+                            "--json", "headRefName", "--limit", str(GH_LIMIT)],
+                           capture_output=True, text=True, timeout=NET_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise WorktreeError(f"gh pr list: {e}") from e
+    if p.returncode:
+        raise WorktreeError(f"gh pr list: {(p.stderr or p.stdout).strip()}")
+    try:
+        rows = json.loads(p.stdout)
+        heads = {r["headRefName"] for r in rows}
+    except (ValueError, TypeError, KeyError) as e:
+        raise WorktreeError(f"gh pr list: unreadable output: {e}") from e
+    if len(rows) >= GH_LIMIT:
+        raise WorktreeError(f"gh pr list returned {len(rows)} rows, the limit; the list may be cut")
+    return heads
+
+
+def _ls_remote(repo, remote):
+    """(default branch name or None, {branch: sha}) straight from the remote, tags excluded."""
+    p = _run(repo, "ls-remote", "--symref", remote, timeout=NET_TIMEOUT)
+    if p.returncode:
+        raise WorktreeError(f"git ls-remote {remote}: {p.stderr.decode(errors='replace').strip()}")
+    head, branches = None, {}
+    for line in p.stdout.decode().splitlines():
+        left, _, ref = line.partition("\t")
+        if left.startswith("ref: ") and ref == "HEAD":
+            head = left.removeprefix("ref: ").removeprefix("refs/heads/")
+        elif ref.startswith("refs/heads/"):
+            branches[ref.removeprefix("refs/heads/")] = left
+    return head, branches
+
+
+def _has_commit(repo, sha):
+    return _run(repo, "cat-file", "-e", f"{sha}^{{commit}}").returncode == 0
+
+
+def _classify_remote(repo, remote, units, pr_heads, cache):
+    """Every remote branch but the remote's default one, as MERGED / OPEN-PR / LIVE / UNMERGED /
+    UNDECIDABLE. Returns (remote default branch, items)."""
+    head, branches = _ls_remote(repo, remote)
+    if not head or head not in branches:
+        why = f"{remote} advertises no default branch (HEAD)"
+        return head, [{"branch": b, "tip": s, "class": "UNDECIDABLE", "reason": why}
+                      for b, s in sorted(branches.items()) if b != head]
+    base_sha, label = branches[head], f"{remote}/{head}"
+    try:
+        prs, pr_err = set(pr_heads(repo, remote)), None
+    except WorktreeError as e:
+        prs, pr_err = None, str(e)
+    items = []
+    for b, sha in sorted(branches.items()):
+        if b == head:
+            continue
+        it = {"branch": b, "tip": sha}
+        if prs is None:
+            it["class"], it["reason"] = "UNDECIDABLE", f"open-PR state unknown: {pr_err}"
+        elif b in prs:
+            it["class"], it["reason"] = "OPEN-PR", "has an open pull request; close or merge it"
+        elif reap._owned_by(b.removeprefix(BRANCH_PREFIX), units):
+            it["class"], it["reason"] = "LIVE", "named in the reap live registry"
+        elif not (_has_commit(repo, base_sha) and _has_commit(repo, sha)):
+            it["class"], it["reason"] = "UNDECIDABLE", "commits not fetched locally (fetch to decide)"
+        else:
+            it["class"], it["reason"] = _merged_or_not(repo, base_sha, sha, cache, label)
+        items.append(it)
+    return head, items
+
+
+# Pinned against repo/user config that would turn a fetch destructive. The explicit refspec keeps
+# --prune inside refs/remotes/<remote>/*: a mirror's `+refs/*:refs/*` or `+refs/heads/*:refs/heads/*`
+# fetch config would otherwise prune every local-only branch, and the empty --refmap stops that config
+# force-updating same-named local branches as an "opportunistic" remote-tracking update.
+# fetch.pruneTags would prune local tags; an auto gc could drop the just-deleted branches' commits
+# under gc.pruneExpire=now.
+def _fetch_prune(repo, remote):
+    refspec = f"+refs/heads/*:refs/remotes/{remote}/*"
+    p = _run(repo, "-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--prune",
+             "--no-prune-tags", "--no-tags", "--no-recurse-submodules", "--refmap=", remote, refspec,
+             timeout=NET_TIMEOUT)
+    if p.returncode:
+        raise WorktreeError(f"git fetch --prune {remote} {refspec}: "
+                            f"{p.stderr.decode(errors='replace').strip()}")
+
+
+def _one_url(repo, remote):
+    """The remote's single URL; refuses unless fetch and push reach one and the same URL.
+
+    Classification reads the fetch URL; `pushurl`, `pushInsteadOf` or a second `url` would send the
+    deletes to a repository nobody classified.
+    """
+    urls = {kind: _git(repo, "remote", "get-url", "--all", *flags, remote).split()
+            for kind, flags in (("fetch", ()), ("push", ("--push",)))}
+    if len(urls["fetch"]) != 1 or urls["push"] != urls["fetch"]:
+        raise WorktreeError(f"{remote} fetch URLs {urls['fetch']} and push URLs {urls['push']} differ "
+                            "or are several; remote deletion refused")
+    return urls["fetch"][0]
+
+
+def _delete_remote_merged(repo, remote, head, items):
+    """Push-delete each MERGED remote branch, leased to its classified tip; never the default.
+
+    Pushes to the URL, never the remote name: by name, a successful delete also deletes the local
+    ref the remote's fetch refspec maps it to, which is `refs/heads/<b>` in a mirror or a
+    `+refs/heads/*:refs/heads/*` clone, and `remote.<r>.mirror` would refuse every refspec.
+    """
+    url = _one_url(repo, remote)
+    acts = []
+    for it in (i for i in items if i["class"] == "MERGED"):
+        b = it["branch"]
+        if b == head:
+            acts.append(f"KEPT remote {remote}/{b}: the default branch")
+            continue
+        ref = f"refs/heads/{b}"
+        p = _run(repo, "push", "--no-follow-tags", "--no-recurse-submodules",
+                 f"--force-with-lease={ref}:{it['tip']}", url, "--delete", ref, timeout=NET_TIMEOUT)
+        acts.append(f"deleted remote branch {remote}/{b} (was {it['tip'][:10]})" if p.returncode == 0
+                    else f"KEPT remote {remote}/{b}: {p.stderr.decode(errors='replace').strip()}")
+    return acts
+
+
+def _delete_merged(repo, items):
+    """Remove each MERGED worktree without --force, then its branch; report everything it keeps."""
+    acts = []
+    for it in (i for i in items if i["class"] == "MERGED"):
+        w, name = it["wt"], it["branch"] or f"(detached {it['tip'][:10]})"
+        if w:
+            path = w["worktree"]
+            if w["protected"]:
+                acts.append(f"KEPT {name}: {path} is the main worktree or holds the caller")
+                continue
+            if it["locked"]:
+                acts.append(f"KEPT {name}: worktree {path} is locked ({w.get('locked') or 'no reason'})")
+                continue
+            if it["dirty"]:
+                acts.append(f"KEPT {name}: worktree {path} has {it['dirty']} uncommitted files")
+                continue
+            if it["ignored"]:
+                shown = ", ".join(it["ignored"][:5]) + (" ..." if len(it["ignored"]) > 5 else "")
+                acts.append(f"KEPT {name}: worktree {path} has {len(it['ignored'])} ignored paths "
+                            f"that are not build output ({shown})")
+                continue
+            if it["missing"]:
+                _git(repo, "worktree", "prune")
+            else:
+                p = _run(repo, "worktree", "remove", path)
+                if p.returncode:
+                    acts.append(f"KEPT {name}: git worktree remove {path}: "
+                                f"{p.stderr.decode(errors='replace').strip()}")
+                    continue
+            acts.append(f"removed worktree {path}")
+        if it["branch"]:
+            now = _run(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{it['branch']}")
+            if now.stdout.decode().strip() != it["tip"]:
+                acts.append(f"KEPT branch {it['branch']}: tip moved since it was classified")
+                continue
+            p = _run(repo, "branch", "-D", it["branch"])
+            acts.append(f"deleted branch {it['branch']} (was {it['tip'][:10]})" if p.returncode == 0
+                        else f"KEPT branch {it['branch']}: {p.stderr.decode(errors='replace').strip()}")
+    return acts
+
+
+def stale(repo=None, base=None, delete=False, registry=None, remote=None, delete_remote=False,
+          pr_heads=None):
+    """Local branches and non-main worktrees as MERGED / LIVE / UNMERGED, and the default remote's
+    branches as MERGED / OPEN-PR / LIVE / UNMERGED / UNDECIDABLE.
+
+    `delete` removes local MERGED only, under the lane lock, re-checking dirt, ignored files and tip at
+    the moment of removal; a dirty worktree is never forced. `delete_remote` fetches with --prune
+    into `refs/remotes/<remote>/*` only, then push-deletes remote MERGED only. Everything else is reported, never touched. A remote that
+    cannot be read is `remote_error`, reported beside the local result rather than hiding it.
+    """
+    repo = repo or reap.REPO
+    base = (base or default_branch(repo)).removeprefix("refs/heads/")
+    base_sha = _branch_sha(repo, base)
+    try:
+        units = reap.live_units(registry or reap.registry_path(repo))
+    except reap.ReapError as e:
+        raise WorktreeError(str(e)) from e
+    cache = {}
+    with (_locked(repo) if delete else contextlib.nullcontext()):
+        items = _classify(repo, base, base_sha, units, cache)
+        actions = _delete_merged(repo, items) if delete else []
+    report = {"repo": repo, "base": base, "items": items, "actions": actions, "delete": delete,
+              "remote": None, "remote_base": None, "remote_items": [], "remote_actions": [],
+              "remote_error": None, "delete_remote": delete_remote}
+    try:
+        remote = remote or default_remote(repo)
+        report["remote"] = remote
+        if remote:
+            if delete_remote:
+                _one_url(repo, remote)
+                _fetch_prune(repo, remote)
+            head, ritems = _classify_remote(repo, remote, units, pr_heads or gh_open_pr_heads, cache)
+            report["remote_base"], report["remote_items"] = head, ritems
+            if delete_remote:
+                report["remote_actions"] = _delete_remote_merged(repo, remote, head, ritems)
+    except WorktreeError as e:
+        report["remote_error"] = str(e)
+    return report
+
+
+def format_stale(report):
+    def line(it):
+        where = f"  worktree {it['worktree']}" if it["worktree"] else ""
+        where += " (dir missing)" if it["missing"] else ""
+        where += f" ({len(it['ignored'])} ignored non-build paths)" if it.get("ignored") else ""
+        return f"{it['class']:<8} {it['branch'] or '(detached ' + it['tip'][:10] + ')'}: {it['reason']}{where}"
+
+    items = report["items"]
+    out = [f"stale report for {report['repo']} (default branch {report['base']})"]
+    out += [line(it) for it in items] or [f"nothing besides {report['base']}"]
+    wf = [it for it in items if it["workflow"]]
+    out.append(f"workflow-tool worktrees/branches ({WORKFLOW_MARK.strip(os.sep)}/*, {WORKFLOW_BRANCH}*): "
+               f"{len(wf)}")
+    out += ["  " + line(it) for it in wf]
+    out += report["actions"]
+    counts = {c: sum(it["class"] == c for it in items) for c in ("MERGED", "LIVE", "UNMERGED")}
+    out.append("summary: " + ", ".join(f"{k.lower()} {v}" for k, v in counts.items())
+               + ("" if report["delete"] else "; report only (stale --delete removes MERGED)"))
+    rem = report.get("remote")
+    if not rem and not report.get("remote_error"):
+        out.append("remote: none configured")
+        return "\n".join(out)
+    out.append(f"remote {rem} (default branch {report.get('remote_base') or 'unknown'})")
+    ritems = report.get("remote_items", [])
+    out += [f"{it['class']:<11} {rem}/{it['branch']}: {it['reason']}" for it in ritems]
+    if not ritems and not report.get("remote_error"):
+        out.append(f"nothing besides {rem}/{report.get('remote_base')}")
+    out += report.get("remote_actions", [])
+    if report.get("remote_error"):
+        out.append(f"FAILED remote report: {report['remote_error']}")
+    rcounts = {c: sum(it["class"] == c for it in ritems)
+               for c in ("MERGED", "OPEN-PR", "LIVE", "UNMERGED", "UNDECIDABLE")}
+    out.append("remote summary: " + ", ".join(f"{k.lower()} {v}" for k, v in rcounts.items())
+               + ("" if report.get("delete_remote")
+                  else "; report only (stale --delete-remote removes MERGED)"))
+    return "\n".join(out)
+
+
+USAGE = ("usage: worktrees.py stale [--delete] [--delete-remote] [--repo PATH] [--base BRANCH] "
+         "[--remote NAME]")
+
+
+def main(argv):
+    if not argv or argv[0] != "stale":
+        print(USAGE, file=sys.stderr)
+        return 2
+    opts, kw = list(argv[1:]), {}
+    while opts:
+        flag = opts.pop(0)
+        if flag in ("--delete", "--delete-remote"):
+            kw[flag[2:].replace("-", "_")] = True
+        elif flag in ("--repo", "--base", "--remote") and opts:
+            kw[flag[2:]] = opts.pop(0)
+        else:
+            print(USAGE, file=sys.stderr)
+            return 2
+    report = stale(**kw)
+    print(format_stale(report))
+    return 1 if report["remote_error"] else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except WorktreeError as e:
+        print(f"worktrees: {e}", file=sys.stderr)
+        sys.exit(1)

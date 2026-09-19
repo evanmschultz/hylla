@@ -648,6 +648,41 @@ with tempfile.TemporaryDirectory() as tmp:
     check("registry writes leave no temp files behind",
           sorted(os.listdir(tmp)) == ["live.json", "live.json.lock"], str(os.listdir(tmp)))
 
+# GIT TRASH: every sweep ends with the stale report, which never deletes.
+with tempfile.TemporaryDirectory() as tmp:
+    repo = fresh_repo(tmp)
+    git(repo, "branch", "done", "main")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = reap.print_git_trash(repo)
+    out = buf.getvalue()
+    check("git trash: the stale report lists a merged branch", code == 0 and "MERGED" in out
+          and "done:" in out, out)
+    check("git trash: the report deletes nothing", "done" in git(repo, "branch", "--list", "done"), "")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = reap.print_git_trash(os.path.join(tmp, "not-a-repo"))
+    check("git trash: a failed report is printed and exits non-zero",
+          code == 1 and "FAILED git trash report" in buf.getvalue(), buf.getvalue())
+    git(repo, "remote", "add", "origin", os.path.join(tmp, "no-such-remote.git"))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = reap.print_git_trash(repo)
+    check("git trash: an unreadable remote still prints the local report and exits non-zero",
+          code == 1 and "done:" in buf.getvalue() and "FAILED remote report" in buf.getvalue(),
+          buf.getvalue())
+
+    calls, real = [], (reap.sweep, reap.print_git_trash)
+    reap.sweep = lambda **kw: {"deleted": [], "kept": [], "failed": [], "notes": [], "dry_run": True}
+    reap.print_git_trash = lambda *a, **kw: calls.append((a, kw)) or 1
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = reap.main(["sweep", "--dry-run"])
+    finally:
+        reap.sweep, reap.print_git_trash = real
+    check("git trash: `reap.py sweep` runs the report, report-only, and carries its failure",
+          calls == [((), {})] and code == 1, f"{calls} {code}")
+
 for name, ok, detail in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n        {detail}"))
 print("RESULT:", "PASS" if all(ok for _, ok, _ in checks) else "FAIL")
