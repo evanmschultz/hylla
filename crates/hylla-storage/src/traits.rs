@@ -2416,6 +2416,11 @@ pub trait VectorIndex: Send + Sync {
     /// [`SearchHit::matched_facet`] naming that facet: two facets of one node
     /// must not spend two of the caller's `k` slots.
     ///
+    /// Every hit carries its open node row's `kind`, `name` and `veracity`, as
+    /// keyword hits do, so kind filters and the rank blend read the same
+    /// projection on every path. An open vector with no open node row is an
+    /// error, never a hit with an empty kind.
+    ///
     /// No mode argument = EXACT (DL-345 item 6); the approximate index is
     /// reachable only through [`VectorIndex::top_k_in`] with a declared mode.
     async fn top_k(
