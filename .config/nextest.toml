@@ -15,7 +15,12 @@
 # whole suite runs ~12s locally / single-digit minutes warm on CI, so 20m only
 # fires on a systemic wedge — and fails the RUN PHASE instead of eating the
 # job's 90min cap (DL-37).
+# hylla-foundation is red by design until its behaviours land; its verdict is
+# the known-red ratchet in `cargo xtask foundation`, which passes
+# `--ignore-default-filter`. A plain workspace run cannot read that list, so it
+# would report the designed reds as failures.
 [profile.default]
+default-filter = 'not package(hylla-foundation)'
 slow-timeout = { period = "45s", terminate-after = 2 }
 global-timeout = "20m"
 
@@ -30,6 +35,7 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 
 # CI mirrors default; kept explicit so a future CI-only tweak has a home.
 [profile.ci]
+default-filter = 'not package(hylla-foundation)'
 slow-timeout = { period = "45s", terminate-after = 2 }
 global-timeout = "20m"
 
