@@ -1107,9 +1107,10 @@ pub struct CrossFileOutput {
     pub edges: Vec<Edge>,
 }
 
-/// The deterministic `code.File` node id for a walked `file_path` — mirrors
-/// [`CodeBuilder::build_file`]'s own `file_id` derivation so the cross-file pass
-/// keys the SAME id the file node was minted under.
+/// The deterministic `code.File` node id for a root-relative `file_path` —
+/// mirrors [`CodeBuilder::build_file`]'s own `file_id` derivation so the
+/// cross-file pass keys the SAME id the file node was minted under. An absolute
+/// path here would tie the id to one checkout directory.
 pub fn file_node_id(artifact: &ArtifactRef, file_path: &str) -> NodeId {
     NodeIdBuilder::new(artifact).segment(file_path).build()
 }

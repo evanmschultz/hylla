@@ -153,13 +153,8 @@ async fn golden_rust_resolved_rows_present_and_conditional_gap_skip_reported() {
         .expect("ingest rust golden corpus");
     let edges = imports_edges(&storage, &scope).await;
 
-    let fid = |name: &str| file_node_id(&artifact, root.join(name).as_str());
-    let did = |name: &str, sym: &str| {
-        build_id(
-            &artifact,
-            &[root.join(name).as_str().to_string(), sym.to_string()],
-        )
-    };
+    let fid = |name: &str| file_node_id(&artifact, name);
+    let did = |name: &str, sym: &str| build_id(&artifact, &[name.to_string(), sym.to_string()]);
 
     let mut expected: HashSet<(NodeId, NodeId)> = HashSet::new();
     for r in &golden.resolved {
@@ -247,13 +242,8 @@ async fn golden_other_langs_negative_half_hard_positive_rows_skip_reported() {
             .unwrap_or_else(|e| panic!("ingest {lang} golden corpus: {e:?}"));
         let edges = imports_edges(&storage, &scope).await;
 
-        let fid = |name: &str| file_node_id(&artifact, root.join(name).as_str());
-        let did = |name: &str, sym: &str| {
-            build_id(
-                &artifact,
-                &[root.join(name).as_str().to_string(), sym.to_string()],
-            )
-        };
+        let fid = |name: &str| file_node_id(&artifact, name);
+        let did = |name: &str, sym: &str| build_id(&artifact, &[name.to_string(), sym.to_string()]);
 
         let file_fids: HashSet<NodeId> = golden.files.iter().map(|f| fid(f)).collect();
         let mut expected: HashSet<(NodeId, NodeId)> = HashSet::new();
@@ -386,13 +376,8 @@ async fn cross_file_imports_bind_real_targets_and_never_the_distractor() {
 
     // Node-id helpers keyed on the ABSOLUTE walked path (what the file/decl node
     // ids are minted from), mirroring the builder's own derivation.
-    let fid = |name: &str| file_node_id(&artifact, root.join(name).as_str());
-    let did = |name: &str, sym: &str| {
-        build_id(
-            &artifact,
-            &[root.join(name).as_str().to_string(), sym.to_string()],
-        )
-    };
+    let fid = |name: &str| file_node_id(&artifact, name);
+    let did = |name: &str, sym: &str| build_id(&artifact, &[name.to_string(), sym.to_string()]);
 
     // consumer.rs imports `widget` from crate::api → api.rs (direct).
     assert!(
@@ -527,13 +512,8 @@ async fn impl_method_never_shadows_top_level_fn_of_same_name() {
         .expect("ingest impl-shadow fixture");
 
     let edges = imports_edges(&storage, &scope).await;
-    let fid = |name: &str| file_node_id(&artifact, root.join(name).as_str());
-    let did = |name: &str, sym: &str| {
-        build_id(
-            &artifact,
-            &[root.join(name).as_str().to_string(), sym.to_string()],
-        )
-    };
+    let fid = |name: &str| file_node_id(&artifact, name);
+    let did = |name: &str, sym: &str| build_id(&artifact, &[name.to_string(), sym.to_string()]);
 
     // The top-level `fn bar` decl node is the ONLY legitimate origin.
     assert!(
@@ -611,7 +591,7 @@ async fn decorated_python_def_binds_inner_fn_never_the_decorator_wrapper() {
     // bage nests the inner `function_definition` under the decorated wrapper in
     // its outline (its node id carries the `cache` segment), so look the inner
     // def up by (kind, name) rather than a hand-built id.
-    let fid = |name: &str| file_node_id(&artifact, root.join(name).as_str());
+    let fid = |name: &str| file_node_id(&artifact, name);
     let inner_def: &NodeId = nodes
         .iter()
         .find(|n| {
@@ -645,7 +625,7 @@ fn ids_of_kind<'a>(nodes: &'a [hylla_model::Node], kind: &str) -> Vec<&'a NodeId
 async fn ingest_probe(
     files: &[(&str, &str)],
     artifact_id: &str,
-) -> (Vec<hylla_model::Node>, Vec<Edge>, ArtifactRef, Utf8PathBuf) {
+) -> (Vec<hylla_model::Node>, Vec<Edge>, ArtifactRef) {
     let dir = TempDir::new().expect("tempdir");
     let p = dir.path();
     for (name, body) in files {
@@ -661,12 +641,10 @@ async fn ingest_probe(
         .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
         .await
         .expect("ingest probe fixture");
-    // Keep the tempdir alive by leaking it: node ids embed absolute paths, and
-    // the assertions only need the collected nodes/edges, not the files.
-    std::mem::forget(dir);
     let nodes = all_nodes(&storage, &scope).await;
     let edges = imports_edges(&storage, &scope).await;
-    (nodes, edges, artifact, root)
+    drop(dir);
+    (nodes, edges, artifact)
 }
 
 /// XH2 deny-by-default probe (a): Rust `attribute_item`. bage's substring outline
@@ -676,7 +654,7 @@ async fn ingest_probe(
 /// crate::m::cold` binds the `function_item`, never the attribute.
 #[tokio::test]
 async fn attribute_item_never_binds_a_same_named_import() {
-    let (nodes, edges, artifact, root) = ingest_probe(
+    let (nodes, edges, artifact) = ingest_probe(
         &[
             ("m.rs", "#[cold]\npub fn cold() {}\n"),
             ("u.rs", "use crate::m::cold;\n"),
@@ -698,7 +676,7 @@ async fn attribute_item_never_binds_a_same_named_import() {
         !edges.iter().any(|e| attrs.contains(&&e.to)),
         "no import may bind an attribute_item node: {edges:?}"
     );
-    let fid = |name: &str| file_node_id(&artifact, root.join(name).as_str());
+    let fid = |name: &str| file_node_id(&artifact, name);
     // The slug registry disambiguates the two same-named `cold` nodes (the
     // attribute + the fn) with an ordinal suffix, so look the fn up by (kind,
     // name) rather than a hand-built id.
@@ -720,7 +698,7 @@ async fn attribute_item_never_binds_a_same_named_import() {
 /// real fn.
 #[tokio::test]
 async fn foreign_mod_item_fallback_name_never_binds() {
-    let (nodes, edges, artifact, root) = ingest_probe(
+    let (nodes, edges, artifact) = ingest_probe(
         &[
             (
                 "m.rs",
@@ -745,7 +723,7 @@ async fn foreign_mod_item_fallback_name_never_binds() {
         !edges.iter().any(|e| externs.contains(&&e.to)),
         "no import may bind the nameless extern block (EMPTY_BLOCK_NAME_FALLBACK): {edges:?}"
     );
-    let fid = |name: &str| file_node_id(&artifact, root.join(name).as_str());
+    let fid = |name: &str| file_node_id(&artifact, name);
     // Disambiguated ordinal suffix again (extern block + fn both name `anonymous`):
     // resolve the fn by (kind, name).
     let fn_anon = nodes
@@ -768,7 +746,7 @@ async fn foreign_mod_item_fallback_name_never_binds() {
 /// `from t import Target` binds the `class_definition`, never the pattern.
 #[tokio::test]
 async fn python_class_pattern_never_binds_a_same_named_import() {
-    let (nodes, edges, artifact, root) = ingest_probe(
+    let (nodes, edges, artifact) = ingest_probe(
         &[
             (
                 "t.py",
@@ -793,7 +771,7 @@ async fn python_class_pattern_never_binds_a_same_named_import() {
         !edges.iter().any(|e| pats.contains(&&e.to)),
         "no import may bind a class_pattern node: {edges:?}"
     );
-    let fid = |name: &str| file_node_id(&artifact, root.join(name).as_str());
+    let fid = |name: &str| file_node_id(&artifact, name);
     let cls_target = nodes
         .iter()
         .find(|n| {
@@ -814,7 +792,7 @@ async fn python_class_pattern_never_binds_a_same_named_import() {
 /// binds the wrapper.
 #[tokio::test]
 async fn ts_ambient_declaration_wrapper_never_binds() {
-    let (nodes, edges, _artifact, _root) = ingest_probe(
+    let (nodes, edges, _artifact) = ingest_probe(
         &[
             (
                 "t.ts",
@@ -859,7 +837,7 @@ fn span_of(node: &hylla_model::Node) -> (u64, u64) {
 /// `import { f }` binds the real top-level export, never the nested member.
 #[tokio::test]
 async fn namespace_member_never_shadows_top_level_export() {
-    let (nodes, edges, artifact, root) = ingest_probe(
+    let (nodes, edges, artifact) = ingest_probe(
         &[
             (
                 "t.ts",
@@ -902,7 +880,7 @@ async fn namespace_member_never_shadows_top_level_export() {
         .copied()
         .find(|n| !is_enclosed(n))
         .expect("top-level export f");
-    let fid = |name: &str| file_node_id(&artifact, root.join(name).as_str());
+    let fid = |name: &str| file_node_id(&artifact, name);
     assert!(
         !edges.iter().any(|e| e.to == nested.core.id),
         "named import of f must NOT bind the nested namespace member: {edges:?}"
@@ -919,7 +897,7 @@ async fn namespace_member_never_shadows_top_level_export() {
 /// only) rather than fabricating an edge to a member the module never exports.
 #[tokio::test]
 async fn namespace_only_member_never_binds_an_import() {
-    let (nodes, edges, _artifact, _root) = ingest_probe(
+    let (nodes, edges, _artifact) = ingest_probe(
         &[
             (
                 "t.ts",
@@ -952,7 +930,7 @@ async fn namespace_only_member_never_binds_an_import() {
 /// never `def helper`.
 #[tokio::test]
 async fn python_module_alias_import_never_binds_a_same_named_def() {
-    let (nodes, edges, artifact, root) = ingest_probe(
+    let (nodes, edges, artifact) = ingest_probe(
         &[
             ("helper.py", "def helper():\n    return 1\n"),
             ("u.py", "import helper as h\n"),
@@ -968,7 +946,7 @@ async fn python_module_alias_import_never_binds_a_same_named_def() {
         })
         .map(|n| &n.core.id)
         .expect("def helper node must exist");
-    let fid = |name: &str| file_node_id(&artifact, root.join(name).as_str());
+    let fid = |name: &str| file_node_id(&artifact, name);
     assert!(
         !edges.iter().any(|e| &e.to == def_helper),
         "module import `import helper as h` must NOT bind def helper: {edges:?}"
@@ -987,7 +965,7 @@ async fn python_module_alias_import_never_binds_a_same_named_def() {
 /// unrelated top-level `fn V` (the qualified-path scope-erasure false bind).
 #[tokio::test]
 async fn qualified_member_path_never_binds_unrelated_top_level_fn() {
-    let (nodes, edges, artifact, root) = ingest_probe(
+    let (nodes, edges, artifact) = ingest_probe(
         &[
             ("m.rs", "pub enum E {\n    V,\n}\npub fn V() {}\n"),
             ("u.rs", "use crate::m::E::V;\n"),
@@ -1001,7 +979,7 @@ async fn qualified_member_path_never_binds_unrelated_top_level_fn() {
         .find(|n| n.core.kind.as_str() == "code.function_item" && n.core.name.as_str() == "V")
         .map(|n| &n.core.id)
         .expect("top-level fn V node must exist");
-    let fid = |name: &str| file_node_id(&artifact, root.join(name).as_str());
+    let fid = |name: &str| file_node_id(&artifact, name);
     assert!(
         !edges.iter().any(|e| &e.to == fn_v),
         "use crate::m::E::V must NOT bind the unrelated top-level fn V: {edges:?}"
@@ -1023,7 +1001,7 @@ async fn qualified_member_path_never_binds_unrelated_top_level_fn() {
 /// The file→file edge to the origin `n.rs` must survive; no decl bind runs.
 #[tokio::test]
 async fn reexported_member_path_never_binds_unrelated_top_level_fn() {
-    let (nodes, edges, artifact, root) = ingest_probe(
+    let (nodes, edges, artifact) = ingest_probe(
         &[
             ("n.rs", "pub enum E {\n    V,\n}\npub fn V() {}\n"),
             ("m.rs", "pub use crate::n::E::V;\n"),
@@ -1038,7 +1016,7 @@ async fn reexported_member_path_never_binds_unrelated_top_level_fn() {
         .find(|n| n.core.kind.as_str() == "code.function_item" && n.core.name.as_str() == "V")
         .map(|n| &n.core.id)
         .expect("top-level fn V node must exist");
-    let fid = |name: &str| file_node_id(&artifact, root.join(name).as_str());
+    let fid = |name: &str| file_node_id(&artifact, name);
     assert!(
         !edges.iter().any(|e| &e.to == fn_v),
         "re-exported crate::n::E::V must NOT bind the unrelated top-level fn V: {edges:?}"
@@ -1057,7 +1035,7 @@ async fn reexported_member_path_never_binds_unrelated_top_level_fn() {
 /// must not resurrect a bare-last-segment decl bind to the unrelated `fn V`.
 #[tokio::test]
 async fn aliased_reexported_member_path_never_binds_unrelated_top_level_fn() {
-    let (nodes, edges, artifact, root) = ingest_probe(
+    let (nodes, edges, artifact) = ingest_probe(
         &[
             ("n.rs", "pub enum E {\n    V,\n}\npub fn V() {}\n"),
             ("m.rs", "pub use crate::n::E::V as W;\n"),
@@ -1072,7 +1050,7 @@ async fn aliased_reexported_member_path_never_binds_unrelated_top_level_fn() {
         .find(|n| n.core.kind.as_str() == "code.function_item" && n.core.name.as_str() == "V")
         .map(|n| &n.core.id)
         .expect("top-level fn V node must exist");
-    let fid = |name: &str| file_node_id(&artifact, root.join(name).as_str());
+    let fid = |name: &str| file_node_id(&artifact, name);
     assert!(
         !edges.iter().any(|e| &e.to == fn_v),
         "aliased re-exported member must NOT bind the unrelated top-level fn V: {edges:?}"
@@ -1089,7 +1067,7 @@ async fn aliased_reexported_member_path_never_binds_unrelated_top_level_fn() {
 /// member `inner` — degrade to file-edge only so neither `f` is falsely bound.
 #[tokio::test]
 async fn reexported_inline_module_member_never_binds_unrelated_top_level_fn() {
-    let (nodes, edges, artifact, root) = ingest_probe(
+    let (nodes, edges, artifact) = ingest_probe(
         &[
             (
                 "n.rs",
@@ -1115,7 +1093,7 @@ async fn reexported_inline_module_member_never_binds_unrelated_top_level_fn() {
             .map(|n| n.core.kind.as_str())
             .collect::<Vec<_>>()
     );
-    let fid = |name: &str| file_node_id(&artifact, root.join(name).as_str());
+    let fid = |name: &str| file_node_id(&artifact, name);
     // No decl bind to ANY fn f: the real target is n::inner::f, but the hop leaves
     // a member suffix so the chase degrades to a file-only terminus.
     assert!(

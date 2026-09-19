@@ -31,14 +31,24 @@ pub enum WalkError {
     /// represent.
     #[error("non-UTF-8 path: {0}")]
     NonUtf8(std::path::PathBuf),
+    /// A yielded path did not start with the root it was walked from; its
+    /// root-relative id cannot be derived, so nothing is keyed on it.
+    #[error("walked path {path} is not under walk root {root}")]
+    OutsideRoot {
+        /// The root as the caller spelled it.
+        root: Utf8PathBuf,
+        /// The path the walk yielded.
+        path: Utf8PathBuf,
+    },
 }
 
 /// One file surviving the gitignore walk + skip-list, paired with its
 /// ingest route.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalkedFile {
-    /// Path as yielded by the walk — relative to `root` when `root` is
-    /// relative, absolute when `root` is absolute.
+    /// Path relative to the walk root, whatever spelling the root had: ids,
+    /// locators and eviction key on it, so one commit yields one graph from any
+    /// checkout directory. Readers join it onto the root.
     pub path: Utf8PathBuf,
     /// Where this file's content should flow next (bage vs `DocLoader`).
     pub route: Route,
@@ -74,7 +84,10 @@ pub fn walk(root: &Utf8Path) -> Result<Vec<WalkedFile>, WalkError> {
         {
             continue;
         }
-        let path = Utf8PathBuf::from_path_buf(entry.into_path()).map_err(WalkError::NonUtf8)?;
+        let walked = Utf8PathBuf::from_path_buf(entry.into_path()).map_err(WalkError::NonUtf8)?;
+        let path = root_relative(root, &walked)?;
+        // Tested on the root-relative path: an ancestor of the checkout named
+        // `build` or `target` must not empty the artifact.
         if skiplist::is_skipped(&path) {
             continue;
         }
@@ -83,13 +96,26 @@ pub fn walk(root: &Utf8Path) -> Result<Vec<WalkedFile>, WalkError> {
         // matcher the walkers INCLUDE with — is what makes routing exclusive,
         // so the main walk never mints a bage node that silently clobbers the
         // surface node at the same `(artifact, path)` id.
-        if crate::surfaces::classify::is_surface_owned(root, &path) {
+        if crate::surfaces::classify::is_surface_owned(&path) {
             continue;
         }
         let route = router::route(&path);
         files.push(WalkedFile { path, route });
     }
     Ok(files)
+}
+
+/// `walked` with the walk root stripped. The `ignore` walker prefixes every
+/// entry with the root exactly as spelled, so a component-wise strip of that
+/// spelling is exact; anything else is refused rather than keyed absolute.
+pub(crate) fn root_relative(root: &Utf8Path, walked: &Utf8Path) -> Result<Utf8PathBuf, WalkError> {
+    walked
+        .strip_prefix(root)
+        .map(Utf8Path::to_path_buf)
+        .map_err(|_| WalkError::OutsideRoot {
+            root: root.to_owned(),
+            path: walked.to_owned(),
+        })
 }
 
 #[cfg(test)]
@@ -190,6 +216,32 @@ mod tests {
         // dotfile, excluded by `ignore`'s default hidden-file filter — not
         // part of the skip-list or gitignore contract this test targets.)
         assert!(names.contains(&"lib.rs"));
+    }
+
+    /// Paths come back relative to the root, and a skip-list name ABOVE the
+    /// root (`build/`) empties nothing: the skip list sees only the
+    /// root-relative path.
+    #[test]
+    fn walk_yields_root_relative_paths_even_under_a_skip_listed_ancestor() {
+        let dir = TempDir::new().expect("create temp dir");
+        let root = Utf8PathBuf::from_path_buf(dir.path().join("build/checkout"))
+            .expect("temp dir path is valid UTF-8");
+        std::fs::create_dir_all(root.join("src")).expect("mkdir src");
+        std::fs::write(root.join("src/lib.rs"), "fn main() {}\n").expect("write lib.rs");
+
+        let walked: Vec<Utf8PathBuf> = walk(&root)
+            .expect("walk checkout")
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(walked, vec![Utf8PathBuf::from("src/lib.rs")]);
+    }
+
+    #[test]
+    fn root_relative_refuses_a_path_outside_the_root() {
+        let err = root_relative(Utf8Path::new("/repo"), Utf8Path::new("/elsewhere/lib.rs"))
+            .expect_err("a path outside the root has no root-relative form");
+        assert!(matches!(err, WalkError::OutsideRoot { .. }), "{err:?}");
     }
 
     #[test]

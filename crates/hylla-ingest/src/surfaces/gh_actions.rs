@@ -74,6 +74,10 @@ pub enum GhActionsError {
     /// Hylla path type (camino `Utf8Path`) cannot represent.
     #[error("non-UTF-8 path: {0}")]
     NonUtf8(std::path::PathBuf),
+    /// A listed path was not under the walk root, so no root-relative id
+    /// exists for it.
+    #[error(transparent)]
+    Root(crate::walker::WalkError),
 }
 
 /// True when `path` carries a workflow YAML extension (`.yml`/`.yaml`,
@@ -133,13 +137,14 @@ impl SurfaceWalker for GhActionsWalker {
                 path: path.clone(),
                 source,
             })?;
+            let rel = crate::walker::root_relative(root, &path).map_err(GhActionsError::Root)?;
             let locator =
-                whole_file_locator(&path, &src).map_err(|source| GhActionsError::Locator {
+                whole_file_locator(&rel, &src).map_err(|source| GhActionsError::Locator {
                     path: path.clone(),
                     source,
                 })?;
-            let name = path.file_name().unwrap_or(path.as_str());
-            let id = NodeIdBuilder::new(artifact).segment(path.as_str()).build();
+            let name = rel.file_name().unwrap_or(rel.as_str());
+            let id = NodeIdBuilder::new(artifact).segment(rel.as_str()).build();
             out.nodes.push(Node {
                 core: NodeCore {
                     id,

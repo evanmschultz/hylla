@@ -128,8 +128,26 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
         file_path: &Utf8Path,
         blobs: &B,
     ) -> Result<DocLoadOutput, DocLoadBuildError<L::Error>> {
-        let bytes = std::fs::read(file_path).map_err(|source| DocLoadBuildError::Read {
-            path: file_path.to_owned(),
+        self.build_file_in(artifact, version, Utf8Path::new(""), file_path, blobs)
+            .await
+    }
+
+    /// [`Self::build_file`] reading `root/file_path` while keying ids and
+    /// locators on root-relative `file_path`.
+    ///
+    /// # Errors
+    /// See [`DocLoadBuildError`]'s variants.
+    pub async fn build_file_in<B: BlobStore>(
+        &self,
+        artifact: &ArtifactRef,
+        version: Snapshot,
+        root: &Utf8Path,
+        file_path: &Utf8Path,
+        blobs: &B,
+    ) -> Result<DocLoadOutput, DocLoadBuildError<L::Error>> {
+        let read_path = root.join(file_path);
+        let bytes = std::fs::read(&read_path).map_err(|source| DocLoadBuildError::Read {
+            path: read_path.clone(),
             source,
         })?;
         let loaded =
@@ -366,6 +384,7 @@ mod file_root_kind_lockstep_tests {
                 &blobs,
                 &artifact,
                 version,
+                root,
                 file,
             )
             .await

@@ -145,13 +145,13 @@ async fn imports_edges(storage: &LibsqlStorage, scope: &Scope) -> Vec<Edge> {
         .await
 }
 
-/// Ingests an inline `write_corpus` set and returns its `references` edges + the
-/// (dropped) root + artifact — the probe-test shape, factored so the XH3 honesty
-/// locks share one real-pipeline path.
+/// Ingests an inline `write_corpus` set and returns its `references` edges +
+/// artifact — the probe-test shape, factored so the XH3 honesty locks share one
+/// real-pipeline path.
 async fn ingest_inline(
     artifact_id: &str,
     files: &[(&str, &str)],
-) -> (LibsqlStorage, Vec<Edge>, Utf8PathBuf, ArtifactRef) {
+) -> (LibsqlStorage, Vec<Edge>, ArtifactRef) {
     // `_c` holds the corpus tempdir alive through the ingest; the DB is in-memory
     // libsql and does not reference the files afterward, so dropping it at return
     // (like `ingest_corpus`) is safe.
@@ -166,7 +166,7 @@ async fn ingest_inline(
         .unwrap_or_else(|e| panic!("ingest {artifact_id}: {e:?}"));
     let scope = Scope::Artifact(artifact.clone());
     let edges = references_edges(&storage, &scope).await;
-    (storage, edges, root, artifact)
+    (storage, edges, artifact)
 }
 
 /// Collects every node id present in `scope` (endpoints must be REAL in-corpus
@@ -183,12 +183,8 @@ async fn scope_node_ids(storage: &LibsqlStorage, scope: &Scope) -> HashSet<NodeI
 }
 
 /// Ingests a copied language corpus and returns its `references` edges, the
-/// corpus node-id set, the (now-dropped) root path (still a valid `build_id`
-/// key), and the artifact.
-async fn ingest_corpus(
-    lang: &str,
-    artifact_id: &str,
-) -> (Vec<Edge>, HashSet<NodeId>, Utf8PathBuf, ArtifactRef) {
+/// corpus node-id set, and the artifact.
+async fn ingest_corpus(lang: &str, artifact_id: &str) -> (Vec<Edge>, HashSet<NodeId>, ArtifactRef) {
     let (_c, root) = copy_corpus(lang);
     let storage = store().await;
     let (blobs, _b) = blob_store();
@@ -201,16 +197,14 @@ async fn ingest_corpus(
         .unwrap_or_else(|e| panic!("ingest {lang} references corpus: {e:?}"));
     let edges = references_edges(&storage, &scope).await;
     let node_ids = scope_node_ids(&storage, &scope).await;
-    (edges, node_ids, root, artifact)
+    (edges, node_ids, artifact)
 }
 
-/// `(file, decl)` → decl node id, keyed exactly as ingest stamps them (absolute
-/// corpus path + symbol — mirrors the `did` helper in `xfile_ingest.rs`).
-fn decl_id(artifact: &ArtifactRef, root: &Utf8PathBuf, file: &str, decl: &str) -> NodeId {
-    build_id(
-        artifact,
-        &[root.join(file).as_str().to_string(), decl.to_string()],
-    )
+/// `(file, decl)` → decl node id, keyed exactly as ingest stamps them
+/// (root-relative corpus path + symbol — mirrors the `did` helper in
+/// `xfile_ingest.rs`).
+fn decl_id(artifact: &ArtifactRef, file: &str, decl: &str) -> NodeId {
+    build_id(artifact, &[file.to_string(), decl.to_string()])
 }
 
 /// Per-edge invariant every `references` edge must satisfy — the never-guess
@@ -253,11 +247,10 @@ fn assert_forbidden_absent(
     edges: &[Edge],
     forbidden: &[xfile::ForbiddenReference],
     artifact: &ArtifactRef,
-    root: &Utf8PathBuf,
     node_ids: &HashSet<NodeId>,
 ) {
     // Every real decl NAME in the corpus (last `/`-segment of a node id — decl
-    // ids are `…/<abs-file-path>/<decl>`). A forbidden decl absent from this set
+    // ids are `…/<file-path>/<decl>`). A forbidden decl absent from this set
     // is a typo/stale row guarding nothing.
     let decl_names: HashSet<&str> = node_ids
         .iter()
@@ -277,11 +270,11 @@ fn assert_forbidden_absent(
             check_name(de, "to", &f.reason);
         }
         let from = match (&f.from_file, &f.from_decl) {
-            (Some(fi), Some(de)) => Some(decl_id(artifact, root, fi, de)),
+            (Some(fi), Some(de)) => Some(decl_id(artifact, fi, de)),
             _ => None,
         };
         let to = match (&f.to_file, &f.to_decl) {
-            (Some(fi), Some(de)) => Some(decl_id(artifact, root, fi, de)),
+            (Some(fi), Some(de)) => Some(decl_id(artifact, fi, de)),
             _ => None,
         };
         for e in edges {
@@ -302,19 +295,13 @@ fn assert_forbidden_absent(
 /// per-edge field invariant.
 #[tokio::test]
 async fn rust_references_match_golden_exactly() {
-    let (edges, node_ids, root, artifact) = ingest_corpus("rust", "github.com/me/xref-rust").await;
+    let (edges, node_ids, artifact) = ingest_corpus("rust", "github.com/me/xref-rust").await;
     let golden = xfile::load_golden(&xfile::lang_dir("rust"));
 
     for e in &edges {
         assert_edge_fields(e, &node_ids);
     }
-    assert_forbidden_absent(
-        &edges,
-        &golden.references.forbidden,
-        &artifact,
-        &root,
-        &node_ids,
-    );
+    assert_forbidden_absent(&edges, &golden.references.forbidden, &artifact, &node_ids);
 
     // EXACT set on FULL node ids: an extra fabricated edge whose endpoints share
     // leaf names with a legit pair can no longer collapse onto it (the wave-1
@@ -325,8 +312,8 @@ async fn rust_references_match_golden_exactly() {
         .iter()
         .map(|r| {
             (
-                decl_id(&artifact, &root, &r.from_file, &r.from_decl),
-                decl_id(&artifact, &root, &r.to_file, &r.to_decl),
+                decl_id(&artifact, &r.from_file, &r.from_decl),
+                decl_id(&artifact, &r.to_file, &r.to_decl),
             )
         })
         .collect();
@@ -379,7 +366,7 @@ async fn rust_references_idempotent_and_bind_by_import_graph() {
         "re-ingest of the unchanged corpus yields the SAME references (idempotent)"
     );
 
-    let did = |name: &str, sym: &str| decl_id(&artifact, &root, name, sym);
+    let did = |name: &str, sym: &str| decl_id(&artifact, name, sym);
     assert!(
         key(&second).contains(&(did("consumer.rs", "run"), did("internal.rs", "helper"))),
         "reference binds by import path to internal::helper"
@@ -399,20 +386,14 @@ async fn rust_references_idempotent_and_bind_by_import_graph() {
 #[tokio::test]
 async fn other_langs_references_forbidden_hard_positives_skip_reported() {
     for lang in ["ts", "go", "py"] {
-        let (edges, node_ids, root, artifact) =
+        let (edges, node_ids, artifact) =
             ingest_corpus(lang, &format!("github.com/me/xref-{lang}")).await;
         let golden = xfile::load_golden(&xfile::lang_dir(lang));
 
         for e in &edges {
             assert_edge_fields(e, &node_ids);
         }
-        assert_forbidden_absent(
-            &edges,
-            &golden.references.forbidden,
-            &artifact,
-            &root,
-            &node_ids,
-        );
+        assert_forbidden_absent(&edges, &golden.references.forbidden, &artifact, &node_ids);
 
         let printed: Vec<String> = edges
             .iter()
@@ -456,7 +437,7 @@ async fn qualified_path_collision_emits_no_reference() {
         .expect("ingest qualified-collision corpus");
     let edges = references_edges(&storage, &scope).await;
 
-    let alt_helper = decl_id(&artifact, &root, "alt.rs", "helper");
+    let alt_helper = decl_id(&artifact, "alt.rs", "helper");
     assert!(
         !edges.iter().any(|e| e.to == alt_helper),
         "unused `use crate::alt::helper` must NEVER become a reference target: {edges:?}"
@@ -525,7 +506,7 @@ async fn self_reference_via_reexport_is_dropped() {
         .expect("ingest self-reference corpus");
     let edges = references_edges(&storage, &scope).await;
 
-    let helper2 = decl_id(&artifact, &root, "internal2.rs", "helper2");
+    let helper2 = decl_id(&artifact, "internal2.rs", "helper2");
     assert!(
         !edges.iter().any(|e| e.from == helper2 && e.to == helper2),
         "recursive self-reference is intentionally dropped (no from==to edge): {edges:?}"
@@ -543,7 +524,7 @@ async fn self_reference_via_reexport_is_dropped() {
 /// wave-1 fabrication was `h` inheriting g's scoped import.
 #[tokio::test]
 async fn flattening_py_sibling_fn_binds_only_scoped_use() {
-    let (_s, edges, root, artifact) = ingest_inline(
+    let (_s, edges, artifact) = ingest_inline(
         "github.com/me/xref-pyflat",
         &[
             ("mod.py", "def helper():\n    return 1\n"),
@@ -555,9 +536,9 @@ async fn flattening_py_sibling_fn_binds_only_scoped_use() {
     )
     .await;
 
-    let g = decl_id(&artifact, &root, "main.py", "g");
-    let h = decl_id(&artifact, &root, "main.py", "h");
-    let helper = decl_id(&artifact, &root, "mod.py", "helper");
+    let g = decl_id(&artifact, "main.py", "g");
+    let h = decl_id(&artifact, "main.py", "h");
+    let helper = decl_id(&artifact, "mod.py", "helper");
     assert!(
         edges.iter().any(|e| e.from == g && e.to == helper),
         "g's scoped body import STILL references mod.helper: {edges:?}"
@@ -573,7 +554,7 @@ async fn flattening_py_sibling_fn_binds_only_scoped_use() {
 /// use references the origin, the sibling `h`'s bare `helper` does NOT.
 #[tokio::test]
 async fn flattening_rust_twin_binds_only_scoped_use() {
-    let (_s, edges, root, artifact) = ingest_inline(
+    let (_s, edges, artifact) = ingest_inline(
         "github.com/me/xref-rsflat",
         &[
             ("internal.rs", "pub fn helper() -> u32 { 1 }\n"),
@@ -585,9 +566,9 @@ async fn flattening_rust_twin_binds_only_scoped_use() {
     )
     .await;
 
-    let g = decl_id(&artifact, &root, "consumer.rs", "g");
-    let h = decl_id(&artifact, &root, "consumer.rs", "h");
-    let helper = decl_id(&artifact, &root, "internal.rs", "helper");
+    let g = decl_id(&artifact, "consumer.rs", "g");
+    let h = decl_id(&artifact, "consumer.rs", "h");
+    let helper = decl_id(&artifact, "internal.rs", "helper");
     assert!(
         edges.iter().any(|e| e.from == g && e.to == helper),
         "g's block-scoped use STILL references internal::helper: {edges:?}"
@@ -606,7 +587,7 @@ async fn flattening_rust_twin_binds_only_scoped_use() {
 /// see the module header + AF15 for the residual classes it CANNOT.
 #[tokio::test]
 async fn guard_fires_on_toplevel_same_name_decl_collision() {
-    let (_s, edges, root, artifact) = ingest_inline(
+    let (_s, edges, artifact) = ingest_inline(
         "github.com/me/xref-guardfire",
         &[
             ("origin.ts", "export enum E { A }\n"),
@@ -618,7 +599,7 @@ async fn guard_fires_on_toplevel_same_name_decl_collision() {
     )
     .await;
 
-    let origin_e = decl_id(&artifact, &root, "origin.ts", "E");
+    let origin_e = decl_id(&artifact, "origin.ts", "E");
     assert!(
         !edges.iter().any(|e| e.to == origin_e),
         "top-level same-name enum collision is guarded — no edge to origin.ts/E: {edges:?}"
@@ -637,7 +618,7 @@ async fn guard_fires_on_toplevel_same_name_decl_collision() {
 /// the imports FILE→FILE edge (`consumer.rs → origin.rs`) survives.
 #[tokio::test]
 async fn ambiguous_multi_decl_target_no_decl_edge_file_edge_present() {
-    let (storage, edges, root, artifact) = ingest_inline(
+    let (storage, edges, artifact) = ingest_inline(
         "github.com/me/xref-ambig",
         &[
             (
@@ -653,7 +634,7 @@ async fn ambiguous_multi_decl_target_no_decl_edge_file_edge_present() {
     .await;
     let scope = Scope::Artifact(artifact.clone());
 
-    let origin_x = decl_id(&artifact, &root, "origin.rs", "X");
+    let origin_x = decl_id(&artifact, "origin.rs", "X");
     assert!(
         !edges.iter().any(|e| e.to == origin_x),
         "ambiguous multi-decl target is never bound first-wins (no decl edge): {edges:?}"
@@ -665,8 +646,8 @@ async fn ambiguous_multi_decl_target_no_decl_edge_file_edge_present() {
 
     // The FILE→FILE imports edge must survive (the degrade is decl-level only).
     let imports = imports_edges(&storage, &scope).await;
-    let consumer = build_id(&artifact, &[root.join("consumer.rs").as_str().to_string()]);
-    let origin_file = build_id(&artifact, &[root.join("origin.rs").as_str().to_string()]);
+    let consumer = build_id(&artifact, &["consumer.rs".to_string()]);
+    let origin_file = build_id(&artifact, &["origin.rs".to_string()]);
     assert!(
         imports
             .iter()
@@ -690,7 +671,7 @@ async fn ambiguous_multi_decl_target_no_decl_edge_file_edge_present() {
 /// fix as a regression tripwire (a bage downgrade re-fabricates and fails here).
 #[tokio::test]
 async fn assoc_item_decl_name_emits_no_reference() {
-    let (_s, edges, root, artifact) = ingest_inline(
+    let (_s, edges, artifact) = ingest_inline(
         "github.com/me/xref-assocdecl",
         &[
             ("origin.rs", "pub fn helper() {}\n"),
@@ -702,7 +683,7 @@ async fn assoc_item_decl_name_emits_no_reference() {
     )
     .await;
 
-    let origin_helper = decl_id(&artifact, &root, "origin.rs", "helper");
+    let origin_helper = decl_id(&artifact, "origin.rs", "helper");
     assert!(
         !edges.iter().any(|e| e.to == origin_helper),
         "assoc-item decl name is never a use → no edge to origin.rs/helper: {edges:?}"
@@ -723,7 +704,7 @@ async fn assoc_item_decl_name_emits_no_reference() {
 /// pass keeps only the file→file edge to the FACADE.
 #[tokio::test]
 async fn split_origin_reexport_no_decl_edge_file_edge_present() {
-    let (storage, edges, root, artifact) = ingest_inline(
+    let (storage, edges, artifact) = ingest_inline(
         "github.com/me/xref-split",
         &[
             ("a.rs", "pub trait X { fn m(&self); }\n"),
@@ -738,8 +719,8 @@ async fn split_origin_reexport_no_decl_edge_file_edge_present() {
     .await;
     let scope = Scope::Artifact(artifact.clone());
 
-    let a_x = decl_id(&artifact, &root, "a.rs", "X");
-    let b_x = decl_id(&artifact, &root, "b.rs", "X");
+    let a_x = decl_id(&artifact, "a.rs", "X");
+    let b_x = decl_id(&artifact, "b.rs", "X");
     assert!(
         !edges.iter().any(|e| e.to == a_x || e.to == b_x),
         "split-origin never guesses a decl target across the facade split: {edges:?}"
@@ -751,8 +732,8 @@ async fn split_origin_reexport_no_decl_edge_file_edge_present() {
 
     // The file→file imports edge to the FACADE survives (never-guess is decl-level).
     let imports = imports_edges(&storage, &scope).await;
-    let consumer = build_id(&artifact, &[root.join("consumer.rs").as_str().to_string()]);
-    let facade_file = build_id(&artifact, &[root.join("facade.rs").as_str().to_string()]);
+    let consumer = build_id(&artifact, &["consumer.rs".to_string()]);
+    let facade_file = build_id(&artifact, &["facade.rs".to_string()]);
     assert!(
         imports
             .iter()
@@ -784,7 +765,7 @@ async fn split_origin_reexport_no_decl_edge_file_edge_present() {
 /// "OVER-SUPPRESSION MISS CLASSES" block.
 #[tokio::test]
 async fn over_suppression_global_guard_drops_scoped_reimport() {
-    let (_s, edges, root, artifact) = ingest_inline(
+    let (_s, edges, artifact) = ingest_inline(
         "github.com/me/xref-oversuppress",
         &[
             ("origin.py", "def helper():\n    return 1\n"),
@@ -796,8 +777,8 @@ async fn over_suppression_global_guard_drops_scoped_reimport() {
     )
     .await;
 
-    let g = decl_id(&artifact, &root, "consumer.py", "g");
-    let helper = decl_id(&artifact, &root, "origin.py", "helper");
+    let g = decl_id(&artifact, "consumer.py", "g");
+    let helper = decl_id(&artifact, "origin.py", "helper");
     // CONSERVATIVE MISS: the legit g→origin.helper edge is dropped by the
     // file-global guard. If a future scope-aware guard restores it, THIS assert
     // flips — that is the intended tripwire, not a fabrication risk.
@@ -814,7 +795,7 @@ async fn over_suppression_global_guard_drops_scoped_reimport() {
 /// a future FROM-granularity fix is an OBSERVABLE change, not a silent drift.
 #[tokio::test]
 async fn ts_method_use_coarse_from_attributed_to_class() {
-    let (_s, edges, root, artifact) = ingest_inline(
+    let (_s, edges, artifact) = ingest_inline(
         "github.com/me/xref-tsmethod",
         &[
             ("origin.ts", "export function widget() { return 1; }\n"),
@@ -826,14 +807,14 @@ async fn ts_method_use_coarse_from_attributed_to_class() {
     )
     .await;
 
-    let class_c = decl_id(&artifact, &root, "consumer.ts", "C");
-    let widget = decl_id(&artifact, &root, "origin.ts", "widget");
+    let class_c = decl_id(&artifact, "consumer.ts", "C");
+    let widget = decl_id(&artifact, "origin.ts", "widget");
     assert!(
         edges.iter().any(|e| e.from == class_c && e.to == widget),
         "TS method use attributes FROM to the enclosing CLASS node (coarse): {edges:?}"
     );
     // No FINER-grained method-node FROM exists today (locked so a fix is visible).
-    let method_go = decl_id(&artifact, &root, "consumer.ts", "C/go");
+    let method_go = decl_id(&artifact, "consumer.ts", "C/go");
     assert!(
         !edges.iter().any(|e| e.from == method_go),
         "TS method_definition is NOT a reference FROM today (coarse-FROM gap): {edges:?}"
@@ -858,7 +839,6 @@ async fn assert_split_suppressed_file_edge_present(
     storage: &LibsqlStorage,
     ref_edges: &[Edge],
     artifact: &ArtifactRef,
-    root: &Utf8PathBuf,
     consumer_file: &str,
     facade_file: &str,
     wrong: &[NodeId],
@@ -873,8 +853,8 @@ async fn assert_split_suppressed_file_edge_present(
         "the split symbol was the only reference candidate — nothing emits: {ref_edges:?}"
     );
     let imports = imports_edges(storage, &scope).await;
-    let consumer = build_id(artifact, &[root.join(consumer_file).as_str().to_string()]);
-    let facade = build_id(artifact, &[root.join(facade_file).as_str().to_string()]);
+    let consumer = build_id(artifact, &[consumer_file.to_string()]);
+    let facade = build_id(artifact, &[facade_file.to_string()]);
     assert!(
         imports.iter().any(|e| e.from == consumer && e.to == facade),
         "consumer→facade file→file import edge survives the split: {imports:?}"
@@ -895,7 +875,7 @@ async fn assert_split_suppressed_file_edge_present(
 /// chokepoint gathers BOTH (own decl + re-export branch coexist) → ambiguous.
 #[tokio::test]
 async fn facade_owndecl_vs_reexport_rust_no_decl_edge() {
-    let (storage, edges, root, artifact) = ingest_inline(
+    let (storage, edges, artifact) = ingest_inline(
         "github.com/me/xref-facade-own-rs",
         &[
             ("a.rs", "pub trait X { fn m(&self); }\n"),
@@ -908,14 +888,13 @@ async fn facade_owndecl_vs_reexport_rust_no_decl_edge() {
     )
     .await;
     let wrong = vec![
-        decl_id(&artifact, &root, "a.rs", "X"),
-        decl_id(&artifact, &root, "facade.rs", "X"),
+        decl_id(&artifact, "a.rs", "X"),
+        decl_id(&artifact, "facade.rs", "X"),
     ];
     assert_split_suppressed_file_edge_present(
         &storage,
         &edges,
         &artifact,
-        &root,
         "consumer.rs",
         "facade.rs",
         &wrong,
@@ -930,7 +909,7 @@ async fn facade_owndecl_vs_reexport_rust_no_decl_edge() {
 /// ambiguous (never the aliased trait `a.rs/Y`, never the const).
 #[tokio::test]
 async fn facade_owndecl_vs_aliased_reexport_rust_no_decl_edge() {
-    let (storage, edges, root, artifact) = ingest_inline(
+    let (storage, edges, artifact) = ingest_inline(
         "github.com/me/xref-facade-alias-rs",
         &[
             ("a.rs", "pub trait Y { fn m(&self); }\n"),
@@ -946,14 +925,13 @@ async fn facade_owndecl_vs_aliased_reexport_rust_no_decl_edge() {
     )
     .await;
     let wrong = vec![
-        decl_id(&artifact, &root, "a.rs", "Y"),
-        decl_id(&artifact, &root, "facade.rs", "X"),
+        decl_id(&artifact, "a.rs", "Y"),
+        decl_id(&artifact, "facade.rs", "X"),
     ];
     assert_split_suppressed_file_edge_present(
         &storage,
         &edges,
         &artifact,
-        &root,
         "consumer.rs",
         "facade.rs",
         &wrong,
@@ -969,7 +947,7 @@ async fn facade_owndecl_vs_aliased_reexport_rust_no_decl_edge() {
 /// ambiguous, never a bare-name Owned lookup after the unresolvable `self::` hop.
 #[tokio::test]
 async fn self_alias_reexport_rust_no_decl_edge() {
-    let (storage, edges, root, artifact) = ingest_inline(
+    let (storage, edges, artifact) = ingest_inline(
         "github.com/me/xref-self-alias-rs",
         &[
             (
@@ -983,12 +961,11 @@ async fn self_alias_reexport_rust_no_decl_edge() {
         ],
     )
     .await;
-    let wrong = vec![decl_id(&artifact, &root, "facade.rs", "Y")];
+    let wrong = vec![decl_id(&artifact, "facade.rs", "Y")];
     assert_split_suppressed_file_edge_present(
         &storage,
         &edges,
         &artifact,
-        &root,
         "consumer.rs",
         "facade.rs",
         &wrong,
@@ -1002,7 +979,7 @@ async fn self_alias_reexport_rust_no_decl_edge() {
 /// decl + re-export branch coexist → the chokepoint degrades to never-guess.
 #[tokio::test]
 async fn facade_owndecl_vs_reexport_ts_no_decl_edge() {
-    let (storage, edges, root, artifact) = ingest_inline(
+    let (storage, edges, artifact) = ingest_inline(
         "github.com/me/xref-facade-own-ts",
         &[
             ("a.ts", "export type X = number;\n"),
@@ -1018,14 +995,13 @@ async fn facade_owndecl_vs_reexport_ts_no_decl_edge() {
     )
     .await;
     let wrong = vec![
-        decl_id(&artifact, &root, "a.ts", "X"),
-        decl_id(&artifact, &root, "facade.ts", "X"),
+        decl_id(&artifact, "a.ts", "X"),
+        decl_id(&artifact, "facade.ts", "X"),
     ];
     assert_split_suppressed_file_edge_present(
         &storage,
         &edges,
         &artifact,
-        &root,
         "consumer.ts",
         "facade.ts",
         &wrong,
@@ -1042,7 +1018,7 @@ async fn facade_owndecl_vs_reexport_ts_no_decl_edge() {
 /// coexists with a re-export branch → ambiguous (never the type alias).
 #[tokio::test]
 async fn sourceless_alias_export_ts_no_decl_edge() {
-    let (storage, edges, root, artifact) = ingest_inline(
+    let (storage, edges, artifact) = ingest_inline(
         "github.com/me/xref-sourceless-ts",
         &[
             (
@@ -1056,12 +1032,11 @@ async fn sourceless_alias_export_ts_no_decl_edge() {
         ],
     )
     .await;
-    let wrong = vec![decl_id(&artifact, &root, "facade.ts", "build")];
+    let wrong = vec![decl_id(&artifact, "facade.ts", "build")];
     assert_split_suppressed_file_edge_present(
         &storage,
         &edges,
         &artifact,
-        &root,
         "consumer.ts",
         "facade.ts",
         &wrong,
@@ -1078,7 +1053,7 @@ async fn sourceless_alias_export_ts_no_decl_edge() {
 /// finer-FROM fix flips the method-absence assert (observable, not silent drift).
 #[tokio::test]
 async fn py_decorator_use_coarse_from_attributed_to_class() {
-    let (_s, edges, root, artifact) = ingest_inline(
+    let (_s, edges, artifact) = ingest_inline(
         "github.com/me/xref-pydecorator",
         &[
             ("origin.py", "def dec(fn):\n    return fn\n"),
@@ -1090,8 +1065,8 @@ async fn py_decorator_use_coarse_from_attributed_to_class() {
     )
     .await;
 
-    let class_c = decl_id(&artifact, &root, "consumer.py", "C");
-    let dec = decl_id(&artifact, &root, "origin.py", "dec");
+    let class_c = decl_id(&artifact, "consumer.py", "C");
+    let dec = decl_id(&artifact, "origin.py", "dec");
     assert!(
         edges.iter().any(|e| e.from == class_c && e.to == dec),
         "decorator use attributes FROM to the enclosing CLASS node (coarse): {edges:?}"
@@ -1121,7 +1096,7 @@ async fn py_decorator_use_coarse_from_attributed_to_class() {
 /// Restricted` and coexistence (visibility-agnostic) → ambiguous.
 #[tokio::test]
 async fn facade_owndecl_vs_pubcrate_reexport_rust_no_decl_edge() {
-    let (storage, edges, root, artifact) = ingest_inline(
+    let (storage, edges, artifact) = ingest_inline(
         "github.com/me/xref-facade-pubcrate-rs",
         &[
             ("a.rs", "pub const X: u8 = 1;\n"),
@@ -1137,14 +1112,13 @@ async fn facade_owndecl_vs_pubcrate_reexport_rust_no_decl_edge() {
     )
     .await;
     let wrong = vec![
-        decl_id(&artifact, &root, "a.rs", "X"),
-        decl_id(&artifact, &root, "facade.rs", "X"),
+        decl_id(&artifact, "a.rs", "X"),
+        decl_id(&artifact, "facade.rs", "X"),
     ];
     assert_split_suppressed_file_edge_present(
         &storage,
         &edges,
         &artifact,
-        &root,
         "consumer.rs",
         "facade.rs",
         &wrong,
@@ -1159,7 +1133,7 @@ async fn facade_owndecl_vs_pubcrate_reexport_rust_no_decl_edge() {
 /// own trait → ambiguous.
 #[tokio::test]
 async fn facade_owndecl_vs_bracegroup_reexport_rust_no_decl_edge() {
-    let (storage, edges, root, artifact) = ingest_inline(
+    let (storage, edges, artifact) = ingest_inline(
         "github.com/me/xref-facade-brace-rs",
         &[
             ("a.rs", "pub const X: u8 = 1;\n"),
@@ -1175,14 +1149,13 @@ async fn facade_owndecl_vs_bracegroup_reexport_rust_no_decl_edge() {
     )
     .await;
     let wrong = vec![
-        decl_id(&artifact, &root, "a.rs", "X"),
-        decl_id(&artifact, &root, "facade.rs", "X"),
+        decl_id(&artifact, "a.rs", "X"),
+        decl_id(&artifact, "facade.rs", "X"),
     ];
     assert_split_suppressed_file_edge_present(
         &storage,
         &edges,
         &artifact,
-        &root,
         "consumer.rs",
         "facade.rs",
         &wrong,
@@ -1198,7 +1171,7 @@ async fn facade_owndecl_vs_bracegroup_reexport_rust_no_decl_edge() {
 /// const nor the own trait.
 #[tokio::test]
 async fn facade_owndecl_vs_glob_reexport_rust_no_decl_edge() {
-    let (storage, edges, root, artifact) = ingest_inline(
+    let (storage, edges, artifact) = ingest_inline(
         "github.com/me/xref-facade-glob-rs",
         &[
             ("a.rs", "pub const X: u8 = 1;\n"),
@@ -1214,14 +1187,13 @@ async fn facade_owndecl_vs_glob_reexport_rust_no_decl_edge() {
     )
     .await;
     let wrong = vec![
-        decl_id(&artifact, &root, "a.rs", "X"),
-        decl_id(&artifact, &root, "facade.rs", "X"),
+        decl_id(&artifact, "a.rs", "X"),
+        decl_id(&artifact, "facade.rs", "X"),
     ];
     assert_split_suppressed_file_edge_present(
         &storage,
         &edges,
         &artifact,
-        &root,
         "consumer.rs",
         "facade.rs",
         &wrong,
@@ -1246,7 +1218,7 @@ async fn facade_owndecl_vs_glob_reexport_rust_no_decl_edge() {
 /// assert: swap it for `assert_split_suppressed_file_edge_present` then.
 #[tokio::test]
 async fn macro_expanded_reexport_binds_own_decl_gap() {
-    let (_storage, edges, root, artifact) = ingest_inline(
+    let (_storage, edges, artifact) = ingest_inline(
         "github.com/me/xref-facade-macro-rs",
         &[
             ("a.rs", "pub const X: u8 = 1;\n"),
@@ -1262,7 +1234,7 @@ async fn macro_expanded_reexport_binds_own_decl_gap() {
         ],
     )
     .await;
-    let facade_trait = decl_id(&artifact, &root, "facade.rs", "X");
+    let facade_trait = decl_id(&artifact, "facade.rs", "X");
     // KNOWN GAP: the macro-hidden re-export leaves the own trait as the sole visible
     // candidate → a wrong-target decl edge into facade.rs/X exists TODAY. Flip on
     // the bage export-axis fix (see doc comment).

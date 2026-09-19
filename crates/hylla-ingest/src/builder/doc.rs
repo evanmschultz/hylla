@@ -104,8 +104,25 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
         version: Snapshot,
         file_path: &Utf8Path,
     ) -> Result<DocBuildOutput, DocBuildError<R::Error>> {
-        let src = std::fs::read(file_path).map_err(|source| DocBuildError::Read {
-            path: file_path.to_owned(),
+        self.build_file_in(artifact, version, Utf8Path::new(""), file_path)
+            .await
+    }
+
+    /// [`Self::build_file`] reading `root/file_path` while keying ids and
+    /// locators on root-relative `file_path`.
+    ///
+    /// # Errors
+    /// See [`DocBuildError`]'s variants.
+    pub async fn build_file_in(
+        &self,
+        artifact: &ArtifactRef,
+        version: Snapshot,
+        root: &Utf8Path,
+        file_path: &Utf8Path,
+    ) -> Result<DocBuildOutput, DocBuildError<R::Error>> {
+        let read_path = root.join(file_path);
+        let src = std::fs::read(&read_path).map_err(|source| DocBuildError::Read {
+            path: read_path.clone(),
             source,
         })?;
         let tree = Adapter::new()

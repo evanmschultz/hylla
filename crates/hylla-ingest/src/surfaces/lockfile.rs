@@ -75,6 +75,10 @@ pub enum LockfileError {
     /// A yielded path was not valid UTF-8.
     #[error("non-UTF-8 path: {0}")]
     NonUtf8(std::path::PathBuf),
+    /// A yielded path was not under the walk root, so no root-relative id
+    /// exists for it.
+    #[error(transparent)]
+    Root(crate::walker::WalkError),
     /// A lockfile could not be read off disk.
     #[error("read {path}: {source}")]
     Read {
@@ -157,6 +161,7 @@ pub struct LockfileSurface {
 /// once, shared by the whole-file node's locator and the dependency-graph
 /// parse).
 struct DiscoveredLockfile {
+    /// Relative to the walk root: the id and locator key on it.
     path: Utf8PathBuf,
     ecosystem: &'static str,
     src: Vec<u8>,
@@ -209,7 +214,7 @@ impl LockfileWalker {
                 source,
             })?;
             found.push(DiscoveredLockfile {
-                path,
+                path: crate::walker::root_relative(root, &path).map_err(LockfileError::Root)?,
                 ecosystem,
                 src,
             });

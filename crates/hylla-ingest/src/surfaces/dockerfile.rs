@@ -27,6 +27,10 @@ pub enum DockerfileError {
     /// A yielded path was not valid UTF-8.
     #[error("non-UTF-8 path: {0}")]
     NonUtf8(std::path::PathBuf),
+    /// A yielded path was not under the walk root, so no root-relative id
+    /// exists for it.
+    #[error(transparent)]
+    Root(crate::walker::WalkError),
     /// A Dockerfile could not be read off disk.
     #[error("read {path}: {source}")]
     Read {
@@ -103,12 +107,13 @@ impl SurfaceWalker for DockerfileWalker {
                     path: path.clone(),
                     source,
                 })?;
+            let rel = crate::walker::root_relative(root, &path).map_err(DockerfileError::Root)?;
             let locator =
-                whole_file_locator(&path, &src).map_err(|source| DockerfileError::Locator {
+                whole_file_locator(&rel, &src).map_err(|source| DockerfileError::Locator {
                     path: path.clone(),
                     source,
                 })?;
-            let id = NodeIdBuilder::new(artifact).segment(path.as_str()).build();
+            let id = NodeIdBuilder::new(artifact).segment(rel.as_str()).build();
             out.nodes.push(Node {
                 core: NodeCore {
                     id,
