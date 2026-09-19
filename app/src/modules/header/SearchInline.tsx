@@ -40,10 +40,12 @@ type Props = {
   target: SearchTarget;
   /** When true, collapse to an icon-only button until the user opens it. */
   compact?: boolean;
+  /** Finger-sized collapsed button for touch screens. */
+  touch?: boolean;
 };
 
 export const SearchInline = forwardRef<SearchInlineHandle, Props>(
-  function SearchInline({ target, compact }, ref) {
+  function SearchInline({ target, compact, touch }, ref) {
     const [q, setQ] = useState("");
     // In compact mode the field is hidden behind an icon until activated.
     // In normal mode the field is always present.
@@ -135,7 +137,7 @@ export const SearchInline = forwardRef<SearchInlineHandle, Props>(
     return (
       <div
         className="relative h-7 shrink-0 transition-[width] duration-200 ease-out"
-        style={{ width: expanded ? 192 : 28 }}
+        style={{ width: expanded ? 192 : touch ? 44 : 28 }}
       >
         {expanded ? (
           <div className="absolute inset-0 animate-in fade-in-0 duration-150">
@@ -193,7 +195,7 @@ export const SearchInline = forwardRef<SearchInlineHandle, Props>(
             <Button
               variant="ghost"
               size="icon"
-              className="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+              className={`${touch ? "size-11" : "size-7"} shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground`}
               onClick={focus}
               title={tooltipTitle}
             >

@@ -1,8 +1,3 @@
-import {
-  ResizableHandle,
-  ResizablePanel,
-  ResizablePanelGroup,
-} from "@/components/ui/resizable";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { getLaunchDir } from "@/lib/launchDir";
@@ -100,6 +95,11 @@ import { WorkspaceSurface } from "./components/WorkspaceSurface";
 import { useAppCloseGuard } from "./hooks/useAppCloseGuard";
 import { useTabCloseGuards } from "./hooks/useTabCloseGuards";
 import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
+import {
+  useCompactLayout,
+  useSidebarDrawer,
+  WorkspaceLayout,
+} from "./WorkspaceLayout";
 
 export default function App() {
   const {
@@ -270,11 +270,15 @@ export default function App() {
     initialSidebarCollapsed,
     persistSidebarView,
     persistSidebarCollapsed,
-    toggleSidebar,
+    toggleSidebar: toggleDockedSidebar,
     cycleSidebarView,
     persistSidebarWidth,
     toggleExplorerFocus,
   } = useSidebarPanel(explorerRef);
+
+  const compact = useCompactLayout();
+  const { drawerOpen, setDrawerOpen, toggleSidebar, closeDrawerAfter } =
+    useSidebarDrawer(compact, toggleDockedSidebar);
 
   const [newEditorOpen, setNewEditorOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -1105,7 +1109,10 @@ export default function App() {
   const shell = (
     <ThemeProvider>
       <TooltipProvider>
-        <div className="relative flex h-screen flex-col overflow-hidden bg-background text-foreground">
+        {/* Inside the phone frame, safe areas and the link banner already
+            spend height; a full-viewport shell would push the status bar off
+            the bottom in either orientation. */}
+        <div className="relative flex h-screen flex-col overflow-hidden bg-background text-foreground [[data-phone-frame]_&]:h-full">
           {!zenMode && (
             <Header
               tabs={spaceTabs}
@@ -1130,31 +1137,28 @@ export default function App() {
               searchTarget={searchTarget}
               searchRef={searchInlineRef}
               onOverrideLanguage={setOverrideLanguage}
+              touch={compact}
             />
           )}
 
           <main className="zoom-content flex min-h-0 flex-1 flex-col">
-            <ResizablePanelGroup
-              orientation="horizontal"
-              className="min-h-0 flex-1"
-            >
-              <ResizablePanel
-                id="sidebar"
-                panelRef={sidebarRef}
-                defaultSize={
-                  initialSidebarCollapsed
-                    ? "0px"
-                    : `${sidebarWidthRef.current}px`
-                }
-                minSize={`${SIDEBAR_MIN_WIDTH}px`}
-                maxSize={`${SIDEBAR_MAX_WIDTH}px`}
-                collapsible
-                collapsedSize={0}
-                onResize={(size) => {
+            <WorkspaceLayout
+              compact={compact}
+              drawerOpen={drawerOpen}
+              onDrawerOpenChange={setDrawerOpen}
+              docked={{
+                panelRef: sidebarRef,
+                defaultSize: initialSidebarCollapsed
+                  ? "0px"
+                  : `${sidebarWidthRef.current}px`,
+                minSize: `${SIDEBAR_MIN_WIDTH}px`,
+                maxSize: `${SIDEBAR_MAX_WIDTH}px`,
+                onResize: (size) => {
                   if (size.inPixels > 0) persistSidebarWidth(size.inPixels);
                   persistSidebarCollapsed(size.inPixels <= 0);
-                }}
-              >
+                },
+              }}
+              sidebar={
                 <div className="flex h-full min-h-0 flex-col border-r border-border/60 bg-card">
                   <div
                     key={sidebarView}
@@ -1168,7 +1172,7 @@ export default function App() {
                           explorerGitDecorations ? sourceControl.status : null
                         }
                         activeFilePath={explorerActiveFilePath}
-                        onOpenFile={handleOpenFile}
+                        onOpenFile={closeDrawerAfter(handleOpenFile)}
                         onPathRenamed={handlePathRenamed}
                         onPathDeleted={handlePathDeleted}
                         onRevealInTerminal={cdInNewTab}
@@ -1178,9 +1182,11 @@ export default function App() {
                       <SourceControlPanel
                         open
                         sourceControl={sourceControl}
-                        onOpenDiff={openGitDiffTab}
-                        onOpenGitGraph={openGitGraphFromContext}
-                        onOpenFile={handleOpenFile}
+                        onOpenDiff={closeDrawerAfter(openGitDiffTab)}
+                        onOpenGitGraph={closeDrawerAfter(
+                          openGitGraphFromContext,
+                        )}
+                        onOpenFile={closeDrawerAfter(handleOpenFile)}
                         onNavigateToPath={cdInNewTab}
                       />
                     )}
@@ -1191,9 +1197,8 @@ export default function App() {
                     changedCount={sourceControl.changedCount}
                   />
                 </div>
-              </ResizablePanel>
-              <ResizableHandle withHandle />
-              <ResizablePanel id="workspace" defaultSize="78%" minSize="30%">
+              }
+              workspace={
                 <div className="flex h-full min-h-0 flex-col">
                   <div className="relative min-h-0 flex-1">
                     <WorkspaceSurface
@@ -1230,8 +1235,8 @@ export default function App() {
                     onConnect={() => void openSettingsWindow("models")}
                   />
                 </div>
-              </ResizablePanel>
-            </ResizablePanelGroup>
+              }
+            />
           </main>
 
           {!zenMode && (
@@ -1246,6 +1251,7 @@ export default function App() {
               privateActive={
                 activeTab?.kind === "terminal" && activeTab.private === true
               }
+              compact={compact}
             />
           )}
 

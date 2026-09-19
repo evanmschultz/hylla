@@ -22,6 +22,7 @@ import {
   type SearchInlineHandle,
   type SearchTarget,
 } from "./SearchInline";
+import { TabSheet } from "./TabSheet";
 
 type Props = {
   tabs: Tab[];
@@ -49,6 +50,8 @@ type Props = {
   spaceSwitcher: ReactNode;
   searchTarget: SearchTarget;
   searchRef: RefObject<SearchInlineHandle | null>;
+  /** Phone layout: 44 pt targets, a tab switcher sheet, no space switcher. */
+  touch?: boolean;
 };
 
 const COMPACT_WIDTH = 720;
@@ -76,6 +79,7 @@ export function Header({
   spaceSwitcher,
   searchTarget,
   searchRef,
+  touch = false,
 }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(false);
@@ -95,7 +99,7 @@ export function Header({
     <Button
       variant="ghost"
       size="icon"
-      className="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+      className={`${touch ? "size-11" : "size-7"} shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground`}
       onClick={onOpenSettings}
       title="Settings"
     >
@@ -107,11 +111,15 @@ export function Header({
     <div
       ref={rootRef}
       data-tauri-drag-region
-      className={`flex h-10 shrink-0 items-center gap-2 border-b border-border/60 bg-card select-none ${
-        IS_MAC ? "pr-2 pl-20" : "pr-0 pl-2"
-      }`}
+      className={`flex shrink-0 items-center border-b border-border/60 bg-card select-none ${
+        touch ? "h-11 gap-0.5 pr-0 pl-0" : "h-10 gap-2"
+      } ${touch ? "" : IS_MAC ? "pr-2 pl-20" : "pr-0 pl-2"}`}
     >
-      <div className="flex shrink-0 items-center gap-0.5">
+      <div
+        className={`flex shrink-0 items-center gap-0.5 ${
+          touch ? "[&_button]:size-11" : ""
+        }`}
+      >
         <Button
           onClick={onToggleSidebar}
           title="Toggle sidebar"
@@ -148,7 +156,7 @@ export function Header({
         className="flex min-w-0 flex-1 items-center gap-2"
         data-tauri-drag-region
       >
-        {spaceSwitcher}
+        {touch ? null : spaceSwitcher}
         <TabBar
           tabs={tabs}
           activeId={activeId}
@@ -169,7 +177,22 @@ export function Header({
         <div data-tauri-drag-region className="h-full min-w-2 flex-1" />
       </div>
 
-      <SearchInline ref={searchRef} target={searchTarget} compact={compact} />
+      {touch ? (
+        <TabSheet
+          tabs={tabs}
+          activeId={activeId}
+          onSelect={onSelect}
+          onClose={onClose}
+          onNew={onNew}
+        />
+      ) : null}
+
+      <SearchInline
+        ref={searchRef}
+        target={searchTarget}
+        compact={compact}
+        touch={touch}
+      />
 
       {IS_MAC && (
         <>

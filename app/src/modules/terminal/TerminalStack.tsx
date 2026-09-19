@@ -1,6 +1,7 @@
 import type { Tab } from "@/modules/tabs";
 import type { SearchAddon } from "@xterm/addon-search";
 import { useEffect, useMemo, useRef } from "react";
+import { ActiveTerminalKeyBar } from "./components/TerminalKeyBar";
 import { selectLiveTerminals } from "./lib/liveTerminals";
 import { leafIds } from "./lib/panes";
 import { PaneTreeView } from "./PaneTreeView";
@@ -15,6 +16,8 @@ type Props = {
   onCwd: (leafId: number, cwd: string) => void;
   onExit: (leafId: number, code: number) => void;
   onFocusLeaf: (tabId: number, leafId: number) => void;
+  /** Phone-width layout: adds the key bar and touch gestures. */
+  compact?: boolean;
 };
 
 type Bundle = {
@@ -32,6 +35,7 @@ export function TerminalStack({
   onCwd,
   onExit,
   onFocusLeaf,
+  compact = false,
 }: Props) {
   const terminals = useMemo(() => selectLiveTerminals(tabs), [tabs]);
 
@@ -76,31 +80,41 @@ export function TerminalStack({
     }
   }, [terminals]);
 
+  const surface = useRef<HTMLDivElement>(null);
+
   return (
-    <div className="relative h-full w-full">
-      {terminals.map((t) => {
-        const tabVisible = t.id === activeId;
-        return (
-          <div
-            key={t.id}
-            className="absolute inset-0"
-            style={{
-              visibility: tabVisible ? "visible" : "hidden",
-              pointerEvents: tabVisible ? "auto" : "none",
-            }}
-            aria-hidden={!tabVisible}
-          >
-            <PaneTreeView
-              node={t.paneTree}
-              tabVisible={tabVisible}
-              activeLeafId={t.activeLeafId}
-              blocks={t.blocks ?? false}
-              onFocusLeaf={(leafId) => onFocusLeaf(t.id, leafId)}
-              getBundle={getBundle}
-            />
-          </div>
-        );
-      })}
+    <div className="flex h-full w-full flex-col">
+      <div ref={surface} className="relative min-h-0 w-full flex-1">
+        {terminals.map((t) => {
+          const tabVisible = t.id === activeId;
+          return (
+            <div
+              key={t.id}
+              className="absolute inset-0"
+              style={{
+                visibility: tabVisible ? "visible" : "hidden",
+                pointerEvents: tabVisible ? "auto" : "none",
+              }}
+              aria-hidden={!tabVisible}
+            >
+              <PaneTreeView
+                node={t.paneTree}
+                tabVisible={tabVisible}
+                activeLeafId={t.activeLeafId}
+                blocks={t.blocks ?? false}
+                onFocusLeaf={(leafId) => onFocusLeaf(t.id, leafId)}
+                getBundle={getBundle}
+              />
+            </div>
+          );
+        })}
+      </div>
+      <ActiveTerminalKeyBar
+        tabs={terminals}
+        activeId={activeId}
+        compact={compact}
+        surface={surface}
+      />
     </div>
   );
 }
