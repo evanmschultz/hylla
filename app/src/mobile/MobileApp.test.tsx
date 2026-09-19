@@ -59,6 +59,7 @@ type Call = { cmd: string; args: unknown };
 function mockPhone(
   disk: Record<string, unknown>,
   link: FakeNativeLink = new FakeNativeLink(),
+  camera?: (args: unknown) => unknown,
 ): Call[] {
   const calls: Call[] = [];
   let memory: Record<string, unknown> = {};
@@ -66,6 +67,7 @@ function mockPhone(
     calls.push({ cmd, args });
     // A paired app dials the desktop at once; the phone's LAN is not reachable here.
     if (cmd === "link_open") return new Promise(() => {});
+    if (camera && cmd === "plugin:barcode-scanner|scan") return camera(args);
     const linked = link.handle(cmd, args);
     if (linked !== undefined) return linked;
     const a = (args ?? {}) as { key?: string; value?: unknown };
@@ -222,6 +224,63 @@ describe("mobile entry", () => {
       /no # fragment/,
     );
     expect(link.paired).toBe(null);
+  });
+
+  it("a scanned QR reaches link_pair byte-for-byte and a cancelled or denied scan leaves paste available with the error shown", async () => {
+    // The camera answers through the plugin's own binding, so the default scanner is what runs.
+    let camera: () => unknown = () => ({ content: LINK, format: "QR_CODE" });
+    const disk: Record<string, unknown> = {};
+    const link = new FakeNativeLink();
+    link.pairAnswer = PINNED;
+    const calls = mockPhone(disk, link, () => camera());
+    const MobileApp = await freshMobileApp();
+
+    render(<MobileApp />);
+    fireEvent.change(
+      await screen.findByRole("textbox", { name: /device name/i }),
+      { target: { value: "Evan's iPhone" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: /scan qr code/i }));
+
+    expect(await screen.findByText(PINNED.fingerprint)).toBeTruthy();
+    expect(link.pairs).toEqual([
+      { link: LINK, label: "Evan's iPhone", path: "/rpc" },
+    ]);
+    const scans = calls.filter((c) => c.cmd === "plugin:barcode-scanner|scan");
+    expect(scans).toHaveLength(1);
+    expect((scans[0].args as { formats?: unknown }).formats).toEqual([
+      "QR_CODE",
+    ]);
+    expect(stored(calls, disk)).not.toContain(SECRET);
+
+    for (const refusal of ["cancelled", "Permission denied"]) {
+      cleanup();
+      clearMocks();
+      camera = () => {
+        throw new Error(refusal);
+      };
+      const refused = new FakeNativeLink();
+      mockPhone({}, refused, () => camera());
+      const Again = await freshMobileApp();
+      render(<Again />);
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: /scan qr code/i }),
+      );
+
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        refusal,
+      );
+      expect(refused.pairs).toEqual([]);
+      const paste = screen.getByRole("textbox", { name: /pairing link/i });
+      expect((paste as HTMLInputElement).disabled).toBe(false);
+      expect((paste as HTMLInputElement).value).toBe("");
+      await pairWith(LINK);
+      await screen.findByRole("button", { name: /it matches/i });
+      expect(refused.pairs).toEqual([
+        { link: LINK, label: expect.any(String), path: "/rpc" },
+      ]);
+    }
   });
 
   it("the device name defaults from the platform and is sent as the label", async () => {

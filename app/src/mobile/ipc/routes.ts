@@ -25,6 +25,8 @@ const LOCAL_PLUGINS = [
   "app",
   "os",
   "clipboard-manager",
+  // The camera is the phone's; a scan routed to the desktop would pair against nothing.
+  "barcode-scanner",
 ] as const;
 const LOCAL_COMMANDS = new Set([
   "plugin:resources|close",

@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "scanner",
+  "description": "Camera scan of the desktop's pairing code; iOS only because the plugin builds for no host target, and tauri-build skips a capability whose platforms exclude the target. No vibrate: a scan needs no haptics.",
+  "windows": ["main"],
+  "platforms": ["iOS"],
+  "permissions": [
+    "barcode-scanner:allow-scan",
+    "barcode-scanner:allow-cancel",
+    "barcode-scanner:allow-check-permissions",
+    "barcode-scanner:allow-request-permissions",
+    "barcode-scanner:allow-open-app-settings"
+  ]
+}

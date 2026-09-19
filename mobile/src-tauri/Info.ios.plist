@@ -11,5 +11,7 @@
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Hylla connects to the Hylla desktop app you paired with on your local network.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Hylla uses the camera to scan the pairing code your desktop shows.</string>
 </dict>
 </plist>
