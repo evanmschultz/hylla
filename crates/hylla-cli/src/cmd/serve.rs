@@ -275,6 +275,11 @@ async fn build_server(
     // so `with_trust` gets a `TrustGate` over a CLONE (SettingsDb is Clone —
     // shared connection) and `with_settings` gets the original.
     let settings = common::open_settings_db(config_path).await?;
+    // Insert-if-absent: a fresh install gets our default process as editable rows, and a row a
+    // user edited is never reverted.
+    hylla_workflow::seed_shipped_defaults(&settings)
+        .await
+        .context("seed the shipped default workflow definitions and prompts")?;
     // The config-resolved git commit identity (`gdd.commit_name`/`_email`).
     // `None` = unset: skip injection so boot never blocks non-GDD usage — the
     // GDD-commit leg ALONE then fail-loud rejects (`CommitIdentityUnset`) at call

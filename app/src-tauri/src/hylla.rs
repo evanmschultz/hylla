@@ -16,10 +16,11 @@ use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_config::{models, resolve_data_dirs, Cascade, Layer};
+use hylla_fe_api::card_answer::CardAnswerRunner;
 use hylla_fe_api::{
-    resolve_content_embedding_runtime, ArtifactSummary, EnrichmentCoverage, FeApi, FeError,
-    GraphView, GraphViewQuery, IngestRequest, IngestSummary, LiveFeApi, NodeDetail, WorkGraph,
-    EMBED_CONTENT_ALGO,
+    resolve_content_embedding_runtime, ArtifactSummary, AuditDb, Author, CardAnswerOutcome,
+    CardAnswerRequest, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery,
+    IngestRequest, IngestSummary, LiveFeApi, NodeDetail, WorkGraph, EMBED_CONTENT_ALGO,
 };
 use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
@@ -50,9 +51,17 @@ pub struct HyllaState {
     harness_ts_donor: HarnessProfile,
     /// The work graph at the resolved `work.db`; the kanban board reads it.
     work: WorkGraph<LibsqlStorage>,
+    /// The desktop hosts the runner: a developer's answer on a card resumes the run waiting on
+    /// it here.
+    card_answer: CardAnswerRunner,
 }
 
 impl HyllaState {
+    /// Borrows the runner a card answer resumes through.
+    pub(crate) fn card_answer(&self) -> &CardAnswerRunner {
+        &self.card_answer
+    }
+
     /// Borrows the work graph the kanban board is read from.
     pub(crate) fn work(&self) -> &WorkGraph<LibsqlStorage> {
         &self.work
@@ -206,6 +215,26 @@ pub async fn hylla_enrichment_coverage(
     enrichment_coverage_impl(&state, artifact).await
 }
 
+async fn card_answer_impl(
+    runner: &CardAnswerRunner,
+    request: CardAnswerRequest,
+) -> Result<CardAnswerOutcome, String> {
+    runner
+        .answer(&request.card_id, &request.question_id, &request.text)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The IPC leg of the devserver's `POST /card_answer`: the developer's answer to a card's
+/// question, resolving once the run it resumed stops. A refusal is the typed error's text.
+#[tauri::command]
+pub async fn hylla_card_answer(
+    state: State<'_, HyllaState>,
+    request: CardAnswerRequest,
+) -> Result<CardAnswerOutcome, String> {
+    card_answer_impl(state.card_answer(), request).await
+}
+
 /// The BOOTSTRAP cascade: shipped definitions < the desktop settings file <
 /// the process environment.
 ///
@@ -237,6 +266,11 @@ fn push_shipped_defaults(cascade: &mut Cascade) {
     cascade.push(
         Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
             .expect("STORAGE_WRITE_DEFAULTS_TOML is a valid defaults layer (hylla-config)"),
+    );
+    // The run bounds a resumed run is driven under compile no fallback either.
+    cascade.push(
+        Layer::defaults(hylla_config::WORKFLOW_RUN_DEFAULTS_TOML)
+            .expect("WORKFLOW_RUN_DEFAULTS_TOML is a valid defaults layer (hylla-config)"),
     );
 }
 
@@ -329,8 +363,11 @@ async fn build_state_with(
     app_data_dir: Option<Utf8PathBuf>,
 ) -> Result<HyllaState, Box<dyn std::error::Error>> {
     let cascade = build_cascade_with_settings(desktop, app_data_dir.as_deref()).await?;
-    build_state_from(&cascade, app_data_dir).await
+    build_state_from(cascade, app_data_dir).await
 }
+
+/// The author of every answer typed into this shell: the desktop is the developer's own process.
+const DEVELOPER: &str = "developer";
 
 /// [`build_state_with`] with the governing [`Cascade`] INJECTED — the seam that
 /// makes path + width resolution testable against an explicit layer stack
@@ -343,10 +380,14 @@ async fn build_state_with(
 /// corpus path (pre-existing state from an earlier run is untouched), and the
 /// index is built at the operator's width rather than a hardcoded constant.
 /// `None` = honestly vector-less (a legitimate state, REPORTED not silent).
+///
+/// Takes the cascade by value because the runner it hosts resolves run bounds and the policy root
+/// from it at each answer.
 async fn build_state_from(
-    cascade: &Cascade,
+    owned: Cascade,
     app_data_dir: Option<Utf8PathBuf>,
 ) -> Result<HyllaState, Box<dyn std::error::Error>> {
+    let cascade = &owned;
     let dirs = resolve_data_dirs(cascade, app_data_dir.as_deref())?;
     // Width BEFORE any path creation/open: the shared config-authority resolver
     // owns the probe inventory + typed fail-loud rules (incl. the Em5K
@@ -408,11 +449,21 @@ async fn build_state_from(
         None => api,
     };
     let api: Arc<dyn FeApi> = Arc::new(api);
+    let audit = AuditDb::open(&dirs.audit_db().path).await?;
+    let card_answer = CardAnswerRunner::open(
+        settings.clone(),
+        audit,
+        dirs,
+        owned,
+        Author::new(DEVELOPER)?,
+    )
+    .await?;
     Ok(HyllaState {
         api,
         settings,
         harness_ts_donor,
         work,
+        card_answer,
     })
 }
 
@@ -454,7 +505,8 @@ async fn open_corpus(
 }
 
 /// Idempotently seeds the default harness profiles (INV-204 — so the FE
-/// harness list is never empty on first run) and returns one row as the
+/// harness list is never empty on first run) and the shipped workflow
+/// definitions and prompts, and returns one row as the
 /// [`HyllaState::harness_ts_donor`]. Seeding always leaves ≥3 rows, so the
 /// capture never fails on a real db; an empty result is a loud error, never a
 /// silent skip.
@@ -462,6 +514,8 @@ async fn seed_and_capture_donor(
     settings: &SettingsDb,
 ) -> Result<HarnessProfile, Box<dyn std::error::Error>> {
     settings.seed_default_harness_profiles().await?;
+    // Insert-if-absent: a user's edit to a shipped default survives every launch.
+    hylla_workflow::seed_shipped_defaults(settings).await?;
     settings
         .harness_list(Some(1))
         .await?
@@ -516,7 +570,8 @@ mod tests {
     /// Carries the SHARED in-process runtime, so an ingest of eligible content
     /// embeds here exactly as a declared host does: without it every such test
     /// would only ever observe the DL-161 refusal.
-    async fn state() -> (HyllaState, Arc<LibsqlStorage>) {
+    /// The returned dir holds the runner's stores; it lives as long as the state does.
+    async fn state() -> (HyllaState, Arc<LibsqlStorage>, tempfile::TempDir) {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         // Width BEFORE schema — `ensure_schema` renders `F32_BLOB(dim)`, and the
         // runtime/storage width must match or an embed never reaches a row.
@@ -533,6 +588,23 @@ mod tests {
         );
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         let harness_ts_donor = seed_and_capture_donor(&settings).await.expect("donor");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cascade = explicit_cascade(&format!(
+            "data_dir = {:?}\n",
+            dir.path().to_str().expect("utf-8 tempdir")
+        ));
+        let dirs = resolve_data_dirs(&cascade, None).expect("resolve");
+        assert!(dirs.root.path.as_std_path().starts_with(dir.path()));
+        std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("root");
+        let card_answer = CardAnswerRunner::open(
+            settings.clone(),
+            AuditDb::open_in_memory().await.expect("audit"),
+            dirs,
+            cascade,
+            Author::new(DEVELOPER).expect("author"),
+        )
+        .await
+        .expect("runner");
         (
             HyllaState {
                 api,
@@ -541,8 +613,10 @@ mod tests {
                 work: WorkGraph::from_storage(LibsqlStorage::open_in_memory().await.expect("work"))
                     .await
                     .expect("work schema"),
+                card_answer,
             },
             storage,
+            dir,
         )
     }
 
@@ -624,6 +698,54 @@ mod tests {
         assert!(dirs.settings_db.path.exists(), "settings.db created");
     }
 
+    /// A fresh install lists the shipped default workflow, and a reopen never reverts an edit.
+    #[tokio::test]
+    async fn build_state_with_seeds_the_shipped_workflow_and_keeps_an_edit() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        const SHIPPED_ID: &str = "plan-build-review";
+
+        let state1 = build_state_with(&no_file(), Some(base.clone()))
+            .await
+            .expect("open 1");
+        let listed = state1.settings.workflow_list(None).await.expect("list");
+        assert!(
+            listed.items.iter().any(|w| w.id == SHIPPED_ID),
+            "fresh install lacks {SHIPPED_ID}"
+        );
+        let mut row = state1
+            .settings
+            .workflow_get(SHIPPED_ID)
+            .await
+            .expect("read")
+            .expect("seeded row");
+        row.definition["name"] = serde_json::json!("my edited process");
+        state1
+            .settings
+            .workflow_upsert(
+                SHIPPED_ID,
+                "my edited process",
+                row.schema_version,
+                &row.definition,
+            )
+            .await
+            .expect("edit");
+        drop(state1);
+
+        let state2 = build_state_with(&no_file(), Some(base))
+            .await
+            .expect("open 2");
+        let kept = state2
+            .settings
+            .workflow_get(SHIPPED_ID)
+            .await
+            .expect("read")
+            .expect("row");
+        assert_eq!(kept.name, "my edited process");
+        assert_eq!(kept.definition["name"], "my edited process");
+    }
+
     /// An EXPLICIT cascade for the injected `build_state_from` tests: no
     /// process env is read or mutated, so the layer stack under test is exactly
     /// what the test declares.
@@ -698,7 +820,7 @@ mod tests {
             "[models.embed_content]\nmodel = \"openai/e\"\nembedding_dim = 8\n[storage.write]\nmax_attempts = 0\n",
         );
         let dirs = resolve_data_dirs(&cascade, Some(base.as_path())).expect("resolve");
-        let err = match build_state_from(&cascade, Some(base)).await {
+        let err = match build_state_from(cascade, Some(base)).await {
             Err(err) => err,
             Ok(_) => panic!("zero attempts is not a policy"),
         };
@@ -829,22 +951,23 @@ mod tests {
     async fn build_state_from_configures_the_injected_width_before_schema() {
         let dir = tempfile::tempdir().expect("tempdir");
         let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
-        let cascade_a =
-            explicit_cascade("[models.embed_content]\nmodel = \"openai/e\"\nembedding_dim = 8\n");
+        let cascade_a = || {
+            explicit_cascade("[models.embed_content]\nmodel = \"openai/e\"\nembedding_dim = 8\n")
+        };
         let cascade_b =
             explicit_cascade("[models.embed_content]\nmodel = \"openai/e\"\nembedding_dim = 16\n");
-        let dirs = resolve_data_dirs(&cascade_a, Some(base.as_path())).expect("resolve");
+        let dirs = resolve_data_dirs(&cascade_a(), Some(base.as_path())).expect("resolve");
 
         // A: creation through the production path.
         drop(
-            build_state_from(&cascade_a, Some(base.clone()))
+            build_state_from(cascade_a(), Some(base.clone()))
                 .await
                 .expect("open at width 8"),
         );
 
         // B: reopen at 16 through the SAME production path is refused with the
         // exact two-hop typed error — never an untyped "some error".
-        let err = match build_state_from(&cascade_b, Some(base.clone())).await {
+        let err = match build_state_from(cascade_b, Some(base.clone())).await {
             Err(err) => err,
             Ok(_) => panic!("a width-16 reopen of a width-8 corpus must be refused"),
         };
@@ -869,7 +992,7 @@ mod tests {
         // The refusal neither mutated nor poisoned the corpus: the production
         // path reopens at A and succeeds.
         drop(
-            build_state_from(&cascade_a, Some(base))
+            build_state_from(cascade_a(), Some(base))
                 .await
                 .expect("reopen at width 8 after the refusal"),
         );
@@ -905,7 +1028,7 @@ mod tests {
         let dirs = resolve_data_dirs(&cascade, Some(base.as_path())).expect("resolve");
 
         // `HyllaState` is not `Debug`, so match rather than `expect_err`.
-        let err = match build_state_from(&cascade, Some(base)).await {
+        let err = match build_state_from(cascade, Some(base)).await {
             Err(err) => err,
             Ok(_) => panic!("a configured model without a width must be refused"),
         };
@@ -946,7 +1069,7 @@ mod tests {
             "this cascade must NOT resolve a runtime, or the launch below proves nothing"
         );
 
-        let state = build_state_from(&cascade, Some(base))
+        let state = build_state_from(cascade, Some(base))
             .await
             .expect("an unresolvable route must not abort startup");
         drop(state);
@@ -969,7 +1092,7 @@ mod tests {
         let cascade = explicit_cascade("[storage]\nbackend = \"libsql\"\n");
         let dirs = resolve_data_dirs(&cascade, Some(base.as_path())).expect("resolve");
 
-        let state = build_state_from(&cascade, Some(base)).await.expect("open");
+        let state = build_state_from(cascade, Some(base)).await.expect("open");
         drop(state);
 
         let reopened = LibsqlStorage::open_local(&dirs.corpus_db.path)
@@ -1079,7 +1202,7 @@ mod tests {
     /// libsql-backed `FeApi` — one command handler exercised end-to-end.
     #[tokio::test]
     async fn list_artifacts_command_reports_every_tracked_artifact_via_a_real_fe_api() {
-        let (state, storage) = state().await;
+        let (state, storage, _dir) = state().await;
         let artifact = ArtifactRef::new("github.com/hylla-io/tauri-shell-fixture", "main").unwrap();
         storage
             .upsert_artifact(
@@ -1110,7 +1233,7 @@ mod tests {
     /// ingest is required to exercise growth, not just non-regression.
     #[tokio::test]
     async fn graph_head_command_advances_after_a_real_write() {
-        let (state, storage) = state().await;
+        let (state, storage, _dir) = state().await;
         let artifact = ArtifactRef::new("github.com/hylla-io/graph-head-fixture", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
 
@@ -1182,11 +1305,30 @@ mod tests {
         );
     }
 
+    /// The IPC leg reaches the hosted runner and surfaces its typed refusal: an answer to a card
+    /// the work graph does not hold is refused naming it, never accepted.
+    #[tokio::test]
+    async fn card_answer_command_refuses_an_unknown_card_by_name() {
+        let (state, _storage, _dir) = state().await;
+        let card_id = "hylla.work@main/card/no-such-card";
+        let err = card_answer_impl(
+            state.card_answer(),
+            CardAnswerRequest {
+                card_id: card_id.to_owned(),
+                question_id: "hylla.work@main/question/q".to_owned(),
+                text: "yes".to_owned(),
+            },
+        )
+        .await
+        .expect_err("no such card");
+        assert!(err.contains("no card") && err.contains(card_id), "{err}");
+    }
+
     /// `enrichment_coverage_impl` on an empty scope never divides-by-zero and
     /// reports zeroed coverage, matching `FeApi::enrichment_coverage`.
     #[tokio::test]
     async fn enrichment_coverage_command_is_zero_for_an_empty_scope() {
-        let (state, _storage) = state().await;
+        let (state, _storage, _dir) = state().await;
         let artifact = ArtifactRef::new("github.com/hylla-io/coverage-fixture", "main").unwrap();
 
         let coverage = enrichment_coverage_impl(&state, artifact)

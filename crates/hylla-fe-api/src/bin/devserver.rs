@@ -415,6 +415,8 @@ async fn main() -> Result<(), BoxError> {
         None => SettingsDb::open_in_memory().await?,
     };
     settings.seed_default_harness_profiles().await?;
+    // Insert-if-absent: a user's edit to a shipped default survives every restart.
+    hylla_workflow::seed_shipped_defaults(&settings).await?;
 
     let work = match work_db_path_arg()? {
         Some(path) => {

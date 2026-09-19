@@ -539,6 +539,30 @@ pub struct KanbanCard {
     pub open_questions: u64,
 }
 
+/// The developer's answer to one question on one card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardAnswerRequest {
+    /// Work-graph node id of the card, as [`KanbanCard::id`].
+    pub card_id: String,
+    /// Work-graph node id of the question on that card.
+    pub question_id: String,
+    /// The answer; it is also the value the waiting gate resumes with.
+    pub text: String,
+}
+
+/// What an accepted answer wrote and how the resumed run ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardAnswerOutcome {
+    /// Work-graph node id of the answer.
+    pub answer_id: String,
+    /// The run the answer resumed.
+    pub run_id: String,
+    /// The gated step the answer settled.
+    pub step_key: String,
+    /// The resumed run's disposition: `completed`, `failed`, `cancelled` or `suspended`.
+    pub run_status: String,
+}
+
 /// A page of [`WorkflowEvent`]s from the `events_after` cursor stream
 /// (event_log.rs:90). `truncated` propagates the storage-layer no-silent-cap
 /// signal LOUD: `true` iff a caller-supplied `limit` clipped

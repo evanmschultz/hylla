@@ -9,6 +9,10 @@
 //! a second, parallel path — both hold the same `Arc<dyn FeApi>`.
 
 pub mod api;
+/// The developer answers a card's question and the run waiting on it resumes;
+/// feature-gated because it binds the runtime that drives the run.
+#[cfg(feature = "card-answer")]
+pub mod card_answer;
 pub mod dto;
 /// The HTTP route table over [`FeApi`], feature-gated so the default contract
 /// build links no `hylla-settings`/`hylla-workflow`.
@@ -18,6 +22,12 @@ pub mod router;
 /// binds the storage adapter.
 #[cfg(feature = "work-board")]
 pub mod work_board;
+/// Re-exported so a host builds the runner's stores through the seam it
+/// already holds, never a second dep edge.
+#[cfg(feature = "card-answer")]
+pub use hylla_audit::AuditDb;
+#[cfg(feature = "card-answer")]
+pub use hylla_work::Author;
 /// Re-exported so a host opens `work.db` through the seam it already holds,
 /// never a second dep edge that could resolve the path differently.
 #[cfg(feature = "work-board")]
@@ -25,9 +35,10 @@ pub use hylla_work::{WorkError, WorkGraph};
 
 pub use api::{FeApi, LiveFeApi};
 pub use dto::{
-    ArtifactSummary, DECL_LEVEL_EXCLUDED_KINDS, EnrichmentCoverage, FeError, GraphNode, GraphView,
-    GraphViewQuery, IngestRequest, IngestSummary, KanbanBoard, KanbanCard, KanbanColumn, KanbanRun,
-    NodeDetail, WorkflowEvent, WorkflowEventPage, parse_node_id, passes_decl_level_filter,
+    ArtifactSummary, CardAnswerOutcome, CardAnswerRequest, DECL_LEVEL_EXCLUDED_KINDS,
+    EnrichmentCoverage, FeError, GraphNode, GraphView, GraphViewQuery, IngestRequest,
+    IngestSummary, KanbanBoard, KanbanCard, KanbanColumn, KanbanRun, NodeDetail, WorkflowEvent,
+    WorkflowEventPage, parse_node_id, passes_decl_level_filter,
 };
 /// DL-163: the ONE path by which `app/src-tauri` reaches the shared
 /// content-embedding resolver.

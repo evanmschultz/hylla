@@ -3500,6 +3500,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hylla-audit"
+version = "0.1.0"
+dependencies = [
+ "camino",
+ "libsql",
+ "serde",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "hylla-blob-fs"
 version = "0.1.0"
 dependencies = [
@@ -3609,16 +3619,20 @@ dependencies = [
  "axum",
  "camino",
  "futures",
+ "hylla-audit",
  "hylla-concept",
  "hylla-config",
  "hylla-enrich",
  "hylla-ingest",
  "hylla-log",
  "hylla-model",
+ "hylla-runtime",
  "hylla-search",
  "hylla-settings",
  "hylla-storage",
+ "hylla-storage-libsql",
  "hylla-work",
+ "hylla-workflow",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -3636,6 +3650,26 @@ dependencies = [
  "serde-sarif",
  "serde_json",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "hylla-harness"
+version = "0.1.0"
+dependencies = [
+ "camino",
+ "hylla-audit",
+ "hylla-llm",
+ "hylla-workflow",
+ "lagom-core",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "url",
+ "uuid",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -3703,6 +3737,29 @@ dependencies = [
  "thiserror 2.0.18",
  "time",
  "xxhash-rust",
+]
+
+[[package]]
+name = "hylla-runtime"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "hylla-audit",
+ "hylla-config",
+ "hylla-harness",
+ "hylla-model",
+ "hylla-settings",
+ "hylla-storage",
+ "hylla-storage-libsql",
+ "hylla-work",
+ "hylla-workflow",
+ "lagom-config",
+ "serde_json",
+ "sha2 0.11.0",
+ "thiserror 2.0.18",
+ "tokio",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -4432,6 +4489,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "558bf9508a558512042d3095138b1f7b8fe90c5467d94f9f1da28b3731c5dbd1"
 dependencies = [
  "static_assertions",
+]
+
+[[package]]
+name = "lagom-config"
+version = "0.1.2"
+source = "git+https://github.com/hylla-io/lagom?tag=v0.1.2#113b4119cd7f15484ae0caa8e51c17467dde709b"
+dependencies = [
+ "lagom-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "toml 1.1.2+spec-1.1.0",
+]
+
+[[package]]
+name = "lagom-core"
+version = "0.1.2"
+source = "git+https://github.com/hylla-io/lagom?tag=v0.1.2#113b4119cd7f15484ae0caa8e51c17467dde709b"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -8073,6 +8152,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

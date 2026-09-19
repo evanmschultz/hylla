@@ -1,0 +1,254 @@
+//! The developer answers a question on a card, and the run waiting at that card's gate resumes on
+//! the answer.
+//!
+//! The answer is a work-graph node the developer authors, joined to its question by `answers`; it
+//! reaches the card only through the question's `on` edge. The resume itself is the runtime's
+//! developer resume, so the engine records the answer event and the next step's `caused_by`
+//! names it.
+
+use hylla_audit::AuditDb;
+use hylla_config::{Cascade, DataDirs};
+use hylla_runtime::run::{DeclaredRunError, DeclaredRunHost, resume_as_developer};
+use hylla_settings::{GateStatus, SettingsDb, SettingsError};
+use hylla_storage::StorageError;
+use hylla_storage_libsql::LibsqlStorage;
+use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
+use hylla_workflow::RunStatus;
+
+use crate::dto::CardAnswerOutcome;
+use crate::parse_node_id;
+use crate::work_board::{KanbanBoardError, card_run_step};
+
+/// Why an answer was refused. Every refusal names what it refused; none writes an answer.
+#[derive(Debug, thiserror::Error)]
+pub enum CardAnswerError {
+    /// A blank answer resumes a run on nothing.
+    #[error("an answer must not be blank")]
+    EmptyAnswer,
+    /// The id names no card in `work.db`.
+    #[error("no card {card_id:?} in work.db")]
+    UnknownCard {
+        /// The id as given.
+        card_id: String,
+    },
+    /// The id names no question in `work.db`.
+    #[error("no question {question_id:?} in work.db")]
+    UnknownQuestion {
+        /// The id as given.
+        question_id: String,
+    },
+    /// The question exists but is not on this card.
+    #[error("question {question_id:?} is not on card {card_id:?}")]
+    QuestionNotOnCard {
+        /// The question named.
+        question_id: String,
+        /// The card named.
+        card_id: String,
+    },
+    /// No gate of the card's run waits at the card's step: none opened, or it was already
+    /// answered or expired.
+    #[error("run {run_id:?} is not waiting at step {step_key:?} (gate {state})")]
+    GateNotWaiting {
+        /// The card's run.
+        run_id: String,
+        /// The card's step.
+        step_key: String,
+        /// `absent`, `answered` or `expired`.
+        state: &'static str,
+    },
+    /// The gate's declared deadline passed; it belongs to its expiry action now.
+    #[error("the gate at run {run_id:?} step {step_key:?} expired at {deadline_ms}")]
+    GateExpired {
+        /// The card's run.
+        run_id: String,
+        /// The card's step.
+        step_key: String,
+        /// The deadline the declared timeout resolved to.
+        deadline_ms: i64,
+    },
+    /// The card's rows are not what the projection writes.
+    #[error(transparent)]
+    Board(#[from] KanbanBoardError),
+    /// Work-graph failure.
+    #[error(transparent)]
+    Work(#[from] WorkError),
+    /// Reading the gate failed.
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
+    /// The runtime refused or failed the resume after the answer was recorded.
+    #[error(transparent)]
+    Resume(Box<DeclaredRunError>),
+}
+
+/// The host's runner for developer answers: the run host that resumes, and the work graph at the
+/// same `work.db` the resumed run projects into.
+pub struct CardAnswerRunner {
+    host: DeclaredRunHost,
+    settings: SettingsDb,
+    work: WorkGraph<LibsqlStorage>,
+    developer: Author,
+}
+
+impl CardAnswerRunner {
+    /// Opens `work.db` where `dirs` puts it, the file the resumed run's projection opens, so the
+    /// answer and the run's board rows share one graph. `developer` authors every answer and the
+    /// rows the resumed run projects.
+    ///
+    /// # Errors
+    /// `work.db` cannot be opened, or its write-contention declaration is absent or invalid.
+    pub async fn open(
+        settings: SettingsDb,
+        audit: AuditDb,
+        dirs: DataDirs,
+        cascade: Cascade,
+        developer: Author,
+    ) -> Result<Self, WorkError> {
+        let work = WorkGraph::open(&dirs, &cascade).await?;
+        let host = DeclaredRunHost::new(settings.clone(), audit, dirs, cascade, developer.clone());
+        Ok(Self {
+            host,
+            settings,
+            work,
+            developer,
+        })
+    }
+
+    /// Records the developer's `text` as the answer to `question_id` on `card_id`, then resumes the
+    /// run waiting at that card's gate with it.
+    ///
+    /// Everything that can refuse before the run is touched is checked before the answer is
+    /// written, so a refused answer leaves no node.
+    ///
+    /// # Errors
+    /// [`CardAnswerError`] naming the refusal; [`CardAnswerError::Resume`] when the runtime refuses
+    /// or fails the resume after the answer landed.
+    pub async fn answer(
+        &self,
+        card_id: &str,
+        question_id: &str,
+        text: &str,
+    ) -> Result<CardAnswerOutcome, CardAnswerError> {
+        if text.trim().is_empty() {
+            return Err(CardAnswerError::EmptyAnswer);
+        }
+        let card = self
+            .node_of(card_id, WorkNodeKind::Card)
+            .await?
+            .ok_or_else(|| CardAnswerError::UnknownCard {
+                card_id: card_id.to_owned(),
+            })?;
+        let question = self
+            .node_of(question_id, WorkNodeKind::Question)
+            .await?
+            .ok_or_else(|| CardAnswerError::UnknownQuestion {
+                question_id: question_id.to_owned(),
+            })?;
+        let on_card = self
+            .work
+            .edges_from(&question.id)
+            .await?
+            .iter()
+            .any(|e| e.kind == WorkEdgeKind::On && e.to == card.id);
+        if !on_card {
+            return Err(CardAnswerError::QuestionNotOnCard {
+                question_id: question_id.to_owned(),
+                card_id: card_id.to_owned(),
+            });
+        }
+
+        let (run_id, step_key) = card_run_step(&self.work, &card.id).await?;
+        let gate_uuid = self.waiting_gate(&run_id, &step_key).await?;
+
+        // Keyed by the gate it settles: a gate takes one answer, so a racing second one collides.
+        let answer = self
+            .work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Answer,
+                    key: gate_uuid,
+                    author: self.developer.clone(),
+                    body: text.to_owned(),
+                },
+                &[(WorkEdgeKind::Answers, question.id)],
+            )
+            .await?;
+
+        let report = resume_as_developer(
+            &self.host,
+            &run_id,
+            &step_key,
+            serde_json::Value::String(text.to_owned()),
+        )
+        .await
+        .map_err(|e| CardAnswerError::Resume(Box::new(e)))?;
+        Ok(CardAnswerOutcome {
+            answer_id: answer.id.as_str().to_owned(),
+            run_id,
+            step_key,
+            run_status: run_status_wire(report.status).to_owned(),
+        })
+    }
+
+    /// The node `raw` names when it is a `kind`; `None` for a malformed id, an absent node, or a
+    /// node of another kind.
+    async fn node_of(
+        &self,
+        raw: &str,
+        kind: WorkNodeKind,
+    ) -> Result<Option<WorkNode>, CardAnswerError> {
+        let Ok(id) = parse_node_id(raw) else {
+            return Ok(None);
+        };
+        match self.work.node(&id).await {
+            Ok(node) if node.kind == kind => Ok(Some(node)),
+            Ok(_) | Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => Ok(None),
+            Err(other) => Err(other.into()),
+        }
+    }
+
+    /// The uuid of the gate waiting at `(run_id, step_key)`, refused unless it is waiting and
+    /// inside its deadline. The runtime re-checks both at resume; this read exists so a refusal
+    /// comes before the answer is written.
+    async fn waiting_gate(&self, run_id: &str, step_key: &str) -> Result<String, CardAnswerError> {
+        let not_waiting = |state| CardAnswerError::GateNotWaiting {
+            run_id: run_id.to_owned(),
+            step_key: step_key.to_owned(),
+            state,
+        };
+        let row = self
+            .settings
+            .gate_get(run_id, step_key)
+            .await?
+            .ok_or_else(|| not_waiting("absent"))?;
+        match row.status {
+            GateStatus::Waiting => {}
+            GateStatus::Answered => return Err(not_waiting("answered")),
+            GateStatus::Expired => return Err(not_waiting("expired")),
+        }
+        if now_unix_ms() >= row.open.deadline_ms {
+            return Err(CardAnswerError::GateExpired {
+                run_id: run_id.to_owned(),
+                step_key: step_key.to_owned(),
+                deadline_ms: row.open.deadline_ms,
+            });
+        }
+        Ok(row.uuid)
+    }
+}
+
+fn run_status_wire(status: RunStatus) -> &'static str {
+    match status {
+        RunStatus::Completed => "completed",
+        RunStatus::Failed => "failed",
+        RunStatus::Cancelled => "cancelled",
+        RunStatus::Suspended => "suspended",
+    }
+}
+
+/// A clock before the epoch reads as the epoch, which only makes a deadline look further away;
+/// the runtime's own check at resume still bounds it.
+fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}

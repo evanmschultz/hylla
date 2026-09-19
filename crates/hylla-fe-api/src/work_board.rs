@@ -134,6 +134,51 @@ async fn incoming<S: Storage>(
         .await?)
 }
 
+/// The step a card projects, read off its key under its run's key.
+fn step_of_card(card: &NodeId, key: &str, run_key: &str) -> Result<String, KanbanBoardError> {
+    let step = key
+        .strip_prefix(run_key)
+        .and_then(|s| s.strip_prefix(':'))
+        .ok_or_else(|| {
+            corrupt(
+                card,
+                format!("key {key:?} is not under run key {run_key:?}"),
+            )
+        })?;
+    unescape(card, step)
+}
+
+/// `(run_id, step_key)` of the step `card` projects, read the way the board
+/// reads it so an answer resumes exactly the step the board shows.
+///
+/// # Errors
+/// A card with no run, a key the projection did not write, or storage failure.
+pub(crate) async fn card_run_step<S: Storage>(
+    work: &WorkGraph<S>,
+    card: &NodeId,
+) -> Result<(String, String), KanbanBoardError> {
+    let scope = Scope::Artifact(ArtifactRef::new(WORK_ARTIFACT_ID, WORK_BRANCH)?);
+    let run_node = work
+        .edges_from(card)
+        .await?
+        .into_iter()
+        .find(|e| e.kind == WorkEdgeKind::StepOf)
+        .map(|e| e.to)
+        .ok_or_else(|| corrupt(card, "card carries no step_of edge"))?;
+    let run_key = work
+        .storage()
+        .get_node(&scope, &run_node)
+        .await?
+        .core
+        .name
+        .to_string();
+    let card_key = work.storage().get_node(&scope, card).await?.core.name;
+    Ok((
+        unescape(&run_node, &run_key)?,
+        step_of_card(card, card_key.as_str(), &run_key)?,
+    ))
+}
+
 /// The board DTO: declared columns in declared order, every run and card at
 /// HEAD. Fully drained; nothing is capped.
 ///
@@ -184,16 +229,12 @@ pub async fn kanban_board<S: Storage>(
         let (run_key, run) = runs
             .get(&run_node)
             .ok_or_else(|| corrupt(&id, format!("step_of names {run_node}, not a run at HEAD")))?;
-        let key = row.core.name.to_string();
-        let step = key
-            .strip_prefix(run_key.as_str())
-            .and_then(|s| s.strip_prefix(':'))
-            .ok_or_else(|| corrupt(&id, format!("key {key:?} is not under run key {run_key:?}")))?;
+        let step_key = step_of_card(&id, row.core.name.as_str(), run_key)?;
         let (comments, open_questions) = card_annotations(work, &scope, &id).await?;
         cards.push(KanbanCard {
             id: id.as_str().to_owned(),
             run_id: run.run_id.clone(),
-            step_key: unescape(&id, step)?,
+            step_key,
             column,
             comments,
             open_questions,

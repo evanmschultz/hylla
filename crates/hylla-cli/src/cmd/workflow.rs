@@ -206,6 +206,11 @@ pub async fn run(
     })?;
 
     let db = common::open_settings_db(config_path).await?;
+    // After admission, so an ungranted request mints no state. Insert-if-absent: a user's edit
+    // to a shipped default is never reverted.
+    hylla_workflow::seed_shipped_defaults(&db)
+        .await
+        .context("seed the shipped default workflow definitions and prompts")?;
     let composites = CompositeLibrary::shipped().context("load the shipped composite assets")?;
     let definition = WorkflowDefinition::load_declared(&db, &id, &composites)
         .await

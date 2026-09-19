@@ -632,6 +632,7 @@ pub fn run() {
             hylla::hylla_graph_head,
             hylla::hylla_ingest_start,
             hylla::hylla_enrichment_coverage,
+            hylla::hylla_card_answer,
             trust::hylla_trust_check,
             trust::hylla_trust_set,
             trust::hylla_trust_list,

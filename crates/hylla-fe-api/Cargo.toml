@@ -26,6 +26,10 @@ hylla-workflow = { path = "../hylla-workflow", optional = true }
 # `work-board` feature only: the kanban board is a projection of work.db, and
 # hylla-work binds the libsql adapter, so the contract build stays free of it.
 hylla-work = { path = "../hylla-work", optional = true }
+# `card-answer` feature only: answering a card's question resumes its run, and
+# the run is driven by the runtime's developer resume over the host's audit.db.
+hylla-runtime = { path = "../hylla-runtime", optional = true }
+hylla-audit = { path = "../hylla-audit", optional = true }
 hylla-ingest = { path = "../hylla-ingest" }
 hylla-search = { path = "../hylla-search" }
 hylla-enrich = { path = "../hylla-enrich" }
@@ -45,10 +49,18 @@ tracing = { workspace = true }
 [features]
 # The FE HTTP route table as a library (`router` module), so every host serves
 # ONE set of routes. Adapter-free: the host supplies the `Arc<dyn FeApi>`.
-router = ["work-board", "dep:hylla-settings", "dep:hylla-workflow"]
+router = ["card-answer", "dep:hylla-settings", "dep:hylla-workflow"]
 # The kanban board read over work.db + the declared column vocabulary; the
 # desktop shell enables it alone because it serves IPC, not the route table.
 work-board = ["dep:hylla-settings", "dep:hylla-work"]
+# The developer's answer to a card's question, resuming the run waiting on it.
+card-answer = [
+    "work-board",
+    "dep:hylla-runtime",
+    "dep:hylla-audit",
+    "dep:hylla-workflow",
+    "dep:hylla-storage-libsql",
+]
 # Enables the axum `devserver` bin (binds a concrete `LibsqlStorage` core).
 # Kept off the default set so `cargo check -p hylla-fe-api` links no adapter.
 devserver = ["router", "dep:hylla-storage-libsql"]
@@ -62,6 +74,10 @@ test-doubles = ["hylla-ingest/test-doubles"]
 name = "devserver"
 required-features = ["devserver"]
 
+[[test]]
+name = "card_answer"
+required-features = ["card-answer"]
+
 [dev-dependencies]
 hylla-test-support = { path = "../hylla-test-support" }
 # Dev-only gate on `hylla_ingest::testing`, which the api.rs suite mints its
@@ -72,6 +88,8 @@ hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
 # optional prod dep gated by the `devserver` feature.
 hylla-storage-libsql = { path = "../hylla-storage-libsql" }
 tempfile = { workspace = true }
+# The card-answer suite declares the gated workflow it suspends.
+hylla-workflow = { path = "../hylla-workflow" }
 pretty_assertions = { workspace = true }
 # Dev-only: the api.rs suite binds a THREAD-SCOPED capturing subscriber to prove
 # a refused ingest is logged once at the boundary. Never a prod dep — a contract

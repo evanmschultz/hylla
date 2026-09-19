@@ -39,8 +39,11 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::{
-    ArtifactSummary, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestRequest,
-    IngestSummary, KanbanBoard, NodeDetail, WorkflowEvent, WorkflowEventPage, parse_node_id,
+    ArtifactSummary, CardAnswerOutcome, CardAnswerRequest, EnrichmentCoverage, FeApi, FeError,
+    GraphView, GraphViewQuery, IngestRequest, IngestSummary, KanbanBoard, NodeDetail,
+    WorkflowEvent, WorkflowEventPage,
+    card_answer::{CardAnswerError, CardAnswerRunner},
+    parse_node_id,
     work_board::{KanbanBoardError, kanban_board},
 };
 
@@ -70,6 +73,8 @@ pub struct RouterState {
     /// The work graph the board is read from; erased so this table stays
     /// adapter-free while the host chooses the storage.
     work: Arc<dyn BoardSource>,
+    /// The runner an answer resumes; `None` on a host that runs no workflows.
+    card_answer: Option<Arc<CardAnswerRunner>>,
 }
 
 type BoardFuture<'a> =
@@ -120,7 +125,15 @@ impl RouterState {
             harness_ts_donor: Arc::new(donor),
             write_lock: Arc::new(Mutex::new(())),
             work: Arc::new(work),
+            card_answer: None,
         })
+    }
+
+    /// Serves `POST /card_answer` through `runner`. Without it the route answers 501.
+    #[must_use]
+    pub fn with_card_answer(mut self, runner: CardAnswerRunner) -> Self {
+        self.card_answer = Some(Arc::new(runner));
+        self
     }
 }
 
@@ -165,6 +178,7 @@ pub fn router(state: RouterState) -> Router {
         .route("/workflow_def", get(workflow_get))
         .route("/workflow_events", get(workflow_events))
         .route("/kanban_board", get(kanban_board_route))
+        .route("/card_answer", post(card_answer_route))
         .with_state(state)
 }
 
@@ -345,6 +359,25 @@ async fn kanban_board_route(
     Ok(Json(state.work.board(&state.settings).await?))
 }
 
+/// `POST /card_answer`: the developer's answer to a card's question, resuming the run waiting at
+/// that card's gate. Held open until the resumed run stops. A host that runs no workflows says so
+/// with a 501 rather than accepting an answer nothing will act on.
+async fn card_answer_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<CardAnswerRequest>,
+) -> Result<Json<CardAnswerOutcome>, SettingsHttpError> {
+    let runner = state.card_answer.as_ref().ok_or_else(|| {
+        SettingsHttpError::NotHosted(
+            "this host runs no workflows, so no answer can resume one".to_owned(),
+        )
+    })?;
+    Ok(Json(
+        runner
+            .answer(&req.card_id, &req.question_id, &req.text)
+            .await?,
+    ))
+}
+
 /// `POST /ingest`: runs a code-only ingest synchronously and returns its
 /// terminal [`IngestSummary`] in the response body; the request holds open
 /// until the batch has landed.
@@ -386,6 +419,8 @@ enum SettingsHttpError {
     Settings(SettingsError),
     /// A work-graph read failed on a row or store no request supplied → 500.
     Internal(String),
+    /// This host serves no such capability, so no retry can succeed → 501.
+    NotHosted(String),
 }
 
 impl From<SettingsError> for SettingsHttpError {
@@ -406,6 +441,26 @@ impl From<KanbanBoardError> for SettingsHttpError {
     }
 }
 
+impl From<CardAnswerError> for SettingsHttpError {
+    fn from(e: CardAnswerError) -> Self {
+        match e {
+            CardAnswerError::EmptyAnswer | CardAnswerError::QuestionNotOnCard { .. } => {
+                SettingsHttpError::Bad(e.to_string())
+            }
+            CardAnswerError::UnknownCard { .. } | CardAnswerError::UnknownQuestion { .. } => {
+                SettingsHttpError::NotFound(e.to_string())
+            }
+            CardAnswerError::GateNotWaiting { .. } | CardAnswerError::GateExpired { .. } => {
+                SettingsHttpError::Conflict(e.to_string())
+            }
+            CardAnswerError::Settings(e) => SettingsHttpError::Settings(e),
+            CardAnswerError::Board(_) | CardAnswerError::Work(_) | CardAnswerError::Resume(_) => {
+                SettingsHttpError::Internal(e.to_string())
+            }
+        }
+    }
+}
+
 impl IntoResponse for SettingsHttpError {
     fn into_response(self) -> Response {
         // Branch on the typed variant (never string-match): the fail-loud
@@ -417,6 +472,7 @@ impl IntoResponse for SettingsHttpError {
             SettingsHttpError::NotFound(m) => (StatusCode::NOT_FOUND, m),
             SettingsHttpError::Conflict(m) => (StatusCode::CONFLICT, m),
             SettingsHttpError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
+            SettingsHttpError::NotHosted(m) => (StatusCode::NOT_IMPLEMENTED, m),
             SettingsHttpError::Settings(e) => {
                 let status = match &e {
                     SettingsError::RelativeTrustPath { .. }
@@ -1516,6 +1572,43 @@ mod tests {
         assert!(names.contains(&"triage"), "{names:?}");
     }
 
+    /// `POST /card_answer` on a host with no runner is a typed 501 naming why, never a 200 for an
+    /// answer nothing would act on.
+    #[tokio::test]
+    async fn card_answer_route_without_a_runner_is_refused_as_not_hosted() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings, empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let request = axum::http::Request::post("/card_answer")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({"card_id": "c", "question_id": "q", "text": "t"}).to_string(),
+            ))
+            .expect("request");
+        let response = oneshot(app, request).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json body");
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("runs no workflows")),
+            "{body}"
+        );
+    }
+
     /// Drives a service to completion for ONE request: `poll_ready` then
     /// `call`. `tower::ServiceExt::oneshot` semantics without a `tower` edge —
     /// `axum::ServiceExt` has `Service` as its supertrait, so the bound alone
@@ -1817,6 +1910,7 @@ mod tests {
             harness_ts_donor: Arc::new(donor),
             write_lock: Arc::new(Mutex::new(())),
             work: Arc::new(empty_work().await),
+            card_answer: None,
         };
         let delete_claude = || {
             harness_delete(
@@ -1903,6 +1997,7 @@ mod tests {
             harness_ts_donor: Arc::new(donor),
             write_lock: Arc::new(Mutex::new(())),
             work: Arc::new(empty_work().await),
+            card_answer: None,
         };
         let delete_profile = || {
             harness_delete(

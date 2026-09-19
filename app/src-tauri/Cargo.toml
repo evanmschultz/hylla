@@ -66,8 +66,9 @@ camino = "1"
 # Hylla graph backend, consumed as path deps from the workspace at ../../crates
 # (app/ is excluded from that workspace; own Cargo.lock). Crate name stays
 # `terax` for now — de-branding rename is a later pass.
-# `work-board`: the kanban command reads work.db through the same seam.
-hylla-fe-api = { path = "../../crates/hylla-fe-api", features = ["work-board"] }
+# `card-answer` (with `work-board`): the kanban command reads work.db, and the
+# desktop hosts the runner a card answer resumes, through the same seam.
+hylla-fe-api = { path = "../../crates/hylla-fe-api", features = ["card-answer"] }
 hylla-model = { path = "../../crates/hylla-model" }
 hylla-settings = { path = "../../crates/hylla-settings" }
 # The DAG types + `validate()`: the declaration gate must run on THIS side of the
