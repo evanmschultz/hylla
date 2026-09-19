@@ -7,6 +7,7 @@ import {
   DashboardSquare01Icon,
   FileEditIcon,
   FileSearchIcon,
+  FloppyDiskIcon,
   Globe02Icon,
   IncognitoIcon,
   KeyboardIcon,
@@ -56,6 +57,8 @@ export type CommandPaletteActionContext = {
   askAiSelection: () => void;
   openSettings: () => void;
   openKeyboardShortcuts: () => void;
+  /** The active editor's own save path, conflict check included. */
+  saveActiveFile: () => void;
   spaces: { id: string; name: string }[];
   activeSpaceId: string | null;
   openSpacesOverview: () => void;
@@ -92,6 +95,16 @@ export function createCommandItems(
       icon: Settings01Icon,
       shortcutId: "settings.open",
       run: ctx.openSettings,
+    },
+    // A touch keyboard has no Mod-s, so the palette is the phone's save route.
+    {
+      id: "editor.save",
+      title: "Save file",
+      group: "General",
+      keywords: ["save", "write", "editor", "file"],
+      icon: FloppyDiskIcon,
+      disabledReason: activeTab?.kind === "editor" ? undefined : "No file open",
+      run: ctx.saveActiveFile,
     },
     {
       id: "theme.pick",

@@ -28,6 +28,7 @@ import {
   useApplyEditorFontSize,
   useEditorFileSync,
 } from "@/modules/editor";
+import { useDraftNotice } from "@/modules/editor/lib/drafts";
 import { FileExplorer, type FileExplorerHandle } from "@/modules/explorer";
 import type { GitHistorySearchHandle } from "@/modules/git-history";
 import {
@@ -340,6 +341,9 @@ export default function App() {
   const isGitHistoryTab = activeTab?.kind === "git-history";
 
   useEditorFileSync({ tabs, tabsRef, editorRefs });
+  useDraftNotice(isPhoneBuild(), (path) => {
+    openFileTab(path, true);
+  });
   useThemeFileEditing({ tabsRef, openFileTab });
 
   const { explorerRoot, inheritedCwdForNewTab } = useWorkspaceCwd(
@@ -1039,6 +1043,11 @@ export default function App() {
     />
   );
 
+  const saveActiveFile = useCallback(() => {
+    void editorRefs.current.get(activeId)?.save();
+  }, [activeId]);
+  const activeEditorDirty = activeTab?.kind === "editor" && !!activeTab.dirty;
+
   const commandPaletteItems = useMemo(
     () =>
       commandPaletteOpen
@@ -1065,6 +1074,7 @@ export default function App() {
             askAiSelection: askFromSelection,
             openSettings: () => void openSettingsWindow(),
             openKeyboardShortcuts: () => void openSettingsWindow("shortcuts"),
+            saveActiveFile,
             spaces: useSpaces.getState().spaces,
             activeSpaceId,
             openSpacesOverview: () => setSwitcherOpen(true),
@@ -1092,6 +1102,7 @@ export default function App() {
       askFromSelection,
       activeSpaceId,
       handleNewSpace,
+      saveActiveFile,
     ],
   );
 
@@ -1287,6 +1298,8 @@ export default function App() {
                 activeTab?.kind === "terminal" && activeTab.private === true
               }
               compact={compact}
+              saveDirty={activeEditorDirty}
+              onSave={saveActiveFile}
             />
           )}
 
