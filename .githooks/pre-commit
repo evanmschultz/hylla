@@ -1,0 +1,32 @@
+#!/bin/sh
+# Refuses a non-merge commit on the default branch: work happens on a lane, and
+# main only ever receives merges. Enabled per clone by `cargo xtask install-hooks`.
+#
+# WHY this is a hook and not a convention: eight concurrent agents editing one
+# branch blocks every commit behind the slowest of them, hides each one's changes
+# inside the others', and leaves a failure tangled with four unrelated diffs.
+# A convention did not prevent that; the tree reached 86 modified files.
+#
+# A merge commit is how a lane lands, so it is allowed. `git commit --no-verify`
+# is git's own escape and stays the only one.
+set -eu
+
+branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo "")
+default=$(git config --get init.defaultBranch 2>/dev/null || echo "main")
+[ "$branch" = "$default" ] || exit 0
+
+# A merge in progress is a lane landing.
+git_dir=$(git rev-parse --git-dir)
+[ -f "$git_dir/MERGE_HEAD" ] && exit 0
+
+cat >&2 <<EOF
+DENIED: direct commit on $branch.
+
+Work on a lane, then merge it:
+  git worktree add ../lanes/<name> -b <name>
+  # ...commit there...
+  git merge <name>
+
+A merge commit on $branch is allowed; this one is not a merge.
+EOF
+exit 1
