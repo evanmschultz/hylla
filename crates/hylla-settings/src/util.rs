@@ -12,9 +12,13 @@ use crate::retry::query_cursor_with_lock_retry;
 /// Current UTC time formatted RFC 3339 — the on-disk form of every
 /// `updated_at`/`created_at` column. UTC-only keeps the text total-orderable.
 pub(crate) fn now_rfc3339() -> Result<String, SettingsError> {
-    OffsetDateTime::now_utc()
-        .format(&Rfc3339)
-        .map_err(SettingsError::time_format)
+    format_rfc3339(OffsetDateTime::now_utc())
+}
+
+/// RFC 3339 form of `at`, through the same formatter the write path uses so a
+/// stamp read back out of a row and one written into one cannot differ in shape.
+pub(crate) fn format_rfc3339(at: OffsetDateTime) -> Result<String, SettingsError> {
+    at.format(&Rfc3339).map_err(SettingsError::time_format)
 }
 
 /// Parses a stored RFC 3339 timestamp back to [`OffsetDateTime`].

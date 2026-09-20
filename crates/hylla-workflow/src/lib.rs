@@ -72,7 +72,7 @@ pub use def::{
 };
 pub use defaults::{
     SeedError, SeedReport, ShippedPrompt, seed_shipped_defaults, shipped_default_definitions,
-    shipped_prompts,
+    shipped_delivered_prompts, shipped_prompts, shipped_rendered_prompts,
 };
 pub use engine::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Engine,

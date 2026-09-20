@@ -57,6 +57,9 @@ hylla-ingest = { path = ".", features = ["test-doubles"] }
 hylla-llm = { path = "../hylla-llm", features = ["test-doubles"] }
 hylla-storage-libsql = { path = "../hylla-storage-libsql" }
 hylla-test-support = { path = "../hylla-test-support" }
+# Prompt coverage is graded against the SHIPPED registry itself, never a second
+# list of keys a test author maintains. Dev-dep only — ingest resolves no prompt.
+hylla-workflow = { path = "../hylla-workflow" }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
 

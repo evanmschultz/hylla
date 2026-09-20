@@ -26,10 +26,6 @@ use crate::provenance::Resolved;
 /// whose parser mints other raw kinds redeclares `prompts.node_types` in TOML
 /// and wins over this layer, kind by kind.
 ///
-/// The map is MANY-TO-ONE by design: a walked document root is the same
-/// semantic thing whether it arrived as a Markdown file (`doc.File`) or as a
-/// paged document (`doc.Doc`), so both declare the same semantic kind.
-///
 /// A book form takes its OWN `book.*` raw namespace rather than reusing a
 /// `doc.*` kind: one raw kind admits exactly one entry, so sharing a raw
 /// spelling would force books onto the paper semantic kind. The raw kinds are
@@ -41,39 +37,91 @@ use crate::provenance::Resolved;
 /// only prove a pair resolves to SOME registered key, never to the RIGHT one.
 ///
 /// One entry per namespace may spell its raw kind `<namespace>.*`, declaring a
-/// FALLBACK the reader consults only after the exact lookup misses. The `code.*`
-/// universe is the outline node-kind set of every grammar the parser ships,
-/// selected there by a predicate this crate cannot see, so it is OPEN and no
-/// enumeration can be total; a per-grammar kind list would also be the
-/// per-language duplication the enrichment eligibility policy already rejects.
-/// Totality is therefore a property of the fallback ARM, not of the list above
-/// it. A namespace declaring NO fallback keeps the loud refusal: `doc.*` and
-/// `book.*` are minted by our own builders and are closed sets, so an unexpected
-/// kind there is a defect to surface rather than a kind to absorb.
+/// FALLBACK the reader consults only after the exact lookup misses. It exists
+/// for the kinds the per-language unit declaration classes GRAPH-ONLY — an
+/// interstitial run, a `let`, a struct field — which are never summarized and so
+/// owe no template. That is why it requires none, and why requiring one of it
+/// would demand a prompt for a node no agent is ever offered. A namespace
+/// declaring NO fallback keeps the loud refusal: `doc.*` and `book.*` are minted
+/// by our own builders and are closed sets, so an unexpected kind there is a
+/// defect to surface rather than a kind to absorb.
 ///
-/// The fallback requires NO template. That is a real limit and not an oversight:
-/// the declaration becomes total while prompt coverage for the fallback semantic
-/// does not, so a kind reaching it has a declared home and still no registered
-/// body.
+/// A SUMMARIZED kind therefore needs its own exact entry, and the spelling that
+/// counts is the one the code builder mints — `code.<grammar node kind>`, which
+/// is the GRAMMAR's name (`function_item`, `method_elem`, `rule_set`), never a
+/// semantic one. The per-language entries below are the units and containers the
+/// shipped unit declaration names, kind for kind. Only `code.File` among the
+/// `code.<Capitalized>` entries is minted today; the rest sit above a file, where
+/// the emitter is still owed, and are declared ahead of it.
+///
+/// Several grammars spell one job differently and several spell different jobs
+/// alike, so the mapping is MANY-TO-ONE onto a language-neutral semantic set: a
+/// Rust `function_item`, a Go `function_declaration` and a JS `arrow_function`
+/// are one job. A UNIT and a CONTAINER are NOT: a unit embeds its own content and
+/// its summary describes that content, while a container embeds only a summary
+/// that synthesizes its members, so they take separate semantic kinds and
+/// separate bodies rather than one body reused.
+///
+/// `doc.File`/`doc.Section` are the markdown spine — the runner builds them for
+/// `Lang::Markdown` alone — so they take markdown's own kinds. The paged spine
+/// (`doc.Doc`/`doc.Page`/`doc.Chunk`) is what a paper ingests as.
 pub const PROMPT_TAXONOMY_DEFAULTS_TOML: &str = r#"
 [prompts]
 node_types = [
-  { raw = "code.Function", semantic = "function", required = [{ action = "summarize", key = "code.function" }] },
-  { raw = "code.Method", semantic = "method", required = [{ action = "summarize", key = "code.method" }] },
-  { raw = "code.Struct", semantic = "struct_or_class", required = [{ action = "summarize", key = "code.struct_or_class" }] },
-  { raw = "code.Trait", semantic = "trait_or_interface", required = [{ action = "summarize", key = "code.trait_or_interface" }] },
-  { raw = "code.Module", semantic = "module", required = [{ action = "summarize", key = "code.module" }] },
   { raw = "code.File", semantic = "file", required = [{ action = "summarize", key = "code.file" }] },
-  { raw = "code.Const", semantic = "const_or_static", required = [{ action = "summarize", key = "code.const_or_static" }] },
-  { raw = "code.Macro", semantic = "macro", required = [{ action = "summarize", key = "code.macro" }] },
-  { raw = "code.Test", semantic = "test", required = [{ action = "summarize", key = "code.test" }] },
-  { raw = "code.ConfigBlock", semantic = "config_block", required = [{ action = "summarize", key = "code.config_block" }] },
   { raw = "code.Package", semantic = "package", required = [{ action = "summarize", key = "code.package" }] },
   { raw = "code.Project", semantic = "project", required = [{ action = "summarize", key = "code.project" }] },
+  { raw = "code.Test", semantic = "test", required = [{ action = "summarize", key = "code.test" }] },
+
+  { raw = "code.const_item", semantic = "const_or_static", required = [{ action = "summarize", key = "code.const_or_static" }] },
+  { raw = "code.static_item", semantic = "const_or_static", required = [{ action = "summarize", key = "code.const_or_static" }] },
+  { raw = "code.enum_item", semantic = "enumeration", required = [{ action = "summarize", key = "code.enumeration" }] },
+  { raw = "code.function_item", semantic = "function", required = [{ action = "summarize", key = "code.function" }] },
+  { raw = "code.function_signature_item", semantic = "signature", required = [{ action = "summarize", key = "code.signature" }] },
+  { raw = "code.macro_definition", semantic = "macro", required = [{ action = "summarize", key = "code.macro" }] },
+  { raw = "code.struct_item", semantic = "struct_or_class", required = [{ action = "summarize", key = "code.struct_or_class" }] },
+  { raw = "code.union_item", semantic = "struct_or_class", required = [{ action = "summarize", key = "code.struct_or_class" }] },
+  { raw = "code.type_item", semantic = "type_alias", required = [{ action = "summarize", key = "code.type_alias" }] },
+  { raw = "code.foreign_mod_item", semantic = "foreign_block", required = [{ action = "summarize", key = "code.foreign_block" }] },
+  { raw = "code.impl_item", semantic = "impl_block", required = [{ action = "summarize", key = "code.impl_block" }] },
+  { raw = "code.mod_item", semantic = "module", required = [{ action = "summarize", key = "code.module" }] },
+  { raw = "code.trait_item", semantic = "trait_or_interface", required = [{ action = "summarize", key = "code.trait_or_interface" }] },
+
+  { raw = "code.function_declaration", semantic = "function", required = [{ action = "summarize", key = "code.function" }] },
+  { raw = "code.method_declaration", semantic = "method", required = [{ action = "summarize", key = "code.method" }] },
+  { raw = "code.method_elem", semantic = "signature", required = [{ action = "summarize", key = "code.signature" }] },
+  { raw = "code.type_declaration", semantic = "type_declaration", required = [{ action = "summarize", key = "code.type_declaration" }] },
+
+  { raw = "code.arrow_function", semantic = "function", required = [{ action = "summarize", key = "code.function" }] },
+  { raw = "code.function_expression", semantic = "function", required = [{ action = "summarize", key = "code.function" }] },
+  { raw = "code.generator_function", semantic = "generator", required = [{ action = "summarize", key = "code.generator" }] },
+  { raw = "code.generator_function_declaration", semantic = "generator", required = [{ action = "summarize", key = "code.generator" }] },
+  { raw = "code.method_definition", semantic = "method", required = [{ action = "summarize", key = "code.method" }] },
+  { raw = "code.class_static_block", semantic = "static_init", required = [{ action = "summarize", key = "code.static_init" }] },
+  { raw = "code.abstract_method_signature", semantic = "signature", required = [{ action = "summarize", key = "code.signature" }] },
+  { raw = "code.construct_signature", semantic = "signature", required = [{ action = "summarize", key = "code.signature" }] },
+  { raw = "code.function_signature", semantic = "signature", required = [{ action = "summarize", key = "code.signature" }] },
+  { raw = "code.method_signature", semantic = "signature", required = [{ action = "summarize", key = "code.signature" }] },
+  { raw = "code.enum_declaration", semantic = "enumeration", required = [{ action = "summarize", key = "code.enumeration" }] },
+  { raw = "code.type_alias_declaration", semantic = "type_alias", required = [{ action = "summarize", key = "code.type_alias" }] },
+  { raw = "code.class", semantic = "class", required = [{ action = "summarize", key = "code.class" }] },
+  { raw = "code.class_declaration", semantic = "class", required = [{ action = "summarize", key = "code.class" }] },
+  { raw = "code.abstract_class_declaration", semantic = "class", required = [{ action = "summarize", key = "code.class" }] },
+  { raw = "code.interface_declaration", semantic = "trait_or_interface", required = [{ action = "summarize", key = "code.trait_or_interface" }] },
+  { raw = "code.internal_module", semantic = "module", required = [{ action = "summarize", key = "code.module" }] },
+  { raw = "code.module", semantic = "module", required = [{ action = "summarize", key = "code.module" }] },
+
+  { raw = "code.function_definition", semantic = "function", required = [{ action = "summarize", key = "code.function" }] },
+  { raw = "code.class_definition", semantic = "class", required = [{ action = "summarize", key = "code.class" }] },
+
+  { raw = "code.rule_set", semantic = "style_rule", required = [{ action = "summarize", key = "code.style_rule" }] },
+  { raw = "code.table", semantic = "config_block", required = [{ action = "summarize", key = "code.config_block" }] },
+
   { raw = "code.*", semantic = "code_block", required = [] },
-  { raw = "doc.File", semantic = "paper", required = [{ action = "summarize", key = "paper.paper" }] },
+
+  { raw = "doc.File", semantic = "markdown_document", required = [{ action = "summarize", key = "markdown.document" }] },
+  { raw = "doc.Section", semantic = "markdown_section", required = [{ action = "summarize", key = "markdown.section" }] },
   { raw = "doc.Chunk", semantic = "paper_chunk", required = [{ action = "summarize", key = "paper.chunk" }] },
-  { raw = "doc.Section", semantic = "paper_section", required = [{ action = "summarize", key = "paper.section" }] },
   { raw = "doc.Page", semantic = "paper_page", required = [{ action = "summarize", key = "paper.page" }] },
   { raw = "doc.Doc", semantic = "paper", required = [{ action = "summarize", key = "paper.paper" }] },
   { raw = "book.Doc", semantic = "book", required = [{ action = "summarize", key = "book.book" }] },
@@ -272,7 +320,7 @@ mod tests {
 
     use camino::Utf8PathBuf;
 
-    const RAW: &str = "code.Function";
+    const RAW: &str = "code.function_item";
 
     fn node_type(semantic: &str, action: &str, key: &str) -> NodeType {
         NodeType {
@@ -295,7 +343,7 @@ mod tests {
         (dir, path, cascade)
     }
 
-    const OTHER_KIND_ONLY: &str = "[prompts]\nnode_types = [{ raw = \"code.Method\", \
+    const OTHER_KIND_ONLY: &str = "[prompts]\nnode_types = [{ raw = \"code.method_definition\", \
          semantic = \"method\", required = [{ action = \"summarize\", key = \"code.method\" }] }]\n";
 
     /// A cascade carrying ONLY the shipped defaults, so what resolves is what
@@ -306,11 +354,12 @@ mod tests {
         cascade
     }
 
-    /// ENUMERATES, and says so. The universal counterpart — that the declared
-    /// key set equals the prompt registry's key set — cannot be written in this
-    /// crate at all: it has zero `hylla-*` dependencies and therefore cannot
-    /// name `PromptKind`. A presence check over the container and book kinds is
-    /// what is honestly available here; the ranging property lives one crate up.
+    /// ENUMERATES, and says so. The universal counterpart — that every declared
+    /// key reaches a seeded body — cannot be written in this crate at all: it
+    /// has zero `hylla-*` dependencies and so cannot reach the declared registry
+    /// those bodies live in. A presence check over the container and book kinds
+    /// is what is honestly available here; the ranging property lives where the
+    /// registry does, over a seeded `settings.db`.
     #[test]
     fn prompts_taxonomy_declares_the_code_container_and_book_raw_kinds() {
         let cascade = defaults_cascade();
@@ -481,7 +530,7 @@ mod tests {
     #[test]
     fn prompts_taxonomy_declaration_layer_shadows_the_builtin_and_reports_the_file() {
         let (_dir, path, cascade) = file_cascade(
-            "[prompts]\nnode_types = [{ raw = \"code.Function\", semantic = \"file-fn\", \
+            "[prompts]\nnode_types = [{ raw = \"code.function_item\", semantic = \"file-fn\", \
              required = [{ action = \"summarize\", key = \"code.function\" }] }]\n",
         );
 
@@ -494,7 +543,7 @@ mod tests {
     #[test]
     fn prompts_taxonomy_settings_map_shadows_every_lower_layer() {
         let (_dir, _path, cascade) = file_cascade(
-            "[prompts]\nnode_types = [{ raw = \"code.Function\", semantic = \"file-fn\", \
+            "[prompts]\nnode_types = [{ raw = \"code.function_item\", semantic = \"file-fn\", \
              required = [{ action = \"summarize\", key = \"code.function\" }] }]\n",
         );
         let settings = BTreeMap::from([(
@@ -507,7 +556,7 @@ mod tests {
         assert_eq!(got.value.semantic, "stored-fn");
         assert_eq!(
             got.provenance,
-            Provenance::Settings("prompts.node_types.code.Function".to_owned())
+            Provenance::Settings("prompts.node_types.code.function_item".to_owned())
         );
     }
 
@@ -521,7 +570,7 @@ mod tests {
     /// same defect as wrong bytes.
     fn assert_override_of_one_kind_isolates_every_other(overridden: &str) {
         let builtin = builtin_node_types().expect("the shipped declaration parses");
-        let redeclared = "code.Method";
+        let redeclared = "code.method_definition";
         assert_ne!(
             overridden, redeclared,
             "the two override subjects must be distinct kinds"
@@ -531,7 +580,7 @@ mod tests {
             "{overridden} is not a shipped kind, so overriding it proves nothing"
         );
         let (_dir, path, cascade) = file_cascade(
-            "[prompts]\nnode_types = [{ raw = \"code.Method\", semantic = \"file-method\", \
+            "[prompts]\nnode_types = [{ raw = \"code.method_definition\", semantic = \"file-method\", \
              required = [{ action = \"summarize\", key = \"code.method\" }] }]\n",
         );
         let stored = node_type("stored-kind", "summarize", "code.function");
@@ -704,11 +753,11 @@ mod tests {
     #[test]
     fn prompts_taxonomy_required_entry_carries_the_expected_key_off_the_resolved_value() {
         let (_dir, _path, accept) = file_cascade(
-            "[prompts]\nnode_types = [{ raw = \"code.Function\", semantic = \"function\", \
+            "[prompts]\nnode_types = [{ raw = \"code.function_item\", semantic = \"function\", \
              required = [{ action = \"summarize\", key = \"code.function\" }] }]\n",
         );
         let (_dir2, _path2, control) = file_cascade(
-            "[prompts]\nnode_types = [{ raw = \"code.Function\", semantic = \"function\", \
+            "[prompts]\nnode_types = [{ raw = \"code.function_item\", semantic = \"function\", \
              required = [{ action = \"summarize\", key = \"code.module\" }] }]\n",
         );
 
@@ -729,7 +778,7 @@ mod tests {
     #[test]
     fn prompts_taxonomy_required_entry_without_an_expected_key_fails_loud_naming_the_pair() {
         let (_dir, _path, cascade) = file_cascade(
-            "[prompts]\nnode_types = [{ raw = \"code.Function\", semantic = \"function\", \
+            "[prompts]\nnode_types = [{ raw = \"code.function_item\", semantic = \"function\", \
              required = [{ action = \"summarize\" }] }]\n",
         );
 
@@ -750,8 +799,8 @@ mod tests {
     fn prompts_taxonomy_duplicate_raw_kind_is_refused_rather_than_silently_shadowed() {
         let (_dir, _path, cascade) = file_cascade(
             "[prompts]\nnode_types = [\
-             { raw = \"code.Function\", semantic = \"one\" }, \
-             { raw = \"code.Function\", semantic = \"two\" }]\n",
+             { raw = \"code.function_item\", semantic = \"one\" }, \
+             { raw = \"code.function_item\", semantic = \"two\" }]\n",
         );
 
         let err = resolve_node_type(RAW, &cascade, &BTreeMap::new())

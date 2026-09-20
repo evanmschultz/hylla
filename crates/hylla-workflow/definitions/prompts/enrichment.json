@@ -1,0 +1,224 @@
+[
+  {
+    "group": "default",
+    "node_type": "code.function",
+    "action": "summarize",
+    "template": "summarize this function — state what it computes, its inputs/outputs, and any side effects, grounded in the fenced body and its child summaries"
+  },
+  {
+    "group": "default",
+    "node_type": "code.method",
+    "action": "summarize",
+    "template": "summarize this method — state its effect on the receiver's state, its inputs/outputs, and side effects, grounded in the fenced body and child summaries"
+  },
+  {
+    "group": "default",
+    "node_type": "code.struct_or_class",
+    "action": "summarize",
+    "template": "summarize this type — state what it models, its key fields, and the invariants it maintains, grounded in the fenced definition and member summaries"
+  },
+  {
+    "group": "default",
+    "node_type": "code.trait_or_interface",
+    "action": "summarize",
+    "template": "summarize this trait/interface — state the behavioral contract it defines and what an implementer must provide, grounded in the fenced declaration and member summaries"
+  },
+  {
+    "group": "default",
+    "node_type": "code.module",
+    "action": "summarize",
+    "template": "summarize this module — state its responsibility and how its exported items fit together, grounded in the fenced contents and child summaries"
+  },
+  {
+    "group": "default",
+    "node_type": "code.file",
+    "action": "summarize",
+    "template": "summarize this file — state its overall purpose and the roles of its top-level items, grounded in the fenced contents and child summaries"
+  },
+  {
+    "group": "default",
+    "node_type": "code.package",
+    "action": "summarize",
+    "template": "summarize this package — state what it publishes to dependants, the capability it packages, and the dependencies it pulls in, grounded in the fenced manifest and its module summaries"
+  },
+  {
+    "group": "default",
+    "node_type": "code.project",
+    "action": "summarize",
+    "template": "summarize this project — state the problem it solves, how its packages divide the work, and the boundaries between them, grounded in the fenced root content and its package summaries"
+  },
+  {
+    "group": "default",
+    "node_type": "code.const_or_static",
+    "action": "summarize",
+    "template": "summarize this constant/static — state the value's meaning, unit, and where it is used, grounded in the fenced definition"
+  },
+  {
+    "group": "default",
+    "node_type": "code.macro",
+    "action": "summarize",
+    "template": "summarize this macro — state what it expands to and its intended call-site effect, grounded in the fenced definition"
+  },
+  {
+    "group": "default",
+    "node_type": "code.test",
+    "action": "summarize",
+    "template": "summarize this test — state the behavior under test and the property it asserts, grounded in the fenced body"
+  },
+  {
+    "group": "default",
+    "node_type": "code.config_block",
+    "action": "summarize",
+    "template": "summarize this config block — state what it configures and the effect of its settings, grounded in the fenced content"
+  },
+  {
+    "group": "default",
+    "node_type": "code.generator",
+    "action": "summarize",
+    "template": "summarize this generator — state what it yields, in what order, what drives each resumption, and when it finishes, grounded in the fenced body and its child summaries"
+  },
+  {
+    "group": "default",
+    "node_type": "code.signature",
+    "action": "summarize",
+    "template": "summarize this declaration — it carries no body, so state the contract it obliges an implementer to meet: its parameters, its result, and what a caller may assume, grounded in the fenced signature"
+  },
+  {
+    "group": "default",
+    "node_type": "code.enumeration",
+    "action": "summarize",
+    "template": "summarize this enumeration — state what its variants distinguish between, what each one carries, and which case is the ordinary one, grounded in the fenced definition"
+  },
+  {
+    "group": "default",
+    "node_type": "code.type_alias",
+    "action": "summarize",
+    "template": "summarize this type alias — state the underlying type and why the alias exists rather than the type it names, grounded in the fenced definition"
+  },
+  {
+    "group": "default",
+    "node_type": "code.type_declaration",
+    "action": "summarize",
+    "template": "summarize this named type — state which form it takes, what it models, and the fields or contract it exposes, grounded in the fenced declaration"
+  },
+  {
+    "group": "default",
+    "node_type": "code.static_init",
+    "action": "summarize",
+    "template": "summarize this static initializer — state the class-level state it sets up, what must already hold when it runs, and what depends on it afterwards, grounded in the fenced body"
+  },
+  {
+    "group": "default",
+    "node_type": "code.style_rule",
+    "action": "summarize",
+    "template": "summarize this style rule — state which elements its selector matches and what visual change its declarations make, grounded in the fenced rule"
+  },
+  {
+    "group": "default",
+    "node_type": "code.class",
+    "action": "summarize",
+    "template": "summarize this class from its members' summaries — state what it models, how its members divide the responsibility, and the invariants it holds across them. Its own body is not the subject: do not restate individual members"
+  },
+  {
+    "group": "default",
+    "node_type": "code.impl_block",
+    "action": "summarize",
+    "template": "summarize this implementation block from its methods' summaries — state which type gains which behavior here and what this block adds beyond the contract it satisfies. Do not restate individual methods"
+  },
+  {
+    "group": "default",
+    "node_type": "code.foreign_block",
+    "action": "summarize",
+    "template": "summarize this foreign block from its declarations' summaries — state which external library they bind to, the calling convention they assume, and what a caller must uphold for the calls to be sound"
+  },
+  {
+    "group": "default",
+    "node_type": "markdown.document",
+    "action": "summarize",
+    "template": "summarize this markdown document — state what it is for, who it is written for, and what its sections cover, grounded in the fenced prose and its section summaries. Plain prose, never a list of headings"
+  },
+  {
+    "group": "default",
+    "node_type": "markdown.section",
+    "action": "summarize",
+    "template": "summarize this section — state the point it makes and what a reader takes away, grounded in the fenced prose and its subsection summaries. Describe the content, never the formatting"
+  },
+  {
+    "group": "default",
+    "node_type": "paper.chunk",
+    "action": "summarize",
+    "template": "summarize this paper chunk — capture its single main point in dense prose, grounded only in the fenced text"
+  },
+  {
+    "group": "default",
+    "node_type": "paper.section",
+    "action": "summarize",
+    "template": "summarize this paper section — state its claim and how its chunks build it, grounded in the fenced text and child-chunk summaries"
+  },
+  {
+    "group": "default",
+    "node_type": "paper.page",
+    "action": "summarize",
+    "template": "summarize this page — state the material it covers, grounded in the fenced page text and any child summaries"
+  },
+  {
+    "group": "default",
+    "node_type": "paper.paper",
+    "action": "summarize",
+    "template": "summarize this paper — state its thesis, method, and result, grounded in the fenced abstract and section summaries"
+  },
+  {
+    "group": "default",
+    "node_type": "book.chunk",
+    "action": "summarize",
+    "template": "summarize this book passage — capture the single point it makes and how it moves the surrounding argument or narrative along, grounded only in the fenced text"
+  },
+  {
+    "group": "default",
+    "node_type": "book.section",
+    "action": "summarize",
+    "template": "summarize this book section — state what it establishes and how its passages build toward the chapter's purpose, grounded in the fenced text and child-passage summaries"
+  },
+  {
+    "group": "default",
+    "node_type": "book.page",
+    "action": "summarize",
+    "template": "summarize this book page — state the material it covers and where it sits in the running argument or narrative, grounded in the fenced page text and any child summaries"
+  },
+  {
+    "group": "default",
+    "node_type": "book.chapter",
+    "action": "summarize",
+    "template": "summarize this chapter — state what it sets out to do, the ground it covers, and what the reader is left holding at its end, grounded in the fenced text and section summaries"
+  },
+  {
+    "group": "default",
+    "node_type": "book.book",
+    "action": "summarize",
+    "template": "summarize this book — state its subject, how it is organized, the through-line connecting its chapters, and who it is written for, grounded in the chapter summaries"
+  },
+  {
+    "group": "default",
+    "node_type": "concept",
+    "action": "extract",
+    "template": "extract the distinct concepts present in the fenced summary — for each, emit a stable slug and a one-line grounded gloss; invent nothing not supported by the text"
+  },
+  {
+    "group": "default",
+    "node_type": "concept",
+    "action": "refine",
+    "template": "refine the fenced concept set — propose merges of duplicates, splits of conflated concepts, and repoints of mislabeled ones, each justified from the grounded summaries"
+  },
+  {
+    "group": "default",
+    "node_type": "concept",
+    "action": "cross_judge",
+    "template": "assess whether the fenced concepts from different artifacts describe the same underlying idea, reasoning only from their grounded summaries"
+  },
+  {
+    "group": "default",
+    "node_type": "concept",
+    "action": "embed_input",
+    "template": "produce the embedding input for this concept — restate its grounded summary as a single dense descriptor for vector similarity; add no framing text"
+  }
+]

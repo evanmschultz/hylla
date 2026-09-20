@@ -25,3 +25,8 @@ schemars.workspace = true
 pretty_assertions = { workspace = true }
 camino = { workspace = true }
 tempfile = { workspace = true }
+# The shipped rendered bodies are graded by the render path's OWN enclosure
+# decision, never a second copy of the rule. Dev-dep only: seeding writes bytes
+# and never renders, so a production edge would buy nothing. Acyclic —
+# hylla-llm carries no hylla-workflow edge.
+hylla-llm = { path = "../hylla-llm" }

@@ -28,8 +28,6 @@ pub use fallback::{
 pub use fence::{HYLLA_DATA_CLOSE, HYLLA_DATA_OPEN, fence_untrusted};
 pub use guard::{EmbedOutcome, GuardConfig, guard_embed};
 pub use openai_compat::OpenAiCompat;
-pub use prompts::{
-    CodeBlockKind, ConceptPhase, PaperLevel, PromptError, PromptKind, Template, lookup,
-};
+pub use prompts::{PromptError, Template};
 pub use token_counter::{CL100K_BASE, TokenCounter};
 pub use traits::{AnalogyJudge, ChatModel, ConceptCard, Embedder, LlmError, Verdict};

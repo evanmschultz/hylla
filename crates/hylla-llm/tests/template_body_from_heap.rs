@@ -3,7 +3,7 @@
 //! `Template` from outside `hylla-llm`, and only an out-of-crate construction
 //! proves the public type admits it.
 
-use hylla_llm::prompts::{PromptKind, Template, lookup};
+use hylla_llm::prompts::Template;
 
 /// Stands in for a settings.db read: the body exists only at runtime, so a
 /// `&'static str` field cannot name it.
@@ -25,7 +25,7 @@ fn a_heap_body_renders() {
     let stored = body_from_storage();
     let template = Template {
         body: stored.into(),
-        prompt_version: "v9.9.9-stored",
+        prompt_version: "declared@1970-01-01T00:00:00Z".into(),
     };
 
     let rendered = template.render("corpus bytes");
@@ -44,30 +44,21 @@ fn a_heap_body_renders() {
     );
 }
 
-/// The discriminator the guard below rests on, named so a control can fire it.
-fn body_is_borrowed(template: &Template) -> bool {
-    matches!(template.body, std::borrow::Cow::Borrowed(_))
-}
-
-/// The shipped defaults must NOT become allocations to buy the owned path.
+/// A version tag that exists only at runtime is representable too. A declared
+/// row has no literal version to carry, so a `&'static str` field here would
+/// force every stored body onto one compiled tag and make the tag stop tracking
+/// the body it names.
 #[test]
-fn shipped_defaults_stay_borrowed() {
-    // Control first: a heap body must read as NOT borrowed, or the guard below
-    // is true of everything and proves nothing.
-    let owned = Template {
+fn a_heap_version_tag_is_representable() {
+    let stored_version = format!("declared@{}", "2026-01-02T03:04:05Z");
+    let template = Template {
         body: body_from_storage().into(),
-        prompt_version: "v0.0.0-control",
+        prompt_version: stored_version.clone().into(),
     };
-    assert!(
-        !body_is_borrowed(&owned),
-        "instrument cannot see an owned body — the guard is vacuous"
-    );
 
-    for kind in PromptKind::all() {
-        let template = lookup(kind).expect("shipped default registered");
-        assert!(
-            body_is_borrowed(&template),
-            "{kind:?} must keep the compiled body on the borrowed path"
-        );
-    }
+    assert_eq!(template.prompt_version, stored_version);
+    assert!(
+        matches!(template.prompt_version, std::borrow::Cow::Owned(_)),
+        "a runtime tag must survive as owned bytes"
+    );
 }

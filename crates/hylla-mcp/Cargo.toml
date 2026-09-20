@@ -51,6 +51,10 @@ tracing = { workspace = true }
 # is needed — a shipped binary never sees this edge.
 hylla-llm = { path = "../hylla-llm", features = ["test-doubles"] }
 hylla-test-support = { path = "../hylla-test-support" }
+# A prompt test renders the body a fresh install HAS, seeded through the
+# production pass, never one the test wrote for itself. Dev-dep only; acyclic —
+# hylla-workflow carries no hylla-mcp edge.
+hylla-workflow = { path = "../hylla-workflow" }
 tempfile = { workspace = true }
 toml = { workspace = true }
 insta = { workspace = true }

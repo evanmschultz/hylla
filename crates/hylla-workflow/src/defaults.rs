@@ -21,8 +21,23 @@ const SHIPPED_DEFINITIONS: [&str; 1] = [include_str!(
     "../definitions/workflows/plan-build-review.json"
 )];
 
-/// Our shipped prompt templates.
-const SHIPPED_PROMPTS: &str = include_str!("../definitions/prompts/workflow.json");
+/// Prompt bodies DELIVERED VERBATIM as a spawned agent's task text.
+///
+/// They carry no content slot: the harness composes the fence AFTER the task
+/// text, around the upstream data, so a slot here would ship an uninterpolated
+/// token to the model and place nothing in it.
+const SHIPPED_DELIVERED_PROMPTS: [&str; 2] = [
+    include_str!("../definitions/prompts/workflow.json"),
+    include_str!("../definitions/prompts/enrichment.json"),
+];
+
+/// Prompt bodies INTERPOLATED before they reach a model, through the
+/// `hylla-llm` render path.
+///
+/// Each carries its own fence and exactly one content slot, because the
+/// interpolation happens inside the body rather than around it — which is also
+/// why the fence is visible to whoever edits the row.
+const SHIPPED_RENDERED_PROMPTS: [&str; 1] = [include_str!("../definitions/prompts/rendered.json")];
 
 /// One shipped prompt template row.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -133,19 +148,54 @@ pub fn shipped_default_definitions() -> Result<Vec<WorkflowDefinition>, SeedErro
         .collect()
 }
 
-/// Parses every shipped prompt template.
+/// Parses the prompt templates delivered verbatim as an agent's task text.
+///
+/// # Errors
+/// [`SeedError::Json`] or [`SeedError::DuplicatePrompt`].
+pub fn shipped_delivered_prompts() -> Result<Vec<ShippedPrompt>, SeedError> {
+    parse_prompt_assets(&SHIPPED_DELIVERED_PROMPTS)
+}
+
+/// Parses the prompt templates interpolated through the render path.
+///
+/// # Errors
+/// [`SeedError::Json`] or [`SeedError::DuplicatePrompt`].
+pub fn shipped_rendered_prompts() -> Result<Vec<ShippedPrompt>, SeedError> {
+    parse_prompt_assets(&SHIPPED_RENDERED_PROMPTS)
+}
+
+/// Parses every shipped prompt template, of either delivery shape.
 ///
 /// # Errors
 /// [`SeedError::Json`] or [`SeedError::DuplicatePrompt`].
 pub fn shipped_prompts() -> Result<Vec<ShippedPrompt>, SeedError> {
-    let prompts: Vec<ShippedPrompt> = serde_json::from_str(SHIPPED_PROMPTS)?;
+    let mut prompts = shipped_delivered_prompts()?;
+    prompts.extend(shipped_rendered_prompts()?);
+    reject_duplicate_keys(&prompts)?;
+    Ok(prompts)
+}
+
+/// Parses `assets` into one key-unique list. The uniqueness check spans the
+/// whole set rather than each asset, so splitting a row out into a second file
+/// cannot resurrect the key the first one already claims.
+fn parse_prompt_assets(assets: &[&str]) -> Result<Vec<ShippedPrompt>, SeedError> {
+    let mut prompts = Vec::new();
+    for src in assets {
+        let parsed: Vec<ShippedPrompt> = serde_json::from_str(src)?;
+        prompts.extend(parsed);
+    }
+    reject_duplicate_keys(&prompts)?;
+    Ok(prompts)
+}
+
+fn reject_duplicate_keys(prompts: &[ShippedPrompt]) -> Result<(), SeedError> {
     let mut seen = BTreeSet::new();
-    for p in &prompts {
+    for p in prompts {
         if !seen.insert(p.key()) {
             return Err(SeedError::DuplicatePrompt(p.key()));
         }
     }
-    Ok(prompts)
+    Ok(())
 }
 
 /// Seeds every shipped definition and prompt template into `db`, inserting only
@@ -238,17 +288,64 @@ fn prompt_keys(graph: &Graph, out: &mut BTreeSet<PromptKey>) {
 mod tests {
     use super::*;
 
-    /// No shipped body carries an interpolation slot: a workflow step's task
+    /// No DELIVERED body carries an interpolation slot: a spawned step's task
     /// text is trusted as written, and the spawn path fences every upstream
     /// input after it. A slot here would place untrusted bytes outside that
     /// fence.
     #[test]
-    fn shipped_bodies_interpolate_nothing() {
-        for p in shipped_prompts().expect("prompts") {
+    fn delivered_bodies_interpolate_nothing() {
+        let delivered = shipped_delivered_prompts().expect("prompts");
+        assert!(!delivered.is_empty(), "nothing was inspected");
+        for p in delivered {
             for token in ["⟦HYLLA_CONTENT⟧", "⟪HYLLA_DATA⟫", "⟪/HYLLA_DATA⟫"] {
                 assert!(!p.template.contains(token), "{:?} carries {token}", p.key());
             }
         }
+    }
+
+    /// Every RENDERED body passes the canonical enclosure check, so a shipped
+    /// row cannot be one the render path would refuse at the moment a model is
+    /// waiting on it. Graded through `hylla-llm`'s own decision rather than a
+    /// second copy of the rule.
+    #[test]
+    fn rendered_bodies_pass_the_canonical_enclosure_check() {
+        let rendered = shipped_rendered_prompts().expect("prompts");
+        assert!(!rendered.is_empty(), "nothing was inspected");
+        for p in &rendered {
+            let out = hylla_llm::prompts::render::checked_render(&p.template, "UNTRUSTED-PAYLOAD")
+                .unwrap_or_else(|e| panic!("{:?} would be refused at render: {e}", p.key()));
+            assert!(
+                out.contains("UNTRUSTED-PAYLOAD"),
+                "{:?} rendered without placing the content",
+                p.key()
+            );
+        }
+
+        // Positive control on the instrument: a body whose slot escapes the
+        // fence must be refused, or the loop above passes for every input.
+        assert!(
+            hylla_llm::prompts::render::checked_render("summarize ⟦HYLLA_CONTENT⟧", "x").is_err(),
+            "the enclosure check accepts an unfenced slot — the guard is vacuous"
+        );
+    }
+
+    /// The two shapes are DISJOINT: one key, one delivery contract. A row in
+    /// both sets would be fenced by whichever asset the seeding read last.
+    #[test]
+    fn a_key_belongs_to_exactly_one_delivery_shape() {
+        let delivered: BTreeSet<PromptKey> = shipped_delivered_prompts()
+            .expect("prompts")
+            .iter()
+            .map(ShippedPrompt::key)
+            .collect();
+        let rendered: BTreeSet<PromptKey> = shipped_rendered_prompts()
+            .expect("prompts")
+            .iter()
+            .map(ShippedPrompt::key)
+            .collect();
+        assert!(!delivered.is_empty() && !rendered.is_empty());
+        let both: Vec<&PromptKey> = delivered.intersection(&rendered).collect();
+        assert!(both.is_empty(), "claimed by both shapes: {both:?}");
     }
 
     /// The pre-write cross-check refuses a definition naming a prompt no

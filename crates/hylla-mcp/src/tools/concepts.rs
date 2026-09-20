@@ -90,6 +90,34 @@ pub(crate) enum ConceptToolError {
         /// The embedding algorithm id with no fallback policy.
         algo_id: String,
     },
+    /// A declared prompt body was asked for on a server with no `settings.db`
+    /// wired. Fail loud: Hylla ships no compiled body to fall back to (§1
+    /// HARDCODES-NOTHING), so there is nothing to render.
+    #[error(
+        "no settings.db is wired, so the declared prompt \
+         ({group:?}, {node_type:?}, {action:?}) cannot be resolved"
+    )]
+    DeclaredPromptStoreNotConfigured {
+        /// Group half of the key that could not be read.
+        group: String,
+        /// Node type half of the key that could not be read.
+        node_type: String,
+        /// Action half of the key that could not be read.
+        action: String,
+    },
+    /// A declared prompt group is not a usable group name.
+    #[error("prompt group {group:?} is not a usable name: {source}")]
+    DeclaredPromptGroup {
+        /// The rejected group.
+        group: String,
+        /// Why it was refused.
+        source: hylla_settings::ProfileNameError,
+    },
+    /// Reading a declared prompt row failed — including the fail-loud
+    /// `PromptNotFound`, which names the group, node type and action that
+    /// missed. Never substituted from another key (SPEC `INV-101`).
+    #[error(transparent)]
+    Settings(#[from] hylla_settings::SettingsError),
     /// `ArtifactRef::new` rejected an empty `artifact_id`/`branch`.
     #[error(transparent)]
     InvalidArtifactRef(#[from] hylla_model::ModelError),
@@ -470,6 +498,21 @@ pub struct ConceptCardParam {
     pub domain: String,
 }
 
+/// The full `prompt_templates` primary key, as declared on the wire.
+///
+/// All three halves, because the registry is keyed on all three (DL-253): a
+/// group alone selects a SET of bodies, and picking one out of that set would be
+/// Hylla choosing a prompt the caller did not name.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PromptKeyParam {
+    /// User-named prompt group. No compiled vocabulary.
+    pub group: String,
+    /// Node type half of the key.
+    pub node_type: String,
+    /// Action half of the key.
+    pub action: String,
+}
+
 /// Wire params for `hylla_link_corpus`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct LinkCorpusParams {
@@ -490,9 +533,15 @@ pub struct LinkCorpusParams {
     /// The chat model id backing the judge — also the per-model threshold
     /// lookup key.
     pub judge_model: String,
-    // NOTE: no `judge_prompt_version` param — the version travels WITH the
-    // template this tool hands the judge, so it cannot diverge from the body
-    // actually rendered (E1 F1).
+    /// The DECLARED `prompt_templates` key whose body the pairwise judge
+    /// renders. Required, with no compiled default: the body is the user's to
+    /// own, and a key this tool chose for them would be exactly the compiled
+    /// policy §1 forbids.
+    ///
+    /// The version travels WITH the resolved row, so it cannot diverge from the
+    /// body actually rendered — which is why there is no `judge_prompt_version`
+    /// param beside this one.
+    pub judge_prompt: PromptKeyParam,
     /// A [`hylla_config::ThresholdTable`] TOML fragment; must contain
     /// entries for both `embed_model` and `judge_model` (SPEC §1.1.25 — a
     /// missing entry is a loud error, never a fallback constant).
@@ -819,6 +868,36 @@ impl HyllaServer {
         })
     }
 
+    /// Lifts the DECLARED row `key` names into a renderable template.
+    ///
+    /// Every miss is loud and names the coordinate that missed: an unwired
+    /// store, an unusable group name, and an absent row are three different
+    /// fixes, and no arm substitutes a body from another key or another group.
+    pub(crate) async fn declared_template(
+        &self,
+        key: &PromptKeyParam,
+    ) -> Result<hylla_llm::Template, ConceptToolError> {
+        let db = self.settings.as_ref().ok_or_else(|| {
+            ConceptToolError::DeclaredPromptStoreNotConfigured {
+                group: key.group.clone(),
+                node_type: key.node_type.clone(),
+                action: key.action.clone(),
+            }
+        })?;
+        let group = hylla_settings::ProfileName::parse(&key.group).map_err(|source| {
+            ConceptToolError::DeclaredPromptGroup {
+                group: key.group.clone(),
+                source,
+            }
+        })?;
+        let row = db.prompt_get(&group, &key.node_type, &key.action).await?;
+        let prompt_version = row.version()?;
+        Ok(hylla_llm::Template {
+            body: row.template.into(),
+            prompt_version: prompt_version.into(),
+        })
+    }
+
     async fn run_link_corpus(
         &self,
         params: LinkCorpusParams,
@@ -881,11 +960,10 @@ impl HyllaServer {
             params.judge_provider,
             params.judge_model.clone(),
         )?;
-        // The body is resolved HERE, by the caller, not inside the judge: this
-        // is the seam a stored group-resolved template will land on (DL-297).
-        let judge_template =
-            hylla_llm::prompts::lookup(hylla_llm::prompts::PromptKind::AnalogyJudge)
-                .map_err(hylla_llm::LlmError::from)?;
+        // The body is resolved HERE, by the caller, not inside the judge: the
+        // judge reports the version of the template it was handed, so the two
+        // cannot diverge.
+        let judge_template = self.declared_template(&params.judge_prompt).await?;
         let judge =
             hylla_concept::analogy::ChatAnalogyJudge::new(chat, params.judge_model, judge_template);
         let thresholds = hylla_config::ThresholdTable::from_toml(&params.thresholds_toml)?;
@@ -1190,10 +1268,24 @@ mod tests {
         ArtifactRef::new("github.com/hylla-io/mcp-concepts-fixture", "main").unwrap()
     }
 
+    /// A settings store holding the SHIPPED rows, seeded through the production
+    /// pass — so a test that renders a prompt renders the body a fresh install
+    /// actually has, never one the test wrote for itself.
+    async fn seeded_settings() -> hylla_settings::SettingsDb {
+        let db = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings.db");
+        hylla_workflow::seed_shipped_defaults(&db)
+            .await
+            .expect("seed the shipped defaults");
+        db
+    }
+
     async fn server() -> HyllaServer {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_settings(seeded_settings().await)
     }
 
     /// One artifact-scoped node at committed band 1, optionally already enriched.
@@ -2655,11 +2747,132 @@ mod tests {
         assert_eq!(second.outcomes[0].slug, first.outcomes[0].slug);
     }
 
+    /// ORACLE: the pairwise judge's body is a DECLARED row. Editing it replaces
+    /// the prompt the judge would send, IN FULL.
+    ///
+    /// FULL EQUALITY, never containment: a substring check passes while a stale
+    /// body survives beside the new one — the exact state a second, compiled
+    /// registry produces.
+    #[tokio::test]
+    async fn editing_the_seeded_judge_body_replaces_the_rendered_prompt_in_full() {
+        let server = server().await;
+        let key = shipped_judge_key();
+        let group = hylla_settings::ProfileName::parse(&key.group).expect("group parses");
+
+        // PRECONDITION: seeding supplied the body, and resolution renders that
+        // body — so the post-edit assertion is evidence about the EDIT.
+        let seeded = server
+            .settings
+            .as_ref()
+            .expect("settings wired")
+            .prompt_get(&group, &key.node_type, &key.action)
+            .await
+            .expect("seeding supplies the judge body as a declared row");
+        let before = server
+            .declared_template(&key)
+            .await
+            .expect("the seeded body resolves")
+            .render("CARD-PAYLOAD");
+        assert_eq!(
+            before,
+            hylla_llm::fence::render_body(&seeded.template, "CARD-PAYLOAD"),
+            "the rendered prompt must be the seeded body in full"
+        );
+
+        // The replacement, assembled from parts so it shares no expression with
+        // the expectation below.
+        let opening = "WHY THE FENCE: editor-facing, never rendered.";
+        let task = "Your task: say whether the two fenced concepts rhyme.";
+        let edited = format!(
+            "{opening}\n⟦HYLLA_CLAUSE⟧{task}\n⟪HYLLA_DATA⟫\n⟦HYLLA_CONTENT⟧\n⟪/HYLLA_DATA⟫"
+        );
+        server
+            .settings
+            .as_ref()
+            .expect("settings wired")
+            .prompt_upsert(&group, &key.node_type, &key.action, &edited)
+            .await
+            .expect("replace the seeded body");
+
+        let after = server
+            .declared_template(&key)
+            .await
+            .expect("the edited body resolves")
+            .render("CARD-PAYLOAD");
+        assert_eq!(
+            after,
+            "Your task: say whether the two fenced concepts rhyme.\n\
+             ⟪HYLLA_DATA⟫\n\
+             CARD-PAYLOAD\n\
+             ⟪/HYLLA_DATA⟫",
+            "the rendered prompt must be the edited body in full, not merely contain it"
+        );
+        assert_ne!(after, before, "a stale body must not survive the edit");
+    }
+
+    /// A declared key nobody filed a body under is a LOUD refusal naming the
+    /// coordinate that missed — never another key's body, and never a compiled
+    /// one (SPEC `INV-101`).
+    #[tokio::test]
+    async fn an_undeclared_judge_key_fails_loud_naming_the_coordinate() {
+        let server = server().await;
+        let err = server
+            .declared_template(&PromptKeyParam {
+                group: hylla_settings::DEFAULT_PROFILE.as_str().to_string(),
+                node_type: "concept".into(),
+                action: "an-action-nobody-declared".into(),
+            })
+            .await
+            .expect_err("an undeclared action must refuse");
+
+        match err {
+            ConceptToolError::Settings(hylla_settings::SettingsError::PromptNotFound {
+                prompt_group,
+                node_type,
+                action,
+            }) => {
+                assert_eq!(prompt_group.as_str(), "default");
+                assert_eq!(node_type, "concept");
+                assert_eq!(action, "an-action-nobody-declared");
+            }
+            other => panic!("expected PromptNotFound, got {other:?}"),
+        }
+    }
+
+    /// With no settings store wired there is no body at all, and Hylla ships
+    /// none to fall back to. The refusal names the coordinate so an operator
+    /// knows which declaration the server could not reach.
+    #[tokio::test]
+    async fn an_unwired_settings_store_refuses_rather_than_compiling_a_body_in() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let bare = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let err = bare
+            .declared_template(&shipped_judge_key())
+            .await
+            .expect_err("an unwired store must refuse");
+
+        match err {
+            ConceptToolError::DeclaredPromptStoreNotConfigured {
+                group,
+                node_type,
+                action,
+            } => {
+                assert_eq!(group, "default");
+                assert_eq!(node_type, "concept");
+                assert_eq!(action, "analogy_judge");
+            }
+            other => panic!("expected DeclaredPromptStoreNotConfigured, got {other:?}"),
+        }
+    }
+
     #[tokio::test]
     async fn hylla_link_corpus_rejects_a_zero_budget() {
         let server = server().await;
         let err = server
             .run_link_corpus(LinkCorpusParams {
+                judge_prompt: shipped_judge_key(),
                 concepts: Vec::new(),
                 embed_provider: "embed".into(),
                 embed_model: "embed-model".into(),
@@ -2765,6 +2978,7 @@ mod tests {
         let server = server().await;
         let err = server
             .run_link_corpus(LinkCorpusParams {
+                judge_prompt: shipped_judge_key(),
                 concepts: Vec::new(),
                 embed_provider: "embed".into(),
                 embed_model: "embed-model".into(),
@@ -2794,6 +3008,7 @@ mod tests {
         let server = server().await;
         let err = server
             .run_link_corpus(LinkCorpusParams {
+                judge_prompt: shipped_judge_key(),
                 concepts: Vec::new(),
                 embed_provider: "embed".into(),
                 embed_model: "embed-model".into(),
@@ -2821,6 +3036,7 @@ mod tests {
         let server = server().await;
         let err = server
             .run_link_corpus(LinkCorpusParams {
+                judge_prompt: shipped_judge_key(),
                 concepts: vec![
                     ConceptCardParam {
                         slug: "a".into(),
@@ -2866,6 +3082,7 @@ mod tests {
         let server = server().await;
         let err = server
             .run_link_corpus(LinkCorpusParams {
+                judge_prompt: shipped_judge_key(),
                 concepts: Vec::new(),
                 embed_provider: "embed".into(),
                 // Entry declares `text-embedding-3-small`; caller names another.
@@ -2903,6 +3120,7 @@ mod tests {
         let server = server().await;
         let err = server
             .run_link_corpus(LinkCorpusParams {
+                judge_prompt: shipped_judge_key(),
                 concepts: Vec::new(),
                 embed_provider: "embed".into(),
                 embed_model: "text-embedding-3-small".into(),
@@ -2937,6 +3155,7 @@ mod tests {
         let server = server().await;
         let out = server
             .run_link_corpus(LinkCorpusParams {
+                judge_prompt: shipped_judge_key(),
                 concepts: vec![
                     ConceptCardParam {
                         slug: "binary-search".into(),
@@ -3019,8 +3238,18 @@ mod tests {
     /// The bound each provider declares in the timeout tests.
     const DECLARED_MS: u64 = 300;
 
+    /// The key the shipped seeding files the rendered judge body under.
+    fn shipped_judge_key() -> PromptKeyParam {
+        PromptKeyParam {
+            group: hylla_settings::DEFAULT_PROFILE.as_str().to_string(),
+            node_type: "concept".into(),
+            action: "analogy_judge".into(),
+        }
+    }
+
     fn linkable_params(models_toml: String) -> LinkCorpusParams {
         LinkCorpusParams {
+            judge_prompt: shipped_judge_key(),
             concepts: two_linkable_concepts(),
             embed_provider: "embed".into(),
             embed_model: "text-embedding-3-small".into(),
