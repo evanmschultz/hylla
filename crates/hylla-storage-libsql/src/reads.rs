@@ -45,7 +45,21 @@ use crate::{LibsqlError, LibsqlStorage, scope_columns};
 const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
      CAST(kind AS BLOB) AS kind, CAST(name AS BLOB) AS name, \
      locator_json, version_start, version_end, enrichment_json, \
-     CAST(content AS BLOB) AS content, veracity, embedding_rejected";
+     CAST(content AS BLOB) AS content, veracity, embedding_rejected, external_calls_json";
+
+/// The stored form of a node's external calls: NULL for none, so a node
+/// without any reads the same as every row written before the column.
+///
+/// # Errors
+/// [`LibsqlError`] when the calls cannot serialize.
+pub(crate) fn external_calls_json(
+    calls: &[hylla_model::ExternalCall],
+) -> Result<Option<String>, LibsqlError> {
+    if calls.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::to_string(calls)?))
+}
 
 /// The id-only projection `node_ids` reads — named so the guard test can
 /// assert the select list rather than pattern-match a literal.
@@ -1011,6 +1025,7 @@ fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
     // `!= 0`, the round-trip counterpart to `apply_node`'s `i64::from(bool)`
     // write. NOT NULL DEFAULT 0 in the schema, so a legacy row reads `false`.
     let embedding_rejected: bool = row.get::<i64>(12)? != 0;
+    let external_calls_json: Option<String> = row.get(13)?;
 
     let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
     let id = parse_node_id(&node_id)?;
@@ -1032,6 +1047,10 @@ fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
             #[allow(clippy::cast_possible_truncation)]
             veracity: veracity.map(|v| v as f32),
             embedding_rejected,
+            external_calls: external_calls_json
+                .map(|json| serde_json::from_str(&json))
+                .transpose()?
+                .unwrap_or_default(),
         },
         version: SnapshotWindow {
             version_start: Snapshot::new(version_start),
@@ -1354,6 +1373,47 @@ mod tests {
         assert_eq!(got_rejected, rejected, "full node round-trips");
     }
 
+    /// A node's calls outside the graph round-trip through apply and read,
+    /// and a node with none reads back with none.
+    #[tokio::test]
+    async fn external_calls_round_trip_through_apply_and_read() {
+        let storage = store().await;
+        let artifact = artifact();
+        let plain = make_node(&artifact, "plain", 1);
+        let mut caller = make_node(&artifact, "caller", 1);
+        caller.core.external_calls = vec![
+            hylla_model::ExternalCall {
+                name: "len".into(),
+                detail: String::new(),
+                path: "/toolchain/core/src/str/mod.rs".into(),
+                line: 150,
+                character: 17,
+            },
+            hylla_model::ExternalCall {
+                name: "trim".into(),
+                detail: "pub fn trim(&self) -> &str".into(),
+                path: "/toolchain/core/src/str/mod.rs".into(),
+                line: 2105,
+                character: 11,
+            },
+        ];
+        apply(
+            &storage,
+            make_changeset(
+                Scope::Artifact(artifact.clone()),
+                vec![plain.clone(), caller.clone()],
+            ),
+        )
+        .await;
+        for node in [plain, caller] {
+            let got = storage
+                .get_node(&node.core.scope, &node.core.id)
+                .await
+                .expect("get_node");
+            assert_eq!(got, node);
+        }
+    }
+
     /// The acceptance test this unit exists for: a fixture well over 100
     /// nodes, drained by the UNLIMITED stream with no `first:100`-shaped cap
     /// anywhere — every row comes back.
@@ -1418,6 +1478,7 @@ mod tests {
                 content: None,
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,

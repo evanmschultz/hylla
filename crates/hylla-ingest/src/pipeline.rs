@@ -43,7 +43,9 @@ use tokio::task::JoinSet;
 use crate::Route;
 use crate::builder::code::DeclIndexRole;
 use crate::builder::registry::NodeLookup;
-use crate::builder::{CrossFileOutput, link_imports, link_references};
+use crate::builder::{
+    CrossFileOutput, LanguageContainers, build_containers, link_imports, link_references,
+};
 use crate::cancel::CancelToken;
 use crate::embedding::{
     ContentEmbeddingRuntime, EmbeddingCapability, EmbeddingLowerError, EmbeddingPlan,
@@ -51,8 +53,12 @@ use crate::embedding::{
     lower_content_outcomes, plan_content_embeddings, refuse_over_cap_preflight,
     resolve_embedding_inputs,
 };
+#[cfg(test)]
+use crate::lsp::calls::LSP_CALLS_PROVENANCE;
+use crate::lsp::calls::{self as lsp_calls, CallEdgeError};
 use crate::lsp::detect::{self as lsp_detect, LanguageServerMissing, LanguageServers};
-use crate::lsp::session::{LanguageServerSessionError, LspSessions};
+use crate::lsp::pool::{LspSessionPool, SessionKey, SessionLease, warn_close_failures};
+use crate::lsp::session::LanguageServerSessionError;
 use crate::parser::{FileFacts, FileLinkage, FileParser};
 use crate::report::{EmbeddingReceiptSeed, EmbeddingRunReportError, IngestReport, SkippedFile};
 use crate::resolve::{Project, ResolveError};
@@ -425,6 +431,10 @@ where
     /// writes nothing; every session started is closed.
     #[error(transparent)]
     LanguageServerSession(#[from] LanguageServerSessionError),
+    /// A ready server could not answer the call hierarchy of the declared
+    /// units, so the graph's `calls` edges cannot be built.
+    #[error("build `calls` edges from the language servers: {0}")]
+    CallEdges(#[from] CallEdgeError),
     /// A walked project-config file (`tsconfig.json`) that the XH2 cross-file
     /// resolver needs did not parse. Fail-loud (never a silent no-alias
     /// fallback): a silently-skipped alias map would fabricate `External`
@@ -569,11 +579,11 @@ where
     parser: Arc<FileParser>,
     content_embedding: Option<ContentEmbeddingRuntime>,
     language_servers: LanguageServers,
+    language_containers: LanguageContainers,
+    session_pool: Arc<LspSessionPool>,
     embedding_units: EmbeddingUnits,
     #[cfg(test)]
     stop_after_candidate_apply_once: AtomicBool,
-    #[cfg(test)]
-    observed_server_pids: std::sync::Mutex<Vec<u32>>,
 }
 
 impl<S, L, B> IngestPipeline<S, L, B>
@@ -606,12 +616,22 @@ where
             parser: Arc::new(FileParser::new()),
             content_embedding: None,
             language_servers: LanguageServers::default(),
+            language_containers: LanguageContainers::default(),
+            session_pool: LspSessionPool::new(),
             embedding_units: EmbeddingUnits::default(),
             #[cfg(test)]
             stop_after_candidate_apply_once: AtomicBool::new(false),
-            #[cfg(test)]
-            observed_server_pids: std::sync::Mutex::new(Vec::new()),
         }
+    }
+
+    /// The pool this pipeline's ingests lease language-server sessions from.
+    /// A host that shares one pool across the pipelines it builds keeps a
+    /// branch's servers warm between ingests; without this call the pool
+    /// lives as long as this pipeline.
+    #[must_use]
+    pub fn with_session_pool(mut self, pool: Arc<LspSessionPool>) -> Self {
+        self.session_pool = pool;
+        self
     }
 
     /// The caller's per-language unit declaration. With content embedding
@@ -630,6 +650,16 @@ where
     #[must_use]
     pub fn with_language_servers(mut self, servers: LanguageServers) -> Self {
         self.language_servers = servers;
+        self
+    }
+
+    /// The caller's per-language declaration of the container ABOVE the file —
+    /// a Go package is a directory. A language absent here forms no container
+    /// and its files hang from the artifact, which is an honest gap rather
+    /// than another language's grouping borrowed.
+    #[must_use]
+    pub fn with_language_containers(mut self, containers: LanguageContainers) -> Self {
+        self.language_containers = containers;
         self
     }
 
@@ -813,9 +843,9 @@ where
     /// so each caller spells out the whole knob set (adding one breaks every
     /// site loudly rather than silently defaulting).
     ///
-    /// Owns the ingest's language-server sessions: whatever the outcome, every
-    /// session opened is closed through its declared shutdown bounds before
-    /// this returns.
+    /// Holds the ingest's language-server lease: whatever the outcome, the
+    /// sessions go back to the pool under the declared policy before this
+    /// returns — a failed ingest does not make a ready server unfit.
     async fn ingest_inner(
         &self,
         repo: &Utf8Path,
@@ -826,22 +856,12 @@ where
     where
         S: 'static,
     {
-        let mut sessions = None;
+        let mut lease = None;
         let outcome = self
-            .ingest_in_sessions(repo, artifact, version, options, &mut sessions)
+            .ingest_in_sessions(repo, artifact, version, options, &mut lease)
             .await;
-        if let Some(sessions) = sessions {
-            // The server was killed and reaped either way; a committed ingest is
-            // not undone by a server that shut down untidily, so this is
-            // reported rather than turned into a failure.
-            for failure in sessions.close().await {
-                tracing::warn!(
-                    language = %failure.language,
-                    command = %failure.command,
-                    cause = %failure.cause,
-                    "language server session did not shut down within its declared bounds"
-                );
-            }
+        if let Some(lease) = lease {
+            warn_close_failures(lease.release().await);
         }
         outcome
     }
@@ -852,7 +872,7 @@ where
         artifact: ArtifactRef,
         version: Snapshot,
         options: IngestRunOptions<'_>,
-        sessions: &mut Option<LspSessions>,
+        lease: &mut Option<SessionLease>,
     ) -> Result<IngestReport, IngestError<L::Error>>
     where
         S: 'static,
@@ -1074,6 +1094,15 @@ where
             }),
             &self.language_servers,
         )?;
+        lsp_detect::unserved_layout(
+            walked.iter().filter_map(|file| match file.route {
+                Route::Bage(lang) => Some((lang.name(), file.path.as_path())),
+                Route::Doc => None,
+            }),
+            &detected,
+            &self.language_servers,
+            |path| source.has_file(path),
+        )?;
         if let Some(first) = detected.first() {
             let bounds = self.language_servers.session_bounds().ok_or_else(|| {
                 LanguageServerSessionError::BoundsUndeclared {
@@ -1085,14 +1114,27 @@ where
                     language: first.language.clone(),
                 }
             })?;
-            let opened = sessions
-                .insert(LspSessions::start(&source, workspace_root, &detected, bounds).await?);
-            #[cfg(test)]
-            self.observed_server_pids
-                .lock()
-                .expect("observed pids lock")
-                .extend(opened.server_pids());
-            opened.initialize().await?;
+            let policy = self.language_servers.session_pool_policy().ok_or_else(|| {
+                LanguageServerSessionError::PoolPolicyUndeclared {
+                    language: first.language.clone(),
+                }
+            })?;
+            let source_root = std::fs::canonicalize(repo)
+                .map_err(|e| e.to_string())
+                .and_then(|p| Utf8PathBuf::from_path_buf(p).map_err(|p| format!("non-UTF-8 {p:?}")))
+                .map_err(|cause| LanguageServerSessionError::Root {
+                    root: repo.to_owned(),
+                    cause,
+                })?;
+            let key = SessionKey {
+                artifact: artifact.clone(),
+                source_root,
+            };
+            *lease = Some(
+                self.session_pool
+                    .acquire(key, &source, workspace_root, &detected, bounds, policy)
+                    .await?,
+            );
         }
 
         // V7 reconcile: sweep any stranded GDD working-band residue (crashed/
@@ -1368,7 +1410,27 @@ where
         nodes.extend(dockerfiles.nodes);
         edges.extend(dockerfiles.edges);
 
-        let cs = ChangeSet {
+        // Last, so the containers see every file node and its members: a
+        // package is built from what its files declare, and the artifact node
+        // closes the containment tree above them.
+        let (containers, undeclared) = build_containers(
+            &artifact,
+            version,
+            &nodes,
+            &edges,
+            &self.language_containers,
+        );
+        if !undeclared.is_empty() {
+            tracing::info!(
+                artifact = %artifact,
+                languages = ?undeclared,
+                "no container above the file is declared; files hang from the artifact"
+            );
+        }
+        nodes.extend(containers.nodes);
+        edges.extend(containers.edges);
+
+        let mut cs = ChangeSet {
             scope,
             evict_file_paths,
             nodes,
@@ -1432,6 +1494,44 @@ where
                 reconcile: Box::new(reconcile.clone()),
                 source: EmbeddingExecutionError::Preflight(Box::new(source)),
             })?;
+        }
+
+        // After every local refusal, so a server query is never spent on a
+        // candidate that would be refused anyway; before the request digest,
+        // so the edges are part of what a checkpoint authenticates.
+        if let Some(lease) = lease.as_mut() {
+            let root = lease.checkout_root().to_owned();
+            let parallelism = lease.policy().query_parallelism;
+            let calls = lsp_calls::build(
+                lease.sessions(),
+                &root,
+                parallelism,
+                &self.embedding_units,
+                &source,
+                &lsp_calls::first_import_uses(per_file_facts.iter().flatten()),
+                &artifact,
+                version,
+                &cs.nodes,
+            )
+            .await?;
+            if !calls.unnamed_units.is_empty() {
+                tracing::info!(
+                    artifact = %artifact,
+                    unnamed_units = ?calls.unnamed_units,
+                    "call hierarchy: units whose name is absent from their span were not queried"
+                );
+            }
+            let mut external = calls.external;
+            for node in &mut cs.nodes {
+                if let Some(called) = external.remove(&node.core.id) {
+                    node.core.external_calls = called;
+                }
+            }
+            debug_assert!(
+                external.is_empty(),
+                "every queried unit is a node of the candidate"
+            );
+            cs.edges.extend(calls.edges);
         }
 
         let expected_base = request_base;
@@ -3106,17 +3206,19 @@ mod tests {
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
             .expect("a candidate with nothing embeddable stays publishable");
+        // Two nodes: the file node, plus the artifact node every ingest mints
+        // (DL-348 item 2). Both are contentless here, so neither is eligible.
         assert_eq!(report.files_ingested, 1, "{report:?}");
-        assert_eq!(report.nodes_written, 1, "{report:?}");
+        assert_eq!(report.nodes_written, 2, "{report:?}");
         assert!(report.embedding.is_vectorless(), "{report:?}");
-        assert_eq!(report.embedding.nodes_seen(), Some(1), "{report:?}");
+        assert_eq!(report.embedding.nodes_seen(), Some(2), "{report:?}");
         assert_eq!(report.embedding.prepared_count(), None, "{report:?}");
         assert_eq!(report.embedding.embedded(), None, "{report:?}");
         assert_eq!(
             all_committed_rows(&storage, &Scope::Artifact(artifact.clone()))
                 .await
                 .len(),
-            1,
+            2,
             "the ineligible candidate is published, not rejected"
         );
         // k exceeds the expected row count; count(*) on node_embeddings is banned.
@@ -3298,7 +3400,8 @@ mod tests {
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(
                 server("sleep", &["3600"])
-                    .with_session_bounds(session_bounds(std::time::Duration::from_millis(60))),
+                    .with_session_bounds(session_bounds(std::time::Duration::from_millis(60)))
+                    .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
             );
         let error = pl
             .ingest(&root, artifact, Snapshot::committed(1).unwrap())
@@ -3313,7 +3416,7 @@ mod tests {
             ),
             "{error:?}"
         );
-        assert!(pl.observed_server_pids.lock().expect("pids").is_empty());
+        assert!(pl.session_pool.spawned().is_empty());
     }
 
     /// A declared server that never answers `initialize` refuses the ingest
@@ -3330,7 +3433,8 @@ mod tests {
             .with_language_servers(
                 server("sleep", &["3600"])
                     .in_workspace_root(workspace)
-                    .with_session_bounds(session_bounds(std::time::Duration::from_millis(60))),
+                    .with_session_bounds(session_bounds(std::time::Duration::from_millis(60)))
+                    .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
             );
 
         let started = std::time::Instant::now();
@@ -3386,9 +3490,98 @@ mod tests {
                 .len(),
             0
         );
-        let pids = pl.observed_server_pids.lock().expect("pids").clone();
-        assert_eq!(pids.len(), 1, "one session per (root, language)");
-        assert!(!alive(pids[0]), "the refused ingest left `sleep` running");
+        let spawned = pl.session_pool.spawned();
+        assert_eq!(spawned.len(), 1, "one session per (root, language)");
+        assert!(
+            !alive(spawned[0].0),
+            "the refused ingest left `sleep` running"
+        );
+    }
+
+    fn warm(idle_timeout: std::time::Duration) -> crate::SessionPoolPolicy {
+        crate::SessionPoolPolicy {
+            idle_timeout,
+            max_idle: 4,
+            query_parallelism: std::num::NonZeroUsize::MIN,
+        }
+    }
+
+    /// Bounds declared, pool policy not: a loud refusal before any server
+    /// starts, never a compiled lifetime.
+    #[tokio::test]
+    async fn undeclared_session_pool_policy_refuses_before_any_server_starts() {
+        let (_dir, root) = rust_repo();
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/no-policy", "main").unwrap();
+        let (blobs, _bd) = blob_store();
+        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_language_servers(
+                server("sleep", &["3600"])
+                    .in_workspace_root(workspace)
+                    .with_session_bounds(session_bounds(std::time::Duration::from_millis(60))),
+            );
+        let error = pl
+            .ingest(&root, artifact, Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("undeclared policy refuses");
+        assert!(
+            matches!(
+                &error,
+                IngestError::LanguageServerSession(LanguageServerSessionError::PoolPolicyUndeclared { language })
+                    if language == "rust"
+            ),
+            "{error:?}"
+        );
+        assert!(pl.session_pool.spawned().is_empty());
+    }
+
+    /// Two ingests of one branch through one shared pool reuse one server,
+    /// rooted at a checkout of the branch rather than the work tree; the
+    /// checkout is removed when the session closes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn same_branch_reingest_reuses_its_server_at_its_own_checkout() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        commit_main(&root, &[("lib.rs", "pub fn f() -> i32 {\n    1\n}\n")]);
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/reuse", "main").unwrap();
+        let pool = crate::LspSessionPool::new();
+        let declared = server("rust-analyzer", &[])
+            .in_workspace_root(workspace)
+            .with_session_bounds(session_bounds(std::time::Duration::from_secs(30)))
+            .with_session_pool_policy(warm(std::time::Duration::from_secs(60)));
+        for attempt in 1..=2 {
+            let (blobs, _bd) = blob_store();
+            let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+                .with_language_servers(declared.clone())
+                .with_session_pool(pool.clone());
+            // `commit_main` writes no index, so git reports the tree dirty.
+            let error = pl
+                .ingest_allow_dirty(
+                    &root,
+                    artifact.clone(),
+                    Snapshot::committed(1).unwrap(),
+                    true,
+                )
+                .await
+                .expect_err("vectorless eligible content refuses after sessions open");
+            assert!(
+                matches!(error, IngestError::MissingEmbeddingDeclaration { .. }),
+                "attempt {attempt}: {error:?}"
+            );
+        }
+        let spawned = pool.spawned();
+        assert_eq!(spawned.len(), 1, "the second ingest started its own server");
+        let (pid, checkout) = spawned[0].clone();
+        let live = std::fs::canonicalize(root.as_std_path()).expect("canonical root");
+        assert!(
+            !checkout.as_std_path().starts_with(&live),
+            "the server was rooted in the work tree: {checkout}"
+        );
+        assert!(alive(pid) && checkout.exists());
+        drop(pool);
+        assert!(!alive(pid), "dropping the pool left the server running");
+        assert!(!checkout.exists(), "the checkout was left as temp trash");
     }
 
     /// A session is needed and no bounds are declared: a loud refusal, never
@@ -3412,11 +3605,71 @@ mod tests {
             ),
             "{error:?}"
         );
-        assert!(pl.observed_server_pids.lock().expect("pids").is_empty());
+        assert!(pl.session_pool.spawned().is_empty());
     }
 
-    /// Sessions open for the ingest and close at its end even when the
-    /// ingest fails after they became ready.
+    /// A file of a served language with none of its declared root markers in
+    /// any directory from its own up to the root: no server could load it into
+    /// a project, so the ingest refuses at once, before any server starts,
+    /// naming language, file and markers.
+    #[tokio::test]
+    async fn file_outside_every_declared_project_root_refuses_before_any_server_starts() {
+        let (_dir, root) = rust_repo();
+        let artifact = ArtifactRef::new("github.com/me/no-project", "main").unwrap();
+        let storage = store().await;
+        let (blobs, _bd) = blob_store();
+        let markers = vec!["Cargo.toml".to_owned(), "rust-project.json".to_owned()];
+        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(
+                server("sleep", &["3600"])
+                    .with_root_markers([("Rust".to_owned(), markers.clone())])
+                    .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
+                    .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
+            );
+        let started = std::time::Instant::now();
+        let error = pl
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("a file outside every project refuses");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "the layout refusal waited {:?}",
+            started.elapsed()
+        );
+        let IngestError::LanguageServerSession(LanguageServerSessionError::LayoutUnserved {
+            language,
+            path,
+            root_markers,
+            unserved_files,
+        }) = &error
+        else {
+            panic!("expected a LayoutUnserved refusal, got {error:?}");
+        };
+        assert_eq!(
+            (
+                language.as_str(),
+                path.as_str(),
+                root_markers,
+                *unserved_files
+            ),
+            ("rust", "lib.rs", &markers, 1)
+        );
+        let text = error.to_string();
+        for needle in ["`rust`", "lib.rs", "Cargo.toml", "rust-project.json"] {
+            assert!(text.contains(needle), "missing {needle:?} in {text}");
+        }
+        assert!(pl.session_pool.spawned().is_empty());
+        assert!(
+            matches!(
+                Storage::get_artifact(&storage, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "a refused ingest recorded the artifact"
+        );
+    }
+
+    /// Under a declared zero idle lifetime, sessions close at the end of the
+    /// ingest even when it fails after they became ready.
     #[tokio::test(flavor = "multi_thread")]
     async fn ready_session_is_closed_when_the_ingest_fails_after_it_opened() {
         let (_dir, root) = rust_repo();
@@ -3427,7 +3680,8 @@ mod tests {
             .with_language_servers(
                 server("rust-analyzer", &[])
                     .in_workspace_root(workspace)
-                    .with_session_bounds(session_bounds(std::time::Duration::from_secs(30))),
+                    .with_session_bounds(session_bounds(std::time::Duration::from_secs(30)))
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             );
         let error = pl
             .ingest(&root, artifact, Snapshot::committed(1).unwrap())
@@ -3437,8 +3691,238 @@ mod tests {
             matches!(error, IngestError::MissingEmbeddingDeclaration { .. }),
             "{error:?}"
         );
-        let pids = pl.observed_server_pids.lock().expect("pids").clone();
-        assert_eq!(pids.len(), 1);
-        assert!(!alive(pids[0]), "rust-analyzer outlived the failed ingest");
+        let spawned = pl.session_pool.spawned();
+        assert_eq!(spawned.len(), 1);
+        assert!(
+            !alive(spawned[0].0),
+            "rust-analyzer outlived the failed ingest"
+        );
+    }
+
+    // `drain` comes first so its std import is the readiness probe: an in-crate
+    // probe answers before the server has loaded the standard library, and the
+    // std callees recorded below would then depend on timing.
+    const CALLS_LIB: &str = "mod shapes;\n\nuse shapes::{Shape, Square, area_sum};\n\
+        use std::mem::take;\n\n\
+        pub fn drain(values: &mut Vec<f64>) -> Vec<f64> {\n    take(values)\n}\n\n\
+        pub fn total_area(side: f64) -> f64 {\n    let square = Square { side };\n    \
+        describe(&square) + area_sum(&[side])\n}\n\n\
+        pub fn describe(shape: &dyn Shape) -> f64 {\n    shape.area()\n}\n\n\
+        pub fn trimmed_len(text: &str) -> usize {\n    text.trim().len()\n}\n";
+    const CALLS_SHAPES: &str = "pub trait Shape {\n    fn area(&self) -> f64;\n}\n\n\
+        pub struct Square {\n    pub side: f64,\n}\n\n\
+        impl Shape for Square {\n    fn area(&self) -> f64 {\n        self.side * self.side\n    }\n}\n\n\
+        pub fn area_sum(sides: &[f64]) -> f64 {\n    sides.iter().map(|side| side * side).sum()\n}\n";
+
+    /// An import the server can never resolve keeps the readiness probe empty:
+    /// the declared ready deadline fires, the ingest refuses naming the server
+    /// and the probe, and nothing is published.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_never_resolving_readiness_probe_refuses_by_the_declared_deadline() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        std::fs::create_dir(root.join("src")).expect("src dir");
+        for (path, body) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"unready\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+            ),
+            (
+                "src/lib.rs",
+                "use absent_crate::helper;\n\npub fn f() -> i32 {\n    helper()\n}\n",
+            ),
+        ] {
+            std::fs::write(root.join(path), body).expect("write fixture");
+        }
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/unready", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+        bounds.ready_deadline = std::time::Duration::from_millis(1500);
+        let started = std::time::Instant::now();
+        let error = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_content_embedding(crate::testing::content_embedding_runtime())
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(
+                server("rust-analyzer", &[])
+                    .in_workspace_root(workspace)
+                    .with_session_bounds(bounds)
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+            )
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("the probe never resolves");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "a 1.5 s declared ready deadline took {:?}",
+            started.elapsed()
+        );
+        let IngestError::CallEdges(CallEdgeError::Query {
+            language,
+            command,
+            cause,
+        }) = &error
+        else {
+            panic!("expected a call-edge query refusal, got {error:?}");
+        };
+        assert_eq!(
+            (language.as_str(), command.as_str()),
+            ("rust", "rust-analyzer")
+        );
+        for needle in ["not ready", "src/lib.rs", "1.5s"] {
+            assert!(cause.contains(needle), "missing {needle:?} in {cause}");
+        }
+        assert!(
+            matches!(
+                Storage::get_artifact(&storage, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "a refused ingest published the artifact"
+        );
+    }
+
+    /// A two-file crate one directory below the root the server is opened at,
+    /// ingested with rust-analyzer: every `calls` edge comes from the server's
+    /// call hierarchy and joins two declared units of the graph; a callee
+    /// outside the graph (std) mints no node and no edge.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn call_hierarchy_builds_calls_edges_between_declared_units() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        std::fs::create_dir_all(root.join("rust/src")).expect("src dir");
+        for (path, body) in [
+            (
+                "rust/Cargo.toml",
+                "[package]\nname = \"calls_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+            ),
+            ("rust/src/lib.rs", CALLS_LIB),
+            ("rust/src/shapes.rs", CALLS_SHAPES),
+        ] {
+            std::fs::write(root.join(path), body).expect("write fixture");
+        }
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/calls", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+        bounds.ready_deadline = std::time::Duration::from_secs(120);
+        IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_content_embedding(crate::testing::content_embedding_runtime())
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(
+                server("rust-analyzer", &[])
+                    .in_workspace_root(workspace)
+                    .with_session_bounds(bounds)
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+            )
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("ingest with rust-analyzer");
+
+        let scope = Scope::Artifact(artifact);
+        let mut nodes = Vec::new();
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            nodes.push(node.expect("node row"));
+        }
+        let mut edges = Vec::new();
+        let mut rows = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(scope),
+            ..Default::default()
+        });
+        while let Some(edge) = rows.next().await {
+            edges.push(edge.expect("edge row"));
+        }
+        let id = |file: &str, name: &str| {
+            let hits: Vec<&Node> = nodes
+                .iter()
+                .filter(|n| {
+                    n.core.name == name
+                        && n.core.locator.as_ref().is_some_and(|l| l.file_path == file)
+                })
+                .collect();
+            assert_eq!(hits.len(), 1, "one `{name}` in {file}: {hits:?}");
+            hits[0].core.id.clone()
+        };
+        let mut calls: Vec<(String, String)> = edges
+            .iter()
+            .filter(|e| e.relation_kind.as_deref() == Some("calls"))
+            .map(|e| {
+                assert_eq!(e.edge_family, hylla_model::EdgeFamily::DependsOn);
+                assert_eq!(e.algo_provenance, LSP_CALLS_PROVENANCE);
+                (e.from.to_string(), e.to.to_string())
+            })
+            .collect();
+        calls.sort();
+        let mut expected = vec![
+            (
+                id("rust/src/lib.rs", "total_area").to_string(),
+                id("rust/src/shapes.rs", "area_sum").to_string(),
+            ),
+            (
+                id("rust/src/lib.rs", "total_area").to_string(),
+                id("rust/src/lib.rs", "describe").to_string(),
+            ),
+            (
+                id("rust/src/lib.rs", "describe").to_string(),
+                nodes
+                    .iter()
+                    .find(|n| {
+                        n.core.name == "area" && n.core.kind.ends_with("function_signature_item")
+                    })
+                    .expect("trait method node")
+                    .core
+                    .id
+                    .to_string(),
+            ),
+        ];
+        expected.sort();
+        assert_eq!(calls, expected);
+        for absent in ["trim", "len", "iter", "sum", "map"] {
+            assert!(
+                !nodes.iter().any(|n| n.core.name == absent),
+                "a node was minted for std callee `{absent}`"
+            );
+        }
+
+        // The std callees are data on their caller, read back from the store.
+        let unit = |file: &str, name: &str| {
+            nodes
+                .iter()
+                .find(|n| n.core.id == id(file, name))
+                .expect("unit node")
+        };
+        let external = |file: &str, name: &str| -> std::collections::BTreeSet<String> {
+            unit(file, name)
+                .core
+                .external_calls
+                .iter()
+                .map(|c| c.name.clone())
+                .collect()
+        };
+        assert_eq!(
+            external("rust/src/lib.rs", "trimmed_len"),
+            ["len".to_owned(), "trim".to_owned()].into()
+        );
+        assert_eq!(
+            external("rust/src/lib.rs", "drain"),
+            ["take".to_owned()].into()
+        );
+        let area_sum = external("rust/src/shapes.rs", "area_sum");
+        for std_callee in ["iter", "map", "sum"] {
+            assert!(area_sum.contains(std_callee), "{std_callee}: {area_sum:?}");
+        }
+        assert!(external("rust/src/lib.rs", "describe").is_empty());
+        assert!(external("rust/src/lib.rs", "total_area").is_empty());
+        for call in &unit("rust/src/lib.rs", "trimmed_len").core.external_calls {
+            assert!(
+                Utf8Path::new(&call.path).is_absolute(),
+                "a std callee's declaration lies outside the ingested tree: {call:?}"
+            );
+        }
     }
 }

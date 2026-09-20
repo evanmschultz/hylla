@@ -696,6 +696,7 @@ fn file_node(
             content,
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -713,6 +714,7 @@ fn anchor_node(id: &NodeId, scope: &Scope, stable_slug: &str, version: Snapshot)
             content: None,
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -740,6 +742,7 @@ fn decl_node(
             content: block.content.clone(),
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -761,6 +764,7 @@ fn import_target_node(id: &NodeId, scope: &Scope, target: &str, version: Snapsho
             content: None,
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -1054,13 +1058,14 @@ fn tier2_node(
             content: Some(site.content.clone()),
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
     }
 }
 
-fn contains_edge(
+pub(crate) fn contains_edge(
     from: &NodeId,
     to: &NodeId,
     scope: &Scope,
@@ -1151,6 +1156,8 @@ fn interstitial_node(id: &NodeId, scope: &Scope, gap: &ParsedGap, version: Snaps
             content: gap.content.clone(),
             veracity: None,
             embedding_rejected: false,
+            // Bytes between declarations call nothing.
+            external_calls: Vec::new(),
         },
         version: SnapshotWindow::open(version),
         enrichment: None,

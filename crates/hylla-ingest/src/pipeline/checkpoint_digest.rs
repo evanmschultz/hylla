@@ -11,8 +11,8 @@ use std::collections::BTreeSet;
 
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EmbeddingIneligibleReason,
-    Enrichment, EnrichmentStatus, HashHex, Locator, Node, NodeCore, NodeId, Scope, Snapshot,
-    SnapshotWindow,
+    Enrichment, EnrichmentStatus, ExternalCall, HashHex, Locator, Node, NodeCore, NodeId, Scope,
+    Snapshot, SnapshotWindow,
 };
 use hylla_storage::{
     EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, IngestDigest, SnapshotVersion,
@@ -377,6 +377,7 @@ fn encode_node_core(
         content,
         veracity,
         embedding_rejected,
+        external_calls,
     } = core;
     encode_node_id(encoder, id);
     encode_scope(encoder, scope);
@@ -388,6 +389,21 @@ fn encode_node_core(
     });
     encode_optional_f32(encoder, *veracity, "node.veracity")?;
     encoder.bool(*embedding_rejected);
+    encoder.count(external_calls.len(), "node.external_calls")?;
+    for ExternalCall {
+        name,
+        detail,
+        path,
+        line,
+        character,
+    } in external_calls
+    {
+        encoder.string(name);
+        encoder.string(detail);
+        encoder.string(path);
+        encoder.u32(*line);
+        encoder.u32(*character);
+    }
     Ok(())
 }
 
@@ -765,6 +781,7 @@ mod tests {
                 content: content.map(str::to_owned),
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,

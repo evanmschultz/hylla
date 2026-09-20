@@ -48,6 +48,7 @@ fn node_with_content(a: &ArtifactRef, segment: &str, content: &str, snapshot: i6
             content: Some(content.to_owned()),
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         },
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
         enrichment: None,

@@ -839,6 +839,7 @@ mod tests {
                         content: None,
                         veracity: Some(0.0),
                         embedding_rejected: false,
+                        external_calls: Vec::new(),
                     },
                     version: SnapshotWindow::open(Snapshot::new(1)),
                     enrichment: None,

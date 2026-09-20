@@ -42,7 +42,8 @@
         "args": [],
         "install_hint": "rustup component add rust-analyzer"
       }
-    ]
+    ],
+    "root_markers": ["Cargo.toml", "rust-project.json"]
   },
   {
     "language": "tsx",

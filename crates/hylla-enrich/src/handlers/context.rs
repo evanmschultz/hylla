@@ -132,14 +132,22 @@ pub(crate) fn is_containment_edge(edge: &Edge) -> bool {
     edge.edge_family == EdgeFamily::Contains
 }
 
-/// Whether `edge` is an `imports` dependency — a [`EdgeFamily::DependsOn`]
-/// edge whose `relation_kind` verb is exactly `imports` (§4.1:673). This is
-/// the second edge kind the ready frontier gates on (R5): `from` (the
-/// importer) cannot enrich until `to` (the imported target) is satisfied.
-/// Family+verb-typed, so a `calls`/`cites`/`renamed-to` verb is never
-/// mistaken for an import ordering constraint.
-pub(crate) fn is_import_edge(edge: &Edge) -> bool {
-    edge.edge_family == EdgeFamily::DependsOn && edge.relation_kind.as_deref() == Some("imports")
+/// The language-server verbs a summary accumulates through (DL-348 item 2).
+/// Named rather than taken family-wide: `cites` and `renamed-to` share
+/// [`EdgeFamily::DependsOn`] and are not dependency ordering.
+const DEPENDENCY_VERBS: [&str; 3] = ["imports", "calls", "references"];
+
+/// Whether `edge` makes `to` a dependency of `from` — a
+/// [`EdgeFamily::DependsOn`] edge carrying one of [`DEPENDENCY_VERBS`]
+/// (§4.1:673). This is the second edge class the ready frontier gates on:
+/// `from` cannot enrich until `to` is satisfied. Family+verb-typed, so an
+/// unlisted verb is never mistaken for an ordering constraint.
+pub(crate) fn is_dependency_edge(edge: &Edge) -> bool {
+    edge.edge_family == EdgeFamily::DependsOn
+        && edge
+            .relation_kind
+            .as_deref()
+            .is_some_and(|verb| DEPENDENCY_VERBS.contains(&verb))
 }
 
 /// Reads the EXACT containment children of `parent` at HEAD — one filtered
@@ -182,14 +190,14 @@ pub async fn containment_children_bounded<S: EnrichmentStore>(
 }
 
 /// The two dependency classes the ready frontier gates on, read from ONE
-/// `from = node` edge stream at `at`: containment children and `imports`
-/// targets. Bounded by the node's out-degree exactly as
+/// `from = node` edge stream at `at`: containment children and
+/// [`is_dependency_edge`] targets. Bounded by the node's out-degree exactly as
 /// [`containment_children_bounded`] is — the frontier already waited on this
 /// same set, so reading it costs no edge query the context path did not
 /// already spend.
 struct FrontierDeps {
     contains: Vec<NodeId>,
-    imports: Vec<NodeId>,
+    depends_on: Vec<NodeId>,
 }
 
 async fn frontier_deps_bounded<S: EnrichmentStore>(
@@ -206,14 +214,14 @@ async fn frontier_deps_bounded<S: EnrichmentStore>(
     });
     let mut deps = FrontierDeps {
         contains: Vec::new(),
-        imports: Vec::new(),
+        depends_on: Vec::new(),
     };
     while let Some(edge) = stream.next().await {
         let edge = edge.map_err(HandlerError::Store)?;
         if is_containment_edge(&edge) {
             deps.contains.push(edge.to);
-        } else if is_import_edge(&edge) {
-            deps.imports.push(edge.to);
+        } else if is_dependency_edge(&edge) {
+            deps.depends_on.push(edge.to);
         }
     }
     Ok(deps)
@@ -390,12 +398,13 @@ pub struct EnrichmentContext {
     /// Its direct containment children, each with resolved eligibility +
     /// enrichment state.
     pub children: Vec<ChildStatus>,
-    /// Its direct `imports` dependencies, resolved at the same pin. The ready
-    /// frontier holds this target back until each of these is satisfied, so
-    /// withholding their summaries here would spend the wait and deliver
-    /// nothing. Kept SEPARATE from `children`: [`gate_inputs`] feeds the
-    /// containment-completeness gate, whose acceptance is containment-only,
-    /// and folding dependencies in would silently widen what a submit demands.
+    /// Its direct [`is_dependency_edge`] dependencies — imports, calls,
+    /// references — resolved at the same pin. The ready frontier holds this
+    /// target back until each of these is satisfied, so withholding their
+    /// summaries here would spend the wait and deliver nothing. Kept SEPARATE
+    /// from `children`: [`gate_inputs`] feeds the containment-completeness
+    /// gate, whose acceptance is containment-only, and folding dependencies in
+    /// would silently widen what a submit demands.
     pub dependencies: Vec<ChildStatus>,
 }
 
@@ -455,7 +464,7 @@ pub async fn enrichment_context_from_pinned_target<S: EnrichmentStore>(
     // quarantines such a node rather than dispatching it, so a context read of
     // one is already off-frontier and must not be answered with silently
     // incomplete grounding.
-    let dependencies = resolve_children_at(store, policy, scope, &deps.imports, at).await?;
+    let dependencies = resolve_children_at(store, policy, scope, &deps.depends_on, at).await?;
     Ok(EnrichmentContext {
         node,
         target_eligibility,
@@ -575,6 +584,7 @@ mod tests {
                 content: None,
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             // Committed band (`% SCALE == 0`): a raw `Snapshot::new(1)` reads as
             // WORKING (`is_working()`), which the snapshot-bounded `read_node_at`

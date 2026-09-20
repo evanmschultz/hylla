@@ -1,7 +1,8 @@
 //! The time bounds every language-server session observes, as one declared
-//! `settings` row ([`LSP_SESSION_BOUNDS_KEY`]).
+//! `settings` row ([`LSP_SESSION_BOUNDS_KEY`]), and how long sessions stay warm
+//! between ingests, as another ([`LSP_SESSION_POOL_KEY`]).
 //!
-//! Shipped as seeded, editable data (`seed/lsp_session_bounds.json`), never a
+//! Shipped as seeded, editable data (`seed/lsp_session_*.json`), never a
 //! compiled table: a cold server on a large repo needs bounds a small one does
 //! not, and only the user knows which they run. Every field is required, so a
 //! row missing one is corrupt rather than silently completed from a default.
@@ -111,6 +112,94 @@ impl SettingsDb {
     }
 }
 
+/// The `settings` key holding [`LspSessionPoolPolicy`].
+pub const LSP_SESSION_POOL_KEY: &str = "lsp.session_pool";
+
+const SEED_LSP_SESSION_POOL: &str = include_str!("../seed/lsp_session_pool.json");
+
+/// How long a branch's language servers stay warm between ingests. A warm
+/// server saves a re-index on a large repo and costs memory while idle; only
+/// the user knows which matters more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LspSessionPoolPolicy {
+    /// An unused branch's servers close this long after its ingest ends; zero
+    /// closes them when the ingest ends.
+    pub idle_timeout_ms: u64,
+    /// Most branches kept warm at once; past it the least recently used
+    /// closes. Zero keeps none.
+    pub max_idle_sessions: u32,
+    /// Most of one ingest's language servers queried at once; zero is corrupt,
+    /// since it would query none.
+    pub query_parallelism: std::num::NonZeroUsize,
+}
+
+/// The shipped pool policy seed, parsed.
+///
+/// # Errors
+/// [`SettingsError::Json`] when the shipped seed does not parse.
+pub fn shipped_lsp_session_pool() -> Result<LspSessionPoolPolicy, SettingsError> {
+    Ok(serde_json::from_str(SEED_LSP_SESSION_POOL)?)
+}
+
+impl SettingsDb {
+    /// Writes the shipped pool policy unless it was seeded before, so a
+    /// user's edit or removal survives every later open. Returns the count
+    /// inserted.
+    ///
+    /// # Errors
+    /// A malformed shipped seed, timestamp, or driver failures.
+    pub async fn seed_default_lsp_session_pool(&self) -> Result<usize, SettingsError> {
+        let value = serde_json::to_string(&shipped_lsp_session_pool()?)?;
+        let now = util::now_rfc3339()?;
+        seed_set(
+            self.conn(),
+            "settings",
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO NOTHING",
+            vec![SeedRow {
+                key: LSP_SESSION_POOL_KEY.to_owned(),
+                params: vec![
+                    libsql::Value::Text(LSP_SESSION_POOL_KEY.to_owned()),
+                    libsql::Value::Text(value),
+                    libsql::Value::Text(now.clone()),
+                ],
+            }],
+            &now,
+        )
+        .await
+    }
+
+    /// The declared pool policy; `None` when the row is absent, which a caller
+    /// that must open a session refuses rather than defaults.
+    ///
+    /// # Errors
+    /// [`SettingsError::CorruptRow`] for a row that is not a complete
+    /// [`LspSessionPoolPolicy`]; driver failures otherwise.
+    pub async fn lsp_session_pool(&self) -> Result<Option<LspSessionPoolPolicy>, SettingsError> {
+        self.setting_get(LSP_SESSION_POOL_KEY)
+            .await?
+            .map(|entry| {
+                serde_json::from_value(entry.value).map_err(|e| {
+                    SettingsError::CorruptRow(format!("settings `{LSP_SESSION_POOL_KEY}`: {e}"))
+                })
+            })
+            .transpose()
+    }
+
+    /// Declares the pool policy, replacing any earlier declaration.
+    ///
+    /// # Errors
+    /// Serialization, timestamp, or driver failures.
+    pub async fn lsp_session_pool_set(
+        &self,
+        policy: &LspSessionPoolPolicy,
+    ) -> Result<(), SettingsError> {
+        self.setting_set(LSP_SESSION_POOL_KEY, &serde_json::to_value(policy)?)
+            .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +237,64 @@ mod tests {
         );
         db.seed_default_lsp_session_bounds().await.expect("reseed");
         assert_eq!(db.lsp_session_bounds().await.expect("read"), None);
+    }
+
+    #[tokio::test]
+    async fn fresh_seed_declares_the_shipped_pool_policy_and_keeps_an_edit() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        assert_eq!(db.lsp_session_pool().await.expect("read"), None);
+        assert_eq!(db.seed_default_lsp_session_pool().await.expect("seed"), 1);
+        let shipped = shipped_lsp_session_pool().expect("seed parses");
+        assert_eq!(db.lsp_session_pool().await.expect("read"), Some(shipped));
+        let edited = LspSessionPoolPolicy {
+            idle_timeout_ms: 0,
+            ..shipped
+        };
+        db.lsp_session_pool_set(&edited).await.expect("edit");
+        assert_eq!(db.seed_default_lsp_session_pool().await.expect("reseed"), 0);
+        assert_eq!(db.lsp_session_pool().await.expect("read"), Some(edited));
+    }
+
+    #[tokio::test]
+    async fn a_pool_row_missing_a_field_is_corrupt_never_completed() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.setting_set(
+            LSP_SESSION_POOL_KEY,
+            &serde_json::json!({"idle_timeout_ms": 5}),
+        )
+        .await
+        .expect("write partial row");
+        let err = db
+            .lsp_session_pool()
+            .await
+            .expect_err("partial row refuses");
+        assert!(
+            matches!(&err, SettingsError::CorruptRow(m) if m.contains("max_idle_sessions")),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_zero_query_parallelism_is_corrupt_never_clamped() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.setting_set(
+            LSP_SESSION_POOL_KEY,
+            &serde_json::json!({
+                "idle_timeout_ms": 5,
+                "max_idle_sessions": 1,
+                "query_parallelism": 0,
+            }),
+        )
+        .await
+        .expect("write zero row");
+        let err = db
+            .lsp_session_pool()
+            .await
+            .expect_err("zero parallelism refuses");
+        assert!(
+            matches!(&err, SettingsError::CorruptRow(m) if m.contains(LSP_SESSION_POOL_KEY)),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]

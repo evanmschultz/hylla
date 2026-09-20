@@ -142,10 +142,21 @@ pub type LanguageOf = fn(&NodeCore) -> Option<&'static str>;
 /// Kinds parser nodes are stored under: `code.<parser kind>`.
 const PARSER_KIND_PREFIX: &str = "code.";
 
+/// Kinds the container builder mints above the file: `container.<language's own
+/// word>` plus `container.artifact`. The LABEL comes from the declaration, so
+/// the set is open and matched by prefix; the CLASS is fixed here because a
+/// parser declaration cannot speak for a node no parser produced.
+const CONTAINER_KIND_PREFIX: &str = "container.";
+
 /// Kinds Hylla's own builders mint rather than a parser. No language declares
 /// these: a builder that mints a new one is a recompile, so its class is fixed
 /// beside it.
 fn builder_kind(kind: &str) -> Option<Eligibility> {
+    if kind.starts_with(CONTAINER_KIND_PREFIX) {
+        // A container carries no content of its own; its summary accumulates
+        // from what it contains.
+        return Some(Eligibility::Summarizable);
+    }
     match kind {
         SLOT_ANCHOR_KIND => Some(Eligibility::Ineligible(IneligibleReason::Bookkeeping)),
         "code.ImportTarget" => Some(Eligibility::Ineligible(IneligibleReason::ExternalStub)),
@@ -285,6 +296,7 @@ mod tests {
             content: None,
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         }
     }
 

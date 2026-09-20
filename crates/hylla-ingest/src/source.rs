@@ -16,7 +16,7 @@
 //! [`crate::git`]: no subprocess, no filter driver, nothing the repository
 //! carries runs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -89,24 +89,68 @@ pub enum SourceError {
         /// The gix cause.
         detail: String,
     },
+    /// A checkout of the declared head could not be written.
+    #[error("check out declared branch into {path}: {source}")]
+    Materialize {
+        /// The checkout path being written.
+        path: Utf8PathBuf,
+        /// The cause.
+        #[source]
+        source: io::Error,
+    },
 }
 
-fn create_parent(path: &Utf8Path) -> Result<(), SourceError> {
-    let Some(parent) = path.parent() else {
-        return Ok(());
-    };
-    std::fs::create_dir_all(parent.as_std_path()).map_err(|source| SourceError::WriteWorkspace {
-        path: parent.to_owned(),
-        source,
-    })
+/// `into` joined with tracked `path`, parents created. Only plain relative
+/// components pass: a tree entry naming `..` or an absolute path would write
+/// outside the checkout.
+fn checkout_path(into: &Utf8Path, path: &Utf8Path) -> Result<Utf8PathBuf, SourceError> {
+    let plain = path
+        .components()
+        .all(|c| matches!(c, camino::Utf8Component::Normal(_)));
+    let disk = into.join(path);
+    if !plain {
+        return Err(SourceError::Materialize {
+            path: disk,
+            source: io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("tracked path `{path}` is not a plain relative path"),
+            ),
+        });
+    }
+    if let Some(parent) = disk.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| SourceError::Materialize {
+            path: parent.to_owned(),
+            source,
+        })?;
+    }
+    Ok(disk)
 }
 
-fn write_file(path: &Utf8Path, bytes: &[u8]) -> Result<(), SourceError> {
-    create_parent(path)?;
-    std::fs::write(path.as_std_path(), bytes).map_err(|source| SourceError::WriteWorkspace {
-        path: path.to_owned(),
-        source,
-    })
+#[cfg(unix)]
+fn set_executable(path: &Utf8Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = std::fs::metadata(path)?.permissions();
+    permissions.set_mode(permissions.mode() | 0o111);
+    std::fs::set_permissions(path, permissions)
+}
+
+#[cfg(not(unix))]
+fn set_executable(_path: &Utf8Path) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn write_link(target: &[u8], path: &Utf8Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(target), path)
+}
+
+#[cfg(not(unix))]
+fn write_link(_target: &[u8], path: &Utf8Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!("symlink {path}: checkouts write symlinks only on unix"),
+    ))
 }
 
 /// Recursive copy of `from` into `dest`, git's own state excluded and symlinks
@@ -162,6 +206,9 @@ pub struct GitSource {
     /// Symlink targets: never read as content, but a server follows them on
     /// disk, so they are part of the checkout comparison.
     links: BTreeMap<Utf8PathBuf, Vec<u8>>,
+    /// Blobs committed executable; a materialized checkout keeps the bit, since
+    /// a build a server runs may execute them.
+    executables: BTreeSet<Utf8PathBuf>,
 }
 
 impl std::fmt::Debug for GitSource {
@@ -234,6 +281,7 @@ impl SourceTree {
 
         let mut files = BTreeMap::new();
         let mut links = BTreeMap::new();
+        let mut executables = BTreeSet::new();
         for entry in entries {
             let target = if entry.mode.is_blob() {
                 &mut files
@@ -256,6 +304,9 @@ impl SourceTree {
                     commit: commit_id.to_string(),
                     detail: e.to_string(),
                 })?;
+            if entry.mode.is_executable() {
+                executables.insert(path.clone());
+            }
             target.insert(path, blob.take_data());
         }
 
@@ -265,6 +316,7 @@ impl SourceTree {
             commit: commit_id,
             files,
             links,
+            executables,
         }))
     }
 
@@ -344,7 +396,30 @@ impl SourceTree {
         }
     }
 
-    /// Writes the whole source tree into `dest`, which the caller has already
+    /// Whether root-relative `path` is a file (or a link to one) at the
+    /// declared head for a git source, on disk for a directory source. A path
+    /// that [`Self::read`] would refuse is never a file here.
+    #[must_use]
+    pub fn has_file(&self, path: &Utf8Path) -> bool {
+        if path.is_absolute() || path.components().any(|c| c.as_str() == "..") {
+            return false;
+        }
+        match self {
+            Self::Git(git) => git.files.contains_key(path) || git.links.contains_key(path),
+            Self::Dir(root) => root.join(path).is_file(),
+        }
+    }
+
+    /// The declared branch, for a git source.
+    #[must_use]
+    pub fn branch(&self) -> Option<&str> {
+        match self {
+            Self::Git(git) => Some(&git.branch),
+            Self::Dir(_) => None,
+        }
+    }
+
+    /// Writes the whole source tree into `into`, which the caller has already
     /// created and owns.
     ///
     /// A language server is rooted at the tree it analyses AND WRITES INTO IT —
@@ -352,36 +427,38 @@ impl SourceTree {
     /// is rooted at a copy this produces rather than at the user's checkout,
     /// which ingest must leave exactly as it found it.
     ///
-    /// A git source copies the DECLARED head's blobs and symlinks, so the
-    /// server sees the branch rather than whatever is on disk; a directory
-    /// source copies the directory, git's own state excluded. Symlinks are
-    /// recreated as symlinks and never followed, so a link pointing out of the
-    /// tree copies no bytes.
+    /// A git source writes the DECLARED head's blobs, executable bits and
+    /// symlinks, so the server reads the branch rather than whatever is on
+    /// disk and untracked files never reach it; a directory source has no
+    /// committed tree and copies the directory, git's own state excluded.
+    /// Symlinks are recreated as symlinks and never followed, so a link
+    /// pointing out of the tree copies no bytes.
     ///
     /// # Errors
-    /// [`SourceError::WriteWorkspace`] for any write failure, naming the path.
-    pub fn materialize(&self, dest: &Utf8Path) -> Result<(), SourceError> {
-        match self {
-            Self::Git(git) => {
-                for (path, bytes) in &git.files {
-                    write_file(&dest.join(path), bytes)?;
-                }
-                for (path, target) in &git.links {
-                    let link = dest.join(path);
-                    create_parent(&link)?;
-                    let target = Utf8Path::new(std::str::from_utf8(target).map_err(|_| {
-                        SourceError::NonUtf8Path {
-                            branch: git.branch.clone(),
-                            path: String::from_utf8_lossy(target).into_owned(),
-                        }
-                    })?);
-                    std::os::unix::fs::symlink(target, link.as_std_path())
-                        .map_err(|source| SourceError::WriteWorkspace { path: link, source })?;
-                }
-                Ok(())
+    /// [`SourceError::Materialize`] for a git source's tracked path that is
+    /// not a plain relative path, or any of its write failures;
+    /// [`SourceError::WriteWorkspace`] for a directory source's write failure.
+    pub fn materialize(&self, into: &Utf8Path) -> Result<(), SourceError> {
+        let git = match self {
+            Self::Git(git) => git,
+            Self::Dir(root) => return copy_dir(root, into),
+        };
+        let failed = |path: &Utf8Path| {
+            let path = path.to_owned();
+            move |source| SourceError::Materialize { path, source }
+        };
+        for (path, blob) in &git.files {
+            let disk = checkout_path(into, path)?;
+            std::fs::write(&disk, blob).map_err(failed(&disk))?;
+            if git.executables.contains(path) {
+                set_executable(&disk).map_err(failed(&disk))?;
             }
-            Self::Dir(root) => copy_dir(root, dest),
         }
+        for (path, target) in &git.links {
+            let disk = checkout_path(into, path)?;
+            write_link(target, &disk).map_err(failed(&disk))?;
+        }
+        Ok(())
     }
 
     /// Every tracked path whose checkout on disk differs from the declared
@@ -561,6 +638,87 @@ mod tests {
         assert!(
             matches!(err, SourceError::BranchNotFound { ref branch, .. } if branch == "release")
         );
+    }
+
+    /// The checkout holds the committed bytes, not the edited disk bytes, and
+    /// keeps executable bits and symlinks; untracked files never reach it.
+    #[cfg(unix)]
+    #[test]
+    fn materialize_writes_the_committed_tree_with_modes_and_links() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use gix::objs::tree::EntryKind;
+        let (_d, root) = repo_with(&[], &[("a.py", "committed\n")]);
+        let repo = gix::open(root.as_std_path()).expect("open");
+        let head = repo.head_commit().expect("head");
+        let mut top: Vec<gix::objs::tree::Entry> = head
+            .tree()
+            .expect("tree")
+            .decode()
+            .expect("decode")
+            .entries
+            .iter()
+            .map(|e| gix::objs::tree::Entry {
+                mode: e.mode,
+                filename: e.filename.into(),
+                oid: e.oid.to_owned(),
+            })
+            .collect();
+        top.push(entry(
+            &repo,
+            "run.sh",
+            b"#!/bin/sh\n",
+            EntryKind::BlobExecutable,
+        ));
+        top.push(entry(&repo, "link", b"src/a.py", EntryKind::Link));
+        let tree = write_tree(&repo, top);
+        repo.commit_as(sig(), sig(), "HEAD", "c2", tree, [head.id])
+            .expect("commit");
+        std::fs::write(root.join("src/a.py"), "edited on disk\n").expect("edit");
+        std::fs::write(root.join("untracked.py"), "untracked\n").expect("untracked");
+
+        let into = TempDir::new().expect("checkout dir");
+        let into_root = Utf8Path::from_path(into.path()).expect("utf8");
+        SourceTree::open(&root, "main")
+            .expect("open")
+            .materialize(into_root)
+            .expect("materialize");
+
+        assert_eq!(
+            std::fs::read(into_root.join("src/a.py")).unwrap(),
+            b"committed\n"
+        );
+        let mode = std::fs::metadata(into_root.join("run.sh"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0o111, "executable bit lost: {mode:o}");
+        assert_eq!(
+            std::fs::read_link(into_root.join("link")).unwrap(),
+            std::path::Path::new("src/a.py")
+        );
+        assert!(!into_root.join("untracked.py").exists());
+    }
+
+    /// A directory source has no committed tree, and serving it in place would
+    /// let a server write into the user's directory, so it is copied too.
+    #[test]
+    fn a_directory_source_is_copied_rather_than_served_in_place() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+        std::fs::create_dir_all(root.join(".git")).expect("git dir");
+        std::fs::write(root.join(".git/HEAD"), "ref: x").expect("write head");
+        std::fs::write(root.join("a.py"), "on disk\n").expect("write");
+        let into = TempDir::new().expect("copy dir");
+        let into_root = Utf8Path::from_path(into.path()).expect("utf8");
+
+        SourceTree::dir(root.clone())
+            .materialize(into_root)
+            .expect("copy the directory");
+
+        assert_eq!(std::fs::read(into_root.join("a.py")).unwrap(), b"on disk\n");
+        assert!(!into_root.join(".git").exists());
+        assert!(!root.join("Cargo.lock").exists());
     }
 
     #[test]

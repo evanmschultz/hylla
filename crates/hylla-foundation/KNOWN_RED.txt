@@ -3,25 +3,15 @@
 # This list only shrinks. A listed test that passes must be removed here in the
 # same change that makes it pass; nothing is ever added back or skipped.
 branch::ingest_reads_declared_branch_objects_not_worktree | U6 | ingest refuses the checkout because a tracked file differs from declared branch `main`, so the branch's committed objects are never ingested; Q3 ruling pending
-containers_ids::container_tier_node_contains_units | U10 | no node above the file: Go package `geometry` (two files) has no container
 containers_ids::no_code_file_nodes | U10 | ingest mints one `code.File` node per file
 content::file_bytes_reproduce_exactly_from_graph | U18b | 10 non-Rust fixture files rebuild short: a unit holding a tier-2 site (e.g. an early_return in typescript/geometry.ts) has a spanless `contains` child, so the leaf reading takes the site's bytes instead of the unit's
 content::content_stored_once | U18b | file nodes, blocks with children and tier-2 sites repeat bytes their pieces already hold (5829 bytes stored for a 2468-byte artifact)
 embedding::embedding_rule_traceable_to_language_declaration | U16 | the ingest report names no per-language embedding-rule declaration
 embedding::container_has_summary_vector_only | U17b | the file container now holds its summary vector, and a content vector beside it: `code.File` is not a parser kind, so no unit-rule declaration classes it and structural eligibility embeds its bytes
 gdd::ni_gdd_root_relative | U4g (Q8) | the GDD edit result path and every node id/locator after the edit carry the absolute checkout root
-gdd::gdd_edit_to_callee_marks_callers_stale | U14g | a GDD edit to callee `area_sum` leaves caller `total_area` and its container summarised; no artifact node exists
-levels::level_zero_is_function_with_no_internal_deps | U11 | levels are nesting depth; stdlib-only and fixture-calling Go functions are all level 1
-levels::caller_level_exceeds_callee_level | U11 | caller `report` and callee `square_area` share level 1; calls do not feed levels
-levels::artifact_node_is_highest_level | U10, U11 | no artifact node exists
-levels::container_level_follows_ruled_rule | U11b (Q1 unruled) | no package container exists; assertion encodes the Q1 recommendation pending the developer's ruling
-lsp::calls_edge_cross_file_rust | U8 | no `calls` edges are built
-lsp::calls_edge_cross_file_python | U8p | no `calls` edges are built
-lsp::calls_edge_cross_file_typescript | U8t | no `calls` edges are built
-lsp::calls_edge_cross_file_javascript | U8j | no `calls` edges are built
-lsp::calls_edge_cross_file_go | U8g | no `calls` edges are built
+gdd::gdd_edit_to_callee_marks_callers_stale | U14g | the GDD edit of `area_sum` is refused before the stale-marking is reached: the trust check canonicalizes the root-relative path against the wrong directory
+levels::caller_level_exceeds_callee_level | U8p | `pyright-langserver` reports no outgoing calls, so caller `report` and callee `square_area` have no dependency edge between them and both level 0
+lsp::calls_edge_cross_file_python | U8p | go, javascript, rust and typescript build `calls` edges; `pyright-langserver` returns none, so no python `calls` edge exists
 lsp::no_cross_file_edge_has_static_provenance | U9 | 10 cross-file edges come from static xfile_imports / xfile_references resolution
 lsp::implements_edge_from_server_rust | U9c | no `implements` edges are built
-summaries::callee_change_marks_callers_containers_and_artifact_for_resummary | U14 | no artifact node to mark (callers read as stale only because re-ingest drops every summary)
 summaries::unrelated_function_keeps_summary | U14 | re-ingest drops every summary, including unrelated `trimmed_len`
-summaries::caller_enrichment_context_contains_callee_summary | U12 | enrichment context carries containment children only, never callee summaries

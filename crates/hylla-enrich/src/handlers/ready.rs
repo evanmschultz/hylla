@@ -2,8 +2,8 @@
 //!
 //! Builds a [`crate::plan::EnrichmentPlan`] from a scope's current nodes and
 //! its dependency edges — structural containment (`from = parent, to = child`,
-//! matching `docs/archive/RUST_REWRITE_EVALUATION.md` "EDGES AT INGEST") PLUS `imports`
-//! deps (`from = importer, to = target`), the R5 frontier widening — derives
+//! matching `docs/archive/RUST_REWRITE_EVALUATION.md` "EDGES AT INGEST") PLUS the
+//! language-server dependency verbs (`from = user, to = used`) — derives
 //! the current
 //! [`crate::ready::EnrichState`] from each node's stamped eligibility +
 //! enrichment status, and returns the live ready frontier — recomputed per
@@ -16,7 +16,7 @@ use futures::StreamExt;
 use hylla_model::{EdgeQuery, NodeCore, NodeId, NodeQuery, Scope, SnapshotPredicate};
 
 use crate::handlers::context::{
-    EnrichmentStore, HandlerError, is_containment_edge, is_import_edge,
+    EnrichmentStore, HandlerError, is_containment_edge, is_dependency_edge,
 };
 use crate::plan::EnrichmentPlan;
 use crate::policy::{Eligibility, EligibilityPolicy};
@@ -45,10 +45,10 @@ pub struct AuthorizationReadySnapshot {
 }
 
 /// Store-backed logic for `hylla_enrichment_ready`: streams every node plus
-/// every containment and `imports` edge in `scope` AS OF `at` (cursor-drained —
+/// every containment and dependency edge in `scope` AS OF `at` (cursor-drained —
 /// SPEC §1.1.22 NO SILENT CAPS, so a large scope's ready-queue is never silently
 /// partial), classifies each node's readiness state, and returns the
-/// dep-leveled frontier gated on both edge kinds (R5).
+/// dep-leveled frontier gated on both edge kinds.
 ///
 /// The whole frontier is computed over the SAME pinned view (`at` bounds both
 /// the node AND the edge stream), and working-band rows are skipped
@@ -84,6 +84,7 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
     let mut cores: Vec<NodeCore> = Vec::new();
     let mut node_cores: BTreeMap<NodeId, NodeCore> = BTreeMap::new();
     let mut state = EnrichState::new();
+    let mut never_summarized: HashSet<NodeId> = HashSet::new();
     while let Some(node) = node_stream.next().await {
         let node = node.map_err(HandlerError::Store)?;
         // Skip in-flight working rows: a bounded frontier is over committed
@@ -100,6 +101,12 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
         if ineligible || enriched {
             state.mark_satisfied(node.core.id.clone());
         }
+        // An ineligible node never carries a summary, so nothing accumulates
+        // across it and it adds no step to a dependant's level. An ENRICHED
+        // node does carry one, so it keeps its step.
+        if ineligible {
+            never_summarized.insert(node.core.id.clone());
+        }
         node_cores.insert(node.core.id.clone(), node.core.clone());
         cores.push(node.core);
     }
@@ -113,14 +120,16 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
     let mut quarantined_ids: HashSet<NodeId> = HashSet::new();
     while let Some(edge) = edge_stream.next().await {
         let edge = edge.map_err(HandlerError::Store)?;
-        // R5: the frontier gates on both structural containment AND `imports`
-        // deps. An `imports` edge is `(importer, target)` = `(depender,
-        // dependency)`, matching containment's `(parent, child)` orientation,
-        // so both feed the plan's `(depender, dependency)` dep list directly.
-        // An import target that resolves to a synthetic `code.ImportTarget`
-        // stub is policy-ineligible ⇒ pre-satisfied above, so it never
-        // deadlocks the frontier.
-        if is_containment_edge(&edge) || is_import_edge(&edge) {
+        // The frontier gates on structural containment AND the language-server
+        // dependency verbs. Both orientations are already `(depender,
+        // dependency)` — containment's `(parent, child)`, a verb edge's
+        // `(user, used)` — so both feed the plan's dep list directly. An
+        // import target that resolves to a synthetic `code.ImportTarget` stub
+        // is policy-ineligible ⇒ pre-satisfied above, so it never deadlocks
+        // the frontier. Mutual recursion is a cycle the plan's SCC
+        // condensation collapses into one co-dispatched unit, which is also
+        // the one level its members share.
+        if is_containment_edge(&edge) || is_dependency_edge(&edge) {
             let from_present = node_cores.contains_key(&edge.from);
             let to_present = node_cores.contains_key(&edge.to);
             if from_present && to_present {
@@ -139,7 +148,7 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
         }
     }
 
-    let plan = EnrichmentPlan::from_graph(&cores, &deps)?;
+    let plan = EnrichmentPlan::from_graph(&cores, &deps, &never_summarized)?;
     let batch = plan.ready(&state);
     // A satisfied node — ineligible, or already summarized — counts as a
     // dependency (never deadlocks a dependent) yet is never a work item. A
@@ -226,6 +235,7 @@ mod tests {
                 content: None,
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             // Committed band: raw `Snapshot::new(1)` reads as WORKING, which the
             // snapshot-bounded ready stream now skips.

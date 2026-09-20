@@ -258,6 +258,9 @@ async fn root_relative_ids_and_locators_equal_one_literal_set_across_three_spell
 }
 
 const PAIRS: &[(&str, Option<&str>)] = &[
+    // The artifact node: no path segment, so its id is the bare `id@branch`
+    // and it carries no locator (DL-348 item 2).
+    ("github.com/me/rootrel@main", None),
     (
         "github.com/me/rootrel@main/#content:src/lib.rs/function_item:458b4b0c87d095a9:0",
         None,
@@ -370,6 +373,10 @@ const PAIRS: &[(&str, Option<&str>)] = &[
 ];
 
 const EDGES: &[&str] = &[
+    // Rust declares no container above the file, so the artifact node holds the
+    // two Rust files directly.
+    "github.com/me/rootrel@main-[contains:-]->github.com/me/rootrel@main/src/lib.rs",
+    "github.com/me/rootrel@main-[contains:-]->github.com/me/rootrel@main/src/util.rs",
     "github.com/me/rootrel@main/docs/guide.md-[contains:-]->github.com/me/rootrel@main/docs/guide.md/guide",
     "github.com/me/rootrel@main/docs/guide.md/guide-[contains:-]->github.com/me/rootrel@main/docs/guide.md/guide/setup",
     "github.com/me/rootrel@main/docs/notes.md-[contains:-]->github.com/me/rootrel@main/docs/notes.md/notes",

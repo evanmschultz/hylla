@@ -64,7 +64,10 @@ pub use gate::{GateOpen, GateRow, GateStatus, ReplayBinding};
 pub use granularity::{GranularityError, NodeTypeGranularity};
 pub use harness::{ApiAuthMode, HarnessProfile, OutputMode};
 pub use lsp::{InvalidLspDeclaration, LspCandidate, LspDeclaration, LspServer};
-pub use lsp_session::{LSP_SESSION_BOUNDS_KEY, LspSessionBounds, shipped_lsp_session_bounds};
+pub use lsp_session::{
+    LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LspSessionBounds, LspSessionPoolPolicy,
+    shipped_lsp_session_bounds, shipped_lsp_session_pool,
+};
 pub use migrate::SCHEMA_VERSION;
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
@@ -211,7 +214,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 26);
+        assert_eq!(v, 27);
 
         for table in [
             "settings",

@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use hylla_model::{UnitClass, UnitRules};
+use hylla_model::{ContainerScope, LanguageContainer, UnitClass, UnitRules};
 use libsql::{Row, Value};
 
 use crate::retry::execute_with_lock_retry;
@@ -28,19 +28,37 @@ const SEED_UNIT_RULES: &str = include_str!("../seed/unit_kind_rules.json");
 /// class so a reviewer can contest each classification where it is made, and
 /// whether its code needs a language server. `requires_server` has no default:
 /// a language shipped without it would silently decide whether its code may
-/// ingest without edges.
+/// ingest without edges. `above_file` is absent for a language whose grouping
+/// above the file Hylla cannot yet form.
+///
+/// Spelled `above_file`, never `container`: `container` is already a
+/// [`UnitClass`] spelling carrying that language's container KINDS, and one
+/// key cannot mean both a class list and a grouping declaration.
 #[derive(serde::Deserialize)]
 struct SeedLanguage {
     requires_server: bool,
     why: BTreeMap<String, String>,
+    #[serde(default)]
+    above_file: Option<SeedContainer>,
     #[serde(flatten)]
     classes: BTreeMap<String, Vec<String>>,
+}
+
+/// One language's shipped container-above-the-file declaration.
+#[derive(serde::Deserialize)]
+struct SeedContainer {
+    kind: String,
+    scope: String,
+    /// Why this grouping is the language's own, contestable where it is made.
+    #[allow(dead_code)]
+    why: String,
 }
 
 /// One language's shipped declaration.
 struct SeedDeclaration {
     rules: UnitRules,
     requires_server: bool,
+    container: Option<LanguageContainer>,
 }
 
 /// Parses and validates the shipped seed into one declaration per language:
@@ -82,9 +100,21 @@ fn parse_seed(src: &str) -> Result<Vec<SeedDeclaration>, SettingsError> {
         }
         let rules = UnitRules::new(language.to_ascii_lowercase(), pairs)
             .map_err(|e| SettingsError::CorruptRow(format!("shipped unit-rule seed: {e}")))?;
+        let container = declared
+            .above_file
+            .map(|c| {
+                let scope: ContainerScope = c
+                    .scope
+                    .parse()
+                    .map_err(|e| corrupt(format!("{language} above_file: {e}")))?;
+                LanguageContainer::new(c.kind, scope)
+                    .map_err(|e| corrupt(format!("{language} above_file: {e}")))
+            })
+            .transpose()?;
         out.push(SeedDeclaration {
             rules,
             requires_server: declared.requires_server,
+            container,
         });
     }
     Ok(out)
@@ -242,6 +272,83 @@ impl SettingsDb {
         Ok(())
     }
 
+    /// Declares the container `language` forms above its files, or `None` to
+    /// declare that it forms none. Returns `true` iff the language had a row.
+    ///
+    /// An UPDATE, never an upsert: the row also carries `requires_server`, and
+    /// inserting one here would decide that declaration silently.
+    ///
+    /// # Errors
+    /// Timestamp or driver failures.
+    pub async fn unit_language_set_container(
+        &self,
+        language: &str,
+        container: Option<&LanguageContainer>,
+    ) -> Result<bool, SettingsError> {
+        let params = vec![
+            container_value(container.map(|c| c.kind.as_str())),
+            container_value(container.map(|c| c.scope.as_str())),
+            Value::Text(util::now_rfc3339()?),
+            Value::Text(language.to_ascii_lowercase()),
+        ];
+        let affected = execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "UPDATE unit_language_rules
+                        SET container_kind = ?1, container_scope = ?2, updated_at = ?3
+                      WHERE language = ?4",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
+        Ok(affected > 0)
+    }
+
+    /// Every language that declares a container above its files, keyed by
+    /// language. A language declaring none is absent, never a guessed default.
+    ///
+    /// # Errors
+    /// [`SettingsError::CorruptRow`] for a row declaring one half of the pair,
+    /// an unknown scope spelling or an empty kind; driver failures.
+    pub async fn unit_language_containers(
+        &self,
+    ) -> Result<BTreeMap<String, LanguageContainer>, SettingsError> {
+        let mut rows = self
+            .conn()
+            .query(
+                "SELECT language, container_kind, container_scope FROM unit_language_rules
+                 ORDER BY language",
+                (),
+            )
+            .await?;
+        let mut out = BTreeMap::new();
+        while let Some(row) = rows.next().await? {
+            let language: String = row.get(0)?;
+            let kind: Option<String> = row.get(1)?;
+            let scope: Option<String> = row.get(2)?;
+            let corrupt = |msg: String| {
+                SettingsError::CorruptRow(format!("unit_language_rules `{language}`: {msg}"))
+            };
+            let declared = match (kind, scope) {
+                (None, None) => continue,
+                (Some(kind), Some(scope)) => {
+                    let scope: ContainerScope =
+                        scope.parse().map_err(|e| corrupt(format!("{e}")))?;
+                    LanguageContainer::new(kind, scope).map_err(|e| corrupt(format!("{e}")))?
+                }
+                (kind, scope) => {
+                    return Err(corrupt(format!(
+                        "container declared half-way (kind {kind:?}, scope {scope:?})"
+                    )));
+                }
+            };
+            out.insert(language, declared);
+        }
+        Ok(out)
+    }
+
     /// Every language's declared `requires_server`, keyed by language.
     ///
     /// # Errors
@@ -315,6 +422,8 @@ impl SettingsDb {
                     Value::Text(declared.rules.language().to_string()),
                     Value::Integer(i64::from(declared.requires_server)),
                     Value::Text(now.clone()),
+                    container_value(declared.container.as_ref().map(|c| c.kind.as_str())),
+                    container_value(declared.container.as_ref().map(|c| c.scope.as_str())),
                 ],
             })
             .collect();
@@ -331,8 +440,9 @@ impl SettingsDb {
         let languages = seed_set(
             self.conn(),
             "unit_language_rules",
-            "INSERT INTO unit_language_rules (language, requires_server, updated_at)
-             VALUES (?1, ?2, ?3)
+            "INSERT INTO unit_language_rules
+                (language, requires_server, updated_at, container_kind, container_scope)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(language) DO NOTHING",
             language_rows,
             &now,
@@ -342,7 +452,7 @@ impl SettingsDb {
     }
 
     /// Seeds every shipped declaration ingest and enrichment read — unit rules,
-    /// language-server declarations and their session bounds — writing only keys never seeded
+    /// language-server declarations, their session bounds and pool policy — writing only keys never seeded
     /// before, so removals and edits survive. One entry point so
     /// no startup path can seed one half and forget the other. Returns the
     /// count inserted.
@@ -352,7 +462,16 @@ impl SettingsDb {
     pub async fn seed_default_ingest_declarations(&self) -> Result<usize, SettingsError> {
         Ok(self.seed_default_unit_rules().await?
             + self.seed_default_lsp_servers().await?
-            + self.seed_default_lsp_session_bounds().await?)
+            + self.seed_default_lsp_session_bounds().await?
+            + self.seed_default_lsp_session_pool().await?)
+    }
+}
+
+/// A declared container column, or SQL `NULL` for a language that forms none.
+fn container_value(declared: Option<&str>) -> Value {
+    match declared {
+        Some(text) => Value::Text(text.to_string()),
+        None => Value::Null,
     }
 }
 
@@ -679,6 +798,84 @@ mod tests {
                 .is_err(),
             "the removed row stays removed"
         );
+    }
+
+    /// Go and Python ship the directory grouping their own specs define; a
+    /// language whose container Hylla cannot yet form declares none.
+    #[tokio::test]
+    async fn shipped_container_declaration_covers_the_languages_that_define_one() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_unit_rules().await.expect("seed");
+        let containers = db.unit_language_containers().await.expect("load");
+        let declared: Vec<&str> = containers.keys().map(String::as_str).collect();
+        assert_eq!(declared, ["go", "python"]);
+        assert_eq!(
+            containers.get("go"),
+            Some(&LanguageContainer {
+                kind: "package".into(),
+                scope: ContainerScope::Directory,
+            })
+        );
+    }
+
+    /// The declaration is data: an edit changes what ingest reads, a removal
+    /// means the language forms no container, and a re-seed reverts neither.
+    #[tokio::test]
+    async fn edited_container_declaration_survives_reseed() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_unit_rules().await.expect("seed");
+        let crate_rule = LanguageContainer::new("crate", ContainerScope::Directory).expect("kind");
+        assert!(
+            db.unit_language_set_container("rust", Some(&crate_rule))
+                .await
+                .expect("declare rust")
+        );
+        assert!(
+            db.unit_language_set_container("go", None)
+                .await
+                .expect("rm")
+        );
+        assert!(
+            !db.unit_language_set_container("cobol", Some(&crate_rule))
+                .await
+                .expect("absent language"),
+            "no row means nothing to declare against"
+        );
+        assert_eq!(db.seed_default_unit_rules().await.expect("re-seed"), 0);
+        let containers = db.unit_language_containers().await.expect("load");
+        assert_eq!(containers.get("rust"), Some(&crate_rule));
+        assert_eq!(containers.get("go"), None);
+    }
+
+    /// A row carrying one half of the pair cannot say what it declares.
+    #[tokio::test]
+    async fn half_declared_container_row_is_corrupt() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_unit_rules().await.expect("seed");
+        db.conn()
+            .execute(
+                "UPDATE unit_language_rules SET container_kind = 'package' WHERE language = 'rust'",
+                (),
+            )
+            .await
+            .expect("write half a declaration");
+        assert!(matches!(
+            db.unit_language_containers().await,
+            Err(SettingsError::CorruptRow(m)) if m.contains("rust")
+        ));
+    }
+
+    /// An unknown scope spelling names no grouping Hylla can form.
+    #[test]
+    fn seed_container_with_unknown_scope_is_refused() {
+        assert!(matches!(
+            parse_seed(
+                r#"{"text": {"requires_server": false, "why": {"graph_only": "x"},
+                    "above_file": {"kind": "folder", "scope": "glob", "why": "y"},
+                    "graph_only": ["line"]}}"#
+            ),
+            Err(SettingsError::CorruptRow(m)) if m.contains("glob")
+        ));
     }
 
     /// The grammar-free fallback language is declared, so a repo's non-code

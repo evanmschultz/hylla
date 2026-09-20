@@ -139,6 +139,7 @@ pub fn build_dependency_graph(
                 content: None,
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(version),
             enrichment: None,

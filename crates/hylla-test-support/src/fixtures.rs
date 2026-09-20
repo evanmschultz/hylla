@@ -41,6 +41,7 @@ pub fn make_node(artifact: &ArtifactRef, segment: &str, version: i64) -> Node {
             content: None,
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         },
         version: SnapshotWindow::open(Snapshot::new(version)),
         enrichment: None,
@@ -160,6 +161,27 @@ pub fn embed_content_declaration(base_url: &str) -> String {
          timeout_ms = 30000\n\
          connect_timeout_ms = 5000\n"
     )
+}
+
+/// The file [`write_rust_crate`] writes beside `lib.rs`, so a caller counting
+/// walked files can name both.
+pub const RUST_CRATE_MANIFEST: &str = "Cargo.toml";
+
+/// Writes `lib.rs` holding `source` into `dir` with the manifest that makes
+/// the directory one crate. A Rust file under no project root is refused by
+/// ingest, because rust-analyzer loads nothing for it; `[workspace]` keeps the
+/// crate its own workspace wherever the temp dir sits.
+///
+/// # Panics
+/// When either file cannot be written.
+pub fn write_rust_crate(dir: &std::path::Path, source: &str) {
+    std::fs::write(
+        dir.join(RUST_CRATE_MANIFEST),
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+         [lib]\npath = \"lib.rs\"\n\n[workspace]\n",
+    )
+    .expect("write Cargo.toml");
+    std::fs::write(dir.join("lib.rs"), source).expect("write lib.rs");
 }
 
 /// Wraps `nodes` into the sole atomic write batch `Storage::apply` accepts,

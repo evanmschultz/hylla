@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! TWENTY-SIX versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! TWENTY-SEVEN versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -40,7 +40,9 @@
 //! `unit_language_rules`, the per-language `requires_server` declaration, v25
 //! moves the unedited shipped JavaScript/TSX/TypeScript server rows to
 //! `tsc --lsp --stdio`, v26 `enrichment_claims`, the leased per-node holds on
-//! the enrichment ready frontier). Each
+//! the enrichment ready frontier, v27 `unit_language_rules.container_kind` and
+//! `.container_scope`, the per-language declaration of the container above the
+//! file). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -55,7 +57,7 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 26;
+pub const SCHEMA_VERSION: i64 = 27;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -911,6 +913,22 @@ CREATE TABLE IF NOT EXISTS enrichment_claims (
 );
 "#;
 
+/// The v27 columns: the container a language forms ABOVE its files (DL-348
+/// item 2) — the language's own word for it and how its members group.
+///
+/// Nullable together: a language declaring neither forms no container, which is
+/// how a language whose grouping Hylla cannot yet form stays honest instead of
+/// borrowing another language's rule. Rows are written by the seed, never here.
+/// Non-idempotent `ALTER`, so each column probes its own presence. FROZEN once
+/// shipped.
+const DDL_V27_CONTAINER_KIND: &str = r#"
+ALTER TABLE unit_language_rules ADD COLUMN container_kind TEXT;
+"#;
+
+const DDL_V27_CONTAINER_SCOPE: &str = r#"
+ALTER TABLE unit_language_rules ADD COLUMN container_scope TEXT;
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -1548,7 +1566,19 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(DDL_V26_ENRICHMENT_CLAIMS).await.seal()?;
         }
-        // Unreachable while SCHEMA_VERSION == 26: every gap has a step above.
+        26 => {
+            // TABLE guard as on the `21` arm, then a per-column probe so a file
+            // left with one of the two applied re-runs only the missing half.
+            if table_exists(tx, "unit_language_rules").await? {
+                if !column_exists(tx, "unit_language_rules", "container_kind").await? {
+                    tx.execute_batch(DDL_V27_CONTAINER_KIND).await?;
+                }
+                if !column_exists(tx, "unit_language_rules", "container_scope").await? {
+                    tx.execute_batch(DDL_V27_CONTAINER_SCOPE).await?;
+                }
+            }
+        }
+        // Unreachable while SCHEMA_VERSION == 27: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"

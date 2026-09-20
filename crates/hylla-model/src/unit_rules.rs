@@ -88,6 +88,12 @@ pub enum UnitRuleError {
     /// A stored class spelling is none of `unit`, `container`, `graph_only`.
     #[error("unknown unit class `{value}` (expected unit, container or graph_only)")]
     UnknownClass { value: String },
+    /// A stored container-scope spelling names no grouping Hylla can form.
+    #[error("unknown container scope `{value}` (expected directory)")]
+    UnknownScope { value: String },
+    /// A container declaration named no kind, so its nodes would carry none.
+    #[error("container declaration names no kind")]
+    EmptyContainerKind,
 }
 
 /// The spelling a declaration uses for a stored parser kind (the part after
@@ -111,6 +117,75 @@ pub fn declared_spelling(stored: &str) -> String {
         }
     }
     out
+}
+
+/// How a language groups files into the container ABOVE them.
+///
+/// The grouping a language defines, never a path convention: Go's spec makes a
+/// package the files of one directory, so `Directory` is what a Go declaration
+/// names. A language whose container Hylla cannot yet form declares none, and
+/// its files sit directly under the artifact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ContainerScope {
+    /// One container per directory holding files of this language.
+    Directory,
+}
+
+impl ContainerScope {
+    /// Every scope, in declaration order.
+    pub const ALL: [ContainerScope; 1] = [ContainerScope::Directory];
+
+    /// The stored spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ContainerScope::Directory => "directory",
+        }
+    }
+}
+
+impl fmt::Display for ContainerScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ContainerScope {
+    type Err = UnitRuleError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        ContainerScope::ALL
+            .into_iter()
+            .find(|c| c.as_str() == s)
+            .ok_or_else(|| UnitRuleError::UnknownScope {
+                value: s.to_string(),
+            })
+    }
+}
+
+/// One language's declared container above the file: what the language calls
+/// it (`package`, `crate`, …) and how its members are grouped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanguageContainer {
+    /// The language's own word for the container, stored as the node's kind
+    /// suffix so the graph reads in the language's vocabulary.
+    pub kind: String,
+    /// How files are grouped into one container.
+    pub scope: ContainerScope,
+}
+
+impl LanguageContainer {
+    /// Builds a declaration, refusing an empty kind: a node kind of `code.`
+    /// alone names nothing.
+    ///
+    /// # Errors
+    /// [`UnitRuleError::EmptyContainerKind`] when `kind` is blank.
+    pub fn new(kind: impl Into<String>, scope: ContainerScope) -> Result<Self, UnitRuleError> {
+        let kind = kind.into();
+        if kind.trim().is_empty() {
+            return Err(UnitRuleError::EmptyContainerKind);
+        }
+        Ok(Self { kind, scope })
+    }
 }
 
 /// One language's declared kind → class map.
@@ -265,6 +340,34 @@ mod tests {
         );
         assert_eq!(declared_spelling("function_item"), "function_item");
         assert_eq!(declared_spelling("line"), "line");
+    }
+
+    #[test]
+    fn container_scope_spelling_round_trips_and_unknown_is_refused() {
+        for s in ContainerScope::ALL {
+            assert_eq!(s.as_str().parse::<ContainerScope>(), Ok(s));
+        }
+        assert_eq!(
+            "file".parse::<ContainerScope>(),
+            Err(UnitRuleError::UnknownScope {
+                value: "file".into()
+            })
+        );
+    }
+
+    #[test]
+    fn container_declaration_refuses_an_empty_kind() {
+        assert_eq!(
+            LanguageContainer::new("package", ContainerScope::Directory),
+            Ok(LanguageContainer {
+                kind: "package".into(),
+                scope: ContainerScope::Directory,
+            })
+        );
+        assert_eq!(
+            LanguageContainer::new("  ", ContainerScope::Directory),
+            Err(UnitRuleError::EmptyContainerKind)
+        );
     }
 
     #[test]

@@ -360,6 +360,11 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
             .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?
             .into_iter()
             .filter_map(|(language, requires)| requires.then_some(language));
+        let root_markers: Vec<(String, Vec<String>)> = declarations
+            .items
+            .iter()
+            .filter_map(|decl| Some((decl.language().to_owned(), decl.root_markers()?.to_vec())))
+            .collect();
         let servers =
             hylla_ingest::LanguageServers::new(declarations.items.into_iter().map(|decl| {
                 let candidates = decl
@@ -373,14 +378,32 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
                     .collect();
                 (decl.language().to_owned(), candidates)
             }))
-            .requiring_server(requiring);
-        // Absent bounds stay absent: ingest refuses only when a session is needed.
+            .requiring_server(requiring)
+            .with_root_markers(root_markers);
+        // Absent bounds and policy stay absent: ingest refuses only when a
+        // session is needed.
         let bounds = self
             .lsp_session_bounds()
             .await
             .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
-        Ok(match bounds {
+        let servers = match bounds {
             Some(b) => servers.with_session_bounds(session_bounds(&b)),
+            None => servers,
+        };
+        let policy = self
+            .lsp_session_pool()
+            .await
+            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
+        Ok(match policy {
+            Some(hylla_settings::LspSessionPoolPolicy {
+                idle_timeout_ms,
+                max_idle_sessions,
+                query_parallelism,
+            }) => servers.with_session_pool_policy(hylla_ingest::SessionPoolPolicy {
+                idle_timeout: std::time::Duration::from_millis(idle_timeout_ms),
+                max_idle: max_idle_sessions as usize,
+                query_parallelism,
+            }),
             None => servers,
         })
     }
@@ -440,6 +463,9 @@ pub struct LiveFeApi {
     weights: hylla_search::BlendWeights,
     language_servers: Option<Arc<dyn LanguageServerSource>>,
     lsp_workspace_root: Option<camino::Utf8PathBuf>,
+    /// Shared by every ingest this host starts, so a branch's servers stay
+    /// warm between ingests for as long as the declared pool policy allows.
+    lsp_session_pool: Arc<hylla_ingest::LspSessionPool>,
 }
 
 impl LiveFeApi {
@@ -452,6 +478,7 @@ impl LiveFeApi {
             weights: *SEARCH_BLEND_WEIGHTS,
             language_servers: None,
             lsp_workspace_root: None,
+            lsp_session_pool: hylla_ingest::LspSessionPool::new(),
         }
     }
 
@@ -619,6 +646,7 @@ impl LiveFeApi {
         };
         let report = code_only_pipeline(self.storage.clone(), runtime)
             .with_language_servers(language_servers)
+            .with_session_pool(self.lsp_session_pool.clone())
             .with_embedding_units(embedding_units)
             .ingest_with_publication(&req.repo, req.artifact.clone(), snapshot, Some(mapping))
             .await
@@ -1239,6 +1267,7 @@ mod tests {
                 content: None,
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
@@ -2177,6 +2206,28 @@ mod tests {
         async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError> {
             Ok(hylla_ingest::testing::shipped_embedding_units())
         }
+    }
+
+    /// settings.db's declared root markers reach the desktop and devserver
+    /// ingest declaration.
+    #[cfg(feature = "work-board")]
+    #[tokio::test]
+    async fn settings_root_markers_reach_the_ingest_declaration() {
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        settings
+            .seed_default_lsp_servers()
+            .await
+            .expect("seed servers");
+        let declared = LanguageServerSource::language_servers(&settings)
+            .await
+            .expect("read");
+        assert_eq!(
+            declared.root_markers("rust"),
+            ["Cargo.toml".to_owned(), "rust-project.json".to_owned()]
+        );
+        assert!(declared.root_markers("python").is_empty());
     }
 
     fn absent_rust_server() -> Arc<dyn LanguageServerSource> {
@@ -3367,7 +3418,10 @@ mod tests {
         assert_eq!(summary.files_walked, 1);
         assert_eq!(summary.files_ingested, 0);
         assert_eq!(summary.files_skipped, 1);
-        assert_eq!(summary.nodes_written, 0);
+        assert_eq!(
+            summary.nodes_written, 1,
+            "the artifact node is minted even when every route is skipped (DL-348 item 2)"
+        );
         assert_eq!(summary.edges_written, 0);
     }
 
@@ -3430,7 +3484,10 @@ mod tests {
             })
             .await
             .expect("a zero-eligible ingest is never refused");
-        assert_eq!(summary.nodes_written, 0);
+        assert_eq!(
+            summary.nodes_written, 1,
+            "the artifact node is minted even when nothing is eligible (DL-348 item 2)"
+        );
         assert_eq!(
             summary.embedded,
             Some(0),

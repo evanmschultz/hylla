@@ -242,6 +242,7 @@ pub async fn mark_extract_done(
             content: None,
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         },
         version: SnapshotWindow::open(CONCEPT_VERSION),
         enrichment: None,

@@ -199,6 +199,7 @@ mod tests {
             content: None,
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         }
     }
 
@@ -251,12 +252,18 @@ mod tests {
         let child_node = node("alloc", "code.Allocation");
         let nodes = [parent_node.clone(), child_node.clone()];
         let deps = vec![(parent_node.id.clone(), child_node.id.clone())];
-        let plan = EnrichmentPlan::from_graph(&nodes, &deps).unwrap();
+        let never_summarized = ineligible_ids(&nodes);
+        let plan = EnrichmentPlan::from_graph(&nodes, &deps, &never_summarized).unwrap();
+        assert_eq!(
+            plan.level_of(&parent_node.id),
+            Some(0),
+            "a substrate-only child adds no step to its parent's level"
+        );
 
         // Mark every policy-ineligible node satisfied, exactly as the pipeline
         // does for substrate before computing the frontier.
         let mut state = EnrichState::new();
-        for id in ineligible_ids(&nodes) {
+        for id in never_summarized.iter().cloned() {
             state.mark_satisfied(id);
         }
 

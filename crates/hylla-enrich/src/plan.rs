@@ -28,8 +28,10 @@ pub struct Unit {
     /// The node(s) this unit enriches together. Length 1 for the common
     /// case; length > 1 only for a mutually-recursive SCC.
     pub members: Vec<NodeId>,
-    /// Bottom-up dep-level: `0` for a unit with no unresolved dependency on
-    /// another unit, else `1 + max(level of each unit it depends on)`.
+    /// Bottom-up dep-level, exactly as
+    /// [`crate::scc::Condensation::compute_levels`] defines it: `0` for a unit
+    /// with no dependencies, and a step above every summary-bearing unit it
+    /// depends on.
     pub level: u32,
     /// The flattened union of every node in every *other* unit this unit
     /// depends on (edges internal to this unit's own SCC are excluded — see
@@ -86,7 +88,18 @@ impl EnrichmentPlan {
     /// than silently ignored, so a corpus-graph construction bug surfaces
     /// immediately instead of producing a plan that is silently missing an
     /// ordering constraint.
-    pub fn from_graph(nodes: &[NodeCore], deps: &[(NodeId, NodeId)]) -> Result<Self, PlanError> {
+    ///
+    /// `never_summarized` names the nodes no summary will ever be written for
+    /// — enrichment-ineligible rows. They are ordinary members of the
+    /// dependency graph, so dispatch is unchanged, but they add no step to a
+    /// dependant's [`Unit::level`]: the caller is the one place that classifies
+    /// eligibility, so the frontier and the levels cannot disagree about what
+    /// a dependency is.
+    pub fn from_graph(
+        nodes: &[NodeCore],
+        deps: &[(NodeId, NodeId)],
+        never_summarized: &HashSet<NodeId>,
+    ) -> Result<Self, PlanError> {
         let ids: Vec<NodeId> = nodes.iter().map(|n| n.id.clone()).collect();
         let known: HashSet<&NodeId> = ids.iter().collect();
         for (from, to) in deps {
@@ -100,7 +113,15 @@ impl EnrichmentPlan {
 
         let condensation = condense(&ids, deps);
         let depends_on = condensation.depends_on(deps);
-        let levels = condensation.compute_levels(&depends_on)?;
+        let bears_level: Vec<bool> = (0..condensation.len())
+            .map(|idx| {
+                condensation
+                    .members(idx)
+                    .iter()
+                    .any(|member| !never_summarized.contains(member))
+            })
+            .collect();
+        let levels = condensation.compute_levels(&depends_on, &bears_level)?;
 
         let mut units = Vec::with_capacity(condensation.len());
         let mut node_unit = HashMap::with_capacity(ids.len());
@@ -159,6 +180,12 @@ mod tests {
         NodeIdBuilder::new(&artifact()).segment(segment).build()
     }
 
+    /// Every node in these graphs carries a summary, so every dependency is a
+    /// level step.
+    fn all_summarized() -> HashSet<NodeId> {
+        HashSet::new()
+    }
+
     fn node(id: NodeId) -> NodeCore {
         use hylla_model::Scope;
         NodeCore {
@@ -170,6 +197,7 @@ mod tests {
             content: None,
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         }
     }
 
@@ -183,7 +211,7 @@ mod tests {
         let nodes = [node(leaf.clone()), node(mid.clone()), node(root.clone())];
         let deps = vec![(root.clone(), mid.clone()), (mid.clone(), leaf.clone())];
 
-        let plan = EnrichmentPlan::from_graph(&nodes, &deps).unwrap();
+        let plan = EnrichmentPlan::from_graph(&nodes, &deps, &all_summarized()).unwrap();
 
         assert_eq!(plan.level_of(&leaf), Some(0));
         assert_eq!(plan.level_of(&mid), Some(1));
@@ -201,7 +229,7 @@ mod tests {
         let nodes = [node(a.clone()), node(b.clone())];
         let deps = vec![(a.clone(), b.clone()), (b.clone(), a.clone())];
 
-        let plan = EnrichmentPlan::from_graph(&nodes, &deps).unwrap();
+        let plan = EnrichmentPlan::from_graph(&nodes, &deps, &all_summarized()).unwrap();
 
         assert_eq!(plan.units().len(), 1);
         let unit = &plan.units()[0];
@@ -231,7 +259,7 @@ mod tests {
             (root1.clone(), leaf1.clone()),
             (root2.clone(), leaf2.clone()),
         ];
-        let plan = EnrichmentPlan::from_graph(&nodes, &deps).unwrap();
+        let plan = EnrichmentPlan::from_graph(&nodes, &deps, &all_summarized()).unwrap();
 
         // Nothing enriched yet: only the two leaves are ready (both roots
         // still have an unsatisfied dependency).
@@ -274,7 +302,9 @@ mod tests {
         };
         let depends_on = vec![StdHashSet::from([1]), StdHashSet::from([0])];
 
-        let err = condensation.compute_levels(&depends_on).unwrap_err();
+        let err = condensation
+            .compute_levels(&depends_on, &[true, true])
+            .unwrap_err();
         assert!(matches!(err, LevelError::ResidualCycle { .. }));
     }
 
@@ -285,7 +315,7 @@ mod tests {
         let nodes = [node(a.clone())];
         let deps = vec![(a.clone(), ghost.clone())];
 
-        let err = EnrichmentPlan::from_graph(&nodes, &deps).unwrap_err();
+        let err = EnrichmentPlan::from_graph(&nodes, &deps, &all_summarized()).unwrap_err();
         assert_eq!(err, PlanError::UnknownDependencyNode(ghost));
     }
 }

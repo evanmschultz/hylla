@@ -402,6 +402,10 @@ pub struct HyllaServer {
     /// same `Arc`'d embedder, so it rides the per-connection `Clone` without
     /// ever meaning a second, differently-declared provider.
     content_embedding: hylla_ingest::embedding::ContentEmbeddingRuntime,
+    /// The language-server sessions every ingest served here leases, shared by
+    /// every per-connection clone so a branch's servers stay warm between
+    /// ingests for as long as the declared pool policy allows.
+    lsp_session_pool: std::sync::Arc<hylla_ingest::LspSessionPool>,
     /// Per-`(artifact_id, branch)` GDD edit-vs-exclusive-operation gate. Ordinary
     /// mutating legs (`edit_region`, `create_file`, `move_file`,
     /// `run_add_node`/`_edge`/`_remove_edge`/`_update_metadata`) take the SHARED
@@ -566,6 +570,7 @@ impl HyllaServer {
             vector_search: hylla_model::VectorSearchMode::Exact,
             commit_identity: None,
             content_embedding,
+            lsp_session_pool: hylla_ingest::LspSessionPool::new(),
             gdd_write_locks: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::HashMap::new(),
             )),
@@ -3402,6 +3407,7 @@ mod tests_conformance {
                 content: None,
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(snap),
             enrichment: None,
