@@ -74,9 +74,32 @@ impl EnrichmentSubmitStore for RealStore {
         &self,
         changes: ChangeSet,
         expectation: CasExpectation,
+        summary_embedding: Vec<f32>,
     ) -> Result<ApplyReport, StorageError> {
-        Storage::apply_cas(&self.0, changes, expectation).await
+        Ok(
+            LibsqlStorage::apply_enrichment_submit(
+                &self.0,
+                changes,
+                expectation,
+                summary_embedding,
+            )
+            .await?,
+        )
     }
+}
+
+/// The declared summary route: the shared test content declaration, so one
+/// model identity and one width govern both facets.
+fn embedder() -> hylla_enrich::SummaryEmbeddingRuntime {
+    let content = hylla_ingest::testing::content_embedding_runtime();
+    hylla_enrich::SummaryEmbeddingRuntime::new(
+        content.bounded(),
+        *content.guard(),
+        *content.token_counter(),
+        content.model(),
+        content.dimension(),
+    )
+    .expect("setup: the shared test declaration is self-consistent")
 }
 
 fn artifact() -> ArtifactRef {
@@ -94,6 +117,9 @@ async fn ingested() -> (RealStore, Vec<Node>) {
     let storage = LibsqlStorage::open_in_memory()
         .await
         .expect("setup: open corpus");
+    storage
+        .configure_embedding_dim(hylla_ingest::testing::dimension())
+        .expect("setup: declare the vector width before schema");
     Storage::ensure_schema(&storage)
         .await
         .expect("setup: schema");
@@ -181,6 +207,7 @@ async fn drain(store: &RealStore, policy: &DeclaredEligibilityPolicy) -> BTreeSe
         let outcomes = submit_summaries(
             store,
             policy,
+            &embedder(),
             &scope,
             batch.into_iter().map(submission).collect(),
         )

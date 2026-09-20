@@ -39,6 +39,7 @@ pub struct LanguageServers {
     by_language: BTreeMap<String, Vec<ServerCandidate>>,
     requires_server: BTreeSet<String>,
     session_bounds: Option<SessionBounds>,
+    workspace_root: Option<camino::Utf8PathBuf>,
 }
 
 impl LanguageServers {
@@ -53,6 +54,7 @@ impl LanguageServers {
                 .collect(),
             requires_server: BTreeSet::new(),
             session_bounds: None,
+            workspace_root: None,
         }
     }
 
@@ -67,6 +69,24 @@ impl LanguageServers {
     /// The declared session bounds, if any.
     pub fn session_bounds(&self) -> Option<SessionBounds> {
         self.session_bounds
+    }
+
+    /// The directory an ingest materialises its server workspace under.
+    ///
+    /// Servers are rooted at a COPY, never at the caller's checkout, because a
+    /// server writes into the tree it is rooted at. Where that copy lives is
+    /// the host's declaration, exactly as the session bounds are; without it
+    /// an ingest that needs a session refuses rather than pick a directory —
+    /// and refusing is what keeps the checkout out of reach.
+    #[must_use]
+    pub fn in_workspace_root(mut self, root: impl Into<camino::Utf8PathBuf>) -> Self {
+        self.workspace_root = Some(root.into());
+        self
+    }
+
+    /// The declared workspace root, if any.
+    pub fn workspace_root(&self) -> Option<&camino::Utf8Path> {
+        self.workspace_root.as_deref()
     }
 
     /// The languages whose code is ingested only with a runnable server, keys

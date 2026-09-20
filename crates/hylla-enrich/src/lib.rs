@@ -20,6 +20,7 @@ pub mod plan;
 pub mod policy;
 pub mod ready;
 pub mod scc;
+pub mod summary_embed;
 
 pub use gate::{GateError, containment_complete};
 pub use handlers::context::{
@@ -34,3 +35,6 @@ pub use policy::{
 };
 pub use ready::{EnrichState, ReadyBatch, ReadyUnit};
 pub use scc::{Condensation, LevelError, condense};
+pub use summary_embed::{
+    SummaryEmbedError, SummaryEmbedder, SummaryEmbeddingRuntime, SummaryRuntimeError,
+};

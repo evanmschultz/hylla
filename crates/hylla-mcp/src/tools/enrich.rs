@@ -77,6 +77,10 @@ pub(crate) enum EnrichToolError {
     /// No declaration is wired, so eligibility cannot be decided at all.
     #[error(transparent)]
     EligibilityNotConfigured(#[from] crate::EligibilityNotConfigured),
+    /// The server's declared embedding route cannot serve summaries, so no
+    /// summary may be accepted: one always carries a vector.
+    #[error(transparent)]
+    SummaryRoute(#[from] hylla_enrich::SummaryRuntimeError),
     /// A node in view has a kind the declaration does not class. Carried
     /// verbatim — it names the language and kind to declare — only when the
     /// binding may see that kind.
@@ -197,8 +201,11 @@ impl hylla_enrich::handlers::submit::EnrichmentSubmitStore for StorageAdapter<'_
         &self,
         changes: ChangeSet,
         expectation: hylla_storage::CasExpectation,
+        summary_embedding: Vec<f32>,
     ) -> Result<ApplyReport, Self::Error> {
-        self.0.apply_cas(changes, expectation).await
+        self.0
+            .apply_enrichment_submit(changes, expectation, summary_embedding)
+            .await
     }
 }
 
@@ -754,6 +761,16 @@ impl HyllaServer {
         let scope = Scope::Artifact(bounded.artifact_ref);
         let adapter = StorageAdapter(self.storage());
         let policy = self.eligibility()?;
+        // The summary facet rides the SAME declared model as content: one
+        // corpus, one declaration, one index width.
+        let content = self.content_embedding();
+        let embedder = hylla_enrich::SummaryEmbeddingRuntime::new(
+            content.bounded(),
+            *content.guard(),
+            *content.token_counter(),
+            content.model(),
+            content.dimension(),
+        )?;
         let caller = params
             .caller_id
             .map(hylla_settings::ClaimCaller::new)
@@ -926,8 +943,10 @@ impl HyllaServer {
                     summary: item.summary,
                 },
             };
-            match hylla_enrich::handlers::submit::submit_summary(&adapter, &scope, ctx, submission)
-                .await
+            match hylla_enrich::handlers::submit::submit_summary(
+                &adapter, &embedder, &scope, ctx, submission,
+            )
+            .await
             {
                 Ok(()) => {
                     // The summary is durable whatever happens here, so a failed
@@ -1234,6 +1253,11 @@ mod tests {
         scope: Scope,
     ) -> HyllaServer {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        // A submitted summary is always embedded, so a store whose width
+        // disagrees with the server's declaration refuses every submit.
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("declare the vector width before schema");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -1252,6 +1276,9 @@ mod tests {
     /// an unrestricted server over the seeded store.
     async fn server_with_bands(nodes: Vec<ModelNode>) -> HyllaServer {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("declare the vector width before schema");
         storage.ensure_schema().await.expect("ensure_schema");
         for n in nodes {
             let node_scope = n.core.scope.clone();
@@ -1351,6 +1378,9 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let leaf = node(&artifact, "leaf", "code.Function");
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("declare the vector width before schema");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -1403,6 +1433,9 @@ mod tests {
         let leaf = node(&artifact_b, "leaf", "code.Function");
         let leaf_id = leaf.core.id.clone();
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("declare the vector width before schema");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -1472,6 +1505,9 @@ mod tests {
         let leaf = node(&artifact, "leaf", "code.Function"); // committed band 1
         let leaf_id = leaf.core.id.clone();
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("declare the vector width before schema");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -1644,6 +1680,9 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let anchor = node(&artifact, "anchor", hylla_model::node::SLOT_ANCHOR_KIND);
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("declare the vector width before schema");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -1895,6 +1934,9 @@ mod tests {
             summary: "the child's grounded summary".into(),
         });
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("declare the vector width before schema");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -2007,6 +2049,9 @@ mod tests {
             summary: "the child's grounded summary".into(),
         });
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("declare the vector width before schema");
         storage.ensure_schema().await.expect("ensure_schema");
         // The containment edge stays COMMITTED because a working-band edge on
         // the TARGET'S frontier, at any band, refuses through the sibling
@@ -2097,6 +2142,9 @@ mod tests {
         let denied = node(&artifact, "denied", "code.Method");
         let ghost = NodeIdBuilder::new(&artifact).segment("ghost").build();
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("declare the vector width before schema");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -2290,6 +2338,9 @@ mod tests {
         let hidden_hash = hidden.core.content_fingerprint().as_str().to_string();
         let sibling = node(&artifact, "sibling", "code.Function");
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("declare the vector width before schema");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -2410,6 +2461,9 @@ mod tests {
             hylla_model::node::SLOT_ANCHOR_KIND,
         );
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("declare the vector width before schema");
         storage.ensure_schema().await.expect("schema");
         storage
             .apply(ChangeSet {
@@ -2546,6 +2600,9 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("declare the vector width before schema");
         storage.ensure_schema().await.expect("schema");
 
         let mut seed = make_located_node(
@@ -2679,6 +2736,9 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("declare the vector width before schema");
         storage.ensure_schema().await.expect("schema");
 
         let seed = make_located_node(
@@ -2774,6 +2834,9 @@ mod tests {
                 .collect();
             let ids = nodes.iter().map(|n| n.core.id.to_string()).collect();
             let storage = LibsqlStorage::open_in_memory().await.expect("open");
+            storage
+                .configure_embedding_dim(crate::testing::dimension())
+                .expect("declare the vector width before schema");
             storage.ensure_schema().await.expect("ensure_schema");
             storage
                 .apply(ChangeSet {

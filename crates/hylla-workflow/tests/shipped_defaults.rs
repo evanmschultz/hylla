@@ -14,6 +14,9 @@ use hylla_workflow::{
 
 const DEFAULT_ID: &str = "plan-build-review";
 
+/// The enrichment entry point. Sorts before [`DEFAULT_ID`].
+const ENRICH_ID: &str = "enrich";
+
 /// A settings file in its own tempdir: nothing here resolves the platform data
 /// dir, so no test can reach real state.
 async fn fresh_db(dir: &tempfile::TempDir) -> SettingsDb {
@@ -64,20 +67,16 @@ async fn fresh_settings_db_ships_the_default_process_as_editable_definitions() {
     );
 
     let report = seed_shipped_defaults(&db).await.expect("seed");
-    assert_eq!(report.definitions_inserted, 1);
+    assert_eq!(report.definitions_inserted, 2);
     assert!(report.prompts_inserted >= 9, "{report:?}");
 
-    // Listed.
+    // Listed. Exact, so a definition added without a test stating its entry
+    // point fails here rather than shipping unannounced.
     let listed = db.workflow_list(None).await.expect("list");
     assert!(!listed.truncated);
-    assert_eq!(
-        listed
-            .items
-            .iter()
-            .map(|d| d.id.as_str())
-            .collect::<Vec<_>>(),
-        vec![DEFAULT_ID]
-    );
+    let mut ids: Vec<&str> = listed.items.iter().map(|d| d.id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, vec![ENRICH_ID, DEFAULT_ID]);
 
     // Returned by the settings read and validated by the typed load gate.
     let def = WorkflowDefinition::load_declared(
@@ -148,10 +147,11 @@ async fn fresh_settings_db_ships_the_default_process_as_editable_definitions() {
         assert!(!body.trim().is_empty(), "{key:?}: empty body");
     }
 
-    // Every shipped definition is the one seeded, by id.
+    // Every shipped definition is one that was seeded, by id.
     let shipped = shipped_default_definitions().expect("shipped");
-    assert_eq!(shipped.len(), 1);
-    assert_eq!(shipped[0].id, DEFAULT_ID);
+    let mut shipped_ids: Vec<&str> = shipped.iter().map(|d| d.id.as_str()).collect();
+    shipped_ids.sort_unstable();
+    assert_eq!(shipped_ids, vec![ENRICH_ID, DEFAULT_ID]);
 }
 
 #[tokio::test]

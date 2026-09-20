@@ -597,6 +597,14 @@ impl ContentEmbeddingRuntime {
         self.embedder.as_arc()
     }
 
+    /// The bounded embedder itself, so a SIBLING route — summary embedding —
+    /// inherits this exact declared provider instead of resolving a second one
+    /// that could drift in model, width or timeout.
+    #[must_use]
+    pub fn bounded(&self) -> BoundedEmbedder {
+        self.embedder.clone()
+    }
+
     /// Per-model input guard bound to the injected embedder identity.
     #[must_use]
     pub fn guard(&self) -> &GuardConfig {

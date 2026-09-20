@@ -573,11 +573,17 @@ async fn main() -> Result<(), BoxError> {
     hylla_workflow::seed_shipped_defaults(&settings).await?;
     settings.seed_default_ingest_declarations().await?;
 
-    let api: Arc<dyn FeApi> = Arc::new(
-        live_api(&cascade, storage)?
-            .with_content_embedding(Ok(content_embedding))
-            .with_language_server_source(Arc::new(settings.clone())),
-    );
+    let api = live_api(&cascade, storage)?
+        .with_content_embedding(Ok(content_embedding))
+        .with_language_server_source(Arc::new(settings.clone()));
+    // Servers are rooted at a copy under this host's resolved data dir, never
+    // at the repository: a server writes into the tree it is rooted at, and
+    // ingest must leave the checkout exactly as it found it. Undeclared dirs
+    // leave it unset, and an ingest needing a session then refuses by name.
+    let api: Arc<dyn FeApi> = Arc::new(match &dirs {
+        Some(dirs) => api.with_lsp_workspace_root(dirs.lsp_workspaces().path),
+        None => api,
+    });
 
     if std::env::args().any(|arg| arg == "--seed-fixture") {
         seed_fixture(api.as_ref()).await?;

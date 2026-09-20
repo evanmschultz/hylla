@@ -82,6 +82,10 @@ where
     /// Building the dep-leveled plan failed.
     #[error(transparent)]
     Plan(#[from] PlanError),
+    /// The accepted summary produced no vector, so nothing was written. A
+    /// summary is always embedded; there is no continue-without.
+    #[error(transparent)]
+    SummaryEmbed(#[from] crate::summary_embed::SummaryEmbedError),
     /// A node's kind has no declared class, so whether to summarize it cannot
     /// be decided — refused, never defaulted.
     #[error(transparent)]

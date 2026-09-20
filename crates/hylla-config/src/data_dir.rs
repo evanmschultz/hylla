@@ -216,6 +216,33 @@ impl DataDirs {
             provenance: PathProvenance::UnderRoot,
         }
     }
+
+    /// Base dir an ingest materialises its language-server workspace under
+    /// (`lsp-workspaces/` beneath [`DataDirs::root`]).
+    ///
+    /// A language server WRITES into the tree it is rooted at — rust-analyzer
+    /// lands a `Cargo.lock` and a whole `target/` tree — so rooting one at the
+    /// user's checkout dirties the repository ingest is reading and the next
+    /// ingest's dirty-tree guard refuses it. The server gets a copy instead,
+    /// and everything it writes lands here.
+    ///
+    /// A SIBLING of [`DataDirs::agent_runs`], never a child: an ingest is not
+    /// an agent run, so run-tree cleanup must not reach a live server's
+    /// workspace.
+    ///
+    /// Hylla-owned short-lived scratch state, not a user declaration — hence a
+    /// default under the root, unlike [`resolve_policy_root`]. Derived from the
+    /// root and never from [`DataDirs::corpus_db`]: a `storage.db_path`
+    /// override moves the CORPUS db only.
+    ///
+    /// A method rather than a struct field for the additive reason spelled out
+    /// on [`DataDirs::audit_db`].
+    pub fn lsp_workspaces(&self) -> ResolvedPath {
+        ResolvedPath {
+            path: self.root.path.join("lsp-workspaces"),
+            provenance: PathProvenance::UnderRoot,
+        }
+    }
 }
 
 /// Resolve all Hylla data paths from a config cascade plus an optional

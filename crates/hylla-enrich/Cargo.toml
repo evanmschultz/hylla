@@ -11,6 +11,9 @@ authors.workspace = true
 [dependencies]
 hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
+# a submitted summary is always embedded, so the submit path owns a route to a
+# vector; hylla-llm is a leaf and carries the bounded-embedder proof
+hylla-llm = { path = "../hylla-llm" }
 petgraph = { workspace = true }
 camino = { workspace = true }
 smol_str = { workspace = true }
@@ -33,6 +36,9 @@ hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
 hylla-blob-fs = { path = "../hylla-blob-fs" }
 # the shipped unit-rule declaration eligibility is read from
 hylla-settings = { path = "../hylla-settings" }
+# vector rows are read back off the file itself: a facet the adapter never
+# surfaces is exactly what the summary-embedding acceptance must see
+libsql = { workspace = true }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
 

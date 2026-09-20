@@ -1405,6 +1405,17 @@ impl Storage for LibsqlStorage {
             .map_err(StorageError::from)
     }
 
+    async fn apply_enrichment_submit(
+        &self,
+        changes: ChangeSet,
+        expect: CasExpectation,
+        summary_embedding: Vec<f32>,
+    ) -> Result<ApplyReport, StorageError> {
+        LibsqlStorage::apply_enrichment_submit(self, changes, expect, summary_embedding)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn advance_working(
         &self,
         req: WorkingAdvance,

@@ -104,6 +104,21 @@ impl Storage for SharedLibsql {
         <LibsqlStorage as Storage>::apply_cas(&self.0, cs, expect).await
     }
 
+    async fn apply_enrichment_submit(
+        &self,
+        changes: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+        summary_embedding: Vec<f32>,
+    ) -> Result<ApplyReport, hylla_storage::StorageError> {
+        <LibsqlStorage as Storage>::apply_enrichment_submit(
+            &self.0,
+            changes,
+            expect,
+            summary_embedding,
+        )
+        .await
+    }
+
     async fn get_node(
         &self,
         scope: &Scope,
@@ -217,9 +232,27 @@ impl hylla_enrich::handlers::submit::EnrichmentSubmitStore for RealStore {
         &self,
         changes: ChangeSet,
         expectation: hylla_storage::CasExpectation,
+        summary_embedding: Vec<f32>,
     ) -> Result<ApplyReport, Self::Error> {
-        self.0.apply_cas(changes, expectation).await
+        Ok(self
+            .0
+            .apply_enrichment_submit(changes, expectation, summary_embedding)
+            .await?)
     }
+}
+
+/// The declared summary route: the shared test content declaration, so one
+/// model identity and one width govern both facets.
+fn embedder() -> hylla_enrich::SummaryEmbeddingRuntime {
+    let content = hylla_ingest::testing::content_embedding_runtime();
+    hylla_enrich::SummaryEmbeddingRuntime::new(
+        content.bounded(),
+        *content.guard(),
+        *content.token_counter(),
+        content.model(),
+        content.dimension(),
+    )
+    .expect("setup: the shared test declaration is self-consistent")
 }
 
 /// A small, real Rust fixture repo: one file, two top-level functions — real
@@ -353,6 +386,9 @@ async fn real_ingested_tier2_substrate_nodes_classify_graph_only() {
 async fn containment_children_recalls_real_ingested_children_and_gate_rejects_before_they_are_summarized()
  {
     let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    storage
+        .configure_embedding_dim(hylla_ingest::testing::dimension())
+        .expect("declare the vector width before schema");
     Storage::ensure_schema(&storage)
         .await
         .expect("ensure_schema");
@@ -441,6 +477,7 @@ async fn containment_children_recalls_real_ingested_children_and_gate_rejects_be
     let outcomes = submit_summaries(
         &store,
         &policy,
+        &embedder(),
         &scope,
         vec![submission(
             parent_id.clone(),
@@ -487,7 +524,8 @@ async fn containment_children_recalls_real_ingested_children_and_gate_rejects_be
         parent_id.clone(),
         "lib.rs defines two arithmetic helper functions.",
     ));
-    let ordered_outcomes = submit_summaries(&store, &policy, &scope, ordered_submissions).await;
+    let ordered_outcomes =
+        submit_summaries(&store, &policy, &embedder(), &scope, ordered_submissions).await;
 
     assert_eq!(ordered_outcomes.len(), child_ids.len() + 1);
     for (outcome, child_id) in ordered_outcomes.iter().zip(&child_ids) {
