@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
 
-import type { HyllaClient } from "@/lib/hylla";
+import type { HarnessProfile, HyllaClient } from "@/lib/hylla";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+// Hoisted so the mock factory (which runs at import time) and the tests share
+// ONE list — a plain `const` would still be in its TDZ when the factory runs.
+const stored = vi.hoisted(() => ({ rows: [] as unknown[] }));
 
 vi.mock("@/lib/hylla", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/hylla")>();
@@ -11,7 +15,7 @@ vi.mock("@/lib/hylla", async (importOriginal) => {
     ...original,
     createHyllaClient: (): HyllaClient =>
       ({
-        harnessList: vi.fn(async () => []),
+        harnessList: vi.fn(async () => stored.rows),
         harnessUpsert: vi.fn(async () => undefined),
         harnessDelete: vi.fn(async () => undefined),
       }) as unknown as HyllaClient,
@@ -33,7 +37,10 @@ globalThis.ResizeObserver ??= class {
   disconnect(): void {}
 };
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  stored.rows = [];
+});
 
 /** Every OTHER required predicate satisfied, so only the seed can decide. */
 function otherwiseValid(seed: string): HarnessDraft {
@@ -123,6 +130,24 @@ describe("validateHarnessDraft — seed shape across the JSON type domain", () =
   });
 });
 
+describe("validateHarnessDraft — auth mode", () => {
+  it("requires the key env-var NAME only under api_key", () => {
+    const keyed: HarnessDraft = {
+      ...otherwiseValid("{}"),
+      api_auth_mode: "api_key",
+      api_key_env_var: null,
+    };
+
+    expect(validateHarnessDraft(keyed)).toMatch(/API key env-var NAME/);
+    expect(
+      validateHarnessDraft({ ...keyed, api_auth_mode: "none" }),
+    ).toBeNull();
+    expect(
+      validateHarnessDraft({ ...keyed, api_auth_mode: "subscription" }),
+    ).toBeNull();
+  });
+});
+
 describe("create form", () => {
   it("renders an MCP-seed input so the refusal is satisfiable", async () => {
     await act(async () => {
@@ -136,5 +161,55 @@ describe("create form", () => {
     const seed = screen.getByTestId("harness-field-mcp_seed");
     expect(seed).toBe(screen.getByLabelText("MCP seed (JSON)"));
     expect(seed.tagName).toBe("TEXTAREA");
+  });
+
+  it("says why the key field is absent, beside the auth picker", async () => {
+    await act(async () => {
+      render(<HarnessSection />);
+    });
+
+    fireEvent.click(screen.getByTestId("harness-new"));
+
+    // BLANK is subscription, and the key field is hidden there too — so the
+    // reason has to be READ, not inferred from a missing input.
+    expect(screen.queryByTestId("harness-field-key_env_var")).toBeNull();
+    expect(screen.getByTestId("harness-auth-hint").textContent).toBe(
+      "Harness signs in itself.",
+    );
+  });
+});
+
+describe("edit form — credential-less harness", () => {
+  const ollama: HarnessProfile = {
+    name: "ollama",
+    argv: ["ollama", "run", "llama3"],
+    env: {},
+    cwd: null,
+    config_dir: "/tmp/cfg",
+    mcp_seed: {},
+    output_mode: "json",
+    timeout_ms: 120_000,
+    api_auth_mode: "none",
+    api_key_env_var: null,
+    api_base_url: "http://127.0.0.1:11434/v1",
+    updated_at: 0,
+  };
+
+  it("renders a stored none-auth row and says why no key field is shown", async () => {
+    stored.rows = [ollama];
+    await act(async () => {
+      render(<HarnessSection />);
+    });
+
+    expect(screen.getByTestId("harness-row-ollama").textContent).toContain(
+      "No key",
+    );
+
+    fireEvent.click(screen.getByTestId("harness-edit-ollama"));
+
+    expect(screen.queryByTestId("harness-field-key_env_var")).toBeNull();
+    expect(screen.getByTestId("harness-auth-hint").textContent).toBe(
+      "No key needed. For local endpoints like Ollama.",
+    );
   });
 });

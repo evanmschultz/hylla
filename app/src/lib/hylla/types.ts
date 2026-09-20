@@ -322,9 +322,13 @@ export type HarnessOutputMode = "json" | "jsonl" | "text";
 /**
  * How a spawned harness authenticates — `hylla_settings::ApiAuthMode` on-disk
  * tokens. `"api_key"` ⇒ {@link HarnessProfile.api_key_env_var} names the env var
- * a run reads its key from; `"subscription"` ⇒ no key (harness OAuth).
+ * a run reads its key from; `"subscription"` ⇒ no key (harness OAuth); `"none"`
+ * ⇒ no credential at all (a local endpoint the user declared as needing none).
+ *
+ * Rust catches a widened variant by failing to COMPILE; a wire token TS does not
+ * know is just a string, so the client decoder is the only place that catches it.
  */
-export type HarnessAuthMode = "subscription" | "api_key";
+export type HarnessAuthMode = "subscription" | "api_key" | "none";
 
 /**
  * One `harness_profiles` row on the wire — byte-mirror of `HarnessWire`
@@ -361,7 +365,7 @@ export interface HarnessProfile {
   timeout_ms: number;
   /** Authentication mode. */
   api_auth_mode: HarnessAuthMode;
-  /** NAME of the env var holding the API key — NEVER the value; `null` for subscription. */
+  /** NAME of the env var holding the API key — NEVER the value; `null` unless `api_auth_mode` is `"api_key"`. */
   api_key_env_var: string | null;
   /** Override base URL for the API endpoint; `null` = harness default. */
   api_base_url: string | null;

@@ -63,7 +63,29 @@ export const BLANK: HarnessDraft = {
 };
 
 const OUTPUT_MODES: HarnessOutputMode[] = ["json", "jsonl", "text"];
-const AUTH_MODES: HarnessAuthMode[] = ["subscription", "api_key"];
+const AUTH_MODES: HarnessAuthMode[] = ["subscription", "api_key", "none"];
+
+/**
+ * Plain words for the stored tokens, and ONE spelling so the picker and the
+ * list row cannot drift. Keyed on the union: a widened mode fails to compile
+ * here rather than rendering a raw token at the user.
+ */
+const AUTH_MODE_LABEL: Record<HarnessAuthMode, string> = {
+  subscription: "Subscription",
+  api_key: "API key",
+  none: "No key",
+};
+
+/**
+ * Why the key field is there or gone, said on screen. WHY a constant line per
+ * mode rather than a conditional note: the answer must be readable BEFORE the
+ * field disappears, and an always-present line keeps the form from reflowing.
+ */
+const AUTH_MODE_HINT: Record<HarnessAuthMode, string> = {
+  subscription: "Harness signs in itself.",
+  api_key: "Key comes from the env var below.",
+  none: "No key needed. For local endpoints like Ollama.",
+};
 
 /**
  * Narrows a `Select`'s `string` callback value back to its source union member —
@@ -288,7 +310,8 @@ export function HarnessSection() {
             <div className="flex min-w-0 flex-col">
               <span className="text-sm font-medium">{p.name}</span>
               <span className="truncate text-xs text-muted-foreground">
-                {p.argv[0] ?? "—"} · {p.output_mode} · {p.api_auth_mode}
+                {p.argv[0] ?? "—"} · {p.output_mode} ·{" "}
+                {AUTH_MODE_LABEL[p.api_auth_mode]}
               </span>
             </div>
             <div className="flex shrink-0 gap-1.5">
@@ -435,11 +458,17 @@ export function HarnessSection() {
                 <SelectContent>
                   {AUTH_MODES.map((m) => (
                     <SelectItem key={m} value={m}>
-                      {m}
+                      {AUTH_MODE_LABEL[m]}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
+              <p
+                className="text-xs text-muted-foreground"
+                data-testid="harness-auth-hint"
+              >
+                {AUTH_MODE_HINT[draft.api_auth_mode]}
+              </p>
             </Field>
             {draft.api_auth_mode === "api_key" ? (
               <Field label="API key env-var NAME" htmlFor="harness-key-env">
