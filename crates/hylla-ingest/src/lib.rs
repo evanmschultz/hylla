@@ -4,6 +4,7 @@
 
 pub mod builder;
 pub mod cancel;
+pub mod carryover;
 pub mod code_only;
 pub mod content_runtime;
 pub mod embedding;
@@ -46,6 +47,7 @@ pub mod testing;
 pub mod walker;
 
 pub use cancel::CancelToken;
+pub use carryover::{CarryOverReport, carry_summaries};
 pub use code_only::{
     CodeOnlyBlobStore, CodeOnlyDocLoadError, CodeOnlyDocLoader, CodeOnlyIngestPipeline,
     code_only_pipeline,

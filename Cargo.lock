@@ -2667,6 +2667,7 @@ dependencies = [
  "hylla-config",
  "hylla-enrich",
  "hylla-ingest",
+ "hylla-llm",
  "hylla-log",
  "hylla-model",
  "hylla-runtime",

@@ -132,22 +132,12 @@ pub(crate) fn is_containment_edge(edge: &Edge) -> bool {
     edge.edge_family == EdgeFamily::Contains
 }
 
-/// The language-server verbs a summary accumulates through (DL-348 item 2).
-/// Named rather than taken family-wide: `cites` and `renamed-to` share
-/// [`EdgeFamily::DependsOn`] and are not dependency ordering.
-const DEPENDENCY_VERBS: [&str; 3] = ["imports", "calls", "references"];
-
-/// Whether `edge` makes `to` a dependency of `from` — a
-/// [`EdgeFamily::DependsOn`] edge carrying one of [`DEPENDENCY_VERBS`]
-/// (§4.1:673). This is the second edge class the ready frontier gates on:
-/// `from` cannot enrich until `to` is satisfied. Family+verb-typed, so an
-/// unlisted verb is never mistaken for an ordering constraint.
+/// Whether `edge` makes `to` a dependency of `from` — the second edge class
+/// the ready frontier gates on: `from` cannot enrich until `to` is satisfied.
+/// Delegates to [`Edge::is_dependency_ordering`] so the frontier and ingest's
+/// summary carry-over read ONE definition of a dependency.
 pub(crate) fn is_dependency_edge(edge: &Edge) -> bool {
-    edge.edge_family == EdgeFamily::DependsOn
-        && edge
-            .relation_kind
-            .as_deref()
-            .is_some_and(|verb| DEPENDENCY_VERBS.contains(&verb))
+    edge.is_dependency_ordering()
 }
 
 /// Reads the EXACT containment children of `parent` at HEAD — one filtered

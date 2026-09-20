@@ -61,6 +61,21 @@ async fn callee_change_marks_callers_containers_and_artifact_for_resummary() {
     );
 }
 
+/// The other half of carry-over: one that never drops is as wrong as one that
+/// never keeps.
+#[tokio::test(flavor = "multi_thread")]
+async fn changed_function_loses_its_summary() {
+    let world = callee_changed().await;
+    let nodes = world.nodes().await;
+    let changed = unit(&nodes, "rust/src/shapes.rs", "area_sum");
+    assert!(
+        needs_resummary(changed),
+        "`area_sum`'s own bytes changed, so its summary must not be carried forward: \
+         enrichment={:?}",
+        changed.enrichment
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn unrelated_function_keeps_summary() {
     let world = callee_changed().await;
