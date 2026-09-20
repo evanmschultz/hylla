@@ -404,6 +404,51 @@ test.describe("FE2 search pane vs live corpus", () => {
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
+  test("hits sharing a name are told apart by a visible location", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    await bootGraph(page);
+
+    // `expected_snapshot` is pinned because the live corpus answers it with a
+    // page whose rows share a name, and three of which share a name, a kind AND
+    // a file — so only a segment BELOW the file can separate them. A query
+    // returning varied names would pass without the location being shown at all.
+    await typeQuery(page, "expected_snapshot");
+    await expect(page.getByTestId("search-results")).toBeVisible({
+      timeout: 30_000,
+    });
+    const rows = page.getByTestId("search-hit");
+    await expect
+      .poll(() => rows.count(), { timeout: 10_000 })
+      .toBeGreaterThan(1);
+
+    // Every row carries a location, and it is TEXT — an id hidden in an
+    // attribute is not something a person can read off the screen.
+    const wheres = await page
+      .getByTestId("search-hit-where")
+      .evaluateAll((els) => els.map((e) => (e.textContent ?? "").trim()));
+    expect(wheres).toHaveLength(await rows.count());
+    expect(wheres.every((w) => w.length > 0)).toBe(true);
+
+    // The acceptance: no two rows read the same. A duplicate pair is a person
+    // being asked to choose between two things that look identical.
+    const rendered = await rows.evaluateAll((els) =>
+      els.map((e) => (e.textContent ?? "").replace(/\s+/g, " ").trim()),
+    );
+    const duplicates = rendered.filter(
+      (text, i) => rendered.indexOf(text) !== i,
+    );
+    expect(duplicates, `rows that read identically: ${duplicates.join(" | ")}`)
+      .toHaveLength(0);
+
+    await page.screenshot({
+      path: `.playwright-mcp/fe2-distinguishable-${testInfo.project.name}.png`,
+      fullPage: true,
+    });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
   test("empty result set shows an explicit empty state, never blank", async ({ page }, testInfo) => {
     const errors = collectBrowserErrors(page);
     await bootGraph(page);

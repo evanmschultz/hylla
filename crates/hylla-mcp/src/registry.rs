@@ -260,11 +260,9 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
-    // Construction-stage administrative declaration surface. These entries are
-    // live because their routers and typed Unsupported handlers are live; the
-    // ordered storage leaves replace only behavior. Sm is enforced by the
-    // shared ServerHandler dispatcher, while this inventory records
-    // classification only.
+    // The administrative declaration surface, over real `settings.db` rows. Sm
+    // is enforced by the shared ServerHandler dispatcher, while this inventory
+    // records classification only.
     ToolSpec {
         wire_name: "hylla_admin_prompt_upsert",
         summary: "Orch-only: declares or replaces one keyed prompt template.",

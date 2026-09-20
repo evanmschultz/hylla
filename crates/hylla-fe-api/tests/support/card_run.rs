@@ -28,10 +28,10 @@ use tempfile::TempDir;
 
 pub const WF_ID: &str = "wf-card-answer-7a2d";
 pub const RUN_ID: &str = "run-card-answer-7a2d";
-const ARTIFACT: &str = "github.com/hylla/card-answer-artifact";
-const BRANCH: &str = "operator/card-answer-branch";
-const SNAPSHOT: i64 = 715_003;
-const HOOK_SEED: u64 = 0xCA_2D;
+pub const ARTIFACT: &str = "github.com/hylla/card-answer-artifact";
+pub const BRANCH: &str = "operator/card-answer-branch";
+pub const SNAPSHOT: i64 = 715_003;
+pub const HOOK_SEED: u64 = 0xCA_2D;
 pub const AGENT: &str = "card-answer-agent";
 const PROMPT_GROUP: &str = "card-answer-group";
 const NODE_TYPE: &str = "card-answer.step";

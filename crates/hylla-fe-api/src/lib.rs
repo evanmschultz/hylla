@@ -22,11 +22,15 @@ pub mod router;
 /// binds the storage adapter.
 #[cfg(feature = "work-board")]
 pub mod work_board;
+/// The developer starts a declared workflow; feature-gated because it binds the runtime that
+/// drives the run.
+#[cfg(feature = "run-control")]
+pub mod workflow_start;
 /// Re-exported so a host builds the runner's stores through the seam it
 /// already holds, never a second dep edge.
-#[cfg(feature = "card-answer")]
+#[cfg(feature = "run-control")]
 pub use hylla_audit::AuditDb;
-#[cfg(feature = "card-answer")]
+#[cfg(feature = "run-control")]
 pub use hylla_work::Author;
 /// Re-exported so a host opens `work.db` through the seam it already holds,
 /// never a second dep edge that could resolve the path differently.
@@ -38,7 +42,8 @@ pub use dto::{
     ArtifactSummary, CardAnswerOutcome, CardAnswerRequest, DECL_LEVEL_EXCLUDED_KINDS,
     EnrichmentCoverage, FeError, GraphNode, GraphView, GraphViewQuery, IngestRequest,
     IngestSummary, KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry, KanbanQuestion, KanbanRun,
-    NodeDetail, WorkflowEvent, WorkflowEventPage, parse_node_id, passes_decl_level_filter,
+    NodeDetail, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
+    parse_node_id, passes_decl_level_filter,
 };
 /// DL-163: the ONE path by which `app/src-tauri` reaches the shared
 /// content-embedding resolver.

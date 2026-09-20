@@ -11,6 +11,12 @@
  * load-more with honest counts; a drained page shows none. Empty results render
  * an explicit empty state (never a blank panel), and a backend failure surfaces
  * as a `[role="alert"]`/`[data-tone="error"]` node, never console-only (§9).
+ *
+ * A ROW EARNS ITS INK BY DISTINGUISHING ITSELF (RULE ZERO). Name and kind alone
+ * repeat — a real query answers with rows sharing a name, a kind AND a file — so
+ * each row also carries WHERE it is, and anything constant across the whole page
+ * is dropped rather than shown. The location comes from the `NodeId`, which IS
+ * the path (`hylla_model::ids`); nothing here needs a wider wire type.
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -19,12 +25,72 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import type { NodeId } from "@/lib/hylla";
 import { useEffect, useMemo, useState } from "react";
+import { hitLocation, markRuns, sharedArtifact } from "./hitLocation";
 import { useGraphStore } from "./store";
 import { useSearch } from "./useSearch";
 
 /** Sentinel select value for a cleared facet — `<select>` options need a real
  * string, so "any" maps to `null` at the {@link useSearch} seam. */
 const ANY = "__any__";
+
+/**
+ * A hit's location, split so the SHARED leading directories can give way under
+ * width pressure while the trailing segment — the one that differs between two
+ * otherwise identical rows — never does.
+ */
+function HitWhere({ where }: { where: string }): React.ReactElement {
+  const cut = where.lastIndexOf("/");
+  const head = cut === -1 ? "" : where.slice(0, cut + 1);
+  const tail = cut === -1 ? where : where.slice(cut + 1);
+  return (
+    <span
+      className="flex w-full min-w-0 text-xs text-muted-foreground"
+      data-testid="search-hit-where"
+    >
+      {head !== "" && <span className="truncate opacity-70">{head}</span>}
+      <span className="shrink-0 font-medium text-foreground/80">{tail}</span>
+    </span>
+  );
+}
+
+/**
+ * The hit's name with the query's literal occurrences marked.
+ *
+ * A mark says "your term is here"; its ABSENCE says nothing, because the
+ * backend also matches content this row never displays (SPEC §5.9).
+ */
+function HitName({
+  name,
+  query,
+}: {
+  name: string;
+  query: string;
+}): React.ReactElement {
+  // A run's character offset is its identity: the runs partition one string, so
+  // no two can start at the same place and none can reorder.
+  let offset = 0;
+  const runs = markRuns(name, query).map((run) => {
+    const at = offset;
+    offset += run.text.length;
+    return { ...run, at };
+  });
+  return (
+    <span className="min-w-0 flex-1 truncate text-sm font-medium">
+      {runs.map((run) =>
+        run.matched ? (
+          <mark
+            key={run.at}
+            className="rounded-[2px] bg-primary/25 text-foreground"
+          >
+            {run.text}
+          </mark>
+        ) : (
+          <span key={run.at}>{run.text}</span>
+        ),
+      )}
+    </span>
+  );
+}
 
 /**
  * The graph window's search + focus panel. The kind facet's options are derived
@@ -103,6 +169,14 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
     }
     setOffCanvas(null);
   }
+
+  // The artifact key is dropped only while every row carries the SAME one: a
+  // constant column cannot separate two rows, and it costs the width the
+  // segment that can separate them needs.
+  const hideArtifact = useMemo(
+    () => sharedArtifact(hits.map((h) => h.id)) !== null,
+    [hits],
+  );
 
   const showEmpty = status === "loaded" && hits.length === 0;
 
@@ -189,22 +263,30 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
             aria-label="Search results"
             data-testid="search-results"
           >
-            {hits.map((hit) => (
-              <li key={hit.id}>
-                <button
-                  type="button"
-                  onClick={() => focusHit(hit.id)}
-                  className="flex w-full flex-col items-start gap-0.5 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
-                  data-testid="search-hit"
-                  data-node-id={hit.id}
-                >
-                  <span className="font-medium">{hit.name}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {hit.kind}
-                  </span>
-                </button>
-              </li>
-            ))}
+            {hits.map((hit) => {
+              const where = hitLocation(hit.id, hit.name, hideArtifact);
+              return (
+                <li key={hit.id}>
+                  <button
+                    type="button"
+                    onClick={() => focusHit(hit.id)}
+                    className="flex w-full flex-col items-start gap-0.5 rounded-sm px-2 py-1.5 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+                    data-testid="search-hit"
+                    data-node-id={hit.id}
+                    title={hit.id}
+                    aria-label={`${hit.name}, ${hit.kind}, in ${where}`}
+                  >
+                    <span className="flex w-full min-w-0 items-baseline gap-2">
+                      <HitName name={hit.name} query={resultQuery} />
+                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                        {hit.kind}
+                      </span>
+                    </span>
+                    <HitWhere where={where} />
+                  </button>
+                </li>
+              );
+            })}
           </ul>
           {offCanvas !== null && (
             <p

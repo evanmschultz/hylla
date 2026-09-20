@@ -19,6 +19,7 @@ import {
   useChatStore,
   useSelectionAskAi,
 } from "@/modules/ai";
+import { RunWorkflowDialog } from "@/features/workflow/RunWorkflowDialog";
 import { AiComposerProvider } from "@/modules/ai/lib/composer";
 import { native } from "@/modules/ai/lib/native";
 import { CommandPalette, createCommandItems } from "@/modules/command-palette";
@@ -325,14 +326,17 @@ export default function App() {
   const { drawerOpen, setDrawerOpen, toggleSidebar, closeDrawerAfter } =
     useSidebarDrawer(compact, toggleDockedSidebar);
 
+  const openHyllaFeature = useCallback(
+    (kind: FeatureKind) => {
+      openFeature(kind, openFeatureTab).catch((e: unknown) =>
+        toast.error(e instanceof Error ? e.message : String(e)),
+      );
+    },
+    [openFeatureTab],
+  );
   const openFeatureFromDrawer = useMemo(
-    () =>
-      closeDrawerAfter((kind: FeatureKind) => {
-        openFeature(kind, openFeatureTab).catch((e: unknown) =>
-          toast.error(e instanceof Error ? e.message : String(e)),
-        );
-      }),
-    [closeDrawerAfter, openFeatureTab],
+    () => closeDrawerAfter(openHyllaFeature),
+    [closeDrawerAfter, openHyllaFeature],
   );
   const desktopSessions = useMemo(
     () =>
@@ -346,6 +350,7 @@ export default function App() {
   );
 
   const [newEditorOpen, setNewEditorOpen] = useState(false);
+  const [runWorkflowOpen, setRunWorkflowOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [paletteInitialMode, setPaletteInitialMode] = useState<
     "commands" | "content"
@@ -1098,6 +1103,9 @@ export default function App() {
             openNewEditor: () => setNewEditorOpen(true),
             openNewPreview: () => openPreviewTab(""),
             openGitGraph: openGitGraphFromContext,
+            openGraph: () => openHyllaFeature("graph"),
+            openKanban: () => openHyllaFeature("kanban"),
+            runWorkflow: () => setRunWorkflowOpen(true),
             toggleSourceControl,
             closeActiveTabOrPane: handleCloseTabOrPane,
             splitPaneRight: () => splitActivePaneInActiveTab("row"),
@@ -1129,6 +1137,7 @@ export default function App() {
       openNewPrivateTab,
       openPreviewTab,
       openGitGraphFromContext,
+      openHyllaFeature,
       toggleSourceControl,
       handleCloseTabOrPane,
       splitActivePaneInActiveTab,
@@ -1388,6 +1397,15 @@ export default function App() {
             onOpenChange={setNewEditorOpen}
             rootPath={explorerRoot ?? home}
             onCreated={(path) => openFileTab(path)}
+          />
+
+          <RunWorkflowDialog
+            open={runWorkflowOpen}
+            onOpenChange={setRunWorkflowOpen}
+            onShowBoard={() => {
+              setRunWorkflowOpen(false);
+              openHyllaFeature("kanban");
+            }}
           />
 
           <CloseDialogs

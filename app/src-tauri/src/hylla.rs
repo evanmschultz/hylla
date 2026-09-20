@@ -19,10 +19,12 @@ use hylla_config::{
     models, resolve_data_dirs, resolve_policy_root, Cascade, Layer, POLICY_ROOT_KEY,
 };
 use hylla_fe_api::card_answer::CardAnswerRunner;
+use hylla_fe_api::workflow_start::WorkflowStarter;
 use hylla_fe_api::{
     resolve_content_embedding_runtime, ArtifactSummary, AuditDb, Author, CardAnswerOutcome,
     CardAnswerRequest, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery,
-    IngestRequest, IngestSummary, LiveFeApi, NodeDetail, WorkGraph, EMBED_CONTENT_ALGO,
+    IngestRequest, IngestSummary, LiveFeApi, NodeDetail, WorkGraph, WorkflowStartOutcome,
+    WorkflowStartRequest, EMBED_CONTENT_ALGO,
 };
 use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
@@ -132,6 +134,9 @@ pub struct HyllaState {
     /// The desktop hosts the runner: a developer's answer on a card resumes the run waiting on
     /// it here.
     card_answer: CardAnswerRunner,
+    /// The desktop hosts the starter too: the developer begins a declared run here, presenting a
+    /// capability minted on the CLI.
+    workflow_start: WorkflowStarter,
     answers: AnswerReadiness,
 }
 
@@ -144,6 +149,11 @@ impl HyllaState {
     /// Borrows the runner a card answer resumes through.
     pub(crate) fn card_answer(&self) -> &CardAnswerRunner {
         &self.card_answer
+    }
+
+    /// Borrows the starter a declared run begins through.
+    pub(crate) fn workflow_start(&self) -> &WorkflowStarter {
+        &self.workflow_start
     }
 
     /// Borrows the work graph the kanban board is read from.
@@ -325,6 +335,28 @@ pub async fn hylla_card_answer(
     request: CardAnswerRequest,
 ) -> Result<CardAnswerOutcome, String> {
     card_answer_impl(state.answer_readiness(), state.card_answer(), request).await
+}
+
+/// The IPC leg of the devserver's `POST /workflow_run`: the developer starts the declared workflow
+/// the request names, resolving once that run stops or suspends. A refusal is the typed error's
+/// text.
+///
+/// The request carries a live capability, so it is never logged and never echoed back.
+#[tauri::command]
+pub async fn hylla_workflow_run(
+    state: State<'_, HyllaState>,
+    request: WorkflowStartRequest,
+) -> Result<WorkflowStartOutcome, String> {
+    // The same readiness the answer path checks: both drive a run, and both need the policy root
+    // and run bounds the launch resolved.
+    if let AnswerReadiness::NotConfigured(refusal) = state.answer_readiness() {
+        return Err(refusal.clone());
+    }
+    state
+        .workflow_start()
+        .start(request)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The BOOTSTRAP cascade: shipped definitions < the desktop settings file <
@@ -560,6 +592,13 @@ async fn build_state_from(
     let audit = AuditDb::open(&audit_path)
         .await
         .map_err(|e| StoreOpenError::at(&audit_path, e))?;
+    let workflow_start = WorkflowStarter::new(
+        settings.clone(),
+        audit.clone(),
+        dirs.clone(),
+        owned.clone(),
+        Author::new(DEVELOPER)?,
+    );
     let card_answer = CardAnswerRunner::open(
         settings.clone(),
         audit,
@@ -575,6 +614,7 @@ async fn build_state_from(
         harness_ts_donor,
         work,
         card_answer,
+        workflow_start,
         answers,
     })
 }
@@ -730,9 +770,17 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Libsq
     let dirs = resolve_data_dirs(&cascade, None).expect("resolve");
     assert!(dirs.root.path.as_std_path().starts_with(root));
     std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("root");
+    let audit = AuditDb::open_in_memory().await.expect("audit");
+    let workflow_start = WorkflowStarter::new(
+        settings.clone(),
+        audit.clone(),
+        dirs.clone(),
+        cascade.clone(),
+        Author::new(DEVELOPER).expect("author"),
+    );
     let card_answer = CardAnswerRunner::open(
         settings.clone(),
-        AuditDb::open_in_memory().await.expect("audit"),
+        audit,
         dirs,
         cascade,
         Author::new(DEVELOPER).expect("author"),
@@ -748,6 +796,7 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Libsq
                 .await
                 .expect("work schema"),
             card_answer,
+            workflow_start,
             answers,
         },
         storage,

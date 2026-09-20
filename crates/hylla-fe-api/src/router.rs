@@ -41,10 +41,11 @@ use tokio::sync::Mutex;
 use crate::{
     ArtifactSummary, CardAnswerOutcome, CardAnswerRequest, EnrichmentCoverage, FeApi, FeError,
     GraphView, GraphViewQuery, IngestRequest, IngestSummary, KanbanBoard, NodeDetail,
-    WorkflowEvent, WorkflowEventPage,
+    WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
     card_answer::{CardAnswerError, CardAnswerRunner},
     parse_node_id,
     work_board::{KanbanBoardError, kanban_board},
+    workflow_start::{DeclaredRunError, WorkflowStartError, WorkflowStarter},
 };
 
 /// Everything a handler reaches. Fields private: [`RouterState::new`] is the
@@ -75,6 +76,8 @@ pub struct RouterState {
     work: Arc<dyn BoardSource>,
     /// The runner an answer resumes, or why this host has none.
     card_answer: CardAnswerHost,
+    /// The runner a start drives, or why this host has none.
+    workflow_start: WorkflowStartHost,
 }
 
 /// Who serves `POST /card_answer` on this host.
@@ -85,8 +88,19 @@ enum CardAnswerHost {
     NotHosted(Arc<str>),
 }
 
+/// Who serves `POST /workflow_run` on this host.
+#[derive(Clone)]
+enum WorkflowStartHost {
+    Hosted(Arc<WorkflowStarter>),
+    /// The refusal the 501 carries, so the caller learns what the host lacks.
+    NotHosted(Arc<str>),
+}
+
 /// The refusal of a host that never said why it runs no workflows.
 const NO_WORKFLOWS: &str = "this host runs no workflows, so no answer can resume one";
+
+/// The refusal of a host that never said why it cannot start one.
+const NO_START: &str = "this host runs no workflows, so none can be started here";
 
 type BoardFuture<'a> =
     Pin<Box<dyn Future<Output = Result<KanbanBoard, KanbanBoardError>> + Send + 'a>>;
@@ -137,6 +151,7 @@ impl RouterState {
             write_lock: Arc::new(Mutex::new(())),
             work: Arc::new(work),
             card_answer: CardAnswerHost::NotHosted(NO_WORKFLOWS.into()),
+            workflow_start: WorkflowStartHost::NotHosted(NO_START.into()),
         })
     }
 
@@ -151,6 +166,20 @@ impl RouterState {
     #[must_use]
     pub fn without_card_answer(mut self, why: impl Into<String>) -> Self {
         self.card_answer = CardAnswerHost::NotHosted(why.into().into());
+        self
+    }
+
+    /// Serves `POST /workflow_run` through `starter`. Without it the route answers 501.
+    #[must_use]
+    pub fn with_workflow_start(mut self, starter: WorkflowStarter) -> Self {
+        self.workflow_start = WorkflowStartHost::Hosted(Arc::new(starter));
+        self
+    }
+
+    /// Refuses `POST /workflow_run` with a 501 carrying `why`: the host names what it lacks.
+    #[must_use]
+    pub fn without_workflow_start(mut self, why: impl Into<String>) -> Self {
+        self.workflow_start = WorkflowStartHost::NotHosted(why.into().into());
         self
     }
 }
@@ -195,6 +224,7 @@ pub fn router(state: RouterState) -> Router {
         .route("/workflow", get(workflow_list).post(workflow_upsert))
         .route("/workflow_def", get(workflow_get))
         .route("/workflow_events", get(workflow_events))
+        .route("/workflow_run", post(workflow_run_route))
         .route("/kanban_board", get(kanban_board_route))
         .route("/card_answer", post(card_answer_route))
         .with_state(state)
@@ -397,6 +427,24 @@ async fn card_answer_route(
     ))
 }
 
+/// `POST /workflow_run`: starts the DECLARED workflow the request names, under the capability it
+/// presents, and reports where the run got to.
+///
+/// The request body is never logged and never echoed: it carries a live capability, which is why
+/// [`WorkflowStartRequest`] derives neither `Debug` nor `Serialize`.
+async fn workflow_run_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<WorkflowStartRequest>,
+) -> Result<Json<WorkflowStartOutcome>, SettingsHttpError> {
+    let starter = match &state.workflow_start {
+        WorkflowStartHost::Hosted(starter) => starter,
+        WorkflowStartHost::NotHosted(why) => {
+            return Err(SettingsHttpError::NotHosted(why.to_string()));
+        }
+    };
+    Ok(Json(starter.start(req).await?))
+}
+
 /// `POST /ingest`: runs a code-only ingest synchronously and returns its
 /// terminal [`IngestSummary`] in the response body; the request holds open
 /// until the batch has landed.
@@ -440,6 +488,9 @@ enum SettingsHttpError {
     Internal(String),
     /// This host serves no such capability, so no retry can succeed → 501.
     NotHosted(String),
+    /// The presented authority does not cover the request → 403. Distinct from `NotFound`: an
+    /// unauthorized caller must not learn from the status whether the target exists.
+    Forbidden(String),
 }
 
 impl From<SettingsError> for SettingsHttpError {
@@ -484,6 +535,31 @@ impl From<CardAnswerError> for SettingsHttpError {
     }
 }
 
+impl From<WorkflowStartError> for SettingsHttpError {
+    fn from(e: WorkflowStartError) -> Self {
+        match &e {
+            WorkflowStartError::BlankField { .. } => SettingsHttpError::Bad(e.to_string()),
+            WorkflowStartError::Config(_) => SettingsHttpError::Internal(e.to_string()),
+            WorkflowStartError::Run(inner) => match **inner {
+                // Admission runs before the definition is read, so a refused caller learns
+                // nothing about what is declared; keeping this off 404 preserves that.
+                DeclaredRunError::Admission(_) | DeclaredRunError::RunNotAdmitted { .. } => {
+                    SettingsHttpError::Forbidden(e.to_string())
+                }
+                DeclaredRunError::UnknownDefinition { .. } => {
+                    SettingsHttpError::NotFound(e.to_string())
+                }
+                DeclaredRunError::Definition(_)
+                | DeclaredRunError::Composites(_)
+                | DeclaredRunError::Config(_)
+                | DeclaredRunError::BoundOverflow { .. }
+                | DeclaredRunError::Work(_)
+                | DeclaredRunError::Runtime(_) => SettingsHttpError::Internal(e.to_string()),
+            },
+        }
+    }
+}
+
 impl IntoResponse for SettingsHttpError {
     fn into_response(self) -> Response {
         // Branch on the typed variant (never string-match): the fail-loud
@@ -496,6 +572,7 @@ impl IntoResponse for SettingsHttpError {
             SettingsHttpError::Conflict(m) => (StatusCode::CONFLICT, m),
             SettingsHttpError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
             SettingsHttpError::NotHosted(m) => (StatusCode::NOT_IMPLEMENTED, m),
+            SettingsHttpError::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             SettingsHttpError::Settings(e) => {
                 let status = match &e {
                     SettingsError::RelativeTrustPath { .. }
@@ -2062,6 +2139,7 @@ mod tests {
             write_lock: Arc::new(Mutex::new(())),
             work: Arc::new(empty_work().await),
             card_answer: CardAnswerHost::NotHosted(NO_WORKFLOWS.into()),
+            workflow_start: WorkflowStartHost::NotHosted(NO_START.into()),
         };
         let delete_claude = || {
             harness_delete(
@@ -2149,6 +2227,7 @@ mod tests {
             write_lock: Arc::new(Mutex::new(())),
             work: Arc::new(empty_work().await),
             card_answer: CardAnswerHost::NotHosted(NO_WORKFLOWS.into()),
+            workflow_start: WorkflowStartHost::NotHosted(NO_START.into()),
         };
         let delete_profile = || {
             harness_delete(

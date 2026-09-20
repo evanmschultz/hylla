@@ -938,6 +938,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         hylla::hylla_ingest_start,
         hylla::hylla_enrichment_coverage,
         hylla::hylla_card_answer,
+        hylla::hylla_workflow_run,
         trust::hylla_trust_check,
         trust::hylla_trust_set,
         trust::hylla_trust_list,

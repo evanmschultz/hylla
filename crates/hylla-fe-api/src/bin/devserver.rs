@@ -45,6 +45,7 @@ use axum::response::{IntoResponse, Response};
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, DataDirs, Resolved, models, resolve_data_dirs};
 use hylla_fe_api::card_answer::CardAnswerRunner;
+use hylla_fe_api::workflow_start::WorkflowStarter;
 use hylla_fe_api::{AuditDb, Author, FeApi, IngestRequest, LiveFeApi, WorkGraph};
 use hylla_ingest::ContentRuntimeError;
 use hylla_model::ArtifactRef;
@@ -592,14 +593,26 @@ async fn main() -> Result<(), BoxError> {
     let state = match dirs {
         Some(dirs) => {
             let audit = AuditDb::open(&dirs.audit_db().path).await?;
+            let starter = WorkflowStarter::new(
+                settings.clone(),
+                audit.clone(),
+                dirs.clone(),
+                cascade.clone(),
+                Author::new(DEVELOPER)?,
+            );
             let runner =
                 CardAnswerRunner::open(settings, audit, dirs, cascade, Author::new(DEVELOPER)?)
                     .await?;
-            state.with_card_answer(runner)
+            state.with_card_answer(runner).with_workflow_start(starter)
         }
-        None => state.without_card_answer(format!(
-            "this devserver declares no {DATA_DIR_KEY} (HYLLA_DATA_DIR), so no run's stores are open for an answer to resume"
-        )),
+        None => {
+            let why = format!(
+                "this devserver declares no {DATA_DIR_KEY} (HYLLA_DATA_DIR), so no run's stores are open"
+            );
+            state
+                .without_card_answer(format!("{why} for an answer to resume"))
+                .without_workflow_start(format!("{why} for a run to start in"))
+        }
     };
     let app = hylla_fe_api::router::router(state)
         // TERMINAL call: a layer covers only what was registered before it, so

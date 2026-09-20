@@ -14,7 +14,10 @@ use crate::provenance::Resolved;
 /// first (least specific) and returns the first hit — "most-specific-wins"
 /// per the load-bearing cascade rule. A key present in none of the layers
 /// is a typed [`ConfigError::MissingKey`], never a silent default.
-#[derive(Debug, Default)]
+///
+/// `Clone` so a host composing two runners hands each the SAME resolved stack, rather than
+/// re-deriving one that could differ from it.
+#[derive(Debug, Default, Clone)]
 pub struct Cascade {
     layers: Vec<Layer>,
 }
