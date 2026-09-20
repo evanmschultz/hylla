@@ -1,7 +1,7 @@
 //! The authenticated session surface (SESSIONS, ATTACH, output, input).
 
-use super::auth::{CLOSE_REJECTED, REJECTED_REASON};
 use super::link::{Incoming, LinkDown, SealedSocket};
+use super::presence;
 use super::server::{Revocation, MAX_WRITE_BUFFER};
 use super::share::{self, Holder, Live, SessionLimits};
 use crate::modules::pty::fanout::{Delivery, Replay};
@@ -24,37 +24,47 @@ const CLOSE_OPERATOR_BUSY: (u16, &str) = (4003, "operator_busy");
 const CLOSE_UNKNOWN_SESSION: (u16, &str) = (4004, "unknown_session");
 const CLOSE_SESSION_ENDED: (u16, &str) = (1001, "session_ended");
 const CLOSE_UNSUPPORTED: (u16, &str) = (1003, "unsupported");
+/// The viewer typed past the declared queue while held off. Ending the link is
+/// the only honest answer: `/ws` cannot paint a notice, and dropping the bytes
+/// would be the silent cap the queue exists to avoid.
+const CLOSE_INPUT_BACKLOG: (u16, &str) = (4007, "input_backlog");
 
 /// `/ws` carries no device label; the path itself is what a refused phone is
 /// told holds the session.
 const WS_DEVICE: &str = "a /ws viewer";
 
-/// The only release path, so every way a connection ends frees the session.
-struct TypistLease {
+/// This viewer as a typist. Attaching claims nothing: control follows whoever
+/// types, so the claim happens per keystroke burst and the drop only clears
+/// the floor this viewer itself last set.
+struct Typist {
     id: u32,
-    connection: u64,
+    me: Holder,
 }
 
-impl TypistLease {
-    fn take(id: u32) -> Result<Self, share::Held> {
-        let connection = share::next_connection();
-        let me = Holder {
-            device: WS_DEVICE.to_owned(),
-            connection,
-        };
-        share::claim(id, &me)?;
-        Ok(Self { id, connection })
+impl Typist {
+    /// Takes the connection this socket is already listed as present under, so
+    /// a refusal names the same number the indicator shows.
+    fn viewing(id: u32, connection: u64) -> Self {
+        Self {
+            id,
+            me: Holder {
+                device: WS_DEVICE.to_owned(),
+                connection,
+            },
+        }
     }
 
-    /// False once another connection took the session over.
-    fn held(&self) -> bool {
-        share::holds(self.id, self.connection)
+    /// Asks for the session now and never waits here: the stream loop owns the
+    /// waiting, so held-off keystrokes queue in the order they were typed while
+    /// the desktop's output keeps flowing.
+    fn typing(&self, hold: std::time::Duration) -> Result<(), share::Held> {
+        share::claim(self.id, &self.me, hold)
     }
 }
 
-impl Drop for TypistLease {
+impl Drop for Typist {
     fn drop(&mut self) {
-        share::release(self.id, self.connection);
+        share::release(self.id, self.me.connection);
     }
 }
 
@@ -93,8 +103,6 @@ fn parse_attach(frame: &[u8]) -> Option<u32> {
     std::str::from_utf8(digits).ok()?.parse().ok()
 }
 
-const CLOSE_REVOKED: (u16, &str) = (CLOSE_REJECTED, REJECTED_REASON);
-
 enum Next {
     Attach(u32),
     Refuse((u16, &'static str)),
@@ -104,7 +112,7 @@ enum Next {
 
 async fn await_attach(socket: &mut SealedSocket, revocation: &mut Revocation) -> Next {
     let incoming = tokio::select! {
-        () = revocation.revoked() => return Next::Refuse(CLOSE_REVOKED),
+        ended = revocation.revoked() => return Next::Refuse(ended.close()),
         incoming = socket.recv() => incoming,
     };
     match incoming {
@@ -143,6 +151,16 @@ pub(super) async fn serve_authenticated(
     limits: SessionLimits,
     mut revocation: Revocation,
 ) {
+    let connection = share::next_connection();
+    let (device_id, label) = revocation.device().unwrap_or_default();
+    // Held for the whole serve, as `/rpc` holds its own: a viewer watching this
+    // machine's terminals must reach the indicator, or the dot says nobody is
+    // there while somebody is.
+    let _present = presence::join(presence::LiveConnection {
+        connection,
+        device_id,
+        label,
+    });
     let sessions = match serde_json::to_vec(&remote_sessions()) {
         Ok(json) => json,
         Err(e) => {
@@ -163,23 +181,25 @@ pub(super) async fn serve_authenticated(
         log::debug!("remote: ATTACH to id={id} refused, not a shared live session");
         return socket.close(CLOSE_UNKNOWN_SESSION).await;
     };
-    let lease = match TypistLease::take(id) {
-        Ok(lease) => lease,
-        Err(held) => {
-            log::debug!("remote: ATTACH refused: {held}");
-            return socket.close(CLOSE_OPERATOR_BUSY).await;
-        }
-    };
+    let typist = Typist::viewing(id, connection);
     log::info!("remote: viewer attached to session id={id}");
-    stream(socket, attach, &limits, &lease, &mut revocation).await;
+    stream(socket, attach, &limits, &typist, &mut revocation).await;
     log::info!("remote: viewer detached from session id={id}");
+}
+
+/// Whether a held-off keystroke has waited past the declared limit. A wait of
+/// exactly the limit is still permitted; the phone's `pastWaitLimit` says the
+/// same, and a limit the two sides read differently ends the hold on one side
+/// while the other is still holding the same keystroke.
+fn past_wait_limit(waited: std::time::Duration, limit: std::time::Duration) -> bool {
+    waited > limit
 }
 
 async fn stream(
     mut socket: SealedSocket,
     attach: crate::modules::pty::RemoteAttach,
     limits: &SessionLimits,
-    lease: &TypistLease,
+    typist: &Typist,
     revocation: &mut Revocation,
 ) {
     let crate::modules::pty::RemoteAttach {
@@ -196,9 +216,32 @@ async fn stream(
         return;
     };
     drop(replay);
+    // What the other side's burst held off, oldest first. `/ws` has no
+    // read-only mode and no way to paint a notice, so the viewer's keystrokes
+    // wait here and land themselves rather than the link dying under someone
+    // who is typing. Two separate bounds, each closing what the other cannot:
+    // the declared wait limit bounds how long one keystroke is held, and the
+    // declared queue bounds how much is held — `typing_queue_max` entries of
+    // at most one reassembled frame each, which `RecordCodec::new`'s
+    // `max_frame` fixes at `MAX_WRITE_BUFFER` (hylla-remote-link
+    // `src/record.rs`). A time bound alone bounds no bytes, since one held-off
+    // second of paste is as large as the sender cares to make it.
+    let queue_max = limits.typing_queue_max();
+    let mut waiting: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
+    let mut waited = std::time::Duration::ZERO;
+    let mut retry_after: Option<std::time::Duration> = None;
     loop {
+        // Only armed while something waits, so a quiet session parks on the
+        // other two branches exactly as it did before.
+        let resend = async {
+            match retry_after {
+                Some(after) => tokio::time::sleep(after).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
-            () = revocation.revoked() => return socket.close(CLOSE_REVOKED).await,
+            ended = revocation.revoked() => return socket.close(ended.close()).await,
+            () = resend => retry_after = None,
             delivery = subscriber.recv() => match delivery {
                 Some(Delivery::Output(chunk)) => {
                     // The desktop owns the size; a change shows up before the
@@ -225,15 +268,10 @@ async fn stream(
             incoming = socket.recv() => match incoming {
                 Incoming::Frame(frame) => match frame.split_first() {
                     Some((&TAG_INPUT, payload)) if !payload.is_empty() => {
-                        // `/ws` has no read-only mode to fall back to: a phone
-                        // whose session was taken over is told so and let go.
-                        if !lease.held() {
-                            return socket.close(CLOSE_OPERATOR_BUSY).await;
+                        if waiting.len() >= queue_max {
+                            return socket.close(CLOSE_INPUT_BACKLOG).await;
                         }
-                        if let Err(e) = limits.write_input(&session, payload).await {
-                            log::debug!("remote: input to session id={} failed: {e}", session.id());
-                            return socket.close(CLOSE_SESSION_ENDED).await;
-                        }
+                        waiting.push_back(payload.to_vec());
                     }
                     _ => return socket.close(CLOSE_UNSUPPORTED).await,
                 },
@@ -242,6 +280,29 @@ async fn stream(
                 Incoming::Closed => return socket.finish().await,
                 Incoming::Gone => return,
             },
+        }
+        // One at a time, oldest first: the queue is the only record of the
+        // order this viewer typed in.
+        while retry_after.is_none() {
+            let Some(typed) = waiting.front() else { break };
+            if let Err(held) = typist.typing(limits.typing_hold()) {
+                log::debug!("remote: input held off: {held}");
+                waited += held.retry_after;
+                if past_wait_limit(waited, limits.typing_wait_limit()) {
+                    // Past the declared limit the other side has been typing
+                    // continuously for so long that holding on would be a
+                    // silent cap; the viewer is told rather than left guessing.
+                    return socket.close(CLOSE_OPERATOR_BUSY).await;
+                }
+                retry_after = Some(held.retry_after);
+                break;
+            }
+            if let Err(e) = limits.write_input(&session, typed).await {
+                log::debug!("remote: input to session id={} failed: {e}", session.id());
+                return socket.close(CLOSE_SESSION_ENDED).await;
+            }
+            waiting.pop_front();
+            waited = std::time::Duration::ZERO;
         }
     }
 }
@@ -312,6 +373,9 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MIN_MS", "2"),
                 ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MAX_MS", "5"),
                 ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_RECORD_BYTES", "256"),
+                ("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", "5000"),
+                ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
+                ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
             ]
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v.to_owned())),
@@ -561,44 +625,234 @@ mod tests {
         drop(pty);
     }
 
+    /// Two `/ws` viewers are both live on one session; the second's keystrokes
+    /// wait out the first's burst rather than being refused, and land after.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn second_remote_typist_is_refused_and_unknown_session_is_refused() {
+    async fn a_second_ws_viewer_attaches_and_its_input_waits_out_the_first() {
         const ID: u32 = 4343;
-        let (pty, _desktop) = cat(ID);
-        let server = server().await;
+        let (pty, desktop) = cat(ID);
+        let server = server_with(&[("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", "150")]).await;
 
         let (mut first, _) = authed(&server).await;
-        attach(&mut first, ID).await.expect("first typist attaches");
+        attach(&mut first, ID)
+            .await
+            .expect("the first viewer attaches");
 
         let (mut second, _) = authed(&server).await;
-        let refused = attach(&mut second, ID).await;
+        let both_attached = attach(&mut second, ID).await;
 
         let (mut stranger, _) = authed(&server).await;
         let unknown = attach(&mut stranger, 999_999).await;
 
-        tokio::time::timeout(Duration::from_secs(10), first.close())
+        let (mut one, _one_out, one_task) = collect_output(first);
+        let (mut two, _two_out, two_task) = collect_output(second);
+        one.send(input(b"from-first\n")).await.expect("first types");
+        wait_for(
+            "the first viewer's input lands",
+            &desktop,
+            b"from-first\r\n",
+            2,
+        )
+        .await;
+        two.send(input(b"from-second\n"))
             .await
-            .expect("close handshake completes");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let readmitted = loop {
-            let (mut third, _) = authed(&server).await;
-            match attach(&mut third, ID).await {
-                Ok(()) => break true,
-                Err(_) if Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(20)).await
-                }
-                Err(_) => break false,
-            }
-        };
+            .expect("second types");
+        wait_for(
+            "the second viewer waits out the first, then lands",
+            &desktop,
+            b"from-second\r\n",
+            2,
+        )
+        .await;
+
+        let screen = desktop.lock().unwrap().clone();
+        assert_eq!(
+            (
+                both_attached,
+                unknown,
+                contains(&screen, b"from-second\r\n")
+            ),
+            (Ok(()), Err((4004, "unknown_session".to_owned())), 2),
+            "desktop {:?}",
+            String::from_utf8_lossy(&screen),
+        );
+        drop(one);
+        drop(two);
+        one_task.abort();
+        two_task.abort();
+        drop(pty);
+    }
+
+    /// The ruling's other half on `/ws`: a burst the other side holds off is
+    /// QUEUED, not refused, so the viewer keeps seeing the shell while it
+    /// waits and its keystrokes land in the order they were typed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_held_off_ws_burst_keeps_seeing_output_and_lands_in_order() {
+        const ID: u32 = 4747;
+        let (pty, desktop) = cat(ID);
+        let server = server_with(&[
+            ("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", "3000"),
+            ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
+        ])
+        .await;
+
+        let (mut first, _) = authed(&server).await;
+        attach(&mut first, ID).await.expect("the first attaches");
+        let (mut second, _) = authed(&server).await;
+        attach(&mut second, ID).await.expect("the second attaches");
+        let (mut one, _one_out, one_task) = collect_output(first);
+        let (mut two, two_out, two_task) = collect_output(second);
+
+        one.send(input(b"from-first\n")).await.expect("first types");
+        wait_for(
+            "the first viewer's input lands",
+            &desktop,
+            b"from-first\r\n",
+            2,
+        )
+        .await;
+
+        for line in [&b"burst-a\n"[..], b"burst-b\n", b"burst-c\n"] {
+            two.send(input(line)).await.expect("the second types");
+        }
+        // Within the 3 s hold, so it is only visible if the wait does not stall
+        // the reader; a closed link would never deliver it at all.
+        test_support::desktop_write(ID, b"still-talking\n").expect("desktop write");
+        wait_for(
+            "the held viewer still sees the shell",
+            &two_out,
+            b"still-talking\r\n",
+            1,
+        )
+        .await;
+        let held = desktop.lock().unwrap().clone();
+
+        wait_for("the burst lands", &desktop, b"burst-c\r\n", 2).await;
+        let screen = desktop.lock().unwrap().clone();
+        let at = |needle: &[u8]| screen.windows(needle.len()).position(|w| w == needle);
 
         assert_eq!(
-            (refused, unknown, readmitted),
             (
-                Err((4003, "operator_busy".to_owned())),
-                Err((4004, "unknown_session".to_owned())),
-                true
-            )
+                contains(&held, b"burst-a\r\n"),
+                at(b"burst-a") < at(b"burst-b"),
+                at(b"burst-b") < at(b"burst-c"),
+            ),
+            (0, true, true),
+            "held {:?}\nscreen {:?}",
+            String::from_utf8_lossy(&held),
+            String::from_utf8_lossy(&screen),
         );
+        drop(one);
+        drop(two);
+        one_task.abort();
+        two_task.abort();
         drop(pty);
+    }
+
+    /// Bounded, so a presence list that never moves fails with what it held.
+    async fn presence_settles(want: usize) -> Vec<super::super::presence::LiveConnection> {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let now = super::super::presence::live();
+            if now.len() == want || Instant::now() >= until {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The indicator is a privacy light. A viewer watching this machine's
+    /// terminals over `/ws` while the dot says nobody is there is worse than no
+    /// dot at all, and `/rpc` alone joining is exactly that hole.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_ws_viewer_is_on_the_link_for_as_long_as_it_is_served() {
+        let server = server().await;
+        assert_eq!(presence_settles(0).await, Vec::new(), "nothing before");
+
+        let (ws, _) = authed(&server).await;
+        let during = presence_settles(1).await;
+        drop(ws);
+        let after = presence_settles(0).await;
+
+        let row = during.first().cloned().expect("one viewer is listed");
+        assert_eq!(
+            (
+                during.len(),
+                row.connection > 0,
+                row.device_id.is_empty(),
+                after.len(),
+            ),
+            (1, true, false, 0),
+            "{during:?}"
+        );
+    }
+
+    /// The three points the phone asserts of its own `pastWaitLimit`: the two
+    /// sides bound the same keystroke's hold, so they must agree at equality.
+    #[test]
+    fn a_hold_of_exactly_the_declared_limit_is_permitted_and_one_past_it_is_not() {
+        let limit = Duration::from_millis(10_000);
+        assert_eq!(
+            (
+                super::past_wait_limit(Duration::from_millis(9_999), limit),
+                super::past_wait_limit(limit, limit),
+                super::past_wait_limit(Duration::from_millis(10_001), limit),
+            ),
+            (false, false, true)
+        );
+    }
+
+    /// A pause leaves enrolment standing; told `rejected`, the phone reports
+    /// itself unpaired and its user pairs again for nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pausing_closes_the_viewer_as_paused_and_never_as_revoked() {
+        const ID: u32 = 4848;
+        let (pty, _desktop) = cat(ID);
+        let server = server().await;
+        let (mut ws, _) = authed(&server).await;
+        attach(&mut ws, ID).await.expect("the viewer attaches");
+
+        server.set_paused(true);
+        let closed = next_binary(&mut ws).await.expect_err("the pause closes it");
+
+        // Not 4000 `rejected`, which is what a revoked device is told.
+        assert_eq!(closed, (4006, "desktop_paused".to_owned()));
+        drop(pty);
+    }
+
+    /// The wait limit bounds the queue in time only. Without a count a viewer
+    /// held off while pasting grows it without limit, and the honest answer is
+    /// a named close rather than keystrokes quietly going missing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_held_off_viewer_past_the_declared_queue_is_closed_by_name() {
+        const ID: u32 = 4949;
+        let (pty, _desktop) = cat(ID);
+        let server = server_with(&[
+            ("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", "30000"),
+            ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "60000"),
+            ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "2"),
+        ])
+        .await;
+
+        let (mut first, _) = authed(&server).await;
+        attach(&mut first, ID).await.expect("the first attaches");
+        let (mut second, _) = authed(&server).await;
+        attach(&mut second, ID).await.expect("the second attaches");
+        // The desktop's own keystroke holds every viewer off for 30 s, so the
+        // second viewer's input can only pile up.
+        super::share::typed_locally(ID);
+
+        // Two fill the declared queue; the third is the one with nowhere to go.
+        for _ in 0..3 {
+            second.send(&[0x00, b'x']).await;
+        }
+        let closed = next_binary(&mut second)
+            .await
+            .expect_err("the backlog closes it");
+
+        assert_eq!(closed, (4007, "input_backlog".to_owned()));
+        drop(first);
+        drop(pty);
+        super::share::release(ID, super::super::share::DESKTOP_CONNECTION);
     }
 }

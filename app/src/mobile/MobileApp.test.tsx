@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeNativeLink } from "@/lib/remote/nativeLinkFake.test-support";
 import {
   decodePhoneFrame,
+  type DesktopFrame,
   encodeDesktopFrame,
   type PhoneFrame,
 } from "@/lib/remote/rpcFrames";
@@ -335,8 +336,13 @@ describe("mobile entry", () => {
     render(<MobileApp />);
 
     expect(await screen.findByText(/connecting to desktop/i)).toBeTruthy();
+    // The dot is what shows; the fingerprint is one tap in, not chrome.
     const secure = screen.getByRole("status", { name: /encrypted link/i });
-    expect(secure.textContent).toContain(PINNED.fingerprint);
+    expect(secure.querySelector("[data-testid='link-dot']")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /to 192\.168/i }));
+    expect(screen.getByRole("dialog").textContent).toContain(
+      PINNED.fingerprint,
+    );
     expect(screen.queryByText(/insecure/i)).toBe(null);
     expect(screen.queryByRole("textbox", { name: /pairing link/i })).toBe(null);
   });
@@ -361,7 +367,54 @@ describe("mobile entry", () => {
     render(<MobileApp />);
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toMatch(/store unavailable/);
+    expect(alert.textContent).toMatch(/pair again/i);
+  });
+
+  // The only act that can clear an unreadable pairing is forgetting the link,
+  // so that act belongs on the screen that reports it.
+  it("offers a way out of unreadable pairing state instead of a dead-end alert", async () => {
+    const link = new FakeNativeLink();
+    link.refuseStatus =
+      "stored desktop pin is 46 bytes and unreadable; forget the link to reset";
+    const calls = mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+
+    render(<MobileApp />);
+    const alert = await screen.findByRole("alert");
+    const shown = alert.textContent ?? "";
+    link.refuseStatus = null;
+    fireEvent.click(
+      screen.getByRole("button", { name: /forget link and pair again/i }),
+    );
+
+    expect(
+      await screen.findByRole("textbox", { name: /pairing link/i }),
+    ).toBeTruthy();
+    expect(calls.map((c) => c.cmd)).toContain("link_forget");
+    expect(shown).not.toMatch(/bytes/);
+  });
+
+  it("says so when the way out does not land either, instead of repainting the same screen", async () => {
+    const link = new FakeNativeLink();
+    link.refuseStatus =
+      "stored desktop pin is 46 bytes and unreadable; forget the link to reset";
+    link.refuseForget = "the phone's keystore is unreachable";
+    mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+
+    render(<MobileApp />);
+    const before = (await screen.findAllByRole("alert"))
+      .map((a) => a.textContent ?? "")
+      .join(" ");
+    fireEvent.click(
+      screen.getByRole("button", { name: /forget link and pair again/i }),
+    );
+
+    const said = await screen.findByText(/didn't work either/i);
+    expect([before, said.getAttribute("role")]).toEqual([
+      expect.not.stringMatching(/didn't work either/i),
+      "alert",
+    ]);
   });
 
   it("does not enable custom window chrome on ios", async () => {
@@ -404,23 +457,46 @@ describe("mobile entry", () => {
 class NativeDesktop {
   readonly link = new FakeNativeLink();
   readonly calls: PhoneFrame[] = [];
+  /**
+   * What `remote_sessions` reports. Empty by default, so only a spec that is
+   * about mirroring pays for a desktop terminal to mirror.
+   */
+  sessions: { id: number; cols: number; rows: number; shell_pid: number }[] =
+    [];
 
   constructor() {
     this.link.onSend = (frame) => {
       const call = decodePhoneFrame(frame);
       this.calls.push(call);
-      const reply =
-        call.cmd === "get_launch_dir"
-          ? encodeDesktopFrame({ kind: "OK_JSON", id: call.id, value: "/work" })
-          : encodeDesktopFrame({
-              kind: "ERR",
-              id: call.id,
-              message: `"${call.cmd}" is not declared in remote_terminal.commands`,
-            });
+      const reply = encodeDesktopFrame(this.answer(call));
       queueMicrotask(() => {
         if (this.link.live) this.link.deliver(reply);
       });
     };
+  }
+
+  private answer(call: PhoneFrame): DesktopFrame {
+    const { id } = call;
+    switch (call.cmd) {
+      case "get_launch_dir":
+        return { kind: "OK_JSON", id, value: "/work" };
+      case "remote_sessions":
+        return { kind: "OK_JSON", id, value: this.sessions };
+      case "remote_pty_attach":
+        // The desktop's size and its declared resend bound, as `attach` in
+        // `src-tauri/src/modules/remote/rpc/pty.rs` answers.
+        return {
+          kind: "OK_JSON",
+          id,
+          value: { cols: 80, rows: 24, typingWaitLimitMs: 10_000 },
+        };
+      default:
+        return {
+          kind: "ERR",
+          id,
+          message: `"${call.cmd}" is not declared in remote_terminal.commands`,
+        };
+    }
   }
 }
 
@@ -669,6 +745,39 @@ describe("phone boot", () => {
     expect(document.querySelector("[data-phone-frame]")).toBe(null);
   });
 
+  it("names the link's state on the indicator, with the fingerprint one tap in", async () => {
+    const socket = await bootPaired();
+    const link = () => screen.getByLabelText("Encrypted link").textContent ?? "";
+    expect(link()).toContain(`Connected to ${PINNED.host}`);
+
+    fireEvent.click(screen.getByRole("button", { name: /^connected to/i }));
+    expect(screen.getByRole("dialog").textContent).toContain(
+      PINNED.fingerprint,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^connected to/i }));
+
+    act(() => socket.link.end({ kind: "error", message: "desktop went away" }));
+    await waitFor(() => expect(link()).toContain("Disconnected"));
+  }, 90_000);
+
+  // The indicator's own controls: hold the link now, and let it back.
+  it("pauses the link from the indicator and resumes it from the same place", async () => {
+    const socket = await bootPaired();
+    fireEvent.click(screen.getByRole("button", { name: /^connected to/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^pause$/i }));
+
+    await waitFor(() =>
+      expect(screen.getByLabelText("Encrypted link").textContent).toContain(
+        "Paused",
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^paused$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^resume$/i }));
+
+    await waitFor(() => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]));
+  }, 90_000);
+
   it("a dropped link shows a reconnect banner and Reconnect dials the desktop again", async () => {
     const socket = await bootPaired();
     act(() => socket.link.end({ kind: "error", message: "desktop went away" }));
@@ -682,5 +791,50 @@ describe("phone boot", () => {
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: /reconnect/i })).toBe(null),
     );
+  }, 90_000);
+
+  /** Every attach the phone made, oldest first. */
+  function attached(socket: NativeDesktop): unknown[] {
+    return socket.calls
+      .filter((c) => c.cmd === "remote_pty_attach")
+      .map((c) => (c as { args: { id?: unknown } }).args.id);
+  }
+
+  // The boot itself, not the helper: nothing else calls `mirrorDesktopSession`,
+  // so short-circuiting it is invisible to every other spec.
+  it("opens on the desktop's newest terminal rather than a shell of its own", async () => {
+    desktop = new NativeDesktop();
+    desktop.sessions = [
+      { id: 3, cols: 80, rows: 24, shell_pid: 101 },
+      { id: 11, cols: 80, rows: 24, shell_pid: 102 },
+      { id: 7, cols: 80, rows: 24, shell_pid: 103 },
+    ];
+    const socket = await bootPaired();
+
+    await waitFor(() => expect(attached(socket)).toEqual([11]), {
+      timeout: 20_000,
+    });
+    expect(socket.calls.map((c) => c.cmd)).toContain("remote_sessions");
+    expect(await screen.findByText(/desktop 11/)).toBeTruthy();
+  }, 90_000);
+
+  // The lock/unlock round trip through a REAL RpcClient: its close is what
+  // marks the link lost, and only that lets the attached session reattach.
+  it("reattaches the mirrored session after the link drops and comes back", async () => {
+    desktop = new NativeDesktop();
+    desktop.sessions = [{ id: 5, cols: 80, rows: 24, shell_pid: 200 }];
+    const socket = await bootPaired();
+    await waitFor(() => expect(attached(socket)).toEqual([5]), {
+      timeout: 20_000,
+    });
+
+    act(() => socket.link.end({ kind: "error", message: "phone locked" }));
+    fireEvent.click(await screen.findByRole("button", { name: /reconnect/i }));
+
+    await waitFor(() => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]));
+    // Nothing the user does drives this one: the link coming back is enough.
+    await waitFor(() => expect(attached(socket)).toEqual([5, 5]), {
+      timeout: 20_000,
+    });
   }, 90_000);
 });

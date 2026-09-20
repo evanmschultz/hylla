@@ -1,0 +1,318 @@
+//! The shipped Tauri command list, locked by reading the source it is written
+//! in. Nothing else can see it: a command dropped from `hylla_invoke_handler`
+//! still compiles and still lints clean — `dead_code` fires only for a command
+//! with no other user, and every one of these has one — while every caller,
+//! desktop and phone alike, breaks at runtime. A mock-runtime handler cannot
+//! stand in either: commands inherited from terax take a concrete `AppHandle`
+//! or `WebviewWindow`, which pins the list to the real runtime.
+//!
+//! Both sides of the lock are derived from code that moves with the surface —
+//! the `#[tauri::command]` functions, the remote RPC dispatch table and the
+//! frontend's own `invoke` sites — so neither side is a second copy of the list
+//! to keep in step by hand.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Registered commands no caller reaches yet. Each entry is a deliberate
+/// decision to ship a surface early; an addition that lands here unannounced
+/// fails the lock instead of widening the surface silently.
+///
+/// NOT a place to silence a false no-caller report. `invoked_by_frontend`
+/// reads `invoke("literal")` only, so a desktop call site that names its
+/// command through a module const is invisible to it: `theme_authority_snapshot`
+/// and `theme_authority_mutate` are called by the desktop on every theme load
+/// (`app/src/modules/theme/customThemes.ts`) and reach `required` only because
+/// the RPC table also dispatches them, as `wsl_default_distro` does with no
+/// desktop caller at all. Adding any of the three here would exempt a live
+/// surface, and deleting it would then break the desktop at runtime while this
+/// lock stayed green.
+const NO_CALLER_YET: &[&str] = &[
+    "ai_http_request",
+    "hylla_group_create",
+    "hylla_group_delete",
+    "hylla_group_get",
+    "hylla_group_list",
+    "hylla_prompt_get",
+    "hylla_routes_list",
+    "hylla_routes_set",
+    "hylla_workflow_get",
+    "hylla_workflow_list",
+    "hylla_workflow_upsert",
+];
+
+/// Names the frontend invokes that no Tauri command serves: Tauri's own
+/// event-plugin routes, and the desktop terminal surface the phone reaches
+/// only through the sealed link's RPC arms. Reading this exclusion off the RPC
+/// table instead would excuse a command deleted from this crate, which is the
+/// hole the lock exists to close, so each is named and each is checked to be
+/// registered nowhere.
+const NOT_A_TAURI_COMMAND: &[&str] = &[
+    "plugin:event|listen",
+    "plugin:event|unlisten",
+    "remote_pty_attach",
+    "remote_sessions",
+];
+
+fn crate_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_else(|e| panic!("{} is readable: {e}", path.display()))
+}
+
+fn files_under(dir: &Path, ext: &[&str]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(next) = stack.pop() {
+        let entries =
+            fs::read_dir(&next).unwrap_or_else(|e| panic!("{} is listable: {e}", next.display()));
+        for entry in entries {
+            let path = entry.expect("a directory entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| ext.contains(&e))
+            {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// The command names inside the first `generate_handler!` of `source`, by
+/// bracket depth rather than by a closing line, so reformatting cannot make the
+/// lock read a short list and pass.
+fn registered(source: &str) -> Vec<String> {
+    let (_, after) = source
+        .split_once("tauri::generate_handler![")
+        .expect("the source registers a handler");
+    let mut depth = 1usize;
+    let mut body = String::new();
+    for ch in after.chars() {
+        match ch {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+        body.push(ch);
+    }
+    assert_eq!(depth, 0, "the handler list closes");
+    body.lines()
+        .map(|l| l.trim().trim_end_matches(',').trim())
+        .filter(|l| !l.is_empty() && !l.starts_with("//"))
+        .map(|l| l.rsplit("::").next().expect("a command path").to_owned())
+        .collect()
+}
+
+/// Every `#[tauri::command]` function under `dir`: what MAY be registered.
+fn command_fns(dir: &Path) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for path in files_under(dir, &["rs"]) {
+        let text = read(&path);
+        let lines: Vec<&str> = text.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            if !line.trim_start().starts_with("#[tauri::command") {
+                continue;
+            }
+            let name = lines[i + 1..]
+                .iter()
+                .take(8)
+                .find_map(|l| after_token(l, "fn "))
+                .map(ident)
+                .unwrap_or_else(|| panic!("{}:{} names a function", path.display(), i + 1));
+            found.insert(name);
+        }
+    }
+    found
+}
+
+/// The name argument of each `needle` CALL in `text`: only whitespace, plain
+/// identifiers and commas may sit between the needle and the quote, so a
+/// function whose own name ends in the needle, and any string inside such a
+/// function, is not read as a dispatched command.
+fn quoted_arg(text: &str, needle: &str, into: &mut BTreeSet<String>) {
+    let mut rest = text;
+    while let Some(at) = rest.find(needle) {
+        rest = &rest[at + needle.len()..];
+        let Some(open) = rest.find('"') else { break };
+        let head = &rest[..open];
+        if !head
+            .chars()
+            .all(|c| c.is_whitespace() || c.is_alphanumeric() || c == '_' || c == ',')
+        {
+            continue;
+        }
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('"') else { break };
+        into.insert(after[..close].to_owned());
+    }
+}
+
+/// Commands the paired phone reaches over RPC, from the dispatch table itself.
+fn rpc_dispatched(dir: &Path) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for path in files_under(dir, &["rs"]) {
+        let text = read(&path);
+        quoted_arg(&text, "table.add(", &mut found);
+        quoted_arg(&text, "arm(", &mut found);
+    }
+    found
+}
+
+fn after_token<'a>(line: &'a str, token: &str) -> Option<&'a str> {
+    line.find(token).map(|at| &line[at + token.len()..])
+}
+
+fn ident(rest: &str) -> String {
+    rest.chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect()
+}
+
+/// Command names the frontend invokes by literal, tests excluded: a test names
+/// commands that need not exist.
+fn invoked_by_frontend(dir: &Path) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for path in files_under(dir, &["ts", "tsx"]) {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if name.contains(".test.") || name.contains(".test-support.") {
+            continue;
+        }
+        let text = read(&path);
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find("nvoke") {
+            rest = &rest[at + "nvoke".len()..];
+            // The optional TS type argument sits between the name and the call.
+            let call = match rest.strip_prefix('<') {
+                Some(typed) => match typed.find('>') {
+                    Some(end) => &typed[end + 1..],
+                    None => continue,
+                },
+                None => rest,
+            };
+            let Some(args) = call.strip_prefix('(') else {
+                continue;
+            };
+            let args = args.trim_start();
+            let Some(literal) = args.strip_prefix('"') else {
+                continue;
+            };
+            let Some(end) = literal.find('"') else {
+                continue;
+            };
+            found.insert(literal[..end].to_owned());
+        }
+    }
+    found
+}
+
+/// What the desktop UI and the phone running it both need present: every
+/// literal the frontend invokes and every command the RPC table dispatches,
+/// less what the phone's own binary serves. The exclusion is derived from the
+/// PHONE crate, never from this one: asking what THIS crate defines would
+/// subtract a command deleted from it, so deleting one would excuse itself
+/// while every caller broke at runtime.
+fn required(root: &Path, phone_defined: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut want = invoked_by_frontend(&root.join("../src"));
+    want.extend(rpc_dispatched(&root.join("src/modules/remote/rpc")));
+    want.difference(phone_defined)
+        .filter(|c| !NOT_A_TAURI_COMMAND.contains(&c.as_str()))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn every_command_this_crate_defines_is_registered_in_the_shipped_handler() {
+    let root = crate_root();
+    let listed = registered(&read(&root.join("src/lib.rs")));
+    let defined = command_fns(&root.join("src"));
+    let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+    for name in &listed {
+        *seen.entry(name.as_str()).or_default() += 1;
+    }
+    let duplicated: Vec<&str> = seen
+        .iter()
+        .filter(|(_, n)| **n > 1)
+        .map(|(name, _)| *name)
+        .collect();
+    let registered: BTreeSet<String> = listed.iter().cloned().collect();
+
+    assert!(
+        defined.len() > 100,
+        "the scan found only {} commands, so it is reading the wrong tree",
+        defined.len()
+    );
+    assert_eq!(
+        (
+            defined.difference(&registered).collect::<Vec<_>>(),
+            registered.difference(&defined).collect::<Vec<_>>(),
+            duplicated,
+        ),
+        (Vec::new(), Vec::new(), Vec::new()),
+        "left: defined but never registered — every caller of these breaks at \
+         runtime; middle: registered but defined nowhere; right: listed twice"
+    );
+}
+
+#[test]
+fn the_shipped_handler_holds_what_the_desktop_and_the_phone_call_and_names_the_rest() {
+    let root = crate_root();
+    let registered: BTreeSet<String> = registered(&read(&root.join("src/lib.rs")))
+        .into_iter()
+        .collect();
+    let phone_defined = command_fns(&root.join("../../mobile/src-tauri/src"));
+    let defined = command_fns(&root.join("src"));
+    let required = required(&root, &phone_defined);
+    let named: BTreeSet<String> = NO_CALLER_YET.iter().map(|s| (*s).to_owned()).collect();
+
+    // `required` subtracts every name the phone defines, so a name defined by
+    // BOTH crates would subtract the DESKTOP's obligation too: deleting it
+    // here would excuse itself, which is the hole this lock exists to close.
+    assert!(
+        defined.is_disjoint(&phone_defined),
+        "both crates define {:?}; the phone-side subtraction would excuse \
+         deleting the desktop's copy, so these names must not collide",
+        defined.intersection(&phone_defined).collect::<Vec<_>>()
+    );
+    assert!(
+        required.contains("pty_write") && required.contains("pty_open"),
+        "the frontend scan reads no typing commands, so it proves nothing"
+    );
+    assert!(
+        !phone_defined.is_empty(),
+        "the phone-crate scan found no commands, so it subtracts nothing and \
+         every phone-served name would read as missing here"
+    );
+    assert_eq!(
+        (
+            required.difference(&registered).collect::<Vec<_>>(),
+            registered
+                .difference(&required)
+                .filter(|c| !named.contains(*c))
+                .collect::<Vec<_>>(),
+            named.difference(&registered).collect::<Vec<_>>(),
+            NOT_A_TAURI_COMMAND
+                .iter()
+                .filter(|c| registered.contains(**c))
+                .collect::<Vec<_>>(),
+        ),
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+        "left: called but not shipped; middle: shipped with no caller and not \
+         named in NO_CALLER_YET; right: named there but no longer shipped; \
+         last: excluded as no command of ours yet registered as one"
+    );
+}

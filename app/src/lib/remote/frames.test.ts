@@ -122,9 +122,19 @@ describe("terminal frame codec", () => {
       DEAD_VIEWER: 4001,
       OPERATOR_BUSY: 4003,
       UNKNOWN_SESSION: 4004,
+      // Distinct from REJECTED: a pause leaves the phone enrolled, and
+      // `CLOSE_PAUSED` in `src-tauri/src/modules/remote/rpc.rs` is the twin.
+      PAUSED: 4006,
       SESSION_ENDED: 1001,
       UNSUPPORTED: 1003,
     });
+  });
+
+  it("reads the desktop's pause apart from a rejection", () => {
+    expect([
+      decodeClose(CLOSE.PAUSED, "desktop_paused").kind,
+      decodeClose(CLOSE.REJECTED, "rejected").kind,
+    ]).toEqual(["desktop-paused", "rejected"]);
   });
 
   const REFUSED_SERVER: Array<[string, number[]]> = [

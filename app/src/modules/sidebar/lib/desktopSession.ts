@@ -5,43 +5,8 @@ import {
   type RemoteConnection,
 } from "@/lib/remote/connection";
 import type { CloseInfo, ServerFrame } from "@/lib/remote/frames";
-import type {
-  TypingLease,
-  TypingLeaseState,
-} from "@/modules/terminal/lib/remote-bridge";
+import { linkStatus, onLinkStatus } from "@/lib/remote/linkStatus";
 import { invoke, transformCallback } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-
-/** `LEASE_EVENT` in `src-tauri/src/modules/remote/rpc/pty.rs`. */
-export const LEASE_EVENT = "remote://pty-lease";
-
-type LeaseHolder = { device: string; connection: number };
-type LeaseNotice = {
-  id: number;
-  holder: LeaseHolder;
-  previous: LeaseHolder | null;
-};
-
-function isHolder(v: unknown): v is LeaseHolder {
-  const h = v as LeaseHolder | null;
-  return (
-    typeof h === "object" &&
-    h !== null &&
-    typeof h.device === "string" &&
-    typeof h.connection === "number"
-  );
-}
-
-function isNotice(v: unknown): v is LeaseNotice {
-  const n = v as LeaseNotice | null;
-  return (
-    typeof n === "object" &&
-    n !== null &&
-    typeof n.id === "number" &&
-    isHolder(n.holder) &&
-    (n.previous === null || isHolder(n.previous))
-  );
-}
 
 /**
  * The holder's device named by the desktop's `session_held:` refusal
@@ -61,6 +26,31 @@ export function heldBy(refusal: string): string | null {
   }
 }
 
+/**
+ * Milliseconds the desktop says the other side keeps the session, or null for
+ * a refusal that is not a wait. This is what makes a hold self-clearing:
+ * nothing is shown and nothing is pressed, the same bytes go again.
+ */
+export function retryAfterMs(refusal: string): number | null {
+  const m = /retry_after_ms=(\d+)\s*$/.exec(refusal);
+  if (m === null || heldBy(refusal) === null) return null;
+  return Number(m[1]);
+}
+
+/**
+ * `remote_terminal.typing_wait_limit_ms`, as the attach reply carries it: how
+ * long this phone keeps resending before it says so. Declared on the desktop
+ * beside the hold it waits out, never compiled in here, and absent it the
+ * phone refuses to wait rather than inventing a bound.
+ */
+export const WAIT_LIMIT_KEY = "remote_terminal.typing_wait_limit_ms";
+
+function declaredWaitLimit(reply: unknown): number | null {
+  const ms = (reply as { typingWaitLimitMs?: unknown } | null)
+    ?.typingWaitLimitMs;
+  return typeof ms === "number" && Number.isFinite(ms) && ms > 0 ? ms : null;
+}
+
 /** A desktop terminal the phone may attach, as `remote_sessions` answers. */
 export type DesktopSessionInfo = {
   id: number;
@@ -71,6 +61,16 @@ export type DesktopSessionInfo = {
 
 export function listDesktopSessions(): Promise<DesktopSessionInfo[]> {
   return invoke<DesktopSessionInfo[]>("remote_sessions");
+}
+
+/**
+ * Whether a keystroke has been held past the declared limit. A hold of exactly
+ * the limit is still permitted, which is what the desktop's `past_wait_limit`
+ * says too: a limit the two sides read differently drops a keystroke on one
+ * side while the other is still holding it.
+ */
+export function pastWaitLimit(waitedMs: number, limitMs: number): boolean {
+  return waitedMs > limitMs;
 }
 
 /** Shown to whoever this device's typing lock refuses, so it must name one. */
@@ -118,14 +118,17 @@ function clean(text: string): string {
 
 /**
  * One desktop PTY over `remote_pty_attach`, shaped as the connection a remote
- * terminal leaf drives, plus the typing lease the desktop keeps per session.
+ * terminal leaf drives. Both sides stay live on the session: control follows
+ * whoever types, and keystrokes held off — by the other side's burst or by the
+ * link being away — wait here and land in order rather than being refused to
+ * the person typing them. Only the declared wait limit ends that hold, and it
+ * says so in the grid when it does.
  * The stream arrives on a raw callback rather than a `Channel` because a
  * `Channel` never reports its end, and the end is how the phone learns the
  * desktop session is gone.
  */
 export function desktopSession(device: string): {
   connection: RemoteConnection;
-  lease: TypingLease;
 } {
   const listeners: {
     [K in keyof ConnectionEvents]: Set<(p: ConnectionEvents[K]) => void>;
@@ -138,16 +141,26 @@ export function desktopSession(device: string): {
   let state: ConnectionState = "authenticated";
   let ptyId: number | null = null;
 
-  let lease: TypingLeaseState = { kind: "open" };
-  const leaseListeners = new Set<(s: TypingLeaseState) => void>();
-  const setLease = (next: TypingLeaseState) => {
-    lease = next;
-    for (const fn of leaseListeners) fn(next);
-  };
-  // The desktop numbers this link's connection only in a take-over reply, so
-  // until then a notice naming this device mid-take-over is taken as ours.
-  let ownConnection: number | null = null;
-  let unlisten: Promise<UnlistenFn | null> | null = null;
+  // What the desktop held off, oldest first. Order is kept here rather than by
+  // the desktop: one queue per session is the only place that can know what
+  // this phone typed in what order.
+  const waiting: Uint8Array[] = [];
+  let resend: ReturnType<typeof setTimeout> | null = null;
+  // Bounds the wait for the link itself, as `resend` bounds the wait for the
+  // other side's burst: the same declared limit, and nothing else can end it.
+  let offline: ReturnType<typeof setTimeout> | null = null;
+  // When the current away-wait began, so the time it spends counts against the
+  // head keystroke's total even when the link returns before the limit.
+  let offlineSince: number | null = null;
+  // How long the head of the queue has been held, by every reason together.
+  let waitedMs = 0;
+  let waitLimitMs: number | null = null;
+  let sending = false;
+  // Each attach has its own stream; a reply or a message from a spent one
+  // belongs to a link that is already gone.
+  let generation = 0;
+  let linkLive = true;
+  let offLink: (() => void) | null = null;
 
   const emit = <K extends keyof ConnectionEvents>(
     type: K,
@@ -159,25 +172,15 @@ export function desktopSession(device: string): {
   const end = (info: CloseInfo) => {
     if (state === "closed") return;
     state = "closed";
-    void unlisten?.then((stop) => stop?.());
-    unlisten = null;
+    if (resend !== null) clearTimeout(resend);
+    resend = null;
+    if (offline !== null) clearTimeout(offline);
+    offline = null;
+    offlineSince = null;
+    waiting.length = 0;
+    offLink?.();
+    offLink = null;
     emit("close", info);
-  };
-
-  const onNotice = (payload: unknown) => {
-    if (state !== "attached" || !isNotice(payload) || payload.id !== ptyId) {
-      return;
-    }
-    const { holder } = payload;
-    if (ownConnection !== null && holder.connection === ownConnection) return;
-    if (
-      ownConnection === null &&
-      lease.kind === "taking-over" &&
-      holder.device === device
-    ) {
-      return;
-    }
-    setLease({ kind: "lost", holder: holder.device });
   };
 
   const fail = (err: ConnectionError) => {
@@ -194,30 +197,217 @@ export function desktopSession(device: string): {
       ),
     });
 
-  let next = 0;
-  const held = new Map<number, ChannelMessage | ChannelEnd>();
-  const receive = (raw: ChannelMessage | ChannelEnd) => {
-    if (state !== "attached") return;
-    held.set(raw.index, raw);
-    for (let r = held.get(next); r !== undefined; r = held.get(next)) {
-      held.delete(next);
-      next += 1;
-      if ("end" in r) {
-        end(ENDED);
-        return;
-      }
-      const frame = toFrame(r.message);
-      if (frame === null) {
-        fail(
-          new ConnectionError(
-            "protocol",
-            `remote_pty_attach sent an unknown message: ${clean(JSON.stringify(r.message) ?? String(r.message))}`,
-          ),
-        );
-        return;
-      }
-      emit("frame", frame);
+  /**
+   * Ends the away window WITHOUT charging it. The clock is the head
+   * keystroke's, so it cannot outlive the queue: an empty queue is holding
+   * nothing, and time charged for it would spend the next keystroke's whole
+   * bound before it was typed — dropping it early under a notice claiming it
+   * was held for the full declared limit.
+   */
+  const forgetWaitForLink = () => {
+    if (offline !== null) clearTimeout(offline);
+    offline = null;
+    offlineSince = null;
+  };
+
+  const dropWaiting = (why: (dropped: number) => string) => {
+    const dropped = waiting.length;
+    waiting.length = 0;
+    waitedMs = 0;
+    forgetWaitForLink();
+    if (dropped > 0) notice(why(dropped));
+  };
+
+  const keystrokes = (n: number) => `${n} keystroke${n === 1 ? "" : "s"}`;
+
+  /**
+   * The link is away, so the queue waits for it under the same declared bound
+   * a desktop hold waits under. The bound is on the head keystroke's TOTAL
+   * hold, not on this window: what it already spent waiting out a burst, or an
+   * earlier absence, is spent. Without a declared bound the phone refuses to
+   * wait at all rather than inventing one.
+   */
+  const waitForLink = () => {
+    if (offline !== null) return;
+    if (waitLimitMs === null) {
+      dropWaiting(
+        () =>
+          `the desktop declared no \`${WAIT_LIMIT_KEY}\`, so this phone will not guess how long to hold what you type`,
+      );
+      return;
     }
+    const limit = waitLimitMs;
+    const away = () =>
+      dropWaiting(
+        (dropped) =>
+          `held for the declared ${Math.round(limit / 1000)}s with the link away; ${keystrokes(dropped)} dropped`,
+      );
+    if (pastWaitLimit(waitedMs, limit)) {
+      away();
+      return;
+    }
+    offlineSince = Date.now();
+    offline = setTimeout(
+      () => {
+        offline = null;
+        offlineSince = null;
+        away();
+      },
+      // One past the remainder: the hold is refused only once it PASSES the
+      // limit, which is where the desktop refuses it too.
+      limit - waitedMs + 1,
+    );
+  };
+
+  /**
+   * Charges the away-wait so far to the head keystroke and ends the window.
+   * Only a queue that still holds something is charged: a window whose queue
+   * drained under it — a write in flight when the link dropped lands anyway —
+   * held nothing for the rest of its life.
+   */
+  const stopWaitingForLink = () => {
+    if (offlineSince !== null && waiting.length > 0) {
+      waitedMs += Date.now() - offlineSince;
+    }
+    forgetWaitForLink();
+  };
+
+  /**
+   * Sends the oldest waiting chunk and nothing else until it lands, so a
+   * burst reaches the shell in the order it was typed.
+   */
+  const flush = () => {
+    if (sending || resend !== null || state !== "attached" || ptyId === null) {
+      return;
+    }
+    const next = waiting[0];
+    if (next === undefined) return;
+    if (!linkLive) {
+      waitForLink();
+      return;
+    }
+    sending = true;
+    invoke("pty_write", next, { headers: { "x-pty-id": String(ptyId) } }).then(
+      () => {
+        sending = false;
+        waiting.shift();
+        waitedMs = 0;
+        // The link may have gone away under this write, arming the clock over
+        // a queue this shift just emptied. Nothing is held now, so the window
+        // ends here rather than charging its remainder to the next keystroke.
+        if (waiting.length === 0) forgetWaitForLink();
+        flush();
+      },
+      (e: unknown) => {
+        sending = false;
+        // The link went away under the send; the bytes never reached a shell,
+        // so they stay at the head of the queue for the link that comes back.
+        if (!linkLive) {
+          waitForLink();
+          return;
+        }
+        const refusal = String(e);
+        const wait = retryAfterMs(refusal);
+        if (wait !== null && waitLimitMs === null) {
+          waiting.length = 0;
+          waitedMs = 0;
+          notice(
+            `the desktop declared no \`${WAIT_LIMIT_KEY}\`, so this phone will not guess how long to keep resending`,
+          );
+          emit("error", new ConnectionError("rejected", refusal));
+          return;
+        }
+        if (
+          wait !== null &&
+          waitLimitMs !== null &&
+          !pastWaitLimit(waitedMs + wait, waitLimitMs)
+        ) {
+          waitedMs += wait;
+          resend = setTimeout(() => {
+            resend = null;
+            flush();
+          }, wait);
+          return;
+        }
+        const waited = waitedMs;
+        if (wait !== null) {
+          dropWaiting(
+            (dropped) =>
+              `${heldBy(refusal)} has been typing for ${Math.round(waited / 1000)}s; ${keystrokes(dropped)} dropped`,
+          );
+          return;
+        }
+        waiting.length = 0;
+        waitedMs = 0;
+        // Painted into the grid AND raised: a refusal that is not a wait
+        // clears nothing by itself, so it must reach the user as an error.
+        notice(`typing refused: ${refusal}`);
+        emit("error", new ConnectionError("rejected", refusal));
+      },
+    );
+  };
+
+  /**
+   * One attach over the link that is up now. A later link needs another: the
+   * desktop keyed the old view on a connection that no longer exists, so its
+   * channel died with the socket.
+   */
+  const startStream = () => {
+    const gen = ++generation;
+    const sessionId = ptyId;
+    if (sessionId === null) return;
+    let next = 0;
+    const held = new Map<number, ChannelMessage | ChannelEnd>();
+    const receive = (raw: ChannelMessage | ChannelEnd) => {
+      if (state !== "attached" || gen !== generation) return;
+      held.set(raw.index, raw);
+      for (let r = held.get(next); r !== undefined; r = held.get(next)) {
+        held.delete(next);
+        next += 1;
+        if ("end" in r) {
+          // A dropped link ends the channel too; only a live one makes the end
+          // mean the desktop session itself is gone.
+          if (linkLive) end(ENDED);
+          return;
+        }
+        const frame = toFrame(r.message);
+        if (frame === null) {
+          fail(
+            new ConnectionError(
+              "protocol",
+              `remote_pty_attach sent an unknown message: ${clean(JSON.stringify(r.message) ?? String(r.message))}`,
+            ),
+          );
+          return;
+        }
+        emit("frame", frame);
+      }
+    };
+
+    const callback = transformCallback<ChannelMessage | ChannelEnd>(receive);
+    invoke("remote_pty_attach", {
+      id: sessionId,
+      device,
+      onData: `${CHANNEL_PREFIX}${callback}`,
+    }).then(
+      (reply: unknown) => {
+        if (gen !== generation) return;
+        waitLimitMs = declaredWaitLimit(reply);
+        // Whatever the phone typed while the link was away goes now.
+        flush();
+      },
+      (e: unknown) => {
+        if (gen !== generation) return;
+        // A link that dropped mid-attach refuses everything; the next live one
+        // attaches again, and that refusal is not the desktop's answer.
+        if (!linkLive) return;
+        const why = `desktop session ${sessionId} refused the attach: ${String(e)}`;
+        // Painted into the grid as well as raised: a session the desktop closed
+        // while the phone was away must never read as a terminal gone quiet.
+        notice(why);
+        fail(new ConnectionError("rejected", why));
+      },
+    );
   };
 
   const connection: RemoteConnection = {
@@ -238,33 +428,24 @@ export function desktopSession(device: string): {
       }
       state = "attached";
       ptyId = sessionId;
-      unlisten = listen(LEASE_EVENT, (event) => onNotice(event.payload)).then(
-        (stop) => {
-          // The session may have ended while the listener was registering.
-          if (state === "closed") {
-            stop();
-            return null;
-          }
-          return stop;
-        },
-        (e: unknown) => {
-          notice(`typing-lock notices are unavailable: ${String(e)}`);
-          return null;
-        },
-      );
-      const callback = transformCallback<ChannelMessage | ChannelEnd>(receive);
-      invoke("remote_pty_attach", {
-        id: sessionId,
-        device,
-        onData: `${CHANNEL_PREFIX}${callback}`,
-      }).catch((e: unknown) =>
-        fail(
-          new ConnectionError(
-            "rejected",
-            `desktop session ${sessionId} refused the attach: ${String(e)}`,
-          ),
-        ),
-      );
+      linkLive = linkStatus() !== "lost";
+      offLink = onLinkStatus((status) => {
+        if (state !== "attached") return;
+        if (status !== "live") {
+          linkLive = false;
+          // The clock is the head keystroke's, so it starts where `flush`
+          // starts it: when something is queued into an away link. An absence
+          // with an empty queue held nothing, and charging it would spend the
+          // next keystroke's whole bound before it was ever typed.
+          if (waiting.length > 0) waitForLink();
+          return;
+        }
+        if (linkLive) return;
+        linkLive = true;
+        stopWaitingForLink();
+        startStream();
+      });
+      startStream();
     },
     sendInput(data) {
       if (state !== "attached" || ptyId === null) {
@@ -273,67 +454,15 @@ export function desktopSession(device: string): {
           `cannot send input in state ${state}`,
         );
       }
-      const bytes =
-        typeof data === "string" ? new TextEncoder().encode(data) : data;
-      invoke("pty_write", bytes, {
-        headers: { "x-pty-id": String(ptyId) },
-      }).then(
-        () => {
-          // The holder left. A `lost` view is not cleared here: a write sent
-          // before the take-over can answer after its notice.
-          if (lease.kind === "held") setLease({ kind: "open" });
-        },
-        (e: unknown) => {
-          const holder = heldBy(String(e));
-          if (holder === null) notice(`typing refused: ${String(e)}`);
-          else if (lease.kind !== "taking-over") {
-            setLease({ kind: "held", holder });
-          }
-        },
+      waiting.push(
+        typeof data === "string" ? new TextEncoder().encode(data) : data,
       );
+      flush();
     },
     close() {
       end({ kind: "normal", code: 1000, reason: "" });
     },
   };
 
-  const typingLease: TypingLease = {
-    current: () => lease,
-    subscribe(fn) {
-      leaseListeners.add(fn);
-      return () => {
-        leaseListeners.delete(fn);
-      };
-    },
-    async takeOver() {
-      if (state !== "attached" || ptyId === null) {
-        setLease({
-          kind: "failed",
-          reason: `cannot take over in state ${state}`,
-        });
-        return;
-      }
-      setLease({ kind: "taking-over" });
-      try {
-        const reply = await invoke<{ holder: unknown }>(
-          "remote_pty_take_over",
-          { id: ptyId },
-        );
-        if (!isHolder(reply?.holder)) {
-          throw new Error(
-            `remote_pty_take_over answered without a holder: ${clean(JSON.stringify(reply) ?? String(reply))}`,
-          );
-        }
-        ownConnection = reply.holder.connection;
-        setLease({ kind: "open" });
-      } catch (e) {
-        setLease({
-          kind: "failed",
-          reason: e instanceof Error ? e.message : String(e),
-        });
-      }
-    },
-  };
-
-  return { connection, lease: typingLease };
+  return { connection };
 }

@@ -7,6 +7,7 @@ mod auth;
 mod link;
 mod link_store;
 mod pairing;
+mod presence;
 mod rpc;
 mod server;
 mod share;
@@ -16,6 +17,7 @@ pub(crate) mod testing;
 
 pub use link_store::{Device, LinkStore, LinkStoreError, LinkTtls, Offer, DEVICE_TTL_KEY};
 pub use pairing::{PairedDevice, Pairing, PairingError};
+pub use presence::{live as live_connections, on_change as on_connections_change, LiveConnection};
 pub use rpc::{COMMANDS_KEY, CONCURRENT_CALLS_KEY, OUTBOUND_FRAMES_KEY};
 pub use server::{
     declared_expiry_recheck, start_if_declared, RemoteError, RemoteServer, BIND_KEY,
@@ -23,6 +25,8 @@ pub use server::{
     KEYSTROKE_CHAFF_MAX_KEY, KEYSTROKE_CHAFF_MIN_KEY, KEYSTROKE_RECORD_KEY, KEYSTROKE_TICK_KEY,
     ORIGINS_KEY, PENDING_HANDSHAKES_KEY, RECORD_BUCKETS_KEY,
 };
+pub(crate) use share::typed_locally;
+pub use share::{TYPING_HOLD_KEY, TYPING_QUEUE_MAX_KEY, TYPING_WAIT_LIMIT_KEY};
 
 /// A handle over no window, so a test serves real calls without a display.
 #[cfg(test)]

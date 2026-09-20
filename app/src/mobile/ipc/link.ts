@@ -1,3 +1,4 @@
+import { setLinkStatus } from "@/lib/remote/linkStatus";
 import type { RpcClient } from "@/lib/remote/rpcClient";
 import { setRemoteInvoker } from "./routes";
 
@@ -10,10 +11,14 @@ let installed: RpcClient | null = null;
 export function installRpcLink(client: RpcClient): void {
   installed = client;
   setRemoteInvoker((cmd, args, options) => client.invoke(cmd, args, options));
+  setLinkStatus("live");
+  // Registered first, so whatever the client's close ends downstream already
+  // knows the link, not the session, is what went away.
   client.onClose(() => {
     // A newer link may already be installed; its invoker is not this one's to clear.
     if (installed !== client) return;
     installed = null;
     setRemoteInvoker(null);
+    setLinkStatus("lost");
   });
 }

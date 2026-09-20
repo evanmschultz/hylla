@@ -208,6 +208,20 @@ impl RemoteServer {
         Ok(())
     }
 
+    /// Holds every phone off without unpairing one: live connections end and
+    /// new handshakes are refused until this is cleared. The desktop half of
+    /// the phone's own pause, so either end can say "not now".
+    pub fn set_paused(&self, paused: bool) {
+        if self.shared.paused.swap(paused, Ordering::SeqCst) == paused {
+            return;
+        }
+        self.shared.epoch.send_modify(|n| *n += 1);
+    }
+
+    pub fn paused(&self) -> bool {
+        self.shared.paused.load(Ordering::SeqCst)
+    }
+
     /// Unenrolls one phone. Every connection re-checks its own device on the
     /// bump, so only that phone's sessions end.
     pub fn revoke(&self, device_id: &str) -> Result<(), LinkStoreError> {
@@ -249,6 +263,9 @@ pub(super) struct Shared {
     epoch: watch::Sender<u64>,
     /// Set when the owning server is dropped: every connection it admitted ends.
     stopped: AtomicBool,
+    /// The user holding the link from the desktop: enrolment stands, nothing
+    /// is admitted and nothing admitted survives, until it is cleared.
+    paused: AtomicBool,
     origins: OriginAllowList,
     limits: SessionLimits,
     gate: HandshakeGate,
@@ -282,6 +299,7 @@ impl Shared {
             link: Mutex::new(link),
             epoch: watch::Sender::new(0),
             stopped: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
             origins,
             limits,
             gate,
@@ -335,6 +353,9 @@ impl Shared {
 
     /// Subscribed under the same lock the device was checked under.
     fn resume(&self, public: &[u8; KEY_LEN], now: SystemTime) -> Option<watch::Receiver<u64>> {
+        if self.paused.load(Ordering::SeqCst) {
+            return None;
+        }
         let store = self.store();
         Self::device_live(&store, public, now).then(|| self.epoch.subscribe())
     }
@@ -347,6 +368,9 @@ impl Shared {
         session: &Session,
         now: SystemTime,
     ) -> Option<watch::Receiver<u64>> {
+        if self.paused.load(Ordering::SeqCst) {
+            return None;
+        }
         let mut store = self.store();
         let label = session.device_label().unwrap_or_default();
         match store.consume_offer_and_enroll(
@@ -373,15 +397,56 @@ pub(super) struct Revocation {
 }
 
 impl Revocation {
+    /// The enrolled row this connection authenticated as: its id and label.
+    /// Absent only for a device unenrolled between admission and this read.
+    pub(super) fn device(&self) -> Option<(String, String)> {
+        self.shared
+            .store()
+            .devices()
+            .iter()
+            .find(|d| d.public == self.device)
+            .map(|d| (d.id.clone(), d.label.clone()))
+    }
+
     /// Resolves once this connection's device is no longer admissible or its
     /// server is gone. Cancel-safe: `changed` is, and the check is synchronous.
-    pub(super) async fn revoked(&mut self) {
-        while self.epoch.changed().await.is_ok() {
+    pub(super) async fn revoked(&mut self) -> Ended {
+        loop {
+            if self.epoch.changed().await.is_err() {
+                return Ended::Revoked;
+            }
             if self.shared.stopped.load(Ordering::SeqCst)
                 || !Shared::device_live(&self.shared.store(), &self.device, SystemTime::now())
             {
-                return;
+                return Ended::Revoked;
             }
+            // After the two above, so a device revoked during a pause is told
+            // the thing it must act on.
+            if self.shared.paused.load(Ordering::SeqCst) {
+                return Ended::Paused;
+            }
+        }
+    }
+}
+
+/// Why an admitted connection is being closed. A pause leaves enrolment
+/// standing and the phone can only tell the two apart if the close says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ended {
+    Paused,
+    Revoked,
+}
+
+// Post-admission closes travel sealed to a proven phone, so each may say what
+// it is. `CLOSE.PAUSED` in `src/lib/remote/frames.ts` is 4006's twin.
+pub(super) const CLOSE_PAUSED: (u16, &str) = (4006, "desktop_paused");
+pub(super) const CLOSE_REVOKED: (u16, &str) = (CLOSE_REJECTED, REJECTED_REASON);
+
+impl Ended {
+    pub(super) fn close(self) -> (u16, &'static str) {
+        match self {
+            Self::Paused => CLOSE_PAUSED,
+            Self::Revoked => CLOSE_REVOKED,
         }
     }
 }
@@ -777,10 +842,13 @@ mod tests {
         ("HYLLA_REMOTE_TERMINAL__REPLAY_RING_BYTES", "65536"),
         ("HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS", "64"),
     ];
-    const FILTERS: [(&str, &str); 3] = [
+    const FILTERS: [(&str, &str); 6] = [
         ("HYLLA_REMOTE_TERMINAL__OSC_SELECTORS", "0,2,8"),
         ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
         ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
+        ("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", "400"),
+        ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
+        ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
     ];
     const GATE: [(&str, &str); 3] = [
         ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8"),
@@ -856,8 +924,51 @@ mod tests {
             &[
                 &FANOUT[..],
                 &FILTERS[..2],
+                &FILTERS[3..],
                 &GATE[..],
                 &[("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "0")],
+            ]
+            .concat(),
+        ))
+        .await;
+        // The typing hold is a declaration like any other: absent is not zero
+        // and zero is not a bound.
+        let no_typing_hold =
+            refusal(&declared(&[&FANOUT[..], &FILTERS[..3], &GATE[..]].concat())).await;
+        let zero_typing_hold = refusal(&declared(
+            &[
+                &FANOUT[..],
+                &FILTERS[..3],
+                &GATE[..],
+                &[("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", "0")],
+            ]
+            .concat(),
+        ))
+        .await;
+        // How long a held-off side resends is the user's to set, exactly like
+        // the hold itself: absent is not a default and zero is not a bound.
+        let no_wait_limit =
+            refusal(&declared(&[&FANOUT[..], &FILTERS[..4], &GATE[..]].concat())).await;
+        let zero_wait_limit = refusal(&declared(
+            &[
+                &FANOUT[..],
+                &FILTERS[..4],
+                &GATE[..],
+                &[("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "0")],
+            ]
+            .concat(),
+        ))
+        .await;
+        // A queue with no count is unbounded in bytes however tight its clock;
+        // declaring it is the user's, exactly as the two above are.
+        let no_queue_max =
+            refusal(&declared(&[&FANOUT[..], &FILTERS[..5], &GATE[..]].concat())).await;
+        let zero_queue_max = refusal(&declared(
+            &[
+                &FANOUT[..],
+                &FILTERS[..5],
+                &GATE[..],
+                &[("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "0")],
             ]
             .concat(),
         ))
@@ -865,14 +976,22 @@ mod tests {
         let whole = whole().await;
         assert_eq!(
             (
+                no_queue_max.contains(super::super::share::TYPING_QUEUE_MAX_KEY),
+                zero_queue_max.contains(super::super::share::TYPING_QUEUE_MAX_KEY),
                 no_fanout.contains("remote_terminal.replay_ring_bytes"),
                 no_filters.contains("remote_terminal.osc_selectors"),
                 bad_selector.contains("remote_terminal.osc_selectors"),
                 zero_hold.contains("remote_terminal.reply_hold_max"),
+                no_typing_hold.contains(super::super::share::TYPING_HOLD_KEY),
+                zero_typing_hold.contains(super::super::share::TYPING_HOLD_KEY),
+                no_wait_limit.contains(super::super::share::TYPING_WAIT_LIMIT_KEY),
+                zero_wait_limit.contains(super::super::share::TYPING_WAIT_LIMIT_KEY),
                 matches!(whole, Ok(Some(_))),
             ),
-            (true, true, true, true, true),
-            "{no_fanout}\n{no_filters}\n{bad_selector}\n{zero_hold}\n{whole:?}"
+            (
+                true, true, true, true, true, true, true, true, true, true, true,
+            ),
+            "{no_queue_max}\n{zero_queue_max}\n{no_fanout}\n{no_filters}\n{bad_selector}\n{zero_hold}\n{no_typing_hold}\n{zero_typing_hold}\n{no_wait_limit}\n{zero_wait_limit}\n{whole:?}"
         );
     }
 
