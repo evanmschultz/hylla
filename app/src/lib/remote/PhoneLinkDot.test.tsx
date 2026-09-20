@@ -175,6 +175,27 @@ describe("the desktop's phone-link indicator", () => {
     );
   });
 
+  // A browser tab, or any host with no Tauri runtime behind the command, answers
+  // nothing. Nothing on the link is the truth, so the shell must still paint.
+  it("shows no dot where the host answers nothing", async () => {
+    const fake = client();
+    fake.connections = vi.fn(async () => null as unknown as LiveConnection[]);
+    fake.paused = vi.fn(async () => null as unknown as boolean);
+
+    await act(async () => {
+      render(
+        <div data-testid="shell">
+          <PhoneLinkDot client={fake} />
+        </div>,
+      );
+    });
+
+    expect([
+      screen.getByTestId("shell").isConnected,
+      screen.queryByTestId("phone-link"),
+    ]).toEqual([true, null]);
+  });
+
   it("revokes the one connected phone from the dot when the host offers it", async () => {
     const fake = client([IPHONE]);
     const revoked: string[] = [];

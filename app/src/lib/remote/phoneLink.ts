@@ -60,6 +60,16 @@ function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/**
+ * A host with no Tauri runtime behind the command answers nothing rather than
+ * refusing, so the answer is read for its shape and never trusted for its type.
+ * Nothing on the link is the truth there, and an indicator that throws takes
+ * the whole shell down with it.
+ */
+function onLink(answer: unknown): LiveConnection[] {
+  return Array.isArray(answer) ? (answer as LiveConnection[]) : [];
+}
+
 export function usePhoneLink(client: PhoneLinkClient): PhoneLink {
   const [live, setLive] = useState<LiveConnection[]>([]);
   const [paused, setPaused] = useState(false);
@@ -68,22 +78,19 @@ export function usePhoneLink(client: PhoneLinkClient): PhoneLink {
   useEffect(() => {
     let watching = true;
     client.connections().then(
-      (now) => watching && setLive(now),
+      (now) => watching && setLive(onLink(now)),
       () => {},
     );
     client.paused().then(
-      (now) => watching && setPaused(now),
+      (now) => watching && setPaused(now === true),
       () => {},
     );
-    // A host with no Tauri runtime behind it answers nothing; the indicator
-    // then shows nothing, which is the truth, rather than throwing into the
-    // surface that mounted it.
     const stops = [
       client.onConnections((now) => {
-        if (watching) setLive(now);
+        if (watching) setLive(onLink(now));
       }),
       client.onPaused((now) => {
-        if (watching) setPaused(now);
+        if (watching) setPaused(now === true);
       }),
     ];
     return () => {
@@ -101,7 +108,7 @@ export function usePhoneLink(client: PhoneLinkClient): PhoneLink {
     (next: boolean) => {
       setError(null);
       client.setPaused(next).then(
-        (landed) => setPaused(landed),
+        (landed) => setPaused(landed === true),
         (e: unknown) => setError(message(e)),
       );
     },
