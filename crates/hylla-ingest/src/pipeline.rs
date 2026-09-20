@@ -1529,6 +1529,19 @@ where
             cs.edges.extend(calls.edges);
         }
 
+        // After the last edge lands, so the dependency graph the carry-over
+        // reads is the complete one, and before the request digest, so a
+        // checkpoint authenticates the summaries it would replay.
+        let carried = crate::carryover::carry_summaries(&reader.nodes, &mut cs.nodes, &cs.edges);
+        if carried.summaries_carried > 0 || carried.summaries_invalidated > 0 {
+            tracing::info!(
+                artifact = %artifact,
+                summaries_carried = carried.summaries_carried,
+                summaries_invalidated = carried.summaries_invalidated,
+                "re-ingest carried unchanged summaries forward"
+            );
+        }
+
         let expected_base = request_base;
         // Mutation epoch is deliberately NOT part of logical request identity.
         // It is a first-physical-application concurrency precondition: an exact

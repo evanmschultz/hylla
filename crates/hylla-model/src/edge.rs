@@ -355,6 +355,13 @@ impl TryFrom<EdgeWire> for Edge {
     }
 }
 
+/// The [`EdgeFamily::DependsOn`] verbs a summary accumulates through.
+///
+/// Named rather than taken family-wide: `cites` and `renamed-to` share the
+/// family and carry no ordering. Lives here so the enrichment frontier and the
+/// ingest carry-over gate cannot disagree about what a dependency is.
+pub const DEPENDENCY_VERBS: [&str; 3] = ["imports", "calls", "references"];
+
 impl Edge {
     /// The semantic relation name for display/grouping: the `relation_kind`
     /// verb when present, else the family token. Lets callers that only need
@@ -364,6 +371,18 @@ impl Edge {
         self.relation_kind
             .as_deref()
             .unwrap_or_else(|| self.edge_family.as_str())
+    }
+
+    /// Whether this edge makes `to` a dependency of `from` for summary
+    /// accumulation — family plus one of [`DEPENDENCY_VERBS`], so an unlisted
+    /// verb is never mistaken for an ordering constraint.
+    #[must_use]
+    pub fn is_dependency_ordering(&self) -> bool {
+        self.edge_family == EdgeFamily::DependsOn
+            && self
+                .relation_kind
+                .as_deref()
+                .is_some_and(|verb| DEPENDENCY_VERBS.contains(&verb))
     }
 }
 

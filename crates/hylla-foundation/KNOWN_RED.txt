@@ -13,4 +13,3 @@ levels::caller_level_exceeds_callee_level | U8p | `pyright-langserver` reports n
 lsp::calls_edge_cross_file_python | U8p | go, javascript, rust and typescript build `calls` edges; `pyright-langserver` returns none, so no python `calls` edge exists
 lsp::no_cross_file_edge_has_static_provenance | U9 | 10 cross-file edges come from static xfile_imports / xfile_references resolution
 lsp::implements_edge_from_server_rust | U9c | no `implements` edges are built
-summaries::unrelated_function_keeps_summary | U14 | re-ingest drops every summary, including unrelated `trimmed_len`
