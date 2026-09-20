@@ -2555,6 +2555,7 @@ dependencies = [
  "hylla-storage",
  "hylla-storage-libsql",
  "hylla-test-support",
+ "hylla-workflow",
  "pretty_assertions",
  "serde",
  "serde_json",
@@ -2792,6 +2793,7 @@ dependencies = [
  "hylla-storage",
  "hylla-storage-libsql",
  "hylla-test-support",
+ "hylla-workflow",
  "ignore",
  "pretty_assertions",
  "reqwest",
@@ -2863,6 +2865,7 @@ dependencies = [
  "hylla-storage-libsql",
  "hylla-test-support",
  "hylla-work",
+ "hylla-workflow",
  "insta",
  "pretty_assertions",
  "rmcp",
@@ -3061,6 +3064,7 @@ name = "hylla-workflow"
 version = "0.1.0"
 dependencies = [
  "camino",
+ "hylla-llm",
  "hylla-settings",
  "pretty_assertions",
  "rquickjs",

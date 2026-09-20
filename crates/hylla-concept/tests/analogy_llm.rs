@@ -150,10 +150,18 @@ async fn chat_analogy_judge_round_trips_against_real_ollama() {
     require_ollama_opt_in();
 
     let chat = live("http://localhost:11434/v1", "qwen3:30b", None);
-    // The SHIPPED body, supplied by the caller — this tier's value is that the
-    // body a production caller passes round-trips against a real provider.
-    let template = hylla_llm::prompts::lookup(hylla_llm::prompts::PromptKind::AnalogyJudge)
-        .expect("analogy-judge template registered");
+    // The SHIPPED body, read from the same asset the seeding pass writes into
+    // settings.db — this tier's value is that the body a production caller
+    // passes round-trips against a real provider.
+    let shipped = hylla_workflow::shipped_rendered_prompts().expect("shipped rendered prompts");
+    let row = shipped
+        .iter()
+        .find(|p| p.node_type == "concept" && p.action == "analogy_judge")
+        .expect("the analogy-judge body ships as a declared row");
+    let template = hylla_llm::Template {
+        body: row.template.clone().into(),
+        prompt_version: "shipped-asset".into(),
+    };
     let judge = ChatAnalogyJudge::new(chat, "qwen3:30b", template);
 
     let a = ConceptCard {

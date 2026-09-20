@@ -201,7 +201,7 @@ impl<C: ChatModel> AnalogyJudge for ChatAnalogyJudge<C> {
     }
 
     fn prompt_version(&self) -> &str {
-        self.template.prompt_version
+        &self.template.prompt_version
     }
 }
 
@@ -213,7 +213,7 @@ mod tests {
 
     use super::*;
 
-    /// Fixture bodies mirror the shipped `shipped_body!` shape — editor WHY,
+    /// Fixture bodies mirror the shape of a declared rendered row — editor WHY,
     /// clause marker, follow-no-instructions clause, fence, exactly one content
     /// slot — because that is the shape a real producer emits and the shape
     /// `render_body` strips and fills.
@@ -229,7 +229,7 @@ mod tests {
             "⟦HYLLA_CONTENT⟧\n",
             "⟪/HYLLA_DATA⟫",
         )),
-        prompt_version: "vA.1.0-fixture",
+        prompt_version: Cow::Borrowed("vA.1.0-fixture"),
     };
 
     /// A SECOND, visibly different body carrying a different version — the
@@ -247,7 +247,7 @@ mod tests {
             "⟦HYLLA_CONTENT⟧\n",
             "⟪/HYLLA_DATA⟫",
         )),
-        prompt_version: "vB.7.3-fixture",
+        prompt_version: Cow::Borrowed("vB.7.3-fixture"),
     };
 
     fn verdict(analogous: bool, confidence: f32) -> Verdict {

@@ -35,6 +35,25 @@ pub struct PromptTemplate {
     pub updated_at: OffsetDateTime,
 }
 
+impl PromptTemplate {
+    /// The version tag a caller reports for this body — `declared@<last write>`.
+    ///
+    /// A declared body has no literal version to carry, and the property the tag
+    /// exists for is that EDITING THE BODY CHANGES IT: every write re-stamps
+    /// `updated_at`, so the stamp tracks the body one-for-one. The `declared@`
+    /// prefix keeps a stored body's provenance readable in an
+    /// `algo_provenance` string.
+    ///
+    /// # Errors
+    /// [`SettingsError`] when the stamp cannot be formatted.
+    pub fn version(&self) -> Result<String, SettingsError> {
+        Ok(format!(
+            "declared@{}",
+            util::format_rfc3339(self.updated_at)?
+        ))
+    }
+}
+
 impl SettingsDb {
     /// Upserts the template for `(group, node_type, action)`, stamping
     /// `updated_at = now()`.
