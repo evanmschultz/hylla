@@ -775,8 +775,8 @@ mod tests {
         db.seed_unit_rules_from(older).await.expect("older seed");
         assert!(db.unit_rules("yaml").await.expect("load").is_empty());
         assert!(db.unit_rule_remove("text", "line").await.expect("rm"));
-        // yaml's two kind rows plus its `requires_server` row.
-        assert_eq!(db.seed_default_unit_rules().await.expect("upgrade"), 3);
+        // yaml's three kind rows plus its `requires_server` row.
+        assert_eq!(db.seed_default_unit_rules().await.expect("upgrade"), 4);
         assert_eq!(
             db.unit_language_requirements()
                 .await
@@ -877,6 +877,28 @@ mod tests {
             ),
             Err(SettingsError::CorruptRow(m)) if m.contains("glob")
         ));
+    }
+
+    /// Every language classes its own file holder, so no file's embedding is
+    /// decided off the declaration: a code file holds its units and embeds only
+    /// its summary, while a prose or data file IS the unit and embeds content.
+    #[tokio::test]
+    async fn shipped_file_holder_class_is_declared_per_language() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_unit_rules().await.expect("seed");
+        let file = hylla_model::node::SOURCE_FILE_KIND;
+        for language in SEEDED_LANGUAGES {
+            let expected = if CODE_LANGUAGES.contains(&language) {
+                UnitClass::Container
+            } else {
+                UnitClass::Unit
+            };
+            assert_eq!(
+                db.unit_rules(language).await.expect("load").classify(file),
+                Ok(expected),
+                "{language} does not class its file holder"
+            );
+        }
     }
 
     /// The grammar-free fallback language is declared, so a repo's non-code

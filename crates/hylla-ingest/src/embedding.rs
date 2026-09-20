@@ -1037,24 +1037,40 @@ impl EmbeddingUnits {
         Ok(self.class_of(node)? == Some(UnitClass::Unit))
     }
 
-    /// The declared class of a parser-kind node; `None` for kinds Hylla's own
-    /// builders mint, whose embedding follows structure alone because no
-    /// parser declaration can speak for them.
+    /// The declared class of a node the declaration can speak for; `None` for
+    /// kinds no language declares, whose embedding follows structure alone.
+    ///
+    /// The per-file holder is one of them: it is the language's own file, so
+    /// the language declares its class under the [`SOURCE_FILE_KIND`] spelling.
+    /// Whether a file's bytes are embedded beside its summary is then a row a
+    /// user edits — prose languages declare their file a `unit`, languages
+    /// whose units live inside the file declare it a `container` — never a
+    /// class compiled here.
     fn class_of(&self, node: &NodeCore) -> Result<Option<UnitClass>, EmbeddingPlanError> {
         let kind = node.kind.as_str();
-        if kind == SOURCE_FILE_KIND || kind == crate::builder::code::IMPORT_TARGET_KIND {
+        if kind == crate::builder::code::IMPORT_TARGET_KIND {
             return Ok(None);
         }
-        let Some(parser_kind) = kind.strip_prefix("code.") else {
-            return Ok(None);
+        let (spelling, language) = if kind == SOURCE_FILE_KIND {
+            let language = file_holder_language(node).ok_or_else(|| {
+                EmbeddingPlanError::UnroutableUnitKind {
+                    node_id: node.id.clone(),
+                    kind: node.kind.clone(),
+                }
+            })?;
+            (SOURCE_FILE_KIND.to_string(), language)
+        } else {
+            let Some(parser_kind) = kind.strip_prefix("code.") else {
+                return Ok(None);
+            };
+            let language = crate::router::node_language(node).ok_or_else(|| {
+                EmbeddingPlanError::UnroutableUnitKind {
+                    node_id: node.id.clone(),
+                    kind: node.kind.clone(),
+                }
+            })?;
+            (declared_spelling(parser_kind), language)
         };
-        let language = crate::router::node_language(node).ok_or_else(|| {
-            EmbeddingPlanError::UnroutableUnitKind {
-                node_id: node.id.clone(),
-                kind: node.kind.clone(),
-            }
-        })?;
-        let spelling = declared_spelling(parser_kind);
         let found = match self.rules.get(language) {
             Some(rules) => rules.classify(&spelling),
             None => Err(UnitRuleError::UndeclaredKind {
@@ -1069,6 +1085,16 @@ impl EmbeddingUnits {
                 kind: node.kind.clone(),
                 source,
             })
+    }
+}
+
+/// The parser language a file holder was ingested as. The holder carries no
+/// locator — it IS the file — so its path is its name, routed exactly as the
+/// walker routed it.
+fn file_holder_language(node: &NodeCore) -> Option<&'static str> {
+    match crate::router::route(camino::Utf8Path::new(node.name.as_str())) {
+        crate::router::Route::Bage(lang) => Some(lang.name()),
+        crate::router::Route::Doc => None,
     }
 }
 
@@ -1863,8 +1889,19 @@ mod tests {
     }
 
     fn text_units(line: UnitClass) -> EmbeddingUnits {
-        EmbeddingUnits::new([UnitRules::new("text", [("line".to_string(), line)]).unwrap()])
-            .unwrap()
+        text_units_with(line, UnitClass::Unit)
+    }
+
+    fn text_units_with(line: UnitClass, file: UnitClass) -> EmbeddingUnits {
+        EmbeddingUnits::new([UnitRules::new(
+            "text",
+            [
+                ("line".to_string(), line),
+                (SOURCE_FILE_KIND.to_string(), file),
+            ],
+        )
+        .unwrap()])
+        .unwrap()
     }
 
     fn text_line(name: &str, content: &str) -> Node {
@@ -1904,6 +1941,62 @@ mod tests {
                 node_id: line.core.id.clone(),
                 reason: EmbeddingIneligibleReason::DeclaredNotUnit,
             }]
+        );
+    }
+
+    /// The file holder's class is the language's row, not a rule compiled
+    /// here: declared a container it keeps its bytes out of the index, and the
+    /// same node declared a unit embeds them.
+    #[test]
+    fn file_holder_follows_its_language_declaration_both_ways() {
+        let file = kinded(SOURCE_FILE_KIND, "notes.txt", Some("a line\n"), None);
+        let as_container = ready(
+            plan_content_embeddings(
+                configured(),
+                &scope(),
+                &text_units_with(UnitClass::GraphOnly, UnitClass::Container),
+                [&file],
+            )
+            .unwrap(),
+        );
+        assert!(planned_ids(&as_container).is_empty());
+        assert_eq!(
+            as_container.ineligible,
+            vec![IneligibleEmbedding {
+                node_id: file.core.id.clone(),
+                reason: EmbeddingIneligibleReason::DeclaredNotUnit,
+            }]
+        );
+        let as_unit = ready(
+            plan_content_embeddings(
+                configured(),
+                &scope(),
+                &text_units_with(UnitClass::GraphOnly, UnitClass::Unit),
+                [&file],
+            )
+            .unwrap(),
+        );
+        assert_eq!(planned_ids(&as_unit), vec![file.core.id.to_string()]);
+    }
+
+    /// A file holder no declaration classes is refused, never embedded on a
+    /// guess.
+    #[test]
+    fn undeclared_file_holder_fails_the_plan() {
+        let file = kinded(SOURCE_FILE_KIND, "notes.txt", Some("a line\n"), None);
+        let err =
+            plan_content_embeddings(configured(), &scope(), &EmbeddingUnits::default(), [&file])
+                .unwrap_err();
+        assert_eq!(
+            err,
+            EmbeddingPlanError::UndeclaredUnitKind {
+                node_id: file.core.id.clone(),
+                kind: SOURCE_FILE_KIND.into(),
+                source: UnitRuleError::UndeclaredKind {
+                    language: "text".into(),
+                    kind: SOURCE_FILE_KIND.into(),
+                },
+            }
         );
     }
 
