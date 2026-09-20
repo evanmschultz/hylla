@@ -13,6 +13,7 @@
 
 pub mod chunk;
 pub mod code;
+pub mod container;
 pub mod doc;
 pub mod docload;
 pub mod ids;
@@ -23,6 +24,7 @@ pub use code::{
     BuildError, BuildOutput, CodeBuilder, CrossFileOutput, ReferenceOutput, file_node_id,
     link_imports, link_references,
 };
+pub use container::{ARTIFACT_KIND, CONTAINER_KIND_PREFIX, LanguageContainers, build_containers};
 pub use doc::{DocBuildError, DocBuildOutput, DocBuilder};
 pub use docload::{DocLoadBuildError, DocLoadBuilder, DocLoadOutput, PageContent};
 pub use ids::{BlockPos, build_id, nest};

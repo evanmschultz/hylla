@@ -43,7 +43,9 @@ use tokio::task::JoinSet;
 use crate::Route;
 use crate::builder::code::DeclIndexRole;
 use crate::builder::registry::NodeLookup;
-use crate::builder::{CrossFileOutput, link_imports, link_references};
+use crate::builder::{
+    CrossFileOutput, LanguageContainers, build_containers, link_imports, link_references,
+};
 use crate::cancel::CancelToken;
 use crate::embedding::{
     ContentEmbeddingRuntime, EmbeddingCapability, EmbeddingLowerError, EmbeddingPlan,
@@ -549,6 +551,7 @@ where
     parser: Arc<FileParser>,
     content_embedding: Option<ContentEmbeddingRuntime>,
     language_servers: LanguageServers,
+    language_containers: LanguageContainers,
     session_pool: Arc<LspSessionPool>,
     embedding_units: EmbeddingUnits,
     #[cfg(test)]
@@ -585,6 +588,7 @@ where
             parser: Arc::new(FileParser::new()),
             content_embedding: None,
             language_servers: LanguageServers::default(),
+            language_containers: LanguageContainers::default(),
             session_pool: LspSessionPool::new(),
             embedding_units: EmbeddingUnits::default(),
             #[cfg(test)]
@@ -618,6 +622,16 @@ where
     #[must_use]
     pub fn with_language_servers(mut self, servers: LanguageServers) -> Self {
         self.language_servers = servers;
+        self
+    }
+
+    /// The caller's per-language declaration of the container ABOVE the file —
+    /// a Go package is a directory. A language absent here forms no container
+    /// and its files hang from the artifact, which is an honest gap rather
+    /// than another language's grouping borrowed.
+    #[must_use]
+    pub fn with_language_containers(mut self, containers: LanguageContainers) -> Self {
+        self.language_containers = containers;
         self
     }
 
@@ -1341,6 +1355,26 @@ where
             })?;
         nodes.extend(dockerfiles.nodes);
         edges.extend(dockerfiles.edges);
+
+        // Last, so the containers see every file node and its members: a
+        // package is built from what its files declare, and the artifact node
+        // closes the containment tree above them.
+        let (containers, undeclared) = build_containers(
+            &artifact,
+            version,
+            &nodes,
+            &edges,
+            &self.language_containers,
+        );
+        if !undeclared.is_empty() {
+            tracing::info!(
+                artifact = %artifact,
+                languages = ?undeclared,
+                "no container above the file is declared; files hang from the artifact"
+            );
+        }
+        nodes.extend(containers.nodes);
+        edges.extend(containers.edges);
 
         let mut cs = ChangeSet {
             scope,
@@ -3094,17 +3128,19 @@ mod tests {
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
             .expect("a candidate with nothing embeddable stays publishable");
+        // Two nodes: the file node, plus the artifact node every ingest mints
+        // (DL-348 item 2). Both are contentless here, so neither is eligible.
         assert_eq!(report.files_ingested, 1, "{report:?}");
-        assert_eq!(report.nodes_written, 1, "{report:?}");
+        assert_eq!(report.nodes_written, 2, "{report:?}");
         assert!(report.embedding.is_vectorless(), "{report:?}");
-        assert_eq!(report.embedding.nodes_seen(), Some(1), "{report:?}");
+        assert_eq!(report.embedding.nodes_seen(), Some(2), "{report:?}");
         assert_eq!(report.embedding.prepared_count(), None, "{report:?}");
         assert_eq!(report.embedding.embedded(), None, "{report:?}");
         assert_eq!(
             all_committed_rows(&storage, &Scope::Artifact(artifact.clone()))
                 .await
                 .len(),
-            1,
+            2,
             "the ineligible candidate is published, not rejected"
         );
         // k exceeds the expected row count; count(*) on node_embeddings is banned.

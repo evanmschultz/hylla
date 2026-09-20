@@ -143,10 +143,18 @@ impl Condensation {
         out
     }
 
-    /// Computes each component's dep-level: `0` if it depends on no other
-    /// component, else `1 + max(level(dep))` over every component it
-    /// depends on (`docs/archive/RUST_REWRITE_EVALUATION.md`: "level(u) = 0 if deps
-    /// empty else 1 + max(level(dep))").
+    /// Computes each component's dep-level: `0` when it depends on no other
+    /// component, else `max(level(dep) + step(dep))` over every component it
+    /// depends on.
+    ///
+    /// `step` is 1 for a component `bears_level` marks summary-bearing and 0
+    /// otherwise, so a component that will never carry a summary is
+    /// TRANSPARENT — it passes its own level up unchanged. A level counts
+    /// summary accumulation, and nothing accumulates across a node that
+    /// produces no summary: a graph-only statement inside a function, a
+    /// bookkeeping row, or a stub standing for the standard library, none of
+    /// which count against level 0 (DL-348 item 2). Such a component stays in
+    /// the relation so the frontier's own derivation is untouched.
     ///
     /// `depends_on` is normally [`Condensation::depends_on`]'s own output
     /// for this same condensation, but is taken as a parameter (rather than
@@ -156,28 +164,25 @@ impl Condensation {
     pub(crate) fn compute_levels(
         &self,
         depends_on: &[HashSet<usize>],
+        bears_level: &[bool],
     ) -> Result<Vec<u32>, LevelError> {
         let n = self.components.len();
         let mut level: Vec<Option<u32>> = vec![None; n];
         for idx in 0..n {
-            let lvl = if depends_on[idx].is_empty() {
-                0
-            } else {
-                let mut max_dep = 0u32;
-                for &dep_idx in &depends_on[idx] {
-                    // `condense`'s reverse-topological component order
-                    // guarantees `dep_idx` was already leveled by the time
-                    // we reach `idx` (`dep_idx` is strictly "earlier" in
-                    // dependency order). If it wasn't, `depends_on` was
-                    // built from something other than a true DAG condensation
-                    // — a cross-component cycle — and we fail loudly rather
-                    // than propagate a bogus level or loop.
-                    let dep_level =
-                        level[dep_idx].ok_or(LevelError::ResidualCycle { a: idx, b: dep_idx })?;
-                    max_dep = max_dep.max(dep_level);
-                }
-                max_dep + 1
-            };
+            let mut lvl = 0u32;
+            for &dep_idx in &depends_on[idx] {
+                // `condense`'s reverse-topological component order
+                // guarantees `dep_idx` was already leveled by the time
+                // we reach `idx` (`dep_idx` is strictly "earlier" in
+                // dependency order). If it wasn't, `depends_on` was
+                // built from something other than a true DAG condensation
+                // — a cross-component cycle — and we fail loudly rather
+                // than propagate a bogus level or loop.
+                let dep_level =
+                    level[dep_idx].ok_or(LevelError::ResidualCycle { a: idx, b: dep_idx })?;
+                let step = u32::from(bears_level[dep_idx]);
+                lvl = lvl.max(dep_level.saturating_add(step));
+            }
             level[idx] = Some(lvl);
         }
         Ok(level
@@ -234,7 +239,8 @@ mod tests {
         let deps = vec![(root.clone(), mid.clone()), (mid.clone(), leaf.clone())];
         let condensation = condense(&[leaf.clone(), mid.clone(), root.clone()], &deps);
         let depends_on = condensation.depends_on(&deps);
-        let levels = condensation.compute_levels(&depends_on).unwrap();
+        let bears = vec![true; condensation.len()];
+        let levels = condensation.compute_levels(&depends_on, &bears).unwrap();
 
         let leaf_level = levels[condensation.component_of(&leaf).unwrap()];
         let mid_level = levels[condensation.component_of(&mid).unwrap()];
@@ -242,6 +248,43 @@ mod tests {
         assert_eq!(leaf_level, 0);
         assert_eq!(mid_level, 1);
         assert_eq!(root_level, 2);
+    }
+
+    /// A component that carries no summary adds no step: the chain reads as
+    /// though it were not there, and a node whose only dependency is one is
+    /// still level 0.
+    #[test]
+    fn a_component_bearing_no_level_is_transparent() {
+        let leaf = id("leaf");
+        let piece = id("piece");
+        let root = id("root");
+        let deps = vec![(root.clone(), piece.clone()), (piece.clone(), leaf.clone())];
+        let condensation = condense(&[leaf.clone(), piece.clone(), root.clone()], &deps);
+        let depends_on = condensation.depends_on(&deps);
+        let mut bears = vec![true; condensation.len()];
+        bears[condensation.component_of(&piece).unwrap()] = false;
+        let levels = condensation.compute_levels(&depends_on, &bears).unwrap();
+
+        assert_eq!(levels[condensation.component_of(&leaf).unwrap()], 0);
+        assert_eq!(levels[condensation.component_of(&piece).unwrap()], 1);
+        assert_eq!(levels[condensation.component_of(&root).unwrap()], 1);
+    }
+
+    /// The whole reason a Go function reading `return side * side` is level 0:
+    /// its only dependency is the statement node it contains, which is never
+    /// summarized.
+    #[test]
+    fn a_node_whose_only_dependency_bears_no_level_is_level_zero() {
+        let function = id("function");
+        let statement = id("statement");
+        let deps = vec![(function.clone(), statement.clone())];
+        let condensation = condense(&[function.clone(), statement.clone()], &deps);
+        let depends_on = condensation.depends_on(&deps);
+        let mut bears = vec![true; condensation.len()];
+        bears[condensation.component_of(&statement).unwrap()] = false;
+        let levels = condensation.compute_levels(&depends_on, &bears).unwrap();
+
+        assert_eq!(levels[condensation.component_of(&function).unwrap()], 0);
     }
 
     #[test]
@@ -259,7 +302,9 @@ mod tests {
         };
         let depends_on = vec![HashSet::from([1]), HashSet::from([0])];
 
-        let err = condensation.compute_levels(&depends_on).unwrap_err();
+        let err = condensation
+            .compute_levels(&depends_on, &[true, true])
+            .unwrap_err();
         assert!(matches!(err, LevelError::ResidualCycle { .. }));
     }
 
@@ -267,6 +312,6 @@ mod tests {
     fn empty_graph_has_no_components() {
         let condensation = condense(&[], &[]);
         assert!(condensation.is_empty());
-        assert!(condensation.compute_levels(&[]).unwrap().is_empty());
+        assert!(condensation.compute_levels(&[], &[]).unwrap().is_empty());
     }
 }

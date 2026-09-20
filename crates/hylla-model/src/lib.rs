@@ -54,7 +54,9 @@ pub use search_types::{
 };
 pub use slug::{SlugDeduper, derive_slug};
 pub use snapshot::{Snapshot, SnapshotWindow};
-pub use unit_rules::{UnitClass, UnitRuleError, UnitRules, declared_spelling};
+pub use unit_rules::{
+    ContainerScope, LanguageContainer, UnitClass, UnitRuleError, UnitRules, declared_spelling,
+};
 
 use thiserror::Error;
 

@@ -339,6 +339,10 @@ pub async fn run(
     let embedding_units = hylla_mcp::tools::ingest::declared_embedding_units(&settings)
         .await
         .context("read the declared per-language embedding units")?;
+    let language_containers = settings
+        .unit_language_containers()
+        .await
+        .context("read the declared container above the file per language")?;
     drop(settings);
     let write_contention = common::resolve_write_contention(&cascade)?;
     let vector_index = common::resolve_vector_index(&cascade)?;
@@ -364,6 +368,7 @@ pub async fn run(
     let doc_loader = resolve_doc_loader(config_path)?;
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs)
         .with_language_servers(language_servers)
+        .with_language_containers(language_containers)
         .with_embedding_units(embedding_units);
     // A PRESENT declaration resolves through the SHARED
     // `resolve_content_embedding_runtime`, against the SAME cascade the corpus

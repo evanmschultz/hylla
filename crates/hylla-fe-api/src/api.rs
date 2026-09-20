@@ -3396,7 +3396,10 @@ mod tests {
         assert_eq!(summary.files_walked, 1);
         assert_eq!(summary.files_ingested, 0);
         assert_eq!(summary.files_skipped, 1);
-        assert_eq!(summary.nodes_written, 0);
+        assert_eq!(
+            summary.nodes_written, 1,
+            "the artifact node is minted even when every route is skipped (DL-348 item 2)"
+        );
         assert_eq!(summary.edges_written, 0);
     }
 
@@ -3459,7 +3462,10 @@ mod tests {
             })
             .await
             .expect("a zero-eligible ingest is never refused");
-        assert_eq!(summary.nodes_written, 0);
+        assert_eq!(
+            summary.nodes_written, 1,
+            "the artifact node is minted even when nothing is eligible (DL-348 item 2)"
+        );
         assert_eq!(
             summary.embedded,
             Some(0),

@@ -1065,7 +1065,7 @@ fn tier2_node(
     }
 }
 
-fn contains_edge(
+pub(crate) fn contains_edge(
     from: &NodeId,
     to: &NodeId,
     scope: &Scope,
@@ -1156,6 +1156,8 @@ fn interstitial_node(id: &NodeId, scope: &Scope, gap: &ParsedGap, version: Snaps
             content: gap.content.clone(),
             veracity: None,
             embedding_rejected: false,
+            // Bytes between declarations call nothing.
+            external_calls: Vec::new(),
         },
         version: SnapshotWindow::open(version),
         enrichment: None,

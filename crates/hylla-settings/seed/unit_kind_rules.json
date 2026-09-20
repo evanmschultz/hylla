@@ -15,6 +15,11 @@
   },
   "go": {
     "requires_server": true,
+    "above_file": {
+      "kind": "package",
+      "scope": "directory",
+      "why": "the Go spec makes a package the source files of one directory, so the directory IS the container the language defines"
+    },
     "why": {
       "unit": "functions, methods and type declarations are the function-level units a summary describes",
       "graph_only": "statement-level declarations, analysis sites and interstitial runs between units are structure, never summarized"
@@ -125,6 +130,11 @@
   },
   "python": {
     "requires_server": true,
+    "above_file": {
+      "kind": "package",
+      "scope": "directory",
+      "why": "a Python package is a directory the import system binds as one name, so the directory IS the container the language defines"
+    },
     "why": {
       "unit": "functions are the function-level units a summary describes",
       "container": "classes and modules hold functions and are summarized from them",

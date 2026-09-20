@@ -456,6 +456,8 @@ fn calls_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edg
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         version: SnapshotWindow::open(version),
+        // A span places a piece inside the bytes it tiles; a call is not containment.
+        span: None,
     }
 }
 

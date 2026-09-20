@@ -121,6 +121,12 @@ mod tests {
         NodeIdBuilder::new(&artifact()).segment(segment).build()
     }
 
+    /// Every node in these graphs carries a summary, so every dependency is a
+    /// level step.
+    fn all_summarized() -> HashSet<NodeId> {
+        HashSet::new()
+    }
+
     fn node(id: NodeId) -> NodeCore {
         NodeCore {
             id,
@@ -139,7 +145,7 @@ mod tests {
     fn leaf_with_no_deps_is_ready_immediately() {
         let leaf = id("leaf");
         let nodes = [node(leaf.clone())];
-        let plan = EnrichmentPlan::from_graph(&nodes, &[]).unwrap();
+        let plan = EnrichmentPlan::from_graph(&nodes, &[], &all_summarized()).unwrap();
 
         let batch = plan.ready(&EnrichState::new());
         assert_eq!(batch.units.len(), 1);
@@ -153,7 +159,7 @@ mod tests {
         let root = id("root");
         let nodes = [node(leaf.clone()), node(root.clone())];
         let deps = vec![(root.clone(), leaf.clone())];
-        let plan = EnrichmentPlan::from_graph(&nodes, &deps).unwrap();
+        let plan = EnrichmentPlan::from_graph(&nodes, &deps, &all_summarized()).unwrap();
 
         let empty = EnrichState::new();
         let batch = plan.ready(&empty);
@@ -171,7 +177,7 @@ mod tests {
     fn already_satisfied_unit_drops_out_of_the_frontier() {
         let leaf = id("leaf");
         let nodes = [node(leaf.clone())];
-        let plan = EnrichmentPlan::from_graph(&nodes, &[]).unwrap();
+        let plan = EnrichmentPlan::from_graph(&nodes, &[], &all_summarized()).unwrap();
 
         let mut state = EnrichState::new();
         state.mark_satisfied(leaf);
@@ -201,7 +207,7 @@ mod tests {
             .map(|w| (w[1].clone(), w[0].clone()))
             .collect();
         deps.push((slow_parent.clone(), slow_leaf.clone()));
-        let plan = EnrichmentPlan::from_graph(&nodes, &deps).unwrap();
+        let plan = EnrichmentPlan::from_graph(&nodes, &deps, &all_summarized()).unwrap();
         assert_eq!(plan.level_of(&deep[15]), Some(15));
         assert_eq!(plan.level_of(&slow_parent), Some(1));
 
@@ -232,7 +238,7 @@ mod tests {
         let b = id("b");
         let nodes = [node(a.clone()), node(b.clone())];
         let deps = vec![(a.clone(), b.clone()), (b.clone(), a.clone())];
-        let plan = EnrichmentPlan::from_graph(&nodes, &deps).unwrap();
+        let plan = EnrichmentPlan::from_graph(&nodes, &deps, &all_summarized()).unwrap();
 
         let batch = plan.ready(&EnrichState::new());
         assert_eq!(batch.units.len(), 1);
