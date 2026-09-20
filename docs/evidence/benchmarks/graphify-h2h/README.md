@@ -88,6 +88,42 @@ CARGO_TARGET_DIR=<dir> cargo build --locked -p hylla-cli --bin hylla -p hylla-be
 
 Exit is non-zero when any arm is BLOCKED; the run directory and table are still written.
 
+## Run 2026-09-19-c4b3091f
+
+Tree = graph `built_at_commit` `c4b3091f06d30e2a70bb014a559263e854154174` (includes the
+empty-name / reject-before-spend ingest fix). Same route file, same Reproduce block
+(`--repo` = the `cas-wt-fd-b2run` lane, `--graph main/graphify-out/graph.json`). Work/data dir
+`/Volumes/HyllaBuild/hylla-fd-b2-data/2026-09-19-c4b3091f`. PATH held `rust-analyzer`,
+`gopls`, `pyright-langserver`, `typescript-language-server`, and TypeScript 7 `tsc`.
+
+| arm | status | recall@1 | recall@5 | recall@10 | mrr@10 | ndcg@10 |
+|---|---|---|---|---|---|---|
+| graphify | scored | 0.5000 | 0.6000 | 0.7000 | 0.5421 | 0.5788 |
+| hylla-keyword | BLOCKED | — | — | — | — | — |
+| hylla-vector | BLOCKED | — | — | — | — | — |
+
+**Hylla arms BLOCKED by a NEW, earlier refusal: the TypeScript/JavaScript language server.**
+Ingest now refuses before any embedding spend (`raw/hylla/ingest.stderr`): `ingest refused:
+language server(s) not ready` — for each of `javascript`, `tsx`, `typescript`, the declared
+server `typescript-language-server` did not complete `initialize` (declared
+`initialize_timeout_ms = 30000`): `Could not find a valid TypeScript installation. Please
+ensure that the "typescript" dependency is installed in the workspace or that a valid
+`tsserver.path` is specified.` typescript-language-server resolves tsserver from
+`initializationOptions.tsserver.path`, then the workspace's `node_modules/typescript/lib`,
+then a fallback path, then its bundled copy (Context7
+`/typescript-language-server/typescript-language-server`, `src/lsp-server.ts`
+`findTypescriptVersion`); the `git archive` tree has no `node_modules`, and none of the other
+sources resolved. The refusal is the product behaving as declared (fail loud when a server is
+absent). The earlier empty-name apply failure is no longer the first stop; whether it is gone
+end to end is unmeasured until TS/JS ingest runs. Unblocking is the TS7 unit (registry entry
+moves off `typescript-language-server`), not this harness.
+
+**Graphify, measured a third time, drifted slightly** because the graph was rebuilt at a
+newer commit: S03 moved 4 → 5 (mrr@10 0.5446 → 0.5421, ndcg@10 0.5810 → 0.5788); S10's
+file now appears at rank 16, outside depth. Lexical 9/9 in top 10 (8 at rank 1, L08 at 6);
+semantic 5/11 (S02 3, S03 5, S07 7, S08 1, S09 1). Graphify still wins outright on exact
+identifiers and still misses 6 of 11 behaviour-described queries.
+
 ## Run 2026-09-19-8b3fb8ce
 
 Tree = graph `built_at_commit` `8b3fb8ceeafb9c0708530d15f55041324eefc575`; every key
