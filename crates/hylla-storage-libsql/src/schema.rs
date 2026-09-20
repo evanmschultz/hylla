@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     content TEXT,
     veracity REAL,
     embedding_rejected INTEGER NOT NULL DEFAULT 0,
+    external_calls_json TEXT,
     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
 );
 
@@ -371,6 +372,7 @@ impl LibsqlStorage {
         self.ensure_ingest_checkpoint_publication_columns().await?;
         self.ensure_veracity_columns().await?;
         self.ensure_embedding_rejected_column().await?;
+        self.ensure_external_calls_column().await?;
         self.conn.execute_batch(ENRICHMENT_INDEX_SQL).await?;
         self.ensure_search_schema_ungated().await?;
         self.ensure_vector_schema_ungated().await?;
@@ -550,6 +552,30 @@ impl LibsqlStorage {
                 )
                 .await?;
         }
+        Ok(())
+    }
+
+    /// Additively grows a pre-existing `nodes` table with the nullable
+    /// `external_calls_json` column. Touches no row: NULL reads back as no
+    /// external call, which is what every row written before the column
+    /// recorded.
+    ///
+    /// # Errors
+    /// [`LibsqlError::Backend`] if the `pragma_table_info` query or the
+    /// `ALTER TABLE` fails.
+    async fn ensure_external_calls_column(&self) -> Result<(), LibsqlError> {
+        let mut rows = self
+            .conn
+            .query("SELECT name FROM pragma_table_info('nodes')", ())
+            .await?;
+        while let Some(row) = rows.next().await? {
+            if row.get::<String>(0)? == "external_calls_json" {
+                return Ok(());
+            }
+        }
+        self.conn
+            .execute("ALTER TABLE nodes ADD COLUMN external_calls_json TEXT", ())
+            .await?;
         Ok(())
     }
 
@@ -1249,6 +1275,10 @@ mod tests {
         assert!(
             !node.core.embedding_rejected,
             "legacy node hydrates embedding_rejected false (never over-cap rejected)"
+        );
+        assert!(
+            node.core.external_calls.is_empty(),
+            "a legacy row recorded no external call"
         );
     }
 }

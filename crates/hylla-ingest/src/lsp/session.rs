@@ -77,6 +77,25 @@ pub enum LanguageServerSessionError {
         /// The cause, verbatim.
         cause: String,
     },
+    /// A file of a served language lies under none of that language's declared
+    /// root markers, so its server could never load it into a project and every
+    /// answer about it would be empty.
+    #[error(
+        "ingest refused: `{language}` file {path} is under no project root its server can load: \
+         none of the declared root markers {root_markers:?} is in its directory or any directory \
+         above it up to the ingest root ({unserved_files} such file(s)); add the project file or \
+         declare the markers (settings `lsp_servers.root_markers`)"
+    )]
+    LayoutUnserved {
+        /// Parser language name.
+        language: String,
+        /// The first such file in path order, root-relative.
+        path: Utf8PathBuf,
+        /// The markers declared for the language.
+        root_markers: Vec<String>,
+        /// How many files of the language are unserved, `path` included.
+        unserved_files: usize,
+    },
     /// One or more servers did not start, or did not complete `initialize`
     /// within the declared bound. Every such server is named, so one run shows
     /// the user everything to fix.

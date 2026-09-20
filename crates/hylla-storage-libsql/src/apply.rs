@@ -2218,7 +2218,7 @@ async fn graft_open_carryforward(
                             CAST(name AS BLOB) AS name,
                             locator_json,
                             CAST(content AS BLOB) AS content,
-                            veracity, embedding_rejected
+                            veracity, embedding_rejected, external_calls_json
                      FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND version_end IS NULL",
@@ -2228,6 +2228,12 @@ async fn graft_open_carryforward(
             let Some(row) = rows.next().await? else {
                 continue;
             };
+            node.core.external_calls = row
+                .get::<Option<String>>(6)?
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?
+                .unwrap_or_default();
             // `kind`/`name` are NOT NULL in the schema, so a NULL here is
             // corruption rather than an absent value.
             node.core.kind = crate::text::blob_text(&row, 0, "kind")?
@@ -3376,14 +3382,15 @@ async fn apply_node(
     // `!= 0` hydration. Written on EVERY upsert (never left to the column
     // DEFAULT) so a re-embed that clears it overwrites a prior `1`.
     let embedding_rejected = i64::from(node.core.embedding_rejected);
+    let external_calls_json = crate::reads::external_calls_json(&node.core.external_calls)?;
 
     tx.execute(
         "INSERT INTO nodes
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
              locator_json, version_start, version_end, enrichment_json,
              enrichment_status, review_due, review_pass, content, veracity,
-             embedding_rejected)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+             embedding_rejected, external_calls_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
          ON CONFLICT (scope_kind, artifact_id, branch, node_id, version_start) DO UPDATE SET
             kind = excluded.kind,
             name = excluded.name,
@@ -3396,11 +3403,10 @@ async fn apply_node(
             review_pass = excluded.review_pass,
             content = excluded.content,
             veracity = excluded.veracity,
-            embedding_rejected = excluded.embedding_rejected",
-        // `libsql::params!` (an arbitrary-arity `[Value; N]`) NOT a tuple: the
-        // nodes INSERT now binds 17 params, one past libsql's `IntoParams`
-        // tuple impls (which stop at 16). The macro's `[Value]` array binds any
-        // arity; the tuple form would not compile with the new column.
+            embedding_rejected = excluded.embedding_rejected,
+            external_calls_json = excluded.external_calls_json",
+        // `libsql::params!`, not a tuple: libsql's `IntoParams` tuple impls
+        // stop at 16 and this binds more.
         libsql::params![
             scope_kind,
             artifact_id,
@@ -3419,6 +3425,7 @@ async fn apply_node(
             content,
             veracity,
             embedding_rejected,
+            external_calls_json,
         ],
     )
     .await?;
@@ -3830,6 +3837,7 @@ mod tests {
                 content: None,
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
@@ -4458,6 +4466,7 @@ mod tests {
                 content: None,
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: Some(Enrichment {
@@ -4598,6 +4607,7 @@ mod tests {
                 content: None,
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
@@ -4636,6 +4646,7 @@ mod tests {
                 content: Some(content.to_string()),
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -4860,6 +4871,7 @@ mod tests {
                 content: Some("grounded race concept".to_string()),
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
@@ -4898,6 +4910,7 @@ mod tests {
                 content: Some(format!("grounded {segment}")),
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
@@ -4917,6 +4930,7 @@ mod tests {
                 content: Some(target.as_str().to_string()),
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version,
             enrichment: None,
@@ -6920,6 +6934,7 @@ mod tests {
                 content: None,
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
@@ -7786,6 +7801,7 @@ mod tests {
                 content: Some(segment.to_string()),
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
             enrichment: None,
@@ -7881,6 +7897,7 @@ mod tests {
                 content: None,
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(Snapshot::new(version)),
             enrichment: None,

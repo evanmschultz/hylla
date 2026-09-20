@@ -747,11 +747,10 @@ mod tests {
     #[tokio::test]
     async fn ingest_smoke_on_a_real_fixture_repo_reports_non_zero_counts() {
         let repo_dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            repo_dir.path().join("lib.rs"),
+        hylla_test_support::fixtures::write_rust_crate(
+            repo_dir.path(),
             "pub fn greet() -> &'static str {\n    \"hello\"\n}\n",
-        )
-        .unwrap();
+        );
 
         let config_dir = tempfile::tempdir().unwrap();
         let config_path =
@@ -785,8 +784,9 @@ mod tests {
         .await
         .expect("ingest a real fixture repo");
 
-        assert_eq!(report.ingest.files_walked, 1);
-        assert_eq!(report.ingest.files_ingested, 1);
+        // lib.rs and its Cargo.toml.
+        assert_eq!(report.ingest.files_walked, 2);
+        assert_eq!(report.ingest.files_ingested, 2);
         assert_eq!(report.ingest.files_skipped, 0);
         assert!(
             report.ingest.nodes_written > 0,
@@ -807,11 +807,10 @@ mod tests {
         config_dir: &tempfile::TempDir,
         declaration: &str,
     ) -> (camino::Utf8PathBuf, camino::Utf8PathBuf) {
-        std::fs::write(
-            repo_dir.path().join("lib.rs"),
+        hylla_test_support::fixtures::write_rust_crate(
+            repo_dir.path(),
             "pub fn greet() -> &'static str {\n    \"hello\"\n}\n",
-        )
-        .unwrap();
+        );
         let config_path =
             camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
         std::fs::write(
@@ -1118,7 +1117,7 @@ mod tests {
 
     fn tiny_repo() -> (tempfile::TempDir, camino::Utf8PathBuf) {
         let repo_dir = tempfile::tempdir().unwrap();
-        std::fs::write(repo_dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        hylla_test_support::fixtures::write_rust_crate(repo_dir.path(), "pub fn f() {}\n");
         let repo = camino::Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).unwrap();
         (repo_dir, repo)
     }
@@ -1725,6 +1724,7 @@ mod tests {
                     content: None,
                     veracity: None,
                     embedding_rejected: false,
+                    external_calls: Vec::new(),
                 },
                 version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                 enrichment: None,
@@ -2217,7 +2217,9 @@ mod tests {
         let structural_config = tempfile::tempdir().unwrap();
         let (empty, structural_path) =
             repo_and_config(&structural_repo, &structural_config, &embed_declaration());
-        std::fs::remove_file(structural_repo.path().join("lib.rs")).unwrap();
+        for file in ["lib.rs", hylla_test_support::fixtures::RUST_CRATE_MANIFEST] {
+            std::fs::remove_file(structural_repo.path().join(file)).unwrap();
+        }
         let mut args = ingest_args(empty, "github.com/hylla-io/cli-structural-mode-fixture");
         args.mode = IngestMode::Structural;
         run(Some(&structural_path), args)

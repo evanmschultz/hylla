@@ -40,6 +40,7 @@ fn concept(segment: &str, content: &str) -> Node {
             content: Some(content.to_string()),
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("c1")),
         enrichment: None,

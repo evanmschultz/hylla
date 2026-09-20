@@ -1139,6 +1139,7 @@ mod tests {
                 content: None,
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: enriched.then(|| Enrichment {
@@ -2268,6 +2269,7 @@ mod tests {
                         content: Some(first_id.as_str().to_owned()),
                         veracity: None,
                         embedding_rejected: false,
+                        external_calls: Vec::new(),
                     },
                     version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
                     enrichment: None,

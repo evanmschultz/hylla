@@ -113,8 +113,7 @@ async fn fresh_data_dir_ingest_seeds_rules_and_reseed_keeps_an_edit() {
     let data_dir = root.path().join("state");
     let repo = root.path().join("repo");
     std::fs::create_dir_all(&repo).expect("repo dir");
-    std::fs::write(repo.join("lib.rs"), "pub fn seeded() -> u32 {\n    7\n}\n")
-        .expect("write source");
+    hylla_test_support::fixtures::write_rust_crate(&repo, "pub fn seeded() -> u32 {\n    7\n}\n");
     std::fs::write(repo.join("go.mod"), "module example.com/seeded\n").expect("write go.mod");
     let embed_base_url = format!(
         "{}/v1",

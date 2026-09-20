@@ -28,6 +28,7 @@ fn seed_node(name: &str, kind: &str) -> Node {
             content: None,
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,

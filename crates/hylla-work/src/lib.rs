@@ -419,6 +419,7 @@ impl<S: Storage> WorkGraph<S> {
                 content: Some(content),
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: window,
             enrichment: None,

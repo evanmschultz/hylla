@@ -5,6 +5,8 @@
 //! whose span holds the callee's name. A callee outside every unit of the
 //! graph — the standard library, an uningested dependency — gets no node and
 //! no edge: it is not in the graph, so nothing is fabricated to stand in for it.
+//! It is recorded on the calling unit instead, so the edge can be made once
+//! the callee is ingested.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::num::NonZeroUsize;
@@ -14,7 +16,8 @@ use bage::facts::Resolution;
 use bage::lsp::{Client, LspError, byte_offset, position_at};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
-    ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, Scope, Snapshot, SnapshotWindow,
+    ArtifactRef, ConfidenceTier, Edge, EdgeFamily, ExternalCall, Node, NodeId, Scope, Snapshot,
+    SnapshotWindow,
 };
 use thiserror::Error;
 
@@ -74,8 +77,9 @@ pub enum CallEdgeError {
 pub struct CallEdges {
     /// One `calls` edge per distinct (caller unit, callee unit) pair.
     pub edges: Vec<Edge>,
-    /// Callees the servers named that lie outside every unit of the graph.
-    pub outside_graph: usize,
+    /// Per calling unit, the distinct callees that lie outside every unit of
+    /// the graph, sorted.
+    pub external: BTreeMap<NodeId, Vec<ExternalCall>>,
     /// Units whose name does not occur in their own span, so no position
     /// names them to a server.
     pub unnamed_units: Vec<NodeId>,
@@ -136,12 +140,30 @@ pub fn first_import_uses<'a>(
 }
 
 /// One outgoing call as the server reported it: the caller unit queried and
-/// the callee's name span.
+/// the callee's name, description and name position.
 struct Callee {
     from: NodeId,
+    name: String,
+    detail: String,
     path: String,
     line: u32,
     character: u32,
+}
+
+impl Callee {
+    /// The callee as data on its caller; `path` root-relative when the server
+    /// placed it inside `root`.
+    fn external(&self, root: &Utf8Path) -> ExternalCall {
+        ExternalCall {
+            name: self.name.clone(),
+            detail: self.detail.clone(),
+            path: Utf8Path::new(&self.path)
+                .strip_prefix(root)
+                .map_or_else(|_| self.path.clone(), |rel| rel.to_string()),
+            line: self.line,
+            character: self.character,
+        }
+    }
 }
 
 /// Units of one language, grouped by root-relative file, each file's text.
@@ -270,7 +292,13 @@ pub async fn build(
     };
 
     let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
-    let mut outside_graph = 0;
+    let mut external: BTreeMap<NodeId, BTreeSet<ExternalCall>> = BTreeMap::new();
+    let mut record_external = |callee: &Callee| {
+        external
+            .entry(callee.from.clone())
+            .or_default()
+            .insert(callee.external(root));
+    };
     for answer in answers {
         let callees = answer.output.map_err(|e| CallEdgeError::Query {
             language: answer.language.clone(),
@@ -278,7 +306,7 @@ pub async fn build(
             cause: e.to_string(),
         })?;
         let Some(units) = by_language.get(&answer.language) else {
-            outside_graph += callees.len();
+            callees.iter().for_each(&mut record_external);
             continue;
         };
         for callee in callees {
@@ -287,7 +315,7 @@ pub async fn build(
                 .ok()
                 .and_then(|rel| units.files.get_key_value(rel))
             else {
-                outside_graph += 1;
+                record_external(&callee);
                 continue;
             };
             let byte = byte_offset(text.as_bytes(), callee.line, callee.character).map_err(|e| {
@@ -300,7 +328,7 @@ pub async fn build(
                 }
             })? as u64;
             let Some(target) = innermost(file_units, byte) else {
-                outside_graph += 1;
+                record_external(&callee);
                 continue;
             };
             // A recursive call carries no dependency on anything else.
@@ -316,7 +344,10 @@ pub async fn build(
             .into_iter()
             .map(|(from, to)| calls_edge(from, to, &scope, version))
             .collect(),
-        outside_graph,
+        external: external
+            .into_iter()
+            .map(|(from, calls)| (from, calls.into_iter().collect()))
+            .collect(),
         unnamed_units,
     })
 }
@@ -362,6 +393,8 @@ fn outgoing(
                 let at = call.to.location;
                 callees.push(Callee {
                     from: query.unit.clone(),
+                    name: call.to.name,
+                    detail: call.to.detail,
                     path: at.path,
                     line: at.start_line,
                     character: at.start_char,

@@ -384,6 +384,33 @@ pub struct NodeCore {
     /// pre-flag JSON (no field) deserializing to `false`, never a silent `true`.
     #[serde(default)]
     pub embedding_rejected: bool,
+    /// Calls this node makes to things the graph does not hold — the standard
+    /// library, an uningested dependency — as their language server named them.
+    /// An absent dependency is data on the node that depends on it, never a
+    /// node of its own, so the edge can be made once the dependency is
+    /// ingested. Sorted and distinct.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_calls: Vec<ExternalCall>,
+}
+
+/// One call to a declaration outside the graph, as a language server's call
+/// hierarchy reported it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ExternalCall {
+    /// The callee's name.
+    pub name: String,
+    /// The server's description of the callee, often its signature; empty
+    /// when the server gave none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// Where the callee is declared: root-relative when inside the ingested
+    /// tree, otherwise as the server reported it, which is what carries the
+    /// dependency's package and version.
+    pub path: String,
+    /// Zero-based line of the callee's name.
+    pub line: u32,
+    /// Zero-based UTF-16 character of the callee's name.
+    pub character: u32,
 }
 
 /// FIELD-GROWTH CONTRACT (how to add a `NodeCore` field cheaply).
@@ -435,6 +462,7 @@ impl Default for NodeCore {
             content: None,
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         }
     }
 }
@@ -650,6 +678,7 @@ mod tests {
             content: None,
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         }
     }
 
@@ -864,6 +893,28 @@ mod tests {
         assert_eq!(back.veracity, None);
     }
 
+    /// No external call serializes as no field, so every node written before
+    /// the field keeps its wire bytes; calls round-trip exactly.
+    #[test]
+    fn external_calls_are_absent_when_empty_and_round_trip_when_present() {
+        let mut n = node_core();
+        let value = serde_json::to_value(&n).expect("serialize");
+        assert!(value.get("external_calls").is_none(), "{value}");
+        let back: NodeCore = serde_json::from_value(value).expect("legacy JSON");
+        assert!(back.external_calls.is_empty());
+
+        n.external_calls = vec![ExternalCall {
+            name: "trim".into(),
+            detail: "pub fn trim(&self) -> &str".into(),
+            path: "/toolchain/library/core/src/str/mod.rs".into(),
+            line: 2105,
+            character: 11,
+        }];
+        let back: NodeCore =
+            serde_json::from_value(serde_json::to_value(&n).expect("serialize")).expect("parse");
+        assert_eq!(back, n);
+    }
+
     #[test]
     fn veracity_boundary_values_are_accepted() {
         let mut n = node_core();
@@ -1038,6 +1089,7 @@ mod tests {
             content: None,
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         };
         assert_eq!(spread, full, "spread must equal the exhaustive literal");
         assert!(spread.validate().is_ok(), "the spread-built node is valid");

@@ -285,6 +285,7 @@ mod tests {
             content: None,
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         }
     }
 

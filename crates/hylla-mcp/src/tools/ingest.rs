@@ -163,6 +163,11 @@ pub async fn declared_language_servers(
         .await?
         .into_iter()
         .filter_map(|(language, requires)| requires.then_some(language));
+    let root_markers: Vec<(String, Vec<String>)> = declarations
+        .items
+        .iter()
+        .filter_map(|decl| Some((decl.language().to_owned(), decl.root_markers()?.to_vec())))
+        .collect();
     let servers = LanguageServers::new(declarations.items.into_iter().map(|decl| {
         let candidates = decl
             .candidates()
@@ -175,7 +180,8 @@ pub async fn declared_language_servers(
             .collect();
         (decl.language().to_owned(), candidates)
     }))
-    .requiring_server(requiring);
+    .requiring_server(requiring)
+    .with_root_markers(root_markers);
     // Undeclared bounds and policy are left absent: ingest refuses only when it
     // must open a session, so an ingest with no server-backed language still runs.
     let servers = match settings.lsp_session_bounds().await? {
@@ -1015,6 +1021,25 @@ mod tests {
             .expect("remove");
         let declared = declared_language_servers(&settings).await.expect("read");
         assert_eq!(declared.session_pool_policy(), None);
+    }
+
+    /// A language's declared root markers reach the ingest declaration, so
+    /// the layout refusal checks what the user holds.
+    #[tokio::test]
+    async fn declared_root_markers_reach_the_ingest_declaration() {
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        settings
+            .seed_default_ingest_declarations()
+            .await
+            .expect("seed");
+        let declared = declared_language_servers(&settings).await.expect("read");
+        assert_eq!(
+            declared.root_markers("rust"),
+            ["Cargo.toml".to_owned(), "rust-project.json".to_owned()]
+        );
+        assert!(declared.root_markers("go").is_empty());
     }
 
     /// A small, real single-language fixture repo — enough to exercise the

@@ -583,6 +583,7 @@ mod tests {
                 content: Some(name.to_string()),
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
             enrichment: None,

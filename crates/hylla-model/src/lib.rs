@@ -38,8 +38,8 @@ pub use enrichment::{Enrichment, EnrichmentStatus};
 pub use ids::{NodeId, NodeIdBuilder};
 pub use locator::{HashHex, HashHexError, Locator, LocatorError};
 pub use node::{
-    EmbeddingEligibility, EmbeddingIneligibleReason, Node, NodeCore, NodeError, SLOT_ANCHOR_KIND,
-    Validate, content_fingerprint, validate_all,
+    EmbeddingEligibility, EmbeddingIneligibleReason, ExternalCall, Node, NodeCore, NodeError,
+    SLOT_ANCHOR_KIND, Validate, content_fingerprint, validate_all,
 };
 pub use page::Page;
 pub use query::{EdgeQuery, NodeQuery, SnapshotPredicate};

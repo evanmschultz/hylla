@@ -19,9 +19,6 @@ levels::caller_level_exceeds_callee_level | U11 | caller `report` and callee `sq
 levels::artifact_node_is_highest_level | U10, U11 | no artifact node exists
 levels::container_level_follows_ruled_rule | U11b (Q1 unruled) | no package container exists; assertion encodes the Q1 recommendation pending the developer's ruling
 lsp::calls_edge_cross_file_python | U8p | no `calls` edges are built
-lsp::calls_edge_cross_file_typescript | U8t | no `calls` edges are built
-lsp::calls_edge_cross_file_javascript | U8j | no `calls` edges are built
-lsp::calls_edge_cross_file_go | U8g | no `calls` edges are built
 lsp::no_cross_file_edge_has_static_provenance | U9 | 10 cross-file edges come from static xfile_imports / xfile_references resolution
 lsp::implements_edge_from_server_rust | U9c | no `implements` edges are built
 summaries::callee_change_marks_callers_containers_and_artifact_for_resummary | U14 | no artifact node to mark (callers read as stale only because re-ingest drops every summary)

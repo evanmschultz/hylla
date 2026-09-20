@@ -525,6 +525,23 @@ mod tests {
         }
     }
 
+    /// Rust declares the project files rust-analyzer loads a workspace from,
+    /// so an ingest can refuse a file outside every project before a server
+    /// waits on it; no other language declares a layout its server needs.
+    #[tokio::test]
+    async fn only_rust_declares_root_markers() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        for language in CODE_LANGUAGES {
+            let decl = db.lsp_declaration(language).await.expect("declared");
+            let expected: Option<&[String]> = match language {
+                "rust" => Some(&["Cargo.toml".to_owned(), "rust-project.json".to_owned()]),
+                _ => None,
+            };
+            assert_eq!(decl.root_markers(), expected, "{language}");
+        }
+    }
+
     /// Re-seeding inserts nothing and leaves a user-edited row byte-identical.
     #[tokio::test]
     async fn edited_row_survives_reseed() {

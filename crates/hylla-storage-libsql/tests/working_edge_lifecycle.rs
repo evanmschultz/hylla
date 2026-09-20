@@ -81,6 +81,7 @@ fn located_node(a: &ArtifactRef, segment: &str, snapshot: i64, name: &str) -> No
             content: Some(name.to_string()),
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         },
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
         enrichment: None,

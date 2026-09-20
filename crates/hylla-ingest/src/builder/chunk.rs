@@ -317,6 +317,7 @@ fn chunk_node(id: &NodeId, scope: &Scope, name: &str, content: String, version: 
             content: Some(content),
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         },
         version: SnapshotWindow::open(version),
         enrichment: None,

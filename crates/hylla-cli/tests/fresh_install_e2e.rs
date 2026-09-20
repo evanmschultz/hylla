@@ -219,11 +219,10 @@ fn fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched() {
     let fixture_root = tempfile::tempdir().expect("fixture tempdir");
     let repo_dir = fixture_root.path().join("repo");
     std::fs::create_dir_all(&repo_dir).expect("create fixture repo dir");
-    std::fs::write(
-        repo_dir.join("lib.rs"),
+    hylla_test_support::fixtures::write_rust_crate(
+        &repo_dir,
         "pub fn freshinstalltarget() -> u32 {\n    7\n}\n",
-    )
-    .expect("write fixture source file");
+    );
 
     run_hylla(
         workdir.path(),

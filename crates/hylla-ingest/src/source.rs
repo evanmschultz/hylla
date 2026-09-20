@@ -345,6 +345,20 @@ impl SourceTree {
         }
     }
 
+    /// Whether root-relative `path` is a file (or a link to one) at the
+    /// declared head for a git source, on disk for a directory source. A path
+    /// that [`Self::read`] would refuse is never a file here.
+    #[must_use]
+    pub fn has_file(&self, path: &Utf8Path) -> bool {
+        if path.is_absolute() || path.components().any(|c| c.as_str() == "..") {
+            return false;
+        }
+        match self {
+            Self::Git(git) => git.files.contains_key(path) || git.links.contains_key(path),
+            Self::Dir(root) => root.join(path).is_file(),
+        }
+    }
+
     /// The declared branch, for a git source.
     #[must_use]
     pub fn branch(&self) -> Option<&str> {

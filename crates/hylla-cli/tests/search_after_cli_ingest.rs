@@ -53,11 +53,10 @@ fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
 
     let repo_dir = workdir.path().join("repo");
     std::fs::create_dir_all(&repo_dir).expect("create repo dir");
-    std::fs::write(
-        repo_dir.join("lib.rs"),
+    hylla_test_support::fixtures::write_rust_crate(
+        &repo_dir,
         "pub fn distinctivecliingestsearchtarget() -> u32 {\n    42\n}\n",
-    )
-    .expect("write fixture source file");
+    );
 
     // --- Step 1: `hylla ingest` the fixture repo through the real binary,
     // exactly the code path `cmd::common::open_storage` guards.

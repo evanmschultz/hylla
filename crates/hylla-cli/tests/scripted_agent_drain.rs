@@ -54,18 +54,18 @@ fn seed_mcp_config(run_dir: &Path, config_path: &Path) -> std::path::PathBuf {
     mcp_path
 }
 
-/// Ingest a two-level containment fixture: one file containing one function.
+/// Ingest a two-level containment fixture: one file containing one function, in a crate so its
+/// language server can load it.
 ///
 /// The FUNCTION is ready first; the FILE only becomes ready once its child carries a summary, so
 /// this is exactly the chain a single-pass agent leaves half done.
 fn ingest_two_level_fixture(dir: &Path, config_path: &Path) {
     let repo_dir = dir.join("repo");
     std::fs::create_dir_all(&repo_dir).expect("create repo dir");
-    std::fs::write(
-        repo_dir.join("lib.rs"),
+    hylla_test_support::fixtures::write_rust_crate(
+        &repo_dir,
         "pub fn scriptedagentdraintarget() -> u32 {\n    7\n}\n",
-    )
-    .expect("write fixture source file");
+    );
 
     // `embeddings`, never the `full` default: this setup MUST leave the nodes
     // unsummarized, because unsummarized nodes are the work the agent under

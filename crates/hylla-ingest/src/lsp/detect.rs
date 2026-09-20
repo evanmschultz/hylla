@@ -12,14 +12,15 @@
 //! Runnable is proven by spawning, never by the declaration existing or by
 //! parsing `PATH`: only the OS knows whether a bare name resolves and executes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::process::{Command, Stdio};
 
+use camino::{Utf8Path, Utf8PathBuf};
 use thiserror::Error;
 
 use crate::lsp::pool::SessionPoolPolicy;
-use crate::lsp::session::SessionBounds;
+use crate::lsp::session::{LanguageServerSessionError, SessionBounds};
 
 /// One declared way to launch a language server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +40,7 @@ pub struct ServerCandidate {
 pub struct LanguageServers {
     by_language: BTreeMap<String, Vec<ServerCandidate>>,
     requires_server: BTreeSet<String>,
+    root_markers: BTreeMap<String, Vec<String>>,
     session_bounds: Option<SessionBounds>,
     session_pool_policy: Option<SessionPoolPolicy>,
 }
@@ -54,9 +56,32 @@ impl LanguageServers {
                 .map(|(language, candidates)| (language.to_ascii_lowercase(), candidates))
                 .collect(),
             requires_server: BTreeSet::new(),
+            root_markers: BTreeMap::new(),
             session_bounds: None,
             session_pool_policy: None,
         }
+    }
+
+    /// The file names that mark a project root each language's server loads,
+    /// keys ASCII-lowercased as in [`Self::new`]. A language with no entry, or
+    /// an empty list, declares no layout its server needs.
+    #[must_use]
+    pub fn with_root_markers(
+        mut self,
+        markers: impl IntoIterator<Item = (String, Vec<String>)>,
+    ) -> Self {
+        self.root_markers = markers
+            .into_iter()
+            .map(|(language, markers)| (language.to_ascii_lowercase(), markers))
+            .collect();
+        self
+    }
+
+    /// The declared root markers of `language`; empty when none are declared.
+    pub fn root_markers(&self, language: &str) -> &[String] {
+        self.root_markers
+            .get(&language.to_ascii_lowercase())
+            .map_or(&[], Vec::as_slice)
     }
 
     /// How long an ingest's sessions stay warm for the next ingest of the
@@ -228,6 +253,60 @@ pub fn detect<'a>(
     Ok(detected)
 }
 
+/// Refuses when a file of a detected language has none of its language's
+/// declared root markers in its own directory or any directory above it up to
+/// the root: no server rooted there can load it into a project, so every query
+/// about it answers empty and readiness could only run out its deadline.
+/// Necessary, not sufficient — a server may still decline a marked project,
+/// which the declared ready deadline then reports.
+///
+/// `files` are root-relative with their parser language; `has_file` answers
+/// for a root-relative path in the tree being ingested. The refusal names the
+/// first unserved file in path order and counts the rest.
+///
+/// # Errors
+/// [`LanguageServerSessionError::LayoutUnserved`].
+pub fn unserved_layout<'a>(
+    files: impl IntoIterator<Item = (&'a str, &'a Utf8Path)>,
+    detected: &[DetectedServer],
+    servers: &LanguageServers,
+    has_file: impl Fn(&Utf8Path) -> bool,
+) -> Result<(), LanguageServerSessionError> {
+    let marked: BTreeMap<&str, &[String]> = detected
+        .iter()
+        .map(|d| (d.language.as_str(), servers.root_markers(&d.language)))
+        .filter(|(_, markers)| !markers.is_empty())
+        .collect();
+    let mut unserved: BTreeMap<&str, BTreeSet<&Utf8Path>> = BTreeMap::new();
+    let mut served_dirs: HashMap<(&str, Utf8PathBuf), bool> = HashMap::new();
+    for (language, path) in files {
+        let language = language.to_ascii_lowercase();
+        let Some((&key, markers)) = marked.get_key_value(language.as_str()) else {
+            continue;
+        };
+        let dir = path.parent().unwrap_or(Utf8Path::new(""));
+        let served = *served_dirs.entry((key, dir.to_owned())).or_insert_with(|| {
+            dir.ancestors()
+                .any(|at| markers.iter().any(|m| has_file(&at.join(m))))
+        });
+        if !served {
+            unserved.entry(key).or_default().insert(path);
+        }
+    }
+    match unserved.into_iter().next() {
+        None => Ok(()),
+        Some((language, paths)) => Err(LanguageServerSessionError::LayoutUnserved {
+            language: language.to_owned(),
+            path: paths
+                .first()
+                .expect("an unserved language holds a path")
+                .to_path_buf(),
+            root_markers: marked[language].to_vec(),
+            unserved_files: paths.len(),
+        }),
+    }
+}
+
 /// Spawns the candidate with no stdio and kills it at once: success of the
 /// spawn is the whole proof. The child is always reaped so a probe never
 /// leaves a zombie.
@@ -333,6 +412,70 @@ mod tests {
                 && text.contains("none is declared")
                 && text.contains("hylla lsp add rust"),
             "{text}"
+        );
+    }
+
+    /// A marker in the file's own directory or any directory above it serves
+    /// the file; one in a sibling or below it does not; an undeclared marker
+    /// list checks nothing.
+    #[test]
+    fn a_root_marker_serves_the_files_below_it_only() {
+        let rust = || DetectedServer {
+            language: "rust".into(),
+            server: candidate("true", &[], None),
+        };
+        let servers =
+            LanguageServers::new([("rust".to_owned(), vec![candidate("true", &[], None)])])
+                .with_root_markers([("rust".to_owned(), vec!["Cargo.toml".to_owned()])]);
+        let tree: BTreeSet<&str> = [
+            "crates/a/Cargo.toml",
+            "crates/a/src/deep/x.rs",
+            "crates/b/src/lib.rs",
+            "crates/b/src/nested/Cargo.toml",
+            "tools/y.rs",
+        ]
+        .into();
+        let has = |p: &Utf8Path| tree.contains(p.as_str());
+        let files = |paths: &[&'static str]| -> Vec<(&'static str, &'static Utf8Path)> {
+            paths.iter().map(|p| ("rust", Utf8Path::new(*p))).collect()
+        };
+        assert_eq!(
+            unserved_layout(files(&["crates/a/src/deep/x.rs"]), &[rust()], &servers, has),
+            Ok(())
+        );
+        let err = unserved_layout(
+            files(&[
+                "tools/y.rs",
+                "crates/b/src/lib.rs",
+                "crates/a/src/deep/x.rs",
+            ]),
+            &[rust()],
+            &servers,
+            has,
+        )
+        .expect_err("sibling and nested markers serve nothing above them");
+        assert_eq!(
+            err,
+            LanguageServerSessionError::LayoutUnserved {
+                language: "rust".into(),
+                path: "crates/b/src/lib.rs".into(),
+                root_markers: vec!["Cargo.toml".into()],
+                unserved_files: 2,
+            }
+        );
+        assert_eq!(
+            unserved_layout(
+                files(&["tools/y.rs"]),
+                &[rust()],
+                &LanguageServers::new([]),
+                has
+            ),
+            Ok(())
+        );
+        let with_root = |p: &Utf8Path| p.as_str() == "Cargo.toml";
+        assert_eq!(
+            unserved_layout(files(&["tools/y.rs"]), &[rust()], &servers, with_root),
+            Ok(())
         );
     }
 

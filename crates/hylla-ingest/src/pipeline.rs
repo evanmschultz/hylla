@@ -1031,6 +1031,15 @@ where
             }),
             &self.language_servers,
         )?;
+        lsp_detect::unserved_layout(
+            walked.iter().filter_map(|file| match file.route {
+                Route::Bage(lang) => Some((lang.name(), file.path.as_path())),
+                Route::Doc => None,
+            }),
+            &detected,
+            &self.language_servers,
+            |path| source.has_file(path),
+        )?;
         if let Some(first) = detected.first() {
             let bounds = self.language_servers.session_bounds().ok_or_else(|| {
                 LanguageServerSessionError::BoundsUndeclared {
@@ -1417,15 +1426,23 @@ where
                 &cs.nodes,
             )
             .await?;
-            if calls.outside_graph > 0 || !calls.unnamed_units.is_empty() {
+            if !calls.unnamed_units.is_empty() {
                 tracing::info!(
                     artifact = %artifact,
-                    callees_outside_graph = calls.outside_graph,
                     unnamed_units = ?calls.unnamed_units,
-                    "call hierarchy: callees outside the graph get no edge; units whose name is \
-                     absent from their span were not queried"
+                    "call hierarchy: units whose name is absent from their span were not queried"
                 );
             }
+            let mut external = calls.external;
+            for node in &mut cs.nodes {
+                if let Some(called) = external.remove(&node.core.id) {
+                    node.core.external_calls = called;
+                }
+            }
+            debug_assert!(
+                external.is_empty(),
+                "every queried unit is a node of the candidate"
+            );
             cs.edges.extend(calls.edges);
         }
 
@@ -3431,6 +3448,66 @@ mod tests {
         assert!(pl.session_pool.spawned().is_empty());
     }
 
+    /// A file of a served language with none of its declared root markers in
+    /// any directory from its own up to the root: no server could load it into
+    /// a project, so the ingest refuses at once, before any server starts,
+    /// naming language, file and markers.
+    #[tokio::test]
+    async fn file_outside_every_declared_project_root_refuses_before_any_server_starts() {
+        let (_dir, root) = rust_repo();
+        let artifact = ArtifactRef::new("github.com/me/no-project", "main").unwrap();
+        let storage = store().await;
+        let (blobs, _bd) = blob_store();
+        let markers = vec!["Cargo.toml".to_owned(), "rust-project.json".to_owned()];
+        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(
+                server("sleep", &["3600"])
+                    .with_root_markers([("Rust".to_owned(), markers.clone())])
+                    .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
+                    .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
+            );
+        let started = std::time::Instant::now();
+        let error = pl
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("a file outside every project refuses");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "the layout refusal waited {:?}",
+            started.elapsed()
+        );
+        let IngestError::LanguageServerSession(LanguageServerSessionError::LayoutUnserved {
+            language,
+            path,
+            root_markers,
+            unserved_files,
+        }) = &error
+        else {
+            panic!("expected a LayoutUnserved refusal, got {error:?}");
+        };
+        assert_eq!(
+            (
+                language.as_str(),
+                path.as_str(),
+                root_markers,
+                *unserved_files
+            ),
+            ("rust", "lib.rs", &markers, 1)
+        );
+        let text = error.to_string();
+        for needle in ["`rust`", "lib.rs", "Cargo.toml", "rust-project.json"] {
+            assert!(text.contains(needle), "missing {needle:?} in {text}");
+        }
+        assert!(pl.session_pool.spawned().is_empty());
+        assert!(
+            matches!(
+                Storage::get_artifact(&storage, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "a refused ingest recorded the artifact"
+        );
+    }
+
     /// Under a declared zero idle lifetime, sessions close at the end of the
     /// ingest even when it fails after they became ready.
     #[tokio::test(flavor = "multi_thread")]
@@ -3460,7 +3537,12 @@ mod tests {
         );
     }
 
-    const CALLS_LIB: &str = "mod shapes;\n\nuse shapes::{Shape, Square, area_sum};\n\n\
+    // `drain` comes first so its std import is the readiness probe: an in-crate
+    // probe answers before the server has loaded the standard library, and the
+    // std callees recorded below would then depend on timing.
+    const CALLS_LIB: &str = "mod shapes;\n\nuse shapes::{Shape, Square, area_sum};\n\
+        use std::mem::take;\n\n\
+        pub fn drain(values: &mut Vec<f64>) -> Vec<f64> {\n    take(values)\n}\n\n\
         pub fn total_area(side: f64) -> f64 {\n    let square = Square { side };\n    \
         describe(&square) + area_sum(&[side])\n}\n\n\
         pub fn describe(shape: &dyn Shape) -> f64 {\n    shape.area()\n}\n\n\
@@ -3638,6 +3720,42 @@ mod tests {
             assert!(
                 !nodes.iter().any(|n| n.core.name == absent),
                 "a node was minted for std callee `{absent}`"
+            );
+        }
+
+        // The std callees are data on their caller, read back from the store.
+        let unit = |file: &str, name: &str| {
+            nodes
+                .iter()
+                .find(|n| n.core.id == id(file, name))
+                .expect("unit node")
+        };
+        let external = |file: &str, name: &str| -> std::collections::BTreeSet<String> {
+            unit(file, name)
+                .core
+                .external_calls
+                .iter()
+                .map(|c| c.name.clone())
+                .collect()
+        };
+        assert_eq!(
+            external("rust/src/lib.rs", "trimmed_len"),
+            ["len".to_owned(), "trim".to_owned()].into()
+        );
+        assert_eq!(
+            external("rust/src/lib.rs", "drain"),
+            ["take".to_owned()].into()
+        );
+        let area_sum = external("rust/src/shapes.rs", "area_sum");
+        for std_callee in ["iter", "map", "sum"] {
+            assert!(area_sum.contains(std_callee), "{std_callee}: {area_sum:?}");
+        }
+        assert!(external("rust/src/lib.rs", "describe").is_empty());
+        assert!(external("rust/src/lib.rs", "total_area").is_empty());
+        for call in &unit("rust/src/lib.rs", "trimmed_len").core.external_calls {
+            assert!(
+                Utf8Path::new(&call.path).is_absolute(),
+                "a std callee's declaration lies outside the ingested tree: {call:?}"
             );
         }
     }

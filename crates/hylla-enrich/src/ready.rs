@@ -131,6 +131,7 @@ mod tests {
             content: None,
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         }
     }
 
@@ -228,6 +229,7 @@ mod durable_completion_survives_restart {
                 content: None,
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(Snapshot::committed(PIN).unwrap()),
             enrichment: None,

@@ -360,6 +360,11 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
             .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?
             .into_iter()
             .filter_map(|(language, requires)| requires.then_some(language));
+        let root_markers: Vec<(String, Vec<String>)> = declarations
+            .items
+            .iter()
+            .filter_map(|decl| Some((decl.language().to_owned(), decl.root_markers()?.to_vec())))
+            .collect();
         let servers =
             hylla_ingest::LanguageServers::new(declarations.items.into_iter().map(|decl| {
                 let candidates = decl
@@ -373,7 +378,8 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
                     .collect();
                 (decl.language().to_owned(), candidates)
             }))
-            .requiring_server(requiring);
+            .requiring_server(requiring)
+            .with_root_markers(root_markers);
         // Absent bounds and policy stay absent: ingest refuses only when a
         // session is needed.
         let bounds = self
@@ -1239,6 +1245,7 @@ mod tests {
                 content: None,
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
@@ -2172,6 +2179,28 @@ mod tests {
         async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError> {
             Ok(hylla_ingest::testing::shipped_embedding_units())
         }
+    }
+
+    /// settings.db's declared root markers reach the desktop and devserver
+    /// ingest declaration.
+    #[cfg(feature = "work-board")]
+    #[tokio::test]
+    async fn settings_root_markers_reach_the_ingest_declaration() {
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        settings
+            .seed_default_lsp_servers()
+            .await
+            .expect("seed servers");
+        let declared = LanguageServerSource::language_servers(&settings)
+            .await
+            .expect("read");
+        assert_eq!(
+            declared.root_markers("rust"),
+            ["Cargo.toml".to_owned(), "rust-project.json".to_owned()]
+        );
+        assert!(declared.root_markers("python").is_empty());
     }
 
     fn absent_rust_server() -> Arc<dyn LanguageServerSource> {

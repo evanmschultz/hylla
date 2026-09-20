@@ -78,6 +78,7 @@ fn node_named(
             content: Some(String::from("return doThing(\"a\u{0}b\");")),
             veracity: None,
             embedding_rejected: false,
+            external_calls: Vec::new(),
         },
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
         enrichment: None,
