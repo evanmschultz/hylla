@@ -224,6 +224,7 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
         confidence: 0.95,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(1)),
     };
 

@@ -1,4 +1,5 @@
 import { type InvokeArgs, invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { toast } from "sonner";
 import {
   type CustomEndpoint,
   getProvider,
@@ -33,17 +34,68 @@ export const EMPTY_PROVIDER_KEYS: ProviderKeys = {
   ollama: null,
 };
 
+function describe(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+/**
+ * The keychain answered with a failure rather than "no such item". Thrown so
+ * a locked or broken keychain is never shown as "no key saved".
+ */
+export class KeyringReadError extends Error {
+  override readonly name = "KeyringReadError";
+
+  constructor(
+    readonly accounts: string,
+    cause: unknown,
+  ) {
+    super(
+      `could not read saved API key "${accounts}" from keychain service "${KEYRING_SERVICE}": ${describe(cause)}`,
+    );
+  }
+}
+
+/** Every caller of a keyring read routes its rejection here. */
+export function reportKeyringError(error: unknown): void {
+  toast.error("Saved API keys could not be read", {
+    description: describe(error),
+  });
+}
+
+function present(v: string | null | undefined): string | null {
+  return v && v.length > 0 ? v : null;
+}
+
+async function readKey(account: string): Promise<string | null> {
+  if (!AI_CHAT_ON_THIS_BUILD) return null;
+  try {
+    return present(
+      await invoke<string | null>("secrets_get", {
+        service: KEYRING_SERVICE,
+        account,
+      }),
+    );
+  } catch (cause) {
+    throw new KeyringReadError(account, cause);
+  }
+}
+
+async function readKeys(accounts: string[]): Promise<(string | null)[]> {
+  if (!AI_CHAT_ON_THIS_BUILD) return accounts.map(() => null);
+  try {
+    const results = await invoke<(string | null)[]>("secrets_get_all", {
+      service: KEYRING_SERVICE,
+      accounts,
+    });
+    return accounts.map((_, i) => present(results[i]));
+  } catch (cause) {
+    throw new KeyringReadError(accounts.join(", "), cause);
+  }
+}
+
 export async function getKey(provider: ProviderId): Promise<string | null> {
   if (!providerSupportsKey(provider)) return null;
-  try {
-    const v = await invoke<string | null>("secrets_get", {
-      service: KEYRING_SERVICE,
-      account: getProvider(provider).keyringAccount,
-    });
-    return v && v.length > 0 ? v : null;
-  } catch {
-    return null;
-  }
+  return readKey(getProvider(provider).keyringAccount);
 }
 
 export async function setKey(provider: ProviderId, key: string): Promise<void> {
@@ -59,38 +111,28 @@ export async function setKey(provider: ProviderId, key: string): Promise<void> {
   });
 }
 
-export async function clearKey(provider: ProviderId): Promise<void> {
-  if (!providerSupportsKey(provider)) return;
+async function clearAccount(account: string): Promise<void> {
+  if (!AI_CHAT_ON_THIS_BUILD) return;
   try {
-    await invoke("secrets_delete", {
-      service: KEYRING_SERVICE,
-      account: getProvider(provider).keyringAccount,
-    });
+    await invoke("secrets_delete", { service: KEYRING_SERVICE, account });
   } catch {
     // already absent — fine
   }
 }
 
+export async function clearKey(provider: ProviderId): Promise<void> {
+  if (!providerSupportsKey(provider)) return;
+  await clearAccount(getProvider(provider).keyringAccount);
+}
+
 export async function getAllKeys(): Promise<ProviderKeys> {
   const out = { ...EMPTY_PROVIDER_KEYS };
   const need = PROVIDERS.filter((p) => providerSupportsKey(p.id));
-  try {
-    const results = await invoke<(string | null)[]>("secrets_get_all", {
-      service: KEYRING_SERVICE,
-      accounts: need.map((p) => p.keyringAccount),
-    });
-    need.forEach((p, i) => {
-      const v = results[i];
-      out[p.id] = v && v.length > 0 ? v : null;
-    });
-    return out;
-  } catch {
-    const entries = await Promise.all(
-      need.map(async (p) => [p.id, await getKey(p.id)] as const),
-    );
-    for (const [id, v] of entries) out[id] = v;
-    return out;
-  }
+  const values = await readKeys(need.map((p) => p.keyringAccount));
+  need.forEach((p, i) => {
+    out[p.id] = values[i] ?? null;
+  });
+  return out;
 }
 
 export function hasAnyKey(keys: ProviderKeys): boolean {
@@ -104,15 +146,7 @@ function compatKeyringAccount(endpointId: string): string {
 export async function getCustomEndpointKey(
   endpointId: string,
 ): Promise<string | null> {
-  try {
-    const v = await invoke<string | null>("secrets_get", {
-      service: KEYRING_SERVICE,
-      account: compatKeyringAccount(endpointId),
-    });
-    return v && v.length > 0 ? v : null;
-  } catch {
-    return null;
-  }
+  return readKey(compatKeyringAccount(endpointId));
 }
 
 export async function setCustomEndpointKey(
@@ -131,33 +165,19 @@ export async function setCustomEndpointKey(
 export async function clearCustomEndpointKey(
   endpointId: string,
 ): Promise<void> {
-  try {
-    await invoke("secrets_delete", {
-      service: KEYRING_SERVICE,
-      account: compatKeyringAccount(endpointId),
-    });
-  } catch {}
+  await clearAccount(compatKeyringAccount(endpointId));
 }
 
 export async function getAllCustomEndpointKeys(
   endpoints: readonly CustomEndpoint[],
 ): Promise<CustomEndpointKeys> {
   if (endpoints.length === 0) return {};
+  const values = await readKeys(
+    endpoints.map((e) => compatKeyringAccount(e.id)),
+  );
   const out: CustomEndpointKeys = {};
-  try {
-    const accounts = endpoints.map((e) => compatKeyringAccount(e.id));
-    const results = await invoke<(string | null)[]>("secrets_get_all", {
-      service: KEYRING_SERVICE,
-      accounts,
-    });
-    endpoints.forEach((e, i) => {
-      const v = results[i];
-      out[e.id] = v && v.length > 0 ? v : null;
-    });
-  } catch {
-    for (const e of endpoints) {
-      out[e.id] = await getCustomEndpointKey(e.id);
-    }
-  }
+  endpoints.forEach((e, i) => {
+    out[e.id] = values[i] ?? null;
+  });
   return out;
 }

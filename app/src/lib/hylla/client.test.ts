@@ -493,6 +493,59 @@ describe("harness v11 wire seam (offline)", () => {
 });
 
 /**
+ * The Rust `ApiAuthMode` widens by adding a variant; TS cannot be made to
+ * notice, so the decoder is the only place a new token is caught. Both
+ * directions are the oracle: a LEGAL token must survive, an ILLEGAL one must
+ * still throw — admitting the third value may not soften the refusal.
+ */
+describe("harness auth-mode decode", () => {
+  const invokeMock = vi.mocked(invoke);
+  afterEach(() => {
+    invokeMock.mockReset();
+  });
+
+  const row = (mode: string): Record<string, unknown> => ({
+    name: "ollama",
+    argv: ["ollama", "run"],
+    env: {},
+    cwd: null,
+    config_dir: "/tmp/cfg",
+    mcp_seed: null,
+    output_mode: "json",
+    timeout_ms: 120_000,
+    api_auth_mode: mode,
+    api_key_env_var: null,
+    api_base_url: "http://127.0.0.1:11434/v1",
+    updated_at: 0,
+  });
+
+  for (const mode of ["subscription", "api_key", "none"] as const) {
+    it(`round-trips the legal token "${mode}"`, async () => {
+      invokeMock.mockResolvedValue([row(mode)]);
+      const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+      const [got] = await client.harnessList();
+      expect(got.api_auth_mode).toBe(mode);
+    });
+  }
+
+  it("still throws on a token neither side declares", async () => {
+    invokeMock.mockResolvedValue([row("oauth2")]);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+    await expect(client.harnessList()).rejects.toThrow(HyllaClientError);
+    await expect(client.harnessList()).rejects.toThrow(/oauth2/);
+  });
+
+  it("names every accepted token in the refusal", async () => {
+    invokeMock.mockResolvedValue([row("oauth2")]);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+    await expect(client.harnessList()).rejects.toThrow(/"none"/);
+  });
+});
+
+/**
  * Acceptance (1): the HTTP transport round-trips `graph_head` + `graph_view`
  * against the LIVE devserver. Env-gated on `VITE_HYLLA_FE_API_URL` — a LOUD
  * skip (never a false PASS) when absent, per HYLLA.md §9 "never a binding-less

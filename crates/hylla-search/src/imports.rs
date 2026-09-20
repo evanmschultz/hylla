@@ -304,6 +304,7 @@ mod tests {
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }
@@ -389,6 +390,7 @@ mod tests {
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         };
 

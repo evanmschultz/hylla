@@ -182,6 +182,7 @@ pub async fn land_drift_findings(
                 confidence: 1.0,
                 confidence_tier: ConfidenceTier::Extracted,
                 veracity: None,
+                span: None,
                 version: SnapshotWindow::open(version),
             });
             edged += 1;

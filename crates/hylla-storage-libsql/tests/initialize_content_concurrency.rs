@@ -58,6 +58,7 @@ fn link(from: &NodeId, to: &NodeId, verb: &str) -> Edge {
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::committed(1).expect("c1")),
     }
 }

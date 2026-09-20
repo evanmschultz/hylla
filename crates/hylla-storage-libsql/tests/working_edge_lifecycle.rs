@@ -100,6 +100,7 @@ fn edge_at(a: &ArtifactRef, from: &str, to: &str, snapshot: i64) -> Edge {
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
     }
 }

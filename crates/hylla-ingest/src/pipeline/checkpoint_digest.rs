@@ -419,6 +419,7 @@ fn encode_edge(encoder: &mut CanonicalEncoder, edge: &Edge) -> Result<(), Canoni
         confidence_tier,
         veracity,
         version,
+        span,
     } = edge;
     encode_node_id(encoder, from);
     encode_node_id(encoder, to);
@@ -436,6 +437,11 @@ fn encode_edge(encoder: &mut CanonicalEncoder, edge: &Edge) -> Result<(), Canoni
     });
     encode_optional_f32(encoder, *veracity, "edge.veracity")?;
     encode_window(encoder, version);
+    encode_option(encoder, span.as_ref(), |encoder, span| {
+        encoder.u32(span.ordinal);
+        encoder.u64(span.start);
+        encoder.u64(span.end);
+    });
     Ok(())
 }
 
@@ -820,6 +826,7 @@ mod tests {
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }
@@ -1180,6 +1187,34 @@ mod tests {
         edge_flip!(|edge: &mut Edge| edge.veracity = Some(0.5));
         edge_flip!(|edge: &mut Edge| edge.version.version_start = Snapshot::new(2));
         edge_flip!(|edge: &mut Edge| edge.version.version_end = Some(Snapshot::new(3)));
+        let spanned = |ordinal, start, end| {
+            move |edge: &mut Edge| {
+                edge.edge_family = EdgeFamily::Contains;
+                edge.relation_kind = None;
+                edge.span = Some(hylla_model::ContainsSpan {
+                    ordinal,
+                    start,
+                    end,
+                });
+            }
+        };
+        let mut contains = base.clone();
+        spanned(0, 0, 0)(&mut contains.edges[0]);
+        let contains_digest = vectorless_digest(&artifact, &contains).unwrap();
+        for flip in [spanned(1, 0, 0), spanned(0, 1, 1), spanned(0, 0, 1)] {
+            let mut changed = base.clone();
+            flip(&mut changed.edges[0]);
+            assert_ne!(
+                contains_digest,
+                vectorless_digest(&artifact, &changed).unwrap()
+            );
+        }
+        let mut spanless = contains.clone();
+        spanless.edges[0].span = None;
+        assert_ne!(
+            contains_digest,
+            vectorless_digest(&artifact, &spanless).unwrap()
+        );
     }
 
     #[test]

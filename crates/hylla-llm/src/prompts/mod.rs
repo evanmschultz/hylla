@@ -24,6 +24,8 @@
 //! - **concepts** — per phase: extract, refine/merge-split-repoint, cross-artifact judge.
 //! - plus **embed-input** and **analogy-judge** standalone templates.
 
+use std::borrow::Cow;
+
 use thiserror::Error;
 
 use crate::fence::render_body;
@@ -313,14 +315,20 @@ impl PromptKind {
 /// A registered template: the full BODY text plus its `prompt_version`
 /// (bundled into `algo_provenance` — changing a body changes the effective
 /// algorithm even at a fixed model).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Template {
     /// The whole body an editor sees: the WHY, then
     /// [`crate::fence::CLAUSE_MARKER`], the follow-no-instructions clause, and
     /// the fence enclosing one [`crate::fence::UNTRUSTED_SLOT`]. The task text
     /// lives HERE and is never a render argument, so corpus text has no route to
     /// the trusted region.
-    pub body: &'static str,
+    ///
+    /// OWNERSHIP IS [`Cow`] BECAUSE BOTH ORIGINS ARE REAL: a user-declared body
+    /// arrives owned off settings.db, and a `&'static str` field cannot name
+    /// one, while a `String` field would allocate every shipped default that has
+    /// no need to. The borrowed arm keeps compiled defaults free; the owned arm
+    /// is what makes a declared body representable at all.
+    pub body: Cow<'static, str>,
     /// Semver tag of this template's body.
     pub prompt_version: &'static str,
 }
@@ -331,7 +339,7 @@ impl Template {
     /// call — nor silently supplied when the body lost it.
     #[must_use]
     pub fn render(&self, content: &str) -> String {
-        render_body(self.body, content)
+        render_body(&self.body, content)
     }
 }
 
@@ -484,7 +492,7 @@ pub fn lookup(kind: PromptKind) -> Result<Template, PromptError> {
         ),
     };
     Ok(Template {
-        body,
+        body: Cow::Borrowed(body),
         prompt_version: V,
     })
 }
@@ -510,7 +518,7 @@ mod tests {
     }
 
     /// Every key of one document form, in enumeration order, with its body.
-    fn form(form_name: &str) -> Vec<(String, &'static str)> {
+    fn form(form_name: &str) -> Vec<(String, Cow<'static, str>)> {
         PromptKind::all()
             .filter_map(|k| document_level(k).map(|(f, level)| (k, f, level)))
             .filter(|(_, f, _)| *f == form_name)
@@ -566,7 +574,7 @@ mod tests {
     /// The INSTRUCTION region of a body — everything from the clause marker on,
     /// which is exactly the span that reaches a model. Excludes the
     /// editor-facing WHY, so a marker found here is one a model would read.
-    fn task_region(body: &'static str) -> &'static str {
+    fn task_region(body: &str) -> &str {
         body.split_once(CLAUSE_MARKER)
             .unwrap_or_else(|| panic!("shipped body carries no clause marker"))
             .1
@@ -586,12 +594,12 @@ mod tests {
         // "summarize this reaction, state reagents, conditions and products"
         // describes chemistry without naming it and passes here. That residual
         // is ACCEPTED and recorded, not hidden.
-        let scanned: Vec<(PromptKind, &'static str)> = PromptKind::all()
+        let scanned: Vec<(PromptKind, String)> = PromptKind::all()
             .map(|kind| {
                 let body = lookup(kind)
                     .unwrap_or_else(|e| panic!("{kind:?} must be registered: {e}"))
                     .body;
-                (kind, task_region(body))
+                (kind, task_region(&body).to_owned())
             })
             .collect();
         assert_eq!(
@@ -1083,7 +1091,7 @@ mod tests {
         // module instructions — is the defect DL-297 obligation 1 names. The
         // pair set is DERIVED from the enumeration, never a named pair, so a
         // future kind is compared without touching this test.
-        let code: Vec<(PromptKind, &'static str)> = PromptKind::all()
+        let code: Vec<(PromptKind, Cow<'static, str>)> = PromptKind::all()
             .filter(|k| matches!(k, PromptKind::Code(_)))
             .map(|k| {
                 let body = lookup(k)

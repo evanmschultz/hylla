@@ -103,6 +103,7 @@ fn contains(from: &NodeId, to: &NodeId, scope: &Scope) -> Edge {
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(1)),
     }
 }

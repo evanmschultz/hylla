@@ -64,6 +64,25 @@ osc_max_bytes = 4096
 # CSI parameter bytes scanned for a terminal reply in phone input. At least 1.
 reply_hold_max = 64
 
+# Milliseconds one side's keystrokes hold a shared terminal against the other.
+# Both sides stay live and see each other; control follows whoever types, and
+# this is only how long the side mid-burst keeps it so two keyboards cannot
+# interleave inside one word. Raise it if you type in bursts with long gaps,
+# lower it to switch devices faster. At least 1.
+typing_hold_ms = 400
+
+# Milliseconds a held-off side keeps resending its own keystrokes before it
+# says so and stops. Past this the other side has been typing continuously for
+# so long that holding the keystrokes on would be a silent cap. At least 1.
+typing_wait_limit_ms = 10000
+
+# Input chunks one held-off viewer may have waiting to land. The wait limit
+# above bounds that queue in time only, so this bounds it in count: a viewer
+# pasting while the other side types would otherwise grow it without limit.
+# Past this the viewer's link is closed (code 4007 `input_backlog`) rather than
+# its keystrokes being silently dropped. At least 1.
+typing_queue_max = 256
+
 # Frames one phone app connection may have waiting to be read: call answers,
 # terminal output and desktop events. When a phone falls this far behind, its
 # connection is closed (code 4005 `outbound_full`) rather than slowing the
@@ -130,8 +149,9 @@ commands = [
   "pty_open", "pty_write", "pty_resize", "pty_close",
   "pty_has_foreground_process", "pty_has_foreground_job",
   "pty_shell_name", "pty_list_shells",
-  # attaching the desktop's own terminals, with the typing lease
-  "remote_sessions", "remote_pty_attach", "remote_pty_take_over",
+  # attaching the desktop's own terminals; control follows whoever types, so
+  # there is nothing to take over
+  "remote_sessions", "remote_pty_attach",
   # files
   "list_subdirs", "fs_read_dir", "fs_read_file", "fs_write_file", "fs_stat",
   "fs_canonicalize", "fs_create_file", "fs_create_dir", "fs_rename",

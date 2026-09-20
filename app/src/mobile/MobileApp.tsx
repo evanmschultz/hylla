@@ -76,7 +76,19 @@ type State =
   | { kind: "unpaired"; error: string | null }
   | { kind: "confirm"; desktop: Paired }
   | { kind: "paired"; desktop: Paired }
-  | { kind: "failed"; error: string };
+  /** `stuck`: the forget offered as the way out did not land either. */
+  | { kind: "failed"; stuck: boolean };
+
+/**
+ * The stored pairing itself is what failed, so the fault text names internals
+ * — byte counts of an unreadable pin — that no user can act on, and the only
+ * act that clears it is forgetting the link. It goes to the console, where a
+ * developer reads it, and never onto the screen.
+ */
+function failed(e: unknown, stuck = false): State {
+  console.error("hylla: the phone's stored pairing is unreadable:", message(e));
+  return { kind: "failed", stuck };
+}
 
 /** Also reads a native `{kind, message}` rejection, as `phone_unlock` sends. */
 function message(e: unknown): string {
@@ -238,7 +250,7 @@ export function MobileApp(): React.ReactElement {
         );
       },
       (e: unknown) => {
-        if (live) setState({ kind: "failed", error: message(e) });
+        if (live) setState(failed(e));
       },
     );
     return () => {
@@ -273,7 +285,7 @@ export function MobileApp(): React.ReactElement {
       await invoke("link_forget");
       setState({ kind: "unpaired", error: null });
     } catch (e) {
-      setState({ kind: "failed", error: message(e) });
+      setState(failed(e, true));
     }
   }
 
@@ -283,14 +295,7 @@ export function MobileApp(): React.ReactElement {
         <div className="flex-1" role="status" aria-label="Loading pairing" />
       );
     case "failed":
-      return (
-        <div className="flex flex-1 items-center justify-center p-6">
-          <Alert variant="destructive" data-tone="error">
-            <AlertTitle>Could not read pairing</AlertTitle>
-            <AlertDescription>{state.error}</AlertDescription>
-          </Alert>
-        </div>
-      );
+      return <UnreadablePairing stuck={state.stuck} onForget={forget} />;
     case "unpaired":
       return <PairScreen onPair={pair} error={state.error} />;
     case "confirm":
@@ -304,6 +309,49 @@ export function MobileApp(): React.ReactElement {
     case "paired":
       return <PairedPhone desktop={state.desktop} onForget={forget} />;
   }
+}
+
+/**
+ * The saved pin is what failed, so nothing else here can succeed until it is
+ * cleared: the screen carries the one act that clears it, and says so when even
+ * that did not land — a tap that repaints an identical screen is
+ * indistinguishable from a tap the phone never received.
+ */
+function UnreadablePairing({
+  stuck,
+  onForget,
+}: {
+  stuck: boolean;
+  onForget: () => Promise<void>;
+}): React.ReactElement {
+  const [busy, setBusy] = React.useState(false);
+
+  return (
+    <main className="flex flex-1 flex-col justify-center gap-4 p-6">
+      <Alert variant="destructive" data-tone="error">
+        <AlertTitle>Hylla can't read this phone's pairing</AlertTitle>
+        <AlertDescription>
+          The saved link to your desktop is damaged. Forget it and pair again
+          from the desktop's pairing panel.
+        </AlertDescription>
+      </Alert>
+      {stuck ? (
+        <p role="alert" data-tone="error" className="text-sm">
+          Forgetting the link didn't work either. Close Hylla and open it again;
+          if it still can't, delete Hylla from this phone and install it again.
+        </p>
+      ) : null}
+      <Button
+        disabled={busy}
+        onClick={() => {
+          setBusy(true);
+          void onForget().finally(() => setBusy(false));
+        }}
+      >
+        {busy ? "Forgetting…" : "Forget link and pair again"}
+      </Button>
+    </main>
+  );
 }
 
 /**

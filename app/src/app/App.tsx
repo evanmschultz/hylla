@@ -42,8 +42,10 @@ import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   desktopSession,
+  listDesktopSessions,
   thisDevice,
 } from "@/modules/sidebar/lib/desktopSession";
+import { mirrorDesktopSession } from "@/modules/spaces/lib/mirrorDesktop";
 import type { ReattachDesktopSession } from "@/modules/spaces/lib/serialize";
 import { SettingsSheet } from "@/settings/SettingsSheet";
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
@@ -250,6 +252,28 @@ export default function App() {
     activeSpaceId: activeSpaceId ?? DEFAULT_SPACE_ID,
     enabled: spacesHydrated,
   });
+
+  // The phone opens on the desktop's terminal; its own shell is a navigation
+  // away, never what launch hands it.
+  const mirrored = useRef(false);
+  useEffect(() => {
+    if (!isPhoneBuild() || !spacesHydrated || mirrored.current) return;
+    mirrored.current = true;
+    void mirrorDesktopSession({
+      list: listDesktopSessions,
+      mirrors: () =>
+        tabsRef.current.some(
+          (t) => t.kind === "terminal" && t.remote !== undefined,
+        ),
+      attach: (sessionId) =>
+        attachDesktopSessionTab({
+          ...desktopSession(thisDevice()),
+          sessionId,
+        }),
+    }).catch((e: unknown) => {
+      console.error("[hylla] could not mirror a desktop session:", e);
+    });
+  }, [spacesHydrated, attachDesktopSessionTab]);
 
   const prevSpaceRef = useRef(activeSpaceId);
   useEffect(() => {

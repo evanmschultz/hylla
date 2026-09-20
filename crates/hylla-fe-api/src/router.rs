@@ -687,8 +687,9 @@ fn parse_auth_mode(s: &str) -> Result<ApiAuthMode, SettingsHttpError> {
     match s {
         "subscription" => Ok(ApiAuthMode::Subscription),
         "api_key" => Ok(ApiAuthMode::ApiKey),
+        "none" => Ok(ApiAuthMode::None),
         other => Err(SettingsHttpError::Bad(format!(
-            "unknown api_auth_mode {other:?} (want \"subscription\" or \"api_key\")"
+            "unknown api_auth_mode {other:?} (want \"subscription\", \"api_key\" or \"none\")"
         ))),
     }
 }
@@ -698,6 +699,7 @@ fn auth_mode_str(m: ApiAuthMode) -> &'static str {
     match m {
         ApiAuthMode::Subscription => "subscription",
         ApiAuthMode::ApiKey => "api_key",
+        ApiAuthMode::None => "none",
     }
 }
 

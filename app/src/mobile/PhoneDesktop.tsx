@@ -1,15 +1,15 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { initLaunchDir } from "@/lib/launchDir";
+import { LinkDot, type LinkTone } from "@/lib/remote/LinkDot";
 import type { RpcClient } from "@/lib/remote/rpcClient";
-import { LockIcon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
 import * as React from "react";
 import { type DialOptions, dialDesktop } from "./desktopLink";
 import { installRpcLink } from "./ipc/link";
 
 type Link =
   | { kind: "held" }
+  | { kind: "paused" }
   | { kind: "connecting" }
   | { kind: "live" }
   | { kind: "lost"; reason: string };
@@ -69,6 +69,9 @@ export function PhoneDesktop({
   const [state, setState] = React.useState<Link>({ kind: "connecting" });
   const lockedRef = React.useRef(locked);
   lockedRef.current = locked;
+  // The user held the link from the indicator. Unlike a lock it survives the
+  // foreground, so only another tap resumes it.
+  const [paused, setPaused] = React.useState(false);
   const [App, setApp] = React.useState<React.ComponentType | null>(null);
   const [generation, setGeneration] = React.useState(0);
   const options = React.useRef(dialOptions);
@@ -79,6 +82,10 @@ export function PhoneDesktop({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: generation is the reconnect trigger.
   React.useEffect(() => {
+    if (paused) {
+      setState({ kind: "paused" });
+      return;
+    }
     if (lockedRef.current) {
       setState({ kind: "held" });
       return;
@@ -112,7 +119,7 @@ export function PhoneDesktop({
       live = false;
       client?.close();
     };
-  }, [desktop.host, desktop.fingerprint, generation]);
+  }, [desktop.host, desktop.fingerprint, generation, paused]);
 
   const reconnect = React.useCallback(() => setGeneration((g) => g + 1), []);
 
@@ -128,6 +135,29 @@ export function PhoneDesktop({
     if (unlocked && waitingRef.current) reconnect();
   }, [locked, reconnect]);
 
+  // A first dial is "Connecting"; every later one is a link coming back.
+  const everLive = React.useRef(false);
+  if (state.kind === "live") everLive.current = true;
+  const [linkState, tone]: [string, LinkTone] =
+    state.kind === "live"
+      ? [`Connected to ${desktop.host}`, "live"]
+      : state.kind === "paused"
+        ? ["Paused", "off"]
+        : state.kind === "lost"
+          ? [`Disconnected from ${desktop.host}`, "off"]
+          : everLive.current
+            ? [`Reconnecting to ${desktop.host}`, "waiting"]
+            : [`Connecting to ${desktop.host}`, "waiting"];
+
+  const actions = [
+    state.kind === "paused"
+      ? { label: "Resume", onClick: () => setPaused(false) }
+      : { label: "Pause", onClick: () => setPaused(true) },
+    ...(onForget
+      ? [{ label: "Forget desktop", onClick: onForget, destructive: true }]
+      : []),
+  ];
+
   const lost = state.kind === "lost";
   React.useEffect(() => {
     if (!lost) return;
@@ -142,15 +172,21 @@ export function PhoneDesktop({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <p
+      <div
         role="status"
         aria-label="Encrypted link"
-        title={`Encrypted link to ${desktop.host}`}
-        className="flex shrink-0 items-center justify-center gap-1 px-3 text-[10px] text-muted-foreground"
+        className="flex shrink-0 items-center justify-center px-3"
       >
-        <HugeiconsIcon icon={LockIcon} size={10} aria-hidden="true" />
-        <span className="truncate font-mono">{desktop.fingerprint}</span>
-      </p>
+        <LinkDot
+          tone={tone}
+          label={linkState}
+          detail={[
+            `Encrypted link to ${desktop.host}`,
+            desktop.fingerprint,
+          ]}
+          actions={actions}
+        />
+      </div>
       {state.kind === "lost" ? (
         <div
           role="alert"

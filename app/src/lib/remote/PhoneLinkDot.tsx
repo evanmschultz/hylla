@@ -1,0 +1,78 @@
+import type { JSX } from "react";
+import { LinkDot } from "./LinkDot";
+import {
+  type PhoneLinkClient,
+  tauriPhoneLinkClient,
+  usePhoneLink,
+} from "./phoneLink";
+
+/**
+ * The desktop's half of the phone indicator, in the spirit of the system
+ * microphone dot: it appears while a phone is on the link — or while the user
+ * is holding that link — and is absent the rest of the time, because a dot
+ * that is always lit says nothing. Pause and Revoke sit one tap in, so the
+ * desktop can end a phone's reach without walking to the settings panel.
+ */
+export function PhoneLinkDot({
+  client = tauriPhoneLinkClient,
+  onRevoke,
+  always = false,
+}: {
+  client?: PhoneLinkClient;
+  /** Absent where unpairing does not belong; Revoke is then not offered. */
+  onRevoke?: (deviceId: string) => void;
+  /**
+   * Shown even with nothing on the link, for the pairing panel: someone who
+   * opened it to manage phones is owed the hold before one dials in.
+   */
+  always?: boolean;
+} = {}): JSX.Element | null {
+  const { live, paused, hold, error } = usePhoneLink(client);
+
+  if (!always && !paused && live.length === 0) return null;
+
+  const names = live.map((c) => c.label || c.deviceId);
+  const label = paused
+    ? "Phones paused"
+    : live.length === 0
+      ? "No phone connected"
+      : live.length === 1
+        ? `${names[0]} connected`
+        : `${live.length} phones connected`;
+
+  return (
+    <span className="flex shrink-0 items-center" data-testid="phone-link">
+      <LinkDot
+        tone={paused ? "off" : "live"}
+        label={label}
+        detail={[
+          // The hold is process state, not a stored setting: it is the mic-mute
+          // gesture, answered here and now. Persisting it would keep phones off
+          // after a restart with nothing on screen saying why, so the honest
+          // move is to say how long it lasts where it is pressed.
+          paused
+            ? "No phone can reach this desktop until you resume, or until Hylla restarts."
+            : names.length === 0
+              ? "No phone is on the link."
+              : "On the link now:",
+          ...names,
+          ...(error === null ? [] : [error]),
+        ]}
+        actions={[
+          paused
+            ? { label: "Resume", onClick: () => hold(false) }
+            : { label: "Pause", onClick: () => hold(true) },
+          ...(onRevoke && live.length === 1
+            ? [
+                {
+                  label: "Revoke",
+                  destructive: true,
+                  onClick: () => onRevoke(live[0].deviceId),
+                },
+              ]
+            : []),
+        ]}
+      />
+    </span>
+  );
+}

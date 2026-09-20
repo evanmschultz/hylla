@@ -42,7 +42,8 @@ vi.mock("@/modules/theme/customThemes", async (importOriginal) => {
     selectAuthoritativeTheme: vi.fn(),
   };
 });
-vi.mock("@/modules/theme/themeFiles", () => ({
+vi.mock("@/modules/theme/themeFiles", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/modules/theme/themeFiles")>()),
   emitThemeEdit: vi.fn(),
   themeFilePath: vi.fn(),
 }));
@@ -61,6 +62,7 @@ import {
   completeThemeMutationSelection,
   importBackgroundTransaction,
   importCustomThemeTransaction,
+  inferredMimeType,
   reconcileThemeRemovalOutcome,
   refreshAndAdoptThemeAuthority,
   removeBackgroundTransaction,
@@ -270,6 +272,11 @@ describe("file import bounds", () => {
         "theme",
       ),
     ).toThrow("exceeds the 2 MiB");
+  });
+
+  it("reads dropped .hylla-theme and legacy .terax-theme files as JSON", () => {
+    expect(inferredMimeType("mine.hylla-theme")).toBe("application/json");
+    expect(inferredMimeType("old.terax-theme")).toBe("application/json");
   });
 
   it("accepts only one bounded background image per transaction", () => {

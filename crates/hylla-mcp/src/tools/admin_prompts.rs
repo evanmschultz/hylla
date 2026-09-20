@@ -1,11 +1,14 @@
-//! `hylla_admin_prompt_{upsert,get,list,delete}` — construction-stage
-//! orchestrator MCP surface for prompt-template administration.
+//! `hylla_admin_prompt_{upsert,get,list,delete}` — orchestrator MCP surface for
+//! prompt-template administration over the `settings.db` prompt registry.
 //!
-//! Storage behavior lands in the ordered prompt storage leaf. Until then these
-//! handlers advertise their final wire schemas and fail loudly with a typed,
-//! local unsupported error. Orch-only authority is enforced once at the shared
+//! Orch-only authority is enforced once at the shared
 //! [`rmcp::ServerHandler::call_tool`] dispatch boundary, not in these handlers.
+//!
+//! A read miss is a typed refusal rather than an empty success, because INV-101
+//! forbids a fallback body: a caller that read a miss as a blank template would
+//! run the wrong prompt instead of stopping.
 
+use hylla_settings::{DEFAULT_PROFILE, ProfileName};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -13,26 +16,78 @@ use serde::{Deserialize, Serialize};
 
 use crate::HyllaServer;
 
-/// Construction-stage failure returned until prompt persistence is wired.
+/// Why an admin prompt call failed, as the caller must branch on it.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AdminPromptToolError {
     /// The operation is routed and advertised, but its ordered storage leaf has
     /// not supplied behavior yet.
     #[error("admin prompt operation `{operation}` is not supported until prompt storage is wired")]
     Unsupported { operation: &'static str },
+    /// No template is declared under the exact key. Distinct from an unwired
+    /// store, so an absent row never reads as a broken server.
+    #[error("no prompt template declared under ({prompt_group}, {node_type}, {action})")]
+    NotFound {
+        /// Group half of the key the lookup used.
+        prompt_group: String,
+        /// Node type half of the key the lookup used.
+        node_type: String,
+        /// Action half of the key the lookup used.
+        action: String,
+    },
+    /// The caller's group name is not a usable [`ProfileName`].
+    #[error(transparent)]
+    InvalidGroup(#[from] hylla_settings::ProfileNameError),
+    /// No `settings.db` is wired, or it refused the operation.
+    #[error(transparent)]
+    Settings(#[from] crate::tools::settings::SettingsModelToolError),
+}
+
+impl From<hylla_settings::SettingsError> for AdminPromptToolError {
+    fn from(err: hylla_settings::SettingsError) -> Self {
+        Self::Settings(err.into())
+    }
 }
 
 impl From<AdminPromptToolError> for rmcp::ErrorData {
     fn from(err: AdminPromptToolError) -> Self {
-        let AdminPromptToolError::Unsupported { operation } = err;
-        rmcp::ErrorData::internal_error(
-            AdminPromptToolError::Unsupported { operation }.to_string(),
-            Some(serde_json::json!({
-                "hylla_error": "admin-storage-unsupported",
-                "family": "prompt",
-                "operation": operation,
-            })),
-        )
+        let message = err.to_string();
+        match err {
+            AdminPromptToolError::Unsupported { operation } => rmcp::ErrorData::internal_error(
+                message,
+                Some(serde_json::json!({
+                    "hylla_error": "admin-storage-unsupported",
+                    "family": "prompt",
+                    "operation": operation,
+                })),
+            ),
+            AdminPromptToolError::NotFound {
+                prompt_group,
+                node_type,
+                action,
+            } => rmcp::ErrorData::invalid_params(
+                message,
+                Some(serde_json::json!({
+                    "hylla_error": "prompt-not-found",
+                    "prompt_group": prompt_group,
+                    "node_type": node_type,
+                    "action": action,
+                })),
+            ),
+            AdminPromptToolError::InvalidGroup(_) => rmcp::ErrorData::invalid_params(
+                message,
+                Some(serde_json::json!({ "hylla_error": "invalid-prompt-group" })),
+            ),
+            AdminPromptToolError::Settings(inner) => inner.into(),
+        }
+    }
+}
+
+/// Resolves the caller's optional group onto the stored key; omission selects
+/// the reserved default group rather than spanning groups.
+fn resolve_group(declared: Option<String>) -> Result<ProfileName, AdminPromptToolError> {
+    match declared {
+        Some(raw) => Ok(ProfileName::parse(&raw)?),
+        None => Ok(DEFAULT_PROFILE.clone()),
     }
 }
 
@@ -74,34 +129,142 @@ pub struct AdminPromptListParams {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct AdminPromptOutput {}
 
+/// The exact key a write landed on, echoed back so a caller sees which group
+/// an omitted `prompt_group` resolved to.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AdminPromptKeyOutput {
+    /// Group the write resolved to.
+    pub prompt_group: String,
+    /// Node type half of the key.
+    pub node_type: String,
+    /// Action half of the key.
+    pub action: String,
+}
+
+/// One stored prompt template, as persisted.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AdminPromptGetOutput {
+    /// Group the lookup resolved to.
+    pub prompt_group: String,
+    /// Node type half of the key.
+    pub node_type: String,
+    /// Action half of the key.
+    pub action: String,
+    /// The stored body, unmodified.
+    pub template: String,
+}
+
+/// Outcome of a delete, distinguishing a removed row from an absent one.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AdminPromptDeleteOutput {
+    /// Group the delete resolved to.
+    pub prompt_group: String,
+    /// Node type half of the key.
+    pub node_type: String,
+    /// Action half of the key.
+    pub action: String,
+    /// Whether a row was actually removed.
+    pub deleted: bool,
+}
+
 fn unsupported(operation: &'static str) -> rmcp::ErrorData {
     AdminPromptToolError::Unsupported { operation }.into()
 }
 
+impl HyllaServer {
+    async fn run_admin_prompt_upsert(
+        &self,
+        params: AdminPromptUpsertParams,
+    ) -> Result<AdminPromptKeyOutput, AdminPromptToolError> {
+        let group = resolve_group(params.prompt_group)?;
+        let db = self.settings_db()?;
+        db.prompt_upsert(&group, &params.node_type, &params.action, &params.template)
+            .await?;
+        Ok(AdminPromptKeyOutput {
+            prompt_group: group.as_str().to_string(),
+            node_type: params.node_type,
+            action: params.action,
+        })
+    }
+
+    /// Reads the body verbatim; a miss is the typed refusal INV-101 requires.
+    async fn run_admin_prompt_get(
+        &self,
+        params: AdminPromptKeyParams,
+    ) -> Result<AdminPromptGetOutput, AdminPromptToolError> {
+        let group = resolve_group(params.prompt_group)?;
+        let db = self.settings_db()?;
+        match db
+            .prompt_get(&group, &params.node_type, &params.action)
+            .await
+        {
+            Ok(row) => Ok(AdminPromptGetOutput {
+                prompt_group: row.prompt_group.as_str().to_string(),
+                node_type: row.node_type,
+                action: row.action,
+                template: row.template,
+            }),
+            Err(hylla_settings::SettingsError::PromptNotFound {
+                prompt_group,
+                node_type,
+                action,
+            }) => Err(AdminPromptToolError::NotFound {
+                prompt_group: prompt_group.as_str().to_string(),
+                node_type,
+                action,
+            }),
+            Err(other) => Err(other.into()),
+        }
+    }
+
+    async fn run_admin_prompt_delete(
+        &self,
+        params: AdminPromptKeyParams,
+    ) -> Result<AdminPromptDeleteOutput, AdminPromptToolError> {
+        let group = resolve_group(params.prompt_group)?;
+        let db = self.settings_db()?;
+        let deleted = db
+            .prompt_delete(&group, &params.node_type, &params.action)
+            .await?;
+        Ok(AdminPromptDeleteOutput {
+            prompt_group: group.as_str().to_string(),
+            node_type: params.node_type,
+            action: params.action,
+            deleted,
+        })
+    }
+}
+
 #[tool_router(router = admin_prompts_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
-    /// Advertises the prompt upsert contract; persistence lands in HG-PS2.
+    /// Declares or replaces one keyed template.
     #[tool(
         name = "hylla_admin_prompt_upsert",
         description = "Orch-only: declares or replaces one keyed prompt template."
     )]
     async fn hylla_admin_prompt_upsert_tool(
         &self,
-        Parameters(_params): Parameters<AdminPromptUpsertParams>,
-    ) -> Result<Json<AdminPromptOutput>, rmcp::ErrorData> {
-        Err(unsupported("upsert"))
+        Parameters(params): Parameters<AdminPromptUpsertParams>,
+    ) -> Result<Json<AdminPromptKeyOutput>, rmcp::ErrorData> {
+        self.run_admin_prompt_upsert(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
     }
 
-    /// Advertises the exact-key prompt read contract; storage lands in HG-PS2.
+    /// Returns one stored template; an undeclared key is a typed refusal.
     #[tool(
         name = "hylla_admin_prompt_get",
         description = "Orch-only: fetches one prompt template by group, node type, and action."
     )]
     async fn hylla_admin_prompt_get_tool(
         &self,
-        Parameters(_params): Parameters<AdminPromptKeyParams>,
-    ) -> Result<Json<AdminPromptOutput>, rmcp::ErrorData> {
-        Err(unsupported("get"))
+        Parameters(params): Parameters<AdminPromptKeyParams>,
+    ) -> Result<Json<AdminPromptGetOutput>, rmcp::ErrorData> {
+        self.run_admin_prompt_get(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
     }
 
     /// Advertises the prompt listing contract; storage lands in HG-PS2.
@@ -116,15 +279,18 @@ impl HyllaServer {
         Err(unsupported("list"))
     }
 
-    /// Advertises the exact-key prompt delete contract; storage lands in HG-PS2.
+    /// Removes one keyed template, reporting whether a row existed.
     #[tool(
         name = "hylla_admin_prompt_delete",
         description = "Orch-only: deletes one prompt template by group, node type, and action."
     )]
     async fn hylla_admin_prompt_delete_tool(
         &self,
-        Parameters(_params): Parameters<AdminPromptKeyParams>,
-    ) -> Result<Json<AdminPromptOutput>, rmcp::ErrorData> {
-        Err(unsupported("delete"))
+        Parameters(params): Parameters<AdminPromptKeyParams>,
+    ) -> Result<Json<AdminPromptDeleteOutput>, rmcp::ErrorData> {
+        self.run_admin_prompt_delete(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
     }
 }

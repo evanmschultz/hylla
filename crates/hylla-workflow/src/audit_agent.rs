@@ -1440,11 +1440,8 @@ pub enum SpawnAuditError {
 /// the spawner so an in-flight run is tree-killed. The old internal `CancelToken::new()`
 /// mint made the audit spawn uncancellable — the bug this fixes.
 ///
-/// `authority` is EXPLICIT + optional (G14-D / AC2): a standalone audit spawn may
-/// run outside a workflow run, so the caller passes the [`SpawnAuthority`] it holds
-/// (or `None`) — this entry point never INVENTS an artifact. Inside a workflow the
-/// engine folds the run's frozen authority for its own spawns; a direct `spawn_audit`
-/// caller supplies its own.
+/// `authority` is EXPLICIT and mandatory (G14-D): this entry point never INVENTS an
+/// artifact, so the caller hands down the [`SpawnAuthority`] it already holds.
 ///
 /// # Errors
 /// [`SpawnAuditError::CancelledBeforeSpawn`] if cancelled pre-dispatch;
@@ -1452,7 +1449,7 @@ pub enum SpawnAuditError {
 pub async fn spawn_audit<S: AgentSpawner>(
     spawner: &S,
     run_id: impl Into<String>,
-    authority: Option<SpawnAuthority>,
+    authority: SpawnAuthority,
     branch: impl Into<String>,
     snapshot: i64,
     input: Value,
@@ -2648,7 +2645,7 @@ mod tests {
         spawn_audit(
             &spy,
             "run-9",
-            Some(authority.clone()),
+            authority.clone(),
             "main",
             42,
             json!({"runs": []}),
@@ -2662,32 +2659,7 @@ mod tests {
         assert_eq!(req.branch, "main");
         assert_eq!(req.snapshot, 42);
         // AC2: the caller's EXPLICIT authority rides through verbatim (not invented).
-        assert_eq!(req.authority.as_ref(), Some(&authority));
-    }
-
-    /// AC2: a standalone audit spawn with NO workflow context passes `None`
-    /// explicitly — the entry point never fabricates an artifact identity.
-    #[tokio::test]
-    async fn spawn_audit_allows_absent_authority() {
-        let spy = SpyingSpawner {
-            seen: std::sync::Mutex::new(None),
-        };
-        spawn_audit(
-            &spy,
-            "run-s",
-            None,
-            "main",
-            7,
-            json!({}),
-            &CancelToken::new(),
-        )
-        .await
-        .expect("spawn");
-        let req = spy.seen.lock().expect("lock").clone().expect("recorded");
-        assert_eq!(
-            req.authority, None,
-            "absent authority stays None (not invented)"
-        );
+        assert_eq!(req.authority, authority);
     }
 
     /// AC3: cancelling the caller-owned token BEFORE dispatch structurally prevents
@@ -2700,7 +2672,11 @@ mod tests {
         };
         let cancel = CancelToken::new();
         cancel.cancel();
-        let res = spawn_audit(&spy, "run-c", None, "main", 7, json!({}), &cancel).await;
+        let authority = SpawnAuthority {
+            workflow_id: "wf-c".into(),
+            artifact_id: "github.com/acme/cancelled".into(),
+        };
+        let res = spawn_audit(&spy, "run-c", authority, "main", 7, json!({}), &cancel).await;
         assert!(matches!(res, Err(SpawnAuditError::CancelledBeforeSpawn)));
         assert!(
             spy.seen.lock().expect("lock").is_none(),

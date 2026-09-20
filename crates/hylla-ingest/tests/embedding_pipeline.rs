@@ -322,18 +322,22 @@ async fn split_fallback_defers_after_clean_reconcile_without_candidate_artifact_
 }
 
 /// A provider that accepts and never answers must STOP the ingest with the
-/// typed timeout, landing nothing. The inner client is untimed, so the hatch's
-/// deadline is the only bound; the outer bound makes its absence a red test
-/// instead of a hung suite.
+/// typed timeout, landing nothing. The inner client's own bound sits past the
+/// outer bound, so the hatch's deadline is the only one that can fire inside
+/// it; the outer bound makes its absence a red test instead of a hung suite.
 #[tokio::test]
 async fn hung_provider_times_out_and_aborts_ingest_with_typed_timeout() {
     let dimension = NonZeroU32::new(DIMENSION).expect("non-zero dimension");
     let storage = store(Some(dimension)).await;
     let (blobs, _blob_dir) = blob_store();
     let silent = hylla_test_support::fixture_server::spawn_silent_server();
+    let inner_bound = Duration::from_secs(600);
     let runtime = ContentEmbeddingRuntime::new(
         BoundedEmbedder::from_double_for_tests(
-            Arc::new(OpenAiCompat::new(silent, MODEL)),
+            Arc::new(
+                OpenAiCompat::new(silent, MODEL, None, inner_bound, inner_bound)
+                    .expect("client builds"),
+            ),
             Duration::from_millis(200),
         ),
         GuardConfig {

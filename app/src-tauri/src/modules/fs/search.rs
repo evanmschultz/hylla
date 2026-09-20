@@ -3,6 +3,10 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use serde::Serialize;
 
+use std::path::Path;
+use std::sync::Arc;
+
+use super::protected::{ProtectedSet, WalkGuard};
 use super::to_canon;
 use crate::modules::workspace::{resolve_path, WorkspaceEnv};
 
@@ -22,6 +26,21 @@ pub struct SearchResult {
     pub hits: Vec<SearchHit>,
     /// True if the scan stopped early (entry budget or hit cap reached).
     pub truncated: bool,
+    /// Declared privacy-guarded folders the walk did not enter.
+    pub skipped_protected: Vec<String>,
+}
+
+// Shared by every walk here: heavy-dir pruning plus the protected guard.
+fn admit(dent: &ignore::DirEntry, guard: &WalkGuard) -> bool {
+    if dent.depth() == 0 {
+        return true;
+    }
+    if let Some(name) = dent.file_name().to_str() {
+        if PRUNE_DIRS.contains(&name) {
+            return false;
+        }
+    }
+    guard.admits(dent.path())
 }
 
 /// Hard cap on entries the walker is allowed to visit before bailing. Protects
@@ -57,6 +76,7 @@ pub fn fs_search(
         return Ok(SearchResult {
             hits: Vec::new(),
             truncated: false,
+            skipped_protected: Vec::new(),
         });
     }
     let cap = limit.unwrap_or(200).min(1000);
@@ -66,12 +86,35 @@ pub fn fs_search(
     if !root_path.is_dir() {
         return Err(format!("not a directory: {root}"));
     }
+    let protected = super::protected::current()?;
+    Ok(search_in(
+        &root_path,
+        &root,
+        &workspace,
+        q,
+        cap,
+        show_hidden,
+        protected,
+    ))
+}
 
+/// [`fs_search`] over a resolved, existing root.
+pub fn search_in(
+    root_path: &Path,
+    root_display: &str,
+    workspace: &WorkspaceEnv,
+    q: &str,
+    cap: usize,
+    show_hidden: bool,
+    protected: Arc<ProtectedSet>,
+) -> SearchResult {
     let mut cands: Vec<SearchHit> = Vec::new();
     let mut scanned: usize = 0;
     let mut truncated = false;
 
-    let walker = WalkBuilder::new(&root_path)
+    let guard = WalkGuard::new(protected, root_path);
+    let filter = guard.clone();
+    let walker = WalkBuilder::new(root_path)
         .hidden(!show_hidden)
         .git_ignore(true)
         .git_global(true)
@@ -79,17 +122,7 @@ pub fn fs_search(
         .ignore(true)
         .parents(true)
         .follow_links(false)
-        .filter_entry(|dent| {
-            // Prune known-heavy dirs even when no .gitignore is present (e.g.
-            // searching from $HOME).
-            if dent.depth() == 0 {
-                return true;
-            }
-            match dent.file_name().to_str() {
-                Some(name) => !PRUNE_DIRS.contains(&name),
-                None => true,
-            }
-        })
+        .filter_entry(move |dent| admit(dent, &filter))
         .build();
 
     for dent in walker.flatten() {
@@ -102,7 +135,7 @@ pub fn fs_search(
         if path == root_path {
             continue;
         }
-        let rel = match path.strip_prefix(&root_path) {
+        let rel = match path.strip_prefix(root_path) {
             Ok(r) => to_canon(r),
             Err(_) => continue,
         };
@@ -112,7 +145,7 @@ pub fn fs_search(
             .unwrap_or_default();
         let is_dir = dent.file_type().map(|t| t.is_dir()).unwrap_or(false);
         cands.push(SearchHit {
-            path: display_path(path, &root_path, &root, &workspace),
+            path: display_path(path, root_path, root_display, workspace),
             rel,
             name,
             is_dir,
@@ -120,7 +153,11 @@ pub fn fs_search(
     }
 
     let hits = rank_fuzzy(cands, q, cap);
-    Ok(SearchResult { hits, truncated })
+    SearchResult {
+        hits,
+        truncated,
+        skipped_protected: guard.skipped(),
+    }
 }
 
 /// Fuzzy-rank candidates against the query (path-aware, smart-case), keeping
@@ -151,6 +188,7 @@ fn rank_fuzzy(cands: Vec<SearchHit>, query: &str, cap: usize) -> Vec<SearchHit> 
 pub struct ListFilesResult {
     pub files: Vec<String>,
     pub truncated: bool,
+    pub skipped_protected: Vec<String>,
 }
 
 #[tauri::command]
@@ -174,8 +212,27 @@ pub fn fs_list_files(
     if !root_path.is_dir() {
         return Err(format!("not a directory: {root}"));
     }
+    let protected = super::protected::current()?;
+    Ok(list_files_in(
+        &root_path,
+        cap,
+        depth,
+        show_hidden,
+        protected,
+    ))
+}
 
-    let walker = WalkBuilder::new(&root_path)
+/// [`fs_list_files`] over a resolved, existing root with clamped bounds.
+pub fn list_files_in(
+    root_path: &Path,
+    cap: usize,
+    depth: usize,
+    show_hidden: bool,
+    protected: Arc<ProtectedSet>,
+) -> ListFilesResult {
+    let guard = WalkGuard::new(protected, root_path);
+    let filter = guard.clone();
+    let walker = WalkBuilder::new(root_path)
         .hidden(!show_hidden)
         .git_ignore(true)
         .git_global(true)
@@ -184,15 +241,7 @@ pub fn fs_list_files(
         .parents(true)
         .follow_links(false)
         .max_depth(Some(depth))
-        .filter_entry(|dent| {
-            if dent.depth() == 0 {
-                return true;
-            }
-            match dent.file_name().to_str() {
-                Some(name) => !PRUNE_DIRS.contains(&name),
-                None => true,
-            }
-        })
+        .filter_entry(move |dent| admit(dent, &filter))
         .build();
 
     let mut files: Vec<String> = Vec::with_capacity(cap.min(256));
@@ -210,7 +259,7 @@ pub fn fs_list_files(
             continue;
         }
         let path = dent.path();
-        let rel = match path.strip_prefix(&root_path) {
+        let rel = match path.strip_prefix(root_path) {
             Ok(r) => to_canon(r),
             Err(_) => continue,
         };
@@ -225,7 +274,11 @@ pub fn fs_list_files(
     }
 
     files.sort_by_key(|a| a.to_lowercase());
-    Ok(ListFilesResult { files, truncated })
+    ListFilesResult {
+        files,
+        truncated,
+        skipped_protected: guard.skipped(),
+    }
 }
 
 fn display_path(

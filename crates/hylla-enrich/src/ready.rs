@@ -179,6 +179,53 @@ mod tests {
         assert!(batch.units.is_empty());
     }
 
+    /// Levels never schedule: a deep unit whose own deps are all satisfied is
+    /// offered in the same frontier as a level-0 unit, while an unrelated
+    /// lower-level unit is still pending. A "lowest unfinished level first"
+    /// gate would withhold the deep unit and fail here.
+    #[test]
+    fn ready_offers_high_level_while_unrelated_low_level_pending() {
+        let deep: Vec<NodeId> = (0..=15).map(|i| id(&format!("deep{i}"))).collect();
+        let fresh = id("fresh");
+        let slow_leaf = id("slow_leaf");
+        let slow_parent = id("slow_parent");
+
+        let mut nodes: Vec<NodeCore> = deep.iter().cloned().map(node).collect();
+        nodes.extend([
+            node(fresh.clone()),
+            node(slow_leaf.clone()),
+            node(slow_parent.clone()),
+        ]);
+        let mut deps: Vec<(NodeId, NodeId)> = deep
+            .windows(2)
+            .map(|w| (w[1].clone(), w[0].clone()))
+            .collect();
+        deps.push((slow_parent.clone(), slow_leaf.clone()));
+        let plan = EnrichmentPlan::from_graph(&nodes, &deps).unwrap();
+        assert_eq!(plan.level_of(&deep[15]), Some(15));
+        assert_eq!(plan.level_of(&slow_parent), Some(1));
+
+        let mut state = EnrichState::new();
+        for done in &deep[..15] {
+            state.mark_satisfied(done.clone());
+        }
+
+        let batch = plan.ready(&state);
+        let mut offered: Vec<(NodeId, u32)> = batch
+            .units
+            .iter()
+            .flat_map(|u| u.node_ids.iter().map(move |n| (n.clone(), u.level)))
+            .collect();
+        offered.sort();
+        let mut expected = vec![(deep[15].clone(), 15), (fresh, 0), (slow_leaf, 0)];
+        expected.sort();
+        assert_eq!(offered, expected);
+        assert!(
+            !offered.iter().any(|(n, _)| n == &slow_parent),
+            "unrelated level-1 unit stays pending on its own dep"
+        );
+    }
+
     #[test]
     fn scc_unit_dispatches_as_one_batch_member() {
         let a = id("a");
@@ -247,6 +294,7 @@ mod durable_completion_survives_restart {
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::committed(PIN).unwrap()),
         }
     }
@@ -262,6 +310,7 @@ mod durable_completion_survives_restart {
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::committed(PIN).unwrap()),
         }
     }

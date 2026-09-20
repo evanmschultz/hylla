@@ -31,6 +31,10 @@ export class FakeNativeLink {
   };
   /** Set to make the next `link_pair` reject with this message. */
   refusePair: string | null = null;
+  /** Set to make `link_status` reject, as unreadable stored pairing state does. */
+  refuseStatus: string | null = null;
+  /** Set to make `link_forget` reject, as an unreachable keystore does. */
+  refuseForget: string | null = null;
   /** Set to make the next `link_open` reject with this message. */
   refuseOpen: string | null = null;
   /** Runs on every `link_send`, after it is recorded. */
@@ -82,6 +86,7 @@ export class FakeNativeLink {
         this.channel = null;
         return null;
       case "link_status":
+        if (this.refuseStatus !== null) throw this.refuseStatus;
         return this.paired;
       case "link_pair": {
         this.pairs.push(args);
@@ -94,6 +99,7 @@ export class FakeNativeLink {
         return this.paired;
       }
       case "link_forget":
+        if (this.refuseForget !== null) throw this.refuseForget;
         this.channel = null;
         this.paired = null;
         return null;

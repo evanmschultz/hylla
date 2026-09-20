@@ -112,6 +112,22 @@ fn entry(service: &str, account: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(service, account).map_err(|e| e.to_string())
 }
 
+/// `None` means "no such item"; every other failure is an `Err`, so a locked
+/// or broken keychain never reads as "no key saved".
+#[cfg(not(target_os = "linux"))]
+fn stored_password(result: Result<String, keyring::Error>) -> Result<Option<String>, String> {
+    match result {
+        Ok(v) => Ok(Some(v)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_password(service: &str, account: &str) -> Result<Option<String>, String> {
+    stored_password(entry(service, account)?.get_password())
+}
+
 #[tauri::command]
 pub async fn secrets_get(
     app: AppHandle,
@@ -128,12 +144,7 @@ pub async fn secrets_get(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (app, state);
-        let e = entry(&service, &account)?;
-        match e.get_password() {
-            Ok(v) => Ok(Some(v)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(err) => Err(err.to_string()),
-        }
+        read_password(&service, &account)
     }
 }
 
@@ -298,13 +309,27 @@ pub async fn secrets_get_all(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (app, state);
-        Ok(accounts
-            .into_iter()
-            .map(|a| {
-                keyring::Entry::new(&service, &a)
-                    .ok()
-                    .and_then(|e| e.get_password().ok())
-            })
-            .collect())
+        accounts
+            .iter()
+            .map(|a| read_password(&service, a))
+            .collect()
+    }
+}
+
+#[cfg(all(test, not(target_os = "linux")))]
+mod keychain_tests {
+    use super::*;
+
+    #[test]
+    fn stored_password_reads_no_entry_as_absent() {
+        assert_eq!(stored_password(Err(keyring::Error::NoEntry)), Ok(None));
+        assert_eq!(stored_password(Ok("k".into())), Ok(Some("k".into())));
+    }
+
+    #[test]
+    fn stored_password_surfaces_every_other_failure() {
+        let failure = keyring::Error::NoStorageAccess("keychain locked".into());
+        let err = stored_password(Err(failure)).expect_err("a failure is not absence");
+        assert!(err.contains("keychain locked"), "{err}");
     }
 }

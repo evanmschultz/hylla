@@ -77,6 +77,9 @@ pub enum ApiAuthMode {
     /// Reads a key from the env var named by
     /// [`HarnessProfile::api_key_env_var`] (omp/OpenRouter).
     ApiKey,
+    /// No credential at all — a local endpoint (Ollama and kin) the user
+    /// declared as needing none.
+    None,
 }
 
 impl ApiAuthMode {
@@ -85,6 +88,7 @@ impl ApiAuthMode {
         match self {
             ApiAuthMode::Subscription => "subscription",
             ApiAuthMode::ApiKey => "api_key",
+            ApiAuthMode::None => "none",
         }
     }
 
@@ -93,6 +97,7 @@ impl ApiAuthMode {
         match raw {
             "subscription" => Ok(ApiAuthMode::Subscription),
             "api_key" => Ok(ApiAuthMode::ApiKey),
+            "none" => Ok(ApiAuthMode::None),
             other => Err(SettingsError::CorruptRow(format!(
                 "unknown api_auth_mode: {other:?}"
             ))),
@@ -855,6 +860,27 @@ mod tests {
         assert_eq!(got.timeout_ms, p.timeout_ms);
         assert_eq!(got.api_auth_mode, p.api_auth_mode);
         assert_eq!(got.api_key_env_var, p.api_key_env_var);
+        assert_eq!(got.api_base_url, p.api_base_url);
+    }
+
+    /// A no-auth declaration is legal input, so it must survive a write and a
+    /// read. Refusing it on the way back out would make a local endpoint
+    /// undeclarable.
+    #[tokio::test]
+    async fn no_auth_profile_roundtrips() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut p = sample("ollama", 90_000);
+        p.env.clear();
+        p.api_auth_mode = ApiAuthMode::None;
+        p.api_key_env_var = None;
+
+        db.harness_upsert(&p).await.expect("upsert");
+        let got = db.harness_get("ollama").await.expect("get").expect("some");
+
+        assert_eq!(got.api_auth_mode, ApiAuthMode::None);
+        assert_eq!(got.api_key_env_var, None);
+        assert_eq!(got.argv, p.argv);
+        assert_eq!(got.timeout_ms, p.timeout_ms);
         assert_eq!(got.api_base_url, p.api_base_url);
     }
 

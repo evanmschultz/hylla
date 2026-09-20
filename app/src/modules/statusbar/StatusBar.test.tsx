@@ -1,8 +1,19 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { act, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+const tauri = vi.hoisted(() => ({
+  invoke: vi.fn(async (cmd: string) =>
+    cmd === "remote_connections"
+      ? [{ connection: 3, deviceId: "0b", label: "iphone" }]
+      : false,
+  ),
+  listen: vi.fn(async () => () => {}),
+}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: tauri.listen }));
 
 vi.mock("@/modules/ai", () => ({
   useChatStore: (sel: (s: object) => unknown) =>
@@ -64,6 +75,24 @@ describe("compact status bar", () => {
   it("desktop layout never renders the phone Save button", () => {
     render(<StatusBar {...base} saveDirty onSave={vi.fn()} />);
     expect(screen.queryByRole("button", { name: "Save file" })).toBeNull();
+  });
+
+  // The dot is a privacy indicator, so its presence is the feature. Nothing
+  // else notices if the desktop bar stops mounting it.
+  it("shows the phone-link dot while a phone is on the link", async () => {
+    await act(async () => {
+      render(<StatusBar {...base} />);
+    });
+    expect(screen.getByTestId("phone-link").textContent).toBe(
+      "iphone connected",
+    );
+  });
+
+  it("leaves the dot to the phone's own shell at compact width", async () => {
+    await act(async () => {
+      render(<StatusBar {...base} compact />);
+    });
+    expect(screen.queryByTestId("phone-link")).toBeNull();
   });
 
   it("overflow menu collides inside the viewport", () => {

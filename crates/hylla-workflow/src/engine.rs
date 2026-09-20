@@ -303,10 +303,8 @@ fn fsync_dir(dir: &Path) -> Result<(), EngineError> {
 /// pinned artifact the lagom policy scopes it to (SPEC INV-201 authority +
 /// INV-213 audit linkage). Atomic — an `artifact_id` is only meaningful UNDER
 /// its owning workflow, so both travel as ONE unit rather than as separable
-/// fields a spawner could receive half of.
-/// The whole authority is `Option` on a request only so a STANDALONE audit/fusion
-/// spawn dispatched outside a workflow run can pass `None` explicitly rather than
-/// INVENT an artifact (AC2) — inside a run it is always `Some`.
+/// fields a spawner could receive half of. Every dispatch route — engine step,
+/// standalone audit, fusion sub-agent — supplies one; none may INVENT an artifact.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnAuthority {
     /// Owning workflow definition id.
@@ -320,6 +318,38 @@ pub struct SpawnAuthority {
 /// policy pinning these as fixed tool args, so the agent structurally cannot read
 /// or write another branch/snapshot), the [`SpawnAuthority`] (workflow + artifact
 /// identity the spawner cannot infer, G14-D), plus the resolved upstream `inputs`.
+///
+/// Authority is REQUIRED BY TYPE: a request without one cannot be constructed, so
+/// no spawner can receive an unauthorized request and none needs a runtime refusal
+/// for it.
+///
+/// ```
+/// use hylla_workflow::{AgentSpawnRequest, SpawnAuthority};
+/// let _ = AgentSpawnRequest {
+///     run_id: "r".into(),
+///     step_key: "s".into(),
+///     agent_type: "a".into(),
+///     branch: "main".into(),
+///     snapshot: 1,
+///     authority: SpawnAuthority { workflow_id: "w".into(), artifact_id: "a".into() },
+///     prompt: None,
+///     inputs: serde_json::Value::Null,
+/// };
+/// ```
+///
+/// ```compile_fail,E0308
+/// use hylla_workflow::AgentSpawnRequest;
+/// let _ = AgentSpawnRequest {
+///     run_id: "r".into(),
+///     step_key: "s".into(),
+///     agent_type: "a".into(),
+///     branch: "main".into(),
+///     snapshot: 1,
+///     authority: None,
+///     prompt: None,
+///     inputs: serde_json::Value::Null,
+/// };
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentSpawnRequest {
     /// Owning run id.
@@ -333,9 +363,9 @@ pub struct AgentSpawnRequest {
     pub branch: String,
     /// Pinned snapshot — lagom policy bound.
     pub snapshot: i64,
-    /// Workflow + artifact identity (G14-D). `Some` on every engine-created
-    /// request; `None` only for a standalone spawn with no workflow context.
-    pub authority: Option<SpawnAuthority>,
+    /// Workflow + artifact identity (G14-D) — mandatory, so a spawn with no
+    /// workflow context has no way to reach a spawner.
+    pub authority: SpawnAuthority,
     /// The prompt key the step DECLARED. `Some` on every request built from a
     /// definition step; `None` for a spawn no step declares (audit, fusion
     /// sub-agents), which a spawner rendering task text from the key must refuse
@@ -1882,10 +1912,10 @@ async fn run_leaf<S: AgentSpawner + 'static>(
             snapshot: ctx.snapshot,
             // The SAME frozen authority for every spawn of this run (AC4): the
             // definition id + the run's pinned artifact.
-            authority: Some(SpawnAuthority {
+            authority: SpawnAuthority {
                 workflow_id: ctx.workflow_id.clone(),
                 artifact_id: ctx.artifact_id.clone(),
-            }),
+            },
             prompt: Some(prompt.clone()),
             inputs: resolved.clone(),
         };
@@ -2657,8 +2687,7 @@ mod tests {
             assert_eq!(r.branch, "feature/x", "every spawn pins the run branch");
             assert_eq!(r.snapshot, 42, "every spawn pins the run snapshot");
             assert_eq!(
-                r.authority.as_ref(),
-                Some(&want_authority),
+                r.authority, want_authority,
                 "every spawn carries the run's frozen workflow+artifact authority"
             );
         }

@@ -140,6 +140,12 @@ struct Slot {
 
 /// Every remote-terminal fault the watcher sees, or `null` once it clears.
 const REMOTE_FAULT_EVENT: &str = "hylla:remote-terminal-fault";
+/// The whole live connection list, on every join and every leave.
+const REMOTE_CONNECTIONS_EVENT: &str = "hylla:remote-connections";
+/// Every hold that lands, so the indicator in one window is never showing the
+/// opposite of what another window just did. `REMOTE_PAUSED_EVENT` in
+/// `src/lib/remote/phoneLink.ts` is the twin.
+const REMOTE_PAUSED_EVENT: &str = "hylla:remote-paused";
 
 #[derive(Debug)]
 enum HostError {
@@ -304,6 +310,28 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         })
     }
 
+    /// Holds every phone off, or lets them back. Pairing stands either way, so
+    /// this is the desktop's "not now", never an unpairing. A server that is
+    /// off has nothing to hold, and says so.
+    async fn set_paused(&self, paused: bool) -> Result<bool, String> {
+        let slot = self.server.lock().await;
+        let server = slot
+            .server
+            .as_ref()
+            .ok_or("remote terminal is not running, so there is no link to hold")?;
+        server.set_paused(paused);
+        Ok(server.paused())
+    }
+
+    async fn paused(&self) -> bool {
+        self.server
+            .lock()
+            .await
+            .server
+            .as_ref()
+            .is_some_and(remote::RemoteServer::paused)
+    }
+
     /// Unenrolls one phone and ends only its sessions; the desktop key, the
     /// open offer and every other phone stay.
     async fn revoke_device(&self, id: &str) -> Result<PairingView, String> {
@@ -451,6 +479,38 @@ async fn remote_device_revoke(
 #[tauri::command]
 async fn remote_link_rotate(host: State<'_, RemoteHost>) -> Result<PairingView, String> {
     host.rotate().await
+}
+
+/// Who is on the link right now. Enrolment says who MAY connect and never who
+/// IS connected, so the indicator reads this and not the paired list.
+#[tauri::command]
+fn remote_connections() -> Vec<remote::LiveConnection> {
+    remote::live_connections()
+}
+
+/// Holds every paired phone off, or lets them back; answers the state that
+/// actually landed, never the one asked for, and tells every window what did.
+#[tauri::command]
+async fn remote_set_paused<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    host: State<'_, RemoteHost<R>>,
+    paused: bool,
+) -> Result<bool, String> {
+    let landed = host.set_paused(paused).await?;
+    if let Err(e) = app.emit(REMOTE_PAUSED_EVENT, landed) {
+        log::error!("remote terminal: a window was not told the link is held: {e}");
+    }
+    Ok(landed)
+}
+
+/// `_app` pins which runtime's host this reads: a `State` type alone leaves the
+/// command's runtime unconstrained and nothing else here mentions it.
+#[tauri::command]
+async fn remote_paused<R: tauri::Runtime>(
+    _app: tauri::AppHandle<R>,
+    host: State<'_, RemoteHost<R>>,
+) -> Result<bool, String> {
+    Ok(host.paused().await)
 }
 
 /// Beside the settings db, so the operator finds it where the rest of Hylla's
@@ -616,6 +676,14 @@ pub fn run() {
         Ok(desktop) => desktop,
         Err(refusal) => refuse_launch(&refusal.to_string(), SETTINGS_REFUSAL_FILE),
     };
+    match fs::protected::ProtectedSet::from_desktop(
+        &desktop,
+        hylla_config::Layer::from_env(),
+        dirs::home_dir().as_deref(),
+    ) {
+        Ok(set) => fs::protected::install(set),
+        Err(refusal) => refuse_launch(&refusal, SETTINGS_REFUSAL_FILE),
+    }
 
     let cli_dir = parse_launch_dir();
     workspace::init_launch_cwd(cli_dir.as_deref());
@@ -654,6 +722,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |_app| {
+            // productName is the one source: the dev overlay renames the build, a
+            // compiled title would not follow it.
+            if let Some(main) = _app.get_webview_window("main") {
+                main.set_title(&_app.package_info().name)?;
+            }
             // macOS skips parent() for the settings window, so tie its lifecycle
             // to the main window here instead. Other platforms keep parent().
             #[cfg(target_os = "macos")]
@@ -689,6 +762,7 @@ pub fn run() {
                 return Ok(());
             }
             _app.manage(host);
+            announce_connections(_app.handle().clone());
             let handle = _app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let emitter = handle.clone();
@@ -722,126 +796,7 @@ pub fn run() {
         // alongside terax's own managed states. Additive — terax untouched.
         .manage(hylla_state)
         .manage(desktop)
-        .invoke_handler(tauri::generate_handler![
-            pty::pty_open,
-            pty::pty_write,
-            pty::pty_resize,
-            pty::pty_close,
-            pty::pty_close_all,
-            pty::pty_has_foreground_process,
-            pty::pty_has_foreground_job,
-            pty::pty_shell_name,
-            pty::pty_list_shells,
-            fs::tree::list_subdirs,
-            fs::tree::fs_read_dir,
-            fs::file::fs_read_file,
-            fs::file::fs_write_file,
-            fs::file::fs_stat,
-            fs::file::fs_canonicalize,
-            fs::mutate::fs_create_file,
-            fs::mutate::fs_create_dir,
-            fs::mutate::fs_rename,
-            fs::mutate::fs_delete,
-            fs::mutate::fs_copy,
-            fs::watch::fs_watch_add,
-            fs::watch::fs_watch_remove,
-            theme::theme_authority_snapshot,
-            theme::theme_authority_mutate,
-            lsp::lsp_detect,
-            lsp::lsp_host_pid,
-            lsp::lsp_resolve_root,
-            lsp::lsp_spawn,
-            lsp::lsp_send,
-            lsp::lsp_kill,
-            fs::search::fs_search,
-            fs::search::fs_list_files,
-            fs::grep::fs_grep,
-            fs::grep::fs_grep_interactive,
-            fs::grep::fs_glob,
-            git::commands::git_resolve_repo,
-            git::commands::git_panel_snapshot,
-            git::commands::git_status,
-            git::commands::git_diff,
-            git::commands::git_diff_content,
-            git::commands::git_stage,
-            git::commands::git_unstage,
-            git::commands::git_discard,
-            git::commands::git_commit,
-            git::commands::git_fetch,
-            git::commands::git_pull_ff_only,
-            git::commands::git_push,
-            git::commands::git_log,
-            git::commands::git_show_commit,
-            git::commands::git_commit_files,
-            git::commands::git_commit_file_diff,
-            git::commands::git_remote_url,
-            git::commands::git_list_branches,
-            git::commands::git_checkout_branch,
-            shell::shell_run_command,
-            shell::shell_session_open,
-            shell::shell_session_run,
-            shell::shell_session_close,
-            shell::shell_bg_spawn,
-            shell::shell_bg_logs,
-            shell::shell_bg_kill,
-            shell::shell_bg_list,
-            workspace::wsl_list_distros,
-            workspace::wsl_default_distro,
-            workspace::wsl_home,
-            workspace::workspace_authorize,
-            workspace::workspace_current_dir,
-            get_launch_dir,
-            open_settings_window,
-            remote_pairing_show,
-            remote_device_revoke,
-            remote_link_rotate,
-            agent::agent_enable_hooks,
-            agent::agent_hooks_status,
-            secrets::secrets_get,
-            secrets::secrets_set,
-            secrets::secrets_delete,
-            secrets::secrets_get_all,
-            net::lm_ping,
-            net::ai_http_request,
-            net::ai_http_stream,
-            history::history_suggest,
-            history::history_commands,
-            history::history_record,
-            history::history_list,
-            hylla::hylla_list_artifacts,
-            hylla::hylla_graph_view,
-            hylla::hylla_search,
-            hylla::hylla_node_detail,
-            hylla::hylla_graph_stats,
-            hylla::hylla_graph_head,
-            hylla::hylla_ingest_start,
-            hylla::hylla_enrichment_coverage,
-            hylla::hylla_card_answer,
-            trust::hylla_trust_check,
-            trust::hylla_trust_set,
-            trust::hylla_trust_list,
-            settings_cmds::hylla_harness_list,
-            settings_cmds::hylla_harness_upsert,
-            settings_cmds::hylla_harness_delete,
-            settings_cmds::hylla_prompt_list,
-            settings_cmds::hylla_prompt_upsert,
-            settings_cmds::hylla_prompt_get,
-            settings_cmds::hylla_prompt_delete,
-            settings_groups::hylla_group_create,
-            settings_groups::hylla_group_get,
-            settings_groups::hylla_group_list,
-            settings_groups::hylla_group_delete,
-            settings_cmds::hylla_model_settings_list,
-            settings_cmds::hylla_model_settings_upsert,
-            settings_cmds::hylla_model_settings_delete,
-            settings_cmds::hylla_workflow_events,
-            settings_cmds::hylla_kanban_board,
-            settings_cmds::hylla_workflow_upsert,
-            settings_cmds::hylla_workflow_list,
-            settings_cmds::hylla_workflow_get,
-            settings_cmds::hylla_routes_set,
-            settings_cmds::hylla_routes_list,
-        ])
+        .invoke_handler(hylla_invoke_handler())
         .build(app_context())
         // Plugin initialisation reads per-user state files; its failure is the
         // operator's to fix, so it gets the same refusal as ours.
@@ -866,6 +821,148 @@ pub fn run() {
                 _ => {}
             }
         });
+}
+
+/// Points presence at this app's windows. Named for the same reason the
+/// handler above is: nothing fails to compile when a surface is wired to no
+/// emitter, so a test drives THIS wiring.
+fn announce_connections<R: tauri::Runtime>(emitter: tauri::AppHandle<R>) {
+    remote::on_connections_change(Box::new(move |live| {
+        if let Err(e) = emitter.emit(REMOTE_CONNECTIONS_EVENT, live.to_vec()) {
+            log::error!("remote terminal: the pairing panel was not told who is on: {e}");
+        }
+    }));
+}
+
+/// The command surface the shipped app registers, in one named place rather
+/// than inline in the builder. `Wry` and not a runtime parameter: commands
+/// inherited from terax take a concrete `AppHandle`, which pins the whole list
+/// to the real runtime and is why no mock-runtime test can drive it.
+fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static
+{
+    tauri::generate_handler![
+        pty::pty_open,
+        pty::pty_write,
+        pty::pty_resize,
+        pty::pty_close,
+        pty::pty_close_all,
+        pty::pty_has_foreground_process,
+        pty::pty_has_foreground_job,
+        pty::pty_shell_name,
+        pty::pty_list_shells,
+        fs::tree::list_subdirs,
+        fs::tree::fs_read_dir,
+        fs::file::fs_read_file,
+        fs::file::fs_write_file,
+        fs::file::fs_stat,
+        fs::file::fs_canonicalize,
+        fs::mutate::fs_create_file,
+        fs::mutate::fs_create_dir,
+        fs::mutate::fs_rename,
+        fs::mutate::fs_delete,
+        fs::mutate::fs_copy,
+        fs::watch::fs_watch_add,
+        fs::watch::fs_watch_remove,
+        theme::theme_authority_snapshot,
+        theme::theme_authority_mutate,
+        lsp::lsp_detect,
+        lsp::lsp_host_pid,
+        lsp::lsp_resolve_root,
+        lsp::lsp_spawn,
+        lsp::lsp_send,
+        lsp::lsp_kill,
+        fs::search::fs_search,
+        fs::search::fs_list_files,
+        fs::grep::fs_grep,
+        fs::grep::fs_grep_interactive,
+        fs::grep::fs_glob,
+        git::commands::git_resolve_repo,
+        git::commands::git_panel_snapshot,
+        git::commands::git_status,
+        git::commands::git_diff,
+        git::commands::git_diff_content,
+        git::commands::git_stage,
+        git::commands::git_unstage,
+        git::commands::git_discard,
+        git::commands::git_commit,
+        git::commands::git_fetch,
+        git::commands::git_pull_ff_only,
+        git::commands::git_push,
+        git::commands::git_log,
+        git::commands::git_show_commit,
+        git::commands::git_commit_files,
+        git::commands::git_commit_file_diff,
+        git::commands::git_remote_url,
+        git::commands::git_list_branches,
+        git::commands::git_checkout_branch,
+        shell::shell_run_command,
+        shell::shell_session_open,
+        shell::shell_session_run,
+        shell::shell_session_close,
+        shell::shell_bg_spawn,
+        shell::shell_bg_logs,
+        shell::shell_bg_kill,
+        shell::shell_bg_list,
+        workspace::wsl_list_distros,
+        workspace::wsl_default_distro,
+        workspace::wsl_home,
+        workspace::workspace_authorize,
+        workspace::workspace_current_dir,
+        get_launch_dir,
+        open_settings_window,
+        remote_pairing_show,
+        remote_device_revoke,
+        remote_link_rotate,
+        remote_connections,
+        remote_set_paused,
+        remote_paused,
+        agent::agent_enable_hooks,
+        agent::agent_hooks_status,
+        secrets::secrets_get,
+        secrets::secrets_set,
+        secrets::secrets_delete,
+        secrets::secrets_get_all,
+        net::lm_ping,
+        net::ai_http_request,
+        net::ai_http_stream,
+        history::history_suggest,
+        history::history_commands,
+        history::history_record,
+        history::history_list,
+        hylla::hylla_list_artifacts,
+        hylla::hylla_graph_view,
+        hylla::hylla_search,
+        hylla::hylla_node_detail,
+        hylla::hylla_graph_stats,
+        hylla::hylla_graph_head,
+        hylla::hylla_ingest_start,
+        hylla::hylla_enrichment_coverage,
+        hylla::hylla_card_answer,
+        trust::hylla_trust_check,
+        trust::hylla_trust_set,
+        trust::hylla_trust_list,
+        settings_cmds::hylla_harness_list,
+        settings_cmds::hylla_harness_upsert,
+        settings_cmds::hylla_harness_delete,
+        settings_cmds::hylla_prompt_list,
+        settings_cmds::hylla_prompt_upsert,
+        settings_cmds::hylla_prompt_get,
+        settings_cmds::hylla_prompt_delete,
+        settings_groups::hylla_group_create,
+        settings_groups::hylla_group_get,
+        settings_groups::hylla_group_list,
+        settings_groups::hylla_group_delete,
+        settings_cmds::hylla_model_settings_list,
+        settings_cmds::hylla_model_settings_upsert,
+        settings_cmds::hylla_model_settings_delete,
+        settings_cmds::hylla_workflow_events,
+        settings_cmds::hylla_kanban_board,
+        settings_cmds::hylla_workflow_upsert,
+        settings_cmds::hylla_workflow_list,
+        settings_cmds::hylla_workflow_get,
+        settings_cmds::hylla_routes_set,
+        settings_cmds::hylla_routes_list,
+    ]
 }
 
 #[cfg(test)]
@@ -902,6 +999,9 @@ mod remote_host_tests {
                 ("HYLLA_REMOTE_TERMINAL__OSC_SELECTORS", "0,2,8"),
                 ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
                 ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
+                ("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", "400"),
+                ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
+                ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
                 ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
                 ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
                 ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
@@ -998,6 +1098,12 @@ mod remote_host_tests {
 
     fn cut(frame: &Result<Vec<u8>, remote::testing::Ended>) -> bool {
         matches!(frame, Err((4000, reason)) if reason == "rejected")
+    }
+
+    /// A pause leaves the phone enrolled, so it must never read as the 4000
+    /// every unenrolled and unadmitted connection gets.
+    fn cut_as_paused(frame: &Result<Vec<u8>, remote::testing::Ended>) -> bool {
+        matches!(frame, Err((4006, reason)) if reason == "desktop_paused")
     }
 
     const LINK_FILE: &str = "remote-link.json";
@@ -1468,6 +1574,214 @@ mod remote_host_tests {
             (Ok(()), true, Auth::Admitted),
         );
     }
+
+    /// The desktop half of the indicator's Pause: the phone stays paired and
+    /// comes straight back, so this is never a revocation wearing another name.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pausing_cuts_the_live_phone_and_refuses_a_new_one_until_it_resumes() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let host = host(dir.path(), "3600");
+        host.start().await.expect("the server starts");
+        let view = host.view().await.expect("a pairing view");
+        let at = addr(&host).await;
+        let key = StaticKeypair::generate().expect("a phone key");
+        let (phone, admitted) =
+            verdict(Phone::try_pair(&parsed(&view), key.clone(), "/ws").await).await;
+        let mut phone = phone.expect("an admitted phone");
+
+        let held = host.set_paused(true).await;
+        let cut_frame = next_frame(&mut phone).await;
+        let while_paused = resume(at, parsed(&view).desktop_key(), &key).await;
+        let released = host.set_paused(false).await;
+        let after = resume(at, parsed(&view).desktop_key(), &key).await;
+
+        assert_eq!(
+            (
+                admitted,
+                held,
+                cut_as_paused(&cut_frame),
+                while_paused,
+                released,
+                after,
+            ),
+            (
+                Auth::Admitted,
+                Ok(true),
+                true,
+                Auth::Refused,
+                Ok(false),
+                Auth::Admitted,
+            ),
+            "cut {cut_frame:?}"
+        );
+    }
+
+    /// Enrolment says who MAY connect; only this says who IS connected. Driven
+    /// through Tauri's own IPC and the registered event, because the panel
+    /// reads both and neither is exercised by calling the function directly.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn remote_connections_answers_the_live_phone_over_ipc_and_on_its_event() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let host = host(dir.path(), "3600");
+        host.start().await.expect("the server starts");
+        let view = host.view().await.expect("a pairing view");
+
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![remote_connections])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("the mock app builds");
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("the main window");
+        let ask = || {
+            let response = tauri::test::get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: "remote_connections".to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: ORIGIN.parse().expect("the app origin"),
+                    body: tauri::ipc::InvokeBody::Json(serde_json::json!({})),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            );
+            response
+                .expect("remote_connections answers")
+                .deserialize::<serde_json::Value>()
+                .expect("a json list")
+        };
+
+        let announced: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>> =
+            std::sync::Arc::default();
+        announce_connections(app.handle().clone());
+        let heard = announced.clone();
+        // The literal name, not the constant: the listener in
+        // `src/lib/remote/phoneLink.ts` asserts the same string on its side,
+        // and renaming one end silences the other with nothing to notice.
+        tauri::Listener::listen(app.handle(), "hylla:remote-connections", move |event| {
+            heard
+                .lock()
+                .expect("the recorder")
+                .push(serde_json::from_str(event.payload()).expect("a json payload"));
+        });
+
+        let before = ask();
+        let phone = Phone::try_pair(
+            &parsed(&view),
+            StaticKeypair::generate().expect("a phone key"),
+            "/rpc",
+        )
+        .await
+        .expect("the phone is admitted on /rpc");
+        // Bounded, so a list that never changes fails with what it held rather
+        // than spinning until the runner gives up.
+        let settles = async |want_rows: bool| {
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let now = ask();
+                if now.as_array().is_some_and(|r| r.is_empty() != want_rows)
+                    || std::time::Instant::now() >= until
+                {
+                    return now;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let during = settles(true).await;
+        drop(phone);
+        let after = settles(false).await;
+
+        let row = during.get(0).cloned().unwrap_or(serde_json::Value::Null);
+        let last = announced.lock().expect("the recorder").last().cloned();
+        assert_eq!(
+            (
+                before,
+                row["deviceId"].as_str().is_some_and(|id| !id.is_empty()),
+                row["connection"].as_u64().is_some(),
+                row.get("label").is_some(),
+                after,
+                last,
+            ),
+            (
+                serde_json::json!([]),
+                true,
+                true,
+                true,
+                serde_json::json!([]),
+                Some(serde_json::json!([])),
+            ),
+            "{during}"
+        );
+    }
+
+    /// The desktop shows this indicator in more than one window, so a pause is
+    /// only honest if it is announced. Driven over the SHIPPED handler and read
+    /// off the literal event name the phone-side listener uses.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn holding_the_link_answers_what_landed_and_announces_it_to_every_window() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let host = host(dir.path(), "3600");
+        host.start().await.expect("the server starts");
+
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![remote_set_paused, remote_paused])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("the mock app builds");
+        app.manage(host);
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("the main window");
+        let call = |cmd: &str, body: serde_json::Value| {
+            tauri::test::get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: cmd.to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: ORIGIN.parse().expect("the app origin"),
+                    body: tauri::ipc::InvokeBody::Json(body),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+            .unwrap_or_else(|e| panic!("{cmd} answers: {e}"))
+            .deserialize::<serde_json::Value>()
+            .expect("a json answer")
+        };
+
+        let announced: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>> =
+            std::sync::Arc::default();
+        let heard = announced.clone();
+        tauri::Listener::listen(app.handle(), "hylla:remote-paused", move |event| {
+            heard
+                .lock()
+                .expect("the recorder")
+                .push(serde_json::from_str(event.payload()).expect("a json payload"));
+        });
+
+        let before = call("remote_paused", serde_json::json!({}));
+        let held = call("remote_set_paused", serde_json::json!({ "paused": true }));
+        let while_held = call("remote_paused", serde_json::json!({}));
+        let released = call("remote_set_paused", serde_json::json!({ "paused": false }));
+
+        assert_eq!(
+            (
+                before,
+                held,
+                while_held,
+                released,
+                announced.lock().expect("the recorder").clone(),
+            ),
+            (
+                serde_json::json!(false),
+                serde_json::json!(true),
+                serde_json::json!(true),
+                serde_json::json!(false),
+                vec![serde_json::json!(true), serde_json::json!(false)],
+            ),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1491,6 +1805,9 @@ broadcast_chunks = 64
 osc_selectors = "0,2,8"
 osc_max_bytes = 4096
 reply_hold_max = 64
+typing_hold_ms = 400
+typing_wait_limit_ms = 10000
+typing_queue_max = 256
 commands = ["pty_list_shells"]
 outbound_frames = 256
 concurrent_calls = 8
@@ -1652,6 +1969,9 @@ keystroke_record_bytes = 256
             "remote_terminal.osc_selectors",
             "remote_terminal.osc_max_bytes",
             "remote_terminal.reply_hold_max",
+            remote::TYPING_HOLD_KEY,
+            remote::TYPING_WAIT_LIMIT_KEY,
+            remote::TYPING_QUEUE_MAX_KEY,
             remote::COMMANDS_KEY,
             remote::OUTBOUND_FRAMES_KEY,
             remote::CONCURRENT_CALLS_KEY,

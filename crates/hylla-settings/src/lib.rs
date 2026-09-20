@@ -28,6 +28,7 @@
 //!   persisted in plaintext (HYLLA.md §12).
 
 mod composite;
+mod enrich_claim;
 mod error;
 mod event_log;
 mod gate;
@@ -52,6 +53,10 @@ mod vocab;
 mod workflow;
 
 pub use composite::CompositeRow;
+pub use enrich_claim::{
+    ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
+    InvalidClaimCaller, shipped_enrichment_claim_policy,
+};
 pub use error::SettingsError;
 pub use event_log::EventRow;
 pub use gate::{GateOpen, GateRow, GateStatus, ReplayBinding};
@@ -206,7 +211,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 25);
+        assert_eq!(v, 26);
 
         for table in [
             "settings",
@@ -229,6 +234,7 @@ mod tests {
             "unit_kind_rules",
             "shipped_seed_rows",
             "unit_language_rules",
+            "enrichment_claims",
         ] {
             let mut rows = db
                 .conn()

@@ -657,7 +657,7 @@ fn probe(root: &Path, p: &Probe) -> bool {
     }
 }
 
-fn on_path(name: &str) -> bool {
+pub(crate) fn on_path(name: &str) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };
@@ -665,7 +665,7 @@ fn on_path(name: &str) -> bool {
 }
 
 #[cfg(unix)]
-fn is_executable(p: &Path) -> bool {
+pub(crate) fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     p.metadata()
         .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -673,7 +673,7 @@ fn is_executable(p: &Path) -> bool {
 }
 
 #[cfg(not(unix))]
-fn is_executable(p: &Path) -> bool {
+pub(crate) fn is_executable(p: &Path) -> bool {
     p.is_file() || p.with_extension("exe").is_file() || p.with_extension("cmd").is_file()
 }
 
@@ -1005,35 +1005,6 @@ fn select_for_workflow(root: &Path, args: &[String]) -> Result<()> {
         eprintln!("ci-job select: {} = {on} ({why})", j.name);
         println!("{}={on}", j.output_key());
     }
-    Ok(())
-}
-
-/// `cargo xtask install-hooks`: point this clone's git at the tracked `.githooks/`.
-pub fn install_hooks(root: &Path) -> Result<()> {
-    let hook = root.join(".githooks/pre-push");
-    if !hook.is_file() {
-        bail!("{} is missing", hook.display());
-    }
-    // Git skips a non-executable hook with only a hint, which would silently disable the check.
-    if !is_executable(&hook) {
-        bail!(
-            "{} is not executable; git would skip it. Run: chmod +x .githooks/pre-push",
-            hook.display()
-        );
-    }
-    let status = Command::new("git")
-        .args(["config", "--local", "core.hooksPath", ".githooks"])
-        .current_dir(root)
-        .status()
-        .context("failed to spawn git")?;
-    if !status.success() {
-        bail!("`git config --local core.hooksPath .githooks` exited with {status}");
-    }
-    println!(
-        "core.hooksPath = .githooks (this clone only). `git push` now runs \
-         `cargo xtask ci-job pre-push`: the selected jobs, on a clean checkout of the pushed \
-         commit. `git push --no-verify` bypasses it; CI does not."
-    );
     Ok(())
 }
 

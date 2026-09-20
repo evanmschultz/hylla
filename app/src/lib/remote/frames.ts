@@ -28,6 +28,8 @@ export const CLOSE = {
   DEAD_VIEWER: 4001,
   OPERATOR_BUSY: 4003,
   UNKNOWN_SESSION: 4004,
+  /** The desktop is holding every phone off. Enrolment stands. */
+  PAUSED: 4006,
   SESSION_ENDED: 1001,
   UNSUPPORTED: 1003,
 } as const;
@@ -64,6 +66,7 @@ export type CloseKind =
   | "dead-viewer"
   | "operator-busy"
   | "unknown-session"
+  | "desktop-paused"
   | "session-ended"
   | "unsupported"
   | "normal"
@@ -325,6 +328,8 @@ export function decodeClose(code: number, reason: string): CloseInfo {
         return "operator-busy";
       case CLOSE.UNKNOWN_SESSION:
         return "unknown-session";
+      case CLOSE.PAUSED:
+        return "desktop-paused";
       case CLOSE.SESSION_ENDED:
         return "session-ended";
       case CLOSE.UNSUPPORTED:

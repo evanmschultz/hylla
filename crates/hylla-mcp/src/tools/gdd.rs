@@ -3191,6 +3191,7 @@ impl HyllaServer {
                 confidence: params.confidence,
                 confidence_tier: tier,
                 veracity: None,
+                span: None,
                 version: SnapshotWindow::open(snap),
             };
             edge.validate()?;
@@ -13312,6 +13313,7 @@ mod tests {
                     confidence: 0.9,
                     confidence_tier: ConfidenceTier::Extracted,
                     veracity: None,
+                    span: None,
                     version: SnapshotWindow::open(Snapshot::new(1)),
                 }],
             })

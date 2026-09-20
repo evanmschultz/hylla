@@ -46,6 +46,7 @@ fn flags_edge(from: &NodeId, to: &NodeId, artifact: &ArtifactRef) -> Edge {
         confidence: 0.7,
         confidence_tier: ConfidenceTier::Inferred,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(Snapshot::new(2)),
     }
 }

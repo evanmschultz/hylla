@@ -97,7 +97,8 @@ pub fn render_agent_protocol_skill(scope: &ScopeBinding, harness: SkillHarness) 
              Summaries flow bottom-up: pull `hylla_enrichment_context`, submit via\n\
              `hylla_submit_summary`, and take work from `hylla_enrichment_ready` (a ready-NOW\n\
              per-node feed, never level batches). A node is gated until its containment children\n\
-             are complete.\n\n",
+             are complete. When other agents share the feed, pass `claim` with your own\n\
+             `caller_id` so each unit goes to one agent, and submit with that same `caller_id`.\n\n",
         );
     }
 

@@ -305,6 +305,14 @@ mod tests {
 
     use super::*;
 
+    /// Generous for a loopback fixture; a hang still ends red.
+    const TEST_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+    fn timed(base_url: impl Into<String>, model: &str) -> hylla_llm::OpenAiCompat {
+        hylla_llm::OpenAiCompat::new(base_url, model, None, TEST_BOUND, TEST_BOUND)
+            .expect("timed client builds")
+    }
+
     /// Declared aggregate budget wide enough that every survivor rides ONE
     /// request, so these tests keep asserting the per-item cap and the ranking,
     /// never the partition.
@@ -498,7 +506,7 @@ mod tests {
         // `Transport` failure, not `EmptyBatch` — this test discriminates
         // "the guard ran first" from "the embedder call itself was skipped
         // by luck", without a hand-rolled behavioral fake of the LLM port.
-        let embedder = hylla_llm::OpenAiCompat::new("http://127.0.0.1:0", "any-model");
+        let embedder = timed("http://127.0.0.1:0", "any-model");
         let err = embed_and_rank(&embedder, &[], 0.0, 10, &permissive_guard())
             .await
             .unwrap_err();
@@ -552,7 +560,7 @@ mod tests {
         // Two concepts sent, only one embedding vector in the response.
         let base_url =
             spawn_embeddings_fixture(r#"{"object":"list","data":[{"embedding":[1.0,0.0]}]}"#);
-        let embedder = hylla_llm::OpenAiCompat::new(base_url, "any-model");
+        let embedder = timed(base_url, "any-model");
         let two_concepts = &concepts()[..2];
         let err = embed_and_rank(&embedder, two_concepts, 0.0, 10, &permissive_guard())
             .await
@@ -602,7 +610,7 @@ mod tests {
         let base_url = spawn_embeddings_fixture(
             r#"{"object":"list","data":[{"embedding":[1.0,0.0]},{"embedding":[1.0,0.0]}]}"#,
         );
-        let embedder = hylla_llm::OpenAiCompat::new(base_url, "text-embedding-3-small");
+        let embedder = timed(base_url, "text-embedding-3-small");
         let guard = EmbedGuard {
             config: GuardConfig {
                 max_input_tokens: 5,
@@ -652,7 +660,7 @@ mod tests {
         // concept is still surfaced — a fully-capped batch is REPORTED, not a
         // silent empty result. The dead-port embedder is never called.
         let concepts = concepts();
-        let embedder = hylla_llm::OpenAiCompat::new("http://127.0.0.1:0", "dead-model");
+        let embedder = timed("http://127.0.0.1:0", "dead-model");
         let guard = EmbedGuard {
             config: GuardConfig {
                 max_input_tokens: 1,
@@ -688,7 +696,7 @@ mod tests {
         // (attempt = MAX + 1) resolves the SUMMARY-phase `resummarize` policy to
         // terminal `Reject`, proving the boundary is now reachable end to end.
         let concepts = concepts();
-        let embedder = hylla_llm::OpenAiCompat::new("http://127.0.0.1:0", "dead-model");
+        let embedder = timed("http://127.0.0.1:0", "dead-model");
         let guard = EmbedGuard {
             config: GuardConfig {
                 max_input_tokens: 1,
@@ -721,7 +729,7 @@ mod tests {
         // mis-initialized 1-based counter) surfaces the typed matrix error rather
         // than silently resolving as "try 1".
         let concepts = concepts();
-        let embedder = hylla_llm::OpenAiCompat::new("http://127.0.0.1:0", "dead-model");
+        let embedder = timed("http://127.0.0.1:0", "dead-model");
         let guard = EmbedGuard {
             config: GuardConfig {
                 max_input_tokens: 1,

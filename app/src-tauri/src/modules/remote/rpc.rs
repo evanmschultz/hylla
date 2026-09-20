@@ -36,8 +36,8 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, Notify, Semaphore};
 use tokio::task::JoinSet;
 
-use super::auth::{CLOSE_REJECTED, REJECTED_REASON};
 use super::link::{Incoming, SealedSocket};
+use super::presence;
 use super::server::{upgrade, RemoteError, Revocation, Shared};
 use super::share::{next_connection, positive, SessionLimits};
 use frames::{DesktopFrame, FrameError, PhoneFrame};
@@ -57,7 +57,6 @@ pub const OUTBOUND_FRAMES_KEY: &str = "remote_terminal.outbound_frames";
 pub const CONCURRENT_CALLS_KEY: &str = "remote_terminal.concurrent_calls";
 
 // Post-admission closes travel sealed to a proven phone, so each may say what it is.
-const CLOSE_REVOKED: (u16, &str) = (CLOSE_REJECTED, REJECTED_REASON);
 const CLOSE_UNSUPPORTED: (u16, &str) = (1003, "unsupported");
 const CLOSE_INVALID_FRAME: (u16, &str) = (1007, "invalid_frame");
 /// An answer that cannot even be framed as ERR leaves the call unanswerable.
@@ -378,6 +377,14 @@ pub(super) async fn handle(
 /// return drops `calls`, which aborts whatever is still running.
 async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: Revocation) {
     let (out, mut queued) = Outbound::new(rpc.limits.outbound_frames);
+    let (device_id, label) = revocation.device().unwrap_or_default();
+    // Held for the whole loop: every `return` below drops it, so a connection
+    // can never be listed as present after its socket is gone.
+    let _present = presence::join(presence::LiveConnection {
+        connection: out.connection,
+        device_id,
+        label,
+    });
     let mut calls = JoinSet::new();
     loop {
         let admit = calls.len() < rpc.limits.concurrent_calls;
@@ -393,7 +400,7 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
         };
         let step = tokio::select! {
             biased;
-            () = revocation.revoked() => return socket.close(CLOSE_REVOKED).await,
+            ended = revocation.revoked() => return socket.close(ended.close()).await,
             reason = out.ended() => return socket.close(reason).await,
             step = traffic => step,
         };
@@ -403,7 +410,7 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
                 // a full queue must still end the connection meanwhile.
                 let sent = tokio::select! {
                     biased;
-                    () = revocation.revoked() => return,
+                    _ = revocation.revoked() => return,
                     _ = out.ended() => return,
                     sent = socket.send(&bytes) => sent,
                 };
@@ -498,11 +505,23 @@ mod tests {
         ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
     ];
 
+    /// Long enough that a test's own pauses never move control by accident;
+    /// a test about the switch declares its own.
+    const HOLD_MS: &str = "5000";
+
     fn declaration(commands: Option<&str>) -> Cascade {
         declared_with(commands, &BOUNDS)
     }
 
     fn declared_with(commands: Option<&str>, bounds: &[(&'static str, &'static str)]) -> Cascade {
+        declared_holding(commands, bounds, HOLD_MS)
+    }
+
+    fn declared_holding(
+        commands: Option<&str>,
+        bounds: &[(&'static str, &'static str)],
+        typing_hold_ms: &str,
+    ) -> Cascade {
         let mut cascade = Cascade::new();
         cascade.push(Layer::from_pairs(
             [
@@ -521,6 +540,9 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MIN_MS", "2"),
                 ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MAX_MS", "5"),
                 ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_RECORD_BYTES", "256"),
+                ("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", typing_hold_ms),
+                ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
+                ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
             ]
             .into_iter()
             .chain(bounds.iter().copied())
@@ -707,9 +729,10 @@ mod tests {
                     admitted("plugin:event|listen"),
                     admitted("remote_sessions"),
                     admitted("remote_pty_attach"),
-                    admitted("remote_pty_take_over"),
                 ),
                 (
+                    // Control follows whoever types, so no command takes over.
+                    admitted("remote_pty_take_over"),
                     admitted("secrets_get"),
                     admitted("secrets_get_all"),
                     admitted("pty_close_all"),
@@ -719,10 +742,19 @@ mod tests {
                     admitted("remote_link_rotate"),
                     admitted("plugin:process|restart"),
                 ),
+                (
+                    // The desktop's own hold over every phone, and the
+                    // indicator behind it: a phone that could set these could
+                    // hold the machine's owner off, or hide itself.
+                    admitted("remote_set_paused"),
+                    admitted("remote_paused"),
+                    admitted("remote_connections"),
+                ),
             ),
             (
-                (true, true, true, true, true),
-                (false, false, false, false, false, false, false, false),
+                (true, true, true, true),
+                (false, false, false, false, false, false, false, false, false),
+                (false, false, false),
             ),
         );
     }
@@ -1308,8 +1340,7 @@ mod tests {
     }
 
     const ATTACH_COMMANDS: &str =
-        "pty_write,pty_resize,remote_sessions,remote_pty_attach,remote_pty_take_over,plugin:event|*";
-    const LEASE_HANDLER: u32 = 77;
+        "pty_write,pty_resize,remote_sessions,remote_pty_attach,plugin:event|*";
 
     enum Piece {
         Json(serde_json::Value),
@@ -1446,7 +1477,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_attached_desktop_session_over_rpc_is_sanitized_absorbed_and_single_typist() {
+    async fn an_attached_desktop_session_over_rpc_is_sanitized_absorbed_and_typed_by_either_phone()
+    {
         const PTY: u32 = 9201;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
@@ -1454,10 +1486,15 @@ mod tests {
         crate::modules::pty::test_support::desktop_write(PTY, b"\x1b]52;c;aGk=\x07before\n")
             .expect("the desktop writes");
         let before_in_ring = shows(&desktop, b"before\r\n", 2).await;
-        let server = testing::serve(&declaration(Some(ATTACH_COMMANDS)), app.handle())
-            .await
-            .expect("a whole declaration starts")
-            .expect("a declared bind yields a server");
+        // 1ms: this test is about the filters, so nothing here should wait on
+        // whoever typed last. The switch itself has its own tests.
+        let server = testing::serve(
+            &declared_holding(Some(ATTACH_COMMANDS), &BOUNDS, "1"),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
 
         let mut a = phone(&server).await;
         let mut seen_a = Viewer::default();
@@ -1498,22 +1535,9 @@ mod tests {
         let mut b = phone(&server).await;
         let mut seen_b = Viewer::default();
         let b_attached = ask(&mut b, &mut seen_b, attach_to(1, PTY, "phone-b")).await;
-        let b_refused = ask(&mut b, &mut seen_b, typed(2, PTY, b"x-from-b\n")).await;
-
+        let b_wrote = ask(&mut b, &mut seen_b, typed(2, PTY, b"x-from-b\n")).await;
+        let b_typed = shows(&desktop, b"x-from-b\r\n", 2).await;
         drop(a);
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        let mut call = 3;
-        let b_after = loop {
-            let answer = ask(&mut b, &mut seen_b, typed(call, PTY, b"b-after\n")).await;
-            call += 1;
-            if matches!(answer, DesktopFrame::OkJson { .. })
-                || tokio::time::Instant::now() >= deadline
-            {
-                break answer;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        };
-        let b_typed = shows(&desktop, b"b-after\r\n", 2).await;
 
         let desktop = desktop.lock().unwrap().clone();
         let phone_a = seen_a.output();
@@ -1522,7 +1546,7 @@ mod tests {
                 (
                     before_in_ring,
                     listed,
-                    attached,
+                    attach_size(&attached),
                     head.first().cloned(),
                     head.get(1).cloned(),
                     occurrences(&replayed, b"before\r\n") >= 2,
@@ -1535,23 +1559,13 @@ mod tests {
                     matches!(&resized, DesktopFrame::Error { message, .. }
                         if message.contains("pty_resize") && message.contains("the desktop owns its size")),
                 ),
-                (
-                    b_attached,
-                    held_by(&b_refused, "phone-a"),
-                    occurrences(&desktop, b"x-from-b"),
-                    b_after,
-                    b_typed,
-                    spawned.alive(),
-                ),
+                (b_attached, b_wrote.clone(), b_typed, spawned.alive()),
             ),
             (
                 (
                     true,
                     true,
-                    DesktopFrame::OkJson {
-                        id: 2,
-                        value: serde_json::json!({"cols": 80, "rows": 24}),
-                    },
+                    serde_json::json!({"cols": 80, "rows": 24}),
                     Some(serde_json::json!({"size": {"cols": 80, "rows": 24}})),
                     Some(serde_json::json!({"replay": "begin", "truncated": false})),
                     true,
@@ -1569,19 +1583,23 @@ mod tests {
                 (
                     DesktopFrame::OkJson {
                         id: 1,
-                        value: serde_json::json!({"cols": 80, "rows": 24}),
+                        // The declared resend bound rides the attach reply: the
+                        // phone must never compile one in.
+                        value: serde_json::json!({
+                            "cols": 80,
+                            "rows": 24,
+                            "typingWaitLimitMs": 10_000,
+                        }),
                     },
-                    true,
-                    0,
                     DesktopFrame::OkJson {
-                        id: call - 1,
+                        id: 2,
                         value: serde_json::Value::Null,
                     },
                     true,
                     true,
                 ),
             ),
-            "sessions {sessions:?}\nresized {resized:?}\nrefused {b_refused:?}\nphone a {:?}\ndesktop {:?}\nstray a {:?} b {:?}",
+            "sessions {sessions:?}\nresized {resized:?}\nb wrote {b_wrote:?}\nphone a {:?}\ndesktop {:?}\nstray a {:?} b {:?}",
             String::from_utf8_lossy(&phone_a),
             String::from_utf8_lossy(&desktop),
             seen_a.stray,
@@ -1589,9 +1607,102 @@ mod tests {
         );
     }
 
+    /// The desktop's size, as the attach answered it.
+    fn attach_size(answer: &DesktopFrame) -> serde_json::Value {
+        match answer {
+            DesktopFrame::OkJson { value, .. } => {
+                serde_json::json!({"cols": value["cols"], "rows": value["rows"]})
+            }
+            other => panic!("remote_pty_attach answered {other:?}"),
+        }
+    }
+
+    /// Milliseconds the refusal says to wait, which is what makes it
+    /// self-clearing: the refused side resends itself.
+    fn retry_after_ms(answer: &DesktopFrame) -> Option<u64> {
+        let DesktopFrame::Error { message, .. } = answer else {
+            return None;
+        };
+        message
+            .split("retry_after_ms=")
+            .nth(1)?
+            .trim()
+            .parse::<u64>()
+            .ok()
+    }
+
+    /// The whole switching rule: attaching claims nothing, typing moves
+    /// control, and the other side waits only out the declared window.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_refused_typist_is_told_who_holds_the_session_and_take_over_moves_the_lease() {
-        const PTY: u32 = 9202;
+    async fn control_follows_whoever_typed_last_and_switches_once_that_side_stops() {
+        const PTY: u32 = 9203;
+        const HOLD: Duration = Duration::from_millis(150);
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (spawned, desktop) = desktop_cat(PTY);
+        let server = testing::serve(
+            &declared_holding(Some(ATTACH_COMMANDS), &BOUNDS, "150"),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+
+        let mut a = phone(&server).await;
+        let mut seen_a = Viewer::default();
+        let mut b = phone(&server).await;
+        let mut seen_b = Viewer::default();
+        // Both attached before either types: attaching grants nothing.
+        ask(&mut a, &mut seen_a, attach_to(1, PTY, "phone-a")).await;
+        ask(&mut b, &mut seen_b, attach_to(1, PTY, "phone-b")).await;
+
+        let a_typed = ask(&mut a, &mut seen_a, typed(2, PTY, b"one\n")).await;
+        let b_mid_burst = ask(&mut b, &mut seen_b, typed(2, PTY, b"two\n")).await;
+        tokio::time::sleep(HOLD + Duration::from_millis(50)).await;
+        let b_after = ask(&mut b, &mut seen_b, typed(3, PTY, b"two\n")).await;
+        let a_now_waits = ask(&mut a, &mut seen_a, typed(3, PTY, b"three\n")).await;
+        let both_landed =
+            shows(&desktop, b"one\r\n", 2).await && shows(&desktop, b"two\r\n", 2).await;
+
+        let screen = desktop.lock().unwrap().clone();
+        assert_eq!(
+            (
+                a_typed.clone(),
+                held_by(&b_mid_burst, "phone-a"),
+                retry_after_ms(&b_mid_burst).is_some_and(|ms| ms > 0 && ms <= 150),
+                b_after.clone(),
+                held_by(&a_now_waits, "phone-b"),
+                both_landed,
+                occurrences(&screen, b"three"),
+                spawned.alive(),
+            ),
+            (
+                DesktopFrame::OkJson {
+                    id: 2,
+                    value: serde_json::Value::Null,
+                },
+                true,
+                true,
+                DesktopFrame::OkJson {
+                    id: 3,
+                    value: serde_json::Value::Null,
+                },
+                true,
+                true,
+                0,
+                true,
+            ),
+            "a {a_typed:?}\nb mid-burst {b_mid_burst:?}\nb after {b_after:?}\na now {a_now_waits:?}\ndesktop {:?}",
+            String::from_utf8_lossy(&screen),
+        );
+    }
+
+    /// The developer's own case: he types on the phone, then turns to the Mac.
+    /// The Mac is never delayed or refused, and it takes control back by
+    /// typing — while both sides keep seeing everything.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_mac_takes_control_back_by_typing_and_both_sides_see_both() {
+        const PTY: u32 = 9204;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
         let (spawned, desktop) = desktop_cat(PTY);
@@ -1600,95 +1711,79 @@ mod tests {
             .expect("a whole declaration starts")
             .expect("a declared bind yields a server");
 
-        let mut sim = phone(&server).await;
-        let mut seen_sim = Viewer::default();
-        ask(&mut sim, &mut seen_sim, attach_to(1, PTY, "simulator")).await;
-        let listened = ask(
-            &mut sim,
-            &mut seen_sim,
-            with_args(
-                2,
-                "plugin:event|listen",
-                serde_json::json!({"event": super::pty::LEASE_EVENT, "target": {"kind": "Any"}, "handler": LEASE_HANDLER}),
-            ),
-        )
-        .await;
-        let sim_typed = ask(&mut sim, &mut seen_sim, typed(3, PTY, b"one\n")).await;
+        let mut ip = phone(&server).await;
+        let mut seen = Viewer::default();
+        ask(&mut ip, &mut seen, attach_to(1, PTY, "iphone")).await;
+        watch_until(&mut ip, &mut seen, |g| g.saw(&replay_end())).await;
 
-        let mut iphone = phone(&server).await;
-        let mut seen_iphone = Viewer::default();
-        ask(&mut iphone, &mut seen_iphone, attach_to(1, PTY, "iphone")).await;
-        let refused = ask(&mut iphone, &mut seen_iphone, typed(2, PTY, b"two\n")).await;
-        let taken = ask(
-            &mut iphone,
-            &mut seen_iphone,
-            with_args(3, "remote_pty_take_over", serde_json::json!({"id": PTY})),
-        )
+        let phone_typed = ask(&mut ip, &mut seen, typed(2, PTY, b"from-phone\n")).await;
+        let phone_landed = shows(&desktop, b"from-phone\r\n", 2).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mac = crate::modules::pty::test_support::desktop_write(PTY, b"from-mac\n");
+        let mac_landed = shows(&desktop, b"from-mac\r\n", 2).await;
+        let phone_now_waits = ask(&mut ip, &mut seen, typed(3, PTY, b"again\n")).await;
+        watch_until(&mut ip, &mut seen, |g| {
+            occurrences(&g.output(), b"from-mac\r\n") >= 2
+        })
         .await;
-        watch_until(&mut sim, &mut seen_sim, |g| !g.events.is_empty()).await;
-        let told = seen_sim.events.first().cloned();
-        let sim_after = ask(&mut sim, &mut seen_sim, typed(4, PTY, b"three\n")).await;
-        let iphone_typed = ask(&mut iphone, &mut seen_iphone, typed(4, PTY, b"four\n")).await;
-        let four_landed = shows(&desktop, b"four\r\n", 2).await;
+        let mirrored = seen.output();
 
-        let device = |value: &serde_json::Value, side: &str| value[side]["device"].clone();
-        let desktop = desktop.lock().unwrap().clone();
+        let screen = desktop.lock().unwrap().clone();
         assert_eq!(
             (
-                matches!(listened, DesktopFrame::OkJson { .. }),
-                sim_typed,
-                held_by(&refused, "simulator"),
-                match &taken {
-                    DesktopFrame::OkJson { value, .. } =>
-                        (device(value, "holder"), device(value, "previous")),
-                    other => panic!("take over answered {other:?}"),
-                },
-                match &told {
-                    Some(DesktopFrame::Event {
-                        handler: LEASE_HANDLER,
-                        event,
-                        payload,
-                        ..
-                    }) if event == super::pty::LEASE_EVENT => (
-                        payload["id"].clone(),
-                        device(payload, "holder"),
-                        device(payload, "previous")
-                    ),
-                    other => panic!("the previous holder was told {other:?}"),
-                },
-                held_by(&sim_after, "iphone"),
-                iphone_typed,
-                four_landed,
-                (
-                    occurrences(&desktop, b"two"),
-                    occurrences(&desktop, b"three")
-                ),
+                phone_typed.clone(),
+                phone_landed,
+                mac,
+                mac_landed,
+                held_by(&phone_now_waits, "this Mac"),
+                occurrences(&mirrored, b"from-phone\r\n") >= 2,
+                occurrences(&screen, b"again"),
                 spawned.alive(),
             ),
             (
-                true,
                 DesktopFrame::OkJson {
-                    id: 3,
+                    id: 2,
                     value: serde_json::Value::Null,
                 },
                 true,
-                (serde_json::json!("iphone"), serde_json::json!("simulator")),
-                (
-                    serde_json::json!(PTY),
-                    serde_json::json!("iphone"),
-                    serde_json::json!("simulator")
-                ),
+                Ok(()),
                 true,
-                DesktopFrame::OkJson {
-                    id: 4,
-                    value: serde_json::Value::Null,
-                },
                 true,
-                (0, 0),
+                true,
+                0,
                 true,
             ),
-            "refused {refused:?}\ntaken {taken:?}\nsim after {sim_after:?}\ndesktop {:?}",
-            String::from_utf8_lossy(&desktop),
+            "phone {phone_typed:?}\nwaits {phone_now_waits:?}\nmirrored {:?}\ndesktop {:?}",
+            String::from_utf8_lossy(&mirrored),
+            String::from_utf8_lossy(&screen),
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_served_connection_is_present_only_while_its_socket_lasts() {
+        let (rpc, _gates) = gated(CallLimits {
+            outbound_frames: 4,
+            concurrent_calls: 4,
+        });
+        let bare = serve_bare(rpc).await;
+        let before = super::presence::live().len();
+
+        let mut ws = bare.phone().await;
+        send(&mut ws, plain(1, "release")).await;
+        let answered = next(&mut ws).await;
+        let during = super::presence::live().len();
+
+        drop(ws);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut after = during;
+        while after != before && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            after = super::presence::live().len();
+        }
+
+        assert_eq!(
+            (during, after, answered),
+            (before + 1, before, ok(1, "released")),
         );
     }
 

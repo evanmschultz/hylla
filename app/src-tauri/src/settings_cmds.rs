@@ -77,10 +77,10 @@ pub struct HarnessProfileWire {
     pub output_mode: String,
     /// Per-run timeout in ms; MUST be `> 0` (crate rejects `0`, fail-loud).
     pub timeout_ms: u64,
-    /// Auth mode wire token (`subscription` / `api_key`).
+    /// Auth mode wire token (`subscription` / `api_key` / `none`).
     pub api_auth_mode: String,
     /// NAME of the env var holding the API key — NEVER the value; `None` for
-    /// subscription auth.
+    /// subscription and credential-less auth.
     #[serde(default)]
     pub api_key_env_var: Option<String>,
     /// Override base URL; `None` = harness default.
@@ -136,6 +136,7 @@ fn auth_mode_str(m: ApiAuthMode) -> &'static str {
     match m {
         ApiAuthMode::Subscription => "subscription",
         ApiAuthMode::ApiKey => "api_key",
+        ApiAuthMode::None => "none",
     }
 }
 
@@ -145,8 +146,9 @@ fn parse_auth_mode(s: &str) -> Result<ApiAuthMode, String> {
     match s {
         "subscription" => Ok(ApiAuthMode::Subscription),
         "api_key" => Ok(ApiAuthMode::ApiKey),
+        "none" => Ok(ApiAuthMode::None),
         other => Err(format!(
-            "unknown api_auth_mode {other:?} (expected \"subscription\" or \"api_key\")"
+            "unknown api_auth_mode {other:?} (expected \"subscription\", \"api_key\", or \"none\")"
         )),
     }
 }
@@ -995,6 +997,38 @@ mod tests {
                 .any(|p| p.name == "z"),
             "no zero-timeout row leaked"
         );
+    }
+
+    /// The credential-less auth mode a local endpoint declares survives
+    /// wire→db→wire; its token must stay the one `hylla-settings` persists, or
+    /// the desktop and the stored row disagree with no compile error.
+    #[tokio::test]
+    async fn auth_mode_none_roundtrips_through_wire() {
+        let db = db().await;
+        let donor = seeded_with_donor(&db).await;
+
+        let wire = HarnessProfileWire {
+            api_auth_mode: "none".into(),
+            api_key_env_var: None,
+            ..sample_wire("ollama", 1000)
+        };
+        assert_eq!(
+            from_wire_profile(wire.clone(), &donor)
+                .expect("wire→profile")
+                .api_auth_mode,
+            ApiAuthMode::None
+        );
+
+        harness_upsert_impl(&db, &donor, wire)
+            .await
+            .expect("upsert");
+        let listed = harness_list_impl(&db).await.expect("list");
+        let got = listed
+            .iter()
+            .find(|p| p.name == "ollama")
+            .expect("upserted row present");
+        assert_eq!(got.api_auth_mode, "none");
+        assert_eq!(got.api_key_env_var, None);
     }
 
     /// Unknown enum wire tokens (output_mode / api_auth_mode) fail loud and

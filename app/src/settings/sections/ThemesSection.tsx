@@ -47,7 +47,11 @@ import {
   saveCustomTheme,
   selectAuthoritativeTheme,
 } from "@/modules/theme/customThemes";
-import { emitThemeEdit, themeFilePath } from "@/modules/theme/themeFiles";
+import {
+  emitThemeEdit,
+  THEME_IMPORT_ACCEPT,
+  themeFilePath,
+} from "@/modules/theme/themeFiles";
 import { listBuiltinThemes } from "@/modules/theme/themes";
 import type { Theme } from "@/modules/theme/types";
 import { validateTheme } from "@/modules/theme/validateTheme";
@@ -196,7 +200,7 @@ function filenameFromPath(path: string): string {
   return path.split(/[\\/]/).pop() || "dropped-file";
 }
 
-function inferredMimeType(filename: string): string {
+export function inferredMimeType(filename: string): string {
   const extension = filename.toLowerCase().split(".").pop();
   const types: Record<string, string> = {
     apng: "image/apng",
@@ -210,6 +214,7 @@ function inferredMimeType(filename: string): string {
     json: "application/json",
     png: "image/png",
     svg: "image/svg+xml",
+    "hylla-theme": "application/json",
     "terax-theme": "application/json",
     webp: "image/webp",
   };
@@ -1378,14 +1383,14 @@ export function ThemesSection() {
               onClick={onPickThemeFile}
               disabled={themeControlsDisabled}
             >
-              Import .terax-theme
+              Import .hylla-theme
             </Button>
           </div>
           <input
             ref={fileInputRef}
             type="file"
             aria-label="Import theme file"
-            accept=".terax-theme,.json,application/json"
+            accept={THEME_IMPORT_ACCEPT}
             className="hidden"
             disabled={themeControlsDisabled}
             onChange={(e) => {
@@ -1455,7 +1460,7 @@ export function ThemesSection() {
             void handleThemeFiles(event.dataTransfer.files);
           }}
         >
-          Drop a .terax-theme here or choose a file
+          Drop a .hylla-theme here or choose a file
         </button>
         <div className="grid grid-cols-2 gap-2">
           {themes.map((t) => {

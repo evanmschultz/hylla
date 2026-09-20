@@ -134,10 +134,10 @@ function parseOutputMode(raw: unknown): HarnessOutputMode {
 
 /** Narrows a raw harness `api_auth_mode` token fail-loud (never `as`-cast). */
 function parseAuthMode(raw: unknown): HarnessAuthMode {
-  if (raw === "subscription" || raw === "api_key") return raw;
+  if (raw === "subscription" || raw === "api_key" || raw === "none") return raw;
   throw new HyllaClientError(
     "decode",
-    `unexpected harness api_auth_mode ${JSON.stringify(raw)} (want "subscription"/"api_key")`,
+    `unexpected harness api_auth_mode ${JSON.stringify(raw)} (want "subscription"/"api_key"/"none")`,
   );
 }
 

@@ -25,6 +25,7 @@ import {
 import { buildTools, type ToolContext } from "../tools/tools";
 import { compactModelMessagesDetailed } from "./compact";
 import type { CustomEndpointKeys, ProviderKeys } from "./keyring";
+import { PROJECT_MEMORY_FILE } from "./projectMemory";
 import { prepareAgentPrompt } from "./prompt";
 import { createProxyFetch } from "./proxyFetch";
 
@@ -157,10 +158,7 @@ export async function buildLanguageModel(
         name: "openrouter",
         baseURL: "https://openrouter.ai/api/v1",
         apiKey: key,
-        headers: {
-          "HTTP-Referer": "https://terax.ai",
-          "X-Title": "Hylla",
-        },
+        headers: { "X-Title": "Hylla" },
       })(resolvedModelId);
       break;
     }
@@ -321,7 +319,7 @@ function buildStableSystem(
     : "";
   const memoryBlock =
     projectMemory && projectMemory.trim().length > 0
-      ? `\n\n## PROJECT — TERAX.md\n${projectMemory.trim()}`
+      ? `\n\n## PROJECT — ${PROJECT_MEMORY_FILE}\n${projectMemory.trim()}`
       : "";
   return `${base}${memoryBlock}${personaBlock}${customBlock}`;
 }

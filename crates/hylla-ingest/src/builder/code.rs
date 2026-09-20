@@ -48,8 +48,8 @@ use std::collections::{HashMap, HashSet};
 
 use camino::Utf8Path;
 use hylla_model::{
-    ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId, NodeIdBuilder, Scope,
-    SlugDeduper, Snapshot, SnapshotWindow, evict_id_bounds,
+    ArtifactRef, ConfidenceTier, ContainsSpan, Edge, EdgeFamily, Node, NodeCore, NodeId,
+    NodeIdBuilder, Scope, SlugDeduper, Snapshot, SnapshotWindow, evict_id_bounds,
 };
 use thiserror::Error;
 
@@ -57,7 +57,7 @@ use bage::inspect::{ImportFact, Tier2Family};
 
 use crate::builder::ids::{self, BlockPos};
 use crate::builder::registry::{self, NodeLookup, SlotResolution};
-use crate::parser::{FileLinkage, ParsedBlock, ParsedFile, ParsedSite};
+use crate::parser::{FileLinkage, ParsedBlock, ParsedFile, ParsedGap, ParsedSite};
 use crate::resolve::{self, Language, Project, Resolution, SiteKind};
 
 /// Errors building a [`BuildOutput`] from a [`ParsedFile`].
@@ -80,13 +80,14 @@ pub enum BuildError<E: std::error::Error + Send + Sync + 'static> {
 #[derive(Debug, Default)]
 pub struct BuildOutput {
     /// Every node minted for this file: the file node itself, one node per
-    /// declaration block, and each block's `registry.SlotAnchor` bookkeeping
+    /// declaration block, one per interstitial run between a container's
+    /// blocks, and each block's `registry.SlotAnchor` bookkeeping
     /// row. `imports` targets are minted corpus-wide by [`link_imports`], not
     /// here (a file cannot decide its own cross-file targets).
     pub nodes: Vec<Node>,
-    /// `contains` (structural, `EXTRACTED`) and `renamed-to` (`INFERRED`)
-    /// edges. `imports` edges are minted by [`link_imports`] after the whole
-    /// build fan-out completes.
+    /// `contains` (structural, `EXTRACTED`; spanned when the child is a
+    /// piece) and `renamed-to` (`INFERRED`) edges. `imports` edges are minted
+    /// by [`link_imports`] after the whole build fan-out completes.
     pub edges: Vec<Edge>,
 }
 
@@ -138,6 +139,8 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
         ));
 
         let positions = ids::nest(&parsed.blocks);
+        let (block_ordinals, gap_ordinals) =
+            piece_ordinals(&parsed.blocks, &positions, &parsed.gaps);
 
         // Pass 1 — content match, order-independent: does a prior ingest
         // already record an anchor for THIS exact file+kind+region_hash? If
@@ -328,8 +331,13 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
             }
 
             out.nodes.push(decl_node(&id, &scope, block, version));
-            out.edges
-                .push(contains_edge(&parent_id, &id, &scope, version));
+            out.edges.push(contains_edge(
+                &parent_id,
+                &id,
+                &scope,
+                version,
+                Some(span_of(&block.locator, block_ordinals[i])),
+            ));
 
             // `imports` edges are NO LONGER minted per-block here: a single file
             // cannot decide its own import targets (the target decl lives in
@@ -341,6 +349,32 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
 
             resolved_segments.push(own_segments);
             resolved_ids.push(id);
+        }
+
+        // Interstitial pieces: the bytes between a container's blocks, so the
+        // container's spans tile it. Identity is the run's position among its
+        // container's runs — deterministic, so unchanged bytes re-ingest to
+        // the same ids.
+        let mut gap_counts: HashMap<Option<usize>, u32> = HashMap::new();
+        for (g, gap) in parsed.gaps.iter().enumerate() {
+            let (parent_segments, parent_id): (&[String], &NodeId) = match gap.parent {
+                Some(p) => (&resolved_segments[p], &resolved_ids[p]),
+                None => (std::slice::from_ref(&file_segment), &file_id),
+            };
+            let counter = gap_counts.entry(gap.parent).or_insert(0);
+            let n = *counter;
+            *counter += 1;
+            let mut own_segments = parent_segments.to_vec();
+            own_segments.push(format!("#interstitial:{n}"));
+            let id = ids::build_id(artifact, &own_segments);
+            out.nodes.push(interstitial_node(&id, &scope, gap, version));
+            out.edges.push(contains_edge(
+                parent_id,
+                &id,
+                &scope,
+                version,
+                Some(span_of(&gap.locator, gap_ordinals[g])),
+            ));
         }
 
         // Tier-2 analysis-substrate sites (DL-45 / SPEC §6.7.8). One node per
@@ -375,8 +409,10 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
 
             out.nodes
                 .push(tier2_node(&id, &scope, site, family, version));
+            // Spanless: a site annotates bytes its enclosing piece already
+            // holds, and sites may overlap, so it is never a piece.
             out.edges
-                .push(contains_edge(parent_id, &id, &scope, version));
+                .push(contains_edge(parent_id, &id, &scope, version, None));
         }
 
         // Defense in depth against a resolution bug reintroducing the
@@ -933,11 +969,17 @@ pub(crate) fn decl_index_role(kind: &str) -> DeclIndexRole {
         // origin, and its span lives in a different file — Excluded, not SpanOnly.
         return DeclIndexRole::Excluded;
     };
-    // Meta + tier-2: the ONLY kinds whose span must NOT enclose. `code.File`'s
-    // whole-file span would suppress every top-level decl; a tier-2 site encloses
-    // no decl and `use foo` must never bind a same-named substrate site. Excluded,
+    // Meta, interstitial pieces + tier-2: the ONLY kinds whose span must NOT
+    // enclose. `code.File`'s whole-file span would suppress every top-level
+    // decl; an interstitial run lies between decls and is never one; a tier-2
+    // site encloses no decl and `use foo` must never bind a same-named
+    // substrate site. Excluded,
     // never the SpanOnly default (keeps the `TIER2_FAMILY_KINDS` lockstep live).
-    if bare == "File" || bare == "ImportTarget" || TIER2_FAMILY_KINDS.contains(&bare) {
+    if bare == "File"
+        || bare == "ImportTarget"
+        || kind == INTERSTITIAL_KIND
+        || TIER2_FAMILY_KINDS.contains(&bare)
+    {
         return DeclIndexRole::Excluded;
     }
     if TRANSPARENT_WRAPPER_KINDS.contains(&bare) {
@@ -1023,7 +1065,13 @@ fn tier2_node(
     }
 }
 
-fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
+fn contains_edge(
+    from: &NodeId,
+    to: &NodeId,
+    scope: &Scope,
+    version: Snapshot,
+    span: Option<ContainsSpan>,
+) -> Edge {
     Edge {
         from: from.clone(),
         to: to.clone(),
@@ -1034,7 +1082,83 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span,
         version: SnapshotWindow::open(version),
+    }
+}
+
+/// Kind of the pieces holding the bytes between a container's blocks. It
+/// carries the parser prefix because its class is declared per language like
+/// any parser kind, never fixed here.
+pub(crate) const INTERSTITIAL_KIND: &str = "code.interstitial";
+
+/// Position of every piece among its container's pieces: `blocks[i]` gets
+/// `.0[i]`, `gaps[g]` gets `.1[g]`. Pieces order by start byte; the parser
+/// already refused overlap, so byte order is the only order.
+fn piece_ordinals(
+    blocks: &[ParsedBlock],
+    positions: &[BlockPos],
+    gaps: &[ParsedGap],
+) -> (Vec<u32>, Vec<u32>) {
+    // (start, end, is_gap, index into blocks or gaps) per container.
+    type Piece = (u64, u64, bool, usize);
+    let mut per_parent: HashMap<Option<usize>, Vec<Piece>> = HashMap::new();
+    for (i, (block, pos)) in blocks.iter().zip(positions).enumerate() {
+        per_parent.entry(pos.parent).or_default().push((
+            block.locator.start_byte,
+            block.locator.end_byte,
+            false,
+            i,
+        ));
+    }
+    for (g, gap) in gaps.iter().enumerate() {
+        per_parent.entry(gap.parent).or_default().push((
+            gap.locator.start_byte,
+            gap.locator.end_byte,
+            true,
+            g,
+        ));
+    }
+    let mut block_ordinals = vec![0; blocks.len()];
+    let mut gap_ordinals = vec![0; gaps.len()];
+    for pieces in per_parent.values_mut() {
+        pieces.sort_unstable();
+        for (ordinal, &(_, _, is_gap, index)) in pieces.iter().enumerate() {
+            let ordinal = u32::try_from(ordinal).expect("a container holds fewer than 2^32 pieces");
+            if is_gap {
+                gap_ordinals[index] = ordinal;
+            } else {
+                block_ordinals[index] = ordinal;
+            }
+        }
+    }
+    (block_ordinals, gap_ordinals)
+}
+
+fn span_of(locator: &hylla_model::Locator, ordinal: u32) -> ContainsSpan {
+    ContainsSpan {
+        ordinal,
+        start: locator.start_byte,
+        end: locator.end_byte,
+    }
+}
+
+/// One interstitial piece node: graph structure holding the exact bytes of
+/// its run, so the file reproduces from its leaves.
+fn interstitial_node(id: &NodeId, scope: &Scope, gap: &ParsedGap, version: Snapshot) -> Node {
+    Node {
+        core: NodeCore {
+            id: id.clone(),
+            scope: scope.clone(),
+            kind: INTERSTITIAL_KIND.into(),
+            name: "interstitial".into(),
+            locator: Some(gap.locator.clone()),
+            content: gap.content.clone(),
+            veracity: None,
+            embedding_rejected: false,
+        },
+        version: SnapshotWindow::open(version),
+        enrichment: None,
     }
 }
 
@@ -1070,6 +1194,7 @@ fn imports_edge(
         confidence,
         confidence_tier: tier,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(version),
     }
 }
@@ -1088,6 +1213,7 @@ fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> 
         confidence: 0.8,
         confidence_tier: ConfidenceTier::Inferred,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(version),
     }
 }
@@ -1867,6 +1993,7 @@ fn references_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot)
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        span: None,
         version: SnapshotWindow::open(version),
     }
 }
@@ -2741,10 +2868,12 @@ mod xfile_tests {
             SpanOnly
         );
         assert_eq!(super::decl_index_role("code.class"), SpanOnly);
-        // Excluded = ONLY meta + tier-2 (span must not enclose) + non-`code.`.
+        // Excluded = ONLY meta + interstitial + tier-2 (span must not enclose)
+        // + non-`code.`.
         assert_eq!(super::decl_index_role("code.ResourceAcquisition"), Excluded);
         assert_eq!(super::decl_index_role("code.File"), Excluded);
         assert_eq!(super::decl_index_role("code.ImportTarget"), Excluded);
+        assert_eq!(super::decl_index_role("code.interstitial"), Excluded);
         assert_eq!(super::decl_index_role("registry.SlotAnchor"), Excluded);
     }
 

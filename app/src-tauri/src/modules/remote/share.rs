@@ -1,6 +1,7 @@
 //! What every remote path onto a desktop terminal shares: the declared
-//! filters, the sanitized replay, and the one-typist lease. `/ws` and `/rpc`
-//! both go through here, so a phone on either can never out-type the other.
+//! filters, the sanitized replay, and the typing floor that keeps two
+//! keyboards from interleaving inside one word. `/ws` and `/rpc` both go
+//! through here, so control follows whoever types on either.
 
 #[path = "absorb.rs"]
 mod absorb;
@@ -10,6 +11,7 @@ mod sanitize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use hylla_config::Cascade;
 
@@ -25,12 +27,28 @@ pub const OSC_SELECTORS_KEY: &str = "remote_terminal.osc_selectors";
 pub const OSC_MAX_BYTES_KEY: &str = "remote_terminal.osc_max_bytes";
 /// CSI parameter bytes scanned for a terminal reply in phone input.
 pub const REPLY_HOLD_MAX_KEY: &str = "remote_terminal.reply_hold_max";
+/// Milliseconds one side's keystrokes hold a shared session against the other.
+/// Declared, because it is the speed at which control follows typing and only
+/// the person switching between their own devices knows what that should be.
+pub const TYPING_HOLD_KEY: &str = "remote_terminal.typing_hold_ms";
+/// Milliseconds a held-off side keeps resending before it says so. Declared for
+/// the same reason the hold is: only the person switching devices knows how
+/// long their own keystrokes may wait before silence would be a lie.
+pub const TYPING_WAIT_LIMIT_KEY: &str = "remote_terminal.typing_wait_limit_ms";
+/// Input chunks one held-off viewer may have waiting. The wait limit bounds the
+/// queue in TIME and nothing bounds it in COUNT, so a viewer held off while
+/// pasting grows it without limit; only the person who knows their own sessions
+/// knows how much typing-ahead is theirs to keep.
+pub const TYPING_QUEUE_MAX_KEY: &str = "remote_terminal.typing_queue_max";
 
 /// The declared filters every remote view of a desktop session runs through.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SessionLimits {
     osc: OscPolicy,
     hold_max: usize,
+    typing_hold: Duration,
+    typing_wait_limit: Duration,
+    typing_queue_max: usize,
 }
 
 #[derive(serde::Deserialize)]
@@ -79,7 +97,27 @@ impl SessionLimits {
                 max_bytes: positive(cascade, OSC_MAX_BYTES_KEY)?,
             },
             hold_max: positive(cascade, REPLY_HOLD_MAX_KEY)?,
+            typing_hold: Duration::from_millis(positive(cascade, TYPING_HOLD_KEY)? as u64),
+            typing_wait_limit: Duration::from_millis(
+                positive(cascade, TYPING_WAIT_LIMIT_KEY)? as u64
+            ),
+            typing_queue_max: positive(cascade, TYPING_QUEUE_MAX_KEY)?,
         })
+    }
+
+    /// How long the side that typed last keeps the session.
+    pub(super) fn typing_hold(&self) -> Duration {
+        self.typing_hold
+    }
+
+    /// How long a held-off side resends before it reports the loss.
+    pub(super) fn typing_wait_limit(&self) -> Duration {
+        self.typing_wait_limit
+    }
+
+    /// How many input chunks a held-off viewer may have waiting.
+    pub(super) fn typing_queue_max(&self) -> usize {
+        self.typing_queue_max
     }
 
     /// The snapshot through a fresh sanitizer; the returned `live` carries any
@@ -169,67 +207,240 @@ pub(super) struct Holder {
     pub connection: u64,
 }
 
-/// Per session, so two phones can drive two different terminals but never
-/// fight over one.
-static TYPISTS: LazyLock<Mutex<HashMap<u32, Holder>>> = LazyLock::new(Mutex::default);
+/// `next_connection` starts at 1, so 0 can only be the machine itself.
+pub(super) const DESKTOP_CONNECTION: u64 = 0;
+const DESKTOP_DEVICE: &str = "this Mac";
 
-fn typists() -> MutexGuard<'static, HashMap<u32, Holder>> {
+/// Who typed into a session, and when. The instant is the whole mechanism:
+/// control follows whoever types and switches as soon as the other side has
+/// stopped, so there is no lease to grant, hand over or lose.
+struct Typist {
+    holder: Holder,
+    last: Instant,
+}
+
+/// Per session, so two devices can drive two different terminals but never
+/// interleave keystrokes into one.
+static TYPISTS: LazyLock<Mutex<HashMap<u32, Typist>>> = LazyLock::new(Mutex::default);
+
+fn typists() -> MutexGuard<'static, HashMap<u32, Typist>> {
     TYPISTS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A typist refused because another connection holds the session.
+/// A typist held off because the other side is mid-burst.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Held {
     pub id: u32,
     pub holder: Holder,
+    /// After this, the same bytes go through untouched — which is why the
+    /// refused side resends rather than telling anyone to press anything.
+    pub retry_after: Duration,
 }
 
-/// `session_held:` leads so the phone can offer a take-over without parsing
-/// the rest.
+/// `session_held:` leads, and the wait is machine-readable, so the refused
+/// side resends itself instead of surfacing a refusal anyone must clear.
 impl std::fmt::Display for Held {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "session_held: pty {} is being typed on by {:?} (connection {}); remote_pty_take_over moves the lease here",
-            self.id, self.holder.device, self.holder.connection
+            "session_held: pty {} is being typed on by {:?} (connection {}); retry_after_ms={}",
+            self.id,
+            self.holder.device,
+            self.holder.connection,
+            self.retry_after.as_millis()
         )
     }
 }
 
-/// Takes a free session, keeps one already held by `me`, refuses otherwise.
-pub(super) fn claim(id: u32, me: &Holder) -> Result<(), Held> {
+/// Takes a session free or gone quiet for `hold`, keeps one `me` is already
+/// typing into, and holds `me` off only while the other side is mid-burst.
+pub(super) fn claim(id: u32, me: &Holder, hold: Duration) -> Result<(), Held> {
+    claim_at(id, me, hold, Instant::now())
+}
+
+fn claim_at(id: u32, me: &Holder, hold: Duration, now: Instant) -> Result<(), Held> {
     let mut typists = typists();
-    match typists.get(&id) {
-        Some(holder) if holder.connection != me.connection => Err(Held {
-            id,
-            holder: holder.clone(),
-        }),
-        Some(_) => Ok(()),
-        None => {
-            typists.insert(id, me.clone());
-            Ok(())
+    if let Some(typist) = typists.get(&id) {
+        if typist.holder.connection != me.connection {
+            let quiet = now.saturating_duration_since(typist.last);
+            if quiet < hold {
+                return Err(Held {
+                    id,
+                    holder: typist.holder.clone(),
+                    retry_after: hold - quiet,
+                });
+            }
         }
+    }
+    typists.insert(
+        id,
+        Typist {
+            holder: me.clone(),
+            last: now,
+        },
+    );
+    Ok(())
+}
+
+/// The machine's own keystrokes, which never travel through `claim` because
+/// nothing may delay or refuse the keyboard the user is sitting at.
+pub(crate) fn typed_locally(id: u32) {
+    typed_locally_at(id, Instant::now());
+}
+
+fn typed_locally_at(id: u32, now: Instant) {
+    typists().insert(
+        id,
+        Typist {
+            holder: Holder {
+                device: DESKTOP_DEVICE.to_owned(),
+                connection: DESKTOP_CONNECTION,
+            },
+            last: now,
+        },
+    );
+}
+
+#[cfg(test)]
+fn holder_of(id: u32) -> Option<Holder> {
+    typists().get(&id).map(|t| t.holder.clone())
+}
+
+/// Frees `id` only if `connection` still typed on it last: a session another
+/// side has since taken over belongs to that side.
+pub(super) fn release(id: u32, connection: u64) {
+    let mut typists = typists();
+    if typists
+        .get(&id)
+        .is_some_and(|t| t.holder.connection == connection)
+    {
+        typists.remove(&id);
     }
 }
 
-/// Moves the lease to `me`; the previous holder, if another connection.
-pub(super) fn take_over(id: u32, me: &Holder) -> Option<Holder> {
-    typists()
-        .insert(id, me.clone())
-        .filter(|previous| previous.connection != me.connection)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub(super) fn holds(id: u32, connection: u64) -> bool {
-    typists()
-        .get(&id)
-        .is_some_and(|h| h.connection == connection)
-}
+    /// Per test, so two tests never contend for one pty's floor.
+    fn pty() -> u32 {
+        static NEXT: AtomicU64 = AtomicU64::new(9000);
+        NEXT.fetch_add(1, Ordering::Relaxed) as u32
+    }
 
-/// Frees `id` only if `connection` still holds it: a lease already taken over
-/// belongs to the taker.
-pub(super) fn release(id: u32, connection: u64) {
-    let mut typists = typists();
-    if typists.get(&id).is_some_and(|h| h.connection == connection) {
-        typists.remove(&id);
+    fn phone(connection: u64) -> Holder {
+        Holder {
+            device: format!("phone {connection}"),
+            connection,
+        }
+    }
+
+    const HOLD: Duration = Duration::from_millis(400);
+
+    #[test]
+    fn a_free_session_takes_the_first_typist_and_keeps_it_across_that_connections_burst() {
+        let id = pty();
+        let t0 = Instant::now();
+        let me = phone(1);
+
+        let first = claim_at(id, &me, HOLD, t0);
+        let mid_burst = claim_at(id, &me, HOLD, t0 + Duration::from_millis(390));
+        let long_after = claim_at(id, &me, HOLD, t0 + Duration::from_secs(30));
+
+        assert_eq!(
+            (first, mid_burst, long_after),
+            (Ok(()), Ok(()), Ok(())),
+            "one connection's own keystrokes never hold it off"
+        );
+        release(id, 1);
+    }
+
+    /// The whole switching rule: inside the window the other side waits and is
+    /// told how long; past it, typing alone moves control with no take-over.
+    #[test]
+    fn the_other_side_waits_out_the_hold_and_then_takes_control_by_typing() {
+        let id = pty();
+        let t0 = Instant::now();
+        let mac = phone(1);
+        let ipad = phone(2);
+        assert_eq!(claim_at(id, &mac, HOLD, t0), Ok(()));
+
+        let during = claim_at(id, &ipad, HOLD, t0 + Duration::from_millis(200));
+        let after = claim_at(id, &ipad, HOLD, t0 + Duration::from_millis(400));
+        let mac_now_waits = claim_at(id, &mac, HOLD, t0 + Duration::from_millis(401));
+
+        assert_eq!(
+            (
+                during.clone().err().map(|h| (h.holder, h.retry_after)),
+                after,
+                mac_now_waits.is_err(),
+            ),
+            (
+                Some((mac.clone(), Duration::from_millis(200))),
+                Ok(()),
+                true,
+            ),
+        );
+        release(id, 2);
+    }
+
+    #[test]
+    fn a_refusal_names_the_holder_and_the_wait_so_the_refused_side_can_resend_itself() {
+        let id = pty();
+        let t0 = Instant::now();
+        assert_eq!(claim_at(id, &phone(1), HOLD, t0), Ok(()));
+
+        let refusal = claim_at(id, &phone(2), HOLD, t0 + Duration::from_millis(150))
+            .expect_err("the holder is mid-burst");
+
+        assert_eq!(
+            (
+                refusal.to_string().starts_with("session_held: "),
+                refusal.to_string().contains("retry_after_ms=250"),
+                refusal.to_string().contains("\"phone 1\""),
+            ),
+            (true, true, true),
+            "{refusal}"
+        );
+        release(id, 1);
+    }
+
+    /// The desktop's own keystrokes never travel through `claim`, so without
+    /// this the phone would out-type the machine the user is sitting at.
+    #[test]
+    fn desktop_typing_holds_a_phone_off_and_the_phone_takes_over_once_it_stops() {
+        let id = pty();
+        let t0 = Instant::now();
+        typed_locally_at(id, t0);
+
+        let during = claim_at(id, &phone(7), HOLD, t0 + Duration::from_millis(100));
+        let after = claim_at(id, &phone(7), HOLD, t0 + Duration::from_millis(500));
+
+        assert_eq!(
+            (
+                during.err().map(|h| h.holder.connection),
+                after,
+                holder_of(id).map(|h| h.connection),
+            ),
+            (Some(DESKTOP_CONNECTION), Ok(()), Some(7)),
+        );
+        release(id, 7);
+    }
+
+    #[test]
+    fn release_frees_only_the_side_that_typed_last() {
+        let id = pty();
+        let t0 = Instant::now();
+        assert_eq!(claim_at(id, &phone(1), HOLD, t0), Ok(()));
+        assert_eq!(
+            claim_at(id, &phone(2), HOLD, t0 + Duration::from_secs(5)),
+            Ok(())
+        );
+
+        release(id, 1);
+        let after_stale = holder_of(id).map(|h| h.connection);
+        release(id, 2);
+
+        assert_eq!((after_stale, holder_of(id)), (Some(2), None));
     }
 }

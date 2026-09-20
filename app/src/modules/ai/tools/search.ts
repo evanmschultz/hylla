@@ -105,6 +105,7 @@ export function buildSearchTools(ctx: ToolContext) {
             })),
             truncated: res.truncated,
             files_scanned: res.files_scanned,
+            skipped_protected: res.skipped_protected,
           };
         } catch (e) {
           return { error: String(e), root: r.path };
@@ -139,6 +140,7 @@ export function buildSearchTools(ctx: ToolContext) {
             root: r.path,
             hits: res.hits.filter((h) => isReadableSearchHit(h.path, r.path)),
             truncated: res.truncated,
+            skipped_protected: res.skipped_protected,
           };
         } catch (e) {
           return { error: String(e), root: r.path };

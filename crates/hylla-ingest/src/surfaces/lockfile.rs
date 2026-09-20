@@ -962,6 +962,7 @@ version = "2.0.1"
             confidence,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         };
         let mut edges = Vec::new();

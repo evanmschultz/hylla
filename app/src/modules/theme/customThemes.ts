@@ -890,12 +890,12 @@ function waitBeforeRetry(attempt: number): Promise<void> {
 function reportAcceptedDiagnostics(response: DecodedAcceptedMutation): void {
   if (response.delivery.status === "failed") {
     console.warn(
-      `[terax] theme authority committed revision ${response.revision}, but change-event delivery failed: ${response.delivery.message}`,
+      `[hylla] theme authority committed revision ${response.revision}, but change-event delivery failed: ${response.delivery.message}`,
     );
   }
   if (response.maintenanceMessage) {
     console.warn(
-      `[terax] theme authority committed revision ${response.revision}, but maintenance failed: ${response.maintenanceMessage}`,
+      `[hylla] theme authority committed revision ${response.revision}, but maintenance failed: ${response.maintenanceMessage}`,
     );
   }
 }
@@ -1311,7 +1311,7 @@ export async function onCustomThemesChange(
       decodeChangedEvent(event.payload);
       callback();
     } catch (error) {
-      console.error("[terax] ignored malformed theme authority event:", error);
+      console.error("[hylla] ignored malformed theme authority event:", error);
     }
   });
 }

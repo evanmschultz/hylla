@@ -5,6 +5,7 @@ import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type FaultListener,
+  type LiveConnection,
   type PairedDevice,
   type PairingClient,
   PairingPanel,
@@ -55,11 +56,30 @@ const OFF: PairingView = {
   envVar: "HYLLA_REMOTE_TERMINAL__BIND",
 };
 
-function client(view: PairingView = on()): PairingClient & {
+function client(
+  view: PairingView = on(),
+  live: LiveConnection[] = [],
+): PairingClient & {
   push: FaultListener;
+  pushConnections: (live: LiveConnection[]) => void;
+  held: () => boolean;
 } {
   let listener: FaultListener = () => {};
+  let present: (live: LiveConnection[]) => void = () => {};
+  let held = false;
+  const holders = new Set<(paused: boolean) => void>();
   return {
+    paused: vi.fn(async () => held),
+    onPaused: vi.fn(async (next: (paused: boolean) => void) => {
+      holders.add(next);
+      return () => holders.delete(next);
+    }),
+    setPaused: vi.fn(async (next: boolean) => {
+      held = next;
+      for (const fn of holders) fn(held);
+      return held;
+    }),
+    held: () => held,
     show: vi.fn(async () => view),
     revokeDevice: vi.fn(async () => view),
     rotate: vi.fn(async () => view),
@@ -67,8 +87,24 @@ function client(view: PairingView = on()): PairingClient & {
       listener = next;
       return () => {};
     }),
+    connections: vi.fn(async () => live),
+    onConnections: vi.fn(async (next: (live: LiveConnection[]) => void) => {
+      present = next;
+      return () => {};
+    }),
     push: (fault) => listener(fault),
+    pushConnections: (next) => present(next),
   };
+}
+
+function connected(): (string | null)[] {
+  return screen
+    .queryAllByTestId("pairing-device")
+    .map(
+      (row) =>
+        row.querySelector("[data-testid=pairing-device-live]")?.textContent ??
+        null,
+    );
 }
 
 function listed(): { label: string | null; fingerprint: string | null }[] {
@@ -89,6 +125,49 @@ async function click(name: string) {
 }
 
 describe("PairingPanel", () => {
+  it("marks which paired phones are on the link, and follows them live", async () => {
+    const fake = client(on(), [
+      { connection: 3, deviceId: IPHONE.id, label: "iphone" },
+    ]);
+    await act(async () => {
+      render(<PairingPanel client={fake} />);
+    });
+    const first = connected();
+
+    await act(async () => {
+      fake.pushConnections([
+        { connection: 4, deviceId: IPAD.id, label: "ipad" },
+      ]);
+    });
+
+    expect([first, connected()]).toEqual([
+      [null, "Connected"],
+      ["Connected", null],
+    ]);
+  });
+
+  // The desktop's own half of the ruling: pause and revoke in BOTH apps.
+  it("pauses the link from the connected phone's dot and resumes from the same place", async () => {
+    const fake = client(on(), [
+      { connection: 3, deviceId: IPHONE.id, label: "iphone" },
+    ]);
+    await act(async () => {
+      render(<PairingPanel client={fake} />);
+    });
+
+    await click("iphone connected");
+    await click("Pause");
+    const paused = [fake.held(), screen.getByTestId("phone-link").textContent];
+
+    await click("Phones paused");
+    await click("Resume");
+
+    expect([paused, fake.held()]).toEqual([
+      [true, "Phones paused"],
+      false,
+    ]);
+  });
+
   it("renders the v2 link as selectable text beside the desktop fingerprint", async () => {
     await act(async () => {
       render(<PairingPanel client={client()} />);

@@ -12,6 +12,8 @@ export type DirEntry = {
   size: number;
   mtime: number;
   gitignored: boolean;
+  /** OS privacy-guarded location: named only, never read. */
+  protected: boolean;
 };
 
 export type CommandOutput = {
@@ -33,10 +35,15 @@ export type GrepResponse = {
   hits: GrepHit[];
   truncated: boolean;
   files_scanned: number;
+  skipped_protected: string[];
 };
 
 export type GlobHit = { path: string; rel: string };
-export type GlobResponse = { hits: GlobHit[]; truncated: boolean };
+export type GlobResponse = {
+  hits: GlobHit[];
+  truncated: boolean;
+  skipped_protected: string[];
+};
 
 export type GitRepoInfo = {
   repoRoot: string;

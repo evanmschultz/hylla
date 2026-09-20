@@ -72,7 +72,22 @@ doesn't fit the roadmap.
 Every hosted CI job is a `cargo xtask ci-job <job>` entry point, and the workflow calls that same
 command, so a local green is the CI result without spending runner minutes. Run it before you push.
 
-- `cargo xtask install-hooks` — once per clone. Sets this clone's `core.hooksPath` to `.githooks`.
+- `cargo xtask setup` — once per clone: `install-hooks`, then `doctor`.
+- `cargo xtask install-hooks` — writes a small `pre-push` shim into the clone's hooks dir (the one
+  `git rev-parse --git-path hooks` names, or your `core.hooksPath` if you set one; it says which).
+  The shim runs the tracked `.githooks/pre-push`, so the check always matches the commit being
+  pushed. It never changes `core.hooksPath`, so hooks you or your tools already installed keep
+  running. An existing `pre-push` that is not the shim is renamed `pre-push.local` and runs first;
+  both must pass. Re-running changes nothing. `cargo xtask install-hooks --uninstall` removes the
+  shim and puts your original `pre-push` back. If an older install set `core.hooksPath` to
+  `.githooks`, it refuses and prints the command that unsets it.
+- `cargo xtask doctor` — prints `OK` or `MISSING` for each tool the local CI needs, each miss with
+  its install command, and a closing `DOCTOR_RESULT:` line. It exits non-zero only when a
+  REQUIRED item is missing: rustc from rustup (a Homebrew `rustc` first on PATH breaks the coverage
+  step), the `rust-toolchain.toml` components, cargo-nextest, Node and pnpm as `app/package.json`
+  declares them, TypeScript 7, rust-analyzer, gopls, basedpyright, and the pre-push shim.
+  OPTIONAL items are cargo-llvm-cov (nightly coverage), and Docker plus act (only Linux-only
+  changes need them, and the hook stops and says so when they are missing).
 - `cargo xtask ci-job list` — the jobs: `lint`, `frontend-static`, `test`, `tauri-suites`, and
   `coverage` (nightly, by name only).
 - `cargo xtask ci-job all` — every per-push job. Prints PASS/FAIL per job, ends with a

@@ -1153,12 +1153,14 @@ async fn execute_edge_plan(
             // Durable external-fact weight — `None` on every production edge
             // until EG1, round-tripped faithfully regardless (mirrors apply_edge).
             let veracity = edge.veracity.map(f64::from);
+            let (span_ordinal, span_start, span_end) = crate::apply::span_columns(edge)?;
             tx.execute(
                 "INSERT INTO edges
                     (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
-                     algo_provenance, confidence, confidence_tier, veracity, version_start, version_end)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL)",
-                (
+                     algo_provenance, confidence, confidence_tier, veracity, version_start, version_end,
+                     span_ordinal, span_start, span_end)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, ?13, ?14, ?15)",
+                libsql::params![
                     scope_kind,
                     artifact_id,
                     branch,
@@ -1173,7 +1175,10 @@ async fn execute_edge_plan(
                     edge_tier_token(edge.confidence_tier),
                     veracity,
                     plan.new_snapshot.value(),
-                ),
+                    span_ordinal,
+                    span_start,
+                    span_end,
+                ],
             )
             .await
             .map_err(|e| {
@@ -3007,6 +3012,7 @@ mod tests {
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            span: None,
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
         }
     }

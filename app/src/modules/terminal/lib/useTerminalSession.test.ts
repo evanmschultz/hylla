@@ -422,4 +422,28 @@ describe("useTerminalSession desktop leaf", () => {
     );
     expect(calls[2].args).toEqual({ id: 41, cols: 90, rows: 20 });
   });
+
+  it("a shell that cannot start is reported as Hylla, never terax", async () => {
+    const spawnError = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockIPC((cmd) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      if (cmd === "pty_open") throw new Error("no such shell");
+      return null;
+    });
+    try {
+      const { leafId } = await mount();
+      const term = termOf(leafId);
+      await waitFor(() => {
+        term.flush();
+        expect(term.events.join("")).toContain("failed to start shell");
+      });
+      const shown = term.events.join("");
+      expect(shown).toContain("[hylla] failed to start shell:");
+      expect(shown).toContain("no such shell");
+      expect(shown).not.toMatch(/terax/i);
+      expect(spawnError.mock.calls.flat().join(" ")).not.toMatch(/terax/i);
+    } finally {
+      spawnError.mockRestore();
+    }
+  });
 });

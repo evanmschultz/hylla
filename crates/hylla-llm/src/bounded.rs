@@ -100,14 +100,19 @@ mod tests {
         assert_eq!(bounded.clone().as_arc().model_id(), "stub-embed");
     }
 
-    /// The inner client is UNTIMED and the server never answers, so the only
-    /// thing that can end the call is the hatch's own deadline. The outer bound
-    /// turns a hatch that stopped enforcing it into a red test, not a hung suite.
+    /// The inner client's own bound sits past the outer guard and the server
+    /// never answers, so the only thing that can end the call inside the guard
+    /// is the hatch's deadline. The outer bound turns a hatch that stopped
+    /// enforcing it into a red test, not a hung suite.
     #[tokio::test]
     async fn test_hatch_deadline_fails_a_never_answering_provider_with_typed_timeout() {
         let base_url = hylla_test_support::fixture_server::spawn_silent_server();
-        let untimed = Arc::new(crate::OpenAiCompat::new(base_url, "stub-embed"));
-        let bounded = BoundedEmbedder::from_double_for_tests(untimed, Duration::from_millis(200));
+        let inner_bound = Duration::from_secs(600);
+        let slow = Arc::new(
+            crate::OpenAiCompat::new(base_url, "stub-embed", None, inner_bound, inner_bound)
+                .expect("client builds"),
+        );
+        let bounded = BoundedEmbedder::from_double_for_tests(slow, Duration::from_millis(200));
 
         let outcome =
             tokio::time::timeout(Duration::from_secs(20), bounded.as_arc().embed(&["hello"]))

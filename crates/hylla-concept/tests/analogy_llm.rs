@@ -11,11 +11,24 @@
 //! ```
 
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
 use hylla_concept::analogy::{ChatAnalogyJudge, EmbedGuard, PrefilterConcept, embed_and_rank};
 use hylla_llm::{
     AnalogyJudge, BatchLimits, CL100K_BASE, ConceptCard, GuardConfig, OpenAiCompat, TokenCounter,
 };
+
+/// A cold model load or hosted round trip can be slow; the bound only has to
+/// end a hang.
+const LIVE_BOUND: Duration = Duration::from_secs(600);
+
+fn live(
+    base_url: impl Into<String>,
+    model: impl Into<String>,
+    key: Option<String>,
+) -> OpenAiCompat {
+    OpenAiCompat::new(base_url, model, key, LIVE_BOUND, LIVE_BOUND).expect("timed client builds")
+}
 
 /// Declared aggregate budget wide enough that every survivor rides ONE request,
 /// so this tier keeps measuring the live provider path, never the partition.
@@ -80,7 +93,7 @@ fn require_openai_api_key() -> String {
 async fn prefilter_ranks_real_embeddings_from_live_ollama() {
     require_ollama_opt_in();
 
-    let embedder = OpenAiCompat::new("http://localhost:11434/v1", "qwen3-embedding:8b");
+    let embedder = live("http://localhost:11434/v1", "qwen3-embedding:8b", None);
     let concepts = vec![
         PrefilterConcept {
             slug: "binary-search",
@@ -136,7 +149,7 @@ async fn prefilter_ranks_real_embeddings_from_live_ollama() {
 async fn chat_analogy_judge_round_trips_against_real_ollama() {
     require_ollama_opt_in();
 
-    let chat = OpenAiCompat::new("http://localhost:11434/v1", "qwen3:30b");
+    let chat = live("http://localhost:11434/v1", "qwen3:30b", None);
     // The SHIPPED body, supplied by the caller — this tier's value is that the
     // body a production caller passes round-trips against a real provider.
     let template = hylla_llm::prompts::lookup(hylla_llm::prompts::PromptKind::AnalogyJudge)
@@ -183,7 +196,7 @@ async fn guarded_prefilter_reports_over_cap_concept_against_real_openai() {
         .unwrap_or_else(|_| "https://api.openai.com/v1".to_string());
     let model = std::env::var("HYLLA_EMBED_GUARD_MODEL")
         .unwrap_or_else(|_| "text-embedding-3-small".to_string());
-    let embedder = OpenAiCompat::with_api_key(url, model.clone(), api_key);
+    let embedder = live(url, model.clone(), Some(api_key));
 
     let long = "word ".repeat(500); // >> 100 cl100k tokens
     let concepts = vec![

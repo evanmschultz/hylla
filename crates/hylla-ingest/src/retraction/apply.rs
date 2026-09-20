@@ -768,6 +768,7 @@ where
                         confidence: 1.0,
                         confidence_tier: ConfidenceTier::Extracted,
                         veracity: None,
+                        span: None,
                         version: SnapshotWindow::open(effective),
                     });
                 report.edges_minted += 1;
@@ -2458,6 +2459,7 @@ mod tests {
                 confidence: 1.0,
                 confidence_tier: ConfidenceTier::Extracted,
                 veracity: None,
+                span: None,
                 version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
             }],
         };

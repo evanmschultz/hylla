@@ -240,10 +240,10 @@ fn req(agent_type: &str, step_key: &str) -> AgentSpawnRequest {
         agent_type: agent_type.into(),
         branch: "main".into(),
         snapshot: 5,
-        authority: Some(SpawnAuthority {
+        authority: SpawnAuthority {
             workflow_id: "wf-live".into(),
             artifact_id: "github.com/me/foo".into(),
-        }),
+        },
         prompt: None,
         inputs: json!({}),
     }
@@ -514,10 +514,11 @@ async fn widening_authority_mint_is_refused_before_process() {
     );
 }
 
-/// AC2: an unknown `agent_type` and a missing authority are typed refusals BEFORE
-/// any dir/process — nothing promoted.
+/// AC2: an unknown `agent_type` is a typed refusal BEFORE any dir/process —
+/// nothing promoted. A missing authority has no test because it has no
+/// representation: `AgentSpawnRequest.authority` is non-optional.
 #[tokio::test]
-async fn unknown_route_and_missing_authority_refuse_pre_process() {
+async fn unknown_route_refuses_pre_process() {
     let script = emit_script(&[INIT_LINE, RESULT_OK], None);
     let mut routes = HashMap::new();
     routes.insert(
@@ -535,16 +536,7 @@ async fn unknown_route_and_missing_authority_refuse_pre_process() {
         "unknown route must be a typed pre-process refusal, got {res:?}"
     );
 
-    // Missing authority on a KNOWN route.
-    let mut bad = req("known", "root/x");
-    bad.authority = None;
-    let res = spawner.spawn(bad, CancelToken::new()).await;
-    assert!(
-        matches!(res, Err(AgentSpawnError::Spawn(ref m)) if m.contains("authority")),
-        "missing authority must be a typed pre-process refusal, got {res:?}"
-    );
-
-    // Neither refusal promoted anything.
+    // The refusal promoted nothing.
     assert!(
         audit
             .runs_by_workflow("wf-live", None)

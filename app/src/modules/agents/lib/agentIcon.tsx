@@ -24,7 +24,7 @@ export function AgentIcon({
   size?: number;
   className?: string;
 }) {
-  if (agent.toLowerCase().includes("terax")) {
+  if (agent.toLowerCase() === "hylla") {
     return (
       <img
         src="/logo.png"
