@@ -529,6 +529,18 @@ mod tests {
     use super::contention::{hold_write_lock_forever, open_contending_pair, release_write_lock};
     use crate::{SettingsDb, SettingsError};
 
+    /// The cap is RULED, not tuned: HYLLA.md §9 binds the settings-DB write
+    /// boundary to "a bounded eight-execution budget, then fails loud", so a
+    /// different figure is a different contract with the operator.
+    ///
+    /// Spelled as a LITERAL because every other assertion in this crate compares
+    /// an observed attempt count against the constant itself and therefore tracks
+    /// it wherever it moves — the whole suite stays green on a changed budget.
+    #[test]
+    fn lock_retry_cap_is_the_ruled_eight() {
+        assert_eq!(LOCK_RETRY_MAX_ATTEMPTS, 8);
+    }
+
     /// `trust_acquire_first_write` runs its statements inside its OWN classify
     /// loop, so a rival writer meets the FIRST of them; contention the caller did
     /// not cause must still reach it as the typed exhausted budget.
