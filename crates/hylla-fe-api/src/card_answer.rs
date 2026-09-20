@@ -14,11 +14,11 @@ use hylla_runtime::run::{DeclaredRunError, DeclaredRunHost, resume_as_developer}
 use hylla_settings::{GateStatus, SettingsDb, SettingsError};
 use hylla_storage::StorageError;
 use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
-use hylla_workflow::RunStatus;
 
 use crate::dto::CardAnswerOutcome;
 use crate::parse_node_id;
 use crate::work_board::{KanbanBoardError, card_run_step};
+use crate::workflow_start::run_status_wire;
 
 /// Why an answer was refused. Every refusal names what it refused; none writes an answer.
 #[derive(Debug, thiserror::Error)]
@@ -262,15 +262,6 @@ impl CardAnswerRunner {
             });
         }
         Ok(row.uuid)
-    }
-}
-
-fn run_status_wire(status: RunStatus) -> &'static str {
-    match status {
-        RunStatus::Completed => "completed",
-        RunStatus::Failed => "failed",
-        RunStatus::Cancelled => "cancelled",
-        RunStatus::Suspended => "suspended",
     }
 }
 

@@ -1,4 +1,4 @@
-//! Live advertisement oracle for the construction-stage administrative MCP surface.
+//! Live advertisement oracle for the administrative MCP surface.
 //!
 //! The served side comes from a real unbound `hylla serve` session. The other
 //! side is the linked `hylla_mcp::registry::REGISTRY` from this same build. The

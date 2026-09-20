@@ -600,6 +600,43 @@ pub struct CardAnswerOutcome {
     pub run_status: String,
 }
 
+/// What the developer presents to start one DECLARED workflow at one corpus scope.
+///
+/// NEITHER `Serialize` NOR `Debug`: [`Self::capability`] is a live credential, and both traits are
+/// how a secret reaches a log line, an error context or a response body. The wire direction is
+/// inbound only, so neither is needed to serve the route.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowStartRequest {
+    /// Id of a workflow declared in `settings.db`.
+    pub workflow_id: String,
+    /// Artifact the capability was minted for.
+    pub artifact_id: String,
+    /// Branch the capability was minted for.
+    pub branch: String,
+    /// Snapshot the capability was minted for.
+    pub snapshot: i64,
+    /// Token from `hylla capability mint`. Secret: never stored, never echoed, never logged.
+    pub capability: String,
+    /// Replay seed pinning every conditional predicate's clock and rng for this run.
+    pub hook_seed: u64,
+}
+
+/// Where a started run got to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowStartOutcome {
+    /// The run the grant admitted — the join key into the event log and the board.
+    pub run_id: String,
+    /// `completed`, `failed`, `cancelled` or `suspended`.
+    pub status: String,
+    /// Failure detail when `failed`. Reported rather than dropped: a disposition whose reason is
+    /// invisible is a silent cap.
+    pub error: Option<String>,
+    /// The declared gate's step key when `suspended`; without it the caller could not name the gate
+    /// an answer resumes.
+    pub waiting_step: Option<String>,
+}
+
 /// A page of [`WorkflowEvent`]s from the `events_after` cursor stream
 /// (event_log.rs:90). `truncated` propagates the storage-layer no-silent-cap
 /// signal LOUD: `true` iff a caller-supplied `limit` clipped

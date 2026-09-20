@@ -16,6 +16,7 @@ import {
   LayoutTwoColumnIcon,
   LayoutTwoRowIcon,
   PaintBoardIcon,
+  PlayIcon,
   Search01Icon,
   Settings01Icon,
   SidebarLeftIcon,
@@ -31,6 +32,7 @@ export const COMMAND_GROUPS = [
   "Tabs",
   "Panes",
   "Git",
+  "Hylla",
   "Search",
   "View",
   "AI",
@@ -48,6 +50,9 @@ export type CommandPaletteActionContext = {
   openNewEditor: () => void;
   openNewPreview: () => void;
   openGitGraph: () => void;
+  openGraph: () => void;
+  openKanban: () => void;
+  runWorkflow: () => void;
   toggleSourceControl: () => void;
   closeActiveTabOrPane: () => void;
   splitPaneRight: () => void;
@@ -251,6 +256,30 @@ export function createCommandItems(
       icon: SourceCodeIcon,
       shortcutId: "pane.source",
       run: ctx.toggleSourceControl,
+    },
+    {
+      id: "hylla.graph",
+      title: "Open the graph",
+      group: "Hylla",
+      keywords: ["hylla", "graph", "knowledge", "nodes", "corpus"],
+      icon: HierarchyCircle01Icon,
+      run: ctx.openGraph,
+    },
+    {
+      id: "hylla.kanban",
+      title: "Open the board",
+      group: "Hylla",
+      keywords: ["hylla", "kanban", "board", "cards", "runs", "work"],
+      icon: KanbanIcon,
+      run: ctx.openKanban,
+    },
+    {
+      id: "hylla.workflow.run",
+      title: "Run a workflow",
+      group: "Hylla",
+      keywords: ["hylla", "workflow", "run", "start", "agent", "pipeline"],
+      icon: PlayIcon,
+      run: ctx.runWorkflow,
     },
     {
       id: "search.content",

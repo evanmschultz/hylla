@@ -1,0 +1,138 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  hitLocation,
+  markRuns,
+  sharedArtifact,
+  splitHitId,
+} from "./hitLocation";
+
+/**
+ * Ids here are verbatim from a live `POST /search` against the dogfood
+ * `hylla@main` corpus. The three `expected_snapshot` rows share a name, a kind
+ * AND a file, so only a segment below the file can tell them apart — a
+ * synthesised id would not have that property and would prove nothing.
+ */
+
+describe("splitHitId", () => {
+  it("cuts at the first slash after the artifact's @branch", () => {
+    expect(
+      splitHitId("hylla@main/./crates/hylla-mcp/src/authority.rs/VersionPin/Snapshot"),
+    ).toEqual({
+      artifact: "hylla@main",
+      path: "crates/hylla-mcp/src/authority.rs/VersionPin/Snapshot",
+    });
+  });
+
+  it("keeps slashes that belong to the artifact id itself", () => {
+    expect(splitHitId("github.com/me/foo@main/README.md/install")).toEqual({
+      artifact: "github.com/me/foo@main",
+      path: "README.md/install",
+    });
+  });
+
+  it("reports an artifact-root id as having no path", () => {
+    expect(splitHitId("hylla@main")).toEqual({ artifact: "hylla@main", path: "" });
+  });
+});
+
+describe("sharedArtifact", () => {
+  it("names the artifact when every hit carries it", () => {
+    expect(
+      sharedArtifact([
+        "hylla@main/./crates/a.rs/X",
+        "hylla@main/./crates/b.rs/Y",
+      ]),
+    ).toBe("hylla@main");
+  });
+
+  it("is null when the hits span artifacts, so the key still distinguishes", () => {
+    expect(
+      sharedArtifact(["hylla@main/./a.rs/X", "other@main/./a.rs/X"]),
+    ).toBeNull();
+  });
+
+  it("is null for no hits", () => {
+    expect(sharedArtifact([])).toBeNull();
+  });
+});
+
+describe("hitLocation", () => {
+  it("surfaces the segment that differs when name, kind and file all repeat", () => {
+    const rows = [
+      "hylla@main/./crates/hylla-storage/src/traits.rs/WorkingAdvance/expected_snapshot",
+      "hylla@main/./crates/hylla-storage/src/traits.rs/WorkingClose/expected_snapshot",
+      "hylla@main/./crates/hylla-storage/src/traits.rs/WorkingEdgeClose/expected_snapshot",
+    ].map((id) => hitLocation(id, "expected_snapshot", true));
+    expect(rows).toEqual([
+      "crates/hylla-storage/src/traits.rs/WorkingAdvance",
+      "crates/hylla-storage/src/traits.rs/WorkingClose",
+      "crates/hylla-storage/src/traits.rs/WorkingEdgeClose",
+    ]);
+    expect(new Set(rows).size).toBe(3);
+  });
+
+  it("keeps the artifact key when the hits span artifacts", () => {
+    expect(
+      hitLocation("other@main/./src/lib.rs/parse", "parse", false),
+    ).toBe("other@main/src/lib.rs");
+  });
+
+  it("keeps a trailing segment that does not merely repeat the name", () => {
+    expect(
+      hitLocation("hylla@main/./crates/hylla-model/src/lib.rs/snapshot-2", "snapshot", true),
+    ).toBe("crates/hylla-model/src/lib.rs/snapshot-2");
+  });
+
+  it("never empties a single-segment path down to nothing", () => {
+    expect(hitLocation("hylla@main/./README.md", "README.md", true)).toBe(
+      "README.md",
+    );
+  });
+});
+
+describe("markRuns", () => {
+  it("marks every occurrence, case-insensitively", () => {
+    expect(markRuns("crate::snapshot::Snapshot", "snapshot")).toEqual([
+      { text: "crate::", matched: false },
+      { text: "snapshot", matched: true },
+      { text: "::", matched: false },
+      { text: "Snapshot", matched: true },
+    ]);
+  });
+
+  it("treats the query as literal text, never a pattern", () => {
+    // A regex `.` would mark every character and claim a match nobody made.
+    expect(markRuns("abc", ".")).toEqual([{ text: "abc", matched: false }]);
+    expect(markRuns("a.c", ".")).toEqual([
+      { text: "a", matched: false },
+      { text: ".", matched: true },
+      { text: "c", matched: false },
+    ]);
+  });
+
+  it("marks nothing when the name did not carry the query", () => {
+    expect(markRuns("copy_snapshot", "veracity")).toEqual([
+      { text: "copy_snapshot", matched: false },
+    ]);
+  });
+
+  it("marks nothing for a blank query", () => {
+    expect(markRuns("copy_snapshot", "   ")).toEqual([
+      { text: "copy_snapshot", matched: false },
+    ]);
+  });
+
+  it("marks nothing when the query covers the whole name, separating nothing", () => {
+    expect(markRuns("Snapshot", "snapshot")).toEqual([
+      { text: "Snapshot", matched: false },
+    ]);
+  });
+
+  it("still marks a whole-word match that is only PART of the name", () => {
+    expect(markRuns("copy_snapshot", "snapshot")).toEqual([
+      { text: "copy_", matched: false },
+      { text: "snapshot", matched: true },
+    ]);
+  });
+});

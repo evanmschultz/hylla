@@ -58,6 +58,15 @@ function viewport(compact: boolean): void {
   }));
 }
 
+/**
+ * The Tauri v2 runtime probe `isTauriRuntime` reads. jsdom has no such global, so a test wanting
+ * the DESKTOP arm must say so — without it the code takes the browser arm, which is the real
+ * behaviour there and not a mock artefact.
+ */
+function tauriRuntime(): void {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+}
+
 async function load() {
   vi.resetModules();
   const { openFeature } = await import("./openFeature");
@@ -81,6 +90,7 @@ afterEach(() => {
 describe("graph and kanban open as tabs on the phone", () => {
   it("the desktop build at phone width opens a window and adds no tab", async () => {
     viewport(true);
+    tauriRuntime();
     const { openFeature, useTabs } = await load();
     const { result } = renderHook(() => useTabs());
 
@@ -137,6 +147,7 @@ describe("graph and kanban open as tabs on the phone", () => {
 
   it("desktop width keeps the separate window and adds no tab", async () => {
     viewport(false);
+    tauriRuntime();
     const { openFeature, useTabs } = await load();
     const { result } = renderHook(() => useTabs());
 
@@ -146,6 +157,27 @@ describe("graph and kanban open as tabs on the phone", () => {
       expect.objectContaining({ url: "kanban.html" }),
     );
     expect(result.current.tabs.some((t) => t.kind === "kanban")).toBe(false);
+  });
+
+  /**
+   * The browser build — the devserver, and the only build Playwright can drive — has no
+   * WebviewWindow to construct. Without the tab arm the feature is unreachable there rather than
+   * merely unwindowed, so this locks REACHABILITY, not a preference about windows.
+   *
+   * Its control is the test above: the same call at the same width WITH the runtime present still
+   * opens a window and adds no tab, so a starter that always tabbed would fail there.
+   */
+  it("a plain browser at desktop width opens a tab, because it has no window to open", async () => {
+    viewport(false);
+    const { openFeature, useTabs } = await load();
+    const { result } = renderHook(() => useTabs());
+
+    await act(() => openFeature("kanban", result.current.openFeatureTab));
+    expect(result.current.tabs.filter((t) => t.kind === "kanban")).toHaveLength(
+      1,
+    );
+    expect(constructed).not.toHaveBeenCalled();
+    expect(getByLabel).not.toHaveBeenCalled();
   });
 });
 

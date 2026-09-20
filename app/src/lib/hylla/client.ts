@@ -57,6 +57,8 @@ import type {
   TrustRowWire,
   WorkflowEventName,
   WorkflowEventPage,
+  WorkflowStartOutcome,
+  WorkflowStartRequest,
 } from "./types";
 
 /**
@@ -395,6 +397,15 @@ export interface HyllaClient {
     questionId: string,
     text: string,
   ): Promise<CardAnswerOutcome>;
+  /**
+   * Starts the declared workflow `request.workflow_id`, resolving once that run stops or stops to
+   * wait. A refusal raises a {@link HyllaClientError} carrying the server's message (HTTP: its
+   * status — 400 a blank field, 403 the capability does not authorize it, 404 nothing declared
+   * under the id, 501 host runs no workflows).
+   *
+   * `request.capability` is a live credential: never store it, never log it, never put it in a URL.
+   */
+  workflowRun(request: WorkflowStartRequest): Promise<WorkflowStartOutcome>;
 }
 
 /**
@@ -720,6 +731,15 @@ class HyllaTransportClient implements HyllaClient {
     return t.kind === "tauri"
       ? tauriInvoke("hylla_card_answer", { request })
       : httpRequest(t.baseUrl, "/card_answer", { body: request });
+  }
+
+  async workflowRun(
+    request: WorkflowStartRequest,
+  ): Promise<WorkflowStartOutcome> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_workflow_run", { request })
+      : httpRequest(t.baseUrl, "/workflow_run", { body: request });
   }
 }
 

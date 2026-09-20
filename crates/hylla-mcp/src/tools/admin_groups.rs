@@ -1,6 +1,14 @@
-//! `hylla_admin_group_{create,get,list,delete}` — construction-stage
-//! orchestrator MCP surface for prompt-group administration.
+//! `hylla_admin_group_{create,get,list,delete}` — orchestrator MCP surface for
+//! prompt-group administration over the `settings.db` group registry.
+//!
+//! Orch-only authority is enforced once at the shared
+//! [`rmcp::ServerHandler::call_tool`] dispatch boundary, not in these handlers.
+//!
+//! A read miss is a typed refusal rather than an empty success: an editing
+//! surface must tell an UNKNOWN group from a KNOWN EMPTY one before it offers to
+//! write a body, and a blank success collapses the two.
 
+use hylla_settings::{ProfileName, PromptGroupError, ReferencingTemplate};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -8,26 +16,87 @@ use serde::{Deserialize, Serialize};
 
 use crate::HyllaServer;
 
-/// Construction-stage failure returned until prompt-group persistence is wired.
+/// Why an admin group call failed, as the caller must branch on it.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AdminGroupToolError {
-    /// The operation is routed and advertised, but its ordered storage leaf has
-    /// not supplied behavior yet.
-    #[error("admin group operation `{operation}` is not supported until group storage is wired")]
-    Unsupported { operation: &'static str },
+    /// No group of this name is registered.
+    #[error("no prompt group registered under {name:?}")]
+    NotFound {
+        /// The group the lookup used.
+        name: String,
+    },
+    /// A delete targeted a group templates still key on. The referencing keys
+    /// travel with the refusal because the caller's next move is to retire or
+    /// re-file exactly those rows.
+    #[error("prompt group {name:?} is still keyed on by {} template(s)", templates.len())]
+    InUse {
+        /// The group the delete targeted.
+        name: String,
+        /// Every referencing template's key halves, ascending.
+        templates: Vec<ReferencingTemplate>,
+    },
+    /// The caller's group name is not a usable [`ProfileName`].
+    #[error(transparent)]
+    InvalidName(#[from] hylla_settings::ProfileNameError),
+    /// No `settings.db` is wired, or it refused the operation.
+    #[error(transparent)]
+    Settings(#[from] crate::tools::settings::SettingsModelToolError),
+}
+
+impl From<hylla_settings::SettingsError> for AdminGroupToolError {
+    fn from(err: hylla_settings::SettingsError) -> Self {
+        Self::Settings(err.into())
+    }
+}
+
+/// Lowers the repo's own error, keeping NotFound and InUse distinguishable from
+/// a store failure so a surface never reads a refusal as an outage.
+impl From<PromptGroupError> for AdminGroupToolError {
+    fn from(err: PromptGroupError) -> Self {
+        match err {
+            PromptGroupError::NotFound { name } => Self::NotFound {
+                name: name.as_str().to_string(),
+            },
+            PromptGroupError::InUse { name, templates } => Self::InUse {
+                name: name.as_str().to_string(),
+                templates,
+            },
+            PromptGroupError::Settings(inner) => inner.into(),
+        }
+    }
 }
 
 impl From<AdminGroupToolError> for rmcp::ErrorData {
     fn from(err: AdminGroupToolError) -> Self {
-        let AdminGroupToolError::Unsupported { operation } = err;
-        rmcp::ErrorData::internal_error(
-            AdminGroupToolError::Unsupported { operation }.to_string(),
-            Some(serde_json::json!({
-                "hylla_error": "admin-storage-unsupported",
-                "family": "group",
-                "operation": operation,
-            })),
-        )
+        let message = err.to_string();
+        match err {
+            AdminGroupToolError::NotFound { name } => rmcp::ErrorData::invalid_params(
+                message,
+                Some(serde_json::json!({
+                    "hylla_error": "group-not-found",
+                    "name": name,
+                })),
+            ),
+            AdminGroupToolError::InUse { name, templates } => rmcp::ErrorData::invalid_params(
+                message,
+                Some(serde_json::json!({
+                    "hylla_error": "group-in-use",
+                    "name": name,
+                    "templates": templates
+                        .iter()
+                        .map(|t| serde_json::json!({
+                            "node_type": t.node_type,
+                            "action": t.action,
+                        }))
+                        .collect::<Vec<_>>(),
+                })),
+            ),
+            AdminGroupToolError::InvalidName(_) => rmcp::ErrorData::invalid_params(
+                message,
+                Some(serde_json::json!({ "hylla_error": "invalid-prompt-group" })),
+            ),
+            AdminGroupToolError::Settings(inner) => inner.into(),
+        }
     }
 }
 
@@ -47,61 +116,143 @@ pub struct AdminGroupListParams {
     pub limit: Option<u32>,
 }
 
-/// Construction-stage object output; handlers cannot produce it until storage lands.
+/// The exact key a write landed on.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct AdminGroupOutput {}
+pub struct AdminGroupNameOutput {
+    /// Group the write resolved to, as [`ProfileName`] normalized it.
+    pub name: String,
+}
 
-fn unsupported(operation: &'static str) -> rmcp::ErrorData {
-    AdminGroupToolError::Unsupported { operation }.into()
+/// Outcome of a delete, distinguishing a removed row from an absent one.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AdminGroupDeleteOutput {
+    /// Group the delete resolved to.
+    pub name: String,
+    /// Whether a row was actually removed.
+    pub deleted: bool,
+}
+
+/// The registered groups, with truncation REPORTED rather than silent.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AdminGroupListOutput {
+    /// Registered group names, ascending.
+    pub groups: Vec<String>,
+    /// Whether an explicit `limit` cut the listing short.
+    pub truncated: bool,
+}
+
+impl HyllaServer {
+    async fn run_admin_group_create(
+        &self,
+        params: AdminGroupNameParams,
+    ) -> Result<AdminGroupNameOutput, AdminGroupToolError> {
+        let name = ProfileName::parse(&params.name)?;
+        self.settings_db()?.group_create(&name).await?;
+        Ok(AdminGroupNameOutput {
+            name: name.as_str().to_string(),
+        })
+    }
+
+    /// A miss is the typed refusal, never a blank group a caller would write to.
+    async fn run_admin_group_get(
+        &self,
+        params: AdminGroupNameParams,
+    ) -> Result<AdminGroupNameOutput, AdminGroupToolError> {
+        let name = ProfileName::parse(&params.name)?;
+        let row = self.settings_db()?.group_get(&name).await?;
+        Ok(AdminGroupNameOutput {
+            name: row.name.as_str().to_string(),
+        })
+    }
+
+    async fn run_admin_group_list(
+        &self,
+        params: AdminGroupListParams,
+    ) -> Result<AdminGroupListOutput, AdminGroupToolError> {
+        let limit = params.limit.map(|n| n as usize);
+        let listing = self.settings_db()?.group_list(limit).await?;
+        Ok(AdminGroupListOutput {
+            groups: listing
+                .items
+                .into_iter()
+                .map(|g| g.name.as_str().to_string())
+                .collect(),
+            truncated: listing.truncated,
+        })
+    }
+
+    async fn run_admin_group_delete(
+        &self,
+        params: AdminGroupNameParams,
+    ) -> Result<AdminGroupDeleteOutput, AdminGroupToolError> {
+        let name = ProfileName::parse(&params.name)?;
+        let deleted = self.settings_db()?.group_delete(&name).await?;
+        Ok(AdminGroupDeleteOutput {
+            name: name.as_str().to_string(),
+            deleted,
+        })
+    }
 }
 
 #[tool_router(router = admin_groups_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
-    /// Advertises group creation; persistence lands in HG-GS2.
+    /// Registers a group, refreshing the stamp when it already exists.
     #[tool(
         name = "hylla_admin_group_create",
         description = "Orch-only: creates or refreshes one declared prompt group."
     )]
     async fn hylla_admin_group_create_tool(
         &self,
-        Parameters(_params): Parameters<AdminGroupNameParams>,
-    ) -> Result<Json<AdminGroupOutput>, rmcp::ErrorData> {
-        Err(unsupported("create"))
+        Parameters(params): Parameters<AdminGroupNameParams>,
+    ) -> Result<Json<AdminGroupNameOutput>, rmcp::ErrorData> {
+        self.run_admin_group_create(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
     }
 
-    /// Advertises group lookup; persistence lands in HG-GS2.
+    /// Returns one registered group; an unregistered name is a typed refusal.
     #[tool(
         name = "hylla_admin_group_get",
         description = "Orch-only: fetches one declared prompt group."
     )]
     async fn hylla_admin_group_get_tool(
         &self,
-        Parameters(_params): Parameters<AdminGroupNameParams>,
-    ) -> Result<Json<AdminGroupOutput>, rmcp::ErrorData> {
-        Err(unsupported("get"))
+        Parameters(params): Parameters<AdminGroupNameParams>,
+    ) -> Result<Json<AdminGroupNameOutput>, rmcp::ErrorData> {
+        self.run_admin_group_get(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
     }
 
-    /// Advertises group listing; persistence lands in HG-GS2.
+    /// Lists registered groups, reporting any truncation an explicit limit made.
     #[tool(
         name = "hylla_admin_group_list",
         description = "Orch-only: lists declared prompt groups with explicit truncation only."
     )]
     async fn hylla_admin_group_list_tool(
         &self,
-        Parameters(_params): Parameters<AdminGroupListParams>,
-    ) -> Result<Json<AdminGroupOutput>, rmcp::ErrorData> {
-        Err(unsupported("list"))
+        Parameters(params): Parameters<AdminGroupListParams>,
+    ) -> Result<Json<AdminGroupListOutput>, rmcp::ErrorData> {
+        self.run_admin_group_list(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
     }
 
-    /// Advertises group deletion; persistence lands in HG-GS2.
+    /// Retires a group, refusing while templates still key on it.
     #[tool(
         name = "hylla_admin_group_delete",
         description = "Orch-only: deletes one prompt group when no template still references it."
     )]
     async fn hylla_admin_group_delete_tool(
         &self,
-        Parameters(_params): Parameters<AdminGroupNameParams>,
-    ) -> Result<Json<AdminGroupOutput>, rmcp::ErrorData> {
-        Err(unsupported("delete"))
+        Parameters(params): Parameters<AdminGroupNameParams>,
+    ) -> Result<Json<AdminGroupDeleteOutput>, rmcp::ErrorData> {
+        self.run_admin_group_delete(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
     }
 }

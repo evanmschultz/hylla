@@ -19,12 +19,9 @@ use crate::HyllaServer;
 /// Why an admin prompt call failed, as the caller must branch on it.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AdminPromptToolError {
-    /// The operation is routed and advertised, but its ordered storage leaf has
-    /// not supplied behavior yet.
-    #[error("admin prompt operation `{operation}` is not supported until prompt storage is wired")]
-    Unsupported { operation: &'static str },
-    /// No template is declared under the exact key. Distinct from an unwired
-    /// store, so an absent row never reads as a broken server.
+    /// No template is declared under the exact key. A typed miss rather than a
+    /// blank body, because INV-101 forbids a fallback: a caller that read a miss
+    /// as an empty template would run the wrong prompt instead of stopping.
     #[error("no prompt template declared under ({prompt_group}, {node_type}, {action})")]
     NotFound {
         /// Group half of the key the lookup used.
@@ -52,14 +49,6 @@ impl From<AdminPromptToolError> for rmcp::ErrorData {
     fn from(err: AdminPromptToolError) -> Self {
         let message = err.to_string();
         match err {
-            AdminPromptToolError::Unsupported { operation } => rmcp::ErrorData::internal_error(
-                message,
-                Some(serde_json::json!({
-                    "hylla_error": "admin-storage-unsupported",
-                    "family": "prompt",
-                    "operation": operation,
-                })),
-            ),
             AdminPromptToolError::NotFound {
                 prompt_group,
                 node_type,
@@ -122,12 +111,36 @@ pub struct AdminPromptKeyParams {
 #[serde(deny_unknown_fields)]
 pub struct AdminPromptListParams {
     /// Group to list; omitted spans every declared prompt group.
+    ///
+    /// Unlike the keyed arms, omission here does NOT resolve to the default
+    /// group: a listing that silently narrowed to one group would report an
+    /// absence that is really a filter.
     pub prompt_group: Option<String>,
+    /// Explicit truncation limit; omitted means every template.
+    pub limit: Option<u32>,
 }
 
-/// Construction-stage object output; handlers cannot produce it until storage lands.
+/// One row of the listing: the key plus its stored body.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct AdminPromptOutput {}
+pub struct AdminPromptListRow {
+    /// Group the row is filed under.
+    pub prompt_group: String,
+    /// Node type half of the key.
+    pub node_type: String,
+    /// Action half of the key.
+    pub action: String,
+    /// The stored body, unmodified.
+    pub template: String,
+}
+
+/// The stored templates, with truncation REPORTED rather than silent.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AdminPromptListOutput {
+    /// Stored templates, ascending by group, node type, action.
+    pub templates: Vec<AdminPromptListRow>,
+    /// Whether an explicit `limit` cut the listing short.
+    pub truncated: bool,
+}
 
 /// The exact key a write landed on, echoed back so a caller sees which group
 /// an omitted `prompt_group` resolved to.
@@ -167,11 +180,37 @@ pub struct AdminPromptDeleteOutput {
     pub deleted: bool,
 }
 
-fn unsupported(operation: &'static str) -> rmcp::ErrorData {
-    AdminPromptToolError::Unsupported { operation }.into()
-}
-
 impl HyllaServer {
+    async fn run_admin_prompt_list(
+        &self,
+        params: AdminPromptListParams,
+    ) -> Result<AdminPromptListOutput, AdminPromptToolError> {
+        // No group means EVERY group, so the default-resolving helper the keyed
+        // arms use is deliberately not reached here.
+        let group = match params.prompt_group {
+            Some(raw) => Some(ProfileName::parse(&raw)?),
+            None => None,
+        };
+        let limit = params.limit.map(|n| n as usize);
+        let listing = self
+            .settings_db()?
+            .prompt_list(group.as_ref(), limit)
+            .await?;
+        Ok(AdminPromptListOutput {
+            templates: listing
+                .items
+                .into_iter()
+                .map(|row| AdminPromptListRow {
+                    prompt_group: row.prompt_group.as_str().to_string(),
+                    node_type: row.node_type,
+                    action: row.action,
+                    template: row.template,
+                })
+                .collect(),
+            truncated: listing.truncated,
+        })
+    }
+
     async fn run_admin_prompt_upsert(
         &self,
         params: AdminPromptUpsertParams,
@@ -267,16 +306,20 @@ impl HyllaServer {
             .map_err(rmcp::ErrorData::from)
     }
 
-    /// Advertises the prompt listing contract; storage lands in HG-PS2.
+    /// Lists stored templates, reporting any truncation an explicit limit made.
     #[tool(
         name = "hylla_admin_prompt_list",
-        description = "Orch-only: lists prompt templates, optionally within one declared group."
+        description = "Orch-only: lists prompt templates, optionally within one declared group, \
+                       with explicit truncation only."
     )]
     async fn hylla_admin_prompt_list_tool(
         &self,
-        Parameters(_params): Parameters<AdminPromptListParams>,
-    ) -> Result<Json<AdminPromptOutput>, rmcp::ErrorData> {
-        Err(unsupported("list"))
+        Parameters(params): Parameters<AdminPromptListParams>,
+    ) -> Result<Json<AdminPromptListOutput>, rmcp::ErrorData> {
+        self.run_admin_prompt_list(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
     }
 
     /// Removes one keyed template, reporting whether a row existed.

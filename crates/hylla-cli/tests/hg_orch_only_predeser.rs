@@ -535,6 +535,25 @@ const WITNESS_PROMPT_MISSING: &str = "prompt-not-found";
 /// Reaching it proves the parameters deserialized.
 const WITNESS_UNDECLARED: &str = "workflow-not-found";
 
+/// Refused by the HANDLER after a store lookup: a synthesized name registers no prompt group.
+/// Reaching it proves the parameters deserialized.
+const WITNESS_GROUP_MISSING: &str = "group-not-found";
+
+/// Refused by the HANDLER while VALIDATING a declaration whose shape deserialized but whose
+/// CONTENT no registry admits — a schema-synthesized string is a valid `String` and is not a
+/// declared mode token, group name, variable name or workflow identity. Reaching any of these
+/// proves the parameters deserialized.
+///
+/// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
+/// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 5] = [
+    ("invalid-harness-mode", "field"),
+    ("invalid-prompt-group", "hylla_error"),
+    ("invalid-route-env-name", "column"),
+    ("unknown-harness-profile", "profile_name"),
+    ("workflow-definition-invalid", "field"),
+];
+
 fn assert_unbound_valid_response(wire_name: &str, response: &Value) {
     if response.pointer("/error/data/hylla_error") == Some(&json!(WITNESS_UNDECLARED)) {
         assert!(
@@ -597,32 +616,59 @@ fn assert_unbound_valid_response(wire_name: &str, response: &Value) {
         );
         return;
     }
-    if response.get("error").is_some() {
+    if response.pointer("/error/data/hylla_error") == Some(&json!(WITNESS_GROUP_MISSING)) {
         assert!(
             response.get("result").is_none(),
-            "{wire_name}: typed Unsupported response also carried a result: {response}"
+            "{wire_name}: typed refusal also carried a result: {response}"
         );
         assert_eq!(
             response.pointer("/error/code"),
-            Some(&json!(-32603)),
-            "{wire_name}: unbound valid witness reached an unrelated JSON-RPC error: {response}"
+            Some(&json!(-32602)),
+            "{wire_name}: unregistered-group refusal changed code: {response}"
         );
-        assert_eq!(
-            response.pointer("/error/data/hylla_error"),
-            Some(&json!("admin-storage-unsupported")),
-            "{wire_name}: unbound valid witness error was not typed construction-stage Unsupported: {response}"
+        assert!(
+            response
+                .pointer("/error/data/name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| !name.is_empty()),
+            "{wire_name}: unregistered-group refusal does not name the key the lookup used: {response}"
         );
-        for field in ["family", "operation"] {
-            assert!(
-                response
-                    .pointer(&format!("/error/data/{field}"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|value| !value.is_empty()),
-                "{wire_name}: typed Unsupported response has no nonempty {field}: {response}"
-            );
-        }
         return;
     }
+    let refused = response
+        .pointer("/error/data/hylla_error")
+        .and_then(Value::as_str);
+    if let Some((tag, names)) = WITNESS_DECLARATION_REFUSED
+        .iter()
+        .find(|(tag, _)| Some(*tag) == refused)
+    {
+        assert!(
+            response.get("result").is_none(),
+            "{wire_name}: typed refusal also carried a result: {response}"
+        );
+        assert_eq!(
+            response.pointer("/error/code"),
+            Some(&json!(-32602)),
+            "{wire_name}: {tag} refusal changed code: {response}"
+        );
+        assert!(
+            response
+                .pointer(&format!("/error/data/{names}"))
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.is_empty()),
+            "{wire_name}: {tag} refusal does not name what it refused via {names}: {response}"
+        );
+        return;
+    }
+    // Every admin family reaches real storage, so the construction-stage
+    // `admin-storage-unsupported` arm that stood here is gone. An error none of
+    // the witnesses above name is a refusal nobody declared: fail rather than
+    // accept it, since accepting an unmodelled error is exactly how a re-stubbed
+    // handler would pass this test.
+    assert!(
+        response.get("error").is_none(),
+        "{wire_name}: unbound valid witness reached an unmodelled JSON-RPC error: {response}"
+    );
 
     let result = response
         .get("result")

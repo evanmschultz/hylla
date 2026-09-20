@@ -48,7 +48,7 @@ pub enum OutputMode {
 
 impl OutputMode {
     /// On-disk discriminant.
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             OutputMode::Json => "json",
             OutputMode::Jsonl => "jsonl",
@@ -56,16 +56,23 @@ impl OutputMode {
         }
     }
 
+    /// Reads a CALLER-declared discriminant. `None` is an undeclared spelling,
+    /// which a surface owes an invalid-input refusal — distinct from
+    /// [`OutputMode::parse`], whose `None` means a row nobody could have written
+    /// through this crate.
+    pub fn declared(raw: &str) -> Option<Self> {
+        match raw {
+            "json" => Some(OutputMode::Json),
+            "jsonl" => Some(OutputMode::Jsonl),
+            "text" => Some(OutputMode::Text),
+            _ => None,
+        }
+    }
+
     /// Parses the stored discriminant, failing loudly on any other value.
     fn parse(raw: &str) -> Result<Self, SettingsError> {
-        match raw {
-            "json" => Ok(OutputMode::Json),
-            "jsonl" => Ok(OutputMode::Jsonl),
-            "text" => Ok(OutputMode::Text),
-            other => Err(SettingsError::CorruptRow(format!(
-                "unknown output_mode: {other:?}"
-            ))),
-        }
+        Self::declared(raw)
+            .ok_or_else(|| SettingsError::CorruptRow(format!("unknown output_mode: {raw:?}")))
     }
 }
 
@@ -84,7 +91,7 @@ pub enum ApiAuthMode {
 
 impl ApiAuthMode {
     /// On-disk discriminant.
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             ApiAuthMode::Subscription => "subscription",
             ApiAuthMode::ApiKey => "api_key",
@@ -92,16 +99,21 @@ impl ApiAuthMode {
         }
     }
 
+    /// Reads a CALLER-declared discriminant, on the
+    /// [`OutputMode::declared`] contract.
+    pub fn declared(raw: &str) -> Option<Self> {
+        match raw {
+            "subscription" => Some(ApiAuthMode::Subscription),
+            "api_key" => Some(ApiAuthMode::ApiKey),
+            "none" => Some(ApiAuthMode::None),
+            _ => None,
+        }
+    }
+
     /// Parses the stored discriminant, failing loudly on any other value.
     fn parse(raw: &str) -> Result<Self, SettingsError> {
-        match raw {
-            "subscription" => Ok(ApiAuthMode::Subscription),
-            "api_key" => Ok(ApiAuthMode::ApiKey),
-            "none" => Ok(ApiAuthMode::None),
-            other => Err(SettingsError::CorruptRow(format!(
-                "unknown api_auth_mode: {other:?}"
-            ))),
-        }
+        Self::declared(raw)
+            .ok_or_else(|| SettingsError::CorruptRow(format!("unknown api_auth_mode: {raw:?}")))
     }
 }
 

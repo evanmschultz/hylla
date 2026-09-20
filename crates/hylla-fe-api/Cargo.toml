@@ -26,8 +26,8 @@ hylla-workflow = { path = "../hylla-workflow", optional = true }
 # `work-board` feature only: the kanban board is a projection of work.db, and
 # hylla-work binds the libsql adapter, so the contract build stays free of it.
 hylla-work = { path = "../hylla-work", optional = true }
-# `card-answer` feature only: answering a card's question resumes its run, and
-# the run is driven by the runtime's developer resume over the host's audit.db.
+# `run-control` feature only: starting a declared workflow and resuming the one a card's question
+# holds are both drives of the runtime, over the host's own audit.db.
 hylla-runtime = { path = "../hylla-runtime", optional = true }
 hylla-audit = { path = "../hylla-audit", optional = true }
 hylla-ingest = { path = "../hylla-ingest" }
@@ -53,14 +53,16 @@ router = ["card-answer", "dep:hylla-settings", "dep:hylla-workflow"]
 # The kanban board read over work.db + the declared column vocabulary; the
 # desktop shell enables it alone because it serves IPC, not the route table.
 work-board = ["dep:hylla-settings", "dep:hylla-work"]
-# The developer's answer to a card's question, resuming the run waiting on it.
-card-answer = [
+# Driving a declared run from the host: starting one, and resuming the one a card's question holds.
+run-control = [
     "work-board",
     "dep:hylla-runtime",
     "dep:hylla-audit",
     "dep:hylla-workflow",
     "dep:hylla-storage-libsql",
 ]
+# The developer's answer to a card's question, resuming the run waiting on it.
+card-answer = ["run-control"]
 # Enables the axum `devserver` bin (binds a concrete `LibsqlStorage` core).
 # Kept off the default set so `cargo check -p hylla-fe-api` links no adapter.
 devserver = ["router", "dep:hylla-storage-libsql"]
@@ -76,6 +78,11 @@ required-features = ["devserver"]
 
 [[test]]
 name = "card_answer"
+required-features = ["card-answer"]
+
+# The shared fixture builds a `CardAnswerRunner`, so this target takes the superset feature.
+[[test]]
+name = "workflow_start"
 required-features = ["card-answer"]
 
 [dev-dependencies]

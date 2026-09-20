@@ -687,6 +687,34 @@ export interface CardAnswerOutcome {
 }
 
 /**
+ * What the developer presents to start one declared workflow — mirror of
+ * `hylla_fe_api::WorkflowStartRequest`.
+ *
+ * `capability` is a LIVE CREDENTIAL from `hylla capability mint`. It rides one request and is
+ * never persisted, never logged and never put in a URL.
+ */
+export interface WorkflowStartRequest {
+  workflow_id: string;
+  artifact_id: string;
+  branch: string;
+  snapshot: number;
+  capability: string;
+  hook_seed: number;
+}
+
+/** Where a started run got to — mirror of `hylla_fe_api::WorkflowStartOutcome`. */
+export interface WorkflowStartOutcome {
+  /** The run the grant admitted — the join key into the event log and the board. */
+  run_id: string;
+  /** `completed`, `failed`, `cancelled` or `suspended`. */
+  status: string;
+  /** Failure detail when `failed`. */
+  error: string | null;
+  /** The declared gate's step key when `suspended`. */
+  waiting_step: string | null;
+}
+
+/**
  * The kanban board read from the work graph — mirror of
  * `hylla_fe_api::KanbanBoard`. `columns` is the DECLARATION, in declared order;
  * a card naming a column outside it is still listed so the viewer can refuse it

@@ -1,0 +1,590 @@
+//! Integration test: drives the remaining `hylla_admin_*` families over the
+//! REAL `hylla serve` stdio stream.
+//!
+//! The handlers resolve `settings_db()`, which is `pub(crate)` to `hylla-mcp`,
+//! so only the full binary round-trip observes that a family reaches real
+//! `settings.db` rows on the production `build_server` path. An unbound serve is
+//! the orchestrator's own surface, so the Sm orch-only gate passes and the only
+//! remaining failure mode is an unwired or stubbed handler.
+//!
+//! Each response is READ BEFORE the next request is written: the server
+//! dispatches concurrently, so pipelined writes let a read race its own write.
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use serde_json::{Value, json};
+
+/// Writes one JSON-RPC line and drains stdout until that exact id answers.
+fn request(
+    stdin: &mut ChildStdin,
+    stdout: &mut BufReader<ChildStdout>,
+    id: i64,
+    body: Value,
+) -> Value {
+    writeln!(stdin, "{body}").expect("write request");
+    stdin.flush().expect("flush request");
+    loop {
+        let mut line = String::new();
+        let read = stdout.read_line(&mut line).expect("read stdout");
+        assert!(read > 0, "stdout closed before id={id} answered");
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if value.get("id") == Some(&json!(id)) {
+            return value;
+        }
+    }
+}
+
+/// One live `hylla serve` child plus its initialized stdio pair.
+struct Serve {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: i64,
+    _config: tempfile::TempDir,
+}
+
+impl Serve {
+    fn start(label: &str) -> Self {
+        let config_dir = tempfile::tempdir().expect("tempdir");
+        let config_path = config_dir.path().join("hylla.toml");
+        let data_dir = config_dir.path().join("state");
+        std::fs::write(
+            &config_path,
+            format!(
+                "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
+                data_dir.to_str().expect("utf8 tempdir"),
+                // Serve RESOLVES the declaration; only an ingest would dial it.
+                hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
+            ),
+        )
+        .expect("write config");
+
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+            .args(["--config", config_path.to_str().unwrap(), "serve"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn hylla serve");
+
+        let mut stdin = child.stdin.take().expect("child stdin");
+        let mut stdout = BufReader::new(child.stdout.take().expect("child stdout"));
+
+        let init = request(
+            &mut stdin,
+            &mut stdout,
+            1,
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": label, "version": "0.1.0"},
+                },
+            }),
+        );
+        assert!(init.get("error").is_none(), "initialize failed: {init}");
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        )
+        .expect("write initialized");
+        stdin.flush().expect("flush initialized");
+
+        Self {
+            child,
+            stdin,
+            stdout,
+            next_id: 2,
+            _config: config_dir,
+        }
+    }
+
+    fn call(&mut self, name: &str, args: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        request(
+            &mut self.stdin,
+            &mut self.stdout,
+            id,
+            json!({
+                "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": name, "arguments": args},
+            }),
+        )
+    }
+
+    /// Calls and asserts success, returning `result.structuredContent`.
+    fn ok(&mut self, name: &str, args: Value) -> Value {
+        let response = self.call(name, args);
+        assert!(response.get("error").is_none(), "{name} failed: {response}");
+        response
+            .pointer("/result/structuredContent")
+            .unwrap_or_else(|| panic!("{name} carried no structuredContent: {response}"))
+            .clone()
+    }
+
+    /// Calls and asserts a typed JSON-RPC error carrying `tag`.
+    fn refused(&mut self, name: &str, args: Value, tag: &str) -> Value {
+        let response = self.call(name, args);
+        assert!(
+            response.get("result").is_none(),
+            "{name}: typed refusal also carried a result: {response}"
+        );
+        assert_eq!(
+            response
+                .pointer("/error/data/hylla_error")
+                .and_then(Value::as_str),
+            Some(tag),
+            "{name}: refusal tag is not {tag}: {response}"
+        );
+        response.pointer("/error").cloned().expect("error object")
+    }
+}
+
+impl Drop for Serve {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn serve_admin_group_round_trip() {
+    let mut serve = Serve::start("admin-group-roundtrip");
+    let name = json!({"name": "probe-group-7f3a"});
+
+    serve.ok("hylla_admin_group_create", name.clone());
+
+    let got = serve.ok("hylla_admin_group_get", name.clone());
+    assert_eq!(
+        got.get("name").and_then(Value::as_str),
+        Some("probe-group-7f3a"),
+        "get must echo the declared group: {got}"
+    );
+
+    let listed = serve.ok("hylla_admin_group_list", json!({}));
+    assert!(
+        listed
+            .get("groups")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| rows.contains(&json!("probe-group-7f3a"))),
+        "drained list must carry the created group: {listed}"
+    );
+    assert_eq!(
+        listed.get("truncated"),
+        Some(&json!(false)),
+        "a limit-less list can never be truncated: {listed}"
+    );
+
+    let deleted = serve.ok("hylla_admin_group_delete", name.clone());
+    assert_eq!(
+        deleted.get("deleted"),
+        Some(&json!(true)),
+        "delete must report the row it removed: {deleted}"
+    );
+
+    // After delete the group is GONE and the refusal is typed — never an empty
+    // success a caller would read as "the group exists and is blank".
+    let err = serve.refused("hylla_admin_group_get", name, "group-not-found");
+    assert_eq!(
+        err.pointer("/data/name").and_then(Value::as_str),
+        Some("probe-group-7f3a"),
+        "the refusal must name the key the lookup used: {err}"
+    );
+}
+
+#[test]
+fn serve_admin_group_delete_refuses_a_referenced_group() {
+    let mut serve = Serve::start("admin-group-inuse");
+    let group = "probe-group-inuse";
+    serve.ok("hylla_admin_group_create", json!({"name": group}));
+    serve.ok(
+        "hylla_admin_prompt_upsert",
+        json!({
+            "prompt_group": group, "node_type": "code.fn",
+            "action": "summarize", "template": "body",
+        }),
+    );
+
+    let err = serve.refused(
+        "hylla_admin_group_delete",
+        json!({"name": group}),
+        "group-in-use",
+    );
+    assert!(
+        err.pointer("/data/templates")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| !rows.is_empty()),
+        "the refusal must name the referencing templates: {err}"
+    );
+}
+
+/// Truncation is REPORTED, never silent.
+///
+/// Counts are relative to whatever the serve already holds: `hylla serve` seeds
+/// the shipped prompts before it binds, so an absolute count here would assert
+/// the size of the shipped set rather than the truncation rule.
+#[test]
+fn serve_admin_prompt_list_reports_its_truncation() {
+    let mut serve = Serve::start("admin-prompt-list");
+    let group = "probe-prompt-list";
+    let rows = |listed: &Value| {
+        listed
+            .get("templates")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or_else(|| panic!("list carried no templates array: {listed}"))
+    };
+
+    let before = rows(&serve.ok("hylla_admin_prompt_list", json!({})));
+    for action in ["summarize", "extract"] {
+        serve.ok(
+            "hylla_admin_prompt_upsert",
+            json!({
+                "prompt_group": group, "node_type": "code.fn", "action": action,
+                "template": format!("body for {action}"),
+            }),
+        );
+    }
+
+    let drained = serve.ok("hylla_admin_prompt_list", json!({}));
+    assert_eq!(
+        rows(&drained),
+        before + 2,
+        "a drained list must grow by exactly the two declared templates: {drained}"
+    );
+    assert_eq!(
+        drained.get("truncated"),
+        Some(&json!(false)),
+        "a limit-less list can never be truncated: {drained}"
+    );
+
+    // The group filter is what makes the cut below independent of the shipped
+    // set: exactly two rows are in scope, so `limit: 1` must cut one.
+    let scoped = serve.ok("hylla_admin_prompt_list", json!({"prompt_group": group}));
+    assert_eq!(rows(&scoped), 2, "the group filter must narrow: {scoped}");
+
+    let capped = serve.ok(
+        "hylla_admin_prompt_list",
+        json!({"prompt_group": group, "limit": 1}),
+    );
+    assert_eq!(
+        rows(&capped),
+        1,
+        "an explicit limit must cut the list: {capped}"
+    );
+    assert_eq!(
+        capped.get("truncated"),
+        Some(&json!(true)),
+        "a cut list must REPORT the cut: {capped}"
+    );
+}
+
+/// A complete declaration the storage leaf accepts, minus the `env` map it
+/// refuses by design.
+fn harness_profile(name: &str) -> Value {
+    json!({
+        "name": name,
+        "argv": ["claude", "-p"],
+        "config_dir": "/tmp/probe-config",
+        "output_mode": "json",
+        "timeout_ms": 60_000,
+        "api_auth_mode": "subscription",
+    })
+}
+
+#[test]
+fn serve_admin_harness_round_trip() {
+    let mut serve = Serve::start("admin-harness-roundtrip");
+    let name = "probe-harness-7f3a";
+
+    let upserted = serve.ok(
+        "hylla_admin_harness_upsert",
+        json!({"profile": harness_profile(name)}),
+    );
+    assert_eq!(
+        upserted.get("name").and_then(Value::as_str),
+        Some(name),
+        "upsert must echo the key it landed on: {upserted}"
+    );
+
+    let listed = serve.ok("hylla_admin_harness_list", json!({}));
+    let row = listed
+        .get("profiles")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row.get("name").and_then(Value::as_str) == Some(name))
+        })
+        .unwrap_or_else(|| panic!("list must carry the upserted profile: {listed}"));
+    assert_eq!(
+        row.get("argv"),
+        Some(&json!(["claude", "-p"])),
+        "argv must round-trip as declared, never joined or split: {row}"
+    );
+    assert_eq!(
+        row.get("output_mode").and_then(Value::as_str),
+        Some("json"),
+        "the declared output mode must round-trip: {row}"
+    );
+
+    let deleted = serve.ok("hylla_admin_harness_delete", json!({"name": name}));
+    assert_eq!(
+        deleted.get("deleted"),
+        Some(&json!(true)),
+        "delete must report the row it removed: {deleted}"
+    );
+
+    // A second delete finds nothing and says so, rather than reporting a
+    // removal that never happened.
+    let again = serve.ok("hylla_admin_harness_delete", json!({"name": name}));
+    assert_eq!(
+        again.get("deleted"),
+        Some(&json!(false)),
+        "a delete of an absent profile must report false: {again}"
+    );
+}
+
+#[test]
+fn serve_admin_harness_upsert_refuses_a_declared_env_value() {
+    let mut serve = Serve::start("admin-harness-env");
+    let mut profile = harness_profile("probe-harness-env");
+    profile["env"] = json!({"ANTHROPIC_API_KEY": "sk-live-do-not-store"});
+
+    let err = serve.refused(
+        "hylla_admin_harness_upsert",
+        json!({"profile": profile}),
+        "harness-env-values-not-persistable",
+    );
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("ANTHROPIC_API_KEY"),
+        "the refusal must name the offending variable: {err}"
+    );
+    assert!(
+        !rendered.contains("sk-live-do-not-store"),
+        "the refusal must never echo the value it refused: {err}"
+    );
+}
+
+#[test]
+fn serve_admin_harness_upsert_refuses_an_undeclared_output_mode() {
+    let mut serve = Serve::start("admin-harness-mode");
+    let mut profile = harness_profile("probe-harness-mode");
+    profile["output_mode"] = json!("yaml");
+
+    let err = serve.refused(
+        "hylla_admin_harness_upsert",
+        json!({"profile": profile}),
+        "invalid-harness-mode",
+    );
+    assert_eq!(
+        err.pointer("/data/field").and_then(Value::as_str),
+        Some("output_mode"),
+        "the refusal must name the field it refused: {err}"
+    );
+}
+
+/// `agent_routes.profile_name` is a LIVE foreign key and `hylla serve` seeds no
+/// harness profiles, so the route's referent is minted through the harness tool
+/// first — which also composes the two families over one stdio session.
+#[test]
+fn serve_admin_routes_round_trip() {
+    let mut serve = Serve::start("admin-routes-roundtrip");
+    serve.ok(
+        "hylla_admin_harness_upsert",
+        json!({"profile": harness_profile("probe-harness")}),
+    );
+    let route = json!({
+        "agent_type": "probe-agent-7f3a",
+        "kind": "claude",
+        "profile_name": "probe-harness",
+        "model": "claude-opus-5",
+        "base_policy_ref": "policies/probe.json",
+        "upstream_command": "claude",
+        "upstream_args": ["-p"],
+        "upstream_env_names": ["ANTHROPIC_BASE_URL"],
+    });
+
+    let set = serve.ok("hylla_admin_routes_set", json!({"route": route}));
+    assert_eq!(
+        set.get("agent_type").and_then(Value::as_str),
+        Some("probe-agent-7f3a"),
+        "set must echo the key it landed on: {set}"
+    );
+
+    let listed = serve.ok("hylla_admin_routes_list", json!({}));
+    let row = listed
+        .get("routes")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter().find(|row| {
+                row.get("agent_type").and_then(Value::as_str) == Some("probe-agent-7f3a")
+            })
+        })
+        .unwrap_or_else(|| panic!("list must carry the declared route: {listed}"));
+    assert_eq!(
+        row.get("upstream_env_names"),
+        Some(&json!(["ANTHROPIC_BASE_URL"])),
+        "env NAMES must round-trip: {row}"
+    );
+    assert_eq!(
+        listed.get("truncated"),
+        Some(&json!(false)),
+        "a limit-less list can never be truncated: {listed}"
+    );
+    assert_eq!(
+        row.get("deny_set_ref"),
+        Some(&Value::Null),
+        "an undeclared deny set reads ABSENT, never the empty-named asset: {row}"
+    );
+}
+
+/// A route naming an undeclared harness profile is refused NAMING THAT PROFILE.
+/// `agent_routes.profile_name` is a live foreign key, so without the typed arm
+/// the driver's constraint failure reaches the caller as an untyped server
+/// fault for what is plainly caller input.
+#[test]
+fn serve_admin_routes_set_names_an_undeclared_profile() {
+    let mut serve = Serve::start("admin-routes-dangling");
+    let err = serve.refused(
+        "hylla_admin_routes_set",
+        json!({"route": {
+            "agent_type": "probe-agent-dangling",
+            "kind": "claude",
+            "profile_name": "no-such-profile",
+            "model": "claude-opus-5",
+            "base_policy_ref": "policies/probe.json",
+            "upstream_command": "claude",
+        }}),
+        "unknown-harness-profile",
+    );
+    assert_eq!(
+        err.pointer("/data/profile_name").and_then(Value::as_str),
+        Some("no-such-profile"),
+        "the refusal must name the referent that missed: {err}"
+    );
+
+    // Positive control: the SAME route lands once its referent exists, so the
+    // refusal is the missing profile and not a blanket rejection.
+    serve.ok(
+        "hylla_admin_harness_upsert",
+        json!({"profile": harness_profile("no-such-profile")}),
+    );
+    serve.ok(
+        "hylla_admin_routes_set",
+        json!({"route": {
+            "agent_type": "probe-agent-dangling",
+            "kind": "claude",
+            "profile_name": "no-such-profile",
+            "model": "claude-opus-5",
+            "base_policy_ref": "policies/probe.json",
+            "upstream_command": "claude",
+        }}),
+    );
+}
+
+/// `upstream_env_names` holds variable NAMES. A pasted VALUE is refused before
+/// serialization, the refusal names the COLUMN and the POSITION, and it never
+/// echoes the rejected element — which may BE the secret.
+#[test]
+fn serve_admin_routes_set_refuses_a_pasted_env_value() {
+    let mut serve = Serve::start("admin-routes-env");
+    serve.ok(
+        "hylla_admin_harness_upsert",
+        json!({"profile": harness_profile("probe-harness")}),
+    );
+    // Synthetic paste, credential-SHAPED and credential-free.
+    let pasted = "SK7QP2ZM9X4TVB8CNH3GLW6RYD1EJF5AU0KOI2PS9TXQ4MZV7BND8CGH3RLW6YEJ1F5A";
+
+    let err = serve.refused(
+        "hylla_admin_routes_set",
+        json!({"route": {
+            "agent_type": "probe-agent-env",
+            "kind": "claude",
+            "profile_name": "probe-harness",
+            "model": "claude-opus-5",
+            "base_policy_ref": "policies/probe.json",
+            "upstream_command": "claude",
+            "upstream_env_names": ["ANTHROPIC_BASE_URL", pasted],
+        }}),
+        "invalid-route-env-name",
+    );
+    assert_eq!(
+        err.pointer("/data/position").and_then(Value::as_u64),
+        Some(1),
+        "the refusal must name the offending position: {err}"
+    );
+    assert!(
+        !err.to_string().contains(pasted),
+        "the refusal must never echo the element it rejected: {err}"
+    );
+
+    let listed = serve.ok("hylla_admin_routes_list", json!({}));
+    assert!(
+        listed
+            .get("routes")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty),
+        "a refused declaration must leave no row: {listed}"
+    );
+}
+
+#[test]
+fn serve_admin_workflow_round_trip() {
+    let mut serve = Serve::start("admin-workflow-roundtrip");
+    let definition = json!({
+        "id": "probe-wf-7f3a",
+        "name": "Probe Workflow",
+        "schema_version": 1,
+        "graph": {"nodes": [], "edges": []},
+    });
+
+    let upserted = serve.ok(
+        "hylla_admin_workflow_upsert",
+        json!({"definition": definition}),
+    );
+    assert_eq!(
+        upserted.get("id").and_then(Value::as_str),
+        Some("probe-wf-7f3a"),
+        "upsert must echo the id it landed on: {upserted}"
+    );
+
+    let got = serve.ok("hylla_admin_workflow_get", json!({"id": "probe-wf-7f3a"}));
+    assert_eq!(
+        got.get("definition"),
+        Some(&definition),
+        "get must echo the declared definition byte for byte: {got}"
+    );
+
+    let listed = serve.ok("hylla_admin_workflow_list", json!({}));
+    assert!(
+        listed
+            .get("workflows")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| rows
+                .iter()
+                .any(|row| row.get("id").and_then(Value::as_str) == Some("probe-wf-7f3a"))),
+        "list must carry the upserted workflow: {listed}"
+    );
+}
+
+#[test]
+fn serve_admin_workflow_upsert_refuses_a_definition_with_no_id() {
+    let mut serve = Serve::start("admin-workflow-invalid");
+    let err = serve.refused(
+        "hylla_admin_workflow_upsert",
+        json!({"definition": {"name": "Nameless", "schema_version": 1}}),
+        "workflow-definition-invalid",
+    );
+    assert_eq!(
+        err.pointer("/data/field").and_then(Value::as_str),
+        Some("id"),
+        "the refusal must name the missing field: {err}"
+    );
+}
