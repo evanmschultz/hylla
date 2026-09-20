@@ -1,0 +1,636 @@
+// @vitest-environment jsdom
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const tauri = vi.hoisted(() => {
+  const invoke = vi.fn();
+  const callbacks = new Map<number, (m: unknown) => void>();
+  let next = 1;
+  return {
+    invoke,
+    callbacks,
+    transformCallback(fn: (m: unknown) => void): number {
+      const id = next++;
+      callbacks.set(id, fn);
+      return id;
+    },
+    reset() {
+      invoke.mockReset();
+      callbacks.clear();
+    },
+  };
+});
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: tauri.invoke,
+  transformCallback: tauri.transformCallback,
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(() => Promise.resolve(() => {})),
+}));
+
+import { setLinkStatus } from "@/lib/remote/linkStatus";
+import { desktopSession, pastWaitLimit } from "./desktopSession";
+
+const PTY = 7;
+
+/**
+ * The desktop's attach reply: its size and the declared resend limit, and
+ * nothing about who may type.
+ */
+function mine() {
+  return { cols: 80, rows: 24, typingWaitLimitMs: 10_000 };
+}
+
+function held(ms: number): string {
+  return `session_held: pty ${PTY} is being typed on by "this Mac" (connection 0); retry_after_ms=${ms}`;
+}
+
+function typedBytes(): string[] {
+  return writes().map((c) => new TextDecoder().decode(c[1] as Uint8Array));
+}
+
+function attaches(): unknown[][] {
+  return tauri.invoke.mock.calls.filter((c) => c[0] === "remote_pty_attach");
+}
+
+function writes(): unknown[][] {
+  return tauri.invoke.mock.calls.filter((c) => c[0] === "pty_write");
+}
+
+/** The stream callback the newest attach registered. */
+function stream(): (m: unknown) => void {
+  const all = attaches();
+  const last = all[all.length - 1]?.[1] as { onData?: string } | undefined;
+  const id = Number(String(last?.onData).replace("__CHANNEL__:", ""));
+  const fn = tauri.callbacks.get(id);
+  if (!fn) throw new Error(`no stream callback for channel ${id}`);
+  return fn;
+}
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 4; i++) await Promise.resolve();
+}
+
+/** Every session listens on the link's module-scope status, so none may outlive its test. */
+const open: ReturnType<typeof desktopSession>[] = [];
+
+function session(device = "iPhone") {
+  const made = desktopSession(device);
+  open.push(made);
+  return made;
+}
+
+beforeEach(() => {
+  tauri.reset();
+  setLinkStatus("connecting");
+  setLinkStatus("live");
+});
+
+afterEach(() => {
+  for (const s of open.splice(0)) s.connection.close();
+});
+
+describe("desktop session over the phone's link", () => {
+  it("reattaches the pty when the link returns, and typing works again", async () => {
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.resolve(null),
+    );
+    const { connection } = session();
+    const closes: unknown[] = [];
+    connection.on("close", (info) => closes.push(info));
+    connection.attach(PTY);
+    await settle();
+    expect(attaches()).toHaveLength(1);
+
+    // The phone locks: the native lock closes the link, so the desktop's
+    // channel ends with it.
+    setLinkStatus("lost");
+    stream()({ end: true, index: 0 });
+    expect(closes).toEqual([]);
+    expect(connection.state).toBe("attached");
+
+    // The unlock re-dials, and nothing the user does drives the reattach.
+    setLinkStatus("live");
+    await settle();
+    expect(attaches()).toHaveLength(2);
+    expect(attaches()[1][1]).toMatchObject({ id: PTY, device: "iPhone" });
+
+    connection.sendInput("ls\r");
+    expect(writes()).toHaveLength(1);
+  });
+
+  // A keystroke typed across a drop is the user's, and the link coming
+  // back is what it was waiting for. Painting "that reached no shell" and
+  // eating it loses work the phone was holding anyway.
+  it("holds what was typed while the link was away and lands it in order on the way back", async () => {
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.resolve(null),
+    );
+    const { connection } = session();
+    connection.attach(PTY);
+    await settle();
+
+    setLinkStatus("lost");
+    connection.sendInput("l");
+    connection.sendInput("s\r");
+    const whileDown = typedBytes();
+
+    setLinkStatus("live");
+    await settle();
+
+    expect([whileDown, typedBytes(), connection.state]).toEqual([
+      [],
+      ["l", "s\r"],
+      "attached",
+    ]);
+  });
+
+  it("says so and stays alive when the link never comes back inside the declared wait", async () => {
+    vi.useFakeTimers();
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.resolve(null),
+    );
+    const { connection } = session();
+    const painted: string[] = [];
+    const closes: unknown[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.on("close", (info) => closes.push(info));
+    connection.attach(PTY);
+    await settle();
+
+    setLinkStatus("lost");
+    connection.sendInput("x");
+    await vi.advanceTimersByTimeAsync(9_999);
+    const silent = painted.join("");
+    await vi.advanceTimersByTimeAsync(2);
+    await settle();
+
+    expect([
+      silent,
+      painted.join("").includes("1 keystroke"),
+      closes,
+      connection.state,
+    ]).toEqual(["", true, [], "attached"]);
+    vi.useRealTimers();
+  });
+
+  it("still ends the session when the desktop closes it on a live link", async () => {
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.resolve(null),
+    );
+    const { connection } = session();
+    const closes: unknown[] = [];
+    connection.on("close", (info) => closes.push(info));
+    connection.attach(PTY);
+    await settle();
+    stream()({ end: true, index: 0 });
+    expect(closes).toHaveLength(1);
+    expect(connection.state).toBe("closed");
+  });
+
+  // The switch the developer asked for: the Mac typed, so the phone's own
+  // keystrokes wait out the hold and then land themselves, in order, with
+  // nothing to press and nothing lost.
+  it("resends what the Mac held off, in order, once the named wait is up", async () => {
+    vi.useFakeTimers();
+    let refuse = true;
+    tauri.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "remote_pty_attach") return Promise.resolve(mine());
+      return refuse ? Promise.reject(held(120)) : Promise.resolve(null);
+    });
+    const { connection } = session();
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("a");
+    await settle();
+    connection.sendInput("b");
+    await settle();
+    // One attempt for "a"; "b" is queued behind it rather than racing it.
+    expect(typedBytes()).toEqual(["a"]);
+
+    refuse = false;
+    await vi.advanceTimersByTimeAsync(119);
+    expect(typedBytes()).toEqual(["a"]);
+    await vi.advanceTimersByTimeAsync(2);
+    await settle();
+    expect(typedBytes()).toEqual(["a", "a", "b"]);
+    vi.useRealTimers();
+  });
+
+  it("says so rather than holding keystrokes for ever when the wait never ends", async () => {
+    vi.useFakeTimers();
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(held(1000)),
+    );
+    const { connection } = session();
+    const painted: string[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
+
+    expect(painted.join("")).toContain("1 keystroke");
+    vi.useRealTimers();
+  });
+
+  // The limit bounds what one keystroke is held for IN TOTAL. Held first by
+  // the Mac's burst and then by the link going away, it must still go at the
+  // declared limit: a fresh window per reason holds the same keystroke for as
+  // many limits as there are reasons.
+  it("counts a burst hold and an away link against one limit for the same keystroke", async () => {
+    vi.useFakeTimers();
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(held(6_000)),
+    );
+    const { connection } = session();
+    const painted: string[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.attach(PTY);
+    await settle();
+
+    // 6 s of the 10 s limit is spent waiting out the Mac's burst.
+    connection.sendInput("x");
+    await settle();
+    await vi.advanceTimersByTimeAsync(1_000);
+    setLinkStatus("lost");
+
+    // 3 999 ms more takes the total hold to 9 999 + 1 ms of the refusal's own
+    // accounting: still inside the limit.
+    await vi.advanceTimersByTimeAsync(3_999);
+    const inside = painted.join("");
+    await vi.advanceTimersByTimeAsync(2);
+    await settle();
+
+    expect([inside, painted.join("").includes("1 keystroke")]).toEqual([
+      "",
+      true,
+    ]);
+    vi.useRealTimers();
+  });
+
+  // The time an away link spent holding a keystroke is spent: it must still
+  // count once the link is back and the Mac is the one holding it off.
+  it("charges time the link was away to the keystroke once the link returns", async () => {
+    vi.useFakeTimers();
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(held(5_001)),
+    );
+    const { connection } = session();
+    const painted: string[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.attach(PTY);
+    await settle();
+
+    setLinkStatus("lost");
+    connection.sendInput("x");
+    await vi.advanceTimersByTimeAsync(5_000);
+    setLinkStatus("live");
+    await settle();
+
+    // 5 000 away + a 5 001 ms burst hold passes the declared 10 000.
+    expect(painted.join("")).toContain("1 keystroke");
+    vi.useRealTimers();
+  });
+
+  // The clock belongs to the keystroke, not to the link: an absence that held
+  // nothing must cost the next keystroke nothing, or a phone that was in a
+  // pocket drops the first thing typed after it comes out.
+  it("charges nothing for an absence that held no keystroke", async () => {
+    vi.useFakeTimers();
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.resolve(null),
+    );
+    const { connection } = session();
+    const painted: string[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.attach(PTY);
+    await settle();
+
+    // Away for 9 s of the declared 10 s with nothing typed, then back.
+    setLinkStatus("lost");
+    await vi.advanceTimersByTimeAsync(9_000);
+    setLinkStatus("live");
+    await settle();
+
+    // Away again, and only now one keystroke: its own hold starts here.
+    setLinkStatus("lost");
+    connection.sendInput("x");
+    await vi.advanceTimersByTimeAsync(1_500);
+    await settle();
+    const duringAway = painted.join("");
+
+    setLinkStatus("live");
+    await settle();
+
+    expect([duringAway, painted.join(""), typedBytes()]).toEqual([
+      "",
+      "",
+      ["x"],
+    ]);
+    vi.useRealTimers();
+  });
+
+  // The same rule one path over: the queue can empty DURING an away window,
+  // because a write already in flight when the link drops still lands. From
+  // that moment the window is holding nothing, and time it keeps counting is
+  // charged to whatever is typed next — dropping it early and saying it was
+  // held for the whole declared limit when it was not.
+  it("charges nothing for the part of an away window that held no keystroke", async () => {
+    vi.useFakeTimers();
+    const landings: (() => void)[] = [];
+    tauri.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "remote_pty_attach") return Promise.resolve(mine());
+      return new Promise<null>((resolve) => {
+        landings.push(() => resolve(null));
+      });
+    });
+    const { connection } = session();
+    const painted: string[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.attach(PTY);
+    await settle();
+
+    // The write is in flight when the link drops, so the away clock arms with
+    // that byte still at the head of the queue.
+    connection.sendInput("a");
+    await settle();
+    setLinkStatus("lost");
+    expect(typedBytes()).toEqual(["a"]);
+
+    // It lands anyway; the queue is empty from here on.
+    landings.shift()?.();
+    await settle();
+
+    // Nine seconds of the declared ten pass with nothing queued at all.
+    await vi.advanceTimersByTimeAsync(9_000);
+    const beforeTyping = painted.join("");
+
+    // Only now is something typed, so its own hold starts here.
+    connection.sendInput("b");
+    await vi.advanceTimersByTimeAsync(9_999);
+    const atLimit = painted.join("");
+    await vi.advanceTimersByTimeAsync(2);
+    await settle();
+
+    expect([beforeTyping, atLimit, painted.join("")]).toEqual([
+      "",
+      "",
+      expect.stringContaining("1 keystroke"),
+    ]);
+    vi.useRealTimers();
+  });
+
+  // The bound is on the head keystroke's hold, so a later keystroke joining
+  // the queue must not restart it: one window per keystroke holds the same
+  // away link for ever and says nothing while it does.
+  it("drops once at the bound while an away link keeps taking keystrokes", async () => {
+    vi.useFakeTimers();
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.resolve(null),
+    );
+    const { connection } = session();
+    const painted: string[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.attach(PTY);
+    await settle();
+
+    setLinkStatus("lost");
+    let firstDropAtMs: number | null = null;
+    for (let second = 0; second < 20; second++) {
+      connection.sendInput("x");
+      await vi.advanceTimersByTimeAsync(1_000);
+      if (firstDropAtMs === null && painted.length > 0) {
+        firstDropAtMs = (second + 1) * 1_000;
+      }
+    }
+    await settle();
+
+    expect([
+      firstDropAtMs,
+      painted.join("").match(/dropped/g)?.length ?? 0,
+    ]).toEqual([11_000, 1]);
+    vi.useRealTimers();
+  });
+
+  // The server closes a viewer only once `waited > limit`; the phone must
+  // agree at exactly the limit or the two disagree about the same keystroke.
+  it("still holds a keystroke whose wait reaches the limit exactly, and drops it past", async () => {
+    vi.useFakeTimers();
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(held(5_000)),
+    );
+    const { connection } = session();
+    const painted: string[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await settle();
+    // Two 5 000 ms refusals: the second lands the total on 10 000 exactly.
+    await vi.advanceTimersByTimeAsync(5_001);
+    await settle();
+    const atLimit = [painted.join(""), typedBytes().length] as const;
+
+    // The third pushes the total past it.
+    await vi.advanceTimersByTimeAsync(5_001);
+    await settle();
+
+    expect([atLimit[0], atLimit[1], painted.join("")]).toEqual([
+      "",
+      2,
+      expect.stringContaining("1 keystroke"),
+    ]);
+    vi.useRealTimers();
+  });
+
+  // The same predicate the desktop applies in `past_wait_limit`, at the same
+  // three points: a limit both sides read differently drops or holds the
+  // keystroke on one side only.
+  it("permits a hold of exactly the limit and refuses one past it", () => {
+    expect([
+      pastWaitLimit(9_999, 10_000),
+      pastWaitLimit(10_000, 10_000),
+      pastWaitLimit(10_001, 10_000),
+    ]).toEqual([false, false, true]);
+  });
+
+  it("raises a refusal that is not a wait instead of only painting it", async () => {
+    const refusal =
+      "pty_write: pty 7 belongs to the desktop; a phone reaches it only by attaching";
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(refusal),
+    );
+    const { connection } = session();
+    const painted: string[] = [];
+    const errors: string[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.on("error", (e) => errors.push(e.message));
+    connection.attach(PTY);
+    await settle();
+    connection.sendInput("x");
+    await settle();
+
+    expect(painted.join("")).toContain("typing refused");
+    expect(errors.join("")).toContain(refusal);
+  });
+
+  // The phone's OWN burst: nothing holds it off, so the only thing that can
+  // reorder it is this side sending the next chunk before the last landed.
+  it("sends its own burst one chunk at a time, in the order it was typed", async () => {
+    const landings: (() => void)[] = [];
+    let inFlight = 0;
+    let overlapped = false;
+    tauri.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "remote_pty_attach") return Promise.resolve(mine());
+      inFlight += 1;
+      if (inFlight > 1) overlapped = true;
+      return new Promise<null>((resolve) => {
+        landings.push(() => {
+          inFlight -= 1;
+          resolve(null);
+        });
+      });
+    });
+    const { connection } = session();
+    connection.attach(PTY);
+    await settle();
+
+    for (const key of ["a", "b", "c"]) connection.sendInput(key);
+    await settle();
+    // Each lands only when the one before it has: three writes, never a race.
+    while (landings.length > 0) {
+      landings.shift()?.();
+      await settle();
+    }
+
+    expect([typedBytes(), overlapped]).toEqual([["a", "b", "c"], false]);
+  });
+
+  it("refuses to invent a resend bound the desktop did not declare", async () => {
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve({ cols: 80, rows: 24 })
+        : Promise.reject(held(120)),
+    );
+    const { connection } = session();
+    const painted: string[] = [];
+    const errors: string[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.on("error", (e) => errors.push(e.message));
+    connection.attach(PTY);
+    await settle();
+    connection.sendInput("x");
+    await settle();
+
+    expect(painted.join("")).toContain(
+      "remote_terminal.typing_wait_limit_ms",
+    );
+    expect(errors).toHaveLength(1);
+  });
+
+  // The session the phone left is gone when it comes back: the terminal says
+  // so in its own grid rather than sitting there taking keystrokes.
+  it("paints and raises a refused reattach rather than going quiet", async () => {
+    let attachable = true;
+    tauri.invoke.mockImplementation((cmd: string) => {
+      if (cmd !== "remote_pty_attach") return Promise.resolve(null);
+      return attachable
+        ? Promise.resolve(mine())
+        : Promise.reject("remote_pty_attach: pty 7 is not a shared live desktop session");
+    });
+    const { connection } = session();
+    const painted: string[] = [];
+    const errors: string[] = [];
+    const closes: unknown[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.on("error", (e) => errors.push(e.message));
+    connection.on("close", (info) => closes.push(info));
+    connection.attach(PTY);
+    await settle();
+
+    attachable = false;
+    setLinkStatus("lost");
+    setLinkStatus("live");
+    await settle();
+
+    expect(painted.join("")).toContain("refused the attach");
+    expect(errors.join("")).toContain("not a shared live desktop session");
+    expect(closes).toHaveLength(1);
+  });
+
+  // Locking twice is the ordinary case, not a one-off: the second unlock must
+  // reattach exactly as the first did.
+  it("reattaches across two lock cycles", async () => {
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.resolve(null),
+    );
+    const { connection } = session();
+    const closes: unknown[] = [];
+    connection.on("close", (info) => closes.push(info));
+    connection.attach(PTY);
+    await settle();
+
+    for (let cycle = 0; cycle < 2; cycle++) {
+      setLinkStatus("lost");
+      stream()({ end: true, index: 0 });
+      setLinkStatus("live");
+      await settle();
+    }
+
+    connection.sendInput("ls\r");
+    await settle();
+    expect([attaches().length, closes, writes().length]).toEqual([3, [], 1]);
+  });
+});

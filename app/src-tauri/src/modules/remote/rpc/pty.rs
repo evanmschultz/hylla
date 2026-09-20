@@ -1,7 +1,7 @@
 //! PTY commands over RPC. A PTY the phone opens is marked as the phone's, and
 //! only such a PTY takes its input, size and close from here. A desktop PTY is
 //! reached by attaching: its output arrives sanitized, its input goes through
-//! the reply filter and the one-typist lease, and its size stays the desktop's.
+//! the reply filter and the typing floor, and its size stays the desktop's.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -9,7 +9,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use serde::de::DeserializeOwned;
 use serde_json::{json as value, Map, Value};
 use tauri::ipc::{Channel, Response};
-use tauri::{AppHandle, Emitter, Manager, Runtime, State};
+use tauri::{AppHandle, Manager, Runtime, State};
 
 use super::super::share::{self, Holder, Live, SessionLimits};
 use super::{channel, Args, Outbound, Reply, Table};
@@ -19,10 +19,6 @@ use crate::modules::workspace::WorkspaceRegistry;
 
 /// The header the desktop UI names its PTY with on `pty_write`.
 const PTY_ID_HEADER: &str = "x-pty-id";
-
-/// Emitted whenever a take-over moves a lease, so the device that lost it
-/// learns it is now read-only.
-pub(super) const LEASE_EVENT: &str = "remote://pty-lease";
 
 /// One connection's view of a desktop PTY. A phone may attach the same PTY
 /// more than once; `token` tells the views apart.
@@ -57,7 +53,7 @@ fn viewer_of(pty: u32, out: &Outbound) -> Option<(Holder, RemoteSession)> {
         })
 }
 
-/// A view ended; the lease goes only with this connection's last view.
+/// A view ended; the typing floor clears only with this connection's last view.
 fn detach(pty: u32, connection: u64, token: u64) {
     let mut all = attached();
     all.retain(|a| a.token != token);
@@ -96,18 +92,14 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>, limits
     });
 
     let held = app.clone();
-    table.add("remote_pty_take_over", move |args, out| {
-        let answer = take_over(&held, args, &out);
-        async move { answer }
-    });
-
-    let held = app.clone();
     table.add("pty_write", move |args, out| {
         let (app, limits) = (held.clone(), limits.clone());
         async move {
             let (id, bytes) = raw_write(args)?;
             if let Some((me, session)) = viewer_of(id, &out) {
-                share::claim(id, &me).map_err(|held| held.to_string())?;
+                // Refused only while the other side is mid-burst, and the
+                // refusal names the wait so the caller resends itself.
+                share::claim(id, &me, limits.typing_hold()).map_err(|held| held.to_string())?;
                 limits
                     .write_input(&session, &bytes)
                     .await
@@ -191,9 +183,12 @@ fn device_arg(cmd: &str, args: &Map<String, Value>) -> Result<String, String> {
     Ok(device)
 }
 
-/// Answers the desktop's size; `onData` then streams the size, replay-begin,
-/// the sanitized replay, replay-end and live output. The first view of a free
-/// session holds its lease; any other is read-only until it takes over.
+/// Answers the desktop's size and the declared limit on resending held-off
+/// keystrokes; `onData` then streams the size, replay-begin, the sanitized
+/// replay, replay-end and live output. The limit travels here because the
+/// phone must never compile one in, and attach is the first thing it learns
+/// before it can type. Attaching claims no right to type: control follows
+/// whoever actually types.
 fn attach(limits: &SessionLimits, args: Args, out: Outbound) -> Result<Reply, String> {
     const CMD: &str = "remote_pty_attach";
     let args = json(CMD, args)?;
@@ -208,10 +203,6 @@ fn attach(limits: &SessionLimits, args: Args, out: Outbound) -> Result<Reply, St
         ));
     }
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
-    let me = Holder {
-        device: device.clone(),
-        connection: out.connection,
-    };
     attached().push(Attached {
         pty: id,
         connection: out.connection,
@@ -219,10 +210,8 @@ fn attach(limits: &SessionLimits, args: Args, out: Outbound) -> Result<Reply, St
         device,
         session: view.session.clone(),
     });
-    if let Err(held) = share::claim(id, &me) {
-        log::debug!("remote rpc: {CMD} attached read-only: {held}");
-    }
     let (cols, rows) = view.size;
+    let wait_limit_ms = limits.typing_wait_limit().as_millis() as u64;
     let limits = limits.clone();
     tokio::spawn(async move {
         let connection = out.connection;
@@ -231,7 +220,11 @@ fn attach(limits: &SessionLimits, args: Args, out: Outbound) -> Result<Reply, St
         }
         detach(id, connection, token);
     });
-    Ok(Reply::Json(value!({"cols": cols, "rows": rows})))
+    Ok(Reply::Json(value!({
+        "cols": cols,
+        "rows": rows,
+        "typingWaitLimitMs": wait_limit_ms,
+    })))
 }
 
 fn send_json(on_data: &Channel<Response>, message: &Value) -> tauri::Result<()> {
@@ -296,23 +289,6 @@ async fn stream(
             None => return Ok(()),
         }
     }
-}
-
-/// Moves `id`'s lease to this connection and tells the previous holder.
-fn take_over<R: Runtime>(app: &AppHandle<R>, args: Args, out: &Outbound) -> Result<Reply, String> {
-    const CMD: &str = "remote_pty_take_over";
-    let args = json(CMD, args)?;
-    let id: u32 = arg(CMD, &args, "id")?;
-    let (me, _) = viewer_of(id, out).ok_or_else(|| {
-        format!("{CMD}: this connection has not attached pty {id}; remote_pty_attach it first")
-    })?;
-    let previous = share::take_over(id, &me);
-    let notice = value!({"id": id, "holder": me, "previous": previous});
-    app.emit(LEASE_EVENT, &notice).map_err(|e| {
-        format!("{CMD}: pty {id} is now typed on here, but the previous holder was not told: {e}")
-    })?;
-    log::info!("remote rpc: pty {id} taken over: {notice}");
-    Ok(Reply::Json(value!({"holder": me, "previous": previous})))
 }
 
 /// `pty_write`'s id travels as a header beside the raw keystrokes, as the

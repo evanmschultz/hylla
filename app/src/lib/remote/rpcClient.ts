@@ -11,6 +11,7 @@ import {
   SERIALIZE_TO_IPC_FN,
 } from "@tauri-apps/api/core";
 import type { WebSocketLike } from "./connection";
+import { CLOSE } from "./frames";
 import {
   type DesktopFrame,
   decodeDesktopFrame,
@@ -115,7 +116,8 @@ export function createRpcClient(
 ): RpcClient {
   const runCallback = options.runCallback ?? runtimeRunCallback();
   const pending = new Map<number, Pending>();
-  const channels = new Set<number>();
+  /** Live channel to the index its next message takes, so a link that drops can end it in order. */
+  const channels = new Map<number, number>();
   const closeListeners: ((reason: RemoteError) => void)[] = [];
   let nextId = 1;
   let ended: RemoteError | null = null;
@@ -126,10 +128,14 @@ export function createRpcClient(
     if (ended) return;
     ended = reason;
     const calls = [...pending.values()];
+    const live = [...channels.entries()];
     pending.clear();
     channels.clear();
     for (const p of calls) p.reject(reason);
+    // Before the channel ends: a stream reader tells a dropped link from a
+    // session the desktop closed only by what the close listeners already did.
     for (const fn of closeListeners) fn(reason);
+    for (const [channel, index] of live) runCallback(channel, { end: true, index });
   };
 
   const violate = (message: string) => {
@@ -170,11 +176,13 @@ export function createRpcClient(
         return;
       case "CH_JSON":
         if (route(f.channel, f.kind)) {
+          channels.set(f.channel, f.index + 1);
           runCallback(f.channel, { message: f.payload, index: f.index });
         }
         return;
       case "CH_RAW":
         if (route(f.channel, f.kind)) {
+          channels.set(f.channel, f.index + 1);
           runCallback(f.channel, {
             message: f.bytes.slice().buffer,
             index: f.index,
@@ -217,7 +225,11 @@ export function createRpcClient(
     end(
       new RemoteError(
         "disconnected",
-        `link to the desktop closed (${ev.code}${ev.reason ? ` ${ev.reason}` : ""})`,
+        // A pause is not an unpairing, and the phone is the only place the
+        // difference is visible: told it was rejected, the user pairs again.
+        ev.code === CLOSE.PAUSED
+          ? "the desktop paused the link"
+          : `link to the desktop closed (${ev.code}${ev.reason ? ` ${ev.reason}` : ""})`,
       ),
     );
   });
@@ -295,7 +307,7 @@ export function createRpcClient(
           reject,
         });
         // Registered before sending: a stream's first message may overtake the reply.
-        for (const c of carried) channels.add(c);
+        for (const c of carried) channels.set(c, 0);
         try {
           socket.send(bytes);
         } catch (e) {

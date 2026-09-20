@@ -1,4 +1,11 @@
 import { Button } from "@/components/ui/button";
+import { LinkDot } from "@/lib/remote/LinkDot";
+import { PhoneLinkDot } from "@/lib/remote/PhoneLinkDot";
+import {
+  type PhoneLinkClient,
+  tauriPhoneLinkClient,
+  usePhoneLink,
+} from "@/lib/remote/phoneLink";
 import { SectionHeader } from "@/settings/components/SectionHeader";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -38,10 +45,12 @@ export type PairingView =
       envVar: string;
     };
 
+export type { LiveConnection } from "@/lib/remote/phoneLink";
+
 /** A fault the backend's expiry watcher saw, or `null` once it cleared. */
 export type FaultListener = (fault: string | null) => void;
 
-export interface PairingClient {
+export interface PairingClient extends PhoneLinkClient {
   show(): Promise<PairingView>;
   /** Unpairs one phone; every other phone and the desktop key stay. */
   revokeDevice(id: string): Promise<PairingView>;
@@ -51,6 +60,7 @@ export interface PairingClient {
 }
 
 const tauriPairingClient: PairingClient = {
+  ...tauriPhoneLinkClient,
   show: () => invoke<PairingView>("remote_pairing_show"),
   revokeDevice: (id) => invoke<PairingView>("remote_device_revoke", { id }),
   rotate: () => invoke<PairingView>("remote_link_rotate"),
@@ -85,6 +95,8 @@ export function PairingPanel({
   const [actionError, setActionError] = useState<string | null>(null);
   /** Keyed by link so a fresh offer starts hidden again: the QR is the secret, readable from across a room. */
   const [revealedLink, setRevealedLink] = useState<string | null>(null);
+  // Holding the link is the indicator's; this list only marks who is on it.
+  const { live } = usePhoneLink(client);
 
   useEffect(() => {
     let live = true;
@@ -132,10 +144,13 @@ export function PairingPanel({
 
   return (
     <div className="flex flex-col gap-5">
-      <SectionHeader
-        title="Pair a phone"
-        description="Open this link in the phone app to reach this desktop's terminals."
-      />
+      <div className="flex items-start justify-between gap-3">
+        <SectionHeader
+          title="Pair a phone"
+          description="Open this link in the phone app to reach this desktop's terminals."
+        />
+        <PhoneLinkDot client={client} always />
+      </div>
       {state.kind === "loading" && (
         <div role="status" className="text-sm text-muted-foreground">
           Loading pairing code…
@@ -248,11 +263,35 @@ export function PairingPanel({
                     className="flex items-center justify-between gap-3 rounded-md border px-3 py-2"
                   >
                     <div className="flex min-w-0 flex-col text-[12px]">
-                      <span
-                        data-testid="pairing-device-label"
-                        className="font-medium"
-                      >
-                        {device.label}
+                      <span className="flex items-center gap-2">
+                        <span
+                          data-testid="pairing-device-label"
+                          className="font-medium"
+                        >
+                          {device.label}
+                        </span>
+                        {live.some((c) => c.deviceId === device.id) ? (
+                          <span data-testid="pairing-device-live">
+                            <LinkDot
+                              tone="live"
+                              label="Connected"
+                              detail={[
+                                `${device.label} is on the link now`,
+                                device.fingerprint,
+                              ]}
+                              actions={[
+                                {
+                                  label: "Revoke",
+                                  destructive: true,
+                                  onClick: () =>
+                                    void perform(() =>
+                                      client.revokeDevice(device.id),
+                                    ),
+                                },
+                              ]}
+                            />
+                          </span>
+                        ) : null}
                       </span>
                       <code
                         data-testid="pairing-device-fingerprint"

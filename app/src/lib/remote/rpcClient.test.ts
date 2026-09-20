@@ -4,6 +4,7 @@ import { Channel, transformCallback } from "@tauri-apps/api/core";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SocketEventMap, WebSocketLike } from "./connection";
+import { CLOSE } from "./frames";
 import { createRpcClient, RemoteError } from "./rpcClient";
 import {
   type DesktopFrame,
@@ -170,6 +171,18 @@ describe("rpc client", () => {
     expect((late as RemoteError).kind).toBe("disconnected");
   });
 
+  // Pause is never unpairing. A phone told it was rejected reads that as
+  // "this desktop dropped me", and the user's next move is to pair again.
+  it("says the desktop paused the link rather than that it rejected the phone", async () => {
+    const client = createRpcClient(socket);
+    const why: string[] = [];
+    client.onClose((e) => why.push(e.message));
+
+    socket.hangUp(CLOSE.PAUSED);
+
+    expect(why).toEqual(["the desktop paused the link"]);
+  });
+
   it("answers an OK_RAW reply with an ArrayBuffer, as Tauri's raw response does", async () => {
     const client = createRpcClient(socket);
     const read = client.invoke<ArrayBuffer>("fs_read_bytes", { path: "/x" });
@@ -241,6 +254,31 @@ describe("rpc client", () => {
     expect(((await pending.catch((e: unknown) => e)) as RemoteError).kind).toBe(
       "protocol",
     );
+  });
+
+  it("ends every live channel when the link drops, after the close listeners ran", () => {
+    const delivered: [number, unknown][] = [];
+    const order: string[] = [];
+    const client = createRpcClient(socket, {
+      runCallback: (id, data) => {
+        order.push("channel");
+        delivered.push([id, data]);
+      },
+    });
+    client.onClose(() => order.push("close-listener"));
+    void client
+      .invoke("remote_pty_attach", { id: 7, onData: "__CHANNEL__:41" })
+      .catch(() => {});
+    socket.deliver({ kind: "CH_JSON", channel: 41, index: 0, payload: 1 });
+    socket.hangUp();
+
+    expect(delivered).toEqual([
+      [41, { message: 1, index: 0 }],
+      [41, { end: true, index: 1 }],
+    ]);
+    // A consumer tells a dropped link from an ended session by the close
+    // listener, so the listener must have run before the channel's end.
+    expect(order).toEqual(["channel", "close-listener", "channel"]);
   });
 
   it("close() rejects in-flight calls typed and closes the socket", async () => {

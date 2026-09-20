@@ -10,7 +10,6 @@ import {
 import { BlockOverlay } from "./block/BlockOverlay";
 import { BlockWatermark } from "./block/BlockWatermark";
 import type { RemoteTarget } from "./lib/remote-bridge";
-import { TypingLockBar } from "./TypingLockBar";
 import {
   focusLeafInput,
   submitToLeaf,
@@ -99,9 +98,6 @@ export const TerminalPane = memo(
     };
 
     const promptReady = session.blockMode === "prompt";
-    const lockBar = remote?.lease ? (
-      <TypingLockBar lease={remote.lease} />
-    ) : null;
 
     if (blocks) {
       return (
@@ -143,17 +139,7 @@ export const TerminalPane = memo(
                 if (session.blockMode === "prompt") focusLeafInput(leafId);
               }}
             />
-            {lockBar}
           </div>
-        </div>
-      );
-    }
-
-    if (lockBar) {
-      return (
-        <div className="zoom-exempt relative h-full w-full" style={hideStyle}>
-          <div ref={containerRef} className="h-full w-full" />
-          {lockBar}
         </div>
       );
     }
