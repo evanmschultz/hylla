@@ -10,7 +10,10 @@ use hylla_storage::{EmbeddingApplyReport, INGEST_RECEIPT_PAYLOAD_VERSION, Reconc
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::report::{EmbeddingReceiptSeed, EmbeddingRunReportError, IngestReport, SkippedFile};
+use crate::report::{
+    EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError, IngestReport,
+    SkippedFile,
+};
 use crate::surfaces::lockfile::LockfileDependencyReport;
 
 const SEED_KIND: &str = "ingest_report_seed";
@@ -27,6 +30,8 @@ pub(crate) struct ReceiptSeed {
     pub(crate) ignored_project_configs: Vec<Utf8PathBuf>,
     pub(crate) lockfile_dependencies: Vec<LockfileDependencyReport>,
     pub(crate) embedding: EmbeddingReceiptSeed,
+    #[serde(default)]
+    pub(crate) embedding_rules: EmbeddingRuleProvenance,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -93,6 +98,7 @@ pub(crate) fn assemble_report(
         ignored_project_configs: seed.ignored_project_configs,
         lockfile_dependencies: seed.lockfile_dependencies,
         embedding: seed.embedding.finish(embedding_applied)?,
+        embedding_rules: seed.embedding_rules,
     })
 }
 

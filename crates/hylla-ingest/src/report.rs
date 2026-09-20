@@ -1166,6 +1166,41 @@ pub struct SkippedFile {
     pub reason: SkipReason,
 }
 
+/// One language's declared embedding rule, as THIS ingest read it.
+///
+/// A declaration nothing reports is indistinguishable from a hardcode, so the
+/// kinds are copied out of the declaration the host handed in rather than
+/// re-stated: a reader compares these lists against their own settings rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanguageEmbeddingRule {
+    /// The language the declaration covers, as routed from file extension.
+    pub language: String,
+    /// Kinds declared `unit`: their own content is embedded.
+    pub content_embedded_kinds: Vec<String>,
+    /// Kinds declared `container`: only their summary is embedded.
+    pub summary_only_kinds: Vec<String>,
+    /// Kinds declared `graph_only`: never summarized, never embedded.
+    pub graph_only_kinds: Vec<String>,
+}
+
+/// Which per-language embedding rules governed this ingest.
+///
+/// `Undeclared` is stated rather than rendered as an empty list: a host that
+/// handed in no declaration at all and a host whose declaration happened to
+/// cover nothing this walk reached must not read the same.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum EmbeddingRuleProvenance {
+    /// No per-language declaration was supplied to this pipeline.
+    #[default]
+    Undeclared,
+    /// One entry per language whose nodes this ingest built.
+    Declared {
+        /// Ordered by language.
+        languages: Vec<LanguageEmbeddingRule>,
+    },
+}
+
 /// The result of one `IngestPipeline::ingest` call.
 ///
 /// Every count describes THIS call only, matching the same "no folded-in
@@ -1226,6 +1261,11 @@ pub struct IngestReport {
     /// honest vectorless default.
     #[serde(default)]
     pub embedding: EmbeddingRunReport,
+    /// The per-language embedding-rule declarations that governed the nodes
+    /// this ingest built — the traceable half of "units are declared, never
+    /// compiled". Older wire reports deserialize as `Undeclared`.
+    #[serde(default)]
+    pub embedding_rules: EmbeddingRuleProvenance,
 }
 
 #[cfg(test)]
@@ -1686,6 +1726,14 @@ mod tests {
             blobs_stored: 0,
             windows_closed: 0,
             reconcile: ReconcileReport::empty(),
+            embedding_rules: EmbeddingRuleProvenance::Declared {
+                languages: vec![LanguageEmbeddingRule {
+                    language: "rust".to_string(),
+                    content_embedded_kinds: vec!["function_item".to_string()],
+                    summary_only_kinds: vec!["impl_item".to_string()],
+                    graph_only_kinds: vec!["let_declaration".to_string()],
+                }],
+            },
             ignored_project_configs: vec![Utf8PathBuf::from("sub/go.mod")],
             lockfile_dependencies: vec![LockfileDependencyReport {
                 path: Utf8PathBuf::from("Cargo.lock"),

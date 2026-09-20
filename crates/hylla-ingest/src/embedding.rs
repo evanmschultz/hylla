@@ -29,6 +29,8 @@ use hylla_model::{
     Scope, Snapshot, UnitClass, UnitRuleError, UnitRules, declared_spelling,
 };
 use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
+
+use crate::report::LanguageEmbeddingRule;
 use smol_str::SmolStr;
 use thiserror::Error;
 
@@ -999,6 +1001,16 @@ pub enum EmbeddingUnitsError {
     },
 }
 
+/// Nodes of a language the supplied declaration never names.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error(
+    "no embedding-rule declaration for language `{language}`: this ingest built nodes whose embedding no declared rule governs"
+)]
+pub struct UndeclaredLanguageRule {
+    /// The language whose rule is missing.
+    pub language: String,
+}
+
 /// The per-language declaration deciding which parser kinds carry a content
 /// vector: only a kind declared `unit` does. Ingest reads no settings, so the
 /// host loads the declaration and hands it in; an empty set declares nothing,
@@ -1026,6 +1038,49 @@ impl EmbeddingUnits {
             }
         }
         Ok(Self { rules })
+    }
+
+    /// Whether any language is declared at all.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    /// The declared rule for every language in `languages`, for the report.
+    ///
+    /// # Errors
+    /// [`UndeclaredLanguageRule`] naming the first language this declaration
+    /// does not cover: nodes were built whose embedding no declared rule
+    /// governs, which a count or an omitted entry would hide.
+    pub(crate) fn rule_provenance<'a>(
+        &self,
+        languages: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Vec<LanguageEmbeddingRule>, UndeclaredLanguageRule> {
+        let mut out = BTreeMap::new();
+        for language in languages {
+            let rules = self
+                .rules
+                .get(language)
+                .ok_or_else(|| UndeclaredLanguageRule {
+                    language: language.to_string(),
+                })?;
+            let kinds = |want: UnitClass| -> Vec<String> {
+                rules
+                    .iter()
+                    .filter(|(_, class)| *class == want)
+                    .map(|(kind, _)| kind.to_string())
+                    .collect()
+            };
+            out.insert(
+                language.to_string(),
+                LanguageEmbeddingRule {
+                    language: language.to_string(),
+                    content_embedded_kinds: kinds(UnitClass::Unit),
+                    summary_only_kinds: kinds(UnitClass::Container),
+                    graph_only_kinds: kinds(UnitClass::GraphOnly),
+                },
+            );
+        }
+        Ok(out.into_values().collect())
     }
 
     /// Whether `node`'s kind is declared a function-level `unit`.

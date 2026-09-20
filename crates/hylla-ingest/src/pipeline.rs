@@ -60,7 +60,10 @@ use crate::lsp::detect::{self as lsp_detect, LanguageServerMissing, LanguageServ
 use crate::lsp::pool::{LspSessionPool, SessionKey, SessionLease, warn_close_failures};
 use crate::lsp::session::LanguageServerSessionError;
 use crate::parser::{FileFacts, FileLinkage, FileParser};
-use crate::report::{EmbeddingReceiptSeed, EmbeddingRunReportError, IngestReport, SkippedFile};
+use crate::report::{
+    EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError, IngestReport,
+    SkippedFile,
+};
 use crate::resolve::{Project, ResolveError};
 use crate::runner::{
     self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file,
@@ -132,6 +135,10 @@ pub enum IngestError<LE>
 where
     LE: std::error::Error + Send + Sync + 'static,
 {
+    /// Nodes were built for a language the supplied unit declaration never
+    /// names, so no declared rule governs their embedding.
+    #[error(transparent)]
+    UndeclaredLanguageRule(#[from] crate::embedding::UndeclaredLanguageRule),
     /// The repo walk itself failed (I/O, non-UTF-8 path).
     #[error("walk {repo}: {source}")]
     Walk {
@@ -1432,6 +1439,24 @@ where
             edges,
         };
 
+        // Built from the nodes this ingest actually produced, so the report
+        // names the rule that governed THIS walk rather than the whole
+        // declaration; a language the declaration misses is fatal, not an
+        // omitted row a reader would mistake for "no code of that language".
+        // Resolved before planning so the refusal costs no provider call.
+        let embedding_rules = if self.embedding_units.is_empty() {
+            EmbeddingRuleProvenance::Undeclared
+        } else {
+            let languages: BTreeSet<&str> = cs
+                .nodes
+                .iter()
+                .filter_map(|n| crate::router::node_language(&n.core))
+                .collect();
+            EmbeddingRuleProvenance::Declared {
+                languages: self.embedding_units.rule_provenance(languages)?,
+            }
+        };
+
         // Eligible content without a declaration is invalid input, and the
         // built nodes are the earliest point eligibility is knowable. Rejecting
         // here also precedes the same-candidate checkpoint replay: a vectorless
@@ -1643,6 +1668,7 @@ where
         }
 
         let seed = ReceiptSeed {
+            embedding_rules,
             files_walked: u64::try_from(walked.len())
                 .expect("usize file count fits stable u64 wire width"),
             files_ingested,
