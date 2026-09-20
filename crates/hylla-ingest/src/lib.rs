@@ -14,6 +14,7 @@ pub mod lsp {
 
     pub mod detect;
     pub mod session;
+    pub mod workspace;
 }
 pub mod parser;
 pub mod pipeline;
@@ -62,6 +63,7 @@ pub use lsp::detect::{
 pub use lsp::session::{
     LanguageServerSessionError, LspSessions, ServerNotReady, SessionBounds, SessionCloseFailure,
 };
+pub use lsp::workspace::{LspWorkspace, WorkspaceError};
 pub use parser::{FileParser, ParseFileError, ParsedBlock, ParsedFile};
 pub use pipeline::{IngestError, IngestPipeline};
 pub use report::{IngestReport, SkipReason, SkippedFile};

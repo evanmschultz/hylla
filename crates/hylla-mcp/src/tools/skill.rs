@@ -2023,6 +2023,7 @@ mod tests {
             StorageError::ExternalFactsUnsupported => "external-facts-unsupported",
             StorageError::ActivationUnsupported => "activation-unsupported",
             StorageError::WorkingAdvanceUnsupported => "working-advance-unsupported",
+            StorageError::EnrichmentSubmitUnsupported => "enrichment-submit-unsupported",
             _ => "some other variant",
         }
     }
@@ -2096,6 +2097,10 @@ mod tests {
         (
             "abandon_working_band",
             Inherited::Refuses("working-advance-unsupported"),
+        ),
+        (
+            "apply_enrichment_submit",
+            Inherited::Refuses("enrichment-submit-unsupported"),
         ),
         ("node_ids", Inherited::PinnedByProjection),
     ];
@@ -2259,6 +2264,31 @@ mod tests {
                     view.abandon_working_band(&artifact).await,
                 ),
                 "working-advance-unsupported",
+            ),
+            (
+                door(
+                    "apply_enrichment_submit",
+                    view.apply_enrichment_submit(
+                        hylla_model::ChangeSet {
+                            scope: scope.clone(),
+                            evict_file_paths: Vec::new(),
+                            nodes: vec![probe.clone()],
+                            edges: Vec::new(),
+                        },
+                        hylla_storage::CasExpectation {
+                            node_id: probe.core.id.clone(),
+                            expected_version_start: band,
+                            intent: hylla_storage::CasIntent::EnrichmentSubmit {
+                                expected_content_fingerprint: probe.core.content_fingerprint(),
+                                expected_prior_enrichment: None,
+                                children: std::collections::BTreeMap::new(),
+                            },
+                        },
+                        Vec::new(),
+                    )
+                    .await,
+                ),
+                "enrichment-submit-unsupported",
             ),
         ];
 

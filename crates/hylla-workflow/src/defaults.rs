@@ -17,9 +17,10 @@ use crate::def::{CompositeError, CompositeLibrary, Graph, Node, PromptKey, Workf
 use crate::validate::{ValidationError, validate};
 
 /// Our shipped default workflow definitions.
-const SHIPPED_DEFINITIONS: [&str; 1] = [include_str!(
-    "../definitions/workflows/plan-build-review.json"
-)];
+const SHIPPED_DEFINITIONS: [&str; 2] = [
+    include_str!("../definitions/workflows/plan-build-review.json"),
+    include_str!("../definitions/workflows/enrich.json"),
+];
 
 /// Our shipped prompt templates.
 const SHIPPED_PROMPTS: &str = include_str!("../definitions/prompts/workflow.json");

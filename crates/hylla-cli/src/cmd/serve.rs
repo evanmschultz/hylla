@@ -332,6 +332,10 @@ async fn build_server(
         .with_work(work)
         .with_workflow_control(RuntimeWorkflowControl(workflow_host))
         .with_trust(TrustGate::new(settings.clone()))
+        // Servers are rooted at a copy under this host's resolved data dir,
+        // never at the repository: a server writes into the tree it is rooted
+        // at, and ingest must leave the checkout exactly as it found it.
+        .with_lsp_workspace_root(common::resolve_dirs(config_path)?.lsp_workspaces().path)
         // Wire the orch-only settings-admin family (EM4B/DL-89) so the
         // `hylla_settings_model_*` tools this surface ADVERTISES actually reach
         // a real store rather than fail-loud `SettingsNotConfigured`. Only an

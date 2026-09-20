@@ -1,5 +1,7 @@
 //! `hylla_submit_summary` — the ONE gated write path stamping the 6 flat
-//! `enrichment_*` predicates onto a node.
+//! `enrichment_*` predicates onto a node, and the summary's own vector with
+//! them: a summary is ALWAYS embedded (DL-320 item 3), so the embedding route
+//! is a parameter of this path rather than a later caller's option.
 //!
 //! Batched with independent PER-ITEM results (never abort the whole batch on
 //! one item's gate rejection — an agent fleet submitting many nodes at once
@@ -36,6 +38,7 @@ use crate::handlers::context::{
     resolve_children,
 };
 use crate::policy::{Eligibility, EligibilityPolicy};
+use crate::summary_embed::SummaryEmbedder;
 
 /// The enrichment-submit extension of [`EnrichmentStore`].
 ///
@@ -46,11 +49,18 @@ use crate::policy::{Eligibility, EligibilityPolicy};
 /// the target/child/frontier race this port closes.
 #[async_trait]
 pub trait EnrichmentSubmitStore: EnrichmentStore {
-    /// Applies one atomic enrichment-submit compare-and-set.
+    /// Applies one atomic enrichment-submit compare-and-set together with the
+    /// summary's own vector.
+    ///
+    /// The vector is a PARAMETER, not a follow-up call: a summary is always
+    /// embedded (DL-320 item 3), and two calls could land the text and lose the
+    /// vector, leaving a node permanently unsearchable by its summary with
+    /// nothing left to retry.
     async fn apply_enrichment_cas(
         &self,
         changes: ChangeSet,
         expectation: CasExpectation,
+        summary_embedding: Vec<f32>,
     ) -> Result<ApplyReport, Self::Error>;
 }
 
@@ -96,13 +106,14 @@ where
 pub async fn submit_summaries<S: EnrichmentSubmitStore>(
     store: &S,
     policy: &dyn EligibilityPolicy,
+    embedder: &dyn SummaryEmbedder,
     scope: &Scope,
     items: Vec<SummarySubmission>,
 ) -> Vec<SubmitOutcome<S::Error>> {
     let mut outcomes = Vec::with_capacity(items.len());
     for item in items {
         let node_id = item.node_id.clone();
-        match submit_one(store, policy, scope, item).await {
+        match submit_one(store, policy, embedder, scope, item).await {
             Ok(()) => outcomes.push(SubmitOutcome::Accepted { node_id }),
             Err(error) => outcomes.push(SubmitOutcome::Rejected { node_id, error }),
         }
@@ -116,6 +127,7 @@ pub async fn submit_summaries<S: EnrichmentSubmitStore>(
 /// [`EnrichmentSubmitStore::apply_enrichment_cas`], never plain `apply`.
 pub async fn submit_summary<S: EnrichmentSubmitStore>(
     store: &S,
+    embedder: &dyn SummaryEmbedder,
     scope: &Scope,
     context: EnrichmentContext,
     item: SummarySubmission,
@@ -166,6 +178,13 @@ pub async fn submit_summary<S: EnrichmentSubmitStore>(
     let mut updated = context.node;
     updated.enrichment = Some(enrichment);
 
+    // Ahead of the write: a provider fault here must leave the node exactly as
+    // it was, not a summary nobody can search for.
+    let summary_embedding = embedder
+        .embed_summary(&item.node_id, &item.enrichment.summary)
+        .await
+        .map_err(HandlerError::SummaryEmbed)?;
+
     let cs = ChangeSet {
         scope: scope.clone(),
         evict_file_paths: Vec::new(),
@@ -184,6 +203,7 @@ pub async fn submit_summary<S: EnrichmentSubmitStore>(
                     children,
                 },
             },
+            summary_embedding,
         )
         .await
         .map_err(HandlerError::Store)?;
@@ -195,6 +215,7 @@ pub async fn submit_summary<S: EnrichmentSubmitStore>(
 async fn submit_one<S: EnrichmentSubmitStore>(
     store: &S,
     policy: &dyn EligibilityPolicy,
+    embedder: &dyn SummaryEmbedder,
     scope: &Scope,
     item: SummarySubmission,
 ) -> Result<(), HandlerError<S::Error>> {
@@ -218,6 +239,7 @@ async fn submit_one<S: EnrichmentSubmitStore>(
     let children = resolve_children(store, policy, scope, &child_ids).await?;
     submit_summary(
         store,
+        embedder,
         scope,
         EnrichmentContext {
             node,
@@ -254,15 +276,35 @@ mod tests {
             &self,
             changes: ChangeSet,
             expectation: CasExpectation,
+            summary_embedding: Vec<f32>,
         ) -> Result<ApplyReport, Self::Error> {
-            LibsqlStorage::apply_cas(self, changes, expectation).await
+            LibsqlStorage::apply_enrichment_submit(self, changes, expectation, summary_embedding)
+                .await
         }
     }
 
     async fn store() -> LibsqlStorage {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(hylla_ingest::testing::dimension())
+            .expect("declare the vector width before schema");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
+    }
+
+    /// The declared summary route these fixtures submit through: the shared
+    /// test content declaration, reused so one model identity governs both
+    /// facets exactly as a real corpus's single declaration does.
+    fn embedder() -> crate::summary_embed::SummaryEmbeddingRuntime {
+        let content = hylla_ingest::testing::content_embedding_runtime();
+        crate::summary_embed::SummaryEmbeddingRuntime::new(
+            content.bounded(),
+            *content.guard(),
+            *content.token_counter(),
+            content.model(),
+            content.dimension(),
+        )
+        .expect("the shared test declaration is self-consistent")
     }
 
     fn node(artifact: &ArtifactRef, segment: &str, kind: &str, version: i64) -> Node {
@@ -342,6 +384,7 @@ mod tests {
         let outcomes = submit_summaries(
             &storage,
             &policy,
+            &embedder(),
             &scope,
             vec![submission(parent.core.id.clone())],
         )
@@ -362,6 +405,7 @@ mod tests {
         let child_outcomes = submit_summaries(
             &storage,
             &policy,
+            &embedder(),
             &scope,
             vec![submission(child.core.id.clone())],
         )
@@ -372,6 +416,7 @@ mod tests {
         let outcomes = submit_summaries(
             &storage,
             &policy,
+            &embedder(),
             &scope,
             vec![submission(parent.core.id.clone())],
         )
@@ -410,6 +455,7 @@ mod tests {
         let outcomes = submit_summaries(
             &storage,
             &policy,
+            &embedder(),
             &scope,
             vec![submission(leaf.core.id.clone())],
         )
@@ -438,6 +484,7 @@ mod tests {
         let outcomes = submit_summaries(
             &storage,
             &policy,
+            &embedder(),
             &scope,
             vec![
                 submission(leaf.core.id.clone()),
@@ -510,6 +557,7 @@ mod tests {
         let outcomes = submit_summaries(
             &storage,
             &policy,
+            &embedder(),
             &scope,
             nodes
                 .iter()
@@ -580,6 +628,7 @@ mod tests {
         let outcomes = submit_summaries(
             &storage,
             &policy,
+            &embedder(),
             &scope,
             vec![
                 submission(parent.core.id.clone()),
@@ -624,6 +673,7 @@ mod tests {
         .expect("target context");
         submit_summary(
             &storage,
+            &embedder(),
             &scope,
             target_context.clone(),
             submission(target.core.id.clone()),
@@ -632,6 +682,7 @@ mod tests {
         .expect("first target submit");
         let err = submit_summary(
             &storage,
+            &embedder(),
             &scope,
             target_context,
             submission(target.core.id.clone()),
@@ -675,6 +726,7 @@ mod tests {
         .expect("child context");
         submit_summary(
             &storage,
+            &embedder(),
             &scope,
             child_context,
             submission(child.core.id.clone()),
@@ -701,6 +753,7 @@ mod tests {
         .expect("child context after pass one");
         submit_summary(
             &storage,
+            &embedder(),
             &scope,
             child_context,
             submission(child.core.id.clone()),
@@ -710,6 +763,7 @@ mod tests {
         assert!(
             submit_summary(
                 &storage,
+                &embedder(),
                 &scope,
                 parent_context,
                 submission(parent.core.id.clone())
@@ -760,6 +814,7 @@ mod tests {
         assert!(
             submit_summary(
                 &storage,
+                &embedder(),
                 &scope,
                 frontier_context,
                 submission(frontier.core.id.clone())

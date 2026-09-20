@@ -2,10 +2,13 @@
 //!
 //! A git root is read from the DECLARED branch's committed tree, never from
 //! the work tree: an ingest records one branch, and bytes that exist only on
-//! disk are not part of it. Language servers still read the checkout on disk,
-//! so [`SourceTree::checkout_divergence`] names every tracked file whose disk
-//! bytes differ from the declared head, and ingest refuses on any. Untracked
-//! files are outside the branch and outside that check.
+//! disk are not part of it. [`SourceTree::checkout_divergence`] names every
+//! tracked file whose disk bytes differ from the declared head, and ingest
+//! refuses on any. Untracked files are outside the branch and outside that
+//! check.
+//!
+//! Language servers read a [`SourceTree::materialize`] copy rather than the
+//! checkout, because a server writes into the tree it is rooted at.
 //!
 //! A non-git root has no branch; its bytes are the directory itself.
 //!
@@ -67,6 +70,15 @@ pub enum SourceError {
         #[source]
         source: io::Error,
     },
+    /// A file could not be written into the language-server workspace copy.
+    #[error("write language-server workspace file {path}: {source}")]
+    WriteWorkspace {
+        /// The path inside the workspace copy.
+        path: Utf8PathBuf,
+        /// The I/O cause.
+        #[source]
+        source: io::Error,
+    },
     /// A blob named by the head tree could not be read.
     #[error("read blob for `{path}` at {commit}: {detail}")]
     ReadBlob {
@@ -77,6 +89,63 @@ pub enum SourceError {
         /// The gix cause.
         detail: String,
     },
+}
+
+fn create_parent(path: &Utf8Path) -> Result<(), SourceError> {
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(parent.as_std_path()).map_err(|source| SourceError::WriteWorkspace {
+        path: parent.to_owned(),
+        source,
+    })
+}
+
+fn write_file(path: &Utf8Path, bytes: &[u8]) -> Result<(), SourceError> {
+    create_parent(path)?;
+    std::fs::write(path.as_std_path(), bytes).map_err(|source| SourceError::WriteWorkspace {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+/// Recursive copy of `from` into `dest`, git's own state excluded and symlinks
+/// recreated rather than followed.
+fn copy_dir(from: &Utf8Path, dest: &Utf8Path) -> Result<(), SourceError> {
+    let write_failed = |path: &Utf8Path| {
+        let path = path.to_owned();
+        move |source| SourceError::WriteWorkspace { path, source }
+    };
+    std::fs::create_dir_all(dest.as_std_path()).map_err(write_failed(dest))?;
+    let entries = std::fs::read_dir(from.as_std_path()).map_err(write_failed(from))?;
+    for entry in entries {
+        let entry = entry.map_err(write_failed(from))?;
+        let source_path =
+            Utf8PathBuf::from_path_buf(entry.path()).map_err(|path| SourceError::NonUtf8Path {
+                branch: String::new(),
+                path: path.to_string_lossy().into_owned(),
+            })?;
+        let Some(name) = source_path.file_name() else {
+            continue;
+        };
+        if name == ".git" {
+            continue;
+        }
+        let target = dest.join(name);
+        let kind = entry.file_type().map_err(write_failed(&source_path))?;
+        if kind.is_symlink() {
+            let link = std::fs::read_link(source_path.as_std_path())
+                .map_err(write_failed(&source_path))?;
+            std::os::unix::fs::symlink(link, target.as_std_path())
+                .map_err(write_failed(&target))?;
+        } else if kind.is_dir() {
+            copy_dir(&source_path, &target)?;
+        } else {
+            std::fs::copy(source_path.as_std_path(), target.as_std_path())
+                .map_err(write_failed(&target))?;
+        }
+    }
+    Ok(())
 }
 
 /// A declared branch's committed tree, its blobs read once at open.
@@ -272,6 +341,46 @@ impl SourceTree {
                 }
                 std::fs::read(canonical_source)
             }
+        }
+    }
+
+    /// Writes the whole source tree into `dest`, which the caller has already
+    /// created and owns.
+    ///
+    /// A language server is rooted at the tree it analyses AND WRITES INTO IT —
+    /// rust-analyzer materialises a `Cargo.lock` and a `target/` tree — so it
+    /// is rooted at a copy this produces rather than at the user's checkout,
+    /// which ingest must leave exactly as it found it.
+    ///
+    /// A git source copies the DECLARED head's blobs and symlinks, so the
+    /// server sees the branch rather than whatever is on disk; a directory
+    /// source copies the directory, git's own state excluded. Symlinks are
+    /// recreated as symlinks and never followed, so a link pointing out of the
+    /// tree copies no bytes.
+    ///
+    /// # Errors
+    /// [`SourceError::WriteWorkspace`] for any write failure, naming the path.
+    pub fn materialize(&self, dest: &Utf8Path) -> Result<(), SourceError> {
+        match self {
+            Self::Git(git) => {
+                for (path, bytes) in &git.files {
+                    write_file(&dest.join(path), bytes)?;
+                }
+                for (path, target) in &git.links {
+                    let link = dest.join(path);
+                    create_parent(&link)?;
+                    let target = Utf8Path::new(std::str::from_utf8(target).map_err(|_| {
+                        SourceError::NonUtf8Path {
+                            branch: git.branch.clone(),
+                            path: String::from_utf8_lossy(target).into_owned(),
+                        }
+                    })?);
+                    std::os::unix::fs::symlink(target, link.as_std_path())
+                        .map_err(|source| SourceError::WriteWorkspace { path: link, source })?;
+                }
+                Ok(())
+            }
+            Self::Dir(root) => copy_dir(root, dest),
         }
     }
 

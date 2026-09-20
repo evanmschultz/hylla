@@ -751,6 +751,16 @@ pub enum StorageError {
     #[error("activation side-table is not supported by this storage adapter")]
     ActivationUnsupported,
 
+    /// [`crate::traits::Storage::apply_enrichment_submit`]'s DEFAULT reject: a
+    /// summary is ALWAYS embedded (DL-320 item 3), so an adapter that cannot
+    /// land the summary and its vector in ONE transaction refuses rather than
+    /// landing the text and dropping the vector — which would leave the node
+    /// permanently unsearchable by its summary with nothing left to retry. The
+    /// embedded libsql adapter OVERRIDES the method and never returns this.
+    /// Mirrors the [`StorageError::ActivationUnsupported`] precedent.
+    #[error("atomic summary submit with its embedding is not supported by this storage adapter")]
+    EnrichmentSubmitUnsupported,
+
     /// [`crate::traits::Storage::apply_cas`] under
     /// [`crate::CasIntent::VeracityWrite`] (or a plain [`crate::traits::Storage::apply`])
     /// was handed a batch minting a node/edge at a GDD *working-band* snapshot

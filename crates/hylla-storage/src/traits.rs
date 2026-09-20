@@ -1944,6 +1944,36 @@ pub trait Storage: Send + Sync {
         expect: CasExpectation,
     ) -> Result<ApplyReport, StorageError>;
 
+    /// [`CasIntent::EnrichmentSubmit`] together with the summary's own vector,
+    /// in ONE transaction.
+    ///
+    /// A summary is ALWAYS embedded (DL-320 item 3), which makes the text and
+    /// its vector one decision rather than two calls: a submit that landed the
+    /// summary and then lost the vector would leave the node permanently
+    /// unsearchable by that summary, with no retry left — the ready frontier
+    /// offers a summarized node no second time.
+    ///
+    /// The vector is anchored on the same `version_start` and content
+    /// fingerprint as the submit, which this intent writes IN PLACE, so the
+    /// summary-facet gate sees the accepted summary within this transaction.
+    ///
+    /// DEFAULT REFUSES: an adapter that cannot do both atomically says so.
+    ///
+    /// # Errors
+    /// [`StorageError::EnrichmentSubmitUnsupported`] from the default; from an
+    /// override, every error [`Storage::apply_cas`] raises, plus the
+    /// dimension/finiteness/vector-capability refusals of
+    /// [`VectorIndex::apply_embedding_outcomes`].
+    async fn apply_enrichment_submit(
+        &self,
+        changes: ChangeSet,
+        expect: CasExpectation,
+        summary_embedding: Vec<f32>,
+    ) -> Result<ApplyReport, StorageError> {
+        let _ = (changes, expect, summary_embedding);
+        Err(StorageError::EnrichmentSubmitUnsupported)
+    }
+
     /// Advances a GDD working-band edit for one node IN PLACE (F5 substrate,
     /// DL-5 ruling) — the primitive that keeps an in-progress edit session
     /// from minting a new committed snapshot (or ANY history row) per

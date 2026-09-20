@@ -8,6 +8,9 @@
 //! bounds, including when opening or the ingest itself fails, so no server
 //! outlives the ingest that started it.
 //!
+//! Sessions are rooted at an [`LspWorkspace`] copy of the source, never at the
+//! caller's checkout, because a server writes into the tree it is rooted at.
+//!
 //! bage's client is synchronous, so every handshake and close runs on the
 //! blocking pool, one task per session.
 
@@ -18,6 +21,8 @@ use camino::{Utf8Path, Utf8PathBuf};
 use thiserror::Error;
 
 use crate::lsp::detect::{DetectedServer, ServerCandidate};
+use crate::lsp::workspace::{LspWorkspace, WorkspaceError};
+use crate::source::SourceTree;
 
 /// Every bound a session observes, as the caller declared it.
 pub use bage::lsp::ClientConfig as SessionBounds;
@@ -35,6 +40,20 @@ pub enum LanguageServerSessionError {
         /// Parser language name.
         language: String,
     },
+    /// A server session is needed and no workspace root is declared, so there
+    /// is nowhere to root the servers but the caller's checkout — which they
+    /// would write into.
+    #[error(
+        "ingest refused: `{language}` code needs a language server session and no server \
+         workspace root is declared; declare one so servers never write into the repository"
+    )]
+    WorkspaceRootUndeclared {
+        /// Parser language name.
+        language: String,
+    },
+    /// The workspace copy the servers are rooted at could not be produced.
+    #[error("ingest refused: {0}")]
+    Workspace(String),
     /// The declared root could not be resolved to the absolute path a server
     /// is rooted at.
     #[error("ingest refused: resolve language server root {root}: {cause}")]
@@ -98,36 +117,46 @@ struct Session {
 }
 
 /// The open sessions of one ingest, one per detected language, all rooted at
-/// the same declared root.
+/// the same workspace copy — which outlives them and is removed with them.
 pub struct LspSessions {
     root: Utf8PathBuf,
     sessions: Vec<Session>,
+    /// Dropped after [`Self::close`] has awaited every shutdown, so no server
+    /// is still writing when its tree is removed.
+    _workspace: LspWorkspace,
 }
 
 impl LspSessions {
-    /// Spawns one server per detected language, each configured with
+    /// Copies `source` into a fresh workspace under `workspace_root`, then
+    /// spawns one server per detected language there, each configured with
     /// `bounds` before any request. No handshake yet: [`Self::initialize`]
     /// does that, so the owner holds every spawned server before any can fail
     /// to become ready. A spawn failure closes the servers already started.
     ///
     /// # Errors
-    /// [`LanguageServerSessionError::Root`] when `root` does not resolve;
-    /// [`LanguageServerSessionError::NotReady`] when a server does not spawn.
+    /// [`LanguageServerSessionError::Workspace`] when the copy cannot be
+    /// produced; [`LanguageServerSessionError::Root`] when it does not
+    /// resolve; [`LanguageServerSessionError::NotReady`] when a server does
+    /// not spawn.
     pub async fn start(
-        root: &Utf8Path,
+        source: &SourceTree,
+        workspace_root: &Utf8Path,
         detected: &[DetectedServer],
         bounds: SessionBounds,
     ) -> Result<Self, LanguageServerSessionError> {
-        let absolute = std::fs::canonicalize(root)
+        let workspace = LspWorkspace::open(workspace_root, source)
+            .map_err(|e: WorkspaceError| LanguageServerSessionError::Workspace(e.to_string()))?;
+        let absolute = std::fs::canonicalize(workspace.root())
             .map_err(|e| e.to_string())
             .and_then(|p| Utf8PathBuf::from_path_buf(p).map_err(|p| format!("non-UTF-8 {p:?}")))
             .map_err(|cause| LanguageServerSessionError::Root {
-                root: root.to_owned(),
+                root: workspace.root().to_owned(),
                 cause,
             })?;
         let mut started = Self {
             root: absolute,
             sessions: Vec::with_capacity(detected.len()),
+            _workspace: workspace,
         };
         for DetectedServer { language, server } in detected {
             let argv: Vec<String> = std::iter::once(server.command.clone())
@@ -235,6 +264,10 @@ impl LspSessions {
                 });
             }
         }
+        // Explicit, and ordered after every shutdown has been awaited: a
+        // workspace removed while a server is still running would race the
+        // writes this whole indirection exists to contain.
+        drop(self._workspace);
         failures
     }
 }
@@ -269,6 +302,27 @@ mod tests {
         }
     }
 
+    /// An empty source plus the base its workspace copy is minted under; both
+    /// tempdirs are returned so they outlive the sessions.
+    fn world() -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        SourceTree,
+        Utf8PathBuf,
+    ) {
+        let source_dir = tempfile::TempDir::new().expect("tempdir");
+        let base_dir = tempfile::TempDir::new().expect("tempdir");
+        let source = SourceTree::dir(
+            Utf8Path::from_path(source_dir.path())
+                .expect("utf8 tempdir")
+                .to_owned(),
+        );
+        let base = Utf8Path::from_path(base_dir.path())
+            .expect("utf8 tempdir")
+            .to_owned();
+        (source_dir, base_dir, source, base)
+    }
+
     fn short_bounds(initialize_timeout: Duration) -> SessionBounds {
         SessionBounds {
             initialize_timeout,
@@ -298,10 +352,10 @@ mod tests {
     /// and bound, and closing reaps the server that never answered.
     #[tokio::test(flavor = "multi_thread")]
     async fn never_ready_server_refuses_by_declared_bound_and_close_reaps_it() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let root = Utf8Path::from_path(dir.path()).expect("utf8 tempdir");
+        let (_source_dir, _base_dir, source, base) = world();
         let mut sessions = LspSessions::start(
-            root,
+            &source,
+            &base,
             &[detected("rust", "sleep", &["3600"])],
             short_bounds(Duration::from_millis(40)),
         )
@@ -339,10 +393,10 @@ mod tests {
     /// Every server that is not ready is named, not only the first.
     #[tokio::test(flavor = "multi_thread")]
     async fn every_not_ready_server_is_named() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let root = Utf8Path::from_path(dir.path()).expect("utf8 tempdir");
+        let (_source_dir, _base_dir, source, base) = world();
         let mut sessions = LspSessions::start(
-            root,
+            &source,
+            &base,
             &[
                 detected("go", "sleep", &["3600"]),
                 detected("rust", "sleep", &["3601"]),
@@ -372,10 +426,10 @@ mod tests {
     /// A spawn failure after other servers started closes those servers.
     #[tokio::test(flavor = "multi_thread")]
     async fn spawn_failure_closes_the_servers_already_started() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let root = Utf8Path::from_path(dir.path()).expect("utf8 tempdir");
+        let (_source_dir, _base_dir, source, base) = world();
         let err = LspSessions::start(
-            root,
+            &source,
+            &base,
             &[
                 detected("go", "sleep", &["3600"]),
                 detected("rust", "hylla-ingest-session-absent-server", &[]),

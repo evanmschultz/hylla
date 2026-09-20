@@ -1,0 +1,17 @@
+{
+  "id": "enrich",
+  "name": "drain the enrichment frontier into grounded summaries",
+  "schema_version": 3,
+  "graph": {
+    "nodes": [
+      {
+        "kind": "agent",
+        "id": "enrich",
+        "agent_type": "enrichment",
+        "prompt": { "group": "workflow", "node_type": "enrich", "action": "summarize" },
+        "inputs": {}
+      }
+    ],
+    "edges": []
+  }
+}

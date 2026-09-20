@@ -439,6 +439,7 @@ pub struct LiveFeApi {
     content_embedding: ContentEmbedding,
     weights: hylla_search::BlendWeights,
     language_servers: Option<Arc<dyn LanguageServerSource>>,
+    lsp_workspace_root: Option<camino::Utf8PathBuf>,
 }
 
 impl LiveFeApi {
@@ -450,7 +451,22 @@ impl LiveFeApi {
             content_embedding: ContentEmbedding::NotDeclared,
             weights: *SEARCH_BLEND_WEIGHTS,
             language_servers: None,
+            lsp_workspace_root: None,
         }
+    }
+
+    /// Takes the host's resolved base for the copy an ingest roots its
+    /// language servers at.
+    ///
+    /// A server WRITES into the tree it is rooted at, so it is never rooted at
+    /// the user's repository. Resolution stays with the HOST, which already
+    /// resolved its data root: this contract crate owns no second reading of
+    /// the cascade, exactly as with the blend weights. Without it an ingest
+    /// that needs a session refuses rather than pick a directory.
+    #[must_use]
+    pub fn with_lsp_workspace_root(mut self, root: impl Into<camino::Utf8PathBuf>) -> Self {
+        self.lsp_workspace_root = Some(root.into());
+        self
     }
 
     /// Takes the host's language-server declarations. Every walked code
@@ -594,6 +610,12 @@ impl LiveFeApi {
                 hylla_ingest::LanguageServers::default(),
                 hylla_ingest::EmbeddingUnits::default(),
             ),
+        };
+        // The declarations say WHICH servers; the host says WHERE their copy
+        // lives, so neither this crate nor the settings store resolves a path.
+        let language_servers = match &self.lsp_workspace_root {
+            Some(root) => language_servers.in_workspace_root(root.clone()),
+            None => language_servers,
         };
         let report = code_only_pipeline(self.storage.clone(), runtime)
             .with_language_servers(language_servers)

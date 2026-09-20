@@ -542,7 +542,11 @@ async fn build_state_from(
         })
         // Read per ingest from the same settings.db, so a server the user
         // declares while the app runs is honoured without a relaunch.
-        .with_language_server_source(Arc::new(settings.clone()));
+        .with_language_server_source(Arc::new(settings.clone()))
+        // Servers are rooted at a copy under this host's resolved data dir,
+        // never at the repository: a server writes into the tree it is rooted
+        // at, and ingest must leave the checkout exactly as it found it.
+        .with_lsp_workspace_root(dirs.lsp_workspaces().path);
     let api = match &embedding_dim {
         Some(dim) => {
             let resolved = resolve_content_embedding_runtime(cascade, dim);

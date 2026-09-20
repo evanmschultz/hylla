@@ -20,7 +20,9 @@ use hylla_model::{
     Locator, Node, NodeId, Scope, Snapshot, SnapshotWindow, scope::evict_id_bounds,
 };
 use hylla_storage::traits::InitializeContentExpected;
-use hylla_storage::{CasExpectation, CasIntent, VeracityAnchor};
+use hylla_storage::{
+    CasExpectation, CasIntent, EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, VeracityAnchor,
+};
 use libsql::{Transaction, TransactionBehavior};
 
 use crate::{
@@ -221,6 +223,64 @@ impl LibsqlStorage {
         &self,
         cs: ChangeSet,
         expect: CasExpectation,
+    ) -> Result<ApplyReport, LibsqlError> {
+        self.apply_cas_with_summary_vector(cs, expect, None).await
+    }
+
+    /// [`CasIntent::EnrichmentSubmit`] plus the summary's own vector, in ONE
+    /// transaction.
+    ///
+    /// A summary is ALWAYS embedded (DL-320 item 3), so the summary and its
+    /// vector are one decision: a second call could land the text and lose the
+    /// vector, and the node would then be permanently unsearchable by its
+    /// summary with nothing left to retry. The vector is anchored on the same
+    /// `version_start` and content fingerprint as the submit itself, which
+    /// EnrichmentSubmit writes IN PLACE, so the summary is visible to the
+    /// facet's own accepted-summary gate within this transaction.
+    ///
+    /// # Errors
+    /// [`LibsqlError::CasDrift`] for a non-`EnrichmentSubmit` intent or any
+    /// drift [`apply_cas`](Self::apply_cas) raises;
+    /// [`LibsqlError::EmbeddingDimensionMismatch`],
+    /// [`LibsqlError::EmbeddingNonFinite`] or the vectorless-store refusal
+    /// before the transaction opens.
+    pub async fn apply_enrichment_submit(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+        summary_embedding: Vec<f32>,
+    ) -> Result<ApplyReport, LibsqlError> {
+        let CasIntent::EnrichmentSubmit {
+            expected_content_fingerprint,
+            ..
+        } = &expect.intent
+        else {
+            return Err(LibsqlError::CasDrift {
+                id: expect.node_id.clone(),
+                cause: CasDriftCause::MalformedIntent,
+                detail: "apply_enrichment_submit requires the EnrichmentSubmit intent".to_string(),
+            });
+        };
+        let write = EmbeddingWrite {
+            node_id: expect.node_id.clone(),
+            facet: EmbeddingFacet::Summary,
+            expected_version_start: expect.expected_version_start,
+            expected_content_fingerprint: expected_content_fingerprint.clone(),
+            outcome: EmbeddingOutcome::Embedded(summary_embedding),
+        };
+        // Width, finiteness and the store's vector capability decide before any
+        // write, so an undeclared corpus refuses instead of half-landing.
+        self.prevalidate_embedding_outcomes(std::slice::from_ref(&write))
+            .await?;
+        self.apply_cas_with_summary_vector(cs, expect, Some(write))
+            .await
+    }
+
+    async fn apply_cas_with_summary_vector(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+        summary_vector: Option<EmbeddingWrite>,
     ) -> Result<ApplyReport, LibsqlError> {
         let batch_version = validate_batch(&cs)?;
 
@@ -432,7 +492,7 @@ impl LibsqlStorage {
         // Every step of an attempt, BEGIN and COMMIT included, is inside the
         // retry: a lock failure anywhere leaves the attempt's outcome unknown.
         crate::contention::with_lock_retry(self.write_contention().as_ref(), || {
-            self.apply_cas_attempt(&cs, &expect, batch_version)
+            self.apply_cas_attempt(&cs, &expect, batch_version, summary_vector.as_ref())
         })
         .await
     }
@@ -449,6 +509,7 @@ impl LibsqlStorage {
         cs: &ChangeSet,
         expect: &CasExpectation,
         batch_version: Option<Snapshot>,
+        summary_vector: Option<&EmbeddingWrite>,
     ) -> Result<ApplyReport, LibsqlError> {
         let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
         let artifact = match &cs.scope {
@@ -523,6 +584,14 @@ impl LibsqlStorage {
             true,
         )
         .await?;
+
+        // After the submit, never before: the facet's own gate demands an
+        // accepted non-empty summary on the open row, and this intent is what
+        // puts it there.
+        if let Some(write) = summary_vector {
+            self.write_prevalidated_embedding_outcomes(&tx, &cs.scope, std::slice::from_ref(write))
+                .await?;
+        }
 
         // Structural CAS has two distinct bands. A committed structural
         // re-ingest owns durable vector retirement just like ordinary

@@ -359,6 +359,17 @@ mod tests {
     /// read gates completes, and a refusal is attributable to what the test
     /// tampers with rather than to a kind with nothing to spawn through.
     async fn declare_route(dir: &std::path::Path, settings: &SettingsDb) {
+        declare_route_recording(dir, settings, None).await;
+    }
+
+    /// [`declare_route`], plus a `marker` the harness stub TOUCHES when it runs:
+    /// the only difference between a run that spawned an agent and one that
+    /// resolved a declaration and stopped short is whether the program executed.
+    async fn declare_route_recording(
+        dir: &std::path::Path,
+        settings: &SettingsDb,
+        marker: Option<&std::path::Path>,
+    ) {
         use std::os::unix::fs::PermissionsExt;
         let script = |name: &str, body: String| {
             let path = dir.join(name);
@@ -367,7 +378,13 @@ mod tests {
                 .expect("make stub executable");
             path.to_str().expect("utf8 tempdir").to_owned()
         };
-        let harness = script("harness.sh", "printf 'done\\n'\n".to_owned());
+        let record = marker.map_or_else(String::new, |path| {
+            format!(
+                "printf 'spawned\\n' > {:?}\n",
+                path.to_str().expect("utf8 marker path")
+            )
+        });
+        let harness = script("harness.sh", format!("{record}printf 'done\\n'\n"));
         let tools: Vec<serde_json::Value> = [
             "hylla_enrichment_context",
             "hylla_submit_summary",
@@ -736,6 +753,80 @@ mod tests {
         // The run id is the ADMITTED lineage's, read off the grant rather than
         // minted here — a run cannot execute under an identity nobody granted.
         assert_eq!(report.run_id, minted.record.workflow_run_id);
+    }
+
+    /// THE ORACLE FOR THE ENRICHMENT ENTRY POINT: on a FRESH install, with no
+    /// definition anyone authored, `hylla workflow run enrich` resolves the
+    /// SHIPPED definition, renders its shipped prompt, compiles the enrichment
+    /// authority overlay at the admitted scope, and SPAWNS the declared agent.
+    ///
+    /// Nothing here persists a definition or a prompt — that is the whole
+    /// property. The only declaration is the ROUTE, which is the user's BYO
+    /// harness and is correctly not shipped.
+    ///
+    /// THE MARKER IS THE DISCRIMINATOR. A report naming a status is satisfied by
+    /// a run that resolved a declaration and spawned nothing; the marker exists
+    /// only if the declared program actually executed. And reaching the spawn at
+    /// all means `compile_authority_overlay` and `verify_authority_pins` both
+    /// accepted the pins minted from the ADMITTED scope, so a run whose agent
+    /// was pinned to some other artifact or branch could not have got here.
+    #[tokio::test]
+    async fn a_fresh_install_runs_the_shipped_enrichment_definition_by_name() {
+        const ENRICH_ID: &str = "enrich";
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = pinned_config(dir.path());
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let marker = dir.path().join("agent-ran");
+
+        let settings_path =
+            camino::Utf8PathBuf::from_path_buf(state.join("settings.db")).expect("utf8 path");
+        let settings = SettingsDb::open(&settings_path)
+            .await
+            .expect("open the real settings.db");
+        assert!(
+            settings
+                .workflow_get(ENRICH_ID)
+                .await
+                .expect("read")
+                .is_none(),
+            "nothing may declare the enrichment workflow before the run seeds it"
+        );
+        declare_route_recording(dir.path(), &settings, Some(&marker)).await;
+        drop(settings);
+
+        let audit = AuditDb::open(state.join("audit.db").to_str().unwrap())
+            .await
+            .expect("open the real audit.db");
+        let minted =
+            mint_and_record_root(&audit, ENRICH_ID, ENRICH_ID, ARTIFACT, BRANCH, SNAPSHOT, 7)
+                .await
+                .expect("mint the grant this run is admitted under");
+        drop(audit);
+
+        let report = run(
+            Some(&config),
+            WorkflowArgs {
+                workflow_id: ENRICH_ID.to_owned(),
+                ..args(&minted.token)
+            },
+        )
+        .await
+        .expect("the shipped enrichment definition resolves and drives");
+
+        assert_eq!(report.workflow_id, ENRICH_ID);
+        assert_eq!(report.run_id, minted.record.workflow_run_id);
+        assert_eq!(
+            report.status,
+            RunStatus::Completed,
+            "the enrichment run did not complete: {:?}",
+            report.error
+        );
+        assert!(
+            marker.exists(),
+            "no agent was spawned — the entry point resolved a declaration and stopped short"
+        );
     }
 
     /// THE ORACLE. A `workflow_defs` row whose stored body's `schema_version`

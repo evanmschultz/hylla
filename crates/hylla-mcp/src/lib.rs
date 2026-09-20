@@ -351,6 +351,12 @@ pub struct HyllaServer {
     /// trust; this one is the model-tiering admin surface. Cheap to clone (a
     /// pooled libsql handle), so it rides the per-connection `Clone`.
     settings: Option<hylla_settings::SettingsDb>,
+    /// Base for the copy an ingest roots its language servers at. A server
+    /// WRITES into the tree it is rooted at, so it is never rooted at the
+    /// repository being read. The HOST resolves this, having already resolved
+    /// its data root; this server owns no second reading of the cascade.
+    /// `None` = undeclared, and an ingest needing a session refuses by name.
+    lsp_workspace_root: Option<camino::Utf8PathBuf>,
     /// Which nodes are summary targets, read from the declared unit rules.
     /// `None` = the enrichment and extract-ready tools refuse by name: an
     /// undeclared policy must never become a guessed one.
@@ -549,6 +555,7 @@ impl HyllaServer {
             audit: None,
             live_run: std::sync::Arc::new(tokio::sync::OnceCell::new()),
             settings: None,
+            lsp_workspace_root: None,
             eligibility: None,
             pairing_units: None,
             work: None,
@@ -666,6 +673,15 @@ impl HyllaServer {
         self
     }
 
+    /// Takes the host's resolved base for the copy an ingest roots its
+    /// language servers at, so nothing a server writes reaches the repository
+    /// being read.
+    #[must_use]
+    pub fn with_lsp_workspace_root(mut self, root: impl Into<camino::Utf8PathBuf>) -> Self {
+        self.lsp_workspace_root = Some(root.into());
+        self
+    }
+
     /// The wired `settings.db` handle, or
     /// [`tools::settings::SettingsModelToolError::SettingsNotConfigured`] when
     /// none is configured — the fail-loud source the `hylla_settings_model_*`
@@ -774,6 +790,13 @@ impl HyllaServer {
     /// The storage backend every tool method reads/writes through.
     pub fn storage(&self) -> &dyn hylla_storage::Storage {
         self.storage.as_ref()
+    }
+
+    /// The ONE resolved embedding declaration this server serves. Summary and
+    /// content facets share it, so neither can drift to a second provider,
+    /// model or width behind the other.
+    pub(crate) fn content_embedding(&self) -> &hylla_ingest::embedding::ContentEmbeddingRuntime {
+        &self.content_embedding
     }
 
     /// An owned, `'static` clone of the storage handle — what

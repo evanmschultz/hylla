@@ -200,9 +200,13 @@ pub struct EnrichmentUnavailable;
 impl std::fmt::Display for EnrichmentUnavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(
-            "hylla ingest repo cannot serve `--mode full`: no enrichment route is declared, so \
-             summaries cannot be produced and NOTHING was ingested. Pass `--mode embeddings` \
-             (structural + embeddings) or `--mode structural` to ingest without summaries.",
+            "hylla ingest repo cannot serve `--mode full`: summaries are written by spawned \
+             harness agents and this command declares no enrichment route, so NOTHING was \
+             ingested. Ingest with `--mode embeddings` (structural + embeddings) or `--mode \
+             structural`, then summarize the result with `hylla workflow run enrich \
+             --artifact-id <id> --branch <branch> --snapshot <n>`, which drives the shipped \
+             enrichment definition and needs an `enrichment` agent route declared for your \
+             harness.",
         )
     }
 }
@@ -333,9 +337,15 @@ pub async fn run(
     // Opening seeds the shipped unit rules and server declarations, so the data
     // dir an ingest writes never lacks the declarations its graph is read by.
     let settings = common::open_settings_db(config_path).await?;
-    let language_servers = hylla_mcp::tools::ingest::declared_language_servers(&settings)
-        .await
-        .context("read the declared language servers ingest detects")?;
+    // Servers are rooted at a copy under the resolved data dir, never at the
+    // repository: a server writes into the tree it is rooted at, and ingest
+    // must leave the checkout exactly as it found it.
+    let language_servers = hylla_mcp::tools::ingest::declared_language_servers(
+        &settings,
+        Some(dirs.lsp_workspaces().path.as_path()),
+    )
+    .await
+    .context("read the declared language servers ingest detects")?;
     let embedding_units = hylla_mcp::tools::ingest::declared_embedding_units(&settings)
         .await
         .context("read the declared per-language embedding units")?;
@@ -2152,8 +2162,14 @@ mod tests {
         );
         let rendered = format!("{error:#}");
         assert!(
-            rendered.contains("no enrichment route is declared"),
+            rendered.contains("declares no enrichment route"),
             "the refusal must NAME what is missing: {rendered}"
+        );
+        // A refusal that names no way forward leaves the corpus permanently
+        // summary-less, which is the defect this surface is accused of.
+        assert!(
+            rendered.contains("hylla workflow run enrich"),
+            "the refusal must NAME the command that does produce summaries: {rendered}"
         );
 
         // A first-ever ingest has no closed history, so the open head IS the

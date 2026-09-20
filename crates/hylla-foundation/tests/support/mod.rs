@@ -225,6 +225,38 @@ impl GitRepo {
     pub fn write_uncommitted(&self, path: &str, bytes: &str) {
         std::fs::write(self.root.join(path), bytes).expect("setup: write uncommitted file");
     }
+
+    /// Every file on disk under the root except git's own state, in path
+    /// order. A tool that writes into the tree it reads appears here as a new
+    /// entry, named — which no dirty/clean boolean can do.
+    pub fn worktree_files(&self) -> BTreeSet<String> {
+        fn walk(root: &Utf8Path, dir: &Utf8Path, out: &mut BTreeSet<String>) {
+            for entry in std::fs::read_dir(dir).expect("setup: read worktree dir") {
+                let entry = entry.expect("setup: worktree dir entry");
+                let path =
+                    Utf8PathBuf::from_path_buf(entry.path()).expect("setup: utf8 worktree path");
+                if path.file_name() == Some(".git") {
+                    continue;
+                }
+                if entry
+                    .file_type()
+                    .expect("setup: worktree file type")
+                    .is_dir()
+                {
+                    walk(root, &path, out);
+                } else {
+                    out.insert(
+                        path.strip_prefix(root)
+                            .expect("setup: worktree path under root")
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        let mut out = BTreeSet::new();
+        walk(&self.root, &self.root, &mut out);
+        out
+    }
 }
 
 /// One isolated foundation world: a temp dir holding the git repo, the data
@@ -399,6 +431,25 @@ impl Foundation {
         .expect("setup: one unit-rule declaration per language")
     }
 
+    /// The summary route this world's own declaration resolves to — the same
+    /// provider, model and width ingest embedded content through.
+    pub async fn summary_embedder(&self) -> hylla_enrich::SummaryEmbeddingRuntime {
+        let (_storage, cascade, dim) = common::open_corpus_with_cascade(Some(&self.config))
+            .await
+            .expect("setup: open corpus with cascade");
+        let dim = dim.expect("setup: corpus declares an embedding width");
+        let content = hylla_ingest::resolve_content_embedding_runtime(&cascade, &dim)
+            .expect("setup: content-embedding runtime");
+        hylla_enrich::SummaryEmbeddingRuntime::new(
+            content.bounded(),
+            *content.guard(),
+            *content.token_counter(),
+            content.model(),
+            content.dimension(),
+        )
+        .expect("setup: the declared route serves summaries")
+    }
+
     async fn unit_rules(&self) -> Vec<hylla_model::UnitRules> {
         let db = common::open_settings_db(Some(&self.config))
             .await
@@ -415,6 +466,7 @@ impl Foundation {
     pub async fn drain(&self, summary: impl Fn(&Node) -> String) -> BTreeMap<NodeId, u32> {
         let store = RealStore(self.storage().await);
         let policy = self.eligibility().await;
+        let embedder = self.summary_embedder().await;
         let at = SnapshotPredicate::at(self.head().await);
         let mut levels = BTreeMap::new();
         loop {
@@ -436,7 +488,7 @@ impl Foundation {
                     batch.push(submission(id.clone(), &summary(&node)));
                 }
             }
-            let outcomes = submit_summaries(&store, &policy, &scope(), batch).await;
+            let outcomes = submit_summaries(&store, &policy, &embedder, &scope(), batch).await;
             if let Some(rejected) = outcomes
                 .iter()
                 .find(|o| matches!(o, SubmitOutcome::Rejected { .. }))
@@ -453,6 +505,7 @@ impl Foundation {
         let outcomes = submit_summaries(
             &store,
             &self.eligibility().await,
+            &self.summary_embedder().await,
             &scope(),
             vec![submission(id.clone(), text)],
         )
@@ -692,8 +745,15 @@ impl hylla_enrich::handlers::submit::EnrichmentSubmitStore for RealStore {
         &self,
         changes: ChangeSet,
         expectation: CasExpectation,
+        summary_embedding: Vec<f32>,
     ) -> Result<ApplyReport, Self::Error> {
-        <LibsqlStorage as Storage>::apply_cas(&self.0, changes, expectation).await
+        <LibsqlStorage as Storage>::apply_enrichment_submit(
+            &self.0,
+            changes,
+            expectation,
+            summary_embedding,
+        )
+        .await
     }
 }
 

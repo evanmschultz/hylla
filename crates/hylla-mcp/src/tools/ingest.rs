@@ -152,10 +152,17 @@ pub async fn declared_embedding_units(
 /// type: ingest reads no settings itself, so each host that runs an ingest
 /// resolves its declarations through this one mapping.
 ///
+/// `workspace_root` is where an ingest materialises the copy its servers are
+/// rooted at, so nothing a server writes reaches the repository being read.
+/// The HOST resolves it, because the host is what resolved its data root;
+/// `None` leaves it undeclared and an ingest needing a session then refuses by
+/// name rather than picking a directory.
+///
 /// # Errors
 /// The settings read failed.
 pub async fn declared_language_servers(
     settings: &hylla_settings::SettingsDb,
+    workspace_root: Option<&camino::Utf8Path>,
 ) -> Result<LanguageServers, hylla_settings::SettingsError> {
     let declarations = settings.lsp_declarations(None).await?;
     let requiring = settings
@@ -176,6 +183,10 @@ pub async fn declared_language_servers(
         (decl.language().to_owned(), candidates)
     }))
     .requiring_server(requiring);
+    let servers = match workspace_root {
+        Some(root) => servers.in_workspace_root(root.to_owned()),
+        None => servers,
+    };
     // Undeclared bounds are left absent: ingest refuses only when it must open
     // a session, so an ingest with no server-backed language still runs.
     Ok(match settings.lsp_session_bounds().await? {
@@ -842,9 +853,11 @@ impl HyllaServer {
         // Read per call, so a server declared after `serve` started is honoured.
         // A server built without settings.db holds no declarations to enforce.
         let language_servers = match &self.settings {
-            Some(settings) => declared_language_servers(settings)
-                .await
-                .map_err(IngestToolError::LanguageServerDeclarations)?,
+            Some(settings) => {
+                declared_language_servers(settings, self.lsp_workspace_root.as_deref())
+                    .await
+                    .map_err(IngestToolError::LanguageServerDeclarations)?
+            }
             None => LanguageServers::default(),
         };
         // Without settings.db nothing is declared, so any parser node an

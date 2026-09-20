@@ -1031,7 +1031,13 @@ where
                     language: first.language.clone(),
                 }
             })?;
-            let opened = sessions.insert(LspSessions::start(repo, &detected, bounds).await?);
+            let workspace_root = self.language_servers.workspace_root().ok_or_else(|| {
+                LanguageServerSessionError::WorkspaceRootUndeclared {
+                    language: first.language.clone(),
+                }
+            })?;
+            let opened = sessions
+                .insert(LspSessions::start(&source, workspace_root, &detected, bounds).await?);
             #[cfg(test)]
             self.observed_server_pids
                 .lock()
@@ -3198,18 +3204,56 @@ mod tests {
         (dir, root)
     }
 
+    /// The base a test's server workspaces are minted under; its `TempDir` is
+    /// returned so it outlives the ingest that fills it.
+    fn workspace_base() -> (TempDir, Utf8PathBuf) {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        (dir, root)
+    }
+
+    /// A session is needed and no workspace root is declared: a loud refusal,
+    /// never a server rooted at the caller's repository.
+    #[tokio::test]
+    async fn undeclared_workspace_root_refuses_before_any_server_starts() {
+        let (_dir, root) = rust_repo();
+        let artifact = ArtifactRef::new("github.com/me/no-workspace", "main").unwrap();
+        let (blobs, _bd) = blob_store();
+        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_language_servers(
+                server("sleep", &["3600"])
+                    .with_session_bounds(session_bounds(std::time::Duration::from_millis(60))),
+            );
+        let error = pl
+            .ingest(&root, artifact, Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("undeclared workspace root refuses");
+        assert!(
+            matches!(
+                &error,
+                IngestError::LanguageServerSession(
+                    LanguageServerSessionError::WorkspaceRootUndeclared { language }
+                ) if language == "rust"
+            ),
+            "{error:?}"
+        );
+        assert!(pl.observed_server_pids.lock().expect("pids").is_empty());
+    }
+
     /// A declared server that never answers `initialize` refuses the ingest
     /// by its declared bound, names language and server, writes nothing, and
     /// leaves no server running.
     #[tokio::test(flavor = "multi_thread")]
     async fn never_ready_server_refuses_with_zero_writes_and_is_closed() {
         let (_dir, root) = rust_repo();
+        let (_ws, workspace) = workspace_base();
         let artifact = ArtifactRef::new("github.com/me/never-ready", "main").unwrap();
         let storage = store().await;
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(
                 server("sleep", &["3600"])
+                    .in_workspace_root(workspace)
                     .with_session_bounds(session_bounds(std::time::Duration::from_millis(60))),
             );
 
@@ -3300,11 +3344,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn ready_session_is_closed_when_the_ingest_fails_after_it_opened() {
         let (_dir, root) = rust_repo();
+        let (_ws, workspace) = workspace_base();
         let artifact = ArtifactRef::new("github.com/me/closed-on-error", "main").unwrap();
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(
                 server("rust-analyzer", &[])
+                    .in_workspace_root(workspace)
                     .with_session_bounds(session_bounds(std::time::Duration::from_secs(30))),
             );
         let error = pl
