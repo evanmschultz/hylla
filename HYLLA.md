@@ -1,5 +1,30 @@
 # HYLLA.md — the constitution
 
+> ## RULE ZERO — ACCESSIBLE, CLEAR, AND SEEN BY THE AGENT THAT BUILT IT (dev-ruled 2026-09-19)
+>
+> **1. WRITE AND LAY OUT EVERY SURFACE SO A DYSLEXIC READER CAN ACT ON IT.** Every word, button,
+> action, warning, error, empty state and layout is SHORT, PLAIN and SCANNABLE, with MORE DETAIL
+> AVAILABLE ON REQUEST — never a wall of text first. One idea per line. Verbosity is noise, and noise
+> is an accessibility failure.
+>
+> **2. MEET ACCESSIBILITY PROPERLY, NOT JUST THE DYSLEXIA LENS.** Keyboard reachability, focus order
+> and visible focus, accessible names and roles, contrast, motion, screen-reader output, target size.
+> Research current best practice and apply it; fixes land in the FE components so the DEFAULTS are
+> right rather than each screen re-deciding. **Automated accessibility checks are REQUIRED and are
+> OWED — none exist today.**
+>
+> **3. NO AGENT SHIPS A SURFACE IT HAS NOT RUN AND SEEN.** Planner, builder, reviewer and every
+> workflow step: run the real app, or a simulator running the real thing, use it as a person would,
+> and judge it on accessibility AND ordinary good design — wording, density, hierarchy, whether the
+> next action is obvious. Screenshots are READ, not merely captured. A green suite is never acceptance
+> for a surface (§3, §9).
+>
+> Where a rule below only half-covers this, this one supplements it; where one conflicts, this one
+> wins.
+> *Falsifiable: a shipped surface whose first screen cannot be acted on without reading a paragraph;
+> UI work accepted with no executed run and no screenshot the agent actually read; an accessibility
+> requirement asserted with no automated check behind it.*
+
 > Loaded as common project memory from workspace root by any harness. **THIS FILE IS THE OPERATIVE
 > AUTHORITY** for architecture, quality, safety, sequencing, AND dispatch/model policy: where it and
 > another doc conflict on HOW TO EXECUTE, this file wins.
@@ -1096,6 +1121,9 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
 
 ## 9. FE rules (Tauri + React + Playwright)
 
+- **RULE ZERO BINDS EVERY BULLET BELOW**: a surface is written for a dyslexic reader, and nobody
+  accepts one they have not run and looked at. A recorded Playwright run is necessary and NOT
+  sufficient — the screenshots are read, and wording and density are judged.
 - FE QA = Playwright vs REAL backend (never binding-less standalone Vite — silent false-PASS).
   Orch passes live-backend URL into FE spawns. Verdict ≠ pass without recorded Playwright run.
 - **PICK THE NARROWEST INSTRUMENT THAT CAN SEE THE PROPERTY. PLAYWRIGHT IS FOR WHAT RENDERS.**

@@ -542,8 +542,10 @@ A few dependencies are **MPL-2.0**, which is file-level copyleft: it obliges pub
 authors: [`nucleo-matcher`](https://github.com/helix-editor/nucleo) (fuzzy matching), and the Mozilla
 CSS crates [`cssparser`](https://github.com/servo/rust-cssparser) and
 [`selectors`](https://github.com/servo/stylo). The desktop app is a fork of
-**[terax](https://github.com/terax-editor/terax) v0.8.5**, Apache-2.0, whose attribution and LICENSE
-we retain in full.
+**[Terax](https://github.com/crynta/terax-ai) v0.8.5** by Crynta, Apache-2.0 — the terminal, its
+shell integration, the editor and the surrounding app shell come from their work. Their attribution
+and LICENSE are retained in full (`app/LICENSE`, `NOTICE`, `app/TERAX.md`); Hylla is not affiliated
+with or endorsed by Crynta.
 
 Our dependency policy admits no GPL, LGPL-only, or AGPL code into any Hylla binary.
 

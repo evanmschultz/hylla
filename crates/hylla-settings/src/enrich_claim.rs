@@ -492,6 +492,41 @@ mod tests {
         );
     }
 
+    /// One claim, re-attempted while the shared budget reports contention.
+    ///
+    /// An exhausted budget is a DON'T KNOW, never a claim outcome: the claim is
+    /// ONE autocommit statement, so exhaustion left no row behind and only a
+    /// fresh attempt can learn who holds the node. A caller draining a frontier
+    /// therefore re-attempts — which is why
+    /// [`SettingsError::LockRetryExhausted`] is typed apart from
+    /// [`SettingsError::Backend`] at all. The budget itself stays the shipped
+    /// one; what the budget does when it runs out has its own tests in
+    /// `retry`, and is not this test's subject.
+    ///
+    /// Bounded by the rival's remaining frontier: the rival completes a
+    /// statement and releases on every node it takes, so one re-attempt per
+    /// rival node is a ceiling a live race cannot reach, and a wedged lock
+    /// still fails loud instead of spinning.
+    async fn claim_once_decided(
+        db: &SettingsDb,
+        me: &ClaimCaller,
+        node: &str,
+        rival_frontier: usize,
+    ) -> bool {
+        let members = [node.to_owned()];
+        for _ in 0..=rival_frontier {
+            match db
+                .enrichment_claim_unit(ART, BR, me, &members, 0, lease(1_000))
+                .await
+            {
+                Ok(claimed) => return claimed.is_some(),
+                Err(SettingsError::LockRetryExhausted { .. }) => {}
+                Err(other) => panic!("claim {node}: {other:?}"),
+            }
+        }
+        panic!("claim {node}: the rival never released the write lock");
+    }
+
     /// Two handles on one file are two writers SQLite serializes; racing every
     /// node from both at once must still leave each node with one holder.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -506,20 +541,9 @@ mod tests {
             tokio::spawn(async move {
                 let me = caller(who);
                 let mut won = Vec::new();
+                let rival_frontier = nodes.len();
                 for n in nodes {
-                    if db
-                        .enrichment_claim_unit(
-                            ART,
-                            BR,
-                            &me,
-                            std::slice::from_ref(&n),
-                            0,
-                            lease(1_000),
-                        )
-                        .await
-                        .expect("claim")
-                        .is_some()
-                    {
+                    if claim_once_decided(&db, &me, &n, rival_frontier).await {
                         won.push(n);
                     }
                 }
