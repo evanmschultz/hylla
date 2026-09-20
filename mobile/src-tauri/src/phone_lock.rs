@@ -1,9 +1,11 @@
-//! The phone's lock: a user declaration in the phone store, parsed natively. A declaration that is
-//! missing or invalid leaves the phone LOCKED and names the offending key; nothing here guesses a
-//! value, so an unreadable declaration can never open the link to the desktop.
+//! The phone's lock: Face ID, Touch ID or the device passcode standing in front of the device key,
+//! so a phone in someone else's hand cannot reach the desktop. It guards the FIRST unlock of a
+//! launch and nothing else — the phone's own screen lock is what guards the phone afterwards.
+//! The declaration lives in the phone store and is parsed natively; one that is missing or invalid
+//! leaves the phone LOCKED and names the offending key, so an unreadable declaration can never
+//! open the link.
 
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime};
 
 use hylla_remote_link::handshake::StaticKeypair;
 use serde_json::Value;
@@ -15,17 +17,10 @@ use crate::link_identity::{self, IdentityError, SecretStore, Secrets};
 pub const STORE: &str = "hylla-mobile.json";
 
 pub const KEY_ENABLED: &str = "lock.enabled";
-pub const KEY_AFTER_BACKGROUND_SECS: &str = "lock.after_background_secs";
 pub const KEY_KEYCHAIN_POLICY: &str = "lock.keychain_policy";
-pub const KEY_ON_LOCK_LINK: &str = "lock.on_lock_link";
 
 /// Every key the declaration requires, in the order a failure is reported.
-pub const KEYS: [&str; 4] = [
-    KEY_ENABLED,
-    KEY_AFTER_BACKGROUND_SECS,
-    KEY_KEYCHAIN_POLICY,
-    KEY_ON_LOCK_LINK,
-];
+pub const KEYS: [&str; 2] = [KEY_ENABLED, KEY_KEYCHAIN_POLICY];
 
 /// The shipped default definition, written into the store only when it holds none of [`KEYS`];
 /// from then on the store's copy is the user's to edit.
@@ -40,19 +35,10 @@ pub enum KeychainPolicy {
     BiometryCurrentSet,
 }
 
-/// What happens to a live desktop link when the phone locks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OnLockLink {
-    Close,
-    Keep,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockDeclaration {
     pub enabled: bool,
-    pub after_background_secs: u32,
     pub keychain_policy: KeychainPolicy,
-    pub on_lock_link: OnLockLink,
 }
 
 /// Names the key and what it must hold; never echoes the stored value.
@@ -108,10 +94,6 @@ impl LockDeclaration {
         let enabled = field(KEY_ENABLED)?
             .as_bool()
             .ok_or_else(|| invalid(KEY_ENABLED, "true or false"))?;
-        let after_background_secs = field(KEY_AFTER_BACKGROUND_SECS)?
-            .as_u64()
-            .and_then(|s| u32::try_from(s).ok())
-            .ok_or_else(|| invalid(KEY_AFTER_BACKGROUND_SECS, "a whole number of seconds"))?;
         let keychain_policy = match field(KEY_KEYCHAIN_POLICY)?.as_str() {
             Some("user-presence") => KeychainPolicy::UserPresence,
             Some("biometry-current-set") => KeychainPolicy::BiometryCurrentSet,
@@ -122,16 +104,9 @@ impl LockDeclaration {
                 ))
             }
         };
-        let on_lock_link = match field(KEY_ON_LOCK_LINK)?.as_str() {
-            Some("close") => OnLockLink::Close,
-            Some("keep") => OnLockLink::Keep,
-            _ => return Err(invalid(KEY_ON_LOCK_LINK, "\"close\" or \"keep\"")),
-        };
         Ok(Self {
             enabled,
-            after_background_secs,
             keychain_policy,
-            on_lock_link,
         })
     }
 
@@ -162,34 +137,6 @@ pub fn seed(get: impl Fn(&str) -> Option<Value>) -> Vec<(&'static str, Value)> {
         .collect()
 }
 
-/// One reading of both clocks. On Apple targets `Instant` is `CLOCK_UPTIME_RAW`, which stops
-/// while the device sleeps; the wall clock keeps running but the user can set it. Reading both
-/// means neither alone can hold the phone open.
-#[derive(Debug, Clone, Copy)]
-pub struct Moment {
-    pub monotonic: Instant,
-    pub wall: SystemTime,
-}
-
-impl Moment {
-    pub fn now() -> Self {
-        Self {
-            monotonic: Instant::now(),
-            wall: SystemTime::now(),
-        }
-    }
-
-    /// The larger of the two clocks' answers; a wall clock set backwards has none and reads as
-    /// unbounded.
-    fn elapsed_since(&self, earlier: &Moment) -> Duration {
-        let monotonic = self.monotonic.saturating_duration_since(earlier.monotonic);
-        match self.wall.duration_since(earlier.wall) {
-            Ok(wall) => monotonic.max(wall),
-            Err(_) => Duration::MAX,
-        }
-    }
-}
-
 enum Gate {
     Locked,
     /// `None` only when the user declared the lock off: the key is then read without a prompt.
@@ -216,8 +163,6 @@ pub enum UnlockError {
     NotPaired,
     /// A desktop is pinned but the device key is gone; regenerating would orphan the desktop.
     DeviceKeyGone,
-    /// The phone locked again while the prompt was up.
-    LockedMeanwhile,
     Undeclared(LockDeclarationError),
     Identity(IdentityError),
     /// The blocking read ended without an answer.
@@ -232,7 +177,6 @@ impl UnlockError {
             Self::NotInteractive => "not-interactive",
             Self::NotPaired => "not-paired",
             Self::DeviceKeyGone => "device-key-gone",
-            Self::LockedMeanwhile => "locked-meanwhile",
             Self::Undeclared(_) => "undeclared",
             Self::Identity(_) => "identity",
             Self::Aborted => "aborted",
@@ -252,7 +196,6 @@ impl std::fmt::Display for UnlockError {
             Self::DeviceKeyGone => {
                 f.write_str("the device key is gone; forget the desktop and pair again")
             }
-            Self::LockedMeanwhile => f.write_str("the phone locked again during unlock"),
             Self::Undeclared(e) => write!(f, "{e}"),
             Self::Identity(e) => write!(f, "{e}"),
             Self::Aborted => f.write_str("the unlock read ended without an answer"),
@@ -301,14 +244,12 @@ pub struct LockState {
     pub enabled: bool,
 }
 
-/// Tauri-managed lock state. Cold start is locked unless the user declared the lock off; an
-/// unusable declaration is kept so every refusal can name its key.
+/// Tauri-managed lock state. Cold start is locked unless the user declared the lock off, and the
+/// unlock holds for the life of the launch: leaving the app is ordinary use, not a revocation.
+/// An unusable declaration is kept so every refusal can name its key.
 pub struct PhoneLock {
     declaration: Result<LockDeclaration, LockDeclarationError>,
     gate: Mutex<Gate>,
-    /// Bumped by every lock, so an unlock whose prompt straddled one does not open the phone.
-    epoch: Mutex<u64>,
-    suspended_at: Mutex<Option<Moment>>,
 }
 
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -325,8 +266,6 @@ impl PhoneLock {
         Self {
             declaration,
             gate: Mutex::new(gate),
-            epoch: Mutex::new(0),
-            suspended_at: Mutex::new(None),
         }
     }
 
@@ -336,10 +275,6 @@ impl PhoneLock {
 
     pub fn declaration(&self) -> Result<&LockDeclaration, &LockDeclarationError> {
         self.declaration.as_ref()
-    }
-
-    fn lock_declared_off(&self) -> bool {
-        matches!(&self.declaration, Ok(d) if !d.enabled)
     }
 
     pub fn state(&self) -> Result<LockState, LockDeclarationError> {
@@ -362,43 +297,6 @@ impl PhoneLock {
         }
     }
 
-    /// Locks and drops the cached key. Returns what the declaration says the live link does, or
-    /// `None` when the lock is declared off and nothing changed.
-    pub fn lock(&self) -> Option<OnLockLink> {
-        if self.lock_declared_off() {
-            return None;
-        }
-        *held(&self.epoch) += 1;
-        *held(&self.gate) = Gate::Locked;
-        Some(
-            self.declaration
-                .as_ref()
-                .map_or(OnLockLink::Close, |d| d.on_lock_link),
-        )
-    }
-
-    /// Stamped on resign-active, which also fires while the unlock prompt is up; locking here
-    /// would make the prompt re-lock the phone it is unlocking.
-    pub fn on_suspended(&self, at: Moment) {
-        *held(&self.suspended_at) = Some(at);
-    }
-
-    /// Locks when the app was away at least the declared interval. A resume with no stamp has no
-    /// proof it was away briefly, so it locks.
-    pub fn on_resumed(&self, at: Moment) -> Option<OnLockLink> {
-        let away = held(&self.suspended_at)
-            .take()
-            .map_or(Duration::MAX, |then| at.elapsed_since(&then));
-        let interval = self.declaration.as_ref().map_or(Duration::ZERO, |d| {
-            Duration::from_secs(u64::from(d.after_background_secs))
-        });
-        if away >= interval {
-            self.lock()
-        } else {
-            None
-        }
-    }
-
     /// Reads the device key through the Keychain, which is where Face ID, Touch ID or the
     /// passcode is asked for. The read waits on a person, so it runs on a blocking thread.
     pub async fn unlock(&self, store: Arc<dyn SecretStore>) -> Result<(), UnlockError> {
@@ -410,7 +308,6 @@ impl PhoneLock {
             return Ok(());
         }
         let policy = declared.device_key_policy();
-        let epoch = *held(&self.epoch);
         let read = tauri::async_runtime::spawn_blocking(move || {
             // The pin never prompts, so an unpaired phone is answered without a Face ID sheet.
             if store
@@ -426,12 +323,7 @@ impl PhoneLock {
         })
         .await;
         let key = read.map_err(|_| UnlockError::Aborted)??;
-        let current = held(&self.epoch);
-        if *current != epoch {
-            return Err(UnlockError::LockedMeanwhile);
-        }
         *held(&self.gate) = Gate::Unlocked(Some(key));
-        drop(current);
         Ok(())
     }
 
@@ -480,14 +372,12 @@ mod tests {
 
     #[test]
     fn a_missing_or_invalid_lock_declaration_locks_and_names_the_key() {
-        // Control: the shipped default parses whole, seeds zero seconds and user presence, and
-        // a valid enabled declaration still starts locked.
+        // Control: the shipped default parses whole under user presence, and a valid enabled
+        // declaration still starts locked.
         let base = shipped();
         let lock = lock_from(&base);
         let declared = lock.declaration().expect("shipped default is valid");
-        assert_eq!(declared.after_background_secs, 0);
         assert_eq!(declared.keychain_policy, KeychainPolicy::UserPresence);
-        assert_eq!(declared.on_lock_link, OnLockLink::Close);
         assert!(lock.is_locked());
 
         for key in KEYS {
@@ -501,15 +391,12 @@ mod tests {
             assert_eq!(lock.device_key_policy().unwrap_err().key(), key);
         }
 
-        let invalid: [(&str, Value); 8] = [
+        let invalid: [(&str, Value); 5] = [
             (KEY_ENABLED, json!("false")),
             (KEY_ENABLED, json!(0)),
-            (KEY_AFTER_BACKGROUND_SECS, json!(-1)),
-            (KEY_AFTER_BACKGROUND_SECS, json!(1.5)),
-            (KEY_AFTER_BACKGROUND_SECS, json!(u64::from(u32::MAX) + 1)),
             (KEY_KEYCHAIN_POLICY, json!("face-only")),
-            (KEY_ON_LOCK_LINK, json!(true)),
-            (KEY_ON_LOCK_LINK, json!("Close")),
+            (KEY_KEYCHAIN_POLICY, json!(true)),
+            (KEY_KEYCHAIN_POLICY, json!("User-Presence")),
         ];
         for (key, value) in invalid {
             // The lock declared OFF is the case an invalid neighbour must not be allowed to open.
@@ -559,77 +446,55 @@ mod tests {
         (store, kp)
     }
 
-    fn after(at: Moment, monotonic: Duration, wall: Duration) -> Moment {
-        Moment {
-            monotonic: at.monotonic + monotonic,
-            wall: at.wall + wall,
-        }
-    }
-
+    /// Face ID, Touch ID or the passcode stands in front of the FIRST read of the device key, and
+    /// that unlock then holds: every later link command takes the cached key, so returning to the
+    /// foreground reconnects without a second prompt.
     #[test]
-    fn resume_at_the_declared_interval_locks_and_one_second_before_does_not() {
-        // 37 s is no value the shipped default carries: a pass proves the declaration was read.
-        let mut declared = shipped();
-        declared.insert(KEY_AFTER_BACKGROUND_SECS.into(), json!(37));
-        let lock = lock_from(&declared);
+    fn one_unlock_prompts_and_then_holds_for_the_launch() {
+        let lock = lock_from(&shipped());
         let (store, kp) = paired_store();
-        let unlock = |lock: &PhoneLock| {
-            block_on(lock.unlock(store.clone())).expect("unlocks");
-            assert!(!lock.is_locked());
-        };
-        let interval = Duration::from_secs(37);
-        let second = Duration::from_secs(1);
-        let t0 = Moment::now();
-
-        unlock(&lock);
-        lock.on_suspended(t0);
-        let early = after(t0, interval - second, interval - second);
-        assert_eq!(lock.on_resumed(early), None, "locked one second early");
-        assert!(!lock.is_locked());
-        let cached = lock
-            .unlocked_key()
-            .expect("still unlocked")
-            .expect("key cached");
-        assert_eq!(cached.public(), kp.public());
-
-        lock.on_suspended(t0);
-        assert_eq!(
-            lock.on_resumed(after(t0, interval, interval)),
-            Some(OnLockLink::Close)
-        );
-        assert!(lock.is_locked());
+        assert!(lock.is_locked(), "cold start was not locked");
         assert_eq!(lock.unlocked_key().err(), Some(Refusal::Locked));
 
-        // Guard: the device slept, so the monotonic clock saw one second and the wall clock the
-        // whole interval.
-        unlock(&lock);
-        lock.on_suspended(t0);
-        assert!(lock.on_resumed(after(t0, second, interval)).is_some());
-        assert!(lock.is_locked());
+        block_on(lock.unlock(store.clone())).expect("unlocks");
 
-        // Guard: a wall clock set backwards cannot hold the phone open.
-        unlock(&lock);
-        lock.on_suspended(t0);
-        let backwards = Moment {
-            monotonic: t0.monotonic + second,
-            wall: t0.wall - Duration::from_secs(3600),
-        };
-        assert!(lock.on_resumed(backwards).is_some());
-        assert!(lock.is_locked());
+        assert!(
+            store
+                .ops()
+                .iter()
+                .any(|op| matches!(op, StoreOp::Read(a) if a == ACCOUNT)),
+            "the unlock skipped the prompting read"
+        );
+        let after_unlock = store.ops().len();
+        for _ in 0..3 {
+            let cached = lock
+                .unlocked_key()
+                .expect("still unlocked")
+                .expect("key cached");
+            assert_eq!(cached.public(), kp.public());
+        }
+        assert!(!lock.is_locked());
+        assert_eq!(
+            store.ops().len(),
+            after_unlock,
+            "a reconnect went back to the Keychain"
+        );
 
-        // Guard: a resume with no stamp locks.
-        unlock(&lock);
-        assert!(lock.on_resumed(t0).is_some());
-        assert!(lock.is_locked());
-
-        // Guard: a lock declared off never locks, however long the app was away.
-        let mut off = declared.clone();
+        // Guard: a lock declared off caches no key and never takes the prompting read.
+        let mut off = shipped();
         off.insert(KEY_ENABLED.into(), json!(false));
         let off = lock_from(&off);
-        off.on_suspended(t0);
-        let day = Duration::from_secs(86_400);
-        assert_eq!(off.on_resumed(after(t0, day, day)), None);
+        let (fresh, _) = paired_store();
+        let before = fresh.ops().len();
         assert!(!off.is_locked());
+        assert!(off.unlocked_key().expect("open").is_none());
+        block_on(off.unlock(fresh.clone())).expect("nothing to unlock");
+        assert!(
+            !fresh.ops()[before..]
+                .iter()
+                .any(|op| matches!(op, StoreOp::Read(a) if a == ACCOUNT)),
+            "a lock declared off prompted anyway"
+        );
     }
 
     /// Fails every device-key read with one OSStatus, as a prompting Keychain read does.

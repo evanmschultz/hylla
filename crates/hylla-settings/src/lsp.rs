@@ -27,7 +27,7 @@ use thiserror::Error;
 use crate::retry::execute_with_lock_retry;
 use crate::seed::{SeedRow, seed_set};
 use crate::util::{self, Listing};
-use crate::{SettingsDb, SettingsError};
+use crate::{SealDriverError, SettingsDb, SettingsError};
 
 /// One `lsp_servers` row: how to launch the language server for `language`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,8 +272,9 @@ impl SettingsDb {
                  FROM lsp_servers WHERE language = ?1",
                 [Value::Text(key.clone())],
             )
-            .await?;
-        match rows.next().await? {
+            .await
+            .seal()?;
+        match rows.next().await.seal()? {
             Some(row) => row_to_declaration(&row),
             None => Err(SettingsError::LspNotRegistered { language: key }),
         }
@@ -417,8 +418,9 @@ impl SettingsDb {
                  WHERE language = ?1",
                 [Value::Text(key.clone())],
             )
-            .await?;
-        match rows.next().await? {
+            .await
+            .seal()?;
+        match rows.next().await.seal()? {
             Some(row) => row_to_lsp(&row),
             None => Err(SettingsError::LspNotRegistered { language: key }),
         }
@@ -429,10 +431,10 @@ impl SettingsDb {
 /// `(language, command, args, root_markers, install_hint)` row. A NULL
 /// `root_markers` column yields `None`; a present JSON array yields `Some(vec)`.
 fn row_to_lsp(row: &Row) -> Result<LspServer, SettingsError> {
-    let language: String = row.get(0)?;
-    let command: String = row.get(1)?;
-    let args_json: String = row.get(2)?;
-    let root_markers_json: Option<String> = row.get(3)?;
+    let language: String = row.get(0).seal()?;
+    let command: String = row.get(1).seal()?;
+    let args_json: String = row.get(2).seal()?;
+    let root_markers_json: Option<String> = row.get(3).seal()?;
     Ok(LspServer {
         language,
         command,
@@ -440,7 +442,7 @@ fn row_to_lsp(row: &Row) -> Result<LspServer, SettingsError> {
         root_markers: root_markers_json
             .map(|s| serde_json::from_str(&s))
             .transpose()?,
-        install_hint: row.get(4)?,
+        install_hint: row.get(4).seal()?,
     })
 }
 
@@ -451,7 +453,7 @@ fn row_to_lsp(row: &Row) -> Result<LspServer, SettingsError> {
 fn row_to_declaration(row: &Row) -> Result<LspDeclaration, SettingsError> {
     let server = row_to_lsp(row)?;
     let install_hint = server.install_hint;
-    let fallbacks_json: String = row.get(5)?;
+    let fallbacks_json: String = row.get(5).seal()?;
     let fallbacks: Vec<LspCandidate> = serde_json::from_str(&fallbacks_json)?;
     let mut candidates = Vec::with_capacity(1 + fallbacks.len());
     candidates.push(LspCandidate {

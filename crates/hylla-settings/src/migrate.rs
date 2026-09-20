@@ -52,7 +52,7 @@ use hylla_config::EnvVarName;
 use libsql::{Connection, Transaction, TransactionBehavior, Value};
 use serde_json::Value as JsonValue;
 
-use crate::{SettingsError, retry, retry::execute_with_lock_retry, util};
+use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
 pub const SCHEMA_VERSION: i64 = 26;
@@ -476,8 +476,9 @@ async fn table_exists(tx: &Transaction, table: &str) -> Result<bool, SettingsErr
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
             [Value::Text(table.to_string())],
         )
-        .await?;
-    let present = rows.next().await?.is_some();
+        .await
+        .seal()?;
+    let present = rows.next().await.seal()?.is_some();
     drop(rows); // Undrained cursor => `database is locked` on the next DDL.
     Ok(present)
 }
@@ -508,18 +509,22 @@ async fn table_exists(tx: &Transaction, table: &str) -> Result<bool, SettingsErr
 /// Driver failures, including BUSY.
 async fn regroup_prompt_templates(tx: &Transaction) -> Result<(), SettingsError> {
     if table_exists(tx, "prompt_templates").await? {
-        tx.execute_batch(DDL_V13).await?;
+        tx.execute_batch(DDL_V13).await.seal()?;
         tx.execute(
             V13_CARRY_SQL,
             [Value::Text(crate::DEFAULT_PROFILE.as_str().to_string())],
         )
-        .await?;
-        tx.execute_batch("DROP TABLE prompt_templates").await?;
+        .await
+        .seal()?;
+        tx.execute_batch("DROP TABLE prompt_templates")
+            .await
+            .seal()?;
     } else if !table_exists(tx, "prompt_templates_v13").await? {
-        tx.execute_batch(DDL_V13).await?;
+        tx.execute_batch(DDL_V13).await.seal()?;
     }
     tx.execute_batch("ALTER TABLE prompt_templates_v13 RENAME TO prompt_templates")
-        .await?;
+        .await
+        .seal()?;
     Ok(())
 }
 
@@ -917,10 +922,11 @@ async fn column_exists(
 ) -> Result<bool, SettingsError> {
     let mut rows = conn
         .query(&format!("PRAGMA table_info({table})"), ())
-        .await?;
-    while let Some(row) = rows.next().await? {
+        .await
+        .seal()?;
+    while let Some(row) = rows.next().await.seal()? {
         // table_info columns: (cid, name, type, notnull, dflt_value, pk).
-        let name: String = row.get(1)?;
+        let name: String = row.get(1).seal()?;
         if name == column {
             return Ok(true);
         }
@@ -943,13 +949,13 @@ async fn column_exists(
 /// Driver failures, a missing pragma row, or a read-back other than `1`
 /// ([`SettingsError::SecureDeleteUnavailable`]).
 async fn enable_secure_delete(conn: &Connection) -> Result<(), SettingsError> {
-    conn.execute_batch("PRAGMA secure_delete=ON").await?;
-    let mut rows = conn.query("PRAGMA secure_delete", ()).await?;
-    let row = rows
-        .next()
-        .await?
-        .ok_or_else(|| SettingsError::CorruptRow("PRAGMA secure_delete returned no row".into()))?;
-    let observed: i64 = row.get(0)?;
+    conn.execute_batch("PRAGMA secure_delete=ON").await.seal()?;
+    let mut rows = conn.query("PRAGMA secure_delete", ()).await.seal()?;
+    let row =
+        rows.next().await.seal()?.ok_or_else(|| {
+            SettingsError::CorruptRow("PRAGMA secure_delete returned no row".into())
+        })?;
+    let observed: i64 = row.get(0).seal()?;
     if observed != 1 {
         return Err(SettingsError::SecureDeleteUnavailable { observed });
     }
@@ -971,13 +977,13 @@ async fn enable_secure_delete(conn: &Connection) -> Result<(), SettingsError> {
 /// Driver failures, a missing pragma row, or a read-back other than `1`
 /// ([`SettingsError::ForeignKeysUnavailable`]).
 async fn enable_foreign_keys(conn: &Connection) -> Result<(), SettingsError> {
-    conn.execute_batch("PRAGMA foreign_keys=ON").await?;
-    let mut rows = conn.query("PRAGMA foreign_keys", ()).await?;
-    let row = rows
-        .next()
-        .await?
-        .ok_or_else(|| SettingsError::CorruptRow("PRAGMA foreign_keys returned no row".into()))?;
-    let observed: i64 = row.get(0)?;
+    conn.execute_batch("PRAGMA foreign_keys=ON").await.seal()?;
+    let mut rows = conn.query("PRAGMA foreign_keys", ()).await.seal()?;
+    let row =
+        rows.next().await.seal()?.ok_or_else(|| {
+            SettingsError::CorruptRow("PRAGMA foreign_keys returned no row".into())
+        })?;
+    let observed: i64 = row.get(0).seal()?;
     if observed != 1 {
         return Err(SettingsError::ForeignKeysUnavailable { observed });
     }
@@ -1024,9 +1030,12 @@ async fn record_dropped_env_names(conn: &Connection) -> Result<(), SettingsError
         return Ok(());
     }
     let mut names: BTreeSet<String> = BTreeSet::new();
-    let mut rows = conn.query("SELECT env FROM harness_profiles", ()).await?;
-    while let Some(row) = rows.next().await? {
-        let raw: String = row.get(0)?;
+    let mut rows = conn
+        .query("SELECT env FROM harness_profiles", ())
+        .await
+        .seal()?;
+    while let Some(row) = rows.next().await.seal()? {
+        let raw: String = row.get(0).seal()?;
         let parsed: JsonValue = serde_json::from_str(&raw).map_err(|_| {
             SettingsError::CorruptRow("harness_profiles.env is not valid JSON".into())
         })?;
@@ -1043,9 +1052,10 @@ async fn record_dropped_env_names(conn: &Connection) -> Result<(), SettingsError
     let key = Value::Text("migration.v10.env_dropped".to_string());
     let mut prior = conn
         .query("SELECT value FROM settings WHERE key = ?1", [key.clone()])
-        .await?;
-    if let Some(row) = prior.next().await? {
-        let raw: String = row.get(0)?;
+        .await
+        .seal()?;
+    if let Some(row) = prior.next().await.seal()? {
+        let raw: String = row.get(0).seal()?;
         // Serde error DISCARDED, never wrapped: its `Display` quotes the
         // offending element and `SettingsError`'s source rendering would carry
         // it out to any caller that logs. Non-array => empty, never abort.
@@ -1103,11 +1113,14 @@ async fn record_dropped_env_names(conn: &Connection) -> Result<(), SettingsError
 async fn checkpoint_truncate(conn: &Connection) -> Result<(), SettingsError> {
     // RETURNS A ROW (busy, log, checkpointed) — `execute` would discard it, and
     // the BUSY signal with it.
-    let mut rows = conn.query("PRAGMA wal_checkpoint(TRUNCATE)", ()).await?;
-    let row = rows.next().await?.ok_or_else(|| {
+    let mut rows = conn
+        .query("PRAGMA wal_checkpoint(TRUNCATE)", ())
+        .await
+        .seal()?;
+    let row = rows.next().await.seal()?.ok_or_else(|| {
         SettingsError::CorruptRow("PRAGMA wal_checkpoint(TRUNCATE) returned no row".into())
     })?;
-    let busy: i64 = row.get(0)?;
+    let busy: i64 = row.get(0).seal()?;
     if busy != 0 {
         // Typed fail-loud. `CorruptRow` rather than a dedicated variant — the
         // same treatment the other pragma anomalies in this module get.
@@ -1144,9 +1157,10 @@ async fn reject_stored_key_var_names(conn: &Connection) -> Result<(), SettingsEr
              WHERE api_key_env_var IS NOT NULL ORDER BY prefix",
             (),
         )
-        .await?;
-    while let Some(row) = rows.next().await? {
-        let (prefix, declared): (String, String) = (row.get(0)?, row.get(1)?);
+        .await
+        .seal()?;
+    while let Some(row) = rows.next().await.seal()? {
+        let (prefix, declared): (String, String) = (row.get(0).seal()?, row.get(1).seal()?);
         let label = SettingsError::api_key_refusal_label(&prefix, &declared);
         if let Err(source) = EnvVarName::parse(&label, declared) {
             return Err(SettingsError::StoredApiKeyEnvVarInvalid {
@@ -1272,12 +1286,14 @@ async fn collapse_profiles_to_argv(tx: &Transaction) -> Result<(), SettingsError
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
                 [Value::Text("harness_profiles_v11".to_string())],
             )
-            .await?;
-        let staged = rows.next().await?.is_some();
+            .await
+            .seal()?;
+        let staged = rows.next().await.seal()?.is_some();
         drop(rows); // Undrained cursor => `database is locked` on the next DDL.
         if staged {
             tx.execute_batch("ALTER TABLE harness_profiles_v11 RENAME TO harness_profiles")
-                .await?;
+                .await
+                .seal()?;
         }
         return Ok(());
     }
@@ -1288,9 +1304,10 @@ async fn collapse_profiles_to_argv(tx: &Transaction) -> Result<(), SettingsError
             "SELECT prefix FROM harness_profiles WHERE headless_cmd <> cmd ORDER BY prefix",
             (),
         )
-        .await?;
-    while let Some(row) = rows.next().await? {
-        diverged.push(row.get(0)?);
+        .await
+        .seal()?;
+    while let Some(row) = rows.next().await.seal()? {
+        diverged.push(row.get(0).seal()?);
     }
     drop(rows);
     if !diverged.is_empty() {
@@ -1303,9 +1320,11 @@ async fn collapse_profiles_to_argv(tx: &Transaction) -> Result<(), SettingsError
     let mut collapsed: Vec<(String, String)> = Vec::new();
     let mut rows = tx
         .query("SELECT prefix, cmd, args FROM harness_profiles", ())
-        .await?;
-    while let Some(row) = rows.next().await? {
-        let (prefix, cmd, raw): (String, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        .await
+        .seal()?;
+    while let Some(row) = rows.next().await.seal()? {
+        let (prefix, cmd, raw): (String, String, String) =
+            (row.get(0).seal()?, row.get(1).seal()?, row.get(2).seal()?);
         let Ok(JsonValue::Array(args)) = serde_json::from_str::<JsonValue>(&raw) else {
             return Err(SettingsError::CorruptRow(format!(
                 "harness_profiles.args is not a JSON array in row {prefix}"
@@ -1317,14 +1336,15 @@ async fn collapse_profiles_to_argv(tx: &Transaction) -> Result<(), SettingsError
         collapsed.push((prefix, serde_json::to_string(&argv)?));
     }
     drop(rows);
-    tx.execute_batch(DDL_V11).await?;
+    tx.execute_batch(DDL_V11).await.seal()?;
     for (name, argv) in collapsed {
         let touched = tx
             .execute(
                 "UPDATE harness_profiles_v11 SET argv = ?2 WHERE name = ?1",
                 [Value::Text(name.clone()), Value::Text(argv)],
             )
-            .await?;
+            .await
+            .seal()?;
         if touched != 1 {
             // Fail loud: a miss would ship the `json_array(cmd)` placeholder,
             // silently discarding that row's declared args.
@@ -1337,18 +1357,19 @@ async fn collapse_profiles_to_argv(tx: &Transaction) -> Result<(), SettingsError
         "DROP TABLE harness_profiles; \
          ALTER TABLE harness_profiles_v11 RENAME TO harness_profiles",
     )
-    .await?;
+    .await
+    .seal()?;
     Ok(())
 }
 
 /// Reads the current `PRAGMA user_version` (0 on a fresh file).
 async fn user_version(conn: &Connection) -> Result<i64, SettingsError> {
-    let mut rows = conn.query("PRAGMA user_version", ()).await?;
-    let row = rows
-        .next()
-        .await?
-        .ok_or_else(|| SettingsError::CorruptRow("PRAGMA user_version returned no row".into()))?;
-    Ok(row.get::<i64>(0)?)
+    let mut rows = conn.query("PRAGMA user_version", ()).await.seal()?;
+    let row =
+        rows.next().await.seal()?.ok_or_else(|| {
+            SettingsError::CorruptRow("PRAGMA user_version returned no row".into())
+        })?;
+    row.get::<i64>(0).seal()
 }
 
 /// The SQL that records a completed step, run inside that step's transaction.
@@ -1371,23 +1392,23 @@ fn stamp_sql(version: i64) -> String {
 async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
     match from {
         0 => {
-            tx.execute_batch(DDL_V1).await?;
+            tx.execute_batch(DDL_V1).await.seal()?;
         }
         1 => {
-            tx.execute_batch(DDL_V2).await?;
+            tx.execute_batch(DDL_V2).await.seal()?;
         }
         2 => {
-            tx.execute_batch(DDL_V3).await?;
+            tx.execute_batch(DDL_V3).await.seal()?;
         }
         3 => {
-            tx.execute_batch(DDL_V4).await?;
+            tx.execute_batch(DDL_V4).await.seal()?;
         }
         4 => {
             // Guarded: `ALTER ADD COLUMN` is not self-idempotent, so skip it
             // when an older build already added the column. Fail-loud on any
             // driver error, never a swallow.
             if !column_exists(tx, "trusted_paths", "artifact_id").await? {
-                tx.execute_batch(DDL_V5).await?;
+                tx.execute_batch(DDL_V5).await.seal()?;
             }
         }
         5 => {
@@ -1395,25 +1416,25 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // column, so a file an older build left with one of the two applied
             // re-runs only the missing half — never a "duplicate column".
             if !column_exists(tx, "trusted_paths", "reserve_refs").await? {
-                tx.execute_batch(DDL_V6_REFS).await?;
+                tx.execute_batch(DDL_V6_REFS).await.seal()?;
             }
             if !column_exists(tx, "trusted_paths", "bound_durable").await? {
-                tx.execute_batch(DDL_V6_DURABLE).await?;
+                tx.execute_batch(DDL_V6_DURABLE).await.seal()?;
             }
         }
         6 => {
-            tx.execute_batch(DDL_V7).await?;
+            tx.execute_batch(DDL_V7).await.seal()?;
         }
         7 => {
             // Guarded for the same reason as the `4` arm: `generation` may
             // already exist on a file an older build left part-applied.
             if !column_exists(tx, "gdd_sessions", "generation").await? {
-                tx.execute_batch(DDL_V8).await?;
+                tx.execute_batch(DDL_V8).await.seal()?;
             }
         }
         8 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V9).await?;
+            tx.execute_batch(DDL_V9).await.seal()?;
         }
         9 => {
             // Harvest env NAMES BEFORE the v10 DROP destroys the column:
@@ -1423,7 +1444,7 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // `no such column: "env"`), so a file an older non-transactional
             // build left dropped-but-unstamped must re-enter cleanly.
             if column_exists(tx, "harness_profiles", "env").await? {
-                tx.execute_batch(DDL_V10_DROP_ENV).await?;
+                tx.execute_batch(DDL_V10_DROP_ENV).await.seal()?;
             }
         }
         10 => {
@@ -1433,7 +1454,7 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
         }
         11 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V12).await?;
+            tx.execute_batch(DDL_V12).await.seal()?;
         }
         12 => {
             // NOT a `column_exists` guard — like v11 this is a multi-statement
@@ -1442,11 +1463,11 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
         }
         13 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V14).await?;
+            tx.execute_batch(DDL_V14).await.seal()?;
         }
         14 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V15).await?;
+            tx.execute_batch(DDL_V15).await.seal()?;
         }
         15 => {
             // TWO guards, both reachable. The TABLE probe: a db that reached
@@ -1459,16 +1480,16 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             if table_exists(tx, "agent_routes").await?
                 && !column_exists(tx, "agent_routes", "deny_set_ref").await?
             {
-                tx.execute_batch(DDL_V16).await?;
+                tx.execute_batch(DDL_V16).await.seal()?;
             }
         }
         16 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V17).await?;
+            tx.execute_batch(DDL_V17).await.seal()?;
         }
         17 => {
             // CREATE-IF-NOT-EXISTS + INSERT OR IGNORE — self-idempotent.
-            tx.execute_batch(DDL_V18).await?;
+            tx.execute_batch(DDL_V18).await.seal()?;
         }
         18 => {
             // TWO guards, as on the `15` arm: a file that reached this step
@@ -1477,18 +1498,18 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // self-idempotent but needs the column.
             if table_exists(tx, "workflow_events").await? {
                 if !column_exists(tx, "workflow_events", "caused_by").await? {
-                    tx.execute_batch(DDL_V19_COLUMN).await?;
+                    tx.execute_batch(DDL_V19_COLUMN).await.seal()?;
                 }
-                tx.execute_batch(DDL_V19_INDEX).await?;
+                tx.execute_batch(DDL_V19_INDEX).await.seal()?;
             }
         }
         19 => {
             // Additive CREATE-IF-NOT-EXISTS + INSERT OR IGNORE — self-idempotent.
-            tx.execute_batch(DDL_V20).await?;
+            tx.execute_batch(DDL_V20).await.seal()?;
         }
         20 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V21).await?;
+            tx.execute_batch(DDL_V21).await.seal()?;
         }
         21 => {
             // TABLE guard as on the `15` arm: a file that reached this step
@@ -1497,21 +1518,21 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // with one of the two applied re-runs only the missing half.
             if table_exists(tx, "lsp_servers").await? {
                 if !column_exists(tx, "lsp_servers", "install_hint").await? {
-                    tx.execute_batch(DDL_V22_INSTALL_HINT).await?;
+                    tx.execute_batch(DDL_V22_INSTALL_HINT).await.seal()?;
                 }
                 if !column_exists(tx, "lsp_servers", "fallbacks").await? {
-                    tx.execute_batch(DDL_V22_FALLBACKS).await?;
+                    tx.execute_batch(DDL_V22_FALLBACKS).await.seal()?;
                 }
             }
-            tx.execute_batch(DDL_V22_UNIT_RULES).await?;
+            tx.execute_batch(DDL_V22_UNIT_RULES).await.seal()?;
         }
         22 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V23_SEEDED).await?;
+            tx.execute_batch(DDL_V23_SEEDED).await.seal()?;
         }
         23 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V24_UNIT_LANGUAGES).await?;
+            tx.execute_batch(DDL_V24_UNIT_LANGUAGES).await.seal()?;
         }
         24 => {
             // TABLE guard as on the `21` arm: a file without a registry has no
@@ -1519,12 +1540,13 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // wherever the table does, because the `21` arm adds them.
             if table_exists(tx, "lsp_servers").await? {
                 tx.execute(DDL_V25_TSC_LSP, [Value::Text(util::now_rfc3339()?)])
-                    .await?;
+                    .await
+                    .seal()?;
             }
         }
         25 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V26_ENRICHMENT_CLAIMS).await?;
+            tx.execute_batch(DDL_V26_ENRICHMENT_CLAIMS).await.seal()?;
         }
         // Unreachable while SCHEMA_VERSION == 26: every gap has a step above.
         other => {
@@ -1595,7 +1617,7 @@ async fn migrate_with_stamp(
     while v < SCHEMA_VERSION {
         let tx = begin_migration_tx(conn).await?;
         apply_step(&tx, v).await?;
-        tx.execute_batch(&stamp(v + 1)).await?;
+        tx.execute_batch(&stamp(v + 1)).await.seal()?;
         commit_migration_tx(tx).await?;
         if v == 9 {
             // AFTER the commit and outside the v10 DROP guard: a checkpoint
@@ -1640,7 +1662,8 @@ pub(crate) async fn repair_stale_reserves(conn: &Connection) -> Result<u64, Sett
               WHERE reserve_refs > 0",
             (),
         )
-        .await?;
+        .await
+        .seal()?;
     Ok(cleared)
 }
 
@@ -1670,7 +1693,7 @@ pub(crate) async fn seed_v9_file_with_env(path: &camino::Utf8Path) -> Result<(),
         DDL_V8,
         DDL_V9,
     ] {
-        conn.execute_batch(ddl).await?;
+        conn.execute_batch(ddl).await.seal()?;
     }
     conn.execute(
         "INSERT INTO harness_profiles (prefix, cmd, headless_cmd, args, env, cwd, config_dir, \
@@ -1680,7 +1703,7 @@ pub(crate) async fn seed_v9_file_with_env(path: &camino::Utf8Path) -> Result<(),
         (),
     )
     .await?;
-    conn.execute_batch("PRAGMA user_version = 9").await?;
+    conn.execute_batch("PRAGMA user_version = 9").await.seal()?;
     Ok(())
 }
 

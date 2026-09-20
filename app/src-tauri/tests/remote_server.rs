@@ -160,6 +160,7 @@ async fn lan_server_admits_only_a_sealed_handshake_from_an_allowed_origin_and_is
             ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8"),
             ("HYLLA_REMOTE_TERMINAL__HANDSHAKES_PER_SOURCE", "64"),
             ("HYLLA_REMOTE_TERMINAL__HANDSHAKE_WINDOW_SECS", "60"),
+            ("HYLLA_REMOTE_TERMINAL__FAILED_AUTHS_BEFORE_REVOKE", "3"),
             ("HYLLA_REMOTE_TERMINAL__RECORD_BUCKETS", BUCKETS),
             ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_TICK_MS", "7"),
             ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MIN_MS", "11"),

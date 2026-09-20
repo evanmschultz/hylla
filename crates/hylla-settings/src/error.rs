@@ -5,7 +5,76 @@
 //! domain failures (`PromptNotFound`, `UnsupportedSchemaVersion`,
 //! `InvalidTimeout`, `CorruptRow`) carry the context needed to act.
 
+use std::fmt;
+
 use thiserror::Error;
+
+/// The storage driver's own failure, sealed.
+///
+/// Naming the driver's error type in a public variant would put it in the
+/// contract of every crate that matches on [`SettingsError`] — the engine would
+/// then be unswappable without a rewrite, not a swap. Mirrors
+/// `hylla_storage::StorageError::Backend`, which the corpus port already seals
+/// this way. The cause stays reachable through [`std::error::Error::source`],
+/// so a failure is no harder to diagnose.
+#[derive(Debug)]
+pub struct BackendError(libsql::Error);
+
+impl BackendError {
+    pub(crate) fn new(source: libsql::Error) -> Self {
+        Self(source)
+    }
+
+    /// The sealed driver error, for the in-crate classifiers that must read
+    /// SQLite's own result codes off it ([`crate::retry`]).
+    pub(crate) fn driver(&self) -> &libsql::Error {
+        &self.0
+    }
+}
+
+impl fmt::Display for BackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for BackendError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// Seals a driver result at the `?` that would otherwise widen
+/// [`SettingsError`]'s contract to the driver's error type.
+///
+/// Spelled at every site rather than left to a `From<libsql::Error>` blanket:
+/// that blanket is itself the leak, since an impl naming the driver's type is
+/// public however private the field it feeds.
+pub(crate) trait SealDriverError<T> {
+    fn seal(self) -> Result<T, SettingsError>;
+}
+
+impl<T> SealDriverError<T> for Result<T, libsql::Error> {
+    fn seal(self) -> Result<T, SettingsError> {
+        self.map_err(|source| SettingsError::Backend(BackendError::new(source)))
+    }
+}
+
+/// `?` ergonomics for this crate's OWN unit tests, which drive the driver
+/// directly to build corrupt fixtures and to hold real locks.
+///
+/// Gated so it cannot exist in a shipped build: an ungated impl would be public
+/// API naming the driver's error type, which is the whole defect. The lib target
+/// compiles without `cfg(test)`, so a production site that forgot [`seal`] still
+/// fails to build.
+///
+/// [`seal`]: SealDriverError::seal
+#[cfg(test)]
+impl From<libsql::Error> for SettingsError {
+    fn from(source: libsql::Error) -> Self {
+        Self::Backend(BackendError::new(source))
+    }
+}
 
 /// Everything a `settings.db` repo call can fail with.
 #[derive(Debug, Error)]
@@ -353,10 +422,12 @@ pub enum SettingsError {
         primary_code: i32,
     },
 
-    /// An underlying libsql driver failure (SQL, IO, or a `CHECK`/constraint
+    /// An underlying storage-driver failure (SQL, IO, or a `CHECK`/constraint
     /// violation — e.g. `json_valid` rejecting a malformed `definition`).
+    /// Callers cannot branch on it by variant; the payload is [`BackendError`],
+    /// opaque so the driver never becomes part of a consumer's own contract.
     #[error("settings.db backend error: {0}")]
-    Backend(#[from] libsql::Error),
+    Backend(#[from] BackendError),
 
     /// A JSON column (`value`, `argv`, `mcp_seed`, `definition`) failed
     /// to (de)serialize.

@@ -14,7 +14,6 @@ use std::collections::HashMap;
 
 use hylla_model::{NodeId, SnapshotWindow};
 use hylla_settings::{SettingsDb, SettingsError};
-use hylla_storage::Storage;
 use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 use hylla_workflow::{Event, EventEmitter, EventError, EventId, EventScope};
 use tokio::sync::{broadcast, oneshot};
@@ -85,8 +84,8 @@ pub struct ColumnWindow {
 ///
 /// # Errors
 /// Storage failure, or a row that is not a column revision.
-pub async fn column_history<S: Storage>(
-    work: &WorkGraph<S>,
+pub async fn column_history(
+    work: &WorkGraph,
     card: &NodeId,
 ) -> Result<Vec<ColumnWindow>, ProjectionError> {
     Ok(work
@@ -116,8 +115,8 @@ pub fn card_key(run_id: &str, step_key: &str) -> String {
 }
 
 /// Projects ONE run's events into the work graph.
-pub struct WorkProjection<S: Storage> {
-    work: WorkGraph<S>,
+pub struct WorkProjection {
+    work: WorkGraph,
     settings: SettingsDb,
     author: Author,
     run_id: String,
@@ -132,11 +131,11 @@ pub struct WorkProjection<S: Storage> {
     continuing: bool,
 }
 
-impl<S: Storage> WorkProjection<S> {
+impl WorkProjection {
     /// A projection of `run_id` into `work`, reading the vocabulary from `settings` and writing
     /// every row as `author`.
     pub fn new(
-        work: WorkGraph<S>,
+        work: WorkGraph,
         settings: SettingsDb,
         author: Author,
         run_id: impl Into<String>,
@@ -186,7 +185,7 @@ impl<S: Storage> WorkProjection<S> {
     }
 
     /// The work graph written into.
-    pub fn work(&self) -> &WorkGraph<S> {
+    pub fn work(&self) -> &WorkGraph {
         &self.work
     }
 

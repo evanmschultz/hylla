@@ -18,7 +18,7 @@ use libsql::{Row, Value};
 
 use crate::retry::execute_with_lock_retry;
 use crate::seed::{SeedRow, seed_set};
-use crate::{SettingsDb, SettingsError, util};
+use crate::{SealDriverError, SettingsDb, SettingsError, util};
 
 /// The shipped defaults as data, grouped by class so a reviewer reads each
 /// language's split at a glance.
@@ -165,9 +165,10 @@ impl SettingsDb {
                 "SELECT kind, class FROM unit_kind_rules WHERE language = ?1 ORDER BY kind",
                 [Value::Text(language.clone())],
             )
-            .await?;
+            .await
+            .seal()?;
         let mut pairs = Vec::new();
-        while let Some(row) = rows.next().await? {
+        while let Some(row) = rows.next().await.seal()? {
             pairs.push(row_to_pair(&row)?);
         }
         UnitRules::new(language, pairs)
@@ -187,12 +188,13 @@ impl SettingsDb {
                 "SELECT language, kind, class FROM unit_kind_rules ORDER BY language, kind",
                 (),
             )
-            .await?;
+            .await
+            .seal()?;
         let mut by_language: BTreeMap<String, Vec<(String, UnitClass)>> = BTreeMap::new();
-        while let Some(row) = rows.next().await? {
-            let language: String = row.get(0)?;
-            let kind: String = row.get(1)?;
-            let class: String = row.get(2)?;
+        while let Some(row) = rows.next().await.seal()? {
+            let language: String = row.get(0).seal()?;
+            let kind: String = row.get(1).seal()?;
+            let class: String = row.get(2).seal()?;
             let class = class.parse().map_err(|e| {
                 SettingsError::CorruptRow(format!("unit_kind_rules `{language}`/`{kind}`: {e}"))
             })?;
@@ -254,11 +256,12 @@ impl SettingsDb {
                 "SELECT language, requires_server FROM unit_language_rules ORDER BY language",
                 (),
             )
-            .await?;
+            .await
+            .seal()?;
         let mut out = BTreeMap::new();
-        while let Some(row) = rows.next().await? {
-            let language: String = row.get(0)?;
-            let flag: i64 = row.get(1)?;
+        while let Some(row) = rows.next().await.seal()? {
+            let language: String = row.get(0).seal()?;
+            let flag: i64 = row.get(1).seal()?;
             let requires_server = match flag {
                 0 => false,
                 1 => true,
@@ -354,8 +357,8 @@ impl SettingsDb {
 }
 
 fn row_to_pair(row: &Row) -> Result<(String, UnitClass), SettingsError> {
-    let kind: String = row.get(0)?;
-    let class: String = row.get(1)?;
+    let kind: String = row.get(0).seal()?;
+    let class: String = row.get(1).seal()?;
     let class = class
         .parse()
         .map_err(|e| SettingsError::CorruptRow(format!("unit_kind_rules `{kind}`: {e}")))?;

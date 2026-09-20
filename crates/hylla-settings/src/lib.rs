@@ -57,7 +57,8 @@ pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
     InvalidClaimCaller, shipped_enrichment_claim_policy,
 };
-pub use error::SettingsError;
+pub(crate) use error::SealDriverError;
+pub use error::{BackendError, SettingsError};
 pub use event_log::EventRow;
 pub use gate::{GateOpen, GateRow, GateStatus, ReplayBinding};
 pub use granularity::{GranularityError, NodeTypeGranularity};
@@ -135,8 +136,9 @@ impl SettingsDb {
     pub async fn open(path: impl AsRef<Utf8Path>) -> Result<Self, SettingsError> {
         let db = Builder::new_local(path.as_ref().as_std_path())
             .build()
-            .await?;
-        let conn = db.connect()?;
+            .await
+            .seal()?;
+        let conn = db.connect().seal()?;
         migrate::migrate(&conn).await?;
         Ok(Self { conn })
     }
@@ -158,11 +160,12 @@ impl SettingsDb {
     ) -> Result<Self, SettingsError> {
         let db = Builder::new_local(path.as_ref().as_std_path())
             .build()
-            .await?;
+            .await
+            .seal()?;
         // A fresh connection per attempt: a refused attempt's connection may
         // still carry the step transaction its failure rolled back.
         let conn = retry::open_with_lock_budget(&budget, || async {
-            let conn = db.connect()?;
+            let conn = db.connect().seal()?;
             migrate::migrate(&conn).await?;
             Ok(conn)
         })
@@ -176,8 +179,8 @@ impl SettingsDb {
     /// # Errors
     /// Driver or migration failures.
     pub async fn open_in_memory() -> Result<Self, SettingsError> {
-        let db = Builder::new_local(":memory:").build().await?;
-        let conn = db.connect()?;
+        let db = Builder::new_local(":memory:").build().await.seal()?;
+        let conn = db.connect().seal()?;
         migrate::migrate(&conn).await?;
         Ok(Self { conn })
     }

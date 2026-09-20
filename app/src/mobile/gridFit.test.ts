@@ -5,6 +5,7 @@ import {
   gridFontSize,
   gridPans,
   MAX_FONT,
+  panScrollLeft,
   pinScrollTop,
   READ_MIN_FONT,
 } from "./gridFit";
@@ -71,12 +72,20 @@ describe("gridFontSize", () => {
   });
 
   it("returns null before layout rather than a zero or infinite font", () => {
-    expect(gridFontSize("read", { width: 0, height: 540 }, 80, 24, CELL)).toBeNull();
-    expect(gridFontSize("read", { width: 402, height: 0 }, 80, 24, CELL)).toBeNull();
+    expect(
+      gridFontSize("read", { width: 0, height: 540 }, 80, 24, CELL),
+    ).toBeNull();
+    expect(
+      gridFontSize("read", { width: 402, height: 0 }, 80, 24, CELL),
+    ).toBeNull();
     expect(gridFontSize("read", PORTRAIT, 0, 24, CELL)).toBeNull();
     expect(gridFontSize("read", PORTRAIT, 80, 0, CELL)).toBeNull();
-    expect(gridFontSize("fit", PORTRAIT, 80, 24, { advance: 0, line: 1.25 })).toBeNull();
-    expect(gridFontSize("fit", PORTRAIT, 80, 24, { advance: 0.6, line: 0 })).toBeNull();
+    expect(
+      gridFontSize("fit", PORTRAIT, 80, 24, { advance: 0, line: 1.25 }),
+    ).toBeNull();
+    expect(
+      gridFontSize("fit", PORTRAIT, 80, 24, { advance: 0.6, line: 0 }),
+    ).toBeNull();
   });
 });
 
@@ -107,6 +116,35 @@ describe("cursor pinning", () => {
     expect(followsCursor(pin - RH / 2, pin, RH)).toBe(true);
     expect(followsCursor(pin - RH * 3, pin, RH)).toBe(false);
     expect(followsCursor(GRID - VIEW, pin, RH)).toBe(true);
+  });
+});
+
+describe("horizontal pan", () => {
+  const CW = 6.6; // 11px font x 0.6
+  const GRID = 120 * CW;
+  const VIEW = 402;
+
+  it("a cursor already in view does not move the pan", () => {
+    expect(panScrollLeft(10, CW, GRID, VIEW, 0)).toBe(0);
+    const at = 100;
+    expect(panScrollLeft(20, CW, GRID, VIEW, at)).toBe(at);
+  });
+
+  it("a cursor past the right edge scrolls exactly enough to show it", () => {
+    const left = panScrollLeft(80, CW, GRID, VIEW, 0);
+    expect(left).toBeCloseTo(81 * CW - VIEW);
+    expect(81 * CW - left).toBeLessThanOrEqual(VIEW);
+  });
+
+  it("a cursor left of the pan scrolls back to it", () => {
+    expect(panScrollLeft(5, CW, GRID, VIEW, 300)).toBeCloseTo(5 * CW);
+  });
+
+  it("never scrolls past the grid's edges", () => {
+    expect(panScrollLeft(119, CW, GRID, VIEW, 0)).toBe(GRID - VIEW);
+    expect(panScrollLeft(10, CW, 200, VIEW, 0)).toBe(0);
+    expect(panScrollLeft(10, CW, GRID, VIEW, -50)).toBe(0);
+    expect(panScrollLeft(119, CW, GRID, VIEW, 9999)).toBe(GRID - VIEW);
   });
 });
 

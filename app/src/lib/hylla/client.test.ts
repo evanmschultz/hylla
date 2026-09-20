@@ -1,4 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHyllaClient } from "./client";
 import { HyllaClientError } from "./transport";
@@ -7,8 +10,40 @@ import {
   type HarnessProfile,
   type ModelSettingWire,
   type Scope,
-  WORKFLOW_EVENT_NAMES,
+  SEEDED_WORKFLOW_EVENT_NAMES,
 } from "./types";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const EVENT_RS = path.join(
+  HERE,
+  "../../../../crates/hylla-workflow/src/event.rs",
+);
+
+/**
+ * The seed names as the Rust GOLDEN spells them, in golden order.
+ *
+ * WHY read the file: the golden is the single source of truth for this
+ * vocabulary, and a TS copy of it can only ever lag. Every failure mode of the
+ * parse throws rather than returning a short list — a silently-empty read would
+ * turn this oracle into the thing it replaces.
+ */
+function readRustGoldenSeedNames(): string[] {
+  const src = readFileSync(EVENT_RS, "utf8");
+  const block = src.match(
+    /const EXPECTED:\s*\[&str;\s*(\d+)\]\s*=\s*\[([\s\S]*?)\];/,
+  );
+  if (block === null) {
+    throw new Error(`no EXPECTED golden array in ${EVENT_RS}`);
+  }
+  const declared = Number(block[1]);
+  const names = [...block[2].matchAll(/"([a-z0-9_]+)"/g)].map((m) => m[1]);
+  if (names.length !== declared) {
+    throw new Error(
+      `golden declares ${declared} names but ${names.length} parsed`,
+    );
+  }
+  return names;
+}
 
 // Mock the Tauri IPC bridge so the forced-`tauri` transport arm is exercisable
 // under node (vitest) — the module binds `invoke` at import, so the mock must be
@@ -88,43 +123,72 @@ describe("trust decision fail-loud extraction (offline)", () => {
 });
 
 /**
- * Acceptance (K3): the closed workflow-event taxonomy is byte-equal to the Rust
- * golden snapshot (`event.rs:510-531`) and both transport arms hit the correct
- * route/command with `run_id` snake_cased + undefined params omitted. Offline
- * (fetch + invoke stubbed at the transport boundary — not a behavioral backend).
+ * Acceptance (K3): the seeded event names are byte-equal to the Rust golden, an
+ * unusable `name` is refused loudly at the seam, and both transport arms hit the
+ * correct route/command with `run_id` snake_cased + undefined params omitted.
+ * Offline (fetch + invoke stubbed at the transport boundary — no real backend).
  */
 describe("workflowEvents client seam (offline)", () => {
+  /** A valid wire row; each narrowing case overrides only `name`. */
+  const WIRE_EVENT = {
+    id: "01",
+    ts_ms: 1,
+    scope: "run",
+    run_id: "r",
+    workflow: "wf",
+    step_key: null,
+    name: "run_started",
+    payload: {},
+    caused_by: null,
+  };
   const invokeMock = vi.mocked(invoke);
   afterEach(() => {
     vi.restoreAllMocks();
     invokeMock.mockReset();
   });
 
-  it("WORKFLOW_EVENT_NAMES is the exact 20-name golden taxonomy, in order", () => {
-    expect(WORKFLOW_EVENT_NAMES).toHaveLength(20);
-    expect(WORKFLOW_EVENT_NAMES).toEqual([
-      "run_started",
-      "run_failed",
-      "run_cancelled",
-      "workflow_completed",
-      "step_scheduled",
-      "step_started",
-      "step_completed",
-      "step_failed",
-      "step_retrying",
-      "step_skipped",
-      "gate_passed",
-      "gate_blocked",
-      "human_gate_waiting",
-      "human_gate_resumed",
-      "qa_failed_repeated",
-      "audit_discrepancy",
-      "fusion_panel_completed",
-      "fusion_degraded",
-      "agent_spawned",
-      "agent_promoted_to_audit",
-    ]);
+  it("SEEDED_WORKFLOW_EVENT_NAMES equals the Rust golden, in order", () => {
+    // The GOLDEN is the source of truth. Restating its contents by hand here is
+    // how the list went stale under a test that looked like a guard: the count
+    // was pinned, so the drift was locked in rather than caught.
+    expect(SEEDED_WORKFLOW_EVENT_NAMES).toEqual(readRustGoldenSeedNames());
   });
+
+  it("passes an unseeded name through — the registry is open", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          items: [{ ...WIRE_EVENT, name: "my_own_event" }],
+          truncated: false,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+    const page = await client.workflowEvents();
+    expect(page.items[0].name).toBe("my_own_event");
+  });
+
+  it.each([null, 7, ""])(
+    "throws a typed decode error on an unusable name (%p)",
+    async (name) => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        new Response(
+          JSON.stringify({ items: [{ ...WIRE_EVENT, name }], truncated: false }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+      const client = createHyllaClient({
+        transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+      });
+      await expect(client.workflowEvents()).rejects.toMatchObject({
+        name: "HyllaClientError",
+        kind: "decode",
+      });
+    },
+  );
 
   it("http arm targets GET /workflow_events with snake_case run_id + stringified limit", async () => {
     let captured: URL | undefined;
@@ -641,6 +705,216 @@ describe.skipIf(!liveUrl)("HTTP transport vs live devserver", () => {
       expect(capped.items.length).toBe(1);
       expect(capped.truncated).toBe(true);
     }
+  });
+});
+
+/**
+ * Rust widens `EdgeFamily`/`ConfidenceTier`/`EnrichmentStatus`/`Scope` by adding
+ * a variant, and every Rust caller then fails to COMPILE. TS sees a bare string
+ * (or, for externally-tagged `Scope`, an object KEY), so nothing there can fail
+ * — the client seam is the only place a widened token is caught. Both directions
+ * are the oracle: every LEGAL token survives, an ILLEGAL one throws naming it.
+ */
+describe("graph wire-token decode", () => {
+  const invokeMock = vi.mocked(invoke);
+  afterEach(() => {
+    invokeMock.mockReset();
+  });
+
+  const client = createHyllaClient({ transport: { kind: "tauri" } });
+  const artifactScope = { Artifact: { artifact_id: "hylla", branch: "main" } };
+  const window = { version_start: 1, version_end: null };
+  const locator = {
+    file_path: "src/lib.rs",
+    start_byte: 0,
+    end_byte: 10,
+    start_line: 1,
+    start_col: 0,
+    end_line: 2,
+    end_col: 0,
+    region_hash: "0000000000000000",
+    file_raw_hash: "0000000000000000",
+    file_norm_hash: "0000000000000000",
+  };
+
+  const edgeRow = (over: Record<string, unknown> = {}) => ({
+    from: "a",
+    to: "b",
+    edge_family: "depends_on",
+    relation_kind: "imports",
+    scope: artifactScope,
+    algo_provenance: "ts@1.0.0",
+    confidence: 1,
+    confidence_tier: "EXTRACTED",
+    version: window,
+    ...over,
+  });
+
+  const detail = (over: Record<string, unknown> = {}) => ({
+    node: {
+      core: {
+        id: "a",
+        scope: artifactScope,
+        kind: "code.Function",
+        name: "f",
+        locator,
+        content: null,
+      },
+      version: window,
+      enrichment: {
+        algo_provenance: "summary@1.0.0",
+        algo_version: "1",
+        review_due: false,
+        last_reviewed_at: null,
+        review_pass: 1,
+        status: "enriched",
+        summary: "s",
+      },
+    },
+    incoming: [],
+    outgoing: [edgeRow()],
+    ...over,
+  });
+
+  const view = (edges: unknown[]) => ({
+    nodes: [],
+    edges,
+    node_total: 0,
+    edge_total: edges.length,
+    truncated: false,
+    concept_groups: [],
+  });
+
+  const query: GraphViewQuery = {
+    scope: "Corpus",
+    kinds: [],
+    include_concept_groups: false,
+  };
+
+  for (const family of ["contains", "depends_on", "defines_value_of"]) {
+    it(`graphView round-trips the legal edge_family "${family}"`, async () => {
+      invokeMock.mockResolvedValue(
+        view([
+          edgeRow({
+            edge_family: family,
+            relation_kind: family === "depends_on" ? "imports" : null,
+          }),
+        ]),
+      );
+      const got = await client.graphView(query);
+      expect(got.edges[0].edge_family).toBe(family);
+    });
+  }
+
+  it("graphView throws naming an edge_family neither side declares", async () => {
+    invokeMock.mockResolvedValue(view([edgeRow({ edge_family: "calls" })]));
+    await expect(client.graphView(query)).rejects.toThrow(HyllaClientError);
+    await expect(client.graphView(query)).rejects.toThrow(/"calls"/);
+  });
+
+  for (const tier of ["EXTRACTED", "INFERRED", "AMBIGUOUS"]) {
+    it(`nodeDetail round-trips the legal confidence_tier "${tier}"`, async () => {
+      invokeMock.mockResolvedValue(
+        detail({ outgoing: [edgeRow({ confidence_tier: tier })] }),
+      );
+      const got = await client.nodeDetail("Corpus", "a");
+      expect(got.outgoing[0].confidence_tier).toBe(tier);
+    });
+  }
+
+  it("nodeDetail throws naming a confidence_tier neither side declares", async () => {
+    invokeMock.mockResolvedValue(
+      detail({ outgoing: [edgeRow({ confidence_tier: "REFUTED" })] }),
+    );
+    await expect(client.nodeDetail("Corpus", "a")).rejects.toThrow(
+      HyllaClientError,
+    );
+    await expect(client.nodeDetail("Corpus", "a")).rejects.toThrow(/"REFUTED"/);
+  });
+
+  for (const status of ["enriched", "enrichment_ineligible"]) {
+    it(`nodeDetail round-trips the legal enrichment status "${status}"`, async () => {
+      const base = detail();
+      invokeMock.mockResolvedValue({
+        ...base,
+        node: {
+          ...base.node,
+          enrichment: { ...base.node.enrichment, status },
+        },
+      });
+      const got = await client.nodeDetail("Corpus", "a");
+      expect(got.node.enrichment?.status).toBe(status);
+    });
+  }
+
+  it("nodeDetail throws naming an enrichment status neither side declares", async () => {
+    const base = detail();
+    invokeMock.mockResolvedValue({
+      ...base,
+      node: {
+        ...base.node,
+        enrichment: { ...base.node.enrichment, status: "enrichment_pending" },
+      },
+    });
+    await expect(client.nodeDetail("Corpus", "a")).rejects.toThrow(
+      HyllaClientError,
+    );
+    await expect(client.nodeDetail("Corpus", "a")).rejects.toThrow(
+      /"enrichment_pending"/,
+    );
+  });
+
+  it("nodeDetail keeps a null enrichment null rather than refusing it", async () => {
+    invokeMock.mockResolvedValue(
+      detail({
+        node: { ...detail().node, enrichment: null },
+      }),
+    );
+    const got = await client.nodeDetail("Corpus", "a");
+    expect(got.node.enrichment).toBeNull();
+  });
+
+  for (const scope of ["Corpus", artifactScope]) {
+    it(`nodeDetail round-trips the legal scope ${JSON.stringify(scope)}`, async () => {
+      const base = detail();
+      invokeMock.mockResolvedValue({
+        ...base,
+        node: { ...base.node, core: { ...base.node.core, scope } },
+      });
+      const got = await client.nodeDetail("Corpus", "a");
+      expect(got.node.core.scope).toEqual(scope);
+    });
+  }
+
+  it("nodeDetail throws naming a scope TAG neither side declares", async () => {
+    const base = detail();
+    invokeMock.mockResolvedValue({
+      ...base,
+      node: {
+        ...base.node,
+        core: { ...base.node.core, scope: { Workspace: { id: "w" } } },
+      },
+    });
+    await expect(client.nodeDetail("Corpus", "a")).rejects.toThrow(
+      HyllaClientError,
+    );
+    await expect(client.nodeDetail("Corpus", "a")).rejects.toThrow(/Workspace/);
+  });
+
+  it("nodeDetail throws on a scope unit tag neither side declares", async () => {
+    const base = detail();
+    invokeMock.mockResolvedValue({
+      ...base,
+      node: { ...base.node, core: { ...base.node.core, scope: "Global" } },
+    });
+    await expect(client.nodeDetail("Corpus", "a")).rejects.toThrow(/"Global"/);
+  });
+
+  it("nodeDetail throws when an edge carries the widened scope tag", async () => {
+    invokeMock.mockResolvedValue(
+      detail({ outgoing: [edgeRow({ scope: { Workspace: { id: "w" } } })] }),
+    );
+    await expect(client.nodeDetail("Corpus", "a")).rejects.toThrow(/Workspace/);
   });
 });
 

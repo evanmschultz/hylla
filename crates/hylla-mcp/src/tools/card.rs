@@ -9,7 +9,6 @@
 
 use futures::TryStreamExt;
 use hylla_model::{EdgeQuery, NodeId, NodeQuery};
-use hylla_storage::Storage;
 use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -17,9 +16,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::HyllaServer;
-
-/// The work graph as the server holds it.
-pub type ServedWorkGraph = WorkGraph<hylla_storage_libsql::LibsqlStorage>;
 
 /// The card and agent one serve is pinned to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -267,21 +263,18 @@ fn entry(node: WorkNode) -> WorkEntryDto {
 
 /// Sources of `relation` edges ending at `to`, sorted so output order is stable.
 async fn sources_into(
-    work: &ServedWorkGraph,
+    work: &WorkGraph,
     to: &NodeId,
     relation: WorkEdgeKind,
 ) -> Result<Vec<NodeId>, WorkError> {
-    // Port method, not the adapter's same-named inherent one, so the error is
-    // the port's.
-    let edges: Vec<hylla_model::Edge> = Storage::edges(
-        work.storage(),
-        EdgeQuery {
+    let edges: Vec<hylla_model::Edge> = work
+        .storage()
+        .edges(EdgeQuery {
             to: Some(to.clone()),
             ..EdgeQuery::default()
-        },
-    )
-    .try_collect()
-    .await?;
+        })
+        .try_collect()
+        .await?;
     let mut from: Vec<NodeId> = edges
         .into_iter()
         .filter(|e| e.relation_kind.as_deref() == Some(relation.as_str()))
@@ -291,11 +284,7 @@ async fn sources_into(
     Ok(from)
 }
 
-async fn card_view(
-    work: &ServedWorkGraph,
-    card_key: &str,
-    card: WorkNode,
-) -> Result<CardDto, WorkError> {
+async fn card_view(work: &WorkGraph, card_key: &str, card: WorkNode) -> Result<CardDto, WorkError> {
     let mut comments = Vec::new();
     let mut questions = Vec::new();
     let mut outcomes = Vec::new();
@@ -338,7 +327,7 @@ async fn card_view(
 }
 
 impl HyllaServer {
-    fn work_for(&self, tool: &'static str) -> Result<&ServedWorkGraph, CardToolError> {
+    fn work_for(&self, tool: &'static str) -> Result<&WorkGraph, CardToolError> {
         self.work_graph()
             .ok_or(CardToolError::WorkNotConfigured { tool })
     }
@@ -372,7 +361,7 @@ impl HyllaServer {
 
     /// The card node for `card_id`, refusing an id that is not a card.
     async fn existing_card(
-        work: &ServedWorkGraph,
+        work: &WorkGraph,
         tool: &'static str,
         card_id: &str,
     ) -> Result<WorkNode, CardToolError> {
@@ -451,16 +440,15 @@ impl HyllaServer {
             });
         }
         let work_err = |source| CardToolError::work(TOOL, source);
-        let mut rows: Vec<hylla_model::Node> = Storage::nodes(
-            work.storage(),
-            NodeQuery {
+        let mut rows: Vec<hylla_model::Node> = work
+            .storage()
+            .nodes(NodeQuery {
                 kinds: vec![WorkNodeKind::Card.as_str().into()],
                 ..NodeQuery::default()
-            },
-        )
-        .try_collect()
-        .await
-        .map_err(|e| work_err(WorkError::Storage(e)))?;
+            })
+            .try_collect()
+            .await
+            .map_err(|e| work_err(WorkError::Storage(e)))?;
         rows.sort_by(|a, b| a.core.id.as_str().cmp(b.core.id.as_str()));
         let truncated = match params.limit.map(|l| l as usize) {
             Some(limit) if rows.len() > limit => {
@@ -571,7 +559,7 @@ mod tests {
     const CARD: &str = "card-a";
     const AGENT: &str = "agent-a";
 
-    async fn work_graph(dir: &tempfile::TempDir) -> ServedWorkGraph {
+    async fn work_graph(dir: &tempfile::TempDir) -> WorkGraph {
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
         let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
@@ -590,7 +578,7 @@ mod tests {
         work
     }
 
-    async fn server(work: Option<ServedWorkGraph>, pin: Option<CardPin>) -> HyllaServer {
+    async fn server(work: Option<WorkGraph>, pin: Option<CardPin>) -> HyllaServer {
         let storage = hylla_storage_libsql::LibsqlStorage::open_in_memory()
             .await
             .expect("storage");
@@ -739,7 +727,7 @@ mod tests {
         assert_eq!(board.cards[0].questions.len(), 1);
     }
 
-    async fn work_graph_reopen(dir: &tempfile::TempDir) -> ServedWorkGraph {
+    async fn work_graph_reopen(dir: &tempfile::TempDir) -> WorkGraph {
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
         let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");

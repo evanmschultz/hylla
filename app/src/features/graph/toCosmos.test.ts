@@ -5,7 +5,18 @@ import {
   mintDevRendererGeneration,
   updateProjection,
 } from "./GraphCanvas";
-import { type CosmosInput, toCosmos, visiblePointIndex } from "./toCosmos";
+import {
+  type CosmosInput,
+  KIND_COLORS,
+  kindPalette,
+  LABEL_BUDGET,
+  LABEL_GAP_X,
+  OTHER_KIND_COLOR,
+  pickLabelSites,
+  SPACE_SIZE,
+  toCosmos,
+  visiblePointIndex,
+} from "./toCosmos";
 import { toGraphology } from "./toGraphology";
 
 /** Slim `GraphNode` fixture (FE2A flat wire) — fields the projection reads. */
@@ -119,7 +130,7 @@ describe("toCosmos fold visible-count math (NO SILENT CAPS)", () => {
     for (const id of ["root", "leaf"]) {
       const i = pointIndex(c, id);
       expect(c.pointSizes[i]).toBeGreaterThan(0);
-      expect(c.pointColors[i * 4 + 3]).toBe(1);
+      expect(c.pointColors[i * 4 + 3]).toBeGreaterThan(0);
     }
   });
 
@@ -175,9 +186,11 @@ describe("toCosmos selection neighborhood styling", () => {
       1,
       1,
     ]);
+    // root is enriched, leaf is not — the neighbourhood keeps the enrichment
+    // channel it would carry anyway; only UNRELATED is dimmed by selection.
     expect(alphaAt(selected.pointColors, root)).toBe(1);
-    expect(alphaAt(selected.pointColors, leaf)).toBe(1);
-    expect(alphaAt(selected.pointColors, unrelated)).toBeCloseTo(0.12);
+    expect(alphaAt(selected.pointColors, leaf)).toBeCloseTo(0.55);
+    expect(alphaAt(selected.pointColors, unrelated)).toBeCloseTo(0.28);
   });
 
   it("emphasizes selected-incident links and dims unrelated links", () => {
@@ -186,7 +199,7 @@ describe("toCosmos selection neighborhood styling", () => {
     expect(selected.linkColors.length).toBe(selected.linkCount * 4);
     // Edge order is root-c1, root-c2, c1-leaf.
     expect(alphaAt(selected.linkColors, 0)).toBeCloseTo(0.95);
-    expect(alphaAt(selected.linkColors, 1)).toBeCloseTo(0.07);
+    expect(alphaAt(selected.linkColors, 1)).toBeCloseTo(0.14);
     expect(alphaAt(selected.linkColors, 2)).toBeCloseTo(0.95);
   });
 
@@ -194,10 +207,13 @@ describe("toCosmos selection neighborhood styling", () => {
     const neutral = toCosmos(toGraphology(sampleView()));
 
     for (let index = 0; index < neutral.total; index += 1) {
-      expect(alphaAt(neutral.pointColors, index)).toBe(1);
+      const enriched = neutral.indexToId[index] === "root";
+      expect(alphaAt(neutral.pointColors, index)).toBeCloseTo(
+        enriched ? 1 : 0.55,
+      );
     }
     for (let index = 0; index < neutral.linkCount; index += 1) {
-      expect(alphaAt(neutral.linkColors, index)).toBeCloseTo(0.42);
+      expect(alphaAt(neutral.linkColors, index)).toBeCloseTo(0.3);
     }
   });
 
@@ -212,13 +228,13 @@ describe("toCosmos selection neighborhood styling", () => {
 
     expect(hiddenSelection.pointSizes[c1]).toBe(0);
     expect(alphaAt(hiddenSelection.pointColors, c1)).toBe(0);
-    expect(alphaAt(hiddenSelection.pointColors, c2)).toBe(1);
+    expect(alphaAt(hiddenSelection.pointColors, c2)).toBeCloseTo(0.55);
     expect(visiblePointIndex(hiddenSelection, "c1")).toBeUndefined();
     expect(visiblePointIndex(hiddenSelection, "c2")).toBe(c2);
     expect(hiddenSelection.linkColors.length).toBe(
       hiddenSelection.linkCount * 4,
     );
-    expect(alphaAt(hiddenSelection.linkColors, 0)).toBeCloseTo(0.42);
+    expect(alphaAt(hiddenSelection.linkColors, 0)).toBeCloseTo(0.3);
   });
 
   it("preserves positions, node count, and id-index mapping across style/fold refreshes", () => {
@@ -319,9 +335,126 @@ describe("toCosmos deterministic seed layout", () => {
     const a = toCosmos(toGraphology(v));
     const b = toCosmos(toGraphology(v));
     expect(Array.from(b.pointPositions)).toEqual(Array.from(a.pointPositions));
-    // Deterministic (no RNG): index 0 sits on the +x axis at radius 0.5.
-    expect(a.pointPositions[0]).toBeCloseTo(0.5, 6);
-    expect(a.pointPositions[1]).toBeCloseTo(0, 6);
+    // Deterministic (no RNG): index 0 sits on the +x axis from the centre.
+    const centre = SPACE_SIZE / 2;
+    expect(a.pointPositions[0]).toBeGreaterThan(centre);
+    expect(a.pointPositions[1]).toBeCloseTo(centre, 6);
+  });
+
+  it("(c1) seeds land in the simulation space, not at its corner", () => {
+    // A unit-scale seed puts every point within ~1.5 units of the space ORIGIN,
+    // where gravity toward the space centre throws the graph off camera the
+    // moment the layout runs.
+    const graph = toGraphology(
+      view(
+        Array.from({ length: 200 }, (_, i) => node(`n${i}`)),
+        [],
+      ),
+    );
+    const { pointPositions } = toCosmos(graph);
+    const centre = SPACE_SIZE / 2;
+    for (let i = 0; i < pointPositions.length; i += 2) {
+      const dx = pointPositions[i] - centre;
+      const dy = pointPositions[i + 1] - centre;
+      expect(Math.hypot(dx, dy)).toBeLessThan(SPACE_SIZE / 2);
+    }
+    const meanX =
+      pointPositions.filter((_, i) => i % 2 === 0).reduce((a, b) => a + b, 0) /
+      200;
+    // Centred on the space, not on its origin corner: well inside 1% of the
+    // edge, where the corner seed sat ~50% away.
+    expect(Math.abs(meanX - centre)).toBeLessThan(SPACE_SIZE / 100);
+  });
+
+  it("(c2) consecutive indices never share a ray — the spoke falsifier", () => {
+    // THE measured defect: an index-proportional angle puts consecutive array
+    // indices on one ray, so the render shows insertion order as radial spokes.
+    // Any seed whose angle is a function of i/total reproduces it and fails
+    // here; the golden-angle turn does not.
+    const graph = toGraphology(
+      view(
+        Array.from({ length: 600 }, (_, i) => node(`n${i}`)),
+        [],
+      ),
+    );
+    const { pointPositions } = toCosmos(graph);
+    const centre = SPACE_SIZE / 2;
+    const angle = (i: number): number =>
+      Math.atan2(pointPositions[i * 2 + 1] - centre, pointPositions[i * 2] - centre);
+
+    let minGap = Number.POSITIVE_INFINITY;
+    for (let i = 1; i < 600; i += 1) {
+      const raw = Math.abs(angle(i) - angle(i - 1)) % (Math.PI * 2);
+      minGap = Math.min(minGap, Math.min(raw, Math.PI * 2 - raw));
+    }
+    // The old ring seed's gap was 2*pi/600 ≈ 0.010 rad; the golden angle is
+    // ~2.40 rad and never decays with node count.
+    expect(minGap).toBeGreaterThan(1);
+  });
+
+  it("(c3) colour distinguishes kinds and the legend states every one", () => {
+    const graph = toGraphology(
+      view(
+        [
+          { ...node("f"), kind: "code.function_item" },
+          { ...node("m"), kind: "code.module_item" },
+          { ...node("m2"), kind: "code.module_item" },
+        ],
+        [],
+      ),
+    );
+    const { pointColors, legend } = toCosmos(graph);
+    const rgb = (i: number): string =>
+      Array.from(pointColors.slice(i * 4, i * 4 + 3)).join();
+
+    expect(rgb(0)).not.toBe(rgb(1));
+    expect(rgb(1)).toBe(rgb(2));
+    expect(legend.map((e) => [e.kind, e.count])).toEqual([
+      ["code.module_item", 2],
+      ["code.function_item", 1],
+    ]);
+    // Legend swatch and canvas point read ONE palette, so a key can never name
+    // a colour the canvas does not draw.
+    expect(legend[0].color).toBe(KIND_COLORS[0]);
+    expect(legend[1].color).toBe(KIND_COLORS[1]);
+  });
+
+  it("(c3') enrichment takes alpha, never a second hue", () => {
+    const graph = toGraphology(
+      view([node("cold"), node("warm", { enriched: true })], []),
+    );
+    const { pointColors } = toCosmos(graph);
+    const rgb = (i: number): string =>
+      Array.from(pointColors.slice(i * 4, i * 4 + 3)).join();
+
+    expect(rgb(0)).toBe(rgb(1));
+    expect(alphaAt(pointColors, 0)).toBeLessThan(alphaAt(pointColors, 1));
+  });
+
+  it("(c4) the named kinds take separable colours and the rest share one grey", () => {
+    // A per-string HASH put three of this corpus's six commonest kinds on the
+    // same green, and a 26-step hue walk separates nothing a reader can use.
+    // The palette must SEPARATE what the legend names and be honest about
+    // what it cannot.
+    const counts = new Map(
+      Array.from({ length: 26 }, (_, i) => [`code.kind_${i}`, 26 - i] as const),
+    );
+    const palette = kindPalette(counts);
+    const named = [...counts.keys()]
+      .slice(0, KIND_COLORS.length)
+      .map((kind) => palette.get(kind));
+    expect(named).toEqual([...KIND_COLORS]);
+    expect(new Set(named).size).toBe(KIND_COLORS.length);
+    for (const kind of [...counts.keys()].slice(KIND_COLORS.length)) {
+      expect(palette.get(kind)).toBe(OTHER_KIND_COLOR);
+    }
+    expect(KIND_COLORS).not.toContain(OTHER_KIND_COLOR);
+  });
+
+  it("(c5) the projection carries a name and a degree per point", () => {
+    const input = toCosmos(toGraphology(sampleView()));
+    expect(input.pointLabels).toEqual(["root", "c1", "c2", "leaf"]);
+    expect([...input.pointDegrees]).toEqual([2, 2, 1, 1]);
   });
 
   it("handles an empty graph without dropping the invariant", () => {
@@ -330,5 +463,84 @@ describe("toCosmos deterministic seed layout", () => {
     expect(c.visibleCount).toBe(0);
     expect(c.pointPositions.length).toBe(0);
     expect(c.links.length).toBe(0);
+  });
+});
+
+describe("label pick rule", () => {
+  /** Sites on one row, far enough apart that only the budget can cull them. */
+  function row(count: number, pinnedIndex = -1): LabelSiteFixture[] {
+    return Array.from({ length: count }, (_, i) => ({
+      index: i,
+      degree: count - i,
+      text: `name-${i}`,
+      x: i * (LABEL_GAP_X + 10),
+      y: 0,
+      pinned: i === pinnedIndex,
+    }));
+  }
+  type LabelSiteFixture = Parameters<typeof pickLabelSites>[0][number];
+
+  it("keeps the most-connected sites, bounded by the budget", () => {
+    const kept = pickLabelSites(row(LABEL_BUDGET + 8));
+    expect(kept.length).toBe(LABEL_BUDGET);
+    expect(kept.map((s) => s.index)).toEqual(
+      Array.from({ length: LABEL_BUDGET }, (_, i) => i),
+    );
+  });
+
+  it("drops a site that would overlap one already placed", () => {
+    const kept = pickLabelSites([
+      { index: 0, degree: 9, text: "a", x: 100, y: 100, pinned: false },
+      {
+        index: 1,
+        degree: 8,
+        text: "b",
+        x: 100 + LABEL_GAP_X - 1,
+        y: 100,
+        pinned: false,
+      },
+      {
+        index: 2,
+        degree: 7,
+        text: "c",
+        x: 100 + LABEL_GAP_X + 1,
+        y: 100,
+        pinned: false,
+      },
+    ]);
+    expect(kept.map((s) => s.index)).toEqual([0, 2]);
+  });
+
+  it("never writes the same name twice", () => {
+    // Measured: every crate's `tests` module is a hub, so rank alone spent half
+    // the budget repeating one word.
+    const kept = pickLabelSites(
+      Array.from({ length: 6 }, (_, i) => ({
+        index: i,
+        degree: 6 - i,
+        text: i < 4 ? "tests" : `other-${i}`,
+        x: i * (LABEL_GAP_X + 10),
+        y: 0,
+        pinned: false,
+      })),
+    );
+    expect(kept.map((s) => s.text)).toEqual(["tests", "other-4", "other-5"]);
+  });
+
+  it("a pinned site is named past the budget, a collision and a repeat", () => {
+    const crowd = row(LABEL_BUDGET + 4);
+    const pinned = {
+      index: 999,
+      degree: 0,
+      text: crowd[0].text,
+      x: crowd[0].x,
+      y: crowd[0].y,
+      pinned: true,
+    };
+    const kept = pickLabelSites([...crowd, pinned]);
+    expect(kept.map((s) => s.index)).toContain(999);
+    // Pinned is placed FIRST, so the hub it sits on is the one that yields.
+    expect(kept[0].index).toBe(999);
+    expect(kept.map((s) => s.index)).not.toContain(0);
   });
 });

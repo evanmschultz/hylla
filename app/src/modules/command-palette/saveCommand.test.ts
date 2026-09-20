@@ -27,6 +27,8 @@ function ctx(
     focusSearch: noop,
     focusExplorerSearch: noop,
     toggleSidebar: noop,
+    openGraph: noop,
+    openKanban: noop,
     toggleAi: noop,
     askAiSelection: noop,
     openSettings: noop,

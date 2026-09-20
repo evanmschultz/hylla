@@ -61,7 +61,11 @@ const ThemeProviderContext = createContext<ThemeProviderState | null>(null);
 const FAST_PATH_KEY = "terax-ui-theme-shadow";
 const FAST_PATH_THEME_ID = "terax-ui-theme-id-shadow";
 
-function readFastMode(fallback: ThemePref): ThemePref {
+/**
+ * The mode this webview settled on last session. Read before React so a host
+ * that paints early paints what the user will still be looking at.
+ */
+export function readFastMode(fallback: ThemePref): ThemePref {
   if (typeof window === "undefined") return fallback;
   const v = window.localStorage.getItem(FAST_PATH_KEY);
   return v === "dark" || v === "light" || v === "system" ? v : fallback;
@@ -75,7 +79,8 @@ function writeFastMode(t: ThemePref): void {
   }
 }
 
-function readFastThemeId(): string {
+/** The theme the authority last selected; a phone's copy of the desktop's pick. */
+export function readFastThemeId(): string {
   if (typeof window === "undefined") return DEFAULT_THEME_ID;
   return window.localStorage.getItem(FAST_PATH_THEME_ID) ?? DEFAULT_THEME_ID;
 }

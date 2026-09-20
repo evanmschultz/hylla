@@ -63,6 +63,8 @@ function statusVariant(
       return "secondary";
     case "cancelled":
       return "outline";
+    case "unknown":
+      return "outline";
     case "running":
       return "default";
   }
@@ -212,6 +214,16 @@ export default function KanbanPage({
           </>
         )}
       </header>
+
+      {/* Names are an open registry, so an unseeded one is the user's own and
+          its lifecycle meaning is theirs to know — say so instead of guessing. */}
+      {selectedRun?.status === "unknown" && (
+        <p className="text-muted-foreground" data-testid="kanban-status-unknown">
+          Status unknown.
+          <br />
+          This run used an event name Hylla does not know.
+        </p>
+      )}
 
       {boardError !== null && (
         <Alert

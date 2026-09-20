@@ -13,10 +13,10 @@ use hylla_remote_link::link::{LinkFormatError, PairingLink};
 use hylla_remote_link::record::Inbound;
 use tauri::async_runtime::{self, Mutex, Receiver, Sender};
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, IpcResponse, Request};
-use tauri::{AppHandle, Manager, Runtime, State};
+use tauri::State;
 
 use crate::link_identity::{self, AccessPolicy, IdentityError, SecretStore, Secrets};
-use crate::phone_lock::{Moment, OnLockLink, PhoneLock, Refusal};
+use crate::phone_lock::{PhoneLock, Refusal};
 
 /// The device key's declared policy; no declaration, no key.
 fn device_key(
@@ -36,15 +36,6 @@ fn admit(lock: &PhoneLock) -> Result<Option<StaticKeypair>, LinkCommandError> {
         Refusal::Locked => LinkCommandError::Locked,
         Refusal::Undeclared(e) => LinkCommandError::Identity(IdentityError::LockDeclaration(e)),
     })
-}
-
-/// Resume hook: locks per the declaration and, when it says so, ends the live link. The lock
-/// takes effect before this returns; only the sealed CLOSE runs afterwards.
-pub fn resumed<R: Runtime>(app: &AppHandle<R>, at: Moment) {
-    if app.state::<PhoneLock>().on_resumed(at) == Some(OnLockLink::Close) {
-        let app = app.clone();
-        async_runtime::spawn(async move { app.state::<LinkSession>().end().await });
-    }
 }
 
 /// Keychain account holding the pinned desktop: its 32-byte static public key, its declared
@@ -69,7 +60,6 @@ pub enum LinkCommandError {
     /// A declared handshake timeout the pin's millisecond field cannot hold.
     UnstorableTimeout(Duration),
     NotOpen,
-    AlreadyOpen,
     RawBodyRequired,
     Locked,
 }
@@ -91,7 +81,6 @@ impl std::fmt::Display for LinkCommandError {
                 "desktop declared a handshake timeout of {d:?}, which cannot be pinned"
             ),
             Self::NotOpen => f.write_str("no link is open"),
-            Self::AlreadyOpen => f.write_str("a link is already open; close it first"),
             Self::RawBodyRequired => f.write_str("link_send takes the frame as a raw byte body"),
             Self::Locked => f.write_str("the phone is locked; unlock it to reach the desktop"),
         }
@@ -255,9 +244,12 @@ pub async fn link_open(
     // CLOSE waits on the same mutex.
     let mut live = session.live.lock().await;
     let cached = admit(&lock)?;
-    if live.as_ref().is_some_and(|tx| !tx.is_closed()) {
-        return Err(LinkCommandError::AlreadyOpen);
-    }
+    // Supersede rather than refuse: a webview that reloaded, crashed or redialled before its
+    // close landed would otherwise be locked out of a session nobody can reach, and refusing
+    // the dial strands the phone until the app restarts. Dropping the sender is the previous
+    // pump's signal to send its sealed CLOSE and stop. Taken AFTER `admit`, so a locked phone
+    // never ends the live link.
+    live.take();
     let store = secrets.0.as_ref();
     let pin = read_pin(store)?.ok_or(LinkCommandError::NotPaired)?;
     // Unlocked with a cached key: reconnects never prompt again.
@@ -419,28 +411,15 @@ mod tests {
 
     use super::*;
     use crate::link_identity::{self, MemoryStore, StoreOp};
-    use crate::phone_lock::{self, LockDeclaration, KEY_ON_LOCK_LINK, SHIPPED_DEFAULT};
+    use crate::phone_lock::{self, LockDeclaration, SHIPPED_DEFAULT};
 
     fn refusal(response: Result<InvokeResponseBody, Value>) -> Value {
         response.expect_err("the command was refused")
     }
 
-    fn lock_with(on_lock_link: &str) -> PhoneLock {
-        let mut declared: Value = serde_json::from_str(SHIPPED_DEFAULT).expect("shipped default");
-        declared[KEY_ON_LOCK_LINK] = json!(on_lock_link);
-        PhoneLock::new(LockDeclaration::parse(|k| declared.get(k).cloned()))
-    }
-
     fn shipped_lock() -> PhoneLock {
         let shipped: Value = serde_json::from_str(SHIPPED_DEFAULT).expect("shipped default");
         PhoneLock::new(LockDeclaration::parse(|k| shipped.get(k).cloned()))
-    }
-
-    /// Background then foreground past the shipped zero-second interval.
-    fn background_and_return(app: &tauri::App<MockRuntime>) {
-        let at = Moment::now();
-        app.state::<PhoneLock>().on_suspended(at);
-        resumed(app.handle(), at);
     }
 
     /// A mock app over `store` with every link and lock command, frames to the webview landing on
@@ -496,10 +475,9 @@ mod tests {
     }
 
     #[test]
-    fn link_send_while_locked_is_refused_and_never_reaches_the_desktop() {
+    fn a_locked_phone_is_refused_before_any_socket_or_key_and_unlocking_opens_the_link() {
         let store = Arc::new(MemoryStore::default());
-        // `keep`: the link stays open across the lock, so only the gate can stop the frame.
-        let (app, webview, _frames) = link_app(store.clone(), lock_with("keep"));
+        let (_app, webview, _frames) = link_app(store.clone(), shipped_lock());
         let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
         pair(&webview, &desktop);
         block_on(desktop.next_admitted());
@@ -525,13 +503,8 @@ mod tests {
             "a locked link_open read the device key"
         );
 
-        invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
-        invoke(&webview, "link_open", open_body()).expect("link_open after unlock");
-        let mut live = block_on(desktop.next_admitted());
-        assert_eq!(live.mode, Mode::Resume);
-
-        background_and_return(&app);
-        assert!(app.state::<PhoneLock>().is_locked());
+        // The gate is ahead of the session, so a locked send names the lock rather than the
+        // absent link the webview could otherwise read as "just reconnect".
         assert_eq!(
             refusal(invoke(&webview, "link_send", InvokeBody::Raw(paced))),
             locked
@@ -541,55 +514,63 @@ mod tests {
             locked
         );
 
-        // The link stayed open, so the next frame the desktop sees is the first one sent after
-        // unlocking: neither locked one arrived, not even as a queued paced record.
-        invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock again");
+        invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
+        invoke(&webview, "link_open", open_body()).expect("link_open after unlock");
+        let mut live = block_on(desktop.next_admitted());
+        assert_eq!(live.mode, Mode::Resume);
         invoke(
             &webview,
             "link_send",
             InvokeBody::Raw(b"after unlock".to_vec()),
         )
         .expect("link_send after unlock");
+
+        // The first frame the desktop sees is the one sent after unlocking: neither refused frame
+        // arrived, not even as a queued paced record.
         assert_eq!(
             block_on(live.link.next()),
             Some(Inbound::Frame(b"after unlock".to_vec()))
         );
     }
 
+    /// A redial while the previous link is still live: React's cleanup only QUEUES `link_close`,
+    /// so the dial that follows it can reach the native side first. Refusing that dial strands
+    /// the phone on a session nothing can reach.
     #[test]
-    fn locking_closes_the_link_and_unlock_resumes_it() {
+    fn a_redial_supersedes_the_live_link_instead_of_being_refused() {
         let store = Arc::new(MemoryStore::default());
-        let (app, webview, _frames) = link_app(store.clone(), shipped_lock());
+        let (_app, webview, _frames) = link_app(store, shipped_lock());
         let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
         pair(&webview, &desktop);
         block_on(desktop.next_admitted());
         invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
-        invoke(&webview, "link_open", open_body()).expect("link_open");
+        invoke(&webview, "link_open", open_body()).expect("first link_open");
         let mut first = block_on(desktop.next_admitted());
 
-        background_and_return(&app);
+        invoke(&webview, "link_open", open_body()).expect("the redial was refused");
 
+        let mut second = block_on(desktop.next_admitted());
+        assert_eq!(second.mode, Mode::Resume);
         assert_eq!(
             block_on(first.link.next()),
             Some(Inbound::Close {
                 code: PHONE_CLOSE_CODE,
                 reason: String::new()
             }),
-            "locking left the link open"
+            "the superseded link stayed open"
         );
+
+        // The surviving session is the new one: a frame leaves on it, not the one it replaced.
+        invoke(
+            &webview,
+            "link_send",
+            InvokeBody::Raw(b"after the redial".to_vec()),
+        )
+        .expect("link_send");
         assert_eq!(
-            refusal(invoke(
-                &webview,
-                "link_send",
-                InvokeBody::Raw(b"late".to_vec())
-            )),
-            json!(LinkCommandError::Locked.to_string())
+            block_on(second.link.next()),
+            Some(Inbound::Frame(b"after the redial".to_vec()))
         );
-        invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock again");
-        invoke(&webview, "link_open", open_body()).expect("reopen");
-        let second = block_on(desktop.next_admitted());
-        assert_eq!(second.mode, Mode::Resume);
-        assert_eq!(second.phone, first.phone);
     }
 
     const PATH: &str = "/ws";

@@ -30,21 +30,36 @@ export function shellPinnedToVisualViewport(): boolean {
   return document.documentElement.dataset.keyboard !== undefined;
 }
 
-/** Pins `root` to the visual viewport via CSS vars; returns the unsubscribe. */
+/**
+ * Pins `root` to the visual viewport via CSS vars; returns the unsubscribe.
+ * iOS fires resize and scroll together for one keyboard animation, so the
+ * write is coalesced to one per frame and skipped when the box is unchanged:
+ * two writes for one movement race each other through every observer below.
+ */
 export function trackVisualViewport(root: HTMLElement): () => void {
   const vv = window.visualViewport;
   if (!vv) return () => {};
-  const apply = () => {
+  let frame = 0;
+  let last = "";
+  const write = () => {
+    frame = 0;
     const box = viewportBox(window.innerHeight, vv.height, vv.offsetTop);
+    const next = `${box.top}/${box.height}/${box.keyboard}`;
+    if (next === last) return;
+    last = next;
     root.style.setProperty("--vv-top", `${box.top}px`);
     root.style.setProperty("--vv-height", `${box.height}px`);
     root.dataset.keyboard = box.keyboard ? "open" : "closed";
   };
-  apply();
-  vv.addEventListener("resize", apply);
-  vv.addEventListener("scroll", apply);
+  const schedule = () => {
+    if (frame === 0) frame = requestAnimationFrame(write);
+  };
+  write();
+  vv.addEventListener("resize", schedule);
+  vv.addEventListener("scroll", schedule);
   return () => {
-    vv.removeEventListener("resize", apply);
-    vv.removeEventListener("scroll", apply);
+    if (frame !== 0) cancelAnimationFrame(frame);
+    vv.removeEventListener("resize", schedule);
+    vv.removeEventListener("scroll", schedule);
   };
 }

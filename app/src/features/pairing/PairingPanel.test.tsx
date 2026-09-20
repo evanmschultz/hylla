@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  type AutoRevoked,
   type FaultListener,
   type LiveConnection,
   type PairedDevice,
@@ -35,7 +36,10 @@ const IPHONE: PairedDevice = {
   fingerprint: "9999:aaaa:bbbb:cccc:dddd:eeee:ffff:0000",
 };
 
-function on(devices: PairedDevice[] = [IPAD, IPHONE]): PairingView {
+function on(
+  devices: PairedDevice[] = [IPAD, IPHONE],
+  autoRevoked: AutoRevoked[] = [],
+): PairingView {
   return {
     state: "on",
     link: LINK,
@@ -43,6 +47,7 @@ function on(devices: PairedDevice[] = [IPAD, IPHONE]): PairingView {
     expiresAtUnix: 1_900_000_000,
     fingerprint: DESKTOP_FP,
     devices,
+    autoRevoked,
   };
 }
 
@@ -261,6 +266,50 @@ describe("PairingPanel", () => {
       empty: [],
       none: "No phone is paired.",
     });
+  });
+
+  it("names a phone the desktop unpaired by itself, with the code to pair it again", async () => {
+    const gone: AutoRevoked = {
+      label: "ipad",
+      fingerprint: IPAD.fingerprint,
+      failures: 3,
+    };
+    await act(async () => {
+      render(<PairingPanel client={client(on([IPHONE], [gone]))} />);
+    });
+    const notice = screen.getByTestId("pairing-auto-revoked");
+
+    expect({
+      lines: [...notice.querySelectorAll("span")].map((s) => s.textContent),
+      // The code that pairs it again is on screen beside the notice.
+      code: screen.getByTestId("pairing-code").textContent,
+      // The fingerprint is detail, not the first thing read.
+      detail: notice.querySelector("details")?.open ?? null,
+      fingerprint: screen.getByTestId("pairing-auto-revoked-fingerprint")
+        .textContent,
+      // Nothing was silently added to or taken from the paired list.
+      paired: listed().map((d) => d.label),
+      quiet: screen.queryAllByTestId("pairing-auto-revoked").length,
+    }).toEqual({
+      lines: [
+        "Hylla unpaired ipad.",
+        "Something failed 3 times to prove it was that phone.",
+        "Pair it again with the code below.",
+      ],
+      code: LINK,
+      detail: false,
+      fingerprint: IPAD.fingerprint,
+      paired: ["iphone"],
+      quiet: 1,
+    });
+  });
+
+  it("shows no unpaired-by-itself notice when nothing was", async () => {
+    await act(async () => {
+      render(<PairingPanel client={client()} />);
+    });
+
+    expect(screen.queryAllByTestId("pairing-auto-revoked")).toEqual([]);
   });
 
   it("revokes only the chosen device and shows the list the backend returns", async () => {

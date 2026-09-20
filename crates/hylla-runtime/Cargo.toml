@@ -50,8 +50,6 @@ hylla-storage = { path = "../hylla-storage" }
 tokio = { workspace = true }
 # storage reads are streams.
 futures = { workspace = true }
-# the adapter work.db opens on; a declared run's projection names it.
-hylla-storage-libsql = { path = "../hylla-storage-libsql" }
 
 [dev-dependencies]
 # The round-trip lock drives the REAL `RunDir::seed()` (async, tokio::fs) and the REAL

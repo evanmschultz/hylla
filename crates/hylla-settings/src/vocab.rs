@@ -15,7 +15,7 @@ use libsql::{Row, Value};
 
 use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing};
-use crate::{SettingsDb, SettingsError};
+use crate::{SealDriverError, SettingsDb, SettingsError};
 
 /// One declared kanban column.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,8 +136,9 @@ impl SettingsDb {
                 "SELECT name, scope, board_column, uuid FROM workflow_event_names WHERE name = ?1",
                 [Value::Text(name.to_string())],
             )
-            .await?;
-        match rows.next().await? {
+            .await
+            .seal()?;
+        match rows.next().await.seal()? {
             Some(row) => Ok(Some(row_to_event_decl(&row)?)),
             None => Ok(None),
         }
@@ -182,18 +183,18 @@ impl SettingsDb {
 
 fn row_to_event_decl(row: &Row) -> Result<EventNameDecl, SettingsError> {
     Ok(EventNameDecl {
-        name: row.get(0)?,
-        scope: row.get(1)?,
-        board_column: row.get::<Option<String>>(2)?,
-        uuid: row.get(3)?,
+        name: row.get(0).seal()?,
+        scope: row.get(1).seal()?,
+        board_column: row.get::<Option<String>>(2).seal()?,
+        uuid: row.get(3).seal()?,
     })
 }
 
 fn row_to_column_decl(row: &Row) -> Result<BoardColumnDecl, SettingsError> {
     Ok(BoardColumnDecl {
-        name: row.get(0)?,
-        position: row.get(1)?,
-        uuid: row.get(2)?,
+        name: row.get(0).seal()?,
+        position: row.get(1).seal()?,
+        uuid: row.get(2).seal()?,
     })
 }
 

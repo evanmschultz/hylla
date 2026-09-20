@@ -489,7 +489,7 @@ mod tests {
     use crate::modules::remote::auth::OriginAllowList;
     use crate::modules::remote::mock_app_handle;
     use crate::modules::remote::server::{
-        declared_buckets, declared_gate, declared_keystrokes, router, serve, Shared,
+        declared_buckets, declared_keystrokes, router, serve, Admission, Shared,
     };
     use crate::modules::remote::share::SessionLimits;
     use crate::modules::remote::testing::{self, Phone, Served};
@@ -535,6 +535,7 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8"),
                 ("HYLLA_REMOTE_TERMINAL__HANDSHAKES_PER_SOURCE", "64"),
                 ("HYLLA_REMOTE_TERMINAL__HANDSHAKE_WINDOW_SECS", "60"),
+                ("HYLLA_REMOTE_TERMINAL__FAILED_AUTHS_BEFORE_REVOKE", "3"),
                 ("HYLLA_REMOTE_TERMINAL__RECORD_BUCKETS", "64,256,1024,65519"),
                 ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_TICK_MS", "1"),
                 ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MIN_MS", "2"),
@@ -848,7 +849,7 @@ mod tests {
     async fn serve_bare(rpc: Dispatcher) -> Bare {
         let dir = tempfile::tempdir().expect("a temp dir");
         let limits = SessionLimits::declared(&declaration(None)).expect("the session limits");
-        let gate = declared_gate(&declaration(None)).expect("the handshake gate");
+        let admission = Admission::declared(&declaration(None)).expect("the admission bounds");
         let buckets = declared_buckets(&declaration(None)).expect("the record buckets");
         let keystrokes =
             declared_keystrokes(&declaration(None), &buckets).expect("the keystroke pacing");
@@ -856,7 +857,7 @@ mod tests {
             testing::store_in(dir.path()),
             OriginAllowList::new(Vec::new()),
             limits,
-            gate,
+            admission,
             buckets,
             keystrokes,
             Arc::new(rpc),

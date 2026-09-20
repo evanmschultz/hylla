@@ -691,6 +691,9 @@ function bindLeafToSlot(leafId: number, s: Session): void {
     searchQuery: s.searchQuery,
     cols: s.cols,
     rows: s.rows,
+    // The desktop owns a mirrored grid: the phone renders it whole and pans,
+    // it never narrows it to fit.
+    ownsSize: s.remote === null,
     registerOsc: (term) => {
       if (s.blocks) {
         const osc52 = registerOsc52ClipboardHandler(term);
@@ -778,9 +781,9 @@ function snapToDesktopSize(s: Session, term: Terminal): void {
   term.resize(s.cols, s.rows);
 }
 
-// The pool fits every bound grid to its container; desktop output only renders
-// right at the desktop's size, so a remote grid snaps back after each fit.
-// Deferred out of the resize emitter so no later listener sees a stale size.
+// Desktop output only renders right at the desktop's size, so a remote grid is
+// put there on every bind and returned there by whatever resizes it. Deferred
+// out of the resize emitter so no later listener sees a stale size.
 function lockRemoteGrid(leafId: number, s: Session): void {
   releaseGridLock(s);
   const term = getLiveSlotForLeaf(leafId)?.term;

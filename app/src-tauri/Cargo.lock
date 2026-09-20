@@ -3882,7 +3882,6 @@ dependencies = [
  "hylla-model",
  "hylla-settings",
  "hylla-storage",
- "hylla-storage-libsql",
  "hylla-work",
  "hylla-workflow",
  "lagom-config",

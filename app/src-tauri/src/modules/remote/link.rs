@@ -90,7 +90,11 @@ impl SealedSocket {
                     self.saw_bare_close = true;
                     return Incoming::Closed;
                 }
-                Some(Err(_)) | None => return Incoming::Gone,
+                // The link died under us: no close code exists to report.
+                Some(Err(_)) | None => {
+                    log::info!("remote link: the link dropped without a close");
+                    return Incoming::Gone;
+                }
             };
             let opened = self.codec.open(&record);
             self.echo
@@ -129,6 +133,8 @@ impl SealedSocket {
 
     /// The sealed CLOSE, then the bare 1000.
     pub(super) async fn close(mut self, (code, reason): (u16, &str)) {
+        // Every desktop-side close funnels here, so one line covers them all.
+        log::info!("remote link: desktop closed the link: {code} {reason}");
         match self.codec.seal_close(code, reason) {
             // A peer that already hung up has nothing left to be told.
             Ok(record) => {
@@ -146,6 +152,7 @@ impl SealedSocket {
     /// After the phone's close: waits for its bare close if only the sealed
     /// one came, bounded, then flushes the reply so its handshake completes.
     pub(super) async fn finish(mut self) {
+        log::info!("remote link: the phone closed the link");
         if !self.saw_bare_close {
             let drain = async {
                 while let Some(Ok(message)) = self.socket.recv().await {

@@ -27,7 +27,9 @@ mod error;
 mod migrate;
 mod model;
 
-pub use error::AuditError;
+pub use error::{AuditError, BackendError};
+
+use error::SealDriverError;
 pub use migrate::SCHEMA_VERSION;
 pub use model::{
     AdmissionLineage, AdmissionRecord, Contribution, DEFAULT_RETENTION_DAYS, GcReport,
@@ -100,10 +102,11 @@ impl AuditDb {
     pub async fn open(path: impl AsRef<Utf8Path>) -> Result<Self, AuditError> {
         let db = Builder::new_local(path.as_ref().as_std_path())
             .build()
-            .await?;
+            .await
+            .seal()?;
         // Migrate on a throwaway connection; the durable schema is shared by every
         // per-operation connection opened later against the same file.
-        let conn = db.connect()?;
+        let conn = db.connect().seal()?;
         migrate::migrate(&conn).await?;
         Ok(Self {
             db: Arc::new(Db::File(Arc::new(db))),
@@ -118,8 +121,8 @@ impl AuditDb {
     /// # Errors
     /// Driver or migration failures.
     pub async fn open_in_memory() -> Result<Self, AuditError> {
-        let db = Builder::new_local(":memory:").build().await?;
-        let conn = db.connect()?;
+        let db = Builder::new_local(":memory:").build().await.seal()?;
+        let conn = db.connect().seal()?;
         migrate::migrate(&conn).await?;
         Ok(Self {
             db: Arc::new(Db::Memory(conn)),
@@ -137,8 +140,8 @@ impl AuditDb {
         match &*self.db {
             Db::Memory(conn) => Ok(conn.clone()),
             Db::File(db) => {
-                let conn = db.connect()?;
-                conn.busy_timeout(BUSY_TIMEOUT)?;
+                let conn = db.connect().seal()?;
+                conn.busy_timeout(BUSY_TIMEOUT).seal()?;
                 Ok(conn)
             }
         }
@@ -158,7 +161,8 @@ impl AuditDb {
         let conn = self.acquire().await?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
+            .await
+            .seal()?;
         if count_text(
             &tx,
             "SELECT COUNT(*) FROM runs WHERE run_id = ?1",
@@ -190,8 +194,9 @@ impl AuditDb {
                 RUNNING_TRANSCRIPT_XXH64,
             ],
         )
-        .await?;
-        tx.commit().await?;
+        .await
+        .seal()?;
+        tx.commit().await.seal()?;
         Ok(LifecycleRun {
             meta: running_meta(start),
             lifecycle: RunLifecycle::Running,
@@ -213,7 +218,8 @@ impl AuditDb {
         let conn = self.acquire().await?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
+            .await
+            .seal()?;
         let run = run_in_tx(&tx, run_id).await?;
         let Some(run) = run else {
             return Err(AuditError::RunNotFound {
@@ -231,12 +237,14 @@ impl AuditDb {
                 "SELECT MAX(seq) FROM tool_calls WHERE run_id = ?1",
                 [run_id],
             )
-            .await?;
+            .await
+            .seal()?;
         let row = rows
             .next()
-            .await?
+            .await
+            .seal()?
             .ok_or_else(|| AuditError::CorruptRow("MAX(seq) returned no row".into()))?;
-        let max_seq = row.get::<Option<i64>>(0)?;
+        let max_seq = row.get::<Option<i64>>(0).seal()?;
         drop(rows);
         let seq = match max_seq {
             None => 0,
@@ -269,8 +277,9 @@ impl AuditDb {
                 PENDING_RESULT_BYTES,
             ],
         )
-        .await?;
-        tx.commit().await?;
+        .await
+        .seal()?;
+        tx.commit().await.seal()?;
         Ok(LifecycleToolCall {
             record,
             lifecycle: ToolCallLifecycle::Pending,
@@ -294,7 +303,8 @@ impl AuditDb {
         let conn = self.acquire().await?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
+            .await
+            .seal()?;
         let run = run_in_tx(&tx, run_id).await?;
         let Some(run) = run else {
             return Err(AuditError::RunNotFound {
@@ -321,7 +331,8 @@ impl AuditDb {
                     i64::from(finish.is_error),
                 ],
             )
-            .await?;
+            .await
+            .seal()?;
         if changed != 1 {
             if let Some(record) = tool_call_in_tx(&tx, run_id, seq).await? {
                 match classify_tool_call(&record)? {
@@ -346,7 +357,7 @@ impl AuditDb {
         let record = tool_call_in_tx(&tx, run_id, seq)
             .await?
             .ok_or_else(|| AuditError::CorruptRow("updated tool call disappeared".into()))?;
-        tx.commit().await?;
+        tx.commit().await.seal()?;
         Ok(LifecycleToolCall {
             record,
             lifecycle: ToolCallLifecycle::Finished,
@@ -369,7 +380,8 @@ impl AuditDb {
         let conn = self.acquire().await?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
+            .await
+            .seal()?;
         let run = run_in_tx(&tx, run_id).await?;
         let Some(mut run) = run else {
             return Err(AuditError::RunNotFound {
@@ -404,7 +416,8 @@ impl AuditDb {
                     finish.transcript_xxh64.clone(),
                 ],
             )
-            .await?;
+            .await
+            .seal()?;
         if changed != 1 {
             return Err(AuditError::RunNotRunning {
                 run_id: run_id.to_owned(),
@@ -414,7 +427,7 @@ impl AuditDb {
         run.outcome.clone_from(&finish.outcome);
         run.usage_json.clone_from(&finish.usage_json);
         run.transcript_xxh64.clone_from(&finish.transcript_xxh64);
-        tx.commit().await?;
+        tx.commit().await.seal()?;
         Ok(LifecycleRun {
             meta: run,
             lifecycle: RunLifecycle::Finished,
@@ -455,9 +468,10 @@ impl AuditDb {
         let conn = self.acquire().await?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
+            .await
+            .seal()?;
         insert_run_atomic(&tx, run, tool_calls, contributions).await?;
-        tx.commit().await?;
+        tx.commit().await.seal()?;
         Ok(PromoteReport {
             tool_calls_written: tool_calls.len(),
             contributions_written: contributions.len(),
@@ -520,7 +534,8 @@ impl AuditDb {
         let conn = self.acquire().await?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
+            .await
+            .seal()?;
 
         let already = count_text(
             &tx,
@@ -570,7 +585,7 @@ impl AuditDb {
             )
             .await? as usize;
             // Read-only tx: commit (nothing written) releases the lock cleanly.
-            tx.commit().await?;
+            tx.commit().await.seal()?;
             return Ok(PromoteReport {
                 tool_calls_written,
                 contributions_written,
@@ -578,7 +593,7 @@ impl AuditDb {
         }
 
         insert_run_atomic(&tx, run, tool_calls, contributions).await?;
-        tx.commit().await?;
+        tx.commit().await.seal()?;
         Ok(PromoteReport {
             tool_calls_written: tool_calls.len(),
             contributions_written: contributions.len(),
@@ -593,8 +608,9 @@ impl AuditDb {
         let conn = self.acquire().await?;
         let mut rows = conn
             .query(&format!("{RUN_SELECT} WHERE run_id = ?1"), [run_id])
-            .await?;
-        match rows.next().await? {
+            .await
+            .seal()?;
+        match rows.next().await.seal()? {
             Some(row) => Ok(Some(run_from_row(&row)?)),
             None => Ok(None),
         }
@@ -712,7 +728,8 @@ impl AuditDb {
         let conn = self.acquire().await?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
+            .await
+            .seal()?;
 
         let report = match cutoff {
             None => GcReport {
@@ -743,17 +760,20 @@ impl AuditDb {
                     &format!("DELETE FROM tool_calls WHERE {expired}"),
                     [cutoff_ms],
                 )
-                .await?;
+                .await
+                .seal()?;
                 tx.execute(
                     &format!("DELETE FROM contributions WHERE {expired}"),
                     [cutoff_ms],
                 )
-                .await?;
+                .await
+                .seal()?;
                 tx.execute(
                     "DELETE FROM runs WHERE COALESCE(ended_ms, started_ms) < ?1",
                     [cutoff_ms],
                 )
-                .await?;
+                .await
+                .seal()?;
 
                 GcReport {
                     pruned_runs,
@@ -772,8 +792,9 @@ impl AuditDb {
                 report.pruned_calls as i64,
             ],
         )
-        .await?;
-        tx.commit().await?;
+        .await
+        .seal()?;
+        tx.commit().await.seal()?;
         Ok(report)
     }
 
@@ -813,7 +834,8 @@ impl AuditDb {
         let conn = self.acquire().await?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
+            .await
+            .seal()?;
         if count_text(
             &tx,
             "SELECT COUNT(*) FROM workflow_admissions WHERE workflow_run_id = ?1",
@@ -847,8 +869,9 @@ impl AuditDb {
                 admission.snapshot,
             ],
         )
-        .await?;
-        tx.commit().await?;
+        .await
+        .seal()?;
+        tx.commit().await.seal()?;
         Ok(())
     }
 
@@ -875,9 +898,10 @@ impl AuditDb {
                 &format!("{ADMISSION_SELECT} WHERE capability_hash = ?1 ORDER BY workflow_run_id"),
                 [text(capability_hash)],
             )
-            .await?;
+            .await
+            .seal()?;
         let mut found = Vec::new();
-        while let Some(row) = rows.next().await? {
+        while let Some(row) = rows.next().await.seal()? {
             found.push(admission_from_row(&row)?);
         }
         if found.len() > 1 {
@@ -907,8 +931,9 @@ impl AuditDb {
                 &format!("{ADMISSION_SELECT} WHERE workflow_run_id = ?1"),
                 [text(workflow_run_id)],
             )
-            .await?;
-        match rows.next().await? {
+            .await
+            .seal()?;
+        match rows.next().await.seal()? {
             Some(row) => Ok(Some(admission_from_row(&row)?)),
             None => Ok(None),
         }
@@ -933,9 +958,10 @@ impl AuditDb {
                 ),
                 [text(root_workflow_run_id)],
             )
-            .await?;
+            .await
+            .seal()?;
         let mut found = Vec::new();
-        while let Some(row) = rows.next().await? {
+        while let Some(row) = rows.next().await.seal()? {
             found.push(admission_from_row(&row)?);
         }
         Ok(found)
@@ -967,9 +993,10 @@ impl AuditDb {
                 "SELECT * FROM workflow_admissions WHERE workflow_run_id = ?1",
                 [text(workflow_run_id)],
             )
-            .await?;
+            .await
+            .seal()?;
         let mut cells = Vec::new();
-        while let Some(row) = rows.next().await? {
+        while let Some(row) = rows.next().await.seal()? {
             for index in 0..row.column_count() {
                 let column = row
                     .column_name(index)
@@ -977,7 +1004,7 @@ impl AuditDb {
                         AuditError::CorruptRow(format!("admission column {index} has no name"))
                     })?
                     .to_owned();
-                cells.push((column, format!("{:?}", row.get_value(index)?)));
+                cells.push((column, format!("{:?}", row.get_value(index).seal()?)));
             }
         }
         Ok(cells)
@@ -1002,17 +1029,17 @@ const ADMISSION_SELECT: &str = "SELECT workflow_run_id, root_workflow_run_id, \
 /// Decodes one [`ADMISSION_SELECT`] row.
 fn admission_from_row(row: &libsql::Row) -> Result<AdmissionRecord, AuditError> {
     Ok(AdmissionRecord {
-        workflow_run_id: row.get(0)?,
-        root_workflow_run_id: row.get(1)?,
-        parent_workflow_run_id: row.get::<Option<String>>(2)?,
-        parent_agent_run_id: row.get::<Option<String>>(3)?,
-        depth: row.get(4)?,
-        definition_ancestry: row.get(5)?,
-        capability_hash: row.get(6)?,
-        created_ms: row.get(7)?,
-        artifact_id: row.get(8)?,
-        branch: row.get(9)?,
-        snapshot: row.get(10)?,
+        workflow_run_id: row.get(0).seal()?,
+        root_workflow_run_id: row.get(1).seal()?,
+        parent_workflow_run_id: row.get::<Option<String>>(2).seal()?,
+        parent_agent_run_id: row.get::<Option<String>>(3).seal()?,
+        depth: row.get(4).seal()?,
+        definition_ancestry: row.get(5).seal()?,
+        capability_hash: row.get(6).seal()?,
+        created_ms: row.get(7).seal()?,
+        artifact_id: row.get(8).seal()?,
+        branch: row.get(9).seal()?,
+        snapshot: row.get(10).seal()?,
     })
 }
 
@@ -1177,8 +1204,9 @@ fn validate_tool_call_finish(
 async fn run_in_tx(tx: &libsql::Transaction, run_id: &str) -> Result<Option<RunMeta>, AuditError> {
     let mut rows = tx
         .query(&format!("{RUN_SELECT} WHERE run_id = ?1"), [run_id])
-        .await?;
-    match rows.next().await? {
+        .await
+        .seal()?;
+    match rows.next().await.seal()? {
         Some(row) => Ok(Some(run_from_row(&row)?)),
         None => Ok(None),
     }
@@ -1195,8 +1223,9 @@ async fn tool_call_in_tx(
             &format!("{CALL_SELECT} WHERE run_id = ?1 AND seq = ?2"),
             params![run_id, seq],
         )
-        .await?;
-    match rows.next().await? {
+        .await
+        .seal()?;
+    match rows.next().await.seal()? {
         Some(row) => Ok(Some(tool_call_from_row(&row)?)),
         None => Ok(None),
     }
@@ -1213,9 +1242,10 @@ async fn pending_call_count_in_tx(
             &format!("{CALL_SELECT} WHERE run_id = ?1 ORDER BY seq"),
             [run_id],
         )
-        .await?;
+        .await
+        .seal()?;
     let mut pending = 0_u64;
-    while let Some(row) = rows.next().await? {
+    while let Some(row) = rows.next().await.seal()? {
         let record = tool_call_from_row(&row)?;
         if classify_tool_call(&record)? == ToolCallLifecycle::Pending {
             pending = pending
@@ -1280,7 +1310,8 @@ async fn insert_run_atomic(
             opt_text(run.applied_deny_json.clone()),
         ],
     )
-    .await?;
+    .await
+    .seal()?;
 
     for call in tool_calls {
         tx.execute(
@@ -1298,7 +1329,8 @@ async fn insert_run_atomic(
                 i64::from(call.is_error),
             ],
         )
-        .await?;
+        .await
+        .seal()?;
     }
 
     for c in contributions {
@@ -1314,31 +1346,34 @@ async fn insert_run_atomic(
                 c.pct,
             ],
         )
-        .await?;
+        .await
+        .seal()?;
     }
     Ok(())
 }
 
 /// Runs a scalar `COUNT(*)` with a single `i64` `?1` parameter.
 async fn count(tx: &libsql::Transaction, sql: &str, param: i64) -> Result<u64, AuditError> {
-    let mut rows = tx.query(sql, [param]).await?;
+    let mut rows = tx.query(sql, [param]).await.seal()?;
     let row = rows
         .next()
-        .await?
+        .await
+        .seal()?
         .ok_or_else(|| AuditError::CorruptRow("COUNT(*) returned no row".into()))?;
-    let n: i64 = row.get(0)?;
+    let n: i64 = row.get(0).seal()?;
     Ok(n.max(0) as u64)
 }
 
 /// Runs a scalar `COUNT(*)` with a single TEXT `?1` parameter (e.g. a `run_id`
 /// existence / row-count probe).
 async fn count_text(tx: &libsql::Transaction, sql: &str, param: &str) -> Result<u64, AuditError> {
-    let mut rows = tx.query(sql, [param]).await?;
+    let mut rows = tx.query(sql, [param]).await.seal()?;
     let row = rows
         .next()
-        .await?
+        .await
+        .seal()?
         .ok_or_else(|| AuditError::CorruptRow("COUNT(*) returned no row".into()))?;
-    let n: i64 = row.get(0)?;
+    let n: i64 = row.get(0).seal()?;
     Ok(n.max(0) as u64)
 }
 
@@ -1350,12 +1385,13 @@ async fn scalar_text(
     sql: &str,
     param: &str,
 ) -> Result<String, AuditError> {
-    let mut rows = tx.query(sql, [param]).await?;
+    let mut rows = tx.query(sql, [param]).await.seal()?;
     let row = rows
         .next()
-        .await?
+        .await
+        .seal()?
         .ok_or_else(|| AuditError::CorruptRow("scalar TEXT query returned no row".into()))?;
-    Ok(row.get(0)?)
+    row.get(0).seal()
 }
 
 /// Cursor-drained list read honoring SPEC INV-003. `base_sql` MUST end after
@@ -1378,10 +1414,10 @@ where
             let mut all = params;
             all.push(Value::Integer(probe as i64));
             let sql = format!("{base_sql} LIMIT ?{idx}");
-            let mut rows = conn.query(&sql, all).await?;
+            let mut rows = conn.query(&sql, all).await.seal()?;
             let mut items = Vec::with_capacity(n);
             let mut count = 0usize;
-            while let Some(row) = rows.next().await? {
+            while let Some(row) = rows.next().await.seal()? {
                 count += 1;
                 if count <= n {
                     items.push(row_to(&row)?);
@@ -1393,9 +1429,9 @@ where
             })
         }
         None => {
-            let mut rows = conn.query(base_sql, params).await?;
+            let mut rows = conn.query(base_sql, params).await.seal()?;
             let mut items = Vec::new();
-            while let Some(row) = rows.next().await? {
+            while let Some(row) = rows.next().await.seal()? {
                 items.push(row_to(&row)?);
             }
             Ok(Listing {
@@ -1409,32 +1445,32 @@ where
 /// Reconstructs a [`RunMeta`] from a `RUN_SELECT` row.
 fn run_from_row(row: &libsql::Row) -> Result<RunMeta, AuditError> {
     Ok(RunMeta {
-        run_id: row.get(0)?,
-        workflow_id: row.get::<Option<String>>(1)?,
-        agent_id: row.get(2)?,
-        run_kind: row.get(3)?,
-        step_key: row.get::<Option<String>>(4)?,
-        harness: row.get(5)?,
-        model: row.get(6)?,
-        started_ms: row.get(7)?,
-        ended_ms: row.get::<Option<i64>>(8)?,
-        outcome: row.get(9)?,
-        usage_json: row.get(10)?,
-        transcript_xxh64: row.get(11)?,
-        applied_deny_json: row.get::<Option<String>>(12)?,
+        run_id: row.get(0).seal()?,
+        workflow_id: row.get::<Option<String>>(1).seal()?,
+        agent_id: row.get(2).seal()?,
+        run_kind: row.get(3).seal()?,
+        step_key: row.get::<Option<String>>(4).seal()?,
+        harness: row.get(5).seal()?,
+        model: row.get(6).seal()?,
+        started_ms: row.get(7).seal()?,
+        ended_ms: row.get::<Option<i64>>(8).seal()?,
+        outcome: row.get(9).seal()?,
+        usage_json: row.get(10).seal()?,
+        transcript_xxh64: row.get(11).seal()?,
+        applied_deny_json: row.get::<Option<String>>(12).seal()?,
     })
 }
 
 /// Reconstructs a [`ToolCallRecord`] from a `CALL_SELECT` row.
 fn tool_call_from_row(row: &libsql::Row) -> Result<ToolCallRecord, AuditError> {
     Ok(ToolCallRecord {
-        seq: row.get(0)?,
-        ts_ms: row.get(1)?,
-        tool_name: row.get(2)?,
-        args_json: row.get(3)?,
-        result_digest: row.get(4)?,
-        result_bytes: row.get(5)?,
-        is_error: row.get::<i64>(6)? != 0,
+        seq: row.get(0).seal()?,
+        ts_ms: row.get(1).seal()?,
+        tool_name: row.get(2).seal()?,
+        args_json: row.get(3).seal()?,
+        result_digest: row.get(4).seal()?,
+        result_bytes: row.get(5).seal()?,
+        is_error: row.get::<i64>(6).seal()? != 0,
     })
 }
 

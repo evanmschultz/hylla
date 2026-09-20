@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::retry::{execute_with_lock_retry, query_first_row_with_lock_retry};
 use crate::seed::{SeedRow, seed_set};
 use crate::util;
-use crate::{SettingsDb, SettingsError};
+use crate::{SealDriverError, SettingsDb, SettingsError};
 
 /// The `settings` key holding [`EnrichmentClaimPolicy`].
 pub const ENRICHMENT_CLAIM_POLICY_KEY: &str = "enrichment.claim_policy";
@@ -159,7 +159,7 @@ impl SettingsDb {
         )
         .await?;
         row.map(|row| {
-            let raw: String = row.get(0)?;
+            let raw: String = row.get(0).seal()?;
             serde_json::from_str(&raw).map_err(|e| {
                 SettingsError::CorruptRow(format!("settings `{ENRICHMENT_CLAIM_POLICY_KEY}`: {e}"))
             })
@@ -257,11 +257,11 @@ impl SettingsDb {
         .await?;
         match row {
             Some(row) => Ok(Some(EnrichmentClaim {
-                node_id: row.get(0)?,
-                caller: row.get(1)?,
-                claim_id: row.get(2)?,
-                claimed_at_ms: row.get(3)?,
-                expires_at_ms: row.get(4)?,
+                node_id: row.get(0).seal()?,
+                caller: row.get(1).seal()?,
+                claim_id: row.get(2).seal()?,
+                claimed_at_ms: row.get(3).seal()?,
+                expires_at_ms: row.get(4).seal()?,
             })),
             None => Ok(None),
         }
@@ -310,7 +310,7 @@ impl SettingsDb {
         )
         .await?
         .ok_or_else(|| SettingsError::CorruptRow("randomblob answered no row".to_owned()))?;
-        Ok(row.get(0)?)
+        row.get(0).seal()
     }
 }
 

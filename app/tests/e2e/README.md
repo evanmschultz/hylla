@@ -37,6 +37,29 @@ and the live-update leg. That leg re-runs the same two steps mid-test, in the de
 project only: `kanban_demo`'s event ids carry no entropy, so two seeders on one
 `settings.db` in the same millisecond collide.
 
+## The accessibility scan, and why it carries its own control
+
+`a11y.spec.ts` runs axe over `/graph.html` at all three breakpoints, pinned to the seeded
+fixture scope.
+
+It ships with a **firing control**: a second test strips one real button's accessible name,
+watches the same assertion go red naming `button-name`, restores it, and watches it go green.
+A scanner nobody has watched fail might be checking nothing.
+
+What axe can and cannot see:
+
+- **Sees** — contrast, missing names and roles, broken markup. Roughly a quarter of WCAG.
+- **Cannot see** — whether a name is meaningful, whether a flow completes by keyboard,
+  anything inside the Cosmos canvas (one opaque node), or any dyslexia metric:
+  line length, line height, font weight, progressive disclosure.
+
+A green run means "no broken markup". It is never acceptance for a surface (RULE ZERO §3).
+
+One violation is known and annotated `test.fail` at tablet and desktop: the artifact row's
+muted text reads 4.13:1 over its own active background, against a 4.5:1 floor. The row is not
+laid out at 375px, so mobile is genuinely clean. Fixing the token turns the run **red for
+passing** — delete the annotation then.
+
 ## A failure leaves a trace, and the next run does not eat it
 
 Every run gets its own `test-results/run-<timestamp>/`, and a test that FAILS leaves

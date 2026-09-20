@@ -13,7 +13,6 @@ use hylla_config::{Cascade, ConfigError, DataDirs};
 use hylla_runtime::run::{DeclaredRunError, DeclaredRunHost, resume_as_developer};
 use hylla_settings::{GateStatus, SettingsDb, SettingsError};
 use hylla_storage::StorageError;
-use hylla_storage_libsql::LibsqlStorage;
 use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 use hylla_workflow::RunStatus;
 
@@ -90,7 +89,7 @@ pub enum CardAnswerError {
 pub struct CardAnswerRunner {
     host: DeclaredRunHost,
     settings: SettingsDb,
-    work: WorkGraph<LibsqlStorage>,
+    work: WorkGraph,
     developer: Author,
     /// Why every resume would fail on a declaration, `None` when none would. Resolved at open
     /// because a cascade's layers are fixed when it is built, so the answer-time value is the same;

@@ -8,8 +8,8 @@
 
 use libsql::Value;
 
-use crate::SettingsError;
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
+use crate::{SealDriverError, SettingsError};
 
 /// One shipped row: its stable key within the set, and the insert's bound
 /// parameters.
@@ -40,12 +40,13 @@ pub(crate) async fn seed_set(
                 "SELECT 1 FROM shipped_seed_rows WHERE seed_set = ?1 AND seed_key = ?2",
                 [Value::Text(set.to_string()), Value::Text(row.key.clone())],
             )
-            .await?;
-        if seen.next().await?.is_some() {
+            .await
+            .seal()?;
+        if seen.next().await.seal()?.is_some() {
             continue;
         }
         drop(seen);
-        let affected = tx.execute(insert_sql, row.params).await?;
+        let affected = tx.execute(insert_sql, row.params).await.seal()?;
         inserted += usize::try_from(affected).unwrap_or(0);
         tx.execute(
             "INSERT INTO shipped_seed_rows (seed_set, seed_key, seeded_at) VALUES (?1, ?2, ?3)",
@@ -55,7 +56,8 @@ pub(crate) async fn seed_set(
                 Value::Text(now.to_string()),
             ],
         )
-        .await?;
+        .await
+        .seal()?;
     }
     commit_migration_tx(tx).await?;
     Ok(inserted)

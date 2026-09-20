@@ -128,7 +128,7 @@ pub struct HyllaState {
     /// real value is correct. Mirrors the devserver's `harness_ts_donor`.
     harness_ts_donor: HarnessProfile,
     /// The work graph at the resolved `work.db`; the kanban board reads it.
-    work: WorkGraph<LibsqlStorage>,
+    work: WorkGraph,
     /// The desktop hosts the runner: a developer's answer on a card resumes the run waiting on
     /// it here.
     card_answer: CardAnswerRunner,
@@ -147,7 +147,7 @@ impl HyllaState {
     }
 
     /// Borrows the work graph the kanban board is read from.
-    pub(crate) fn work(&self) -> &WorkGraph<LibsqlStorage> {
+    pub(crate) fn work(&self) -> &WorkGraph {
         &self.work
     }
 
@@ -744,9 +744,11 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Libsq
             api,
             settings,
             harness_ts_donor,
-            work: WorkGraph::from_storage(LibsqlStorage::open_in_memory().await.expect("work"))
-                .await
-                .expect("work schema"),
+            work: WorkGraph::from_storage(Arc::new(
+                LibsqlStorage::open_in_memory().await.expect("work"),
+            ))
+            .await
+            .expect("work schema"),
             card_answer,
             answers,
         },

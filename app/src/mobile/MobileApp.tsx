@@ -136,9 +136,10 @@ function gateOf(state: LockState): Gate {
 }
 
 /**
- * A paired phone behind its lock. The terminal mounts on the first unlock and
- * stays mounted, hidden, across later locks, so an unlock returns to the same
- * tabs. Any lock-state failure reads as locked.
+ * A paired phone behind its lock. The lock stands in front of the first unlock
+ * of a launch and nothing after it: leaving the app is ordinary use, and the
+ * phone's own screen lock is what guards it while away. Any lock-state failure
+ * reads as locked.
  */
 function PairedPhone({
   desktop,
@@ -153,39 +154,29 @@ function PairedPhone({
   );
   const [shown, setShown] = React.useState(false);
   const live = React.useRef(true);
-  // The system prompt can background the webview; the unlock's own answer decides then.
-  const unlocking = React.useRef(false);
-
-  const check = React.useCallback(async () => {
-    try {
-      const state = await lockCommand("phone_lock_state");
-      if (live.current && !unlocking.current) setGate(gateOf(state));
-    } catch (e) {
-      if (live.current && !unlocking.current) {
-        setGate({ kind: "locked", error: message(e), busy: false });
-      }
-    }
-  }, []);
 
   React.useEffect(() => {
     live.current = true;
-    void check();
-    // The native lock decides on resume; the cover stays until its answer is in.
-    const onVisibility = () => {
-      if (document.visibilityState === "hidden") {
-        setCovered(true);
-        return;
-      }
-      void check().then(() => {
-        if (live.current) setCovered(false);
-      });
-    };
+    lockCommand("phone_lock_state").then(
+      (state) => {
+        if (live.current) setGate(gateOf(state));
+      },
+      (e: unknown) => {
+        if (live.current) {
+          setGate({ kind: "locked", error: message(e), busy: false });
+        }
+      },
+    );
+    // The app switcher's snapshot is all this guards: cover on the way out,
+    // uncover on the way back. Nothing about the lock changes in between.
+    const onVisibility = () =>
+      setCovered(document.visibilityState === "hidden");
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       live.current = false;
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [check]);
+  }, []);
 
   const open = gate.kind === "open";
   React.useEffect(() => {
@@ -194,7 +185,6 @@ function PairedPhone({
 
   async function unlock(): Promise<void> {
     setGate({ kind: "locked", error: null, busy: true });
-    unlocking.current = true;
     try {
       const state = await lockCommand("phone_unlock");
       if (live.current) setGate(gateOf(state));
@@ -202,8 +192,6 @@ function PairedPhone({
       if (live.current) {
         setGate({ kind: "locked", error: message(e), busy: false });
       }
-    } finally {
-      unlocking.current = false;
     }
   }
 

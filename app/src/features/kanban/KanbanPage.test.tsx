@@ -99,3 +99,36 @@ describe("KanbanPage card detail", () => {
     );
   });
 });
+
+describe("KanbanPage unknown run status", () => {
+  it("says the status is unknown instead of showing the run as in-flight", async () => {
+    const client = {
+      kanbanBoard: vi.fn(async () => board(false)),
+      kanbanCardAnswer: vi.fn(),
+      workflowEvents: vi.fn(async () => ({
+        items: [
+          {
+            id: "01",
+            ts_ms: 1,
+            scope: "run",
+            run_id: "r1",
+            workflow: "wf",
+            step_key: null,
+            name: "someones_own_event",
+            payload: {},
+            caused_by: null,
+          },
+        ],
+        truncated: false,
+      })),
+    } as unknown as HyllaClient;
+
+    render(<KanbanPage client={client} />);
+    const note = await screen.findByTestId("kanban-status-unknown");
+    expect(note.textContent).toBe(
+      "Status unknown.This run used an event name Hylla does not know.",
+    );
+    const badge = document.querySelector('[data-run-status="unknown"]');
+    expect(badge?.textContent).toBe("unknown");
+  });
+});

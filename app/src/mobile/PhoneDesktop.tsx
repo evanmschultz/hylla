@@ -19,10 +19,7 @@ type Props = {
   desktop: { host: string; fingerprint: string };
   onForget?: () => void;
   dialOptions?: DialOptions;
-  /**
-   * The phone is locked: no dial starts, since the native gate would refuse it.
-   * A link already open is left to the native lock's declared `on_lock_link`.
-   */
+  /** The phone is locked: no dial starts, since the native gate would refuse it. */
   locked?: boolean;
 };
 
@@ -58,7 +55,8 @@ class AppCrash extends React.Component<
  * The phone's boot after pairing: every desktop command rides the paired link,
  * and the desktop's own App is what renders. It mounts once, on the first live
  * link, and stays mounted across drops so a reconnect keeps the phone's tabs.
- * Reconnecting is the user's act or the return to foreground, never a timer.
+ * Open means connected: the return to the foreground dials by itself, and the
+ * Reconnect button is only for a dial that failed with the app already in front.
  */
 export function PhoneDesktop({
   desktop,
@@ -158,17 +156,35 @@ export function PhoneDesktop({
       : []),
   ];
 
-  const lost = state.kind === "lost";
+  // Opening the app is the whole request to be connected.
+  const away = React.useRef(false);
   React.useEffect(() => {
-    if (!lost) return;
-    const onVisible = () => {
-      if (document.visibilityState === "visible" && !lockedRef.current) {
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        away.current = true;
+        return;
+      }
+      if (state.kind !== "live" && !paused && !locked) {
+        away.current = false;
         reconnect();
       }
     };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [lost, reconnect]);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [state.kind, paused, locked, reconnect]);
+
+  // iOS freezes the process, so a link lost while suspended is reported only
+  // once the app is back in front. The return is still what asks for it back,
+  // and clearing the flag stops a desktop that is simply off from spinning.
+  React.useEffect(() => {
+    if (state.kind === "live") {
+      away.current = false;
+      return;
+    }
+    if (state.kind !== "lost" || !away.current) return;
+    away.current = false;
+    reconnect();
+  }, [state.kind, reconnect]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">

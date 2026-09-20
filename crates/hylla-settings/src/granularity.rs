@@ -18,7 +18,7 @@ use time::OffsetDateTime;
 
 use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing, list_drained};
-use crate::{ProfileName, SettingsDb, SettingsError};
+use crate::{ProfileName, SealDriverError, SettingsDb, SettingsError};
 
 /// Why a granularity lookup failed.
 ///
@@ -127,8 +127,8 @@ impl SettingsDb {
                 ],
             )
             .await
-            .map_err(SettingsError::from)?;
-        match rows.next().await.map_err(SettingsError::from)? {
+            .seal()?;
+        match rows.next().await.seal()? {
             Some(row) => Ok(row_to_granularity(&row)?),
             None => Err(GranularityError::NotFound {
                 prompt_group: group.clone(),
@@ -169,10 +169,10 @@ impl SettingsDb {
 /// The granularity itself is passed through untouched — it has no shape to
 /// validate against, by design.
 fn row_to_granularity(row: &Row) -> Result<NodeTypeGranularity, SettingsError> {
-    let prompt_group: String = row.get(0)?;
-    let node_type: String = row.get(1)?;
-    let granularity: String = row.get(2)?;
-    let updated_at: String = row.get(3)?;
+    let prompt_group: String = row.get(0).seal()?;
+    let node_type: String = row.get(1).seal()?;
+    let granularity: String = row.get(2).seal()?;
+    let updated_at: String = row.get(3).seal()?;
     Ok(NodeTypeGranularity {
         prompt_group: ProfileName::parse(&prompt_group).map_err(|_| {
             SettingsError::CorruptRow(format!(

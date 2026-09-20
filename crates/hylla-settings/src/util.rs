@@ -6,8 +6,8 @@ use libsql::{Connection, Value};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::SettingsError;
 use crate::retry::query_cursor_with_lock_retry;
+use crate::{SealDriverError, SettingsError};
 
 /// Current UTC time formatted RFC 3339 — the on-disk form of every
 /// `updated_at`/`created_at` column. UTC-only keeps the text total-orderable.
@@ -125,7 +125,7 @@ where
                 if count <= n {
                     items.push(row_to(&row)?);
                 }
-                next = rows.next().await?;
+                next = rows.next().await.seal()?;
             }
             Ok(Listing {
                 items,
@@ -140,7 +140,7 @@ where
             let mut next = first;
             while let Some(row) = next {
                 items.push(row_to(&row)?);
-                next = rows.next().await?;
+                next = rows.next().await.seal()?;
             }
             Ok(Listing {
                 items,

@@ -11,7 +11,15 @@ import { Graph } from "@cosmos.gl/graph";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SearchPane } from "./SearchPane";
 import { useGraphStore } from "./store";
-import { type CosmosInput, toCosmos, visiblePointIndex } from "./toCosmos";
+import {
+  type CosmosInput,
+  type LabelSite,
+  OTHER_KIND_COLOR,
+  pickLabelSites,
+  SPACE_SIZE,
+  toCosmos,
+  visiblePointIndex,
+} from "./toCosmos";
 import type { HyllaGraph } from "./toGraphology";
 import {
   type FoldControls,
@@ -19,9 +27,23 @@ import {
   selectedFoldLabel,
 } from "./useFold";
 
-const SETTLE_BUDGET_MS = 4000;
+/** Hard ceiling on one layout run. cosmos.gl cools down on its own and fires
+ * `onSimulationEnd`; this only bounds a graph whose forces never settle, so the
+ * window can never be held by the layout. */
+const SETTLE_BUDGET_MS = 6000;
+/** Padding fraction for the fit that follows a layout run. */
+const FIT_PADDING = 0.12;
+/** INSTANT, not eased: the fit moves the camera, so an animation still running
+ * when the view is announced ready leaves every screen coordinate stale for as
+ * long as it lasts. */
+const FIT_DURATION_MS = 0;
 const FOCUS_DURATION_MS = 500;
 const FOCUS_SCALE = 3;
+/** Pins the layout so the same corpus lays out the same way twice. */
+const LAYOUT_SEED = "hylla-graph";
+/** Keeps settled points off each other; the radius derives from point size. */
+const COLLISION_STRENGTH = 0.7;
+const COLLISION_PADDING = 1;
 /** Keeps a mobile single-click from opening the full-screen detail panel before
  * a browser-recognized second click can reach the canvas and fold the node. */
 const CLICK_DISCRIMINATION_MS = 500;
@@ -181,6 +203,51 @@ export function applySelectionFocus(
   return focusedPointIndex === undefined ? null : selection;
 }
 
+/** Legend rows shown inline. Matches the palette's separable-colour count, so
+ * every named row has its own colour and the remainder shares one grey the
+ * "N more kinds" row carries — no colour on the canvas is off the key. */
+const LEGEND_ROWS = 6;
+/** Clearance between a label and the point it names. */
+const LABEL_OFFSET_PX = 6;
+/** Off-canvas slack, so a label is not cut the instant its point leaves. */
+const LABEL_VIEWPORT_MARGIN_PX = 40;
+
+/** One name drawn over the canvas. */
+interface PlacedLabel {
+  readonly index: number;
+  readonly text: string;
+  readonly x: number;
+  readonly y: number;
+  readonly pinned: boolean;
+}
+
+/**
+ * The canvas's own resolved background as cosmos.gl RGBA.
+ *
+ * WHY the 2D context: the theme declares `--background` in oklch and the renderer
+ * needs 0–1 channels; the browser's own colour parser is the one thing guaranteed
+ * to agree with what the rest of the window paints.
+ */
+export function resolveCanvasBackground(
+  cssColor: string,
+): [number, number, number, number] | null {
+  const context = document.createElement("canvas").getContext("2d", {
+    willReadFrequently: true,
+  });
+  if (context === null || cssColor.trim() === "") return null;
+  context.fillStyle = "#000000";
+  context.fillStyle = cssColor;
+  context.fillRect(0, 0, 1, 1);
+  const [r, g, b, a] = context.getImageData(0, 0, 1, 1).data;
+  return [r / 255, g / 255, b / 255, a / 255];
+}
+
+/** `code.function_item` → `function item`: the qualifier is noise in a key a
+ * reader scans, and the full kind is on the node detail panel. */
+function shortKind(kind: string): string {
+  return kind.replace(/^[^.]+\./, "").replace(/_/g, " ");
+}
+
 /** Copies one renderer RGBA tuple into the data-only DEV probe. */
 function colorAt(colors: Float32Array, index: number): Rgba | null {
   const offset = index * 4;
@@ -213,7 +280,17 @@ export function GraphCanvas({
     y: number;
     lastClickAt: number;
   } | null>(null);
-  const refineTimerRef = useRef<number | null>(null);
+  const settleTimerRef = useRef<number | null>(null);
+  const labelLoopRef = useRef<number | null>(null);
+  /** True only once a layout run has finished and the view has been refitted.
+   * Points MOVE until then, so a pick taken earlier lands on whatever drifted
+   * under the cursor — which is exactly what a user experiences too. */
+  const settledRef = useRef(false);
+  const pendingReadyRef = useRef<(() => void) | null>(null);
+  // The renderer effect must not re-run when these identities change, so it
+  // reaches them through refs rather than through its dependency array.
+  const settleLayoutRef = useRef<(() => void) | null>(null);
+  const runLayoutRef = useRef<(() => void) | null>(null);
   const readyRaf1Ref = useRef<number | null>(null);
   const readyRaf2Ref = useRef<number | null>(null);
   const probeRaf1Ref = useRef<number | null>(null);
@@ -231,7 +308,167 @@ export function GraphCanvas({
   inputRef.current = input;
 
   const [readyGeneration, setReadyGeneration] = useState(0);
-  const [refining, setRefining] = useState(false);
+  const [layingOut, setLayingOut] = useState(true);
+  const [labels, setLabels] = useState<readonly PlacedLabel[]>([]);
+  const legendShown = input.legend.slice(0, LEGEND_ROWS);
+  const legendRest = input.legend.length - legendShown.length;
+  const legendRestCount = input.legend
+    .slice(LEGEND_ROWS)
+    .reduce((sum, entry) => sum + entry.count, 0);
+
+  /**
+   * Re-places the name overlay from wherever the points currently sit.
+   *
+   * Called when the picture changes — camera, layout tick, selection, hover —
+   * never on a timer: a graph at rest costs nothing.
+   */
+  const paintLabels = useCallback(() => {
+    const cosmos = cosmosRef.current;
+    const currentInput = inputRef.current;
+    const host = hostRef.current;
+    if (
+      !cosmos?.isReady ||
+      !projectionReadyRef.current ||
+      currentInput === null ||
+      host === null
+    ) {
+      setLabels([]);
+      return;
+    }
+    const bounds = host.getBoundingClientRect();
+    const positions = cosmos.getPointPositions();
+    const selectedIndex = visiblePointIndex(
+      currentInput,
+      useGraphStore.getState().selection,
+    );
+    const hoveredIndex = visiblePointIndex(currentInput, hoveredRef.current);
+    const sites: LabelSite[] = [];
+    for (let index = 0; index < currentInput.total; index += 1) {
+      if (!(currentInput.pointSizes[index] > 0)) continue;
+      const spaceX = positions[index * 2];
+      const spaceY = positions[index * 2 + 1];
+      if (!Number.isFinite(spaceX) || !Number.isFinite(spaceY)) continue;
+      const [x, y] = cosmos.spaceToScreenPosition([spaceX, spaceY]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      if (
+        x < -LABEL_VIEWPORT_MARGIN_PX ||
+        y < -LABEL_VIEWPORT_MARGIN_PX ||
+        x > bounds.width + LABEL_VIEWPORT_MARGIN_PX ||
+        y > bounds.height + LABEL_VIEWPORT_MARGIN_PX
+      )
+        continue;
+      sites.push({
+        index,
+        degree: currentInput.pointDegrees[index],
+        text: currentInput.pointLabels[index] ?? "",
+        x,
+        y,
+        pinned: index === selectedIndex || index === hoveredIndex,
+      });
+    }
+    setLabels(
+      pickLabelSites(sites).map((site) => {
+        const radius = cosmos.spaceToScreenRadius(
+          (cosmos.getPointRadiusByIndex(site.index) ?? 0) / 2,
+        );
+        return {
+          index: site.index,
+          text: site.text,
+          x: site.x,
+          y:
+            site.y -
+            (Number.isFinite(radius) ? radius : 0) -
+            LABEL_OFFSET_PX,
+          pinned: site.pinned,
+        };
+      }),
+    );
+  }, []);
+  const paintLabelsRef = useRef(paintLabels);
+  paintLabelsRef.current = paintLabels;
+
+  /**
+   * Ends a layout run: freeze the forces, then frame what they produced. The
+   * fit is not cosmetic — the simulation moves points far outside the seed
+   * bounds the camera was fitted to, so without it a settled graph is off
+   * screen.
+   */
+  const settleLayout = useCallback(() => {
+    if (settleTimerRef.current !== null) {
+      window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
+    if (labelLoopRef.current !== null) {
+      window.cancelAnimationFrame(labelLoopRef.current);
+      labelLoopRef.current = null;
+    }
+    const cosmos = cosmosRef.current;
+    setLayingOut(false);
+    try {
+      if (cosmos?.isReady) {
+        cosmos.stop();
+        cosmos.setConfigPartial({ enableSimulation: false });
+        cosmos.fitView(FIT_DURATION_MS, FIT_PADDING);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      useGraphStore
+        .getState()
+        .setError(`Failed to settle graph layout: ${message}`);
+    } finally {
+      // Announced here, not at first paint: a consumer told "ready" over a
+      // still-moving graph asks the user to click a target that is moving.
+      settledRef.current = true;
+      paintLabelsRef.current();
+      const announce = pendingReadyRef.current;
+      pendingReadyRef.current = null;
+      announce?.();
+    }
+  }, []);
+  settleLayoutRef.current = settleLayout;
+
+  /** Reheats the force layout from wherever the points currently sit. */
+  const runLayout = useCallback(() => {
+    const cosmos = cosmosRef.current;
+    // Settle rather than return: readiness is announced FROM the settle, so a
+    // silent return here would leave the consumer waiting forever.
+    if (!cosmos?.isReady || !projectionReadyRef.current) {
+      settleLayout();
+      return;
+    }
+    setLayingOut(true);
+    settledRef.current = false;
+    if (settleTimerRef.current !== null) {
+      window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
+    try {
+      cosmos.setConfigPartial({ enableSimulation: true });
+      // setPointPositions leaves the simulation paused by design; without this
+      // start() reheats an engine that never ticks.
+      cosmos.unpause();
+      cosmos.start();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      useGraphStore
+        .getState()
+        .setError(`Failed to start graph layout: ${message}`);
+      settleLayout();
+      return;
+    }
+    // Names have to move with the points they name, so the overlay follows the
+    // simulation frame by frame — and only while it runs.
+    const followLayout = (): void => {
+      paintLabelsRef.current();
+      labelLoopRef.current = window.requestAnimationFrame(followLayout);
+    };
+    if (labelLoopRef.current === null) followLayout();
+    settleTimerRef.current = window.setTimeout(() => {
+      settleTimerRef.current = null;
+      settleLayout();
+    }, SETTLE_BUDGET_MS);
+  }, [settleLayout]);
+  runLayoutRef.current = runLayout;
 
   const cancelCameraProbeFrames = useCallback(() => {
     if (probeRaf1Ref.current !== null) {
@@ -253,10 +490,28 @@ export function GraphCanvas({
     initiallyLoadedInputRef.current = null;
     focusedNodeRef.current = null;
     let cosmos: Graph;
+    // The canvas is the largest surface in the window; a renderer default that
+    // ignores the theme puts a black rectangle inside a light shell.
+    const background = resolveCanvasBackground(
+      window.getComputedStyle(host).backgroundColor,
+    );
     try {
       cosmos = new Graph(host, {
-        enableSimulation: false,
+        ...(background === null ? {} : { backgroundColor: background }),
+        // The force layout IS the picture: a seed scatter shows insertion
+        // order, not topology. It runs at mount and stops itself.
+        enableSimulation: true,
         enableSimulationDuringZoom: false,
+        spaceSize: SPACE_SIZE,
+        randomSeed: LAYOUT_SEED,
+        // Points that settle on top of each other are both unreadable and
+        // unpickable — a click resolves to whichever of the stack the picker
+        // reached first. Collision buys legibility and pick determinism at once.
+        simulationCollision: COLLISION_STRENGTH,
+        simulationCollisionPadding: COLLISION_PADDING,
+        // Seeds are already space-scaled; a rescale would undo the centring
+        // the simulation needs to keep the graph on camera.
+        rescalePositions: false,
         transitionDuration: 0,
         fitViewOnInit: true,
         fitViewDelay: 0,
@@ -264,6 +519,9 @@ export function GraphCanvas({
         enableZoom: true,
         enableDrag: false,
         renderHoveredPointRing: true,
+        onSimulationEnd: () => {
+          settleLayoutRef.current?.();
+        },
         onPointClick: (index, _position, event) => {
           const id = inputRef.current?.indexToId[index];
           if (id === undefined) return;
@@ -311,9 +569,11 @@ export function GraphCanvas({
         onPointMouseOver: (index) => {
           const id = inputRef.current?.indexToId[index] ?? null;
           hoveredRef.current = id;
+          paintLabelsRef.current();
         },
         onPointMouseOut: () => {
           hoveredRef.current = null;
+          paintLabelsRef.current();
         },
         onZoomStart: (_event, userDriven) => {
           const probe = probeRef.current;
@@ -329,6 +589,9 @@ export function GraphCanvas({
             y: event.transform.y,
             k: event.transform.k,
           };
+          // A moved camera moves every label; the pick is zoom-dependent BY
+          // DESIGN, so the set itself is re-chosen, not merely translated.
+          if (labelLoopRef.current === null) paintLabelsRef.current();
           const probe = probeRef.current;
           if (probe && userDriven) {
             probe.userDriven = true;
@@ -443,7 +706,9 @@ export function GraphCanvas({
             if (!active) return;
             projectionReadyRef.current = true;
             setReadyGeneration((generation) => generation + 1);
-            onReady();
+            pendingReadyRef.current = onReady;
+            // The resting state is a laid-out graph, never the seed scatter.
+            runLayoutRef.current?.();
           });
         });
       } catch (error) {
@@ -458,6 +723,8 @@ export function GraphCanvas({
     return () => {
       active = false;
       projectionReadyRef.current = false;
+      settledRef.current = false;
+      pendingReadyRef.current = null;
       initiallyLoadedInputRef.current = null;
       focusedNodeRef.current = null;
       cancelCameraProbeFrames();
@@ -474,10 +741,15 @@ export function GraphCanvas({
       });
       window.removeEventListener("mousemove", releasePick, { capture: true });
       pointPickRef.current = null;
-      if (refineTimerRef.current !== null) {
-        window.clearTimeout(refineTimerRef.current);
-        refineTimerRef.current = null;
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = null;
       }
+      if (labelLoopRef.current !== null) {
+        window.cancelAnimationFrame(labelLoopRef.current);
+        labelLoopRef.current = null;
+      }
+      setLabels([]);
       if (readyRaf1Ref.current !== null) {
         window.cancelAnimationFrame(readyRaf1Ref.current);
         readyRaf1Ref.current = null;
@@ -521,6 +793,33 @@ export function GraphCanvas({
     updateProjection(cosmos, input);
   }, [input, readyGeneration]);
 
+  // The canvas colour is READ from the theme, so a theme changed under a live
+  // renderer has to be re-read: constructor-only leaves a light rectangle
+  // inside a dark window, which is the inversion this follows the theme to
+  // avoid. `style` as well as `class` — a preset swap rewrites the variables
+  // on the root without touching light/dark.
+  useEffect(() => {
+    const host = hostRef.current;
+    if (host === null || readyGeneration === 0) return;
+    const syncBackground = (): void => {
+      const cosmos = cosmosRef.current;
+      if (!cosmos?.isReady) return;
+      const background = resolveCanvasBackground(
+        window.getComputedStyle(host).backgroundColor,
+      );
+      if (background === null) return;
+      cosmos.setConfigPartial({ backgroundColor: background });
+      cosmos.render(undefined, 0);
+    };
+    const observer = new MutationObserver(syncBackground);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "style"],
+    });
+    syncBackground();
+    return () => observer.disconnect();
+  }, [readyGeneration]);
+
   // Selection is a Cosmos config concern, independent from fold data uploads.
   useEffect(() => {
     // A search hit, edge-row navigation, or other external selection wins over
@@ -538,7 +837,8 @@ export function GraphCanvas({
     )
       return;
     focusedNodeRef.current = applySelectionFocus(cosmos, input, selection);
-  }, [input, readyGeneration, selection]);
+    paintLabels();
+  }, [input, paintLabels, readyGeneration, selection]);
 
   const focusNode = useCallback((id: string): boolean => {
     const cosmos = cosmosRef.current;
@@ -557,66 +857,12 @@ export function GraphCanvas({
     return true;
   }, []);
 
-  const refine = useCallback(() => {
-    const cosmos = cosmosRef.current;
-    if (!cosmos?.isReady || !projectionReadyRef.current || refining) return;
-    setRefining(true);
-    try {
-      cosmos.setConfigPartial({ enableSimulation: true });
-      cosmos.start();
-    } catch (error) {
-      setRefining(false);
-      const message = error instanceof Error ? error.message : String(error);
-      try {
-        cosmos.setConfigPartial({ enableSimulation: false });
-      } catch (cleanupError) {
-        const cleanupMessage =
-          cleanupError instanceof Error
-            ? cleanupError.message
-            : String(cleanupError);
-        useGraphStore
-          .getState()
-          .setError(
-            `Failed to start graph refinement: ${message}; cleanup failed: ${cleanupMessage}`,
-          );
-        return;
-      }
-      useGraphStore
-        .getState()
-        .setError(`Failed to start graph refinement: ${message}`);
-      return;
-    }
-    refineTimerRef.current = window.setTimeout(() => {
-      refineTimerRef.current = null;
-      if (cosmosRef.current !== cosmos) return;
-      let failure: unknown = null;
-      try {
-        cosmos.stop();
-      } catch (error) {
-        failure = error;
-      }
-      try {
-        cosmos.setConfigPartial({ enableSimulation: false });
-      } catch (error) {
-        failure ??= error;
-      }
-      setRefining(false);
-      if (failure !== null) {
-        const message =
-          failure instanceof Error ? failure.message : String(failure);
-        useGraphStore
-          .getState()
-          .setError(`Failed to stop graph refinement: ${message}`);
-      }
-    }, SETTLE_BUDGET_MS);
-  }, [refining]);
-
   useEffect(() => {
     if (!import.meta.env.DEV) return;
     const target = window as CosmosWindow;
     const seam: HyllaCosmosSeam = {
       get ready() {
-        return projectionReadyRef.current;
+        return projectionReadyRef.current && settledRef.current;
       },
       get rendererGeneration() {
         return devRendererGenerationRef.current ?? -1;
@@ -906,13 +1152,34 @@ export function GraphCanvas({
     <>
       <div
         ref={hostRef}
-        className="absolute inset-0"
+        className="absolute inset-0 bg-background"
         data-testid="cosmos-graph"
       />
+      {/* Names ride ABOVE the canvas in the DOM: cosmos.gl draws points and
+          links and nothing else (Context7 /cosmosgl/graph, `renderFrame`). */}
+      <div
+        className="pointer-events-none absolute inset-0 z-[5] overflow-hidden"
+        aria-hidden="true"
+        data-testid="graph-labels"
+      >
+        {labels.map((label) => (
+          <span
+            key={label.index}
+            data-testid="graph-label"
+            data-pinned={label.pinned}
+            className="absolute max-w-[12rem] -translate-x-1/2 -translate-y-full truncate rounded bg-background/85 px-1 text-[11px] leading-tight text-foreground data-[pinned=true]:font-semibold data-[pinned=true]:ring-1 data-[pinned=true]:ring-primary"
+            style={{ left: label.x, top: label.y }}
+          >
+            {label.text}
+          </span>
+        ))}
+      </div>
       <SearchPane focusNode={focusNode} />
-      <div className="pointer-events-none absolute left-3 top-3 z-10 flex flex-col gap-1 text-xs">
+      {/* Bottom-left: the top-left corner belongs to the artifact picker, which
+          is `fixed z-40` and silently covered this whole stack. */}
+      <div className="pointer-events-none absolute bottom-24 left-3 z-10 flex max-w-[15rem] flex-col gap-1 text-xs">
         <div
-          className="rounded-md bg-black/60 px-3 py-2 text-neutral-200"
+          className="rounded-md border bg-background/90 px-3 py-2 text-foreground shadow-sm backdrop-blur"
           role="status"
           aria-label="Graph status"
           data-testid="graph-hud"
@@ -921,17 +1188,63 @@ export function GraphCanvas({
           <p data-testid="graph-visible-count">visible: {input.visibleCount}</p>
           <p data-testid="graph-folded-count">folded: {fold.foldedCount}</p>
           <p data-testid="graph-hidden-count">hidden: {input.hiddenCount}</p>
-          <p data-testid="graph-selection">selected: {selection ?? "none"}</p>
+          <p className="truncate" data-testid="graph-selection">
+            selected: {selection ?? "none"}
+          </p>
+          {layingOut && <p data-testid="graph-layout-state">laying out…</p>}
+        </div>
+        <div
+          className="rounded-md border bg-background/90 px-3 py-2 text-foreground shadow-sm backdrop-blur"
+          data-testid="graph-legend"
+        >
+          {/* A real heading, not an aria-label on a div: the name a screen
+              reader gets is then the same words a reader sees. */}
+          <h2 className="font-normal text-muted-foreground">Colour = kind</h2>
+          {legendShown.map((entry) => (
+            <p key={entry.kind} className="flex items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                className="inline-block size-2 shrink-0 rounded-full"
+                style={{ backgroundColor: entry.color }}
+              />
+              <span className="truncate">{shortKind(entry.kind)}</span>
+              <span className="ml-auto text-muted-foreground">
+                {entry.count}
+              </span>
+            </p>
+          ))}
+          {legendRest > 0 && (
+            // The grey swatch is the point: the remainder is not unlabelled,
+            // it is the one colour on the canvas this row names.
+            <p
+              className="flex items-center gap-1.5 text-muted-foreground"
+              data-testid="graph-legend-rest"
+            >
+              <span
+                aria-hidden="true"
+                className="inline-block size-2 shrink-0 rounded-full"
+                style={{ backgroundColor: OTHER_KIND_COLOR }}
+              />
+              <span className="truncate">{legendRest} more kinds</span>
+              <span className="ml-auto">{legendRestCount}</span>
+            </p>
+          )}
+          <p className="text-muted-foreground">Faded = no summary yet</p>
         </div>
         <button
           type="button"
-          onClick={refine}
-          disabled={refining}
-          aria-busy={refining}
-          className="pointer-events-auto self-start rounded-md bg-black/60 px-3 py-1 text-neutral-200 hover:bg-black/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:opacity-60"
+          onClick={runLayout}
+          // Never disabled: cosmos.gl documents start() on a running
+          // simulation as a reheat, so a second press is safe — and a control
+          // that goes dead for seconds with no reason given is worse.
+          aria-busy={layingOut}
+          className="pointer-events-auto self-start rounded-md border bg-background/90 px-3 py-1 text-foreground shadow-sm backdrop-blur hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
           data-testid="graph-refine-layout"
         >
-          {refining ? "Refining layout…" : "Refine layout"}
+          {/* Label is STATE-FREE on purpose: progress belongs in the status
+              block above, and a label that swaps mid-run re-renders this
+              node — which silently undid the a11y control's own mutation. */}
+          Lay out again
         </button>
         <button
           type="button"
@@ -939,7 +1252,7 @@ export function GraphCanvas({
           disabled={!selectedFold.canFold}
           aria-pressed={selectedFold.isFolded}
           aria-label={selectedFoldLabel(selectedFold.isFolded)}
-          className="pointer-events-auto hidden self-start rounded-md bg-black/60 px-3 py-1 text-neutral-200 hover:bg-black/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:opacity-60 md:block"
+          className="pointer-events-auto hidden self-start rounded-md border bg-background/90 px-3 py-1 text-foreground shadow-sm backdrop-blur hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60 md:block"
           data-testid="graph-fold-selected"
         >
           {selectedFoldLabel(selectedFold.isFolded)}

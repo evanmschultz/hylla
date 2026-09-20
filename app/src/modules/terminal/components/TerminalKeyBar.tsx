@@ -67,6 +67,9 @@ const SYMBOLS: { text: string; label: string }[] = [
 
 const KEY = "h-11 min-w-11 shrink-0 px-2.5 font-mono text-sm select-none";
 
+/** Ctrl+L: every shell and TUI repaints on it, so no armed modifier applies. */
+const REDRAW = "\x0c";
+
 // A key that took focus would drop the soft keyboard mid-sequence.
 const keepFocus = (e: { preventDefault: () => void }) => e.preventDefault();
 
@@ -323,6 +326,16 @@ export function TerminalKeyBar({ leafId }: Props) {
           onClick={() => sendKey(leafId, "esc")}
         >
           Esc
+        </Button>
+        {/* The phone cannot force a repaint, so a desynced grid would stay broken. */}
+        <Button
+          variant="outline"
+          className={KEY}
+          title="Repaint the screen"
+          onMouseDown={keepFocus}
+          onClick={() => writeToSession(leafId, REDRAW)}
+        >
+          Redraw
         </Button>
         <ModifierKey name="ctrl" label="Ctrl" />
         <ModifierKey name="alt" label="Alt" />

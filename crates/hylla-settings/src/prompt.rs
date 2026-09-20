@@ -17,7 +17,7 @@ use time::OffsetDateTime;
 
 use crate::retry::{execute_with_lock_retry, query_cursor_with_lock_retry};
 use crate::util::{self, Listing, PREALLOC_CAP};
-use crate::{ProfileName, SettingsDb, SettingsError};
+use crate::{ProfileName, SealDriverError, SettingsDb, SettingsError};
 
 /// One `prompt_templates` row, keyed by the
 /// `(prompt_group, node_type, action)` triple.
@@ -143,8 +143,9 @@ impl SettingsDb {
                     Value::Text(action.to_string()),
                 ],
             )
-            .await?;
-        match rows.next().await? {
+            .await
+            .seal()?;
+        match rows.next().await.seal()? {
             Some(row) => row_to_prompt(&row),
             None => Err(SettingsError::PromptNotFound {
                 prompt_group: group.clone(),
@@ -235,7 +236,7 @@ impl SettingsDb {
                     if count <= n {
                         items.push(row_to_prompt(&row)?);
                     }
-                    next = rows.next().await?;
+                    next = rows.next().await.seal()?;
                 }
                 Ok(Listing {
                     items,
@@ -253,7 +254,7 @@ impl SettingsDb {
                 let mut next = first;
                 while let Some(row) = next {
                     items.push(row_to_prompt(&row)?);
-                    next = rows.next().await?;
+                    next = rows.next().await.seal()?;
                 }
                 Ok(Listing {
                     items,
@@ -271,11 +272,11 @@ impl SettingsDb {
 /// through [`ProfileName::parse`], so a value that fails here was inserted
 /// around the repo and is a corrupt row, not a new spelling to accept silently.
 fn row_to_prompt(row: &Row) -> Result<PromptTemplate, SettingsError> {
-    let prompt_group: String = row.get(0)?;
-    let node_type: String = row.get(1)?;
-    let action: String = row.get(2)?;
-    let template: String = row.get(3)?;
-    let updated_at: String = row.get(4)?;
+    let prompt_group: String = row.get(0).seal()?;
+    let node_type: String = row.get(1).seal()?;
+    let action: String = row.get(2).seal()?;
+    let template: String = row.get(3).seal()?;
+    let updated_at: String = row.get(4).seal()?;
     Ok(PromptTemplate {
         prompt_group: ProfileName::parse(&prompt_group).map_err(|_| {
             SettingsError::CorruptRow(format!(

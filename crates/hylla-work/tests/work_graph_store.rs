@@ -100,7 +100,7 @@ async fn comment_on_card_survives_reopen_and_never_reaches_a_corpus_search() {
 
     // Positive control: the same search surface over work.db DOES find it, so
     // a zero below is the file boundary and not a query that matches nothing.
-    let work_hits = Storage::search(reopened.storage(), search(NEEDLE))
+    let work_hits = Storage::search(reopened.storage().as_ref(), search(NEEDLE))
         .await
         .expect("work.db search");
     assert!(

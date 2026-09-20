@@ -107,6 +107,19 @@ handshakes_per_source = 30
 # The window, in seconds, `handshakes_per_source` counts over. At least 1.
 handshake_window_secs = 60
 
+# Failed authentications one paired phone may produce before this desktop
+# unpairs it. A phone loses its pairing to an ACTION, never to time away: being
+# asleep, backgrounded or off the network for any length costs it nothing.
+# What counts is narrow on purpose. A connection names a paired phone by its
+# key and then fails to finish proving it holds that key. Your own phone never
+# does this; someone replaying a recording of your phone's connection does.
+# A dropped connection, a refused address and an expired code are none of them
+# and are never counted, so a bad train signal cannot unpair you. One
+# successful connection clears the count.
+# The unpaired phone is named in the pairing panel. Pair it again from there.
+# At least 1.
+failed_auths_before_revoke = 3
+
 # Sizes, in bytes, every encrypted record is padded up to, strictly ascending.
 # An observer of the link then sees which size a message fit, never its exact
 # length. The phone learns these from the desktop when it connects. Each must

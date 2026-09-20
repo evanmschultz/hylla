@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
-use hylla_storage_libsql::LibsqlStorage;
 use hylla_work::{Author, NewWorkNode, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 use tokio::sync::Barrier;
 
@@ -15,7 +14,7 @@ use tokio::sync::Barrier;
 /// stale winner or a double-land in any round breaks the history chain.
 const ROUNDS: usize = 6;
 
-async fn open(path: &Utf8PathBuf) -> Arc<WorkGraph<LibsqlStorage>> {
+async fn open(path: &Utf8PathBuf) -> Arc<WorkGraph> {
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
     Arc::new(
@@ -33,7 +32,7 @@ const MOVERS: usize = 16;
 /// `MOVERS` moves of `from` at once, mover `i` through `handles[i % 2]` to a
 /// column only it writes.
 async fn race(
-    handles: &[Arc<WorkGraph<LibsqlStorage>>; 2],
+    handles: &[Arc<WorkGraph>; 2],
     from: &WorkNode,
     round: usize,
 ) -> Vec<(String, Result<WorkNode, WorkError>)> {

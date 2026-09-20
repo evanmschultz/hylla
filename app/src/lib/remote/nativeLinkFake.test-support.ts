@@ -128,11 +128,6 @@ export class FakeNativeLink {
     }
   }
 
-  /** What the native resume hook does when the phone was away the declared interval. */
-  relock(): void {
-    this.lock = { ...this.lock, locked: true };
-  }
-
   get live(): boolean {
     return this.channel !== null;
   }

@@ -4,6 +4,8 @@
 //! variant, never string-match. Driver failures wrap their source; domain
 //! failures carry the context needed to act.
 
+use std::fmt;
+
 use thiserror::Error;
 
 /// Everything an `audit.db` call can fail with.
@@ -166,9 +168,72 @@ pub enum AuditError {
         column: String,
     },
 
-    /// An underlying libsql driver failure (SQL, IO, or a constraint violation
+    /// An underlying storage-driver failure (SQL, IO, or a constraint violation
     /// — e.g. a duplicate `run_id` PK on a re-`promote`, or a `pct` CHECK
-    /// violation surfaced by the storage-layer defense-in-depth).
+    /// violation surfaced by the storage-layer defense-in-depth). Callers cannot
+    /// branch on it by variant; the payload is [`BackendError`], opaque so the
+    /// driver never becomes part of a consumer's own contract.
     #[error("audit.db backend error: {0}")]
-    Backend(#[from] libsql::Error),
+    Backend(#[from] BackendError),
+}
+
+/// The storage driver's own failure, sealed.
+///
+/// Naming the driver's error type in a public variant would put it in the
+/// contract of every crate that matches on [`AuditError`] — the engine would
+/// then be unswappable without a rewrite, not a swap. Mirrors
+/// `hylla_storage::StorageError::Backend`, which the corpus port already seals
+/// this way. The cause stays reachable through
+/// [`std::error::Error::source`], so a failure is no harder to diagnose.
+#[derive(Debug)]
+pub struct BackendError(libsql::Error);
+
+impl BackendError {
+    pub(crate) fn new(source: libsql::Error) -> Self {
+        Self(source)
+    }
+}
+
+impl fmt::Display for BackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for BackendError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// Seals a driver result at the `?` that would otherwise widen
+/// [`AuditError`]'s contract to the driver's error type.
+///
+/// Spelled at every site rather than left to a `From<libsql::Error>` blanket:
+/// that blanket is itself the leak, since an impl naming the driver's type is
+/// public however private the field it feeds.
+pub(crate) trait SealDriverError<T> {
+    fn seal(self) -> Result<T, AuditError>;
+}
+
+impl<T> SealDriverError<T> for Result<T, libsql::Error> {
+    fn seal(self) -> Result<T, AuditError> {
+        self.map_err(|source| AuditError::Backend(BackendError::new(source)))
+    }
+}
+
+/// `?` ergonomics for this crate's OWN unit tests, which drive the driver
+/// directly to build corrupt fixtures.
+///
+/// Gated so it cannot exist in a shipped build: an ungated impl would be public
+/// API naming the driver's error type, which is the whole defect. The lib target
+/// compiles without `cfg(test)`, so a production site that forgot [`seal`] still
+/// fails to build.
+///
+/// [`seal`]: SealDriverError::seal
+#[cfg(test)]
+impl From<libsql::Error> for AuditError {
+    fn from(source: libsql::Error) -> Self {
+        Self::Backend(BackendError::new(source))
+    }
 }

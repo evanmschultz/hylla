@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use futures::TryStreamExt;
 use hylla_model::{ArtifactRef, EdgeQuery, ModelError, Node, NodeId, NodeQuery, Scope};
 use hylla_settings::{SettingsDb, SettingsError};
-use hylla_storage::{Storage, StorageError};
+use hylla_storage::StorageError;
 use hylla_work::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
 use crate::dto::{KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry, KanbanQuestion, KanbanRun};
@@ -73,8 +73,8 @@ fn unescape(id: &NodeId, raw: &str) -> Result<String, KanbanBoardError> {
     Ok(out)
 }
 
-async fn head_rows<S: Storage>(
-    work: &WorkGraph<S>,
+async fn head_rows(
+    work: &WorkGraph,
     scope: &Scope,
     kind: WorkNodeKind,
 ) -> Result<Vec<Node>, KanbanBoardError> {
@@ -106,8 +106,8 @@ fn entry(node: WorkNode) -> KanbanEntry {
     }
 }
 
-async fn card_thread<S: Storage>(
-    work: &WorkGraph<S>,
+async fn card_thread(
+    work: &WorkGraph,
     scope: &Scope,
     card: &NodeId,
 ) -> Result<CardThread, KanbanBoardError> {
@@ -141,8 +141,8 @@ async fn card_thread<S: Storage>(
 }
 
 /// Sources of `kind` edges into `to`, in id order so a card reads the same on every poll.
-async fn incoming<S: Storage>(
-    work: &WorkGraph<S>,
+async fn incoming(
+    work: &WorkGraph,
     scope: &Scope,
     to: &NodeId,
     kind: WorkEdgeKind,
@@ -181,8 +181,8 @@ fn step_of_card(card: &NodeId, key: &str, run_key: &str) -> Result<String, Kanba
 ///
 /// # Errors
 /// A card with no run, a key the projection did not write, or storage failure.
-pub(crate) async fn card_run_step<S: Storage>(
-    work: &WorkGraph<S>,
+pub(crate) async fn card_run_step(
+    work: &WorkGraph,
     card: &NodeId,
 ) -> Result<(String, String), KanbanBoardError> {
     let scope = Scope::Artifact(ArtifactRef::new(WORK_ARTIFACT_ID, WORK_BRANCH)?);
@@ -213,8 +213,8 @@ pub(crate) async fn card_run_step<S: Storage>(
 /// # Errors
 /// A settings or storage failure, or a card with no run, a key the projection
 /// did not write, or a run key disagreeing with its card's key.
-pub async fn kanban_board<S: Storage>(
-    work: &WorkGraph<S>,
+pub async fn kanban_board(
+    work: &WorkGraph,
     settings: &SettingsDb,
 ) -> Result<KanbanBoard, KanbanBoardError> {
     let columns = settings
@@ -288,9 +288,11 @@ mod tests {
 
     use super::*;
 
-    async fn work() -> WorkGraph<LibsqlStorage> {
+    async fn work() -> WorkGraph {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
-        WorkGraph::from_storage(storage).await.expect("schema")
+        WorkGraph::from_storage(std::sync::Arc::new(storage))
+            .await
+            .expect("schema")
     }
 
     fn node(kind: WorkNodeKind, key: &str, body: &str) -> NewWorkNode {

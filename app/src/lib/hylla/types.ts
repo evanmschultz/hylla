@@ -546,12 +546,16 @@ export interface TrustListing {
 }
 
 /**
- * The CLOSED workflow-event taxonomy — a byte-exact mirror of the Rust golden
- * snapshot `EventName::ALL` (`crates/hylla-workflow/src/event.rs:510-531`), in
- * the EXACT wire order. `as const` freezes both the values and the tuple length
- * so {@link WorkflowEventName} derives from it (single source of truth).
+ * The names Hylla SEEDS — a byte-exact mirror of the Rust golden snapshot
+ * (`golden_event_name_snapshot` in `crates/hylla-workflow/src/event.rs`), in
+ * seed order. A test reads that golden and fails on any drift, so this list is
+ * never restated from memory.
+ *
+ * WHY "seeded" and not "all": event names are an OPEN registry (DL-312). A user
+ * declares their own, and the engine refuses an UNDECLARED one loudly at emit.
+ * So this is the floor of the vocabulary, never its ceiling.
  */
-export const WORKFLOW_EVENT_NAMES = [
+export const SEEDED_WORKFLOW_EVENT_NAMES = [
   "run_started",
   "run_failed",
   "run_cancelled",
@@ -572,17 +576,23 @@ export const WORKFLOW_EVENT_NAMES = [
   "fusion_degraded",
   "agent_spawned",
   "agent_promoted_to_audit",
+  "human_gate_expired",
 ] as const;
 
+/** One name Hylla itself seeds — the subset a consumer may reason about. */
+export type SeededWorkflowEventName =
+  (typeof SEEDED_WORKFLOW_EVENT_NAMES)[number];
+
 /**
- * One member of the closed workflow-event taxonomy — the union derived from
- * {@link WORKFLOW_EVENT_NAMES}. Typing `WorkflowEvent.name` as this (rather than
- * bare `string`) lets the kanban fold branch exhaustively; consistent with the
- * other closed-enum wire unions here (e.g. {@link EdgeFamily}), it is NOT
- * runtime-revalidated at the seam — only trust tokens (which drive the trust
- * gate) get fail-loud narrowing.
+ * A workflow-event name on the wire. OPEN by ruling (DL-312): a user-declared
+ * name is an ordinary member, so a CLOSED union is the wrong TYPE here — it
+ * would make a valid declaration a compile error and would let a consumer
+ * `switch` exhaustively over a vocabulary it cannot know. The seeded members
+ * stay spelled out so they still narrow and still complete in an editor.
  */
-export type WorkflowEventName = (typeof WORKFLOW_EVENT_NAMES)[number];
+export type WorkflowEventName =
+  | SeededWorkflowEventName
+  | (string & Record<never, never>);
 
 /**
  * One durable workflow-event log row on the wire — byte-mirror of the serde-pure
@@ -604,7 +614,7 @@ export interface WorkflowEvent {
   workflow: string | null;
   /** `/`-joined step-instance path, or `null` when the event targets no step. */
   step_key: string | null;
-  /** The event name — a {@link WorkflowEventName} from the closed taxonomy. */
+  /** The event name — a DECLARED {@link WorkflowEventName}, seeded or user-minted. */
   name: WorkflowEventName;
   /**
    * Arbitrary per-event JSON payload (`serde_json::Value`; DB `CHECK(json_valid)`

@@ -641,6 +641,13 @@ export default function App() {
         null)
       : null;
 
+  // A mirrored desktop session carries no cwd until the desktop shell's next
+  // OSC 7; naming the session beats reading as a terminal that has no folder.
+  const activeSessionName =
+    activeTab?.kind === "terminal" && activeTab.remote !== undefined
+      ? `Desktop session ${activeTab.remote.sessionId}`
+      : null;
+
   const activeFilePath = (() => {
     if (activeTab?.kind === "editor") return activeTab.path;
     if (activeTab?.kind === "git-diff") {
@@ -1105,6 +1112,8 @@ export default function App() {
             focusSearch: () => searchInlineRef.current?.focus(),
             focusExplorerSearch: () => explorerRef.current?.focusSearch(),
             toggleSidebar,
+            openGraph: () => openFeatureTab("graph"),
+            openKanban: () => openFeatureTab("kanban"),
             toggleAi: togglePanelAndFocus,
             askAiSelection: askFromSelection,
             openSettings: () => void openSettingsWindow(),
@@ -1133,6 +1142,7 @@ export default function App() {
       handleCloseTabOrPane,
       splitActivePaneInActiveTab,
       toggleSidebar,
+      openFeatureTab,
       togglePanelAndFocus,
       askFromSelection,
       activeSpaceId,
@@ -1326,6 +1336,7 @@ export default function App() {
               filePath={activeFilePath}
               home={home}
               onCd={sendCd}
+              fallbackLabel={activeSessionName}
               onWorkspaceChange={handleWorkspaceChange}
               onOpenMini={openMini}
               hasComposer={hasComposer}

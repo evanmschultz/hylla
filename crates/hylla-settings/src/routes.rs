@@ -15,7 +15,9 @@ use libsql::{Row, Value};
 use serde_json::Value as Json;
 use time::OffsetDateTime;
 
-use crate::{SettingsDb, SettingsError, retry::execute_with_lock_retry, util, util::Listing};
+use crate::{
+    SealDriverError, SettingsDb, SettingsError, retry::execute_with_lock_retry, util, util::Listing,
+};
 
 /// One declared route, keyed by [`AgentRouteRow::agent_type`].
 ///
@@ -133,8 +135,9 @@ impl SettingsDb {
                 &format!("SELECT {ROUTE_COLUMNS} FROM agent_routes WHERE agent_type = ?1"),
                 [Value::Text(agent_type.to_string())],
             )
-            .await?;
-        match rows.next().await? {
+            .await
+            .seal()?;
+        match rows.next().await.seal()? {
             Some(row) => Ok(Some(row_to_route(&row)?)),
             None => Ok(None),
         }
@@ -263,17 +266,17 @@ const ROUTE_UPSERT_SQL: &str = "INSERT INTO agent_routes (
 
 /// Reconstructs an [`AgentRouteRow`] from a [`ROUTE_COLUMNS`]-shaped row.
 fn row_to_route(row: &Row) -> Result<AgentRouteRow, SettingsError> {
-    let agent_type: String = row.get(0)?;
-    let kind: String = row.get(1)?;
-    let profile_name: String = row.get(2)?;
-    let model: String = row.get(3)?;
-    let base_policy_ref: String = row.get(4)?;
-    let upstream_command: String = row.get(5)?;
-    let upstream_args: String = row.get(6)?;
-    let upstream_env_names: String = row.get(7)?;
-    let updated_at: String = row.get(8)?;
+    let agent_type: String = row.get(0).seal()?;
+    let kind: String = row.get(1).seal()?;
+    let profile_name: String = row.get(2).seal()?;
+    let model: String = row.get(3).seal()?;
+    let base_policy_ref: String = row.get(4).seal()?;
+    let upstream_command: String = row.get(5).seal()?;
+    let upstream_args: String = row.get(6).seal()?;
+    let upstream_env_names: String = row.get(7).seal()?;
+    let updated_at: String = row.get(8).seal()?;
     // NULL stays None: a coalesce here would report a declaration nobody made.
-    let deny_set_ref: Option<String> = row.get(9)?;
+    let deny_set_ref: Option<String> = row.get(9).seal()?;
 
     Ok(AgentRouteRow {
         deny_set_ref,

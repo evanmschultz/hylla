@@ -97,6 +97,17 @@ impl PairedDevice {
     }
 }
 
+/// A phone the desktop unpaired by itself, and what earned it. A device that
+/// vanishes from the list with no reason beside it is indistinguishable from a
+/// bug, so the panel is owed this.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutoRevoked {
+    pub label: String,
+    pub fingerprint: String,
+    /// Failed authentications that reached the declared limit.
+    pub failures: usize,
+}
+
 /// What the pairing panel shows. No `Display`: the link holds the one-time
 /// secret, so rendering it is an explicit call.
 pub struct Pairing {
@@ -106,6 +117,7 @@ pub struct Pairing {
     expires_at: SystemTime,
     fingerprint: String,
     devices: Vec<PairedDevice>,
+    auto_revoked: Vec<AutoRevoked>,
 }
 
 impl Pairing {
@@ -115,6 +127,7 @@ impl Pairing {
         link: hylla_remote_link::link::PairingLink,
         expires_at: SystemTime,
         devices: Vec<PairedDevice>,
+        auto_revoked: Vec<AutoRevoked>,
     ) -> Result<Self, PairingError> {
         // M, not Q or H: the code is read off a screen, which has glare but
         // no smudge or tear; the extra recovery would grow the version and
@@ -128,6 +141,7 @@ impl Pairing {
             link,
             expires_at,
             devices,
+            auto_revoked,
         })
     }
 
@@ -154,6 +168,12 @@ impl Pairing {
     pub fn devices(&self) -> &[PairedDevice] {
         &self.devices
     }
+
+    /// Phones this desktop unpaired on its own, newest last. An entry goes as
+    /// soon as its phone pairs again.
+    pub fn auto_revoked(&self) -> &[AutoRevoked] {
+        &self.auto_revoked
+    }
 }
 
 impl fmt::Debug for Pairing {
@@ -164,6 +184,7 @@ impl fmt::Debug for Pairing {
             .field("expires_at", &self.expires_at)
             .field("fingerprint", &self.fingerprint)
             .field("devices", &self.devices)
+            .field("auto_revoked", &self.auto_revoked)
             .finish()
     }
 }

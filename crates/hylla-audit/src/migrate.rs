@@ -17,7 +17,7 @@
 
 use libsql::Connection;
 
-use crate::AuditError;
+use crate::{AuditError, error::SealDriverError};
 
 /// The schema version this build produces. Bumped once per shipped migration.
 pub const SCHEMA_VERSION: i64 = 5;
@@ -244,22 +244,24 @@ const V5_COLUMN_PRESENT: &str =
 
 /// Reads the current `PRAGMA user_version` (0 on a fresh file).
 async fn user_version(conn: &Connection) -> Result<i64, AuditError> {
-    let mut rows = conn.query("PRAGMA user_version", ()).await?;
+    let mut rows = conn.query("PRAGMA user_version", ()).await.seal()?;
     let row = rows
         .next()
-        .await?
+        .await
+        .seal()?
         .ok_or_else(|| AuditError::CorruptRow("PRAGMA user_version returned no row".into()))?;
-    Ok(row.get::<i64>(0)?)
+    row.get::<i64>(0).seal()
 }
 
 /// Whether [`DDL_V5`] has already landed on this file.
 async fn v5_column_present(conn: &Connection) -> Result<bool, AuditError> {
-    let mut rows = conn.query(V5_COLUMN_PRESENT, ()).await?;
+    let mut rows = conn.query(V5_COLUMN_PRESENT, ()).await.seal()?;
     let row = rows
         .next()
-        .await?
+        .await
+        .seal()?
         .ok_or_else(|| AuditError::CorruptRow("pragma_table_info returned no row".into()))?;
-    Ok(row.get::<i64>(0)? > 0)
+    Ok(row.get::<i64>(0).seal()? > 0)
 }
 
 /// Migrates the connection's database up to [`SCHEMA_VERSION`].
@@ -289,23 +291,23 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), AuditError> {
     while v < SCHEMA_VERSION {
         match v {
             0 => {
-                conn.execute_batch(DDL_V1).await?;
+                conn.execute_batch(DDL_V1).await.seal()?;
             }
             1 => {
-                conn.execute_batch(DDL_V2).await?;
+                conn.execute_batch(DDL_V2).await.seal()?;
             }
             2 => {
                 // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-                conn.execute_batch(DDL_V3).await?;
+                conn.execute_batch(DDL_V3).await.seal()?;
             }
             3 => {
-                conn.execute_batch(DDL_V4).await?;
+                conn.execute_batch(DDL_V4).await.seal()?;
             }
             4 => {
                 // ADD COLUMN cannot say IF NOT EXISTS, so the guard replaces the
                 // self-idempotence the other additive steps get from their SQL.
                 if !v5_column_present(conn).await? {
-                    conn.execute_batch(DDL_V5).await?;
+                    conn.execute_batch(DDL_V5).await.seal()?;
                 }
             }
             // Unreachable while SCHEMA_VERSION == 5: every gap has a step above.
@@ -319,7 +321,8 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), AuditError> {
         // `PRAGMA user_version = ?` rejects a bound parameter; `v` is a trusted
         // in-crate step counter, never user input.
         conn.execute_batch(&format!("PRAGMA user_version = {v}"))
-            .await?;
+            .await
+            .seal()?;
     }
     Ok(())
 }

@@ -87,4 +87,35 @@ describe("deriveRuns", () => {
     expect(runs.find((r) => r.runId === "done_run")?.status).toBe("completed");
     expect(runs.find((r) => r.runId === "cx_run")?.status).toBe("cancelled");
   });
+
+  it("an expired human gate leaves the run open, not silently completed", () => {
+    // The gate event is seeded and gate-scoped: the engine takes the DECLARED
+    // expiry action, so this event alone closes nothing.
+    const runs = deriveRuns([
+      runEvent("01", "run_started", 1),
+      runEvent("02", "human_gate_expired", 2),
+    ]);
+    expect(runs[0].status).toBe("running");
+  });
+
+  it("an unseeded name reads unknown, never in-flight", () => {
+    const runs = deriveRuns([
+      runEvent("01", "run_started", 1),
+      runEvent("02", "user_declared_thing", 2),
+    ]);
+    expect(runs[0].status).toBe("unknown");
+  });
+
+  it("a terminal event outranks an unseeded one in either order", () => {
+    const after = deriveRuns([
+      runEvent("01", "user_declared_thing", 1),
+      runEvent("02", "run_failed", 2),
+    ]);
+    expect(after[0].status).toBe("failed");
+    const before = deriveRuns([
+      runEvent("01", "run_failed", 1),
+      runEvent("02", "user_declared_thing", 2),
+    ]);
+    expect(before[0].status).toBe("failed");
+  });
 });

@@ -24,6 +24,14 @@ export interface PairedDevice {
   fingerprint: string;
 }
 
+/** `AutoRevokedView` in `src-tauri/src/lib.rs`. */
+export interface AutoRevoked {
+  label: string;
+  fingerprint: string;
+  /** Failed authentications that reached the declared limit. */
+  failures: number;
+}
+
 /** `PairingView` in `src-tauri/src/lib.rs`. */
 export type PairingView =
   | {
@@ -36,6 +44,8 @@ export type PairingView =
       /** The desktop key's fingerprint, which a paired phone shows for it. */
       fingerprint: string;
       devices: PairedDevice[];
+      /** Phones the desktop unpaired by itself. Empty is the ordinary case. */
+      autoRevoked: AutoRevoked[];
     }
   | {
       /** Nothing declares a bind: a state to explain, not a fault. */
@@ -197,6 +207,31 @@ export function PairingPanel({
           </span>
         </div>
       )}
+      {state.kind === "ready" &&
+        state.view.state === "on" &&
+        state.view.autoRevoked.map((gone) => (
+          <div
+            key={gone.fingerprint}
+            role="status"
+            data-testid="pairing-auto-revoked"
+            className="flex flex-col gap-1 rounded-md border border-destructive/50 px-3 py-2 text-[12px]"
+          >
+            <span className="font-medium">Hylla unpaired {gone.label}.</span>
+            <span>
+              Something failed {gone.failures} times to prove it was that phone.
+            </span>
+            <span>Pair it again with the code below.</span>
+            <details className="text-[11px] text-muted-foreground">
+              <summary className="cursor-pointer">Details</summary>
+              <code
+                data-testid="pairing-auto-revoked-fingerprint"
+                className="select-text break-all font-mono"
+              >
+                {gone.fingerprint}
+              </code>
+            </details>
+          </div>
+        ))}
       {state.kind === "ready" && state.view.state === "on" && (
         <>
           <div className="flex flex-col gap-2">

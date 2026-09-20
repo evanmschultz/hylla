@@ -23,7 +23,7 @@ use time::OffsetDateTime;
 
 use crate::retry::{begin_with_lock_retry, execute_with_lock_retry};
 use crate::util::{self, Listing, list_drained};
-use crate::{ProfileName, SettingsDb, SettingsError};
+use crate::{ProfileName, SealDriverError, SettingsDb, SettingsError};
 
 /// Why a prompt-group registry call failed.
 ///
@@ -131,8 +131,8 @@ impl SettingsDb {
                 [Value::Text(name.as_str().to_string())],
             )
             .await
-            .map_err(SettingsError::from)?;
-        match rows.next().await.map_err(SettingsError::from)? {
+            .seal()?;
+        match rows.next().await.seal()? {
             Some(row) => Ok(row_to_group(&row)?),
             None => Err(PromptGroupError::NotFound { name: name.clone() }),
         }
@@ -181,8 +181,8 @@ impl SettingsDb {
         let mut rows = tx
             .query("SELECT 1 FROM prompt_groups WHERE name = ?1", [key()])
             .await
-            .map_err(SettingsError::from)?;
-        let present = rows.next().await.map_err(SettingsError::from)?.is_some();
+            .seal()?;
+        let present = rows.next().await.seal()?.is_some();
         drop(rows); // Undrained cursor => `database is locked` on the next write.
         if !present {
             return Ok(false);
@@ -195,12 +195,12 @@ impl SettingsDb {
                 [key()],
             )
             .await
-            .map_err(SettingsError::from)?;
+            .seal()?;
         let mut templates = Vec::new();
-        while let Some(row) = rows.next().await.map_err(SettingsError::from)? {
+        while let Some(row) = rows.next().await.seal()? {
             templates.push(ReferencingTemplate {
-                node_type: row.get(0).map_err(SettingsError::from)?,
-                action: row.get(1).map_err(SettingsError::from)?,
+                node_type: row.get(0).seal()?,
+                action: row.get(1).seal()?,
             });
         }
         drop(rows);
@@ -215,7 +215,7 @@ impl SettingsDb {
 
         tx.execute("DELETE FROM prompt_groups WHERE name = ?1", [key()])
             .await
-            .map_err(SettingsError::from)?;
+            .seal()?;
         // COMMIT upgrades to EXCLUSIVE under `journal_mode=delete` and a
         // concurrent reader refuses it, so it acquires through the shared budget
         // rather than surfacing contention as a server fault.
@@ -230,8 +230,8 @@ impl SettingsDb {
 /// through [`ProfileName::parse`], so a value that fails here was inserted
 /// around the repo and is a corrupt row, not a new spelling to accept silently.
 fn row_to_group(row: &Row) -> Result<PromptGroup, SettingsError> {
-    let name: String = row.get(0)?;
-    let updated_at: String = row.get(1)?;
+    let name: String = row.get(0).seal()?;
+    let updated_at: String = row.get(1).seal()?;
     Ok(PromptGroup {
         name: ProfileName::parse(&name).map_err(|_| {
             SettingsError::CorruptRow("prompt_groups row has an unusable name".to_owned())

@@ -17,7 +17,7 @@ use crate::retry::{
     is_retryable_lock as is_retryable_setting_create_lock,
 };
 use crate::util::{self, Listing};
-use crate::{SettingsDb, SettingsError};
+use crate::{SealDriverError, SettingsDb, SettingsError};
 
 const SETTING_CREATE_SQL: &str = "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
      ON CONFLICT(key) DO NOTHING";
@@ -116,8 +116,9 @@ impl SettingsDb {
                 "SELECT key, value, updated_at FROM settings WHERE key = ?1",
                 [Value::Text(key.to_string())],
             )
-            .await?;
-        match rows.next().await? {
+            .await
+            .seal()?;
+        match rows.next().await.seal()? {
             Some(row) => Ok(Some(row_to_setting(&row)?)),
             None => Ok(None),
         }
@@ -163,9 +164,9 @@ impl SettingsDb {
 
 /// Reconstructs a [`SettingEntry`] from a `(key, value, updated_at)` row.
 fn row_to_setting(row: &Row) -> Result<SettingEntry, SettingsError> {
-    let key: String = row.get(0)?;
-    let value_text: String = row.get(1)?;
-    let updated_at: String = row.get(2)?;
+    let key: String = row.get(0).seal()?;
+    let value_text: String = row.get(1).seal()?;
+    let updated_at: String = row.get(2).seal()?;
     Ok(SettingEntry {
         key,
         value: serde_json::from_str(&value_text)?,
@@ -403,7 +404,8 @@ mod tests {
         assert!(
             matches!(
                 error,
-                SettingsError::Backend(libsql::Error::SqliteFailure(19, _))
+                SettingsError::Backend(ref backend)
+                    if matches!(backend.driver(), libsql::Error::SqliteFailure(19, _))
             ),
             "got {error:?}"
         );

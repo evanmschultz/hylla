@@ -307,6 +307,11 @@ impl<R: tauri::Runtime> RemoteHost<R> {
                 .iter()
                 .map(DeviceView::of)
                 .collect::<Result<_, _>>()?,
+            auto_revoked: pairing
+                .auto_revoked()
+                .iter()
+                .map(AutoRevokedView::of)
+                .collect(),
         })
     }
 
@@ -425,6 +430,8 @@ enum PairingView {
         /// The desktop key's fingerprint, as a paired phone shows it.
         fingerprint: String,
         devices: Vec<DeviceView>,
+        /// Phones this desktop unpaired by itself. Empty is the ordinary case.
+        auto_revoked: Vec<AutoRevokedView>,
     },
     /// Nothing declares a bind: a state to explain, not a fault.
     Off {
@@ -443,6 +450,26 @@ struct DeviceView {
     enrolled_at: u64,
     expires_at: u64,
     fingerprint: String,
+}
+
+/// One phone the desktop unpaired on its own, so the panel can say so rather
+/// than let a row vanish.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoRevokedView {
+    label: String,
+    fingerprint: String,
+    failures: usize,
+}
+
+impl AutoRevokedView {
+    fn of(revoked: &remote::AutoRevoked) -> Self {
+        Self {
+            label: revoked.label.clone(),
+            fingerprint: revoked.fingerprint.clone(),
+            failures: revoked.failures,
+        }
+    }
 }
 
 impl DeviceView {
@@ -1008,6 +1035,7 @@ mod remote_host_tests {
                 ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8"),
                 ("HYLLA_REMOTE_TERMINAL__HANDSHAKES_PER_SOURCE", "64"),
                 ("HYLLA_REMOTE_TERMINAL__HANDSHAKE_WINDOW_SECS", "60"),
+                ("HYLLA_REMOTE_TERMINAL__FAILED_AUTHS_BEFORE_REVOKE", "3"),
                 ("HYLLA_REMOTE_TERMINAL__RECORD_BUCKETS", "64,256,1024,65519"),
                 ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_TICK_MS", "1"),
                 ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MIN_MS", "2"),
@@ -1814,6 +1842,7 @@ concurrent_calls = 8
 pending_handshakes = 8
 handshakes_per_source = 64
 handshake_window_secs = 60
+failed_auths_before_revoke = 3
 record_buckets = [64, 256, 1024, 4096, 16384, 65519]
 keystroke_tick_ms = 20
 keystroke_chaff_min_ms = 1024
@@ -1978,6 +2007,7 @@ keystroke_record_bytes = 256
             remote::PENDING_HANDSHAKES_KEY,
             remote::HANDSHAKES_PER_SOURCE_KEY,
             remote::HANDSHAKE_WINDOW_SECS_KEY,
+            remote::FAILED_AUTHS_KEY,
             remote::RECORD_BUCKETS_KEY,
             remote::KEYSTROKE_TICK_KEY,
             remote::KEYSTROKE_CHAFF_MIN_KEY,

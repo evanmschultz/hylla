@@ -55,6 +55,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::HyllaServer;
+use crate::prompt_profile::{ProfileResolveError, resolve_declared_profile};
 
 /// Every `hylla_ingest` failure mode.
 #[derive(Debug, thiserror::Error)]
@@ -123,6 +124,20 @@ pub(crate) enum IngestToolError {
     /// be read from settings.db.
     #[error("read the declared per-language embedding units: {0}")]
     UnitDeclarations(#[source] UnitDeclarationError),
+    /// The declared prompt profile did not resolve. Raised before any write.
+    #[error(transparent)]
+    PromptProfile(#[from] ProfileResolveError),
+    /// A profile was declared to a server holding no settings.db, which is
+    /// where profiles and their bodies live. Refused rather than ignored: a
+    /// declaration nobody can read is not a declaration that was honoured.
+    #[error(
+        "prompt profile {profile:?} was declared, but this server holds no settings.db to \
+         resolve it against, so nothing was ingested"
+    )]
+    PromptProfileUnresolvable {
+        /// The raw declaration.
+        profile: String,
+    },
 }
 
 /// Why the per-language unit declaration could not be handed to ingest.
@@ -258,6 +273,15 @@ impl From<IngestToolError> for rmcp::ErrorData {
         // wedged checkpoint is: the message carries the exact declaration that
         // fixes it, and `internal_error` renders opaquely.
         if matches!(err, IngestToolError::EnrichmentUnavailable) {
+            return rmcp::ErrorData::invalid_params(message, None);
+        }
+        // An unresolved profile is fixed by the caller — create the profile,
+        // write the missing body, or correct the spelling — and the message
+        // already names which.
+        if matches!(
+            err,
+            IngestToolError::PromptProfile(_) | IngestToolError::PromptProfileUnresolvable { .. }
+        ) {
             return rmcp::ErrorData::invalid_params(message, None);
         }
         // An absent server is fixed by installing it, which the caller does.
@@ -509,6 +533,15 @@ pub struct IngestParams {
     /// default that only applied when named would not be a default.
     #[serde(default)]
     pub mode: IngestMode,
+    /// The user-named prompt profile this corpus's summaries resolve under —
+    /// `math-books`, `rust-project`, whatever the user created. No vocabulary
+    /// is compiled in. Declared, it is resolved against settings.db BEFORE any
+    /// write, and a profile holding no body for a node type the taxonomy
+    /// requires refuses naming both; omitted, NOTHING is substituted, because
+    /// the reserved `default` profile holds no summarize body for any node type
+    /// and selecting it would refuse every ingest.
+    #[serde(default)]
+    pub prompt_profile: Option<String>,
 }
 
 /// One skipped file, wire-shaped — mirrors [`SkippedFile`] field-for-field.
@@ -731,6 +764,10 @@ pub struct IngestOutput {
     /// every content node was admitted; a non-empty list = the reported
     /// omissions themselves.
     pub content_ineligible: Option<Vec<IneligibleOmissionDto>>,
+    /// The prompt profile this ingest declared, normalized to the key the
+    /// registry compares on. `None` means none was declared — never a profile
+    /// this surface picked.
+    pub prompt_profile: Option<String>,
 }
 
 impl From<hylla_ingest::IngestReport> for IngestOutput {
@@ -764,6 +801,9 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             content_rejections,
             content_invalid_utf8,
             content_ineligible,
+            // A report knows nothing about profiles; the tool sets this from
+            // what the caller declared and this crate resolved.
+            prompt_profile: None,
         }
     }
 }
@@ -821,6 +861,22 @@ impl HyllaServer {
         // rejectable parse); a well-formed one records byte-identically to a CLI
         // ingest, so the `snapshot_versions.version` column stays one encoding.
         let version = Version::parse_semver(&params.version)?;
+
+        // BEFORE the first storage read and every write: a declared profile
+        // that cannot serve this corpus must leave the graph byte-identical,
+        // because a body discovered missing after publication leaves a graph
+        // only partly summarizable and nothing to tell which nodes those are.
+        let prompt_profile = match &params.prompt_profile {
+            None => None,
+            Some(declared) => match &self.settings {
+                Some(settings) => Some(resolve_declared_profile(settings, declared).await?),
+                None => {
+                    return Err(IngestToolError::PromptProfileUnresolvable {
+                        profile: declared.clone(),
+                    });
+                }
+            },
+        };
 
         let storage = self.storage_arc();
 
@@ -883,7 +939,14 @@ impl HyllaServer {
                 },
             )
             .await?;
-        Ok(report.into())
+        let mut output: IngestOutput = report.into();
+        // The NORMALIZED key, not the raw declaration: NFC is what the registry
+        // compares on, so echoing the input would let a caller read back a
+        // spelling no lookup would ever match.
+        output.prompt_profile = prompt_profile
+            .as_ref()
+            .map(|resolved| resolved.group().as_str().to_owned());
+        Ok(output)
     }
 }
 
@@ -1088,6 +1151,7 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
+                prompt_profile: None,
             })
             .await
             .expect("ingest a real fixture repo");
@@ -1133,6 +1197,7 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
+                prompt_profile: None,
             })
             .await
             .expect("ingest eligible content through the MCP surface");
@@ -1219,6 +1284,7 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
+                prompt_profile: None,
             })
             .await
             .expect("a zero-eligible ingest is a pass, never a failure");
@@ -1289,6 +1355,7 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
+                prompt_profile: None,
             })
             .await
             .expect_err("over-cap content under reject must refuse the ingest");
@@ -1346,6 +1413,7 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
+                prompt_profile: None,
             })
             .await
             .expect_err("over-cap content under reject must refuse the ingest");
@@ -1461,6 +1529,7 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
+                prompt_profile: None,
             })
             .await;
         // SAFETY: see above.
@@ -1506,6 +1575,7 @@ mod tests {
             version: version.into(),
             blob_root: Some(blob_root.clone()),
             mode: IngestMode::Embeddings,
+            prompt_profile: None,
         };
 
         // Caller supplies release identity 0.0.5 — the SNAPSHOT ignores it,
@@ -1584,6 +1654,7 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
+                prompt_profile: None,
             })
             .await
             .expect("ingest");
@@ -1696,6 +1767,7 @@ mod tests {
                 version: "1.2.3".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
+                prompt_profile: None,
             })
             .await
             .expect("ingest");
@@ -1738,6 +1810,7 @@ mod tests {
                 version: "1.2.3-rc.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
+                prompt_profile: None,
             })
             .await
             .expect_err("malformed release version must be a loud reject");
@@ -1791,6 +1864,7 @@ mod tests {
                     version: v.into(),
                     blob_root: Some(blob_root.clone()),
                     mode: IngestMode::Embeddings,
+                    prompt_profile: None,
                 })
                 .await
                 .expect("ingest");
@@ -1866,6 +1940,7 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
+                prompt_profile: None,
             })
             .await
             .expect("an invalid-UTF-8 omission is a reported outcome, never a failure");
@@ -2117,6 +2192,7 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root.clone()),
                 mode: IngestMode::Embeddings,
+                prompt_profile: None,
             })
             .await
             .expect("an explicitly declared narrow ingest is not refused");
@@ -2136,6 +2212,7 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Structural,
+                prompt_profile: None,
             })
             .await
             .expect_err("eligible content with no declared embedder fails loud");
@@ -2190,5 +2267,139 @@ mod tests {
                 expected
             );
         }
+    }
+
+    /// A server over `settings`, so a test can seed prompt rows through the
+    /// production write API and still hold the handle afterwards.
+    async fn server_over_settings(
+        settings: hylla_settings::SettingsDb,
+    ) -> (HyllaServer, Arc<LibsqlStorage>, tempfile::TempDir) {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("configure the declared test vector width");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let storage = Arc::new(storage);
+        let blob_dir = tempfile::tempdir().expect("blob tempdir");
+        (
+            HyllaServer::new(ScopeBinding::unrestricted(), storage.clone()).with_settings(settings),
+            storage,
+            blob_dir,
+        )
+    }
+
+    /// Wire params declaring `profile`, built from JSON rather than a struct
+    /// literal: an undeclared field is DROPPED by serde, so JSON is the only
+    /// shape that can tell a read declaration from an ignored one.
+    fn declared_profile_params(
+        repo: &str,
+        artifact_id: &str,
+        blob_root: &str,
+        profile: &str,
+    ) -> IngestParams {
+        serde_json::from_value(serde_json::json!({
+            "repo": repo,
+            "artifact_id": artifact_id,
+            "branch": "main",
+            "version": "0.0.1",
+            "blob_root": blob_root,
+            "mode": "embeddings",
+            "prompt_profile": profile,
+        }))
+        .expect("declared profile params")
+    }
+
+    /// Declares `group` and gives every coordinate the taxonomy requires a
+    /// body, so an ingest declaring it resolves rather than refusing.
+    async fn seed_covered_profile(
+        settings: &hylla_settings::SettingsDb,
+        group: &hylla_settings::ProfileName,
+    ) {
+        settings.group_create(group).await.expect("create profile");
+        for (node_type, action) in
+            crate::prompt_profile::required_coordinates().expect("the shipped taxonomy reads")
+        {
+            settings
+                .prompt_upsert(group, &node_type, &action, "declared body")
+                .await
+                .expect("seed body");
+        }
+    }
+
+    /// An ingest declaring a COVERED profile runs and echoes the normalized
+    /// profile key back. The positive control on the refusal below: without it,
+    /// a surface that refused every declared profile would pass that test.
+    #[tokio::test]
+    async fn ingest_declaring_a_covered_profile_runs_and_echoes_the_normalized_key() {
+        let settings = crate::testing::unit_declared_settings().await;
+        let group = hylla_settings::ProfileName::parse("math-books").expect("profile name");
+        seed_covered_profile(&settings, &group).await;
+        let (server, _storage, blob_dir) = server_over_settings(settings).await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+
+        let out = server
+            .run_ingest(declared_profile_params(
+                &repo_path,
+                "github.com/hylla-io/mcp-profile-covered",
+                &blob_root,
+                "math-books",
+            ))
+            .await
+            .expect("a covered profile ingests");
+
+        assert_eq!(out.prompt_profile.as_deref(), Some("math-books"));
+        assert!(out.nodes_written > 0, "the ingest still publishes: {out:?}");
+    }
+
+    /// A declared profile missing a body the taxonomy requires REFUSES, names
+    /// the profile AND the node type, and leaves the corpus byte-identical.
+    ///
+    /// Borrowing another profile's body would produce summaries the user never
+    /// declared, and nothing downstream could tell which body ran.
+    #[tokio::test]
+    async fn ingest_declaring_a_profile_with_no_template_refuses_naming_profile_and_node_type() {
+        let settings = crate::testing::unit_declared_settings().await;
+        let group = hylla_settings::ProfileName::parse("math-books").expect("profile name");
+        settings.group_create(&group).await.expect("create group");
+        let (server, storage, blob_dir) = server_over_settings(settings).await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let artifact_id = "github.com/hylla-io/mcp-profile-missing";
+        let artifact = ArtifactRef::new(artifact_id, "main").expect("artifact ref");
+
+        let err = server
+            .run_ingest(declared_profile_params(
+                &repo_path,
+                artifact_id,
+                &blob_root,
+                "math-books",
+            ))
+            .await
+            .expect_err("a declared profile with no body must refuse");
+
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains("math-books"),
+            "the refusal must name the profile: {rendered}"
+        );
+        assert!(
+            rendered.contains("function"),
+            "the refusal must name the node type: {rendered}"
+        );
+        assert!(
+            published_nodes(&storage, &artifact).await.is_empty(),
+            "a refused ingest writes nothing"
+        );
     }
 }

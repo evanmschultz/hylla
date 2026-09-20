@@ -16,20 +16,6 @@ pub fn run() {
     // The scanner ships no desktop target, so the host build carries no camera.
     #[cfg(target_os = "ios")]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
-    // Suspended/Resumed exist only on mobile: iOS resign-active and will-enter-foreground.
-    #[cfg(mobile)]
-    let builder = builder.on_window_event(|window, event| {
-        use tauri::Manager;
-        match event {
-            tauri::WindowEvent::Suspended => window
-                .state::<phone_lock::PhoneLock>()
-                .on_suspended(phone_lock::Moment::now()),
-            tauri::WindowEvent::Resumed => {
-                link_commands::resumed(window.app_handle(), phone_lock::Moment::now())
-            }
-            _ => {}
-        }
-    });
     builder
         .setup(|app| {
             use tauri::Manager;

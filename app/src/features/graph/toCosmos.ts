@@ -24,8 +24,14 @@
  * BIDIRECTIONAL ({@link CosmosInput.idToIndex} + {@link CosmosInput.indexToId})
  * and STABLE — point index = graphology insertion order (`forEachNode`), which
  * is deterministic for a given model, so two builds of the same input yield
- * identical maps AND identical seed positions (no `Math.random`; mirrors
- * `seedLayout`'s ring scatter for visual parity).
+ * identical maps AND identical seed positions (no `Math.random`).
+ *
+ * SEED POSITIONS ARE A STARTING CONFIGURATION FOR THE FORCE LAYOUT, NEVER THE
+ * PICTURE. They must (1) carry no readable trace of array index, because an
+ * index-ordered seed renders as radial spokes a viewer mistakes for structure,
+ * and (2) live in cosmos.gl SPACE units around {@link SPACE_SIZE}/2 — the
+ * simulation does not rescale its input, so a unit-scale seed starts every
+ * point in one corner of the space and gravity throws the graph off-camera.
  *
  * FOLD (NO SILENT CAPS, SPEC §1.1.22 / HYLLA.md §9): hidden (folded-subtree)
  * nodes are rendered SIZE-0 — kept in every point array so `total` and every
@@ -38,32 +44,104 @@
 
 import type { HyllaGraph } from "./toGraphology";
 
-/** RGBA (0–1 per channel) for a normal point — mirrors cosmos.gl's
- * `pointDefaultColor` '#b3b3b3' (0xb3/0xff ≈ 0.702) so unstyled == default. */
-const COLOR_BASE: readonly [number, number, number, number] = [
-  0.702, 0.702, 0.702, 1,
-];
-/** RGBA for an enriched point (a grounded summary exists) — green tint so the
- * enrichment frontier reads at a glance without a per-frame reducer. */
-const COLOR_ENRICHED: readonly [number, number, number, number] = [
-  0.4, 0.8, 0.55, 1,
-];
-/** Selected point accent. Immediate neighbors retain their semantic base tint. */
+/** cosmos.gl simulation space edge (its `spaceSize` default; larger values
+ * crash some devices per the library's own note). Seed positions and the
+ * renderer config MUST agree on it, so it is exported rather than restated. */
+export const SPACE_SIZE = 4096;
+/** Seed disc radius — leaves the force layout room to expand without starting
+ * points against the space wall, where they pile up instead of spreading. */
+const SEED_RADIUS = SPACE_SIZE * 0.3;
+/** Vogel spiral turn. Irrational vs 2π, so neighbouring indices never share a
+ * ray: the property that stops an index-ordered seed reading as spokes. */
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+
+/** Selected point accent. Immediate neighbors retain their semantic kind hue. */
 const COLOR_SELECTED: readonly [number, number, number, number] = [
   0.35, 0.72, 1, 1,
 ];
-/** Alpha for visible points outside the selected node's immediate neighborhood. */
-const UNRELATED_POINT_ALPHA = 0.12;
-/** Neutral, selected-incident, and unrelated link RGBA values. */
-const COLOR_LINK_BASE: readonly [number, number, number, number] = [
-  0.4, 0.4, 0.4, 0.42,
+/** Alpha for visible points outside the selected node's immediate neighborhood.
+ * Dimmed, NOT erased: the rest of the graph is the context that makes a selection
+ * mean anything, and a value tuned against a black canvas goes white-on-white
+ * once the canvas follows a light theme. */
+const UNRELATED_POINT_ALPHA = 0.28;
+/** Mid-grey at low alpha — legible over a light AND a dark canvas, and chromatic
+ * on neither, so kind hue stays the only categorical channel on screen. */
+const COLOR_LINK_NEUTRAL: readonly [number, number, number, number] = [
+  0.48, 0.5, 0.56, 0.3,
 ];
 const COLOR_LINK_INCIDENT: readonly [number, number, number, number] = [
   0.35, 0.72, 1, 0.95,
 ];
 const COLOR_LINK_UNRELATED: readonly [number, number, number, number] = [
-  0.4, 0.4, 0.4, 0.07,
+  0.48, 0.5, 0.56, 0.14,
 ];
+/** A summarised node is drawn solid and an unsummarised one faded. Enrichment is
+ * STATE, and state on a second hue collapses a categorical palette, so it takes
+ * its own channel (Tol; Cambridge Intelligence, `docs/evidence/GRAPH_VISUAL_RESEARCH.md` §2-§3). */
+const ENRICHED_ALPHA = 1;
+const UNENRICHED_ALPHA = 0.55;
+
+/**
+ * Paul Tol's `bright` scheme minus its grey, from
+ * `docs/evidence/GRAPH_VISUAL_RESEARCH.md` §3 (source
+ * https://sronpersonalpages.nl/~pault/). Colour-blind safe and high-chroma
+ * enough to read on both a light and a dark canvas.
+ */
+export const KIND_COLORS: readonly string[] = [
+  "#4477AA",
+  "#EE6677",
+  "#228833",
+  "#CCBB44",
+  "#66CCEE",
+  "#AA3377",
+];
+/** Tol's reserved grey. Never a category — it is what "not one of the named
+ * kinds" looks like, so every colour on the canvas is on the key. */
+export const OTHER_KIND_COLOR = "#BBBBBB";
+
+/**
+ * Canvas colour per DECLARED kind: the {@link KIND_COLORS} palette over the
+ * kinds ranked by COUNT, everything past it {@link OTHER_KIND_COLOR}.
+ *
+ * Node kinds are user-declared and open-ended — this corpus carries 25 — so no
+ * palette can separate them all, and a scheme that tries produces 25 neighbouring
+ * hues nobody can tell apart. Ranking by count spends the separable colours on
+ * what is actually on screen, and makes the palette agree with the legend, which
+ * is also count-ordered: a name-ordered palette hands the six legend rows six
+ * arbitrary hues that may be near-identical.
+ *
+ * Count rank, so a kind crossing another in count DOES swap two colours. Ties
+ * break on name, so a given graph always draws the same way.
+ */
+export function kindPalette(
+  kindCounts: ReadonlyMap<string, number>,
+): Map<string, string> {
+  const palette = new Map<string, string>();
+  const ranked = [...kindCounts].sort(
+    (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+  );
+  for (let rank = 0; rank < ranked.length; rank += 1) {
+    palette.set(ranked[rank][0], KIND_COLORS[rank] ?? OTHER_KIND_COLOR);
+  }
+  return palette;
+}
+
+/** `#RRGGBB` → cosmos.gl's 0–1 channels. */
+function hexToRgb(hex: string): [number, number, number] {
+  const value = Number.parseInt(hex.slice(1), 16);
+  return [
+    ((value >> 16) & 0xff) / 255,
+    ((value >> 8) & 0xff) / 255,
+    (value & 0xff) / 255,
+  ];
+}
+
+/** One row of the generated colour key: what a colour on the canvas means. */
+export interface LegendEntry {
+  readonly kind: string;
+  readonly count: number;
+  readonly color: string;
+}
 
 /**
  * Cosmos.gl render inputs projected from a {@link HyllaGraph}, plus the
@@ -96,19 +174,90 @@ export interface CosmosInput {
   readonly hiddenCount: number;
   /** Links emitted (both endpoints visible) — `links.length / 2`. */
   readonly linkCount: number;
+  /** Every node kind present with its count and canvas colour, commonest
+   * first. COMPLETE — a consumer that shows fewer rows reports the remainder. */
+  readonly legend: readonly LegendEntry[];
+  /** Display name per point index — what a label over that point reads. */
+  readonly pointLabels: readonly string[];
+  /** Edge count per point index. Ranks which points are worth naming when
+   * there is room for a handful of labels and not four thousand. */
+  readonly pointDegrees: Int32Array;
+}
+
+/** Labels drawn at once. A screenful of names is a wall of text; this is the
+ * count a reader can actually take in (RULE ZERO). */
+export const LABEL_BUDGET = 14;
+/** Half-extents of the box a placed label claims, so two names never collide. */
+export const LABEL_GAP_X = 104;
+export const LABEL_GAP_Y = 20;
+
+/** One point the label overlay may name, in canvas-relative screen pixels. */
+export interface LabelSite {
+  readonly index: number;
+  readonly degree: number;
+  readonly text: string;
+  readonly x: number;
+  readonly y: number;
+  /** Selected or hovered: the user asked for THIS name, so it outranks the
+   * budget, the collision rule and the repeat rule rather than competing. */
+  readonly pinned: boolean;
 }
 
 /**
- * Deterministic ring-scatter position for point index `i` of `total` — the SAME
- * formula as `seedLayout` (GraphCanvas) so the cosmos view and any sigma view
- * agree, and so two builds are byte-identical (pure `i`, no RNG). Returns the
- * `[x, y]` pair written into the flat positions array.
+ * WHICH nodes get a name, given every point currently drawn on screen.
+ *
+ * THE RULE: the most-connected points in view, up to {@link LABEL_BUDGET}, never
+ * two close enough to overlap and never the same word twice — plus whatever the
+ * user selected or is pointing at, unconditionally. Zooming shrinks "in view" to
+ * one region, so that region's hubs take the labels; no zoom threshold is
+ * declared anywhere, because a threshold is a number a reader cannot predict and
+ * this rule is one they can.
+ *
+ * The repeat clause is what a screenshot taught: this corpus has a `tests`
+ * module per crate and every one of them is a hub, so rank alone spent half the
+ * budget writing `tests` seven times.
  */
-function seedPosition(i: number, total: number): [number, number] {
+export function pickLabelSites(
+  sites: readonly LabelSite[],
+  budget: number = LABEL_BUDGET,
+): LabelSite[] {
+  const ranked = [...sites].sort(
+    (a, b) =>
+      Number(b.pinned) - Number(a.pinned) ||
+      b.degree - a.degree ||
+      a.index - b.index,
+  );
+  const kept: LabelSite[] = [];
+  const spoken = new Set<string>();
+  for (const site of ranked) {
+    if (!site.pinned) {
+      if (kept.length >= budget) break;
+      if (spoken.has(site.text)) continue;
+      const collides = kept.some(
+        (placed) =>
+          Math.abs(placed.x - site.x) < LABEL_GAP_X &&
+          Math.abs(placed.y - site.y) < LABEL_GAP_Y,
+      );
+      if (collides) continue;
+    }
+    kept.push(site);
+    spoken.add(site.text);
+  }
+  return kept;
+}
+
+/**
+ * Deterministic Vogel-spiral seed for point index `i` of `total`, in cosmos.gl
+ * space units centred on the space. Even area density and a golden-angle turn,
+ * so the force layout starts from an unbiased cloud and no viewer can read
+ * insertion order off the first frame.
+ */
+export function seedPosition(i: number, total: number): [number, number] {
   const n = Math.max(total, 1);
-  const angle = (i / n) * Math.PI * 2;
-  const radius = 0.5 + (i % 97) / 97;
-  return [Math.cos(angle) * radius, Math.sin(angle) * radius];
+  const angle = i * GOLDEN_ANGLE;
+  const radius = SEED_RADIUS * Math.sqrt((i + 0.5) / n);
+  const centre = SPACE_SIZE / 2;
+  return [centre + Math.cos(angle) * radius, centre + Math.sin(angle) * radius];
 }
 
 /**
@@ -146,9 +295,18 @@ export function toCosmos(
 
   let i = 0;
   let hiddenCount = 0;
+  const kindCounts = new Map<string, number>();
+  const kindAt: string[] = new Array<string>(total);
+  const enrichedAt: boolean[] = new Array<boolean>(total);
+  const pointLabels: string[] = new Array<string>(total);
+  const pointDegrees = new Int32Array(total);
   graph.forEachNode((node, attrs) => {
     idToIndex.set(node, i);
     indexToId[i] = node;
+    kindAt[i] = attrs.kind;
+    enrichedAt[i] = attrs.enriched;
+    pointLabels[i] = attrs.label;
+    kindCounts.set(attrs.kind, (kindCounts.get(attrs.kind) ?? 0) + 1);
 
     const [x, y] = seedPosition(i, total);
     pointPositions[i * 2] = x;
@@ -157,33 +315,44 @@ export function toCosmos(
     const isHidden = hidden.has(node);
     if (isHidden) hiddenCount += 1;
 
-    // Size-by-degree (hubs read bigger) mirroring seedLayout; hidden ⇒ 0 so the
-    // point stays indexed but is not drawn — no node dropped (SPEC §1.1.22).
-    pointSizes[i] = isHidden
-      ? 0
-      : 2 + Math.min(Math.sqrt(graph.degree(node)), 8);
+    const degree = graph.degree(node);
+    pointDegrees[i] = degree;
+    // Size-by-degree (hubs read bigger); hidden ⇒ 0 so the point stays indexed
+    // but is not drawn — no node dropped (SPEC §1.1.22).
+    pointSizes[i] = isHidden ? 0 : 2 + Math.min(Math.sqrt(degree), 8);
 
-    const semanticColor = attrs.enriched ? COLOR_ENRICHED : COLOR_BASE;
+    i += 1;
+  });
+
+  // Colour is a SECOND pass: the palette ranks kinds against each other, so it
+  // cannot be assigned before every kind in the scope has been counted.
+  const palette = kindPalette(kindCounts);
+  for (let index = 0; index < total; index += 1) {
+    const node = indexToId[index];
+    const isHidden = hidden.has(node);
     const [r, g, b, a] =
-      node === effectiveSelection ? COLOR_SELECTED : semanticColor;
-    pointColors[i * 4] = r;
-    pointColors[i * 4 + 1] = g;
-    pointColors[i * 4 + 2] = b;
+      node === effectiveSelection
+        ? COLOR_SELECTED
+        : [
+            ...hexToRgb(palette.get(kindAt[index]) ?? OTHER_KIND_COLOR),
+            enrichedAt[index] ? ENRICHED_ALPHA : UNENRICHED_ALPHA,
+          ];
+    pointColors[index * 4] = r;
+    pointColors[index * 4 + 1] = g;
+    pointColors[index * 4 + 2] = b;
     // Hidden points also go transparent so a size-0 point never flickers a pixel.
-    pointColors[i * 4 + 3] = isHidden
+    pointColors[index * 4 + 3] = isHidden
       ? 0
       : neighborhood !== null && !neighborhood.has(node)
         ? UNRELATED_POINT_ALPHA
         : a;
-
-    i += 1;
-  });
+  }
 
   // Links reference POINT INDICES; drop any with a hidden endpoint (would draw
   // to an invisible point) — drops EDGES only, never nodes.
   const linkIndices: number[] = [];
   const linkColorValues: number[] = [];
-  graph.forEachEdge((_edge, _attrs, source, target) => {
+  graph.forEachEdge((_edge, _edgeAttrs, source, target) => {
     if (hidden.has(source) || hidden.has(target)) return;
     const s = idToIndex.get(source);
     const t = idToIndex.get(target);
@@ -191,7 +360,7 @@ export function toCosmos(
     linkIndices.push(s, t);
     const color =
       effectiveSelection === null
-        ? COLOR_LINK_BASE
+        ? COLOR_LINK_NEUTRAL
         : source === effectiveSelection || target === effectiveSelection
           ? COLOR_LINK_INCIDENT
           : COLOR_LINK_UNRELATED;
@@ -212,6 +381,15 @@ export function toCosmos(
     visibleCount: total - hiddenCount,
     hiddenCount,
     linkCount: links.length / 2,
+    legend: [...kindCounts]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([kind, count]) => ({
+        kind,
+        count,
+        color: palette.get(kind) ?? OTHER_KIND_COLOR,
+      })),
+    pointLabels,
+    pointDegrees,
   };
 }
 

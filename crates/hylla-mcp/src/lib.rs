@@ -15,6 +15,7 @@ pub mod authority;
 pub mod authority_gate;
 pub mod error;
 pub mod filter;
+pub mod prompt_profile;
 pub mod registry;
 pub mod scope;
 pub mod skills_content;
@@ -97,7 +98,7 @@ pub use authority_gate::{BoundedRead, resolve_bounded_read};
 pub use error::McpError;
 pub use registry::AuthorityClass;
 pub use scope::ScopeBinding;
-pub use tools::card::{CardPin, CardPinError, ServedWorkGraph};
+pub use tools::card::{CardPin, CardPinError};
 
 /// The persisted-trust source GDD/edit tools consult before touching the
 /// filesystem (DL-1/DL-10/DL-12). A thin newtype over one open `settings.db`
@@ -361,7 +362,7 @@ pub struct HyllaServer {
     pairing_units: Option<std::sync::Arc<hylla_checks::DeclaredUnits>>,
     /// The work graph the card tools read and write. `None` = those tools
     /// refuse by name: an unwired board and an empty one are different states.
-    work: Option<std::sync::Arc<tools::card::ServedWorkGraph>>,
+    work: Option<std::sync::Arc<hylla_work::WorkGraph>>,
     /// The card and author this serve's agent is pinned to. `None` = no card
     /// pin: agent card tools refuse, and only then may `hylla_board_get` answer.
     card_pin: Option<tools::card::CardPin>,
@@ -710,7 +711,7 @@ impl HyllaServer {
 
     /// Wires the work graph the card tools read and write.
     #[must_use]
-    pub fn with_work(mut self, work: tools::card::ServedWorkGraph) -> Self {
+    pub fn with_work(mut self, work: hylla_work::WorkGraph) -> Self {
         self.work = Some(std::sync::Arc::new(work));
         self
     }
@@ -737,7 +738,7 @@ impl HyllaServer {
         self.workflow_control.as_deref()
     }
 
-    pub(crate) fn work_graph(&self) -> Option<&tools::card::ServedWorkGraph> {
+    pub(crate) fn work_graph(&self) -> Option<&hylla_work::WorkGraph> {
         self.work.as_deref()
     }
 

@@ -31,6 +31,12 @@ type Props = {
   filePath?: string | null;
   home: string | null;
   onCd: (path: string) => void;
+  /**
+   * What to name instead when there is no cwd yet. A mirrored desktop session
+   * learns its folder from the shell's next OSC 7, and until then "no
+   * directory" reads as a session that has none.
+   */
+  fallbackLabel?: string | null;
 };
 
 function dirname(path: string): string {
@@ -44,7 +50,13 @@ function basename(path: string): string {
   return i === -1 ? path : path.slice(i + 1);
 }
 
-export function CwdBreadcrumb({ cwd, filePath, home, onCd }: Props) {
+export function CwdBreadcrumb({
+  cwd,
+  filePath,
+  home,
+  onCd,
+  fallbackLabel,
+}: Props) {
   // File mode: dir segments navigate; filename is the terminal leaf.
   if (filePath) {
     const dir = dirname(filePath);
@@ -84,7 +96,9 @@ export function CwdBreadcrumb({ cwd, filePath, home, onCd }: Props) {
 
   if (!cwd) {
     return (
-      <span className="text-xs text-muted-foreground/70">no directory</span>
+      <span className="truncate text-xs text-muted-foreground/70">
+        {fallbackLabel || "no directory"}
+      </span>
     );
   }
 

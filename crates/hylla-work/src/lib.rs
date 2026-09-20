@@ -6,6 +6,7 @@
 //! this file. That is the whole separation; there is no filter to forget.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use camino::Utf8Path;
 use futures::TryStreamExt;
@@ -290,14 +291,47 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
     })
 }
 
+/// Opens the adapter a `work.db` at `path` runs on, carrying the
+/// write-contention policy `cascade` declares.
+///
+/// Separate handles and processes share one `work.db`; without a declared lock
+/// wait a rival's write surfaces as an error instead of a wait, and the adapter
+/// has no bound of its own to choose. The policy is adapter-specific and has no
+/// place on the port, so the choice of adapter is made here and erased the
+/// moment [`WorkGraph`] takes it.
+///
+/// # Errors
+/// [`WorkError::Config`] naming the key for an undeclared or invalid policy,
+/// resolved before the file is touched; storage open failure.
+pub async fn open_libsql_at(
+    path: &Utf8Path,
+    cascade: &Cascade,
+) -> Result<LibsqlStorage, WorkError> {
+    let declared = resolve_storage_write_contention(cascade)?;
+    let policy = WriteContention::from_millis(
+        declared.busy_timeout_ms.value,
+        declared.max_attempts.value,
+        declared.base_backoff_ms.value,
+        declared.max_backoff_ms.value,
+    )
+    .map_err(StorageError::from)?;
+    let storage = LibsqlStorage::open_local(path.as_std_path())
+        .await
+        .map_err(StorageError::from)?;
+    storage
+        .configure_write_contention(policy)
+        .map_err(StorageError::from)?;
+    Ok(storage)
+}
+
 /// The work graph over one storage handle.
-pub struct WorkGraph<S: Storage> {
-    storage: S,
+pub struct WorkGraph {
+    storage: Arc<dyn Storage>,
     artifact: ArtifactRef,
     scope: Scope,
 }
 
-impl WorkGraph<LibsqlStorage> {
+impl WorkGraph {
     /// Opens `work.db` at the path hylla-config resolves.
     ///
     /// # Errors
@@ -309,38 +343,17 @@ impl WorkGraph<LibsqlStorage> {
     /// Opens a work db at an explicit path under the write-contention policy
     /// `cascade` declares.
     ///
-    /// Separate handles and processes share one `work.db`; without a declared
-    /// lock wait a rival's write surfaces as an error instead of a wait, and the
-    /// adapter has no bound of its own to choose.
-    ///
     /// # Errors
-    /// [`WorkError::Config`] naming the key for an undeclared or invalid policy,
-    /// resolved before the file is touched; storage open or schema failure.
+    /// As [`open_libsql_at`]; plus schema failure.
     pub async fn open_at(path: &Utf8Path, cascade: &Cascade) -> Result<Self, WorkError> {
-        let declared = resolve_storage_write_contention(cascade)?;
-        let policy = WriteContention::from_millis(
-            declared.busy_timeout_ms.value,
-            declared.max_attempts.value,
-            declared.base_backoff_ms.value,
-            declared.max_backoff_ms.value,
-        )
-        .map_err(StorageError::from)?;
-        let storage = LibsqlStorage::open_local(path.as_std_path())
-            .await
-            .map_err(StorageError::from)?;
-        storage
-            .configure_write_contention(policy)
-            .map_err(StorageError::from)?;
-        Self::from_storage(storage).await
+        Self::from_storage(Arc::new(open_libsql_at(path, cascade).await?)).await
     }
-}
 
-impl<S: Storage> WorkGraph<S> {
     /// Wraps any storage port and ensures its schema.
     ///
     /// # Errors
     /// Schema failure.
-    pub async fn from_storage(storage: S) -> Result<Self, WorkError> {
+    pub async fn from_storage(storage: Arc<dyn Storage>) -> Result<Self, WorkError> {
         storage.ensure_schema().await?;
         let artifact = ArtifactRef::new(WORK_ARTIFACT_ID, WORK_BRANCH)?;
         let scope = Scope::Artifact(artifact.clone());
@@ -352,7 +365,7 @@ impl<S: Storage> WorkGraph<S> {
     }
 
     /// The underlying storage port.
-    pub fn storage(&self) -> &S {
+    pub fn storage(&self) -> &Arc<dyn Storage> {
         &self.storage
     }
 

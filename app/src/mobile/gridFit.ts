@@ -36,10 +36,7 @@ export function gridFontSize(
   const byWidth = box.width / (cols * cell.advance);
   const byHeight = box.height / (rows * cell.line);
   const floor = mode === "read" ? READ_MIN_FONT : FIT_MIN_FONT;
-  const size = Math.min(
-    MAX_FONT,
-    Math.max(floor, Math.min(byWidth, byHeight)),
-  );
+  const size = Math.min(MAX_FONT, Math.max(floor, Math.min(byWidth, byHeight)));
   // Tenth-px steps: finer gains nothing visible and churns xterm's re-measure.
   return Math.floor(size * 10) / 10;
 }
@@ -67,6 +64,26 @@ export function pinScrollTop(
   const max = Math.max(0, gridHeight - viewHeight);
   const cursorBottom = (cursorRow + 1) * rowHeight;
   return Math.min(max, Math.max(0, cursorBottom - viewHeight));
+}
+
+/**
+ * scrollLeft that keeps the cursor's column in view, moving as little as it
+ * can: a pan that re-centred on every keystroke would be unusable.
+ */
+export function panScrollLeft(
+  cursorCol: number,
+  colWidth: number,
+  gridWidth: number,
+  viewWidth: number,
+  scrollLeft: number,
+): number {
+  const max = Math.max(0, gridWidth - viewWidth);
+  const at = Math.min(max, Math.max(0, scrollLeft));
+  const left = cursorCol * colWidth;
+  const right = left + colWidth;
+  if (left < at) return Math.min(max, left);
+  if (right > at + viewWidth) return Math.min(max, right - viewWidth);
+  return at;
 }
 
 /**

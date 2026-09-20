@@ -119,10 +119,12 @@ export default function ArtifactPane(): React.ReactElement {
       >
         Artifacts
       </button>
+      {/* Half-height cap, not full: this pane is `z-40` over the canvas, so a
+          full-height one grows down across the graph's own status column. */}
       <section
         ref={paneRef}
         id="artifact-pane"
-        className={`${mobileOpen ? "flex" : "hidden"} fixed left-4 top-4 z-40 max-h-[calc(100dvh-2rem)] w-64 flex-col gap-2 overflow-y-auto rounded-md border bg-background/95 p-3 shadow-sm backdrop-blur sm:flex`}
+        className={`${mobileOpen ? "flex" : "hidden"} fixed left-4 top-4 z-40 max-h-[50dvh] w-64 flex-col gap-2 overflow-y-auto rounded-md border bg-background/95 p-3 shadow-sm backdrop-blur sm:flex`}
         aria-label="Artifact picker"
         data-testid="artifact-pane"
       >
@@ -228,7 +230,12 @@ export default function ArtifactPane(): React.ReactElement {
                       ? "raw nodes: — · raw edges: —"
                       : `raw nodes: ${row.stats.node_count} · raw edges: ${row.stats.edge_count}`}
                   </span>
+                  {/* A bare percentage names no metric; the word is what makes
+                      the number readable without the tooltip. */}
                   <span className="flex items-center gap-2">
+                    <span className="shrink-0 text-muted-foreground">
+                      Summarised
+                    </span>
                     <Progress
                       value={coveragePct ?? 0}
                       className="h-1.5"

@@ -38,6 +38,23 @@ function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/**
+ * The native side holds ONE link, so every `link_*` call is ordered on one queue. A React
+ * cleanup cannot await `close()` — `WebSocketLike.close` returns void — so without this a
+ * redial reaches the native side before the close of the link it replaces, and that close then
+ * ends the session that replaced it. Queueing puts the ordering where the caller cannot forget
+ * it. `link_send` rides the same queue because `link_send` is async natively and frames must
+ * keep their order.
+ */
+let native: Promise<unknown> = Promise.resolve();
+
+function queued<T>(call: () => Promise<T>): Promise<T> {
+  const next = native.then(call, call);
+  // A failed call must not stall every later one; its own caller still sees the rejection.
+  native = next.catch(() => undefined);
+  return next;
+}
+
 type Listeners = {
   [K in keyof SocketEventMap]: Array<(ev: SocketEventMap[K]) => void>;
 };
@@ -53,8 +70,6 @@ export function openNativeLink(path: string): WebSocketLike {
   // The native pump starts before `link_open` resolves, so the desktop's first
   // frame can overtake the reply; it waits here until `open` has fired.
   let early: unknown[] = [];
-  // `link_send` is async on the native side: one at a time keeps frames in order.
-  let queue: Promise<unknown> = Promise.resolve();
 
   const emit = <K extends keyof SocketEventMap>(
     type: K,
@@ -101,14 +116,13 @@ export function openNativeLink(path: string): WebSocketLike {
       "the native link delivered a message that is neither a frame nor its end",
     );
     // The native side still holds a live link this side can no longer read.
-    void invoke("link_close").catch(() => undefined);
+    void queued(() => invoke("link_close")).catch(() => undefined);
   };
 
   const channel = new Channel<unknown>(receive);
 
   const closeNative = (code: number, reason: string) => {
-    queue = queue
-      .then(() => invoke("link_close"))
+    void queued(() => invoke("link_close"))
       // A link the desktop already ended has nothing left to close; the phone's
       // close still completes.
       .catch(() => undefined)
@@ -117,7 +131,7 @@ export function openNativeLink(path: string): WebSocketLike {
 
   let requested = { code: PHONE_CLOSE, reason: "" };
 
-  invoke("link_open", { path, channel }).then(
+  queued(() => invoke("link_open", { path, channel })).then(
     () => {
       if (phase === "closing") {
         closeNative(requested.code, requested.reason);
@@ -146,9 +160,9 @@ export function openNativeLink(path: string): WebSocketLike {
       }
       // Copied now: the caller may reuse its buffer before the send runs.
       const frame = data.slice();
-      queue = queue
-        .then(() => invoke("link_send", frame))
-        .catch((e: unknown) => fail(`send failed: ${message(e)}`));
+      void queued(() => invoke("link_send", frame)).catch((e: unknown) =>
+        fail(`send failed: ${message(e)}`),
+      );
     },
     close(code = PHONE_CLOSE, reason = "") {
       if (phase === "closed" || phase === "closing") return;

@@ -130,10 +130,7 @@ async fn open_settings(dirs: Option<&DataDirs>, cascade: &Cascade) -> Result<Set
 /// The work graph the board reads. Under a declared data dir it is that dir's `work.db`, the one
 /// a resumed run projects into; a `--work-db` naming another file is refused, since the board
 /// would never show what an answer resumed.
-async fn open_work(
-    dirs: Option<&DataDirs>,
-    cascade: &Cascade,
-) -> Result<WorkGraph<LibsqlStorage>, BoxError> {
+async fn open_work(dirs: Option<&DataDirs>, cascade: &Cascade) -> Result<WorkGraph, BoxError> {
     Ok(match (work_db_path_arg()?, dirs) {
         (Some(path), Some(dirs)) if path != dirs.work_db().path => {
             return Err(format!(
@@ -150,7 +147,9 @@ async fn open_work(
             WorkGraph::open_at(&path, cascade).await?
         }
         (None, Some(dirs)) => WorkGraph::open(dirs, cascade).await?,
-        (None, None) => WorkGraph::from_storage(LibsqlStorage::open_in_memory().await?).await?,
+        (None, None) => {
+            WorkGraph::from_storage(Arc::new(LibsqlStorage::open_in_memory().await?)).await?
+        }
     })
 }
 
@@ -165,7 +164,7 @@ const PROJECTION_AUTHOR: &str = "devserver projection";
 /// A run already on the board is skipped whole: it was projected by whoever drove it, and a
 /// second projection would collide with the cards that one created.
 async fn project_unprojected_runs(
-    work: &WorkGraph<LibsqlStorage>,
+    work: &WorkGraph,
     settings: &SettingsDb,
     emitter: &EventEmitter,
 ) -> Result<Vec<String>, BoxError> {
@@ -635,9 +634,11 @@ mod tests {
 
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         let emitter = EventEmitter::new(settings.clone(), 16);
-        let work = WorkGraph::from_storage(LibsqlStorage::open_in_memory().await.expect("open"))
-            .await
-            .expect("work schema");
+        let work = WorkGraph::from_storage(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("open"),
+        ))
+        .await
+        .expect("work schema");
         for (name, step) in [
             (EventName::RunStarted, None),
             (EventName::StepStarted, Some("s0")),

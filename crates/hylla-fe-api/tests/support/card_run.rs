@@ -254,7 +254,7 @@ impl Fixture {
             .expect("open audit.db")
     }
 
-    pub async fn work(&self) -> WorkGraph<hylla_storage_libsql::LibsqlStorage> {
+    pub async fn work(&self) -> WorkGraph {
         WorkGraph::open(&self.dirs, &cascade(self.tmp.path()))
             .await
             .expect("open work.db")

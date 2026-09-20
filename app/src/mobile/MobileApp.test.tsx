@@ -716,16 +716,13 @@ describe("phone boot", () => {
     expect(frame?.closest("[hidden]")).not.toBe(null);
     expect(screen.queryByRole("contentinfo")).toBe(null);
 
-    // The native side locked while away: back in front is the lock screen, same terminal hidden.
-    desktop.link.relock();
+    // Back in front is the same terminal, unlocked: being away is not a lock.
     act(() => setVisibility("visible"));
-    expect(
-      await screen.findByRole("button", { name: /^unlock$/i }),
-    ).toBeTruthy();
     expect(screen.queryByTestId("privacy-cover")).toBe(null);
+    expect(screen.queryByRole("button", { name: /^unlock$/i })).toBe(null);
     expect(document.querySelector("[data-phone-frame]")).toBe(frame);
-    expect(frame?.closest("[hidden]")).not.toBe(null);
-    expect(screen.queryByRole("contentinfo")).toBe(null);
+    expect(frame?.closest("[hidden]")).toBe(null);
+    expect(unlocks()).toBe(3);
   }, 90_000);
 
   it("an unusable lock declaration keeps the phone locked and names the key", async () => {
@@ -786,6 +783,22 @@ describe("phone boot", () => {
     expect(screen.getByText(/desktop went away/)).toBeTruthy();
     expect(screen.getByRole("contentinfo")).toBeTruthy();
     fireEvent.click(again);
+
+    await waitFor(() => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /reconnect/i })).toBe(null),
+    );
+  }, 90_000);
+
+  // iOS freezes the process, so the native side reports the socket it lost
+  // while suspended only once the app is already back in front. Opening the app
+  // is the whole request to be connected; nothing here waits for a tap.
+  it("brings the link back by itself when the app returns to the foreground", async () => {
+    const socket = await bootPaired();
+
+    act(() => setVisibility("hidden"));
+    act(() => setVisibility("visible"));
+    act(() => socket.link.end({ kind: "error", message: "the phone slept" }));
 
     await waitFor(() => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]));
     await waitFor(() =>

@@ -16,7 +16,7 @@ use libsql::{Row, Value};
 
 use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing};
-use crate::{SettingsDb, SettingsError};
+use crate::{SealDriverError, SettingsDb, SettingsError};
 
 /// One `usage_skills` row: a named, rendered usage skill.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,8 +88,9 @@ impl SettingsDb {
                 "SELECT name, content FROM usage_skills WHERE name = ?1",
                 [Value::Text(name.to_string())],
             )
-            .await?;
-        match rows.next().await? {
+            .await
+            .seal()?;
+        match rows.next().await.seal()? {
             Some(row) => Ok(Some(row_to_skill(&row)?)),
             None => Ok(None),
         }
@@ -116,8 +117,8 @@ impl SettingsDb {
 /// Reconstructs a [`UsageSkill`] from a `(name, content)` row.
 fn row_to_skill(row: &Row) -> Result<UsageSkill, SettingsError> {
     Ok(UsageSkill {
-        name: row.get(0)?,
-        content: row.get(1)?,
+        name: row.get(0).seal()?,
+        content: row.get(1).seal()?,
     })
 }
 

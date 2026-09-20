@@ -6,13 +6,12 @@ use std::sync::Arc;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
-use hylla_storage_libsql::LibsqlStorage;
 use hylla_work::{Author, NewWorkNode, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 use tokio::sync::Barrier;
 
 const RACERS: usize = 16;
 
-async fn open(path: &Utf8PathBuf) -> Arc<WorkGraph<LibsqlStorage>> {
+async fn open(path: &Utf8PathBuf) -> Arc<WorkGraph> {
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
     Arc::new(
@@ -24,10 +23,7 @@ async fn open(path: &Utf8PathBuf) -> Arc<WorkGraph<LibsqlStorage>> {
 
 /// Releases `RACERS` creates of one `(Card, key)` at once, racer `i` going
 /// through `handles[i % handles.len()]` with a body only it writes.
-async fn race(
-    handles: &[Arc<WorkGraph<LibsqlStorage>>],
-    key: &str,
-) -> Vec<(String, Result<WorkNode, WorkError>)> {
+async fn race(handles: &[Arc<WorkGraph>], key: &str) -> Vec<(String, Result<WorkNode, WorkError>)> {
     let barrier = Arc::new(Barrier::new(RACERS));
     let mut tasks = Vec::with_capacity(RACERS);
     for i in 0..RACERS {
@@ -58,11 +54,7 @@ async fn race(
     out
 }
 
-async fn assert_one_winner(
-    handles: &[Arc<WorkGraph<LibsqlStorage>>],
-    key: &str,
-    reader: &WorkGraph<LibsqlStorage>,
-) {
+async fn assert_one_winner(handles: &[Arc<WorkGraph>], key: &str, reader: &WorkGraph) {
     let results = race(handles, key).await;
     let expected_id = reader.id_for(WorkNodeKind::Card, key).expect("id");
 

@@ -618,6 +618,10 @@ mod tests {
                     "60".to_owned(),
                 ),
                 (
+                    "HYLLA_REMOTE_TERMINAL__FAILED_AUTHS_BEFORE_REVOKE",
+                    "3".to_owned(),
+                ),
+                (
                     "HYLLA_REMOTE_TERMINAL__RECORD_BUCKETS",
                     "64,256,1024,65519".to_owned(),
                 ),

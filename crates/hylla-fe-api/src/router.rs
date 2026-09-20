@@ -13,8 +13,6 @@
 //! never persists as a trust decision).
 
 use std::collections::BTreeMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
@@ -32,7 +30,7 @@ use hylla_settings::{
     NodeTypeGranularity, OutputMode, ProfileName, PromptTemplate, SettingsDb, SettingsError,
     TrustDecision, TrustKind, model_setting_key, strip_model_setting_prefix,
 };
-use hylla_storage::{GraphHead, Storage};
+use hylla_storage::GraphHead;
 use hylla_work::WorkGraph;
 use hylla_workflow::{ValidationError, WorkflowDefinition, WorkflowPersistError};
 use serde::{Deserialize, Serialize};
@@ -70,9 +68,8 @@ pub struct RouterState {
     /// minimal-correct; reads stay fully concurrent (plain SELECTs open no txn,
     /// so read+write never trips the guard).
     write_lock: Arc<Mutex<()>>,
-    /// The work graph the board is read from; erased so this table stays
-    /// adapter-free while the host chooses the storage.
-    work: Arc<dyn BoardSource>,
+    /// The work graph the board is read from.
+    work: Arc<WorkGraph>,
     /// The runner an answer resumes, or why this host has none.
     card_answer: CardAnswerHost,
 }
@@ -87,20 +84,6 @@ enum CardAnswerHost {
 
 /// The refusal of a host that never said why it runs no workflows.
 const NO_WORKFLOWS: &str = "this host runs no workflows, so no answer can resume one";
-
-type BoardFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<KanbanBoard, KanbanBoardError>> + Send + 'a>>;
-
-/// A work graph the board can be read from, whatever its storage.
-trait BoardSource: Send + Sync {
-    fn board<'a>(&'a self, settings: &'a SettingsDb) -> BoardFuture<'a>;
-}
-
-impl<S: Storage + 'static> BoardSource for WorkGraph<S> {
-    fn board<'a>(&'a self, settings: &'a SettingsDb) -> BoardFuture<'a> {
-        Box::pin(kanban_board(self, settings))
-    }
-}
 
 /// Why a [`RouterState`] could not be built.
 #[derive(Debug, thiserror::Error)]
@@ -118,10 +101,10 @@ impl RouterState {
     /// Binds `api`, `settings` and the `work` graph the board reads, capturing
     /// the `updated_at` donor from the first harness row. An empty harness table
     /// is a typed refusal.
-    pub async fn new<S: Storage + 'static>(
+    pub async fn new(
         api: Arc<dyn FeApi>,
         settings: SettingsDb,
-        work: WorkGraph<S>,
+        work: WorkGraph,
     ) -> Result<Self, RouterStateError> {
         let donor = settings
             .harness_list(Some(1))
@@ -374,7 +357,7 @@ async fn workflow_events(
 async fn kanban_board_route(
     State(state): State<RouterState>,
 ) -> Result<Json<KanbanBoard>, SettingsHttpError> {
-    Ok(Json(state.work.board(&state.settings).await?))
+    Ok(Json(kanban_board(&state.work, &state.settings).await?))
 }
 
 /// `POST /card_answer`: the developer's answer to a card's question, resuming the run waiting at
@@ -1559,10 +1542,12 @@ mod tests {
 
     use crate::LiveFeApi;
 
-    async fn empty_work() -> WorkGraph<LibsqlStorage> {
-        WorkGraph::from_storage(LibsqlStorage::open_in_memory().await.expect("work"))
-            .await
-            .expect("work schema")
+    async fn empty_work() -> WorkGraph {
+        WorkGraph::from_storage(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("work"),
+        ))
+        .await
+        .expect("work schema")
     }
 
     /// `GET /kanban_board` serves the work-graph read with declared columns.

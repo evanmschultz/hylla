@@ -26,7 +26,6 @@ use hylla_settings::{
     AgentRouteRow, ApiAuthMode, HarnessProfile as DeclaredProfile,
     OutputMode as DeclaredOutputMode, ProfileName, SettingsDb,
 };
-use hylla_storage::Storage;
 use hylla_work::{Author, WorkEdgeKind, WorkGraph, WorkNodeKind};
 use hylla_workflow::{
     CancelToken, DEFINITION_SCHEMA_VERSION, Edge, EventEmitter, EventScope, Graph, Inputs, Node,
@@ -57,7 +56,7 @@ fn cascade(root: &str) -> Cascade {
     cascade
 }
 
-async fn open_work(root: &str) -> WorkGraph<hylla_storage_libsql::LibsqlStorage> {
+async fn open_work(root: &str) -> WorkGraph {
     let cascade = cascade(root);
     let dirs = resolve_data_dirs(&cascade, None).expect("data dirs resolve");
     WorkGraph::open(&dirs, &cascade)
@@ -162,7 +161,7 @@ fn two_step_definition() -> WorkflowDefinition {
     }
 }
 
-async fn head_ids<S: Storage>(work: &WorkGraph<S>, kind: WorkNodeKind) -> Vec<NodeId> {
+async fn head_ids(work: &WorkGraph, kind: WorkNodeKind) -> Vec<NodeId> {
     work.storage()
         .nodes(NodeQuery {
             kinds: vec![kind.as_str().into()],

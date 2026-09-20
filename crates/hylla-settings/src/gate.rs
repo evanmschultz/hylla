@@ -20,7 +20,7 @@ use serde_json::Value as Json;
 
 use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing};
-use crate::{SettingsDb, SettingsError};
+use crate::{SealDriverError, SettingsDb, SettingsError};
 
 /// Where a gate stands. `Waiting` is the only state a settlement may leave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,8 +172,9 @@ impl SettingsDb {
                     Value::Text(step_key.to_string()),
                 ],
             )
-            .await?;
-        match rows.next().await? {
+            .await
+            .seal()?;
+        match rows.next().await.seal()? {
             Some(row) => Ok(Some(row_to_gate(&row)?)),
             None => Ok(None),
         }
@@ -299,11 +300,12 @@ impl SettingsDb {
                 "SELECT hook_seed, definition_hash FROM workflow_run_replay WHERE run_id = ?1",
                 [Value::Text(run_id.to_string())],
             )
-            .await?;
-        match rows.next().await? {
+            .await
+            .seal()?;
+        match rows.next().await.seal()? {
             Some(row) => Ok(Some(ReplayBinding {
-                hook_seed: seed_from_sql(row.get(0)?),
-                definition_hash: row.get(1)?,
+                hook_seed: seed_from_sql(row.get(0).seal()?),
+                definition_hash: row.get(1).seal()?,
             })),
             None => Ok(None),
         }
@@ -311,24 +313,24 @@ impl SettingsDb {
 }
 
 fn row_to_gate(row: &Row) -> Result<GateRow, SettingsError> {
-    let on_expiry: String = row.get(6)?;
-    let status: String = row.get(8)?;
-    let answer: Option<String> = row.get(9)?;
+    let on_expiry: String = row.get(6).seal()?;
+    let status: String = row.get(8).seal()?;
+    let answer: Option<String> = row.get(9).seal()?;
     Ok(GateRow {
         open: GateOpen {
-            run_id: row.get(0)?,
-            step_key: row.get(1)?,
-            workflow_id: row.get(2)?,
-            recipient: row.get(3)?,
-            timeout_ms: row.get(4)?,
-            deadline_ms: row.get(5)?,
+            run_id: row.get(0).seal()?,
+            step_key: row.get(1).seal()?,
+            workflow_id: row.get(2).seal()?,
+            recipient: row.get(3).seal()?,
+            timeout_ms: row.get(4).seal()?,
+            deadline_ms: row.get(5).seal()?,
             on_expiry: serde_json::from_str(&on_expiry)?,
-            waiting_event: row.get(7)?,
+            waiting_event: row.get(7).seal()?,
         },
         status: GateStatus::from_wire(&status)?,
         answer: answer.map(|a| serde_json::from_str(&a)).transpose()?,
-        settled_event: row.get(10)?,
-        uuid: row.get(11)?,
+        settled_event: row.get(10).seal()?,
+        uuid: row.get(11).seal()?,
     })
 }
 

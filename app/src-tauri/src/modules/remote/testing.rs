@@ -184,6 +184,34 @@ pub(crate) async fn resume_hello_from(
     first_answer(&mut ws).await
 }
 
+/// A genuine RESUME hello for `key`, then a CONFIRM that does not open: what a
+/// replayed recording of that phone looks like to the desktop, which names the
+/// phone and then cannot finish proving it. `Ok` is how the desktop ended it.
+pub(crate) async fn resume_then_bad_confirm(
+    addr: SocketAddr,
+    path: &str,
+    key: &StaticKeypair,
+    desktop: &[u8; KEY_LEN],
+) -> Ended {
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}{path}"))
+        .await
+        .expect("the upgrade");
+    let (_, hello) = Initiator::resume(key, desktop, path.as_bytes()).expect("a hello");
+    ws.send(Message::Binary(hello.into()))
+        .await
+        .expect("the hello");
+    first_answer(&mut ws).await.expect("the desktop replies");
+    // Right length for a sealed CONFIRM, wrong bytes: only the phone that ran
+    // this exchange can produce the one that opens.
+    ws.send(Message::Binary(vec![0u8; 17].into()))
+        .await
+        .expect("the confirm");
+    match tokio::time::timeout(Duration::from_secs(15), ws.next()).await {
+        Ok(Some(Ok(Message::Close(Some(f))))) => (u16::from(f.code), f.reason.to_string()),
+        other => (0, format!("{other:?}")),
+    }
+}
+
 /// What the desktop answers `first` with, sent as the first message.
 pub(crate) async fn answer_to(addr: SocketAddr, path: &str, first: Message) -> Result<(), Ended> {
     let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}{path}"))
@@ -413,6 +441,7 @@ mod proofs {
                 ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8"),
                 ("HYLLA_REMOTE_TERMINAL__HANDSHAKES_PER_SOURCE", "64"),
                 ("HYLLA_REMOTE_TERMINAL__HANDSHAKE_WINDOW_SECS", "60"),
+                ("HYLLA_REMOTE_TERMINAL__FAILED_AUTHS_BEFORE_REVOKE", "3"),
                 ("HYLLA_REMOTE_TERMINAL__RECORD_BUCKETS", "64,256,1024,65519"),
                 ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_TICK_MS", "1"),
                 ("HYLLA_REMOTE_TERMINAL__KEYSTROKE_CHAFF_MIN_MS", "2"),

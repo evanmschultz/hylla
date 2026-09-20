@@ -22,10 +22,15 @@ import type {
   ArtifactRef,
   ArtifactSummary,
   CardAnswerOutcome,
+  ConfidenceTier,
+  Edge,
+  EdgeFamily,
   EnrichmentCoverage,
+  EnrichmentStatus,
   GraphHead,
   GraphStats,
   GraphView,
+  GraphViewEdge,
   GraphViewQuery,
   HarnessAuthMode,
   HarnessOutputMode,
@@ -34,6 +39,7 @@ import type {
   IngestSummary,
   KanbanBoard,
   ModelSettingWire,
+  Node as HyllaNode,
   NodeDetail,
   NodeId,
   Page,
@@ -49,6 +55,7 @@ import type {
   TrustListing,
   TrustListWire,
   TrustRowWire,
+  WorkflowEventName,
   WorkflowEventPage,
 } from "./types";
 
@@ -123,6 +130,95 @@ function rowFromDevserver(r: TrustRowWire): TrustedPath {
   };
 }
 
+/** Narrows a raw `edge_family` wire token fail-loud (never `as`-cast). */
+function parseEdgeFamily(raw: unknown): EdgeFamily {
+  if (raw === "contains" || raw === "depends_on" || raw === "defines_value_of")
+    return raw;
+  throw new HyllaClientError(
+    "decode",
+    `unexpected edge_family ${JSON.stringify(raw)} (want "contains"/"depends_on"/"defines_value_of")`,
+  );
+}
+
+/** Narrows a raw `confidence_tier` wire token fail-loud (never `as`-cast). */
+function parseConfidenceTier(raw: unknown): ConfidenceTier {
+  if (raw === "EXTRACTED" || raw === "INFERRED" || raw === "AMBIGUOUS")
+    return raw;
+  throw new HyllaClientError(
+    "decode",
+    `unexpected confidence_tier ${JSON.stringify(raw)} (want "EXTRACTED"/"INFERRED"/"AMBIGUOUS")`,
+  );
+}
+
+/** Narrows a raw enrichment `status` wire token fail-loud (never `as`-cast). */
+function parseEnrichmentStatus(raw: unknown): EnrichmentStatus {
+  if (raw === "enriched" || raw === "enrichment_ineligible") return raw;
+  throw new HyllaClientError(
+    "decode",
+    `unexpected enrichment status ${JSON.stringify(raw)} (want "enriched"/"enrichment_ineligible")`,
+  );
+}
+
+/**
+ * Narrows a raw externally-tagged {@link Scope} fail-loud. WHY the same
+ * instrument as the token narrowers reaches it: external tagging puts the
+ * VARIANT NAME in the object KEY, so a widened Rust variant arrives as an
+ * unknown one-key object — invisible to a `"Artifact" in raw` presence test,
+ * caught by validating the TAG itself. A new unit variant is a bare string that
+ * is not `"Corpus"`, which is the ordinary token case.
+ */
+function parseScope(raw: unknown): Scope {
+  if (raw === "Corpus") return raw;
+  if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+    const tags = Object.keys(raw);
+    const ref = (raw as { Artifact?: unknown }).Artifact;
+    if (
+      tags.length === 1 &&
+      tags[0] === "Artifact" &&
+      typeof ref === "object" &&
+      ref !== null &&
+      typeof (ref as ArtifactRef).artifact_id === "string" &&
+      typeof (ref as ArtifactRef).branch === "string"
+    ) {
+      return { Artifact: ref as ArtifactRef };
+    }
+  }
+  throw new HyllaClientError(
+    "decode",
+    `unexpected scope ${JSON.stringify(raw)} (want "Corpus" or {"Artifact":{artifact_id,branch}})`,
+  );
+}
+
+/** Re-validates a slim `graph_view` edge, narrowing its family fail-loud. */
+function parseGraphViewEdge(raw: GraphViewEdge): GraphViewEdge {
+  return { ...raw, edge_family: parseEdgeFamily(raw.edge_family) };
+}
+
+/** Re-validates a full edge, narrowing family, tier and scope fail-loud. */
+function parseEdge(raw: Edge): Edge {
+  return {
+    ...raw,
+    edge_family: parseEdgeFamily(raw.edge_family),
+    confidence_tier: parseConfidenceTier(raw.confidence_tier),
+    scope: parseScope(raw.scope),
+  };
+}
+
+/** Re-validates a full node, narrowing its scope and enrichment status. */
+function parseNode(raw: HyllaNode): HyllaNode {
+  return {
+    ...raw,
+    core: { ...raw.core, scope: parseScope(raw.core.scope) },
+    enrichment:
+      raw.enrichment === null
+        ? null
+        : {
+            ...raw.enrichment,
+            status: parseEnrichmentStatus(raw.enrichment.status),
+          },
+  };
+}
+
 /** Narrows a raw harness `output_mode` token fail-loud (never `as`-cast). */
 function parseOutputMode(raw: unknown): HarnessOutputMode {
   if (raw === "json" || raw === "jsonl" || raw === "text") return raw;
@@ -152,6 +248,34 @@ function parseHarnessProfile(raw: HarnessProfile): HarnessProfile {
     ...raw,
     output_mode: parseOutputMode(raw.output_mode),
     api_auth_mode: parseAuthMode(raw.api_auth_mode),
+  };
+}
+
+/**
+ * Narrows a raw workflow-event `name` fail-loud (never `as`-cast).
+ *
+ * WHY a SHAPE check and not a membership check: the registry is OPEN (DL-312),
+ * so an unseeded name is legitimate and the seam cannot enumerate the
+ * vocabulary — refusing one would refuse the user's own declaration. What it
+ * CAN refuse is a name that is not a name: `null`, a number, or `""` would flow
+ * into the run fold as a silent no-op and leave a run reading in-flight.
+ */
+function parseEventName(raw: unknown): WorkflowEventName {
+  if (typeof raw === "string" && raw !== "") return raw;
+  throw new HyllaClientError(
+    "decode",
+    `unexpected workflow event name ${JSON.stringify(raw)} (want a non-empty declared name)`,
+  );
+}
+
+/** Re-validates every row's `name` on a drained event page. */
+function parseWorkflowEventPage(raw: WorkflowEventPage): WorkflowEventPage {
+  return {
+    ...raw,
+    items: raw.items.map((item) => ({
+      ...item,
+      name: parseEventName(item.name),
+    })),
   };
 }
 
@@ -290,9 +414,13 @@ class HyllaTransportClient implements HyllaClient {
 
   async graphView(query: GraphViewQuery): Promise<GraphView> {
     const t = this.transport;
-    return t.kind === "tauri"
-      ? tauriInvoke("hylla_graph_view", { query })
-      : httpRequest(t.baseUrl, "/graph_view", { body: query });
+    const view =
+      t.kind === "tauri"
+        ? await tauriInvoke<GraphView>("hylla_graph_view", { query })
+        : await httpRequest<GraphView>(t.baseUrl, "/graph_view", {
+            body: query,
+          });
+    return { ...view, edges: view.edges.map(parseGraphViewEdge) };
   }
 
   async search(query: SearchQuery): Promise<Page<SearchHit>> {
@@ -304,11 +432,17 @@ class HyllaTransportClient implements HyllaClient {
 
   async nodeDetail(scope: Scope, id: NodeId): Promise<NodeDetail> {
     const t = this.transport;
-    return t.kind === "tauri"
-      ? tauriInvoke("hylla_node_detail", { scope, id })
-      : httpRequest(t.baseUrl, "/node", {
-          query: { ...scopeToQuery(scope), id },
-        });
+    const detail =
+      t.kind === "tauri"
+        ? await tauriInvoke<NodeDetail>("hylla_node_detail", { scope, id })
+        : await httpRequest<NodeDetail>(t.baseUrl, "/node", {
+            query: { ...scopeToQuery(scope), id },
+          });
+    return {
+      node: parseNode(detail.node),
+      incoming: detail.incoming.map(parseEdge),
+      outgoing: detail.outgoing.map(parseEdge),
+    };
   }
 
   async graphStats(scope: Scope | null): Promise<GraphStats> {
@@ -547,22 +681,26 @@ class HyllaTransportClient implements HyllaClient {
       // Tauri `hylla_workflow_events(after, run_id, limit)` — camelCase args are
       // snake_cased to the Rust params by the invoke bridge (`runId` → `run_id`);
       // absent opts pass `undefined` (→ `null` = the "no filter" Option arms).
-      return tauriInvoke("hylla_workflow_events", {
-        after: opts?.after,
-        runId: opts?.runId,
-        limit: opts?.limit,
-      });
+      return parseWorkflowEventPage(
+        await tauriInvoke<WorkflowEventPage>("hylla_workflow_events", {
+          after: opts?.after,
+          runId: opts?.runId,
+          limit: opts?.limit,
+        }),
+      );
     }
     // devserver: `GET /workflow_events?after&run_id&limit` (flat query; snake_case
     // `run_id` on the wire, `limit` stringified). Undefined params are dropped by
     // `httpRequest`, never sent as "" (HttpQuery idiom, transport.ts:109).
-    return httpRequest(t.baseUrl, "/workflow_events", {
-      query: {
-        after: opts?.after,
-        run_id: opts?.runId,
-        limit: opts?.limit === undefined ? undefined : String(opts.limit),
-      },
-    });
+    return parseWorkflowEventPage(
+      await httpRequest<WorkflowEventPage>(t.baseUrl, "/workflow_events", {
+        query: {
+          after: opts?.after,
+          run_id: opts?.runId,
+          limit: opts?.limit === undefined ? undefined : String(opts.limit),
+        },
+      }),
+    );
   }
 
   async kanbanBoard(): Promise<KanbanBoard> {

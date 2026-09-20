@@ -23,7 +23,7 @@ use std::{future::Future, num::NonZeroU32, time::Duration};
 use hylla_config::{ConfigError, StorageWriteContention, storage_write::MAX_ATTEMPTS_KEY};
 use libsql::{Connection, Transaction, TransactionBehavior};
 
-use crate::SettingsError;
+use crate::{BackendError, SettingsError};
 
 /// Attempt ceiling for one atomic autocommit statement.
 ///
@@ -285,13 +285,13 @@ where
             Err(error) => error,
         };
         match classify(&error) {
-            Failure::Other => return Err(SettingsError::Backend(error)),
+            Failure::Other => return Err(SettingsError::Backend(BackendError::new(error))),
             Failure::Lock | Failure::LostCode if attempt < LOCK_RETRY_MAX_ATTEMPTS => {
                 on_retry(attempt).await;
                 cooperative_lock_backoff(attempt).await;
             }
             // Unknown failure at exhaustion: never reported as contention.
-            Failure::LostCode => return Err(SettingsError::Backend(error)),
+            Failure::LostCode => return Err(SettingsError::Backend(BackendError::new(error))),
             Failure::Lock => {
                 let libsql::Error::SqliteFailure(code, _) = error else {
                     unreachable!("is_retryable_lock admits only SqliteFailure")
@@ -376,11 +376,12 @@ impl OpenLockBudget {
 /// the per-statement cap itself exhausted inside a migration step.
 fn open_lock_code(error: &SettingsError) -> Option<i32> {
     match error {
-        SettingsError::Backend(driver @ libsql::Error::SqliteFailure(code, _))
-            if is_retryable_lock(driver) =>
-        {
-            Some(code & 0xff)
-        }
+        SettingsError::Backend(backend) => match backend.driver() {
+            driver @ libsql::Error::SqliteFailure(code, _) if is_retryable_lock(driver) => {
+                Some(code & 0xff)
+            }
+            _ => None,
+        },
         SettingsError::LockRetryExhausted { primary_code, .. } => Some(*primary_code),
         _ => None,
     }
@@ -970,7 +971,8 @@ mod tests {
         assert!(
             matches!(
                 outcome,
-                Err(SettingsError::Backend(libsql::Error::SqliteFailure(19, _)))
+                Err(SettingsError::Backend(ref backend))
+                    if matches!(backend.driver(), libsql::Error::SqliteFailure(19, _))
             ),
             "a constraint failure must surface as Backend"
         );
@@ -1022,7 +1024,8 @@ mod tests {
         assert!(
             matches!(
                 outcome,
-                Err(SettingsError::Backend(libsql::Error::SqliteFailure(101, _)))
+                Err(SettingsError::Backend(ref backend))
+                    if matches!(backend.driver(), libsql::Error::SqliteFailure(101, _))
             ),
             "got {outcome:?}"
         );
@@ -1053,7 +1056,8 @@ mod tests {
         assert!(
             matches!(
                 outcome,
-                Err(SettingsError::Backend(libsql::Error::SqliteFailure(19, _)))
+                Err(SettingsError::Backend(ref backend))
+                    if matches!(backend.driver(), libsql::Error::SqliteFailure(19, _))
             ),
             "got {outcome:?}"
         );

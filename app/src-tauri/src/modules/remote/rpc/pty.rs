@@ -211,6 +211,7 @@ fn attach(limits: &SessionLimits, args: Args, out: Outbound) -> Result<Reply, St
         session: view.session.clone(),
     });
     let (cols, rows) = view.size;
+    log::info!("remote rpc: attached session id={id} at {cols}x{rows}");
     let wait_limit_ms = limits.typing_wait_limit().as_millis() as u64;
     let limits = limits.clone();
     tokio::spawn(async move {

@@ -28,7 +28,7 @@ use time::OffsetDateTime;
 
 use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing};
-use crate::{SettingsDb, SettingsError};
+use crate::{SealDriverError, SettingsDb, SettingsError};
 
 /// One `workflow_composites` row.
 ///
@@ -102,8 +102,9 @@ impl SettingsDb {
                  FROM workflow_composites WHERE name = ?1",
                 [Value::Text(name.to_string())],
             )
-            .await?;
-        match rows.next().await? {
+            .await
+            .seal()?;
+        match rows.next().await.seal()? {
             Some(row) => Ok(Some(row_to_composite(&row)?)),
             None => Ok(None),
         }
@@ -154,10 +155,10 @@ impl SettingsDb {
 
 /// Reconstructs a [`CompositeRow`] from a full-column row.
 fn row_to_composite(row: &Row) -> Result<CompositeRow, SettingsError> {
-    let name: String = row.get(0)?;
-    let body: String = row.get(1)?;
-    let created_at: String = row.get(2)?;
-    let updated_at: String = row.get(3)?;
+    let name: String = row.get(0).seal()?;
+    let body: String = row.get(1).seal()?;
+    let created_at: String = row.get(2).seal()?;
+    let updated_at: String = row.get(3).seal()?;
     Ok(CompositeRow {
         name,
         body: serde_json::from_str(&body)?,

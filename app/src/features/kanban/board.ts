@@ -8,11 +8,12 @@
  * run node in the work graph carries no status.
  */
 
-import type {
-  KanbanBoard,
-  KanbanCard,
-  WorkflowEvent,
-  WorkflowEventName,
+import {
+  type KanbanBoard,
+  type KanbanCard,
+  SEEDED_WORKFLOW_EVENT_NAMES,
+  type WorkflowEvent,
+  type WorkflowEventName,
 } from "@/lib/hylla/types";
 
 /** One declared column with the selected run's cards in it. */
@@ -62,8 +63,21 @@ export function layoutBoard(board: KanbanBoard, runId: string): BoardLayout {
   };
 }
 
-/** A run's lifecycle status — running (in-flight) or one terminal state. */
-export type RunStatus = "running" | "completed" | "failed" | "cancelled";
+/**
+ * A run's lifecycle status. `unknown` is the honest answer when the log carries
+ * a name this build does not ship: the registry is OPEN (DL-312), so the fold
+ * cannot tell whether a user-declared name closed the run, and guessing
+ * `running` would show a finished run as in-flight with nothing to see it.
+ */
+export type RunStatus =
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "unknown";
+
+/** The terminal statuses — the three run-level events the engine closes on. */
+type TerminalStatus = Exclude<RunStatus, "running" | "unknown">;
 
 /**
  * A single run's derived lifecycle summary. `status` is running until the run's
@@ -88,9 +102,7 @@ export interface RunSummary {
  * The terminal {@link RunStatus} a run-level event implies, or `null` if the
  * event is non-terminal / not run-status-bearing.
  */
-function terminalStatus(
-  name: WorkflowEventName,
-): Exclude<RunStatus, "running"> | null {
+function terminalStatus(name: WorkflowEventName): TerminalStatus | null {
   switch (name) {
     case "workflow_completed":
       return "completed";
@@ -103,14 +115,29 @@ function terminalStatus(
   }
 }
 
+const SEEDED: ReadonlySet<string> = new Set(SEEDED_WORKFLOW_EVENT_NAMES);
+
+/**
+ * `true` for a name Hylla did NOT seed — a user's own declaration. Its effect on
+ * a run's lifecycle is undeclared to this build, so the fold reports `unknown`
+ * rather than inferring one.
+ */
+function isUnseeded(name: WorkflowEventName): boolean {
+  return !SEEDED.has(name);
+}
+
 /**
  * Derives one {@link RunSummary} per distinct run from a (possibly interleaved,
  * multi-run) event log. Events with a `null` run_id are ignored (no run to
- * attribute). Output order = first-appearance order of each run_id. A run with
- * no terminal event stays `running` (in-flight).
+ * attribute). Output order = first-appearance order of each run_id.
+ *
+ * A run with no terminal event stays `running`, UNLESS its log carries a name
+ * this build does not ship — then `unknown`. A terminal event outranks an
+ * unseeded one whatever the order, because the engine emits exactly one.
  */
 export function deriveRuns(events: Iterable<WorkflowEvent>): RunSummary[] {
   const byRun = new Map<string, RunSummary>();
+  const closed = new Set<string>();
   for (const event of events) {
     if (event.run_id === null) {
       continue;
@@ -135,6 +162,9 @@ export function deriveRuns(events: Iterable<WorkflowEvent>): RunSummary[] {
     const terminal = terminalStatus(event.name);
     if (terminal !== null) {
       summary.status = terminal;
+      closed.add(event.run_id);
+    } else if (!closed.has(event.run_id) && isUnseeded(event.name)) {
+      summary.status = "unknown";
     }
   }
   return [...byRun.values()];

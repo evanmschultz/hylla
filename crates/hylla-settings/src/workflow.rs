@@ -17,7 +17,7 @@ use time::OffsetDateTime;
 
 use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing};
-use crate::{SettingsDb, SettingsError};
+use crate::{SealDriverError, SettingsDb, SettingsError};
 
 /// One `workflow_defs` row.
 ///
@@ -134,8 +134,9 @@ impl SettingsDb {
                  FROM workflow_defs WHERE id = ?1",
                 [Value::Text(id.to_string())],
             )
-            .await?;
-        match rows.next().await? {
+            .await
+            .seal()?;
+        match rows.next().await.seal()? {
             Some(row) => Ok(Some(row_to_workflow(&row)?)),
             None => Ok(None),
         }
@@ -180,12 +181,12 @@ impl SettingsDb {
 
 /// Reconstructs a [`WorkflowDef`] from a full-column row.
 fn row_to_workflow(row: &Row) -> Result<WorkflowDef, SettingsError> {
-    let id: String = row.get(0)?;
-    let name: String = row.get(1)?;
-    let schema_version: i64 = row.get(2)?;
-    let definition: String = row.get(3)?;
-    let created_at: String = row.get(4)?;
-    let updated_at: String = row.get(5)?;
+    let id: String = row.get(0).seal()?;
+    let name: String = row.get(1).seal()?;
+    let schema_version: i64 = row.get(2).seal()?;
+    let definition: String = row.get(3).seal()?;
+    let created_at: String = row.get(4).seal()?;
+    let updated_at: String = row.get(5).seal()?;
     Ok(WorkflowDef {
         id,
         name,

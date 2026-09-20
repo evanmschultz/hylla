@@ -24,7 +24,7 @@ use serde_json::Value as Json;
 
 use crate::retry::{execute_with_lock_retry, query_cursor_with_lock_retry};
 use crate::util::{Listing, PREALLOC_CAP};
-use crate::{SettingsDb, SettingsError};
+use crate::{SealDriverError, SettingsDb, SettingsError};
 
 /// One `workflow_events` row — the primitive-column form of a workflow event
 /// envelope. `scope`/`name` are opaque wire strings here; the `hylla-workflow`
@@ -196,7 +196,7 @@ impl SettingsDb {
                     if count <= n {
                         items.push(row_to_event(&row)?);
                     }
-                    next = rows.next().await?;
+                    next = rows.next().await.seal()?;
                 }
                 Ok(Listing {
                     items,
@@ -214,7 +214,7 @@ impl SettingsDb {
                 let mut next = first;
                 while let Some(row) = next {
                     items.push(row_to_event(&row)?);
-                    next = rows.next().await?;
+                    next = rows.next().await.seal()?;
                 }
                 Ok(Listing {
                     items,
@@ -245,7 +245,7 @@ impl SettingsDb {
         let mut next = first;
         while let Some(row) = next {
             items.push(row_to_event(&row)?);
-            next = rows.next().await?;
+            next = rows.next().await.seal()?;
         }
         Ok(items)
     }
@@ -263,15 +263,15 @@ fn opt_text(value: Option<String>) -> Value {
 
 /// Reconstructs an [`EventRow`] from a full-column row.
 fn row_to_event(row: &Row) -> Result<EventRow, SettingsError> {
-    let id: String = row.get(0)?;
-    let ts_ms: i64 = row.get(1)?;
-    let scope: String = row.get(2)?;
-    let run_id: Option<String> = row.get(3)?;
-    let workflow: Option<String> = row.get(4)?;
-    let step_key: Option<String> = row.get(5)?;
-    let name: String = row.get(6)?;
-    let payload_text: String = row.get(7)?;
-    let caused_by: Option<String> = row.get(8)?;
+    let id: String = row.get(0).seal()?;
+    let ts_ms: i64 = row.get(1).seal()?;
+    let scope: String = row.get(2).seal()?;
+    let run_id: Option<String> = row.get(3).seal()?;
+    let workflow: Option<String> = row.get(4).seal()?;
+    let step_key: Option<String> = row.get(5).seal()?;
+    let name: String = row.get(6).seal()?;
+    let payload_text: String = row.get(7).seal()?;
+    let caused_by: Option<String> = row.get(8).seal()?;
     Ok(EventRow {
         id,
         ts_ms,

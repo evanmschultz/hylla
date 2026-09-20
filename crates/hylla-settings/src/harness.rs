@@ -28,7 +28,7 @@ use time::OffsetDateTime;
 
 use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing};
-use crate::{SettingsDb, SettingsError};
+use crate::{SealDriverError, SettingsDb, SettingsError};
 
 /// How a spawned harness parses its own stdout — a declared per-profile
 /// column, not sniffed from the harness at spawn time. The framing vocabulary
@@ -222,8 +222,9 @@ impl SettingsDb {
                 &format!("SELECT {PROFILE_COLUMNS} FROM harness_profiles WHERE name = ?1"),
                 [Value::Text(name.to_string())],
             )
-            .await?;
-        match rows.next().await? {
+            .await
+            .seal()?;
+        match rows.next().await.seal()? {
             Some(row) => Ok(Some(row_to_profile(&row)?)),
             None => Ok(None),
         }
@@ -319,14 +320,15 @@ impl SettingsDb {
         let mut rows = self
             .conn()
             .query(PROFILE_DELETE_CLASSIFY_SQL, [Value::Text(name.to_string())])
-            .await?;
+            .await
+            .seal()?;
         let mut present = false;
         let mut agent_types = Vec::new();
-        while let Some(row) = rows.next().await? {
-            if row.get::<i64>(0)? == 0 {
+        while let Some(row) = rows.next().await.seal()? {
+            if row.get::<i64>(0).seal()? == 0 {
                 present = true;
             } else {
-                agent_types.push(row.get(1)?);
+                agent_types.push(row.get(1).seal()?);
             }
         }
         Ok(classify_delete(affected, present, agent_types))
@@ -661,17 +663,17 @@ fn opt_text(v: Option<String>) -> Value {
 /// VALUES lives on the WRITE path
 /// ([`reject_env_values`], walking a seed via [`collect_declared_env_names`]).
 fn row_to_profile(row: &Row) -> Result<HarnessProfile, SettingsError> {
-    let name: String = row.get(0)?;
-    let argv_json: String = row.get(1)?;
-    let cwd: Option<String> = row.get(2)?;
-    let config_dir: String = row.get(3)?;
-    let mcp_seed: Option<String> = row.get(4)?;
-    let output_mode: String = row.get(5)?;
-    let timeout_ms: i64 = row.get(6)?;
-    let api_auth_mode: String = row.get(7)?;
-    let api_key_env_var: Option<String> = row.get(8)?;
-    let api_base_url: Option<String> = row.get(9)?;
-    let updated_at: String = row.get(10)?;
+    let name: String = row.get(0).seal()?;
+    let argv_json: String = row.get(1).seal()?;
+    let cwd: Option<String> = row.get(2).seal()?;
+    let config_dir: String = row.get(3).seal()?;
+    let mcp_seed: Option<String> = row.get(4).seal()?;
+    let output_mode: String = row.get(5).seal()?;
+    let timeout_ms: i64 = row.get(6).seal()?;
+    let api_auth_mode: String = row.get(7).seal()?;
+    let api_key_env_var: Option<String> = row.get(8).seal()?;
+    let api_base_url: Option<String> = row.get(9).seal()?;
+    let updated_at: String = row.get(10).seal()?;
 
     let timeout_ms = u64::try_from(timeout_ms).map_err(|_| {
         SettingsError::CorruptRow(format!("negative stored timeout_ms: {timeout_ms}"))

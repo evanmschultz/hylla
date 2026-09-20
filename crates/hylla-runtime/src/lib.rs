@@ -513,12 +513,12 @@ pub mod run {
     /// [`RuntimeError::Projection`] when the projection follows another run or fails, and
     /// whatever [`run_admitted`] returns. An engine infrastructure error wins over a projection
     /// error: a run that could not be driven leaves a partial board by construction.
-    pub async fn run_admitted_projected<S: hylla_storage::Storage>(
+    pub async fn run_admitted_projected(
         admitted: &AdmittedRun,
         composition: RunComposition,
-        mut projection: WorkProjection<S>,
+        mut projection: WorkProjection,
         cancel: CancelToken,
-    ) -> Result<(RunReport, WorkProjection<S>), RuntimeError> {
+    ) -> Result<(RunReport, WorkProjection), RuntimeError> {
         let driven = admitted.run_id();
         if projection.run_id() != driven {
             return Err(ProjectionError::ForeignRun {
@@ -645,14 +645,14 @@ pub mod run {
     /// [`RuntimeError::Engine`] carrying `GateNotWaiting`, `GateExpired` or
     /// `GateWorkflowMismatch` when the gate cannot take this answer — refused before the answer
     /// is recorded; otherwise as [`run_admitted_projected`].
-    async fn resume_admitted_projected<S: hylla_storage::Storage>(
+    async fn resume_admitted_projected(
         admitted: &AdmittedRun,
         composition: RunComposition,
-        mut projection: WorkProjection<S>,
+        mut projection: WorkProjection,
         gate: &str,
         answer: serde_json::Value,
         cancel: CancelToken,
-    ) -> Result<(RunReport, WorkProjection<S>), RuntimeError> {
+    ) -> Result<(RunReport, WorkProjection), RuntimeError> {
         let driven = admitted.run_id();
         if projection.run_id() != driven {
             return Err(ProjectionError::ForeignRun {
@@ -826,13 +826,7 @@ pub mod run {
         host: &DeclaredRunHost,
         admitted: &AdmittedRun,
         hook_seed: u64,
-    ) -> Result<
-        (
-            RunComposition,
-            WorkProjection<hylla_storage_libsql::LibsqlStorage>,
-        ),
-        DeclaredRunError,
-    > {
+    ) -> Result<(RunComposition, WorkProjection), DeclaredRunError> {
         let bounds = hylla_config::resolve_workflow_run_bounds(&host.cascade)?;
         let policy_root = hylla_config::resolve_policy_root(&host.cascade)?;
         // Prompts first: a registry read refuses a bad key before the probe starts a process per

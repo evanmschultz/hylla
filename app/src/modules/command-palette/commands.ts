@@ -9,7 +9,9 @@ import {
   FileSearchIcon,
   FloppyDiskIcon,
   Globe02Icon,
+  HierarchyCircle01Icon,
   IncognitoIcon,
+  KanbanIcon,
   KeyboardIcon,
   LayoutTwoColumnIcon,
   LayoutTwoRowIcon,
@@ -53,6 +55,10 @@ export type CommandPaletteActionContext = {
   focusSearch: () => void;
   focusExplorerSearch: () => void;
   toggleSidebar: () => void;
+  /** The only route to the knowledge graph outside the phone drawer. */
+  openGraph: () => void;
+  /** The only route to the kanban board outside the phone drawer. */
+  openKanban: () => void;
   toggleAi: () => void;
   askAiSelection: () => void;
   openSettings: () => void;
@@ -283,6 +289,22 @@ export function createCommandItems(
       shortcutId: "explorer.search",
       disabledReason: ctx.explorerRoot ? undefined : "No workspace root",
       run: ctx.focusExplorerSearch,
+    },
+    {
+      id: "graph.open",
+      title: "Open graph",
+      group: "View",
+      keywords: ["graph", "knowledge", "nodes", "corpus", "hylla", "code map"],
+      icon: HierarchyCircle01Icon,
+      run: ctx.openGraph,
+    },
+    {
+      id: "kanban.open",
+      title: "Open kanban",
+      group: "View",
+      keywords: ["kanban", "board", "cards", "runs", "workflow", "work"],
+      icon: KanbanIcon,
+      run: ctx.openKanban,
     },
     {
       id: "sidebar.toggle",

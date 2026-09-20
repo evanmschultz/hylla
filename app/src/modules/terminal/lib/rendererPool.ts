@@ -57,6 +57,11 @@ export type Slot = {
   // Leaf whose buffer this slot still holds intact after release; serialized
   // only if another leaf steals the slot.
   retainedLeafId: number | null;
+  // False when something else owns the grid dimensions (a mirrored desktop
+  // session). Fitting such a grid to this container narrows it, and xterm
+  // disables reflow on the alternate screen, so the cells past the new width
+  // are deleted rather than rewrapped: the content is gone, not hidden.
+  ownsSize: boolean;
   parked: boolean;
   oscDisposers: (() => void)[];
   observer: ResizeObserver | null;
@@ -224,6 +229,7 @@ function createSlot(): Slot {
     webglCanvases: [],
     currentLeafId: null,
     retainedLeafId: null,
+    ownsSize: true,
     parked: false,
     oscDisposers: [],
     observer: null,
@@ -387,6 +393,9 @@ export type AcquireParams = {
   searchQuery: string | null;
   cols: number;
   rows: number;
+  // False for a leaf whose size belongs elsewhere (a mirrored desktop session):
+  // the pool then renders into the given grid and never resizes it.
+  ownsSize: boolean;
   registerOsc: (term: Terminal) => (() => void)[];
   onSearchReady: (addon: SearchAddon) => void;
 };
@@ -438,6 +447,7 @@ function bindSlot(slot: Slot, p: AcquireParams): void {
   const hadWebgl = !!slot.webglAddon;
   slot.retainedLeafId = null;
   slot.currentLeafId = p.leafId;
+  slot.ownsSize = p.ownsSize;
   slot.lastUsedAt = performance.now();
 
   cancelPendingUnhide(slot);
@@ -497,12 +507,12 @@ function bindSlot(slot: Slot, p: AcquireParams): void {
   }
 
   setupResizeObserver(slot, p);
-  slot.fitAddon.fit();
+  if (slot.ownsSize) slot.fitAddon.fit();
   slot.lastCols = slot.term.cols;
   slot.lastRows = slot.term.rows;
   slot.lastW = p.container.clientWidth;
   slot.lastH = p.container.clientHeight;
-  if (slot.lastCols !== p.cols || slot.lastRows !== p.rows) {
+  if (slot.ownsSize && (slot.lastCols !== p.cols || slot.lastRows !== p.rows)) {
     // resizePty updates session.cols/rows + pty backend; no separate scope call.
     adapter?.resolveLeaf(p.leafId)?.resizePty(slot.lastCols, slot.lastRows);
   }
@@ -562,15 +572,19 @@ function cancelPendingUnhide(slot: Slot): void {
 
 function rewireSlot(slot: Slot, p: AcquireParams): void {
   slot.lastUsedAt = performance.now();
+  slot.ownsSize = p.ownsSize;
   unparkSlotHost(slot);
   if (slot.host.parentNode !== p.container) {
     p.container.appendChild(slot.host);
   }
   setupResizeObserver(slot, p);
-  slot.fitAddon.fit();
+  if (slot.ownsSize) slot.fitAddon.fit();
   slot.lastW = p.container.clientWidth;
   slot.lastH = p.container.clientHeight;
-  if (slot.term.cols !== p.cols || slot.term.rows !== p.rows) {
+  if (
+    slot.ownsSize &&
+    (slot.term.cols !== p.cols || slot.term.rows !== p.rows)
+  ) {
     adapter?.resolveLeaf(p.leafId)?.resizePty(slot.term.cols, slot.term.rows);
   }
   slot.lastCols = slot.term.cols;
@@ -597,7 +611,7 @@ function setupResizeObserver(slot: Slot, p: AcquireParams): void {
   };
 
   slot.observer = new ResizeObserver(() => {
-    if (slot.parked) return;
+    if (slot.parked || !slot.ownsSize) return;
     if (slot.fitTimer) clearTimeout(slot.fitTimer);
     slot.fitTimer = setTimeout(() => {
       slot.fitTimer = null;
@@ -892,6 +906,9 @@ function refitSlot(slot: Slot): void {
     slot.lastW = -1;
     return;
   }
+  // A smaller font on a mirrored grid is how more of the desktop's columns fit
+  // on the phone; refitting would instead throw the columns away.
+  if (!slot.ownsSize) return;
   slot.fitAddon.fit();
   slot.lastCols = slot.term.cols;
   slot.lastRows = slot.term.rows;
@@ -1001,6 +1018,7 @@ export function refreshLeafSlot(leafId: number): void {
   // The observer skips parked slots; catch up on container resizes here.
   const container = slot.host.parentElement;
   if (
+    slot.ownsSize &&
     container &&
     (container.clientWidth !== slot.lastW ||
       container.clientHeight !== slot.lastH)

@@ -1,6 +1,7 @@
 //! Listener, router and the pre-admission gate: the Noise handshake against
 //! the link store.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -16,7 +17,9 @@ use axum::routing::{any, get};
 use axum::Router;
 use hylla_config::{Cascade, ConfigError};
 use hylla_remote_link::gate::{HandshakeGate, HandshakeLimits, HandshakePermit};
-use hylla_remote_link::handshake::{Mode, Responder, Session, KEY_LEN, MAX_NOISE_MESSAGE, PSK_LEN};
+use hylla_remote_link::handshake::{
+    fingerprint, Mode, Responder, Session, KEY_LEN, MAX_NOISE_MESSAGE, PSK_LEN,
+};
 use hylla_remote_link::link::{LinkFormatError, PairingLink, PairingSecret};
 use hylla_remote_link::pacing::{KeystrokePolicy, PolicyError};
 use hylla_remote_link::record::{BucketError, RecordBuckets};
@@ -27,7 +30,7 @@ use tokio::task::JoinHandle;
 use super::auth::{OriginAllowList, AUTH_TIMEOUT, CLOSE_REJECTED, REJECTED_REASON};
 use super::link::SealedSocket;
 use super::link_store::{LinkStore, LinkStoreError, Offer};
-use super::pairing::{PairedDevice, Pairing, PairingError};
+use super::pairing::{AutoRevoked, PairedDevice, Pairing, PairingError};
 use super::share::{positive, SessionLimits};
 use super::{pairing, rpc, terminal};
 use crate::modules::pty::fanout::{self, FanoutConfigError, FanoutLimits};
@@ -48,6 +51,10 @@ pub const HANDSHAKES_PER_SOURCE_KEY: &str = "remote_terminal.handshakes_per_sour
 /// The window, in seconds, `handshakes_per_source` counts over. Required once a bind is
 /// declared.
 pub const HANDSHAKE_WINDOW_SECS_KEY: &str = "remote_terminal.handshake_window_secs";
+/// Failed authentications one enrolled phone may produce before this desktop unpairs it.
+/// Connection rights are lost to an ACTION, never to elapsed time. Required once a bind is
+/// declared.
+pub const FAILED_AUTHS_KEY: &str = "remote_terminal.failed_auths_before_revoke";
 /// Plaintext sizes every sealed record is padded to, strictly ascending; carried to the phone
 /// in ADMIT. Required once a bind is declared.
 pub const RECORD_BUCKETS_KEY: &str = "remote_terminal.record_buckets";
@@ -225,10 +232,7 @@ impl RemoteServer {
     /// Unenrolls one phone. Every connection re-checks its own device on the
     /// bump, so only that phone's sessions end.
     pub fn revoke(&self, device_id: &str) -> Result<(), LinkStoreError> {
-        let mut store = self.shared.store();
-        store.revoke(device_id)?;
-        self.shared.epoch.send_modify(|n| *n += 1);
-        Ok(())
+        self.shared.revoke(device_id)
     }
 
     /// Drops what has expired, ending the connections of any device that did.
@@ -257,6 +261,23 @@ impl Drop for RemoteServer {
     }
 }
 
+/// What bounds a connection before it is admitted: the pre-handshake gate, and
+/// the failed authentications one enrolled phone may reach before it is
+/// unpaired. Every key is required once a bind is declared.
+pub(super) struct Admission {
+    gate: HandshakeGate,
+    failed_auths: usize,
+}
+
+impl Admission {
+    pub(super) fn declared(cascade: &Cascade) -> Result<Self, RemoteError> {
+        Ok(Self {
+            gate: declared_gate(cascade)?,
+            failed_auths: positive(cascade, FAILED_AUTHS_KEY)?,
+        })
+    }
+}
+
 pub(super) struct Shared {
     link: Mutex<LinkStore>,
     /// Bumped whenever an admitted device may have stopped being admissible.
@@ -268,7 +289,15 @@ pub(super) struct Shared {
     paused: AtomicBool,
     origins: OriginAllowList,
     limits: SessionLimits,
-    gate: HandshakeGate,
+    admission: Admission,
+    /// Per enrolled phone, its failed authentications since it last proved
+    /// itself. An entry only ever holds a count below `failed_auths`: reaching
+    /// it revokes and clears.
+    failures: Mutex<HashMap<[u8; KEY_LEN], usize>>,
+    /// What the panel is owed about phones this desktop unpaired on its own.
+    /// One entry per device and never truncated, so the count is the user's
+    /// own enrolment count rather than a cap here.
+    auto_revoked: Mutex<Vec<AutoRevoked>>,
     buckets: RecordBuckets,
     keystrokes: KeystrokePolicy,
     pub(super) rpc: Arc<rpc::Dispatcher>,
@@ -279,7 +308,8 @@ impl fmt::Debug for Shared {
         f.debug_struct("Shared")
             .field("link", &"<redacted>")
             .field("origins", &self.origins)
-            .field("gate", &self.gate.limits())
+            .field("gate", &self.admission.gate.limits())
+            .field("failed_auths", &self.admission.failed_auths)
             .field("rpc", &self.rpc)
             .finish_non_exhaustive()
     }
@@ -290,7 +320,7 @@ impl Shared {
         link: LinkStore,
         origins: OriginAllowList,
         limits: SessionLimits,
-        gate: HandshakeGate,
+        admission: Admission,
         buckets: RecordBuckets,
         keystrokes: KeystrokePolicy,
         rpc: Arc<rpc::Dispatcher>,
@@ -302,7 +332,9 @@ impl Shared {
             paused: AtomicBool::new(false),
             origins,
             limits,
-            gate,
+            admission,
+            failures: Mutex::default(),
+            auto_revoked: Mutex::default(),
             buckets,
             keystrokes,
             rpc,
@@ -311,6 +343,87 @@ impl Shared {
 
     fn store(&self) -> MutexGuard<'_, LinkStore> {
         self.link.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The ONE way a phone loses its enrolment: the panel's Revoke button and
+    /// the failed-authentication count both land here.
+    fn revoke(&self, device_id: &str) -> Result<(), LinkStoreError> {
+        self.store().revoke(device_id)?;
+        self.epoch.send_modify(|n| *n += 1);
+        Ok(())
+    }
+
+    /// A CONFIRM that did not open, for a hello naming an enrolled phone.
+    ///
+    /// That is the only failure a device can be charged for. The hello proved
+    /// possession of the enrolled key or replayed a recording of one, so the
+    /// desktop knows WHICH phone was named; the reply that must finish the
+    /// exchange then did not. A phone that loses its network sends no CONFIRM
+    /// at all and never reaches here, so a bad connection cannot unpair anyone.
+    fn confirm_rejected(&self, device: &[u8; KEY_LEN]) {
+        let count = {
+            let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+            let count = failures.entry(*device).or_insert(0);
+            *count += 1;
+            let count = *count;
+            if count < self.admission.failed_auths {
+                log::warn!(
+                    "remote: a phone failed to prove itself ({count} of {})",
+                    self.admission.failed_auths
+                );
+                return;
+            }
+            failures.remove(device);
+            count
+        };
+        // The store lock is released before the revoke takes it again.
+        let enrolled = {
+            let store = self.store();
+            store
+                .devices()
+                .iter()
+                .find(|d| d.public == *device)
+                .map(|d| (d.id.clone(), d.label.clone()))
+        };
+        let Some((id, label)) = enrolled else {
+            return;
+        };
+        if let Err(e) = self.revoke(&id) {
+            log::error!(
+                "remote: {label} reached {count} failed authentications but stays paired: {e}"
+            );
+            return;
+        }
+        log::warn!("remote: unpaired {label} after {count} failed authentications");
+        let Ok(fingerprint) = fingerprint(device) else {
+            return;
+        };
+        let mut revoked = self
+            .auto_revoked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        revoked.retain(|r| r.fingerprint != fingerprint);
+        revoked.push(AutoRevoked {
+            label,
+            fingerprint,
+            failures: count,
+        });
+    }
+
+    /// The phone proved itself, so whatever failed before it was noise. Clears
+    /// the count and any notice, on both the pairing and the resuming path.
+    fn authenticated(&self, device: &[u8; KEY_LEN]) {
+        self.failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(device);
+        let Ok(fingerprint) = fingerprint(device) else {
+            return;
+        };
+        self.auto_revoked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|r| r.fingerprint != fingerprint);
     }
 
     pub(super) fn pairing(
@@ -341,7 +454,12 @@ impl Shared {
             .iter()
             .map(PairedDevice::of)
             .collect::<Result<Vec<_>, _>>()?;
-        Pairing::new(link, expires_at, devices)
+        let auto_revoked = self
+            .auto_revoked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        Pairing::new(link, expires_at, devices, auto_revoked)
     }
 
     fn device_live(store: &LinkStore, public: &[u8; KEY_LEN], now: SystemTime) -> bool {
@@ -480,7 +598,7 @@ pub async fn start_if_declared<R: Runtime>(
             key: fanout::RING_BYTES_KEY,
         })?;
     let limits = SessionLimits::declared(cascade)?;
-    let gate = declared_gate(cascade)?;
+    let admission = Admission::declared(cascade)?;
     let buckets = declared_buckets(cascade)?;
     let keystrokes = declared_keystrokes(cascade, &buckets)?;
     let rpc = Arc::new(rpc::Dispatcher::declared(cascade, app)?);
@@ -508,7 +626,7 @@ pub async fn start_if_declared<R: Runtime>(
         link,
         OriginAllowList::new(origins),
         limits,
-        gate,
+        admission,
         buckets,
         keystrokes,
         rpc,
@@ -716,9 +834,11 @@ where
     S: FnOnce(SealedSocket, Arc<Shared>, Revocation) -> F + Send + 'static,
     F: Future<Output = ()> + Send + 'static,
 {
+    log::info!("remote: {path} connect from {peer}");
     // Taken before the upgrade completes, so a connection counts from the
     // moment it can hold a socket.
     let permit = shared
+        .admission
         .gate
         .enter(peer.ip(), Instant::now())
         .map_err(|refusal| {
@@ -747,6 +867,7 @@ async fn admission<S, F>(
     S: FnOnce(SealedSocket, Arc<Shared>, Revocation) -> F,
     F: Future<Output = ()>,
 {
+    let gated = permit.is_none();
     let admitted = if permit.is_some() && origin_allowed {
         tokio::time::timeout(AUTH_TIMEOUT, handshake(&mut socket, &shared, path))
             .await
@@ -759,7 +880,16 @@ async fn admission<S, F>(
     // about to be told it was refused, no longer holds it.
     drop(permit);
     let Some((session, epoch)) = admitted else {
-        log::debug!("remote terminal refused a connection before admission");
+        // The wire refusal is uniform by design; only this desktop-local line
+        // may say which check refused.
+        let why = if gated {
+            "handshake gate"
+        } else if !origin_allowed {
+            "origin"
+        } else {
+            "noise handshake"
+        };
+        log::warn!("remote: {path} admission refused: {why}");
         let close = Message::Close(Some(CloseFrame {
             code: CLOSE_REJECTED,
             reason: REJECTED_REASON.into(),
@@ -773,6 +903,11 @@ async fn admission<S, F>(
         device: *session.remote_static(),
         epoch,
     };
+    let device = revocation.device().map_or_else(
+        || "unenrolled".to_owned(),
+        |(id, label)| format!("{id} {label}"),
+    );
+    log::info!("remote: {path} admitted: {device}");
     let mut link = SealedSocket::new(socket, session, shared.buckets.clone(), shared.keystrokes);
     // ADMIT is the phone's only proof it was admitted; a phone that cannot take it is gone.
     if link.admit().await.is_err() {
@@ -802,18 +937,30 @@ async fn handshake(
     let responder = Responder::read_hello(&keys, path.as_bytes(), &hello, offer.as_ref())
         .map_err(|e| log::debug!("remote terminal: a hello was refused: {e}"))
         .ok()?;
+    let claimed = *responder.initiator_static();
     let resumed = match responder.mode() {
-        Mode::Resume => Some(shared.resume(responder.initiator_static(), now)?),
+        Mode::Resume => Some(shared.resume(&claimed, now)?),
         Mode::Pair => None,
     };
+    // Only a RESUME reaching here named a phone that is enrolled now.
+    let enrolled = resumed.is_some();
     let (awaiting, reply) = responder.respond().ok()?;
     socket.send(Message::Binary(reply.into())).await.ok()?;
     let confirm = next_binary(socket).await?;
-    let session = awaiting.admit(&confirm).ok()?;
+    let session = match awaiting.admit(&confirm) {
+        Ok(session) => session,
+        Err(_) => {
+            if enrolled {
+                shared.confirm_rejected(&claimed);
+            }
+            return None;
+        }
+    };
     let epoch = match resumed {
         Some(epoch) => epoch,
         None => shared.enroll(offer.as_ref()?, &session, SystemTime::now())?,
     };
+    shared.authenticated(&claimed);
     Some((session, epoch))
 }
 
@@ -850,10 +997,13 @@ mod tests {
         ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
         ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
     ];
-    const GATE: [(&str, &str); 3] = [
+    /// The failed-authentication limit last, so a test can swap or drop it
+    /// without disturbing the three before it.
+    const GATE: [(&str, &str); 4] = [
         ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8"),
         ("HYLLA_REMOTE_TERMINAL__HANDSHAKES_PER_SOURCE", "64"),
         ("HYLLA_REMOTE_TERMINAL__HANDSHAKE_WINDOW_SECS", "60"),
+        ("HYLLA_REMOTE_TERMINAL__FAILED_AUTHS_BEFORE_REVOKE", "3"),
     ];
     const BUCKETS: (&str, &str) = ("HYLLA_REMOTE_TERMINAL__RECORD_BUCKETS", "64,256,1024,65519");
     /// The record size last, so a test can swap it.
@@ -1090,6 +1240,7 @@ mod tests {
                         ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "2"),
                         ("HYLLA_REMOTE_TERMINAL__HANDSHAKES_PER_SOURCE", "64"),
                         ("HYLLA_REMOTE_TERMINAL__HANDSHAKE_WINDOW_SECS", "60"),
+                        GATE[3],
                         BUCKETS,
                     ],
                     &PACING[..],
@@ -1146,6 +1297,130 @@ mod tests {
 
     fn rejected() -> Result<(), testing::Ended> {
         Err((CLOSE_REJECTED, REJECTED_REASON.to_owned()))
+    }
+
+    /// Labels of the phones still paired, and of those the desktop unpaired
+    /// by itself with the count that earned it.
+    fn standing(server: &RemoteServer) -> (Vec<String>, Vec<(String, usize)>) {
+        let view = server
+            .pairing(SystemTime::now())
+            .expect("a pairing to read the lists from");
+        let paired = view
+            .devices()
+            .iter()
+            .map(|d| d.fingerprint.clone())
+            .collect();
+        let gone = view
+            .auto_revoked()
+            .iter()
+            .map(|r| (r.fingerprint.clone(), r.failures))
+            .collect();
+        (paired, gone)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_declared_number_of_failed_authentications_unpairs_exactly_that_phone() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let addr = server.addr();
+        let a = testing::Phone::pair(&server, WS_PATH).await;
+        let b = testing::Phone::pair(&server, WS_PATH).await;
+        let desktop = a.desktop();
+        let (a_key, b_key) = (a.key.clone(), b.key.clone());
+        let print = |k: &StaticKeypair| {
+            hylla_remote_link::handshake::fingerprint(k.public()).expect("a fingerprint")
+        };
+        a.close().await;
+        b.close().await;
+
+        let mut ends = Vec::new();
+        for _ in 0..3 {
+            ends.push(testing::resume_then_bad_confirm(addr, WS_PATH, &a_key, &desktop).await);
+        }
+        let (paired, gone) = standing(&server);
+        // The unpaired phone is refused now; the other one is untouched.
+        let a_again = testing::Phone::try_resume(addr, &desktop, a_key.clone(), WS_PATH)
+            .await
+            .map(drop);
+        let b_again = testing::Phone::try_resume(addr, &desktop, b_key.clone(), WS_PATH)
+            .await
+            .map(drop);
+
+        assert_eq!(
+            (
+                ends,
+                paired,
+                gone,
+                a_again,
+                b_again.map_err(|e| format!("{e:?}")),
+            ),
+            (
+                vec![(CLOSE_REJECTED, REJECTED_REASON.to_owned()); 3],
+                vec![print(&b_key)],
+                vec![(print(&a_key), 3)],
+                rejected(),
+                Ok(()),
+            )
+        );
+    }
+
+    /// The count is not a running total: a phone on a bad network can fail,
+    /// get through, and fail again without ever being unpaired.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_successful_authentication_clears_what_failed_before_it() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let addr = server.addr();
+        let phone = testing::Phone::pair(&server, WS_PATH).await;
+        let desktop = phone.desktop();
+        let key = phone.key.clone();
+        let print = hylla_remote_link::handshake::fingerprint(key.public()).expect("a fingerprint");
+        phone.close().await;
+
+        for _ in 0..2 {
+            testing::resume_then_bad_confirm(addr, WS_PATH, &key, &desktop).await;
+        }
+        testing::Phone::try_resume(addr, &desktop, key.clone(), WS_PATH)
+            .await
+            .expect("the genuine phone admits")
+            .close()
+            .await;
+        for _ in 0..2 {
+            testing::resume_then_bad_confirm(addr, WS_PATH, &key, &desktop).await;
+        }
+        let (paired, gone) = standing(&server);
+        let still_admitted = testing::Phone::try_resume(addr, &desktop, key, WS_PATH)
+            .await
+            .map(drop)
+            .map_err(|e| format!("{e:?}"));
+
+        assert_eq!(
+            (paired, gone, still_admitted),
+            (vec![print], Vec::new(), Ok(()))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_failed_authentication_limit_is_required_once_a_bind_is_declared() {
+        let base = [&FANOUT[..], &FILTERS[..], &GATE[..3], &[BUCKETS]].concat();
+        let absent = refusal(&declared(&[&base[..], &PACING[..]].concat())).await;
+        let zero = refusal(&declared(
+            &[&base[..], &PACING[..], &[(GATE[3].0, "0")]].concat(),
+        ))
+        .await;
+
+        assert_eq!(
+            (
+                absent.contains(FAILED_AUTHS_KEY) && absent.contains("is not"),
+                zero.contains(FAILED_AUTHS_KEY) && zero.contains("at least 1"),
+            ),
+            (true, true),
+            "{absent}\n{zero}"
+        );
     }
 
     fn hex(bytes: &[u8]) -> String {

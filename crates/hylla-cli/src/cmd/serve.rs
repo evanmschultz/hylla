@@ -22,9 +22,10 @@ use hylla_mcp::tools::workflow_run::{
     WorkflowResumeParams, WorkflowRunOutput, WorkflowRunParams,
 };
 use hylla_mcp::{
-    AuthorityBinding, CardPin, HyllaServer, McpError, ScopeBinding, ServedWorkGraph,
-    ShadowSessionIdentity, TrustGate, VersionPin, VersionRange,
+    AuthorityBinding, CardPin, HyllaServer, McpError, ScopeBinding, ShadowSessionIdentity,
+    TrustGate, VersionPin, VersionRange,
 };
+use hylla_work::WorkGraph;
 
 use crate::cmd::common;
 
@@ -396,7 +397,7 @@ async fn open_audit_db(config_path: Option<&Utf8Path>) -> anyhow::Result<hylla_a
 async fn open_work_graph(
     config_path: Option<&Utf8Path>,
     cascade: &hylla_config::Cascade,
-) -> anyhow::Result<ServedWorkGraph> {
+) -> anyhow::Result<WorkGraph> {
     let dirs = common::resolve_dirs(config_path)?;
     let path = dirs.work_db().path;
     if let Some(parent) = path.parent()

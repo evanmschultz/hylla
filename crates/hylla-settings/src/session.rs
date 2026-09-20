@@ -23,7 +23,7 @@ use libsql::Value;
 
 use crate::retry::{execute_with_lock_retry, query_first_row_with_lock_retry};
 use crate::util;
-use crate::{SettingsDb, SettingsError};
+use crate::{SealDriverError, SettingsDb, SettingsError};
 
 /// A fresh, process-monotone OWNER TOKEN for a session-pin bind/continuation
 /// (finding 3). Seeded ONCE from wall-clock nanos so distinct PROCESSES start far
@@ -193,8 +193,9 @@ impl SettingsDb {
                     Value::Integer(band),
                 ],
             )
-            .await?;
-        let row = rows.next().await?.ok_or_else(|| {
+            .await
+            .seal()?;
+        let row = rows.next().await.seal()?.ok_or_else(|| {
             // The row vanished between the insert-noop and this select — a
             // concurrent clear raced in. Fail LOUD (the retry re-binds cleanly),
             // never coerce.
@@ -203,8 +204,8 @@ impl SettingsDb {
             ))
         })?;
         Ok(SessionBind::Conflict {
-            session_id: row.get(0)?,
-            shadow_id: row.get(1)?,
+            session_id: row.get(0).seal()?,
+            shadow_id: row.get(1).seal()?,
         })
     }
 

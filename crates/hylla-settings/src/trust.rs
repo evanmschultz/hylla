@@ -75,7 +75,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::retry::{execute_with_lock_retry, query_first_row_with_lock_retry};
 use crate::util::{self, Listing};
-use crate::{SettingsDb, SettingsError};
+use crate::{SealDriverError, SettingsDb, SettingsError};
 
 /// Coarse classification of a trusted path. Both variants cover their whole
 /// subtree; the distinction is metadata for UX (badge a repo differently), NOT
@@ -501,8 +501,8 @@ impl SettingsDb {
             .await?;
             match classified {
                 Some(row) => {
-                    let decision: String = row.get(0)?;
-                    let artifact: Option<String> = row.get(1)?;
+                    let decision: String = row.get(0).seal()?;
+                    let artifact: Option<String> = row.get(1).seal()?;
                     match (decision.as_str(), artifact) {
                         // TRUSTED, pinned to a DIFFERENT artifact = genuine rival.
                         ("trusted", Some(other)) if other != artifact_id => {
@@ -891,13 +891,13 @@ fn normalize_abs_gated(path: &Utf8Path) -> Result<Utf8PathBuf, SettingsError> {
 /// row; `reserve_refs`/`bound_durable` (v6, `NOT NULL DEFAULT`) surface the F2
 /// reserve state for diagnosability.
 fn row_to_trusted(row: &Row) -> Result<TrustedPath, SettingsError> {
-    let path: String = row.get(0)?;
-    let kind: String = row.get(1)?;
-    let decision: String = row.get(2)?;
-    let artifact_id: Option<String> = row.get(3)?;
-    let reserve_refs: i64 = row.get(4)?;
-    let bound_durable: i64 = row.get(5)?;
-    let decided_at: String = row.get(6)?;
+    let path: String = row.get(0).seal()?;
+    let kind: String = row.get(1).seal()?;
+    let decision: String = row.get(2).seal()?;
+    let artifact_id: Option<String> = row.get(3).seal()?;
+    let reserve_refs: i64 = row.get(4).seal()?;
+    let bound_durable: i64 = row.get(5).seal()?;
+    let decided_at: String = row.get(6).seal()?;
     Ok(TrustedPath {
         path: Utf8PathBuf::from(path),
         kind: TrustKind::from_stored(&kind)?,

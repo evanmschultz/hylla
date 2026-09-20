@@ -29,6 +29,8 @@ type FakeTerm = {
 const pool = vi.hoisted(() => {
   const state: {
     bound: Map<number, { term: FakeTerm }>;
+    // What each bind declared about who owns the grid dimensions.
+    ownsSize: Map<number, boolean>;
     // Grid size FitAddon.fit() lands on inside bindSlot, before the caller's
     // listeners exist; null skips the fit.
     fitOnBind: [number, number] | null;
@@ -38,7 +40,12 @@ const pool = vi.hoisted(() => {
         resizePty(c: number, r: number): void;
       } | null;
     } | null;
-  } = { bound: new Map(), fitOnBind: null, adapter: null };
+  } = {
+    bound: new Map(),
+    ownsSize: new Map(),
+    fitOnBind: null,
+    adapter: null,
+  };
   const decode = (d: string | Uint8Array) =>
     typeof d === "string" ? d : new TextDecoder().decode(d);
   const makeTerm = (): FakeTerm => {
@@ -91,10 +98,12 @@ vi.mock("./rendererPool", () => {
   return {
     acquireSlot: (p: {
       leafId: number;
+      ownsSize: boolean;
       drainRing: (w: (b: Uint8Array) => void) => void;
     }) => {
       const slot = { term: pool.makeTerm() };
       pool.state.bound.set(p.leafId, slot);
+      pool.state.ownsSize.set(p.leafId, p.ownsSize);
       p.drainRing((b) => slot.term.write(b));
       const fit = pool.state.fitOnBind;
       if (fit) slot.term.resize(fit[0], fit[1]);
@@ -170,6 +179,7 @@ afterEach(async () => {
     mod.disposeSession(s.leafId);
   clearMocks();
   pool.state.bound.clear();
+  pool.state.ownsSize.clear();
   pool.state.fitOnBind = null;
 });
 
@@ -257,6 +267,11 @@ describe("useTerminalSession remote leaf", () => {
     expect(conn.sendInput).not.toHaveBeenCalled();
     expect(conn.close).not.toHaveBeenCalled();
     expect(calls.map((c) => c.cmd)).toEqual([]);
+  });
+
+  it("binds as not owning its size, so the pool never fits the grid to the phone", async () => {
+    const { leafId } = await mountRemote();
+    expect(pool.state.ownsSize.get(leafId)).toBe(false);
   });
 
   it("a container fit on a remote leaf snaps the grid back to the desktop size", async () => {
@@ -405,6 +420,11 @@ describe("useTerminalSession remote leaf", () => {
 });
 
 describe("useTerminalSession desktop leaf", () => {
+  it("owns its size, so the pool still fits it to its container", async () => {
+    const { leafId } = await mount();
+    expect(pool.state.ownsSize.get(leafId)).toBe(true);
+  });
+
   it("still calls the existing pty commands", async () => {
     const { mod, leafId } = await mount();
     await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
