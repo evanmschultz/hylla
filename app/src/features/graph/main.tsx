@@ -2,6 +2,7 @@ import "../../styles/globals.css";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Spinner } from "@/components/ui/spinner";
+import { paintStoredTheme } from "@/modules/theme/fastPath";
 import * as React from "react";
 import ReactDOM from "react-dom/client";
 
@@ -16,8 +17,10 @@ import ReactDOM from "react-dom/client";
  * scaffold double-mounts clean; GraphCanvas owns its renderer's own safety.
  *
  * NO ThemeProvider here: its store bootstrap calls Tauri `invoke`, which throws
- * in a plain browser (vite dev / Playwright). Theme class + bg are set by
- * graph.html's inline pre-hydration script instead.
+ * in a plain browser (vite dev / Playwright). `paintStoredTheme` reads the same
+ * mirrored mode + theme id from `localStorage` with no backend call, so this
+ * window wears the user's theme rather than the shadcn defaults — including the
+ * `color-scheme` every browser-painted control follows.
  *
  * WHY lazy: cosmos.gl/luma.gl/graphology are heavy; React.lazy keeps them out
  * of this window's eager modulepreload — they load when GraphPage mounts.
@@ -92,6 +95,8 @@ if (!graphRoot) {
     "graph window bootstrap: #graph-root missing from graph.html — cannot mount",
   );
 }
+
+paintStoredTheme(document.documentElement);
 
 ReactDOM.createRoot(graphRoot).render(
   <React.StrictMode>

@@ -18,6 +18,12 @@ import {
 import { isTauriRuntime } from "@/lib/hylla";
 import { applyTheme, clearTheme } from "./applyTheme";
 import {
+  readFastMode as readStoredMode,
+  readFastThemeId as readStoredThemeId,
+  writeFastMode,
+  writeFastThemeId,
+} from "./fastPath";
+import {
   type CustomThemeConflict,
   loadThemeAuthoritySnapshot,
   onCustomThemesChange,
@@ -57,41 +63,6 @@ type ThemeProviderState = {
 };
 
 const ThemeProviderContext = createContext<ThemeProviderState | null>(null);
-
-const FAST_PATH_KEY = "terax-ui-theme-shadow";
-const FAST_PATH_THEME_ID = "terax-ui-theme-id-shadow";
-
-/**
- * The mode this webview settled on last session. Read before React so a host
- * that paints early paints what the user will still be looking at.
- */
-export function readFastMode(fallback: ThemePref): ThemePref {
-  if (typeof window === "undefined") return fallback;
-  const v = window.localStorage.getItem(FAST_PATH_KEY);
-  return v === "dark" || v === "light" || v === "system" ? v : fallback;
-}
-
-function writeFastMode(t: ThemePref): void {
-  try {
-    window.localStorage.setItem(FAST_PATH_KEY, t);
-  } catch {
-    /* ignore */
-  }
-}
-
-/** The theme the authority last selected; a phone's copy of the desktop's pick. */
-export function readFastThemeId(): string {
-  if (typeof window === "undefined") return DEFAULT_THEME_ID;
-  return window.localStorage.getItem(FAST_PATH_THEME_ID) ?? DEFAULT_THEME_ID;
-}
-
-function writeFastThemeId(id: string): void {
-  try {
-    window.localStorage.setItem(FAST_PATH_THEME_ID, id);
-  } catch {
-    /* ignore */
-  }
-}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -254,9 +225,11 @@ export function ThemeProvider({
   defaultMode = "system",
 }: ThemeProviderProps) {
   const [mode, setModeState] = useState<ThemePref>(() =>
-    readFastMode(defaultMode),
+    readStoredMode(defaultMode),
   );
-  const [themeId, setThemeIdState] = useState<string>(() => readFastThemeId());
+  const [themeId, setThemeIdState] = useState<string>(() =>
+    readStoredThemeId(DEFAULT_THEME_ID),
+  );
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [customThemes, setCustomThemes] = useState<Theme[]>([]);
   const [customThemeConflicts, setCustomThemeConflicts] = useState<

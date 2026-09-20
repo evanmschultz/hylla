@@ -177,7 +177,8 @@ export interface CosmosInput {
   /** Every node kind present with its count and canvas colour, commonest
    * first. COMPLETE — a consumer that shows fewer rows reports the remainder. */
   readonly legend: readonly LegendEntry[];
-  /** Display name per point index — what a label over that point reads. */
+  /** What a label over that point READS — {@link labelText} of the node's
+   * name, so the pick's no-repeat rule and the reader judge the same string. */
   readonly pointLabels: readonly string[];
   /** Edge count per point index. Ranks which points are worth naming when
    * there is room for a handful of labels and not four thousand. */
@@ -187,9 +188,53 @@ export interface CosmosInput {
 /** Labels drawn at once. A screenful of names is a wall of text; this is the
  * count a reader can actually take in (RULE ZERO). */
 export const LABEL_BUDGET = 14;
-/** Half-extents of the box a placed label claims, so two names never collide. */
+/** Characters a label may read before it is cut. Sized so a label never
+ * overflows its own box, because a box that clips decides WHICH characters
+ * survive by pixel accident rather than by what identifies the node. */
+export const LABEL_MAX_CHARS = 28;
+
+/**
+ * What a name READS as over the canvas.
+ *
+ * CUT THE END THAT REPEATS, KEEP THE END THAT IDENTIFIES — and which end that is
+ * depends on the name. A PATH shares its head with every neighbour, so cutting
+ * from the right spends the whole box on what everything else also says:
+ * measured on the real corpus, three DIFFERENT script nodes all read
+ * `./app/src-tauri/src/modules/pty/s…`. A SYMBOL is the other way round —
+ * `test_a_violation_is_present` is found by its head — so it is cut from the
+ * right like ordinary prose.
+ *
+ * A path also keeps its last TWO segments rather than one, because a bare leaf
+ * repeats across a tree (`mod.rs`, `tests`) and the parent is what separates
+ * them.
+ */
+export function labelText(name: string): string {
+  const parts = name.split("/").filter((s) => s !== "" && s !== ".");
+  const isPath = parts.length > 1;
+  const short = parts.length > 2 ? parts.slice(-2).join("/") : parts.join("/");
+  const text = short === "" ? name : short;
+  if (text.length <= LABEL_MAX_CHARS) return text;
+  return isPath
+    ? `…${text.slice(text.length - LABEL_MAX_CHARS + 1)}`
+    : `${text.slice(0, LABEL_MAX_CHARS - 1)}…`;
+}
+
+/** Minimum clearance between two placed labels. The X figure is a FLOOR that a
+ * label wider than it raises — a fixed gap sized for a short name lets two long
+ * ones sit on top of each other, which is what a screenshot showed. */
 export const LABEL_GAP_X = 104;
 export const LABEL_GAP_Y = 20;
+/** Advance width of one character at the overlay's 11px type. Approximate BY
+ * DESIGN: measuring each string costs a layout per label per frame, and the
+ * only thing this feeds is a keep-or-drop decision with a pad already on it. */
+const LABEL_CHAR_PX = 6.4;
+/** Breathing room between two labels that are otherwise exactly adjacent. */
+const LABEL_PAD_PX = 12;
+
+/** Half the width a label claims, centred on the point it names. */
+function labelHalfWidth(text: string): number {
+  return (text.length * LABEL_CHAR_PX) / 2;
+}
 
 /** One point the label overlay may name, in canvas-relative screen pixels. */
 export interface LabelSite {
@@ -207,8 +252,9 @@ export interface LabelSite {
  * WHICH nodes get a name, given every point currently drawn on screen.
  *
  * THE RULE: the most-connected points in view, up to {@link LABEL_BUDGET}, never
- * two close enough to overlap and never the same word twice — plus whatever the
- * user selected or is pointing at, unconditionally. Zooming shrinks "in view" to
+ * two close enough to overlap — measured against what each one actually READS,
+ * so a long name claims the room it needs — and never the same text twice, plus
+ * whatever the user selected or is pointing at, unconditionally. Zooming shrinks "in view" to
  * one region, so that region's hubs take the labels; no zoom threshold is
  * declared anywhere, because a threshold is a number a reader cannot predict and
  * this rule is one they can.
@@ -233,11 +279,18 @@ export function pickLabelSites(
     if (!site.pinned) {
       if (kept.length >= budget) break;
       if (spoken.has(site.text)) continue;
-      const collides = kept.some(
-        (placed) =>
-          Math.abs(placed.x - site.x) < LABEL_GAP_X &&
-          Math.abs(placed.y - site.y) < LABEL_GAP_Y,
-      );
+      const collides = kept.some((placed) => {
+        const clearance = Math.max(
+          LABEL_GAP_X,
+          labelHalfWidth(placed.text) +
+            labelHalfWidth(site.text) +
+            LABEL_PAD_PX,
+        );
+        return (
+          Math.abs(placed.x - site.x) < clearance &&
+          Math.abs(placed.y - site.y) < LABEL_GAP_Y
+        );
+      });
       if (collides) continue;
     }
     kept.push(site);
@@ -305,7 +358,7 @@ export function toCosmos(
     indexToId[i] = node;
     kindAt[i] = attrs.kind;
     enrichedAt[i] = attrs.enriched;
-    pointLabels[i] = attrs.label;
+    pointLabels[i] = labelText(attrs.label);
     kindCounts.set(attrs.kind, (kindCounts.get(attrs.kind) ?? 0) + 1);
 
     const [x, y] = seedPosition(i, total);

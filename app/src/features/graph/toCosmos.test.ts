@@ -11,6 +11,8 @@ import {
   kindPalette,
   LABEL_BUDGET,
   LABEL_GAP_X,
+  LABEL_MAX_CHARS,
+  labelText,
   OTHER_KIND_COLOR,
   pickLabelSites,
   SPACE_SIZE,
@@ -457,6 +459,30 @@ describe("toCosmos deterministic seed layout", () => {
     expect([...input.pointDegrees]).toEqual([2, 2, 1, 1]);
   });
 
+  it("(c5) a path name projects as what it will READ, not as the raw path", () => {
+    const paths = [
+      "./app/src-tauri/src/modules/pty/scripts/profile.ps1",
+      "./app/src-tauri/src/modules/pty/scripts/init.fish",
+      "./app/src-tauri/src/modules/pty/scripts/zshrc.zsh",
+    ];
+    const input = toCosmos(
+      toGraphology(
+        view(
+          paths.map((p) => node(p)),
+          [],
+        ),
+      ),
+    );
+    expect([...input.pointLabels]).toEqual([
+      "scripts/profile.ps1",
+      "scripts/init.fish",
+      "scripts/zshrc.zsh",
+    ]);
+    // The point of the rule: three siblings are three DIFFERENT strings, so
+    // the pick's no-repeat clause keeps all three rather than reading as one.
+    expect(new Set(input.pointLabels).size).toBe(3);
+  });
+
   it("handles an empty graph without dropping the invariant", () => {
     const c = toCosmos(toGraphology(view([], [])));
     expect(c.total).toBe(0);
@@ -527,6 +553,24 @@ describe("label pick rule", () => {
     expect(kept.map((s) => s.text)).toEqual(["tests", "other-4", "other-5"]);
   });
 
+  it("gives a long name the room it actually reads, not a fixed gap", () => {
+    // Measured: two ~28-char labels sat 135px apart and overlapped on screen,
+    // because a gap sized for a short name says nothing about a long one.
+    const long = "modules/a-long-file-name.rs";
+    const kept = pickLabelSites([
+      { index: 0, degree: 9, text: long, x: 400, y: 100, pinned: false },
+      {
+        index: 1,
+        degree: 8,
+        text: long.replace("a-long", "b-long"),
+        x: 400 + LABEL_GAP_X + 30,
+        y: 100,
+        pinned: false,
+      },
+    ]);
+    expect(kept.map((s) => s.index)).toEqual([0]);
+  });
+
   it("a pinned site is named past the budget, a collision and a repeat", () => {
     const crowd = row(LABEL_BUDGET + 4);
     const pinned = {
@@ -542,5 +586,47 @@ describe("label pick rule", () => {
     // Pinned is placed FIRST, so the hub it sits on is the one that yields.
     expect(kept[0].index).toBe(999);
     expect(kept.map((s) => s.index)).not.toContain(0);
+  });
+});
+
+describe("what a label reads", () => {
+  it("keeps the two segments that identify a node, not the shared head", () => {
+    expect(labelText("./app/src/modules/settings/store.ts")).toBe(
+      "settings/store.ts",
+    );
+    expect(labelText("./crates/hylla-fe-api/src/bin/devserver.rs")).toBe(
+      "bin/devserver.rs",
+    );
+  });
+
+  it("leaves a name with no path separator alone", () => {
+    expect(labelText("LibsqlStorage")).toBe("LibsqlStorage");
+    expect(labelText("libc 0.2.186")).toBe("libc 0.2.186");
+  });
+
+  it("keeps short paths whole rather than padding them out", () => {
+    expect(labelText("./LICENSE")).toBe("LICENSE");
+    expect(labelText("./app/LICENSE")).toBe("app/LICENSE");
+  });
+
+  it("cuts a long PATH from the front, where the shared head is", () => {
+    const long = "./a/verylongdirectoryname-goes-here/and-a-long-file-name.rs";
+    const text = labelText(long);
+    expect(text.length).toBe(LABEL_MAX_CHARS);
+    expect(text.startsWith("…")).toBe(true);
+    // The tail is what names the node, so the tail is what survives.
+    expect(text.endsWith("and-a-long-file-name.rs")).toBe(true);
+  });
+
+  it("cuts a long SYMBOL from the end, where its own head names it", () => {
+    const text = labelText("test_a_violation_is_present_after_a_closed_scope");
+    expect(text.length).toBe(LABEL_MAX_CHARS);
+    expect(text.startsWith("test_a_violation_is_present")).toBe(true);
+    expect(text.endsWith("…")).toBe(true);
+  });
+
+  it("never returns empty for a name that is only separators", () => {
+    expect(labelText("/")).toBe("/");
+    expect(labelText("./")).toBe("./");
   });
 });

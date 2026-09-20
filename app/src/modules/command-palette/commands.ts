@@ -50,8 +50,6 @@ export type CommandPaletteActionContext = {
   openNewEditor: () => void;
   openNewPreview: () => void;
   openGitGraph: () => void;
-  openGraph: () => void;
-  openKanban: () => void;
   runWorkflow: () => void;
   toggleSourceControl: () => void;
   closeActiveTabOrPane: () => void;
@@ -261,7 +259,14 @@ export function createCommandItems(
       id: "hylla.graph",
       title: "Open the graph",
       group: "Hylla",
-      keywords: ["hylla", "graph", "knowledge", "nodes", "corpus"],
+      keywords: [
+        "hylla",
+        "graph",
+        "knowledge",
+        "nodes",
+        "corpus",
+        "code map",
+      ],
       icon: HierarchyCircle01Icon,
       run: ctx.openGraph,
     },
@@ -318,22 +323,6 @@ export function createCommandItems(
       shortcutId: "explorer.search",
       disabledReason: ctx.explorerRoot ? undefined : "No workspace root",
       run: ctx.focusExplorerSearch,
-    },
-    {
-      id: "graph.open",
-      title: "Open graph",
-      group: "View",
-      keywords: ["graph", "knowledge", "nodes", "corpus", "hylla", "code map"],
-      icon: HierarchyCircle01Icon,
-      run: ctx.openGraph,
-    },
-    {
-      id: "kanban.open",
-      title: "Open kanban",
-      group: "View",
-      keywords: ["kanban", "board", "cards", "runs", "workflow", "work"],
-      icon: KanbanIcon,
-      run: ctx.openKanban,
     },
     {
       id: "sidebar.toggle",

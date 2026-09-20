@@ -12,7 +12,7 @@ import { installTauriShellBridge } from "./tauri-shell-bridge";
 const FIRST_SCREEN = "/";
 
 /** The palette entry under test — the desktop's route to the board. */
-const KANBAN_COMMAND = "Open kanban";
+const KANBAN_COMMAND = "Open the board";
 
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 

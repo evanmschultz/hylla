@@ -18,6 +18,10 @@
           document.documentElement.classList.add(resolved);
           document.documentElement.style.backgroundColor =
             resolved === "dark" ? "#0a0a0a" : "#ffffff";
+          // Native controls — the select popup, the search field's clear
+          // button, scrollbars — follow this and no CSS variable, so a dark
+          // page without it gets light chrome punched through it.
+          document.documentElement.style.colorScheme = resolved;
         } catch (e) {}
       })();
     </script>

@@ -12,7 +12,7 @@ import { collectBrowserErrors } from "./console-collectors";
 const FIRST_SCREEN = "/";
 
 /** The palette entry under test — the desktop's route to the graph. */
-const GRAPH_COMMAND = "Open graph";
+const GRAPH_COMMAND = "Open the graph";
 
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 
