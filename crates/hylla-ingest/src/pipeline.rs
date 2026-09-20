@@ -382,6 +382,34 @@ where
         /// Every tracked path whose checkout differs, in path order.
         paths: Vec<Utf8PathBuf>,
     },
+    /// The artifact holds GDD working rows — an open edit session. Ingest
+    /// REFUSES rather than sweeping them: the product goal is that agents edit
+    /// through GDD tools instead of their built-in file tools, and that holds
+    /// only while a session survives an ordinary re-ingest. Deleting the rows
+    /// to make room for candidate work is silent data loss.
+    ///
+    /// No live-vs-stranded discrimination is attempted: nothing in the band
+    /// records process presence, so "stranded" is unprovable here and the
+    /// refusal covers both. Recovering a genuinely abandoned band is an
+    /// explicit user act (GDD abandon), never an ingest side effect.
+    ///
+    /// The message carries ONE next action; the fields carry the detail.
+    #[error(
+        "ingest stopped: {artifact} has unsaved edits. Save them (gdd commit) or drop them (gdd abandon), then ingest again."
+    )]
+    EditSessionOpen {
+        /// The artifact whose edit session blocked the ingest.
+        artifact: ArtifactRef,
+        /// Committed band the session's working rows scale within.
+        band: i64,
+        /// Working rows the session holds (nodes + edges).
+        row_count: u64,
+    },
+    /// Reading the GDD working-band state to decide the refusal above failed.
+    /// Fail-loud: an unknown band state can never be read as "no session", or
+    /// the refusal degrades into the sweep it replaces.
+    #[error("read working-band state: {0}")]
+    ReadWorkingBand(#[source] StorageError),
     /// The V7 pre-ingest working-band reconcile sweep itself failed
     /// ([`Storage::reconcile_working_band`]). Surfaced as a typed cause so a
     /// failure to CLEAN stranded GDD residue aborts the ingest LOUDLY rather
@@ -994,6 +1022,27 @@ where
                     current: current.value(),
                 });
             }
+        }
+
+        // An open edit session OUTRANKS this ingest. Placed above every write —
+        // and above the walk and the language-server spawn, which cost real work
+        // an ingest that cannot proceed should never buy. A working band is what
+        // an agent mid-edit looks like, so sweeping it to make room for candidate
+        // work destroys the edit with nothing published in its place.
+        //
+        // A read failure REFUSES too: treating an unreadable band as "no session"
+        // would restore the destructive path through the back door.
+        if let Some(state) = self
+            .storage
+            .working_band_state(&artifact)
+            .await
+            .map_err(IngestError::ReadWorkingBand)?
+        {
+            return Err(IngestError::EditSessionOpen {
+                artifact: artifact.clone(),
+                band: state.band,
+                row_count: state.row_count,
+            });
         }
 
         // A configured runtime is meaningful only against an actual vector
@@ -2683,14 +2732,14 @@ mod tests {
         );
     }
 
-    /// A re-ingest RECONCILES stranded GDD working-band residue before applying:
-    /// after a clean committed ingest, a simulated crashed edit session leaves
-    /// an open working row (and closes the committed original into the working
-    /// band). The next ingest's report shows the sweep removed the working row
-    /// and re-opened the committed original, and the ingest itself succeeds
-    /// (partials never survive an ingest).
+    /// A re-ingest REFUSES while working rows exist, and the rows SURVIVE.
+    ///
+    /// The band carries no liveness predicate, so "stranded" is unprovable from
+    /// here and a sweep cannot tell a crashed session from an agent mid-edit.
+    /// Refusing both is the only choice that cannot destroy live work; the
+    /// genuinely abandoned band is recovered by an explicit GDD abandon.
     #[tokio::test]
-    async fn reingest_reconciles_stranded_working_band_rows() {
+    async fn reingest_refuses_while_working_band_rows_exist() {
         use futures::StreamExt;
 
         let dir = TempDir::new().expect("tempdir");
@@ -2715,8 +2764,8 @@ mod tests {
             .expect("first ingest");
         assert!(first.reconcile.is_clean(), "nothing to reconcile yet");
 
-        // Simulate a crashed edit session: take a real located HEAD node and
-        // advance it once (committed(1) -> working(1,1)) with no promote/abandon.
+        // An open edit session: a real located HEAD node advanced once
+        // (committed(1) -> working(1,1)) with no promote/abandon.
         let head_nodes: Vec<Node> = LibsqlStorage::nodes(
             &storage,
             hylla_model::NodeQuery {
@@ -2741,22 +2790,46 @@ mod tests {
             .await
             .expect("stranded first edit");
 
-        // Re-ingest at committed band 2: the pre-apply sweep cleans the residue.
-        let second = p
+        let working = Snapshot::working(1, 1).expect("working snapshot");
+        assert_eq!(
+            stranded_working_rows(&storage, &scope, working).await,
+            1,
+            "the edit session exists before the re-ingest"
+        );
+
+        // The re-ingest a user runs without realising the session is open.
+        let err = p
             .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
             .await
-            .expect("re-ingest after a stranded session");
+            .expect_err("an open edit session must REFUSE the re-ingest");
+        match &err {
+            IngestError::EditSessionOpen {
+                artifact: refused,
+                band,
+                row_count,
+            } => {
+                assert_eq!(refused, &artifact);
+                assert_eq!(*band, 1);
+                // A first edit opens the working row AND closes the committed
+                // original into the band; both carry a working stamp.
+                assert_eq!(*row_count, 2, "the open edit plus its closed original");
+            }
+            other => panic!("expected EditSessionOpen, got {other:?}"),
+        }
+
+        // Read rows, not a report: the session is untouched.
         assert_eq!(
-            second.reconcile.working_rows_removed, 1,
-            "the stranded open working row was swept: {second:?}"
+            stranded_working_rows(&storage, &scope, working).await,
+            1,
+            "the refused ingest must leave the edit session intact"
         );
         assert_eq!(
-            second.reconcile.committed_rows_reopened, 1,
-            "the committed original was re-opened: {second:?}"
-        );
-        assert!(
-            second.reconcile.bands_ahead.is_empty(),
-            "working band 1 is not ahead of head band 1"
+            Storage::get_artifact(&storage, &artifact)
+                .await
+                .expect("meta present")
+                .latest_version,
+            Snapshot::committed(1).unwrap(),
+            "a refused ingest advances nothing"
         );
     }
 
@@ -3053,12 +3126,15 @@ mod tests {
         assert!(hits.is_empty(), "no eligible content, no vectors: {hits:?}");
     }
 
-    /// The guarantee is ZERO NODES WRITTEN and explicitly NOT zero mutation:
-    /// `reconcile_working_band` runs before the ChangeSet exists, so its cleanup
-    /// of a prior session's stranded residue has ALREADY COMMITTED by the time
-    /// eligibility is knowable and the rejection is raised.
+    /// An open edit session OUTRANKS the vectorless-declaration reject, and the
+    /// guarantee is ZERO MUTATION rather than merely zero nodes written.
+    ///
+    /// Both refusals are zero-write, so the ordering decides only WHICH error a
+    /// user sees. The session refusal is placed first because it is the one
+    /// standing in front of destructive work: a misconfigured embedder can be
+    /// fixed and retried, and an erased edit cannot.
     #[tokio::test]
-    async fn vectorless_eligible_reject_leaves_the_reconcile_write_already_executed() {
+    async fn open_edit_session_outranks_the_vectorless_reject_with_zero_mutation() {
         use futures::StreamExt;
 
         let dir = TempDir::new().expect("tempdir");
@@ -3097,7 +3173,7 @@ mod tests {
             .expect("declared ingest publishes");
         let committed_before = all_committed_rows(&storage, &scope).await.len();
 
-        // Stranded residue from a crashed edit session.
+        // An open edit session over the committed band.
         let target = LibsqlStorage::nodes(
             &storage,
             hylla_model::NodeQuery {
@@ -3124,27 +3200,27 @@ mod tests {
                 expected_region_hash: region,
             })
             .await
-            .expect("stranded edit");
+            .expect("open an edit session");
         let working = Snapshot::working(1, 1).expect("working snapshot");
         assert_eq!(
             stranded_working_rows(&storage, &scope, working).await,
             1,
-            "the stranded working row exists before the rejected ingest"
+            "the working row exists before the rejected ingest"
         );
 
         let (blobs, _bd) = blob_store();
         let error = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .ingest(&root, artifact, Snapshot::committed(2).unwrap())
             .await
-            .expect_err("a vectorless re-ingest of eligible content must be rejected");
+            .expect_err("a re-ingest over an open edit session must be rejected");
         assert!(
-            matches!(error, IngestError::MissingEmbeddingDeclaration { .. }),
-            "{error:?}"
+            matches!(error, IngestError::EditSessionOpen { .. }),
+            "the session refusal precedes the vectorless reject: {error:?}"
         );
         assert_eq!(
             stranded_working_rows(&storage, &scope, working).await,
-            0,
-            "reconcile_working_band already swept the residue before eligibility was knowable"
+            1,
+            "the refused ingest swept nothing"
         );
         assert_eq!(
             all_committed_rows(&storage, &scope).await.len(),
