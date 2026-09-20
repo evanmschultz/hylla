@@ -1571,10 +1571,10 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // left with one of the two applied re-runs only the missing half.
             if table_exists(tx, "unit_language_rules").await? {
                 if !column_exists(tx, "unit_language_rules", "container_kind").await? {
-                    tx.execute_batch(DDL_V27_CONTAINER_KIND).await?;
+                    tx.execute_batch(DDL_V27_CONTAINER_KIND).await.seal()?;
                 }
                 if !column_exists(tx, "unit_language_rules", "container_scope").await? {
-                    tx.execute_batch(DDL_V27_CONTAINER_SCOPE).await?;
+                    tx.execute_batch(DDL_V27_CONTAINER_SCOPE).await.seal()?;
                 }
             }
         }

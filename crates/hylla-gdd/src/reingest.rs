@@ -1145,7 +1145,7 @@ enum EditedScope {
 /// Whether stored `kind` names the whole-file / source-file root — the ONLY
 /// edit target for which a direct child with no tracked scope container is
 /// sparse-tolerant. Matched by the grammar-kind suffix: tree-sitter roots parse
-/// as `source_file`; ingest's own non-parsed file node is `code.File`. A named
+/// as `source_file`; ingest's own non-parsed file node is `file.Source`. A named
 /// scope (mod/impl/fn) is NEVER a root, so its children re-anchor or CLOSE
 /// rather than fall through to sparse tolerance (V5-round3 None-overload fix).
 fn is_file_root_kind(kind: &str) -> bool {

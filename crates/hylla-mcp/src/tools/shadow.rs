@@ -710,7 +710,7 @@ mod tests {
     async fn shadow_copy_lands_every_node_and_edge_under_the_new_branch() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let parent = node(&artifact, "parent", "code.File");
+        let parent = node(&artifact, "parent", "file.Source");
         let child = node(&artifact, "child", "code.Function");
         let server = live_server(
             vec![parent.clone(), child.clone()],
@@ -1422,7 +1422,7 @@ mod tests {
     async fn shadow_merge_on_committed_graph_lands_committed_and_survives_reconcile() {
         let artifact = artifact();
         let live_scope = Scope::Artifact(artifact.clone());
-        let mut root = node(&artifact, "root", "code.File");
+        let mut root = node(&artifact, "root", "file.Source");
         root.version = SnapshotWindow::open(Snapshot::committed(1).unwrap());
         let server = live_server(vec![root.clone()], Vec::new(), live_scope.clone()).await;
 

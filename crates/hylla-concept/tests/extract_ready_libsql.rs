@@ -103,7 +103,7 @@ async fn seed(store: &LibsqlStorage, artifact: &ArtifactRef, nodes: Vec<Node>, e
 async fn not_ready_while_summary_frontier_is_nonempty() {
     let store = store().await;
     let a = artifact("github.com/me/pending");
-    let parent = node(&a, "parent", "code.File", false);
+    let parent = node(&a, "parent", "file.Source", false);
     let child = node(&a, "child", "code.Function", false);
     seed(
         &store,
@@ -135,7 +135,7 @@ async fn ready_once_every_eligible_node_is_summarized() {
         &store,
         &a,
         vec![
-            node(&a, "parent", "code.File", true),
+            node(&a, "parent", "file.Source", true),
             node(&a, "child", "code.Function", true),
         ],
         vec![contains_edge(&a, "parent", "child")],

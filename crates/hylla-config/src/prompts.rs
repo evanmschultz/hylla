@@ -50,9 +50,10 @@ use crate::provenance::Resolved;
 /// counts is the one the code builder mints — `code.<grammar node kind>`, which
 /// is the GRAMMAR's name (`function_item`, `method_elem`, `rule_set`), never a
 /// semantic one. The per-language entries below are the units and containers the
-/// shipped unit declaration names, kind for kind. Only `code.File` among the
-/// `code.<Capitalized>` entries is minted today; the rest sit above a file, where
-/// the emitter is still owed, and are declared ahead of it.
+/// shipped unit declaration names, kind for kind. The per-file holder
+/// (`file.Source`) sits outside that namespace: a file is not a language unit,
+/// so no grammar spelling reaches it. The `code.<Capitalized>` entries sit above
+/// a file, where the emitter is still owed, and are declared ahead of it.
 ///
 /// Several grammars spell one job differently and several spell different jobs
 /// alike, so the mapping is MANY-TO-ONE onto a language-neutral semantic set: a
@@ -68,7 +69,7 @@ use crate::provenance::Resolved;
 pub const PROMPT_TAXONOMY_DEFAULTS_TOML: &str = r#"
 [prompts]
 node_types = [
-  { raw = "code.File", semantic = "file", required = [{ action = "summarize", key = "code.file" }] },
+  { raw = "file.Source", semantic = "file", required = [{ action = "summarize", key = "code.file" }] },
   { raw = "code.Package", semantic = "package", required = [{ action = "summarize", key = "code.package" }] },
   { raw = "code.Project", semantic = "project", required = [{ action = "summarize", key = "code.project" }] },
   { raw = "code.Test", semantic = "test", required = [{ action = "summarize", key = "code.test" }] },

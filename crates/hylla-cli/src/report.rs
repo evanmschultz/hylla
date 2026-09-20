@@ -557,7 +557,7 @@ mod tests {
             notice_collisions: vec![RetractionNoticeCollisionReport {
                 doi: "10.8888/collide".to_string(),
                 node_id: "n:squatter".to_string(),
-                found_kind: "code.File".to_string(),
+                found_kind: "file.Source".to_string(),
             }],
             retry_exhausted: vec![RetractionExhaustionReport {
                 doi: "10.4444/contended".to_string(),
@@ -610,7 +610,7 @@ mod tests {
             "working-band-blocked entry verbatim: {line}"
         );
         assert!(
-            line.contains("notice-collision 10.8888/collide") && line.contains("is a code.File"),
+            line.contains("notice-collision 10.8888/collide") && line.contains("is a file.Source"),
             "notice-collision entry verbatim: {line}"
         );
         assert!(

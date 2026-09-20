@@ -166,7 +166,7 @@ async fn text_lines_are_graph_only_and_the_file_carries_every_byte() {
     let embedded = embedded_kinds(&conn, artifact).await;
     assert_eq!(
         embedded,
-        BTreeMap::from([("code.File".to_owned(), 1)]),
+        BTreeMap::from([("file.Source".to_owned(), 1)]),
         "the declared text rules make `line` graph-only: only the file node may hold a \
          content vector"
     );

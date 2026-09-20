@@ -248,7 +248,7 @@ async fn file_scope_acquisition_is_not_flagged() {
     let store = TestStore::open().await;
     let artifact = artifact();
     let scope = Scope::Artifact(artifact.clone());
-    let file = node(&artifact, "lib.rs", "code.File", None);
+    let file = node(&artifact, "lib.rs", "file.Source", None);
     let file_id = file.core.id.clone();
     let site = node(
         &artifact,

@@ -880,19 +880,32 @@ pub fn needs_resummary(node: &Node) -> bool {
     node.enrichment.as_ref().is_none_or(|e| e.review_due)
 }
 
-/// The node directly containing every one of `children`, if one exists.
+/// The NEAREST node containing every one of `children`, if one exists.
+///
+/// Ancestry, not direct parenthood: a unit's one containment parent is the
+/// per-file holder that tiles its bytes, so a container grouping two files
+/// reaches the units inside them only through those holders.
 pub fn common_container(edges: &[Edge], children: &[&NodeId]) -> Option<NodeId> {
-    let mut parents: Option<BTreeSet<NodeId>> = None;
-    for child in children {
-        let of_child: BTreeSet<NodeId> = edges
+    let (first, rest) = children.split_first()?;
+    let shared = rest.iter().fold(ancestors(edges, first), |acc, child| {
+        acc.intersection(&ancestors(edges, child))
+            .cloned()
+            .collect()
+    });
+    let parent_of = |id: &NodeId| {
+        edges
             .iter()
-            .filter(|e| e.edge_family == EdgeFamily::Contains && e.to == **child)
+            .find(|e| e.edge_family == EdgeFamily::Contains && &e.to == id)
             .map(|e| e.from.clone())
-            .collect();
-        parents = Some(match parents {
-            None => of_child,
-            Some(acc) => acc.intersection(&of_child).cloned().collect(),
-        });
+    };
+    let mut current = (*first).clone();
+    // Bounded by the edge count so a containment cycle returns rather than hangs.
+    for _ in 0..=edges.len() {
+        let parent = parent_of(&current)?;
+        if shared.contains(&parent) {
+            return Some(parent);
+        }
+        current = parent;
     }
-    parents.and_then(|p| p.into_iter().next())
+    None
 }

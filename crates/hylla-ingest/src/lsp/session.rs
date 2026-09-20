@@ -88,14 +88,6 @@ pub enum LanguageServerSessionError {
         /// The source root the session was keyed by.
         root: Utf8PathBuf,
     },
-    /// The declared branch could not be checked out for its servers.
-    #[error("ingest refused: check out `{branch}` for its language servers: {cause}")]
-    Checkout {
-        /// The declared branch.
-        branch: String,
-        /// The cause, verbatim.
-        cause: String,
-    },
     /// A file of a served language lies under none of that language's declared
     /// root markers, so its server could never load it into a project and every
     /// answer about it would be empty.
@@ -549,17 +541,17 @@ mod tests {
     async fn run_each_never_exceeds_the_declared_parallelism() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let root = Utf8Path::from_path(dir.path()).expect("utf8 tempdir");
+        let (_source_dir, _base_dir, source, base) = world();
         let languages = ["go", "python", "rust", "typescript"];
         let detected: Vec<DetectedServer> = languages
             .iter()
             .map(|l| detected(l, "sleep", &["3600"]))
             .collect();
         for (declared, peak_expected) in [(1, 1), (2, 2), (8, 4)] {
-            let mut sessions = LspSessions::start(root, &detected, short_bounds(Duration::MAX))
-                .await
-                .expect("sleep spawns");
+            let mut sessions =
+                LspSessions::start(&source, &base, &detected, short_bounds(Duration::MAX))
+                    .await
+                    .expect("sleep spawns");
             let active = Arc::new(AtomicUsize::new(0));
             let peak = Arc::new(AtomicUsize::new(0));
             let (a, p) = (Arc::clone(&active), Arc::clone(&peak));

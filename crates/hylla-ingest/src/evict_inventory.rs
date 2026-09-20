@@ -338,7 +338,7 @@ mod tests {
         }
     }
 
-    /// The whole returned value against one literal: every `code.File` root,
+    /// The whole returned value against one literal: every `file.Source` root,
     /// the `doc.File` root, and the zero-match `doc.Doc` kind carried rather
     /// than dropped.
     #[tokio::test]
@@ -354,7 +354,7 @@ mod tests {
             FileRootInventory {
                 kinds: vec![
                     KindRoots {
-                        kind: "code.File".into(),
+                        kind: "file.Source".into(),
                         paths: corpus.code_paths.clone(),
                     },
                     KindRoots {
@@ -717,7 +717,7 @@ mod tests {
             FileRootInventory {
                 kinds: vec![
                     KindRoots {
-                        kind: "code.File".into(),
+                        kind: "file.Source".into(),
                         paths: corpus.code_paths.clone(),
                     },
                     KindRoots {

@@ -23,7 +23,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use camino::Utf8PathBuf;
 use hylla_config::AlgoModelSetting;
-use hylla_model::{ArtifactRef, Page, Scope, SearchHit, SearchQuery};
+use hylla_model::{ArtifactRef, Page, Scope, SearchHit};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{
     AgentRouteRow, ApiAuthMode, DEFAULT_PROFILE, EventRow, GranularityError, HarnessProfile,
@@ -39,7 +39,7 @@ use tokio::sync::Mutex;
 use crate::{
     ArtifactSummary, CardAnswerOutcome, CardAnswerRequest, EnrichmentCoverage, FeApi, FeError,
     GraphView, GraphViewQuery, IngestRequest, IngestSummary, KanbanBoard, NodeDetail,
-    WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
+    SearchRequest, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
     card_answer::{CardAnswerError, CardAnswerRunner},
     parse_node_id,
     work_board::{KanbanBoardError, kanban_board},
@@ -226,9 +226,12 @@ async fn graph_view(
     Ok(Json(state.api.graph_view(q).await?))
 }
 
+/// `WireJson`, not bare `Json`: a body naming a key this surface cannot honour
+/// must come back as the typed 400 naming it, never axum's plaintext 422 and
+/// never the silent drop a permissive deserializer produces.
 async fn search(
     State(state): State<RouterState>,
-    Json(q): Json<SearchQuery>,
+    WireJson(q): WireJson<SearchRequest>,
 ) -> Result<Json<Page<SearchHit>>, FeError> {
     Ok(Json(state.api.search(q).await?))
 }

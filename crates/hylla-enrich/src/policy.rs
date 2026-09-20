@@ -160,9 +160,12 @@ fn builder_kind(kind: &str) -> Option<Eligibility> {
     match kind {
         SLOT_ANCHOR_KIND => Some(Eligibility::Ineligible(IneligibleReason::Bookkeeping)),
         "code.ImportTarget" => Some(Eligibility::Ineligible(IneligibleReason::ExternalStub)),
-        "code.File" | "doc.Doc" | "doc.File" | "doc.Section" | "doc.Page" | "doc.Chunk" => {
-            Some(Eligibility::Summarizable)
-        }
+        hylla_model::node::SOURCE_FILE_KIND
+        | "doc.Doc"
+        | "doc.File"
+        | "doc.Section"
+        | "doc.Page"
+        | "doc.Chunk" => Some(Eligibility::Summarizable),
         _ => None,
     }
 }
@@ -399,7 +402,7 @@ mod tests {
                 "code.ImportTarget",
                 Eligibility::Ineligible(IneligibleReason::ExternalStub),
             ),
-            ("code.File", Eligibility::Summarizable),
+            ("file.Source", Eligibility::Summarizable),
             ("doc.Doc", Eligibility::Summarizable),
             ("doc.Section", Eligibility::Summarizable),
         ];

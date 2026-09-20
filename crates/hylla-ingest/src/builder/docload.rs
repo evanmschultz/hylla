@@ -295,7 +295,7 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -
 /// `hylla-config` DECLARES which node kinds name their walked path, and it
 /// cannot check that claim: it would have to depend on `hylla-ingest`, which
 /// is the wrong direction. So the lockstep is asserted here, where the mint
-/// sites are — `code.File` (`builder::code::file_node`), `doc.File`
+/// sites are — `file.Source` (`builder::code::file_node`), `doc.File`
 /// (`builder::doc::file_node`) and `doc.Doc` ([`doc_node`]) — by RESOLVING the
 /// declaration and iterating it. A hand-copied list would go stale silently;
 /// iterating means a kind declared with no mint site, or a mint site that

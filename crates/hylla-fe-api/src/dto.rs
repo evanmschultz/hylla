@@ -202,6 +202,91 @@ pub enum FeError {
         /// Which of `artifact_id` / `branch` was blank.
         field: &'static str,
     },
+    /// A declared retrieval mode cannot carry one of the request's inputs.
+    ///
+    /// Answering anyway would serve a question the caller did not ask, under a
+    /// 200 that reads as agreement. The refused PARAM is named so the fix is the
+    /// request, never a guess; the value is never echoed (DL-169).
+    #[error("vector mode cannot honour `{}` — {}", .refusal.param(), .refusal.why())]
+    VectorModeUnsupported {
+        /// Which inventoried input vector retrieval had to refuse.
+        refusal: VectorRefusal,
+    },
+    /// A declared bound was zero. A neighbour count is the caller's explicit
+    /// bound, and a defaulted or clamped one is the silent cap SPEC §1.1.22
+    /// forbids.
+    #[error("{field} must be greater than zero")]
+    ZeroBound {
+        /// The wire path of the zero bound.
+        field: &'static str,
+    },
+    /// Vector retrieval needs the host's declared embedding route to embed the
+    /// query, and this host has none. Hylla chooses no provider, so the only
+    /// honest answer is a refusal — never a keyword answer wearing a vector
+    /// request's 200.
+    #[error(
+        "vector mode needs a content-embedding declaration; this host has none, so the query cannot be embedded"
+    )]
+    VectorModeUndeclaredEmbedding,
+    /// Embedding the query text failed; branch on the wrapped variant.
+    #[error(transparent)]
+    QueryEmbedding(#[from] hylla_llm::LlmError),
+    /// The embedder returned no vector for the query. Order-preserving `embed`
+    /// owes one row per input, so an empty answer is a provider contract
+    /// breach, not an empty result set.
+    #[error("the embedder returned no vector for the query")]
+    EmptyQueryEmbedding,
+}
+
+/// Mints [`VectorRefusal`]'s variants, its iterable inventory and its
+/// description mapping from ONE list, so a variant that exists but is
+/// undescribed is unrepresentable.
+macro_rules! vector_refusals {
+    ($($variant:ident($param:literal) => $why:literal),+ $(,)?) => {
+        /// A request input vector retrieval cannot honour.
+        ///
+        /// `VectorIndex::top_k_in` takes an embedding, a `k` and a scope and
+        /// nothing else, so any of these could only be DROPPED while the caller
+        /// believes it was honoured — the input-was-ignored half of SPEC
+        /// §1.1.22. One variant per wire param, and every refusal this leg
+        /// raises lives HERE rather than bespoke at its return site: the
+        /// inventory is what makes the advertised and the raised set provably
+        /// the same.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum VectorRefusal {
+            $(
+                #[doc = $why]
+                $variant,
+            )+
+        }
+
+        impl VectorRefusal {
+            /// Declaration-order inventory, iterable so no second hand-kept
+            /// list can drift from it.
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            /// The refused wire param.
+            #[must_use]
+            pub const fn param(self) -> &'static str {
+                match self { $(Self::$variant => $param),+ }
+            }
+
+            /// Why vector retrieval cannot honour it.
+            #[must_use]
+            pub const fn why(self) -> &'static str {
+                match self { $(Self::$variant => $why),+ }
+            }
+        }
+    };
+}
+
+vector_refusals! {
+    Fields("fields") => "field selection is a keyword-index concept; the vector index scores whole persisted embeddings",
+    Imports("imports") => "the imports facet is a reverse edge lookup, not a nearest-neighbour query",
+    Language("language") => "top-k retrieval carries no language predicate; filtering after the fact would silently shrink k",
+    Kind("kind") => "top-k retrieval carries no kind predicate; filtering after the fact would silently shrink k",
+    Snapshot("snapshot") => "the vector index is HEAD-only; a temporal pin could only be answered from HEAD",
+    After("after") => "top-k returns one unpaged result set, so a resume cursor has nothing to resume",
 }
 
 /// One row of [`crate::api::FeApi::list_artifacts`]: an artifact's identity
@@ -271,6 +356,107 @@ pub struct GraphViewQuery {
     /// pre-rename key.
     #[serde(default)]
     pub include_concept_groups: bool,
+}
+
+/// How many neighbours a declared vector search retrieves.
+///
+/// `k` is a REQUIRED plain `u32` with no serde default: a neighbour count is
+/// the caller's explicit bound, and a defaulted one is the silent cap SPEC
+/// §1.1.22 forbids. Positivity is enforced at the call against
+/// [`FeError::ZeroBound`], so the wire type stays a plain integer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VectorMode {
+    /// Nearest-neighbour count to retrieve. Strictly positive.
+    pub k: u32,
+}
+
+/// A [`crate::api::FeApi::search`] request.
+///
+/// A WIRE type rather than [`hylla_model::SearchQuery`] reused directly,
+/// because the two carry different things: `SearchQuery` is the keyword
+/// projection storage understands, while retrieval MODE is the caller's
+/// declaration and never reaches storage. Reusing the storage shape is what let
+/// a declared `mode` be dropped into a 200 carrying keyword hits.
+///
+/// `deny_unknown_fields` closes the CLASS, not one instance: any field a future
+/// caller sends is refused NAMING it rather than discarded, so no one has to
+/// remember to add it to a list. It reaches struct fields only, never map keys,
+/// so it is not a general cure for that class.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchRequest {
+    /// Free-text query string.
+    pub query: String,
+    /// Which indexed fields to match `query` against; empty means the storage
+    /// adapter's default field set.
+    #[serde(default)]
+    pub fields: Vec<String>,
+    /// Import-site facet filter (SPEC §5.9): a dedicated reverse lookup when
+    /// set, never free text.
+    #[serde(default)]
+    pub imports: Option<String>,
+    /// Restrict to one ingested language.
+    #[serde(default)]
+    pub language: Option<String>,
+    /// Strict structural-kind filter (exact match, e.g. `code.struct_item`) —
+    /// a `WHERE`-clause exclusion, never a ranking boost.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Restrict to one scope, or `None` for no scope filter.
+    #[serde(default)]
+    pub scope: Option<Scope>,
+    /// Temporal comparator over the SNAPSHOT axis; absent selects the open
+    /// window.
+    #[serde(default)]
+    pub snapshot: Option<hylla_model::SnapshotPredicate>,
+    /// Resume a previously-truncated page from this cursor.
+    #[serde(default)]
+    pub after: Option<hylla_model::Cursor>,
+    /// Retrieval mode. Absent = keyword — never a defaulted `k`, and never a
+    /// silently-chosen mode.
+    #[serde(default)]
+    pub mode: Option<VectorMode>,
+}
+
+impl SearchRequest {
+    /// The first inventoried input this request carries that vector retrieval
+    /// cannot honour, in [`VectorRefusal::ALL`] declaration order.
+    ///
+    /// Ranges over the inventory rather than a remembered list, and the
+    /// per-variant match is exhaustive with no wildcard: a variant added to the
+    /// macro without a mapping fails to COMPILE rather than becoming a refusal
+    /// nothing raises.
+    #[must_use]
+    pub fn refused_vector_input(&self) -> Option<VectorRefusal> {
+        VectorRefusal::ALL
+            .iter()
+            .copied()
+            .find(|refusal| match refusal {
+                VectorRefusal::Fields => !self.fields.is_empty(),
+                VectorRefusal::Imports => self.imports.is_some(),
+                VectorRefusal::Language => self.language.is_some(),
+                VectorRefusal::Kind => self.kind.is_some(),
+                VectorRefusal::Snapshot => self.snapshot.is_some(),
+                VectorRefusal::After => self.after.is_some(),
+            })
+    }
+
+    /// The keyword projection storage understands. Consumes the request, so the
+    /// declared `mode` cannot be silently left behind on a surviving copy.
+    #[must_use]
+    pub fn into_keyword_query(self) -> hylla_model::SearchQuery {
+        hylla_model::SearchQuery {
+            query: self.query,
+            fields: self.fields.into_iter().map(Into::into).collect(),
+            imports: self.imports.map(Into::into),
+            language: self.language.map(Into::into),
+            kind: self.kind.map(Into::into),
+            scope: self.scope,
+            snapshot: self.snapshot,
+            after: self.after,
+        }
+    }
 }
 
 /// One [`GraphView`] node — the SLIM wire projection the FE graph render
@@ -666,7 +852,7 @@ mod tests {
     fn explicit_kind_filter_is_an_exact_allow_list() {
         let allow = vec!["code.Function".to_string()];
         assert!(passes_decl_level_filter("code.Function", &allow));
-        assert!(!passes_decl_level_filter("code.File", &allow));
+        assert!(!passes_decl_level_filter("file.Source", &allow));
         // Even a normally-excluded bookkeeping kind is allowed if the
         // caller explicitly asked for it.
         assert!(!passes_decl_level_filter("registry.SlotAnchor", &allow));

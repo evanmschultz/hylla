@@ -16,15 +16,16 @@ use futures::StreamExt;
 use hylla_ingest::embedding::ContentEmbeddingRuntime;
 use hylla_ingest::{CodeOnlyDocLoadError, ContentRuntimeError, IngestError, code_only_pipeline};
 use hylla_model::{
-    ArtifactRef, EdgeFamily, EdgeQuery, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery,
-    Snapshot,
+    ArtifactRef, EdgeFamily, EdgeQuery, NodeId, NodeQuery, Page, Scope, SearchHit, Snapshot,
+    VectorSearchMode,
 };
 use hylla_search::analytics::GraphStats;
 use hylla_storage::{GraphHead, IngestCheckpointState, SnapshotVersion, Storage, StorageError};
 
 use crate::dto::{
     ArtifactSummary, EnrichmentCoverage, FeError, GraphNode, GraphView, GraphViewEdge,
-    GraphViewQuery, IngestRequest, IngestSummary, NodeDetail, passes_decl_level_filter,
+    GraphViewQuery, IngestRequest, IngestSummary, NodeDetail, SearchRequest, VectorMode,
+    passes_decl_level_filter,
 };
 
 /// Fallback blend tuning: `hylla-config`'s shipped defaults layer, used only
@@ -63,12 +64,17 @@ pub trait FeApi: Send + Sync {
     /// folding info and (optionally) concept groups.
     async fn graph_view(&self, q: GraphViewQuery) -> Result<GraphView, FeError>;
 
-    /// Runs `q` through `hylla_search::search_weighted` (imports facet +
-    /// qualified-identifier ranking, then the weighted-graph blend) against
-    /// the storage-backed search capability — the ranking leg the MCP search
-    /// tool's KEYWORD mode also serves; its vector mode reaches
-    /// `vector_search` and ranks outside the blend.
-    async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, FeError>;
+    /// Runs `q` at the retrieval mode `q.mode` DECLARES, or refuses naming what
+    /// it cannot honour — never a different question answered `200`.
+    ///
+    /// Absent `mode`: `hylla_search::search_weighted` (imports facet +
+    /// qualified-identifier ranking, then the weighted-graph blend), the leg
+    /// the MCP search tool's keyword mode also serves. Present `mode`:
+    /// `hylla_search::vector_search` over the host's declared embedding route,
+    /// ranking outside the blend, with the same fail-loud contract
+    /// `hylla_search` already promises — a vector request NEVER falls back to
+    /// keyword.
+    async fn search(&self, q: SearchRequest) -> Result<Page<SearchHit>, FeError>;
 
     /// One node's full detail: itself plus every incoming/outgoing edge.
     async fn node_detail(&self, scope: Scope, id: NodeId) -> Result<NodeDetail, FeError>;
@@ -127,6 +133,12 @@ impl IntoResponse for FeError {
             | FeError::UnresolvableContentEmbedding(_)
             | FeError::LanguageServerMissing(_)
             | FeError::IngestRootMissing { .. } => StatusCode::BAD_REQUEST,
+            // The REQUEST named something this surface cannot carry, and the
+            // message names it: the caller fixes the request, so 400 — never a
+            // 500 that sends an operator to file a bug about their own input.
+            FeError::VectorModeUnsupported { .. }
+            | FeError::ZeroBound { .. }
+            | FeError::VectorModeUndeclaredEmbedding => StatusCode::BAD_REQUEST,
             // Retained checkpoint this build cannot read: the REQUEST is
             // well-formed and the server is healthy, so neither 400 nor 500
             // names the fix. The conflict is with the artifact's persisted
@@ -461,6 +473,9 @@ pub struct LiveFeApi {
     storage: Arc<dyn Storage>,
     content_embedding: ContentEmbedding,
     weights: hylla_search::BlendWeights,
+    /// The host's declared vector-retrieval mode; absent declaration is EXACT
+    /// (DL-345 item 6), never silently traded for speed.
+    vector_search: VectorSearchMode,
     language_servers: Option<Arc<dyn LanguageServerSource>>,
     lsp_workspace_root: Option<camino::Utf8PathBuf>,
     /// Shared by every ingest this host starts, so a branch's servers stay
@@ -476,6 +491,7 @@ impl LiveFeApi {
             storage,
             content_embedding: ContentEmbedding::NotDeclared,
             weights: *SEARCH_BLEND_WEIGHTS,
+            vector_search: VectorSearchMode::Exact,
             language_servers: None,
             lsp_workspace_root: None,
             lsp_session_pool: hylla_ingest::LspSessionPool::new(),
@@ -561,6 +577,90 @@ impl LiveFeApi {
             Err(error) => ContentEmbedding::Unresolvable(Arc::new(error)),
         };
         self
+    }
+
+    /// Takes the host's DECLARED vector-retrieval mode, the same
+    /// `hylla_config::resolve_vector_search` outcome the MCP server reads.
+    ///
+    /// Without it this host searches EXACT — the absent-declaration rule
+    /// DL-345 item 6 fixes on the type itself, never a speed trade nobody
+    /// asked for. Resolution stays with the HOST: this contract crate owns no
+    /// second reading of the cascade, exactly as with the blend weights.
+    #[must_use]
+    pub fn with_vector_search(mut self, declared: hylla_config::VectorSearchDeclaration) -> Self {
+        self.vector_search = match declared {
+            hylla_config::VectorSearchDeclaration::Exact => VectorSearchMode::Exact,
+            hylla_config::VectorSearchDeclaration::Approximate { candidates, .. } => {
+                VectorSearchMode::Approximate { candidates }
+            }
+        };
+        self
+    }
+
+    /// Keyword retrieval: the weighted-rank leg the MCP search tool's
+    /// unset-`mode` arm also serves.
+    ///
+    /// Ranking unweighted would score a retracted node (veracity 0) on
+    /// relevance alone; the veracity factor multiplies into the blended score
+    /// instead (`rank::blend`), scaled by the declared `veracity_weight` —
+    /// suppression by rank, not removal from the page. Recency is measured from
+    /// the query's OWN upper bound wherever it has one: decaying a fixed
+    /// historical read from live HEAD would re-rank it every time anyone
+    /// ingests. Lower-bounded and unpinned reads have no bound to decay from and
+    /// resolve at HEAD, never a fabricated constant.
+    async fn keyword_leg(&self, q: SearchRequest) -> Result<Page<SearchHit>, FeError> {
+        let now = match q.snapshot {
+            Some(
+                hylla_model::SnapshotPredicate::At(snap)
+                | hylla_model::SnapshotPredicate::Before(snap)
+                | hylla_model::SnapshotPredicate::AtOrBefore(snap),
+            ) => snap,
+            _ => Snapshot::new(self.storage.graph_head(q.scope.clone()).await?.max_snapshot),
+        };
+        let query = q.into_keyword_query();
+        Ok(hylla_search::search_weighted(self.storage.as_ref(), query, &self.weights, now).await?)
+    }
+
+    /// Vector retrieval: nearest neighbours over persisted embeddings, and a
+    /// LOUD refusal wherever it cannot carry what the caller declared.
+    ///
+    /// It NEVER falls back to keyword — the promise `hylla_search`'s own tool
+    /// description already makes, kept here too, because a confident wrong
+    /// answer is worse than an error. The refusals come FIRST, ahead of the
+    /// query embed: that call costs the caller real work, and a refusal charged
+    /// for is a refund rather than a refusal.
+    async fn vector_leg(
+        &self,
+        q: SearchRequest,
+        mode: VectorMode,
+    ) -> Result<Page<SearchHit>, FeError> {
+        if let Some(refusal) = q.refused_vector_input() {
+            return Err(FeError::VectorModeUnsupported { refusal });
+        }
+        let k = std::num::NonZeroU32::new(mode.k).ok_or(FeError::ZeroBound { field: "mode.k" })?;
+        let runtime = match &self.content_embedding {
+            ContentEmbedding::Resolved(runtime) => runtime,
+            ContentEmbedding::NotDeclared => return Err(FeError::VectorModeUndeclaredEmbedding),
+            ContentEmbedding::Unresolvable(error) => {
+                return Err(FeError::UnresolvableContentEmbedding(Arc::clone(error)));
+            }
+        };
+        let embedding = runtime
+            .embedder()
+            .embed(&[q.query.as_str()])
+            .await?
+            .into_iter()
+            .next()
+            .ok_or(FeError::EmptyQueryEmbedding)?;
+        let hits = hylla_search::vector_search(
+            self.storage.as_ref(),
+            &embedding,
+            k,
+            q.scope.as_ref(),
+            self.vector_search,
+        )
+        .await?;
+        Ok(Page::complete(hits))
     }
 
     /// The whole refusal-producing body of [`FeApi::ingest_start`], split out so
@@ -739,36 +839,14 @@ impl FeApi for LiveFeApi {
         })
     }
 
-    async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, FeError> {
-        // Weighted rank (INV-117): `search_weighted` over BlendWeights the host
-        // resolved through hylla-config. That call and those weights are the
-        // half shared with the MCP KEYWORD leg (hylla-mcp `tools/search.rs`,
-        // the unset-`mode` arm); MCP vector mode reaches `vector_search` and
-        // never enters the blend. The legs diverge around the rank: MCP filters
-        // hits to what the caller's scope may see, reinforces the served ids
-        // when the caller leaves `reinforce` at its default-on wire value, and
-        // takes its recency origin from the resolved authority pin, while this
-        // leg returns the ranked page as it comes back.
-        // Ranking unweighted would score a retracted node (veracity 0) on
-        // relevance alone; the veracity factor multiplies into the blended
-        // score instead (`rank::blend`), scaled by the declared
-        // `veracity_weight` — suppression by rank, not removal from the page.
-        // Recency is measured from the query's OWN upper bound wherever it has
-        // one: decaying a fixed historical read from live HEAD would re-rank it
-        // every time anyone ingests. Lower-bounded and unpinned reads have no
-        // bound to decay from and resolve at HEAD, never a fabricated constant.
+    async fn search(&self, q: SearchRequest) -> Result<Page<SearchHit>, FeError> {
         if let Some(scope) = &q.scope {
             checked_scope(scope)?;
         }
-        let now = match q.snapshot {
-            Some(
-                hylla_model::SnapshotPredicate::At(snap)
-                | hylla_model::SnapshotPredicate::Before(snap)
-                | hylla_model::SnapshotPredicate::AtOrBefore(snap),
-            ) => snap,
-            _ => Snapshot::new(self.storage.graph_head(q.scope.clone()).await?.max_snapshot),
-        };
-        Ok(hylla_search::search_weighted(self.storage.as_ref(), q, &self.weights, now).await?)
+        match q.mode {
+            Some(mode) => self.vector_leg(q, mode).await,
+            None => self.keyword_leg(q).await,
+        }
     }
 
     async fn node_detail(&self, scope: Scope, id: NodeId) -> Result<NodeDetail, FeError> {
@@ -883,7 +961,7 @@ mod tests {
     use futures::stream::BoxStream;
     use hylla_model::{
         ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, Node, NodeCore,
-        NodeIdBuilder, SnapshotWindow,
+        NodeIdBuilder, SearchQuery, SnapshotWindow,
     };
     use hylla_storage::{
         ArtifactMeta, CasExpectation, PromoteReport, PromoteWorking, ReconcileReport, VectorIndex,
@@ -1145,7 +1223,7 @@ mod tests {
             ),
             (
                 "search",
-                api.search(SearchQuery {
+                api.search(SearchRequest {
                     query: "probe".into(),
                     scope: Some(scope.clone()),
                     ..Default::default()
@@ -1359,7 +1437,7 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
 
-        let parent = node(&artifact, "file.rs", "code.File", "file.rs");
+        let parent = node(&artifact, "file.rs", "file.Source", "file.rs");
         let child = node(&artifact, "file.rs#fn", "code.function_item", "fn");
         let contains = hylla_model::Edge {
             from: parent.core.id.clone(),
@@ -1419,7 +1497,7 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
 
-        let plain = node(&artifact, "file.rs", "code.File", "file.rs");
+        let plain = node(&artifact, "file.rs", "file.Source", "file.rs");
         let mut enriched = node(&artifact, "file.rs#fn", "code.function_item", "fn");
         enriched.enrichment = Some(hylla_model::Enrichment {
             algo_provenance: "summarize@0.1.0".into(),
@@ -1542,7 +1620,7 @@ mod tests {
             .expect("apply");
 
         let page = api
-            .search(SearchQuery {
+            .search(SearchRequest {
                 query: "feapisearchprobe".to_string(),
                 scope: Some(scope),
                 ..Default::default()
@@ -1584,7 +1662,7 @@ mod tests {
             .await
             .expect("apply");
 
-        let query = || SearchQuery {
+        let query = || SearchRequest {
             query: "feveracityterm".to_string(),
             scope: Some(scope.clone()),
             ..Default::default()
@@ -1593,7 +1671,7 @@ mod tests {
 
         // The divergence the blend closes: unweighted, the retracted node keeps
         // the clean node's score and can be served ahead of it.
-        let plain = hylla_search::search(storage.as_ref(), query())
+        let plain = hylla_search::search(storage.as_ref(), query().into_keyword_query())
             .await
             .expect("plain search");
         let plain_retracted = plain
@@ -1696,7 +1774,7 @@ mod tests {
         }
 
         let bound = Snapshot::committed(2).unwrap();
-        let query = || SearchQuery {
+        let query = || SearchRequest {
             query: "fedecayterm".to_string(),
             scope: Some(scope.clone()),
             snapshot: Some(hylla_model::SnapshotPredicate::AtOrBefore(bound)),
@@ -1748,10 +1826,14 @@ mod tests {
             "a fixed historical query must not re-rank when HEAD advances"
         );
 
-        let at_bound =
-            hylla_search::search_weighted(storage.as_ref(), query(), &api.weights, bound)
-                .await
-                .expect("bound-origin search");
+        let at_bound = hylla_search::search_weighted(
+            storage.as_ref(),
+            query().into_keyword_query(),
+            &api.weights,
+            bound,
+        )
+        .await
+        .expect("bound-origin search");
         assert_eq!(
             ranked(&after),
             ranked(&at_bound),
@@ -1762,7 +1844,7 @@ mod tests {
         // constant origin would satisfy every assertion above.
         let at_head = hylla_search::search_weighted(
             storage.as_ref(),
-            query(),
+            query().into_keyword_query(),
             &api.weights,
             Snapshot::new(head.max_snapshot),
         )
@@ -1837,7 +1919,7 @@ mod tests {
 
             let bound = Snapshot::committed(bound_at).unwrap();
             let pred = make(bound);
-            let query = || SearchQuery {
+            let query = || SearchRequest {
                 query: "fearmterm".to_string(),
                 scope: Some(scope.clone()),
                 snapshot: Some(pred),
@@ -1853,10 +1935,14 @@ mod tests {
             let fe = api.search(query()).await.expect("fe search");
             assert_eq!(fe.items.len(), 2, "{pred:?} must select both fixture rows");
 
-            let at_bound =
-                hylla_search::search_weighted(storage.as_ref(), query(), &api.weights, bound)
-                    .await
-                    .expect("bound-origin search");
+            let at_bound = hylla_search::search_weighted(
+                storage.as_ref(),
+                query().into_keyword_query(),
+                &api.weights,
+                bound,
+            )
+            .await
+            .expect("bound-origin search");
             assert_eq!(
                 ranked(&fe),
                 ranked(&at_bound),
@@ -1867,7 +1953,7 @@ mod tests {
             // origin would satisfy the equality above.
             let at_head = hylla_search::search_weighted(
                 storage.as_ref(),
-                query(),
+                query().into_keyword_query(),
                 &api.weights,
                 Snapshot::new(head.max_snapshot),
             )
@@ -1918,7 +2004,7 @@ mod tests {
             .expect("apply");
 
         let page = api
-            .search(SearchQuery {
+            .search(SearchRequest {
                 query: "feweightsterm".to_string(),
                 scope: Some(scope),
                 ..Default::default()
@@ -1965,7 +2051,7 @@ mod tests {
             .expect("record_activation");
 
         let page = api
-            .search(SearchQuery {
+            .search(SearchRequest {
                 query: "feucbgateterm".to_string(),
                 scope: Some(scope),
                 ..Default::default()
@@ -3458,6 +3544,90 @@ mod tests {
             persisted_vector_rows(storage.as_ref(), &artifact, embedded).await,
             usize::try_from(embedded).expect("count fits usize"),
             "every reported embedding is a durable, queryable row"
+        );
+    }
+
+    /// A DECLARED vector mode reaches the VECTOR index, proven by a
+    /// discriminator keyword retrieval cannot produce: every hit carries
+    /// `matched_facet`, which only the vector path sets. A keyword answer
+    /// wearing a vector request's `200` fails here.
+    #[tokio::test]
+    async fn a_declared_vector_mode_is_answered_by_the_vector_index() {
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone());
+        let artifact = ArtifactRef::new("github.com/hylla-io/fe-vector-leg", "main").unwrap();
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            "fn alpha() -> i32 {\n    1\n}\n\nfn beta() -> i32 {\n    2\n}\n",
+        )
+        .expect("write fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        let summary = api
+            .ingest_start(IngestRequest {
+                repo,
+                artifact: artifact.clone(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect("eligible content with a declared runtime is published");
+        let embedded = summary.embedded.expect("configured pass reports a count");
+        assert!(embedded > 0, "fixture must carry eligible content");
+
+        // A term NO node contains: keyword retrieval returns nothing for it, so
+        // a non-empty answer can only have come from nearest-neighbour scoring.
+        let page = api
+            .search(SearchRequest {
+                query: "zzzznomatchinganykeyword".to_string(),
+                scope: Some(Scope::Artifact(artifact.clone())),
+                mode: Some(VectorMode { k: 4 }),
+                ..Default::default()
+            })
+            .await
+            .expect("a declared vector mode runs");
+        assert!(
+            !page.items.is_empty(),
+            "vector retrieval scores every persisted embedding, matching term or not"
+        );
+        assert!(
+            page.items.iter().all(|hit| hit.matched_facet.is_some()),
+            "every hit must name the stored vector it matched — the keyword path sets none"
+        );
+
+        // Control: the SAME term through the keyword leg finds nothing, so the
+        // hits above are attributable to the mode and not to the corpus.
+        let keyword = api
+            .search(SearchRequest {
+                query: "zzzznomatchinganykeyword".to_string(),
+                scope: Some(Scope::Artifact(artifact)),
+                ..Default::default()
+            })
+            .await
+            .expect("keyword search runs");
+        assert!(
+            keyword.items.is_empty(),
+            "control: the keyword leg must find nothing for this term"
+        );
+    }
+
+    /// Vector mode with NO declared embedding route refuses LOUDLY. The keyword
+    /// leg would happily answer the same request, which is exactly the silent
+    /// fallback this refusal exists to make impossible.
+    #[tokio::test]
+    async fn vector_mode_refuses_when_the_host_declared_no_embedding_route() {
+        let api = LiveFeApi::new(store().await);
+        let err = api
+            .search(SearchRequest {
+                query: "probe".to_string(),
+                mode: Some(VectorMode { k: 4 }),
+                ..Default::default()
+            })
+            .await
+            .expect_err("no declaration means no vector answer");
+        assert!(
+            matches!(err, FeError::VectorModeUndeclaredEmbedding),
+            "an undeclared route must refuse, never degrade to keyword: {err}"
         );
     }
 

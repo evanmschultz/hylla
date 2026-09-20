@@ -1,12 +1,14 @@
 //! The containers ABOVE the file, built as each language declares them, and
 //! the artifact node above those (DL-348 item 2).
 //!
-//! A file is where bytes sit; a package is what the language groups them into,
-//! so a container's members are the file's language units rather than its
-//! files. The grouping is a DECLARATION the user edits (`unit_language_rules`,
-//! seeded from `hylla-settings`), never a rule compiled here: a language that
-//! declares none forms no container and its units hang from the artifact, which
-//! is an honest gap rather than another language's rule borrowed.
+//! A container's members are the FILE HOLDERS it groups, never the units inside
+//! them: the holder already owns each unit through the spanned piece edges that
+//! reproduce its bytes, and a second parent would make containment a graph
+//! rather than a tree, leaving a unit's enclosing scope ambiguous. The grouping
+//! is a DECLARATION the user edits (`unit_language_rules`, seeded from
+//! `hylla-settings`), never a rule compiled here: a language that declares none
+//! forms no container and its files hang from the artifact, which is an honest
+//! gap rather than another language's rule borrowed.
 //!
 //! Kinds carry the [`CONTAINER_KIND_PREFIX`] rather than `code.`: the class of a
 //! node Hylla's own builder mints is fixed beside the builder, while the
@@ -18,8 +20,8 @@ use std::collections::BTreeMap;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
-    ArtifactRef, ContainerScope, Edge, LanguageContainer, Node, NodeCore, NodeId, NodeIdBuilder,
-    Scope, Snapshot, SnapshotWindow,
+    ArtifactRef, ContainerScope, LanguageContainer, Node, NodeCore, NodeId, NodeIdBuilder, Scope,
+    Snapshot, SnapshotWindow,
 };
 
 use crate::builder::code::{BuildOutput, contains_edge};
@@ -40,20 +42,14 @@ pub const ARTIFACT_KIND: &str = "container.artifact";
 pub type LanguageContainers = BTreeMap<String, LanguageContainer>;
 
 /// What one file contributes to the containers above it: the language it was
-/// parsed as and the members a container would hold.
+/// parsed as, and where it sits.
 struct FileMembers<'a> {
     language: &'a str,
     directory: Utf8PathBuf,
     file_id: &'a NodeId,
-    members: Vec<&'a NodeId>,
 }
 
 /// Builds the declared container above each file plus the artifact node.
-///
-/// `members` are the file's own top-level pieces that carry a span — its
-/// language declarations. Interstitial runs are excluded: they are bytes
-/// between declarations, held by the file that reproduces from them, and a
-/// package is not made of whitespace.
 ///
 /// Returns the containers, the artifact node, their `contains` edges, and the
 /// languages whose files were ingested under no declared container, so the run
@@ -62,7 +58,6 @@ pub fn build_containers(
     artifact: &ArtifactRef,
     version: Snapshot,
     nodes: &[Node],
-    edges: &[Edge],
     declared: &LanguageContainers,
 ) -> (BuildOutput, Vec<String>) {
     let scope = Scope::Artifact(artifact.clone());
@@ -77,9 +72,9 @@ pub fn build_containers(
         version,
     ));
 
-    let files = file_members(nodes, edges);
+    let files = file_members(nodes);
 
-    // (directory, container kind) -> the members every file in it contributes.
+    // (directory, container kind) -> the file holders grouped under it.
     let mut grouped: BTreeMap<(Utf8PathBuf, &str), Vec<&NodeId>> = BTreeMap::new();
     let mut undeclared: BTreeMap<&str, ()> = BTreeMap::new();
     let mut ungrouped_files: Vec<&NodeId> = Vec::new();
@@ -89,10 +84,7 @@ pub fn build_containers(
                 let key = match rule.scope {
                     ContainerScope::Directory => (file.directory.clone(), rule.kind.as_str()),
                 };
-                grouped
-                    .entry(key)
-                    .or_default()
-                    .extend(file.members.iter().copied());
+                grouped.entry(key).or_default().push(file.file_id);
             }
             None => {
                 undeclared.insert(file.language, ());
@@ -101,7 +93,7 @@ pub fn build_containers(
         }
     }
 
-    for ((directory, kind), members) in grouped {
+    for ((directory, kind), grouped_files) in grouped {
         let id = container_id(artifact, &directory, kind);
         out.nodes.push(container_node(
             &id,
@@ -110,9 +102,9 @@ pub fn build_containers(
             container_name(&directory, artifact),
             version,
         ));
-        for member in members {
+        for file_id in grouped_files {
             out.edges
-                .push(contains_edge(&id, member, &scope, version, None));
+                .push(contains_edge(&id, file_id, &scope, version, None));
         }
         out.edges
             .push(contains_edge(&artifact_id, &id, &scope, version, None));
@@ -128,38 +120,21 @@ pub fn build_containers(
     (out, undeclared.into_keys().map(str::to_owned).collect())
 }
 
-/// Every parsed file's language, directory and top-level spanned members.
-fn file_members<'a>(nodes: &'a [Node], edges: &'a [Edge]) -> Vec<FileMembers<'a>> {
-    let interstitial = crate::builder::code::INTERSTITIAL_KIND;
-    let by_id: BTreeMap<&NodeId, &Node> = nodes.iter().map(|n| (&n.core.id, n)).collect();
+/// Every parsed file's language and directory.
+fn file_members<'a>(nodes: &'a [Node]) -> Vec<FileMembers<'a>> {
     let mut out = Vec::new();
     for node in nodes {
-        if node.core.kind.as_str() != hylla_model::node::CODE_FILE_KIND {
+        if node.core.kind.as_str() != hylla_model::node::SOURCE_FILE_KIND {
             continue;
         }
         let path = Utf8PathBuf::from(node.core.name.as_str());
         let Route::Bage(lang) = router::route(&path) else {
             continue;
         };
-        let members = edges
-            .iter()
-            .filter(|e| {
-                e.edge_family == hylla_model::EdgeFamily::Contains
-                    && e.from == node.core.id
-                    && e.span.is_some()
-            })
-            .map(|e| &e.to)
-            .filter(|id| {
-                by_id
-                    .get(id)
-                    .is_some_and(|n| n.core.kind.as_str() != interstitial)
-            })
-            .collect();
         out.push(FileMembers {
             language: lang.name(),
             directory: path.parent().unwrap_or(Utf8Path::new("")).to_owned(),
             file_id: &node.core.id,
-            members,
         });
     }
     out

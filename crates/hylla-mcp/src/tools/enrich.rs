@@ -1300,7 +1300,7 @@ mod tests {
     async fn hylla_enrichment_context_reports_an_unsummarized_child() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let parent = node(&artifact, "parent", "code.File");
+        let parent = node(&artifact, "parent", "file.Source");
         let child = node(&artifact, "child", "code.Function");
         let server = server_with(
             vec![parent.clone(), child.clone()],
@@ -1328,7 +1328,7 @@ mod tests {
     async fn hylla_submit_summary_rejects_then_accepts_through_the_tool_layer() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let parent = node(&artifact, "parent", "code.File");
+        let parent = node(&artifact, "parent", "file.Source");
         let child = node(&artifact, "child", "code.Function");
         let server = server_with(
             vec![parent.clone(), child.clone()],
@@ -1560,7 +1560,7 @@ mod tests {
     async fn hylla_enrichment_context_surfaces_a_summarized_childs_summary_text() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let parent = node(&artifact, "parent", "code.File");
+        let parent = node(&artifact, "parent", "file.Source");
         let child = node(&artifact, "child", "code.Function");
         let server = server_with(
             vec![parent.clone(), child.clone()],
@@ -1718,7 +1718,7 @@ mod tests {
     async fn dangling_child_context_failure_is_fixed_and_content_free() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let parent = node(&artifact, "visible-parent", "code.File");
+        let parent = node(&artifact, "visible-parent", "file.Source");
         let dangling_id = NodeIdBuilder::new(&artifact)
             .segment("dangling-secret-child")
             .build();
@@ -1921,7 +1921,7 @@ mod tests {
     async fn working_band_refusal_carries_the_real_adapters_remedy_tail() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let parent = node(&artifact, "parent", "code.File");
+        let parent = node(&artifact, "parent", "file.Source");
         // Enriched by construction so the containment gate passes and the submit
         // reaches the adapter's CAS frontier scan at all.
         let mut child = node(&artifact, "child", "code.Function");
@@ -2038,7 +2038,7 @@ mod tests {
         use hylla_storage::WorkingAdvance;
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let parent = node(&artifact, "parent", "code.File");
+        let parent = node(&artifact, "parent", "file.Source");
         let mut child = node(&artifact, "child", "code.Function");
         child.enrichment = Some(hylla_model::Enrichment {
             algo_provenance: "summarize@0.1.0".into(),
@@ -2254,7 +2254,7 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let child = node(&artifact, "child", "code.Function");
-        let parent = node(&artifact, "parent", "code.File");
+        let parent = node(&artifact, "parent", "file.Source");
         let leaf = node(&artifact, "leaf", "code.Function");
         let server = server_with(
             vec![child.clone(), parent.clone(), leaf.clone()],
@@ -2323,7 +2323,7 @@ mod tests {
     async fn hidden_containment_child_leaks_through_neither_context_nor_submit_rejection() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let parent = node(&artifact, "parent", "code.File");
+        let parent = node(&artifact, "parent", "file.Source");
         let mut hidden = node(&artifact, "hiddenchildsegment", "code.Method");
         hidden.core.name = "private child name".into();
         hidden.core.content = Some("private child content".into());
@@ -2430,7 +2430,7 @@ mod tests {
     async fn hylla_enrichment_ready_offers_the_child_before_the_parent() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let parent = node(&artifact, "parent", "code.File");
+        let parent = node(&artifact, "parent", "file.Source");
         let child = node(&artifact, "child", "code.Function");
         let server = server_with(
             vec![parent.clone(), child.clone()],

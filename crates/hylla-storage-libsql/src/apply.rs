@@ -1799,7 +1799,7 @@ async fn evict_paths(
     // inbound edge a sibling file still declares must survive.
     //
     // SEEDED BY NODE IDENTITY, never by locator/file_path presence (fixB P1a):
-    // production `code.File`/anchor/cross-file nodes are LOCATOR-LESS
+    // production `file.Source`/anchor/cross-file nodes are LOCATOR-LESS
     // (`file_path` NULL — hylla-ingest builder `file_node`), so the old
     // path-keyed seeding never saw the re-added file node and its dropped
     // `imports`/`contains` edges stayed OPEN forever — the exact class this
@@ -2047,7 +2047,7 @@ struct IncidentCloseCtx<'a> {
     /// Retired (absent-at-HEAD) node ids — probe BOTH endpoints, ANY provenance.
     evicted: &'a BTreeSet<String>,
     /// Node ids the evicting batch re-states OPEN (identity-seeded, fixB P1a —
-    /// locator-less `code.File` nodes included) — probe OUTBOUND only, and ONLY
+    /// locator-less `file.Source` nodes included) — probe OUTBOUND only, and ONLY
     /// ingest-owned edge kinds, so cross-surface edges survive.
     readded_present: &'a BTreeSet<String>,
 }
@@ -2072,7 +2072,7 @@ struct IncidentCloseCtx<'a> {
 /// nodes are ABSENT at HEAD, so BOTH endpoints (`from_id` + `to_id`) are probed at
 /// ANY provenance (a retired node dangles every incident edge, WG1/AF7(e));
 /// `readded_present` nodes are KEPT by the evicting batch (re-stated open,
-/// IDENTITY-seeded from the batch itself — locator-less `code.File`/anchor/
+/// IDENTITY-seeded from the batch itself — locator-less `file.Source`/anchor/
 /// cross-file nodes included, fixB P1a), so ONLY `from_id` (OUTBOUND) is probed
 /// AND only edges whose kind the structural-ingest surface OWNS + re-emits
 /// ([`INGEST_OWNED_OUTBOUND_KINDS`]) are closed — the re-ingest is authoritative
@@ -8043,7 +8043,7 @@ mod tests {
         let v2 = Snapshot::committed(2).unwrap().value();
 
         let retired = [
-            ("src/a", "code.File"),
+            ("src/a", "file.Source"),
             ("src/a/#function-0", "registry.SlotAnchor"),
             ("#content:src/a/function:d34db33f:0", "registry.SlotAnchor"),
             ("docs/g.md", "doc.File"),
@@ -8052,8 +8052,8 @@ mod tests {
             ("papers/p.pdf/0/chunk-0", "doc.Chunk"),
         ];
         let spared = [
-            ("src/a.rs", "code.File"),
-            ("src/ab", "code.File"),
+            ("src/a.rs", "file.Source"),
+            ("src/ab", "file.Source"),
             ("src/ab/#function-0", "registry.SlotAnchor"),
             ("#content:src/ab/function:beefbeef:0", "registry.SlotAnchor"),
             ("docs/g.markdown", "doc.File"),
@@ -8077,7 +8077,7 @@ mod tests {
                 .apply(ChangeSet {
                     scope: Scope::Artifact(foreign.clone()),
                     evict_file_paths: Vec::new(),
-                    nodes: vec![kinded_node(foreign, "src/a", "code.File", v1)],
+                    nodes: vec![kinded_node(foreign, "src/a", "file.Source", v1)],
                     edges: Vec::new(),
                 })
                 .await
@@ -8118,7 +8118,7 @@ mod tests {
         }
     }
 
-    /// ACCEPT-THE-TRIP: the id arms reach a locator-less `code.File` that a live
+    /// ACCEPT-THE-TRIP: the id arms reach a locator-less `file.Source` that a live
     /// GDD session holds in the working band, so an eviction over that path
     /// trips [`reject_working_clobber`].
     /// Wanted: fail loud, typed, zero mutation — quietly evicting the committed
@@ -8129,7 +8129,7 @@ mod tests {
         let storage = store().await;
         let main = artifact();
         let working = Snapshot::committed(1).unwrap().value() + 5;
-        let live = kinded_node(&main, "src/a", "code.File", working);
+        let live = kinded_node(&main, "src/a", "file.Source", working);
         storage
             .seed_raw(ChangeSet {
                 scope: Scope::Artifact(main.clone()),
@@ -8170,7 +8170,7 @@ mod tests {
         let storage = store().await;
         let main = artifact();
         let working = Snapshot::committed(1).unwrap().value() + 9;
-        let live = kinded_node(&main, "src/remedy", "code.File", working);
+        let live = kinded_node(&main, "src/remedy", "file.Source", working);
         storage
             .seed_raw(ChangeSet {
                 scope: Scope::Artifact(main.clone()),
@@ -8216,7 +8216,7 @@ mod tests {
         // INGEST ARM: eviction closes a live working row.
         let ingest_store = store().await;
         let working = Snapshot::committed(1).unwrap().value() + 7;
-        let live = kinded_node(&main, "src/tracks", "code.File", working);
+        let live = kinded_node(&main, "src/tracks", "file.Source", working);
         ingest_store
             .seed_raw(ChangeSet {
                 scope: Scope::Artifact(main.clone()),

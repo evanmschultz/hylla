@@ -717,7 +717,7 @@ impl From<&hylla_ingest::report::EmbeddingInvalidUtf8> for InvalidUtf8RejectionD
 /// One content node the pipeline never admitted to the provider batch,
 /// wire-shaped — mirrors [`hylla_ingest::report::EmbeddingOmission`].
 /// EMBEDDINGS REQUIRED admits an unembedded node only as a REPORTED omission,
-/// and a locator-less node (a whole-file `code.File` over non-UTF-8 bytes) has
+/// and a locator-less node (a whole-file `file.Source` over non-UTF-8 bytes) has
 /// no byte range to appear in `content_invalid_utf8`: without this projection it
 /// exits with neither an embedding nor a receipt.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -1336,7 +1336,7 @@ mod tests {
         for node in &written {
             let node = node.as_ref().expect("node row");
             if node.core.embedding_eligibility() == EmbeddingEligibility::Eligible {
-                saw_file_node |= node.core.kind == "code.File";
+                saw_file_node |= node.core.kind == hylla_model::node::SOURCE_FILE_KIND;
                 expected.insert(node.core.id.clone());
             }
         }

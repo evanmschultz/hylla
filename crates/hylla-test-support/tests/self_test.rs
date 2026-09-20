@@ -645,7 +645,7 @@ fn ingest_owns_outbound_kind(edge: &Edge) -> bool {
 /// `open(c2)` would false-reject the shape the no-evict path accepts. A node the
 /// EVICTING batch RE-STATES OPEN (present at HEAD) seeds the incident-edge close
 /// on its OUTBOUND endpoint ONLY — BY NODE IDENTITY, never by locator/file_path
-/// presence (fixB P1a: locator-less `code.File` nodes must seed too) — and ONLY
+/// presence (fixB P1a: locator-less `file.Source` nodes must seed too) — and ONLY
 /// for edge kinds the structural-ingest surface owns
 /// ([`ingest_owns_outbound_kind`], mirror of the adapter's
 /// `INGEST_OWNED_OUTBOUND_KINDS` — fixB / sol-d1-1 + QA-MAJOR): its
@@ -688,7 +688,7 @@ fn stage_evictions(
     // Identities the EVICTING batch re-states OPEN (present at HEAD) — seed the
     // OUTBOUND-only incident close BY NODE IDENTITY, never by locator/file_path
     // presence (fixB P1a, mirror of the adapter's `evict_paths`): production
-    // `code.File`/anchor/cross-file nodes are locator-less, so path-keyed
+    // `file.Source`/anchor/cross-file nodes are locator-less, so path-keyed
     // seeding never saw them and their dropped ingest-owned outbound edges
     // stayed open. Gated on the eviction declaration — a non-evicting batch is
     // an incremental write and must never retire non-restated edges.

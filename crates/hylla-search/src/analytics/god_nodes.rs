@@ -39,7 +39,7 @@ use crate::{SearchError, analytics::endpoint::open_node_labels};
 /// never a named unit of behavior a caller investigating "what's central
 /// here" is actually after.
 const EXCLUDED_EXACT_KINDS: &[&str] = &[
-    "code.File",
+    hylla_model::node::SOURCE_FILE_KIND,
     "code.ImportTarget",
     "registry.SlotAnchor",
     "doc.Doc",
@@ -502,7 +502,7 @@ mod tests {
 
         // Structural/registry/container kinds are never a "central" unit of
         // behavior either.
-        assert!(!is_behavior_carrier("code.File"));
+        assert!(!is_behavior_carrier("file.Source"));
         assert!(!is_behavior_carrier("code.ImportTarget"));
         assert!(!is_behavior_carrier("registry.SlotAnchor"));
         assert!(!is_behavior_carrier("doc.Doc"));

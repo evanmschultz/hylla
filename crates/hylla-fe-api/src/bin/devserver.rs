@@ -306,15 +306,18 @@ fn resolve_addr(cascade: &Cascade) -> Result<SocketAddr, BoxError> {
 /// server never starts on defaults it silently substituted.
 fn live_api(cascade: &Cascade, storage: Arc<dyn Storage>) -> Result<LiveFeApi, BoxError> {
     let w = hylla_config::resolve_weights_config(cascade)?;
-    Ok(
-        LiveFeApi::new(storage).with_blend_weights(hylla_search::BlendWeights {
+    // The vector mode comes from the SAME cascade the MCP server reads, so one
+    // corpus cannot answer exact on one surface and approximate on the other.
+    let vector = hylla_config::resolve_vector_search(cascade)?;
+    Ok(LiveFeApi::new(storage)
+        .with_blend_weights(hylla_search::BlendWeights {
             veracity_weight: w.veracity_weight.value,
             activation_weight: w.activation_weight.value,
             ucb_c: w.ucb_c.value,
             decay_half_life_snapshots: w.decay_half_life_snapshots.value,
             decay_floor: w.decay_floor.value,
-        }),
-    )
+        })
+        .with_vector_search(vector.mode))
 }
 
 /// The ONE algorithm id whose configured vector width bootstraps the devserver
@@ -640,7 +643,8 @@ mod tests {
     //! table in `hylla_fe_api::router`.
 
     use super::*;
-    use hylla_model::{Page, Scope, SearchHit, SearchQuery};
+    use hylla_fe_api::SearchRequest;
+    use hylla_model::{Page, Scope, SearchHit};
 
     // --- --project-logged-runs ------------------------------------------------
 
@@ -858,7 +862,7 @@ mod tests {
     async fn live_api_ranks_on_the_declared_weights_not_the_shipped_defaults() {
         let term = "devserverweightsterm";
         let storage = retracted_corpus(term).await;
-        let query = || SearchQuery {
+        let query = || SearchRequest {
             query: term.to_string(),
             ..Default::default()
         };

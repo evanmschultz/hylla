@@ -6139,7 +6139,7 @@ mod tests {
         let left = ArtifactRef::new("github.com/hylla-io/vector-projection-a", "main").unwrap();
         let right = ArtifactRef::new("github.com/hylla-io/vector-projection-b", "main").unwrap();
         let mut file = eligible_node(&left, "unit", s1());
-        file.core.kind = "code.File".into();
+        file.core.kind = "file.Source".into();
         file.core.name = "unit.rs".into();
         file.core.veracity = Some(0.25);
         let mut func = eligible_node(&right, "unit", s1());
@@ -6186,7 +6186,7 @@ mod tests {
             .expect("exact scoped");
         assert_eq!(
             scoped.iter().map(projection).collect::<Vec<_>>(),
-            vec![("code.File".into(), "unit.rs".into(), Some(0.25))]
+            vec![("file.Source".into(), "unit.rs".into(), Some(0.25))]
         );
         let scoped = storage
             .top_k_in(&axis(0), k, Some(&right), VectorSearchMode::Exact)
@@ -6204,7 +6204,7 @@ mod tests {
         assert_eq!(
             corpus.iter().map(projection).collect::<Vec<_>>(),
             vec![
-                ("code.File".into(), "unit.rs".into(), Some(0.25)),
+                ("file.Source".into(), "unit.rs".into(), Some(0.25)),
                 ("code.Function".into(), "unit_fn".into(), Some(0.75)),
             ],
             "each hit is projected from its OWN artifact's node row"
@@ -6227,7 +6227,7 @@ mod tests {
             .expect("approximate scoped");
         assert_eq!(
             scoped.iter().map(projection).collect::<Vec<_>>(),
-            vec![("code.File".into(), "unit.rs".into(), Some(0.25))]
+            vec![("file.Source".into(), "unit.rs".into(), Some(0.25))]
         );
         let corpus = storage
             .top_k_in(&axis(0), k, None, mode)
@@ -6236,7 +6236,7 @@ mod tests {
         assert_eq!(
             corpus.iter().map(projection).collect::<Vec<_>>(),
             vec![
-                ("code.File".into(), "unit.rs".into(), Some(0.25)),
+                ("file.Source".into(), "unit.rs".into(), Some(0.25)),
                 ("code.Function".into(), "unit_fn".into(), Some(0.75)),
             ]
         );

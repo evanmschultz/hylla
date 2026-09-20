@@ -5839,20 +5839,20 @@ fn disk_entry_kind(_meta: &std::fs::Metadata) -> gix::object::tree::EntryKind {
 
 /// Classifies a path to the graph file-node `kind` a whole-file leg mints:
 /// Markdown/plain-text → `doc.File`, everything with a code/config grammar →
-/// `code.File`. Uses bage's own total [`Lang::for_path`] so the split matches
+/// `file.Source`. Uses bage's own total [`Lang::for_path`] so the split matches
 /// the parse floor that will reingest the file's structure later (G3).
 fn file_node_kind(path: &str) -> &'static str {
     if matches!(Lang::for_path(path), Lang::Markdown | Lang::Text) {
         "doc.File"
     } else {
-        "code.File"
+        hylla_model::node::SOURCE_FILE_KIND
     }
 }
 
 /// The GDD grammar class governing the L2 LSP refusal matrix (DL-60 fork 8):
 /// `code` = grammar **+ LSP** · `config` = grammar-**only** · `docs` = **exempt**.
 /// Distinct from [`file_node_kind`]'s doc/code NODE split: a config grammar mints
-/// a `code.File` structural node yet is LSP-EXEMPT here.
+/// a `file.Source` structural node yet is LSP-EXEMPT here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GrammarClass {
     /// Prose whole-file (`Markdown`/`Text`) — no structure, no server: EXEMPT.
@@ -6195,14 +6195,14 @@ mod tests {
         assert_ne!(after.region_hash, read.region_hash);
     }
 
-    /// A whole-file `code.File` node carries NO locator (ingest parks the source
+    /// A whole-file `file.Source` node carries NO locator (ingest parks the source
     /// in `content`), so the whole-file read must serve that shape.
     #[tokio::test]
     async fn tools_gdd_read_whole_file_for_a_locator_less_code_file_node() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact).segment("main.go").build();
-        let mut n = node(id.clone(), scope.clone(), "unused", "code.File");
+        let mut n = node(id.clone(), scope.clone(), "unused", "file.Source");
         n.core.locator = None;
         n.core.content = Some(SRC.to_string());
         let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
@@ -6212,7 +6212,7 @@ mod tests {
             .await
             .expect("whole-file read");
         assert_eq!(read.text, SRC);
-        assert_eq!(read.kind, "code.File");
+        assert_eq!(read.kind, "file.Source");
         assert_eq!(read.path, None);
         assert_eq!(read.start_byte, None);
         assert_eq!(read.region_hash, None);
@@ -7515,7 +7515,7 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact).segment("main.go").build();
         let whole_file = || {
-            let mut n = node(id.clone(), scope.clone(), "unused", "code.File");
+            let mut n = node(id.clone(), scope.clone(), "unused", "file.Source");
             n.core.locator = None;
             n.core.content = Some(SRC.to_string());
             n
@@ -9802,7 +9802,7 @@ mod tests {
     /// L2 acceptance (DL-60 fork 8, the BLOCKER): a `create_file` on a CONFIG
     /// grammar (`Cargo.toml` → `toml`) PROCEEDS with NO registered LSP — the seeded
     /// registry holds only `go`/`rust`/`bash`, so a code-gate would have refused.
-    /// Config grammars edit grammar-only: the file lands on disk and a `code.File`
+    /// Config grammars edit grammar-only: the file lands on disk and a `file.Source`
     /// structural whole-file node is minted (Makefile/*.toml/*.yml NOT
     /// un-editable-forever).
     #[tokio::test]
@@ -9837,8 +9837,8 @@ mod tests {
             .expect("whole-file node minted for the config grammar");
         assert_eq!(
             minted.core.kind.as_str(),
-            "code.File",
-            "config grammar mints a code.File structural node (LSP-exempt, not doc)"
+            "file.Source",
+            "config grammar mints a file.Source structural node (LSP-exempt, not doc)"
         );
     }
 
@@ -9995,7 +9995,7 @@ mod tests {
             .get_node(&scope, &id)
             .await
             .expect("minted node");
-        assert_eq!(minted.core.kind.as_str(), "code.File");
+        assert_eq!(minted.core.kind.as_str(), "file.Source");
         assert_eq!(minted.core.name.as_str(), "new.go");
         assert_eq!(
             minted.core.locator.as_ref().unwrap().file_path.as_str(),
@@ -10027,7 +10027,7 @@ mod tests {
 
         let artifact = artifact();
         let mut binding = ScopeBinding::unrestricted();
-        binding.kinds_deny = std::collections::HashSet::from([String::from("code.File")]);
+        binding.kinds_deny = std::collections::HashSet::from([String::from("file.Source")]);
         let server = empty_server(binding).await;
 
         let err = server
@@ -10146,7 +10146,7 @@ mod tests {
         // Seed the source as a COMMITTED (ingested) file node at committed(1)
         // whose locator anchors SRC's real hashes (RAW_HASH), + head band 1.
         let (server, storage) = server_after_ingest(ScopeBinding::unrestricted()).await;
-        let mut seeded = node(from_id.clone(), scope.clone(), &from_str, "code.File");
+        let mut seeded = node(from_id.clone(), scope.clone(), &from_str, "file.Source");
         seeded.version = SnapshotWindow::open(Snapshot::committed(1).unwrap());
         storage
             .apply(ChangeSet {
@@ -10267,7 +10267,7 @@ mod tests {
             .build();
         // A graph node is already OPEN at this identity, yet no file exists on
         // disk — the exact divergence a graph-write reject must not deepen.
-        let existing = node(id.clone(), scope.clone(), &path_str, "code.File");
+        let existing = node(id.clone(), scope.clone(), &path_str, "file.Source");
         let server = server_with(existing, scope.clone(), ScopeBinding::unrestricted()).await;
         assert!(!path.exists(), "precondition: no file on disk");
 
@@ -10759,7 +10759,7 @@ mod tests {
         // so head_band == 1 and the delete closes forward at working(1, 1).
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
-        let mut seeded = node(id.clone(), scope.clone(), &path_str, "code.File");
+        let mut seeded = node(id.clone(), scope.clone(), &path_str, "file.Source");
         seeded.version = SnapshotWindow::open(Snapshot::committed(1).unwrap());
         storage
             .apply(ChangeSet {

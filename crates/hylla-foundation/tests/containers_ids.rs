@@ -57,8 +57,9 @@ async fn no_id_or_path_contains_checkout_root() {
     );
 }
 
-/// The Go package `geometry` spans two files; its container node contains the
-/// functions of both.
+/// The Go package `geometry` spans two files; one container node stands above
+/// both, and it is the package rather than the artifact at the top of every
+/// chain.
 #[tokio::test(flavor = "multi_thread")]
 async fn container_tier_node_contains_units() {
     let world = Foundation::new();
@@ -70,10 +71,16 @@ async fn container_tier_node_contains_units() {
         .core
         .id;
     let container = common_container(&edges, &[area, perimeter]);
+    let kind = container
+        .as_ref()
+        .and_then(|c| nodes.iter().find(|n| &n.core.id == c))
+        .map(|n| n.core.kind.as_str().to_owned());
     assert!(
-        container.is_some(),
-        "no container node contains both SquareArea (area.go) and SquarePerimeter \
-         (perimeter.go): the Go package `geometry` is not a node above its files"
+        kind.as_deref()
+            .is_some_and(|k| k.starts_with("container.") && k != "container.artifact"),
+        "the nearest node above both SquareArea (area.go) and SquarePerimeter (perimeter.go) \
+         is {container:?} of kind {kind:?}: the Go package `geometry` is not a node above its \
+         files"
     );
 }
 

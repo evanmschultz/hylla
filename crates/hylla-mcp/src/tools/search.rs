@@ -2067,7 +2067,7 @@ mod tests {
         // "dedupglamour", each reached by its own `imports` edge from the
         // importer — the imports facet matches BOTH edges and returns the
         // importer twice.
-        let importer = node(&artifact, "importer.rs", "code.File", "importer.rs");
+        let importer = node(&artifact, "importer.rs", "file.Source", "importer.rs");
         let pkg_a = node(&artifact, "pkg-a", "code.Import", "dedupglamour");
         let pkg_b = node(&artifact, "pkg-b", "code.Import", "dedupglamour");
         let imports_edge = |to: &Node| Edge {

@@ -748,7 +748,7 @@ async fn builder_code_real_multi_decl_file_mints_unique_ids_for_every_declaratio
 }
 
 /// Content-duplication FULL conformance at the builder
-/// seam: the `code.File` node carries the whole file source byte-for-byte,
+/// seam: the `file.Source` node carries the whole file source byte-for-byte,
 /// and every decl node carries the EXACT source slice of its locator byte
 /// range — asserted against the on-disk source, and the build still applies
 /// (`Node::validate` accepts the populated content). Identity is untouched:
@@ -772,7 +772,7 @@ async fn builder_code_file_and_decl_nodes_carry_exact_source_content() {
     let file_node = out
         .nodes
         .iter()
-        .find(|n| n.core.kind.as_str() == "code.File")
+        .find(|n| n.core.kind.as_str() == "file.Source")
         .expect("file node present");
     assert_eq!(
         file_node.core.content.as_deref(),

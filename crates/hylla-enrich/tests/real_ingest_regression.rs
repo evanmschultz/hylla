@@ -256,7 +256,7 @@ fn embedder() -> hylla_enrich::SummaryEmbeddingRuntime {
 }
 
 /// A small, real Rust fixture repo: one file, two top-level functions — real
-/// bage parsing produces a `code.File` parent containing two `code.Function`
+/// bage parsing produces a `file.Source` parent containing two `code.Function`
 /// children linked by real `contains` edges, not hand-built ones.
 fn fixture_repo() -> TempDir {
     let dir = TempDir::new().expect("tempdir");
@@ -434,7 +434,7 @@ async fn containment_children_recalls_real_ingested_children_and_gate_rejects_be
     // exactly what real ingest wrote, never a hand-built stand-in.
     let store = RealStore(shared);
 
-    // The real `code.File` parent id `CodeBuilder::build_file` mints —
+    // The real `file.Source` parent id `CodeBuilder::build_file` mints —
     // `NodeIdBuilder::new(artifact).segment(parsed.file_path)`, the same
     // convention every builder in this workspace uses (see
     // `hylla_ingest::builder::code::file_node`).
@@ -447,7 +447,7 @@ async fn containment_children_recalls_real_ingested_children_and_gate_rejects_be
         .expect("containment_children over a real-ingested parent");
     assert!(
         !children.is_empty(),
-        "a real code.File parent must have real containment children from real bage parsing, \
+        "a real file.Source parent must have real containment children from real bage parsing, \
          got none — this is exactly the regression a hand-built fixture cannot catch"
     );
 

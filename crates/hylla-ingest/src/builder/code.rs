@@ -674,11 +674,18 @@ async fn resolve_unmatched_group<R: NodeLookup>(
     Ok((decisions, anchor_nodes))
 }
 
-/// Builds the `code.File` node. `content` = the whole-file source text
-/// (SPEC §6.2 content-duplication, DL-45 FULL conformance) — the file node
-/// carries the entire file byte-for-byte so a skill/enrichment reader never
-/// re-reads disk to see a file's source. `None` iff the file is not valid
-/// UTF-8 (see [`crate::parser::ParsedFile::content`]).
+/// Builds the per-file holder node: the root of the file's ordered piece
+/// edges, whose span offsets are file-relative and so cannot hang from a
+/// container spanning two files.
+///
+/// Its kind sits OUTSIDE the `code.` namespace because a code node is a
+/// language unit and a file is not one in any language (DL-348 item 2).
+///
+/// `content` = the whole-file source text (SPEC §6.2 content-duplication,
+/// DL-45 FULL conformance) — the holder carries the entire file byte-for-byte
+/// so a skill/enrichment reader never re-reads disk to see a file's source.
+/// `None` iff the file is not valid UTF-8 (see
+/// [`crate::parser::ParsedFile::content`]).
 fn file_node(
     id: &NodeId,
     scope: &Scope,
@@ -690,7 +697,7 @@ fn file_node(
         core: NodeCore {
             id: id.clone(),
             scope: scope.clone(),
-            kind: "code.File".into(),
+            kind: hylla_model::node::SOURCE_FILE_KIND.into(),
             name: file_segment.into(),
             locator: None,
             content,
@@ -863,13 +870,14 @@ pub(crate) enum DeclIndexRole {
     /// [`SpanOnly`]: DeclIndexRole::SpanOnly
     Transparent,
     /// Reserved for the meta + tier-2 kinds whose span must NOT enclose (so it is
-    /// NOT the default — an unlisted kind is [`SpanOnly`], see above): `code.File`
-    /// (a whole-file span would suppress EVERY top-level decl), `code.ImportTarget`
-    /// (synthetic), and every tier-2 substrate site (a `call_expression`/`return`
-    /// encloses no decl, and `use foo` must never resolve to a same-named substrate
-    /// site). Absent from candidate index AND span set entirely — the only role
-    /// that contributes to neither, precisely because granting either would harm
-    /// (candidacy → false bind; span → File suppresses all decls).
+    /// NOT the default — an unlisted kind is [`SpanOnly`], see above): every
+    /// non-`code.` kind, the per-file holder included (a whole-file span would
+    /// suppress EVERY top-level decl), `code.ImportTarget` (synthetic), and every
+    /// tier-2 substrate site (a `call_expression`/`return` encloses no decl, and
+    /// `use foo` must never resolve to a same-named substrate site). Absent from
+    /// candidate index AND span set entirely — the only role that contributes to
+    /// neither, precisely because granting either would harm (candidacy → false
+    /// bind; span → the file holder suppresses all decls).
     ///
     /// [`SpanOnly`]: DeclIndexRole::SpanOnly
     Excluded,
@@ -965,21 +973,17 @@ const IMPORTABLE_DECL_KINDS: [&str; 24] = [
 /// SpanOnly default.
 pub(crate) fn decl_index_role(kind: &str) -> DeclIndexRole {
     let Some(bare) = kind.strip_prefix("code.") else {
-        // Non-`code.` node (a doc/other node with a locator): never a code decl
-        // origin, and its span lives in a different file — Excluded, not SpanOnly.
+        // Non-`code.` node — the per-file holder, a doc node, a container:
+        // never a code decl origin, and the holder's whole-file span would
+        // suppress every top-level decl. Excluded, not SpanOnly.
         return DeclIndexRole::Excluded;
     };
-    // Meta, interstitial pieces + tier-2: the ONLY kinds whose span must NOT
-    // enclose. `code.File`'s whole-file span would suppress every top-level
-    // decl; an interstitial run lies between decls and is never one; a tier-2
-    // site encloses no decl and `use foo` must never bind a same-named
+    // Meta, interstitial pieces + tier-2: the ONLY `code.` kinds whose span must
+    // NOT enclose. An interstitial run lies between decls and is never one; a
+    // tier-2 site encloses no decl and `use foo` must never bind a same-named
     // substrate site. Excluded,
     // never the SpanOnly default (keeps the `TIER2_FAMILY_KINDS` lockstep live).
-    if bare == "File"
-        || bare == "ImportTarget"
-        || kind == INTERSTITIAL_KIND
-        || TIER2_FAMILY_KINDS.contains(&bare)
-    {
+    if bare == "ImportTarget" || kind == INTERSTITIAL_KIND || TIER2_FAMILY_KINDS.contains(&bare) {
         return DeclIndexRole::Excluded;
     }
     if TRANSPARENT_WRAPPER_KINDS.contains(&bare) {
@@ -1245,7 +1249,7 @@ pub struct CrossFileOutput {
     pub edges: Vec<Edge>,
 }
 
-/// The deterministic `code.File` node id for a root-relative `file_path` —
+/// The deterministic per-file holder node id for a root-relative `file_path` —
 /// mirrors [`CodeBuilder::build_file`]'s own `file_id` derivation so the
 /// cross-file pass keys the SAME id the file node was minted under. An absolute
 /// path here would tie the id to one checkout directory.
@@ -1647,7 +1651,7 @@ fn emit_ambiguous(
 /// the caller normalizes walked paths once and the engine stays free of any
 /// repo-root plumbing.
 ///
-/// * `file_ids` — repo-relative path → its `code.File` node id.
+/// * `file_ids` — repo-relative path → its per-file holder node id.
 /// * `decls` — (repo-relative path, decl name) → decl node id.
 /// * `ambiguous_decls` — `(path, name)` keys with 2+ top-level decls; folded
 ///   into the [`resolve_decl_target`] chokepoint as ONE candidate source so a
@@ -2873,7 +2877,10 @@ mod xfile_tests {
         // Excluded = ONLY meta + interstitial + tier-2 (span must not enclose)
         // + non-`code.`.
         assert_eq!(super::decl_index_role("code.ResourceAcquisition"), Excluded);
-        assert_eq!(super::decl_index_role("code.File"), Excluded);
+        assert_eq!(
+            super::decl_index_role(hylla_model::node::SOURCE_FILE_KIND),
+            Excluded
+        );
         assert_eq!(super::decl_index_role("code.ImportTarget"), Excluded);
         assert_eq!(super::decl_index_role("code.interstitial"), Excluded);
         assert_eq!(super::decl_index_role("registry.SlotAnchor"), Excluded);

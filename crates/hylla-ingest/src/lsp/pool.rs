@@ -1,9 +1,9 @@
 //! Language-server sessions kept per BRANCH across ingests.
 //!
 //! An entry is keyed by (artifact, branch, source root) and holds one session
-//! per detected language, every server rooted at the entry's own checkout of
-//! the declared branch's committed tree — never the live work tree. So two
-//! branches run separate servers in parallel and neither reads the other's
+//! per detected language, every server rooted at the entry's own workspace
+//! copy of the declared branch's committed tree — never the live work tree. So
+//! two branches run separate servers in parallel and neither reads the other's
 //! files, and a server always reads exactly the bytes ingest reads. A later
 //! ingest of the same key at the same commit, servers and bounds reuses the
 //! warm entry; anything else closes it and opens fresh, because a server
@@ -12,11 +12,10 @@
 //! How long a released entry stays warm and how many stay warm are the
 //! caller's declaration ([`SessionPoolPolicy`]). The pool lives as long as its
 //! owner holds it; dropping it, or a lease never released, kills every server
-//! and removes every checkout.
+//! and removes every workspace copy.
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -54,71 +53,10 @@ pub struct SessionKey {
     pub source_root: Utf8PathBuf,
 }
 
-/// Where an entry's servers are rooted. A git source gets a checkout of its
-/// own, removed with the entry; a directory source has no branch to check out
-/// and is served in place.
-struct Checkout {
-    root: Utf8PathBuf,
-    owned: bool,
-}
-
-static CHECKOUTS: AtomicU64 = AtomicU64::new(0);
-
-impl Checkout {
-    fn of(source: &SourceTree) -> Result<Self, LanguageServerSessionError> {
-        let Some(branch) = source.branch() else {
-            return Ok(Self {
-                root: source.root().to_owned(),
-                owned: false,
-            });
-        };
-        let failed = |cause: String| LanguageServerSessionError::Checkout {
-            branch: branch.to_owned(),
-            cause,
-        };
-        let parent = std::fs::canonicalize(std::env::temp_dir())
-            .map_err(|e| e.to_string())
-            .and_then(|p| Utf8PathBuf::from_path_buf(p).map_err(|p| format!("non-UTF-8 {p:?}")))
-            .map_err(|e| failed(format!("resolve the temp dir: {e}")))?;
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let root = parent.join(format!(
-            "hylla-lsp-checkout-{}-{nanos}-{}",
-            std::process::id(),
-            CHECKOUTS.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&root).map_err(|e| failed(format!("create {root}: {e}")))?;
-        let checkout = Self { root, owned: true };
-        source
-            .materialize(&checkout.root)
-            .map_err(|e| failed(e.to_string()))?;
-        Ok(checkout)
-    }
-}
-
-impl Drop for Checkout {
-    fn drop(&mut self) {
-        if !self.owned {
-            return;
-        }
-        match std::fs::remove_dir_all(&self.root) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => tracing::warn!(
-                checkout = %self.root,
-                cause = %e,
-                "language server checkout could not be removed"
-            ),
-        }
-    }
-}
-
-/// Field order is drop order: servers are killed before their checkout is
-/// removed.
+/// An entry's sessions own the workspace copy they are rooted at, so nothing
+/// here holds a second handle to it.
 struct Entry {
     sessions: LspSessions,
-    checkout: Checkout,
     commit: Option<String>,
     detected: Vec<DetectedServer>,
     bounds: SessionBounds,
@@ -140,12 +78,7 @@ impl Entry {
     }
 
     async fn close(self) -> Vec<SessionCloseFailure> {
-        let Self {
-            sessions, checkout, ..
-        } = self;
-        let failures = sessions.close().await;
-        drop(checkout);
-        failures
+        self.sessions.close().await
     }
 }
 
@@ -194,19 +127,19 @@ impl LspSessionPool {
 
     /// Leases the ready sessions of `key`: the warm entry when it serves
     /// `source`'s commit with the same servers and bounds, otherwise a fresh
-    /// checkout of `source`'s declared branch with one server per `detected`
-    /// language, each handshake bounded by `bounds`. `policy` governs the
-    /// entry once the lease is released.
+    /// workspace copy of `source` under `workspace_root` with one server per
+    /// `detected` language, each handshake bounded by `bounds`. `policy`
+    /// governs the entry once the lease is released.
     ///
     /// # Errors
     /// [`LanguageServerSessionError::SessionInUse`] while another lease holds
-    /// `key`; [`LanguageServerSessionError::Checkout`] when the branch cannot
-    /// be checked out; the refusals of [`LspSessions::start`] and
+    /// `key`; the refusals of [`LspSessions::start`] and
     /// [`LspSessions::initialize`], after which nothing started survives.
     pub async fn acquire(
         self: &Arc<Self>,
         key: SessionKey,
         source: &SourceTree,
+        workspace_root: &Utf8Path,
         detected: &[DetectedServer],
         bounds: SessionBounds,
         policy: SessionPoolPolicy,
@@ -238,8 +171,7 @@ impl LspSessionPool {
             }
             warn_close_failures(entry.close().await);
         }
-        let checkout = Checkout::of(source)?;
-        let mut sessions = LspSessions::start(&checkout.root, detected, bounds).await?;
+        let mut sessions = LspSessions::start(source, workspace_root, detected, bounds).await?;
         #[cfg(test)]
         self.spawned
             .lock()
@@ -256,7 +188,6 @@ impl LspSessionPool {
         }
         lease.entry = Some(Entry {
             sessions,
-            checkout,
             commit: source.commit(),
             detected: detected.to_vec(),
             bounds,
@@ -281,8 +212,8 @@ impl LspSessionPool {
 }
 
 /// One ingest's hold on its branch's sessions. [`Self::release`] returns them
-/// to the pool; a lease dropped instead kills its servers and removes its
-/// checkout.
+/// to the pool; a lease dropped instead kills its servers and removes their
+/// workspace copy.
 pub struct SessionLease {
     pool: Arc<LspSessionPool>,
     key: SessionKey,
@@ -482,9 +413,14 @@ mod tests {
     }
 
     /// A repo with `main` checked out and a `feature` branch whose `lib.rs`
-    /// differs; the work tree holds `main`'s bytes only.
-    fn two_branch_repo() -> (TempDir, Utf8PathBuf) {
+    /// differs; the work tree holds `main`'s bytes only. The second `TempDir`
+    /// is the base the workspace copies are minted under, returned so it
+    /// outlives the sessions rooted in it.
+    fn two_branch_repo() -> (TempDir, TempDir, Utf8PathBuf, Utf8PathBuf) {
         let dir = TempDir::new().expect("tempdir");
+        let base_dir = TempDir::new().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(base_dir.path().canonicalize().expect("canonical"))
+            .expect("utf8");
         let root = Utf8PathBuf::from_path_buf(dir.path().canonicalize().expect("canonical"))
             .expect("utf8");
         let repo = gix::init(root.as_std_path()).expect("gix init");
@@ -498,7 +434,7 @@ mod tests {
         repo.commit_as(sig(), sig(), "refs/heads/feature", "feature", feature, [c1])
             .expect("commit feature");
         std::fs::write(root.join("lib.rs"), MAIN_BODY).expect("checkout main");
-        (dir, root)
+        (dir, base_dir, root, base)
     }
 
     const MAIN_BODY: &str = "pub fn on_main() -> i32 {\n    1\n}\n";
@@ -514,6 +450,7 @@ mod tests {
     async fn lease(
         pool: &std::sync::Arc<LspSessionPool>,
         root: &Utf8Path,
+        base: &Utf8Path,
         branch: &str,
         policy: SessionPoolPolicy,
     ) -> SessionLease {
@@ -521,6 +458,7 @@ mod tests {
         pool.acquire(
             key(root, branch),
             &source,
+            base,
             &rust_analyzer(),
             bounds(),
             policy,
@@ -534,12 +472,12 @@ mod tests {
     /// branch not checked out never points at the live work tree.
     #[tokio::test(flavor = "multi_thread")]
     async fn two_branches_concurrently_get_two_servers_at_two_checkouts() {
-        let (_dir, root) = two_branch_repo();
+        let (_dir, _base_dir, root, base) = two_branch_repo();
         let pool = LspSessionPool::new();
         let policy = keep(Duration::from_secs(60), 4);
         let (main, feature) = tokio::join!(
-            lease(&pool, &root, "main", policy),
-            lease(&pool, &root, "feature", policy)
+            lease(&pool, &root, &base, "main", policy),
+            lease(&pool, &root, &base, "feature", policy)
         );
         let (main_pids, feature_pids) = (main.server_pids(), feature.server_pids());
         assert_eq!((main_pids.len(), feature_pids.len()), (1, 1));
@@ -569,15 +507,15 @@ mod tests {
     /// server and its checkout.
     #[tokio::test(flavor = "multi_thread")]
     async fn same_branch_twice_reuses_its_session() {
-        let (_dir, root) = two_branch_repo();
+        let (_dir, _base_dir, root, base) = two_branch_repo();
         let pool = LspSessionPool::new();
         let policy = keep(Duration::from_secs(60), 4);
-        let first = lease(&pool, &root, "main", policy).await;
+        let first = lease(&pool, &root, &base, "main", policy).await;
         assert!(!first.reused());
         let (pids, checkout) = (first.server_pids(), first.checkout_root().to_owned());
         assert!(first.release().await.is_empty());
 
-        let second = lease(&pool, &root, "main", policy).await;
+        let second = lease(&pool, &root, &base, "main", policy).await;
         assert!(second.reused(), "the idle session was not reused");
         assert_eq!(second.server_pids(), pids);
         assert_eq!(second.checkout_root(), checkout);
@@ -588,10 +526,10 @@ mod tests {
     /// checkout of the new head is served, never the stale tree.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_moved_branch_restarts_on_its_new_head() {
-        let (_dir, root) = two_branch_repo();
+        let (_dir, _base_dir, root, base) = two_branch_repo();
         let pool = LspSessionPool::new();
         let policy = keep(Duration::from_secs(60), 4);
-        let first = lease(&pool, &root, "feature", policy).await;
+        let first = lease(&pool, &root, &base, "feature", policy).await;
         let (old_pids, old_checkout) = (first.server_pids(), first.checkout_root().to_owned());
         first.release().await;
 
@@ -606,7 +544,7 @@ mod tests {
         repo.commit_as(sig(), sig(), "refs/heads/feature", "c3", moved, [parent])
             .expect("advance feature");
 
-        let second = lease(&pool, &root, "feature", policy).await;
+        let second = lease(&pool, &root, &base, "feature", policy).await;
         assert!(!second.reused());
         assert_ne!(second.server_pids(), old_pids);
         assert!(!alive(old_pids[0]), "the stale server kept running");
@@ -622,9 +560,9 @@ mod tests {
     /// reaped, checkout removed.
     #[tokio::test(flavor = "multi_thread")]
     async fn zero_idle_lifetime_closes_server_and_checkout_at_release() {
-        let (_dir, root) = two_branch_repo();
+        let (_dir, _base_dir, root, base) = two_branch_repo();
         let pool = LspSessionPool::new();
-        let lease = lease(&pool, &root, "feature", keep(Duration::ZERO, 4)).await;
+        let lease = lease(&pool, &root, &base, "feature", keep(Duration::ZERO, 4)).await;
         let (pids, checkout) = (lease.server_pids(), lease.checkout_root().to_owned());
         assert!(checkout.exists());
         lease.release().await;
@@ -636,10 +574,10 @@ mod tests {
     /// after it, server and checkout both gone.
     #[tokio::test(flavor = "multi_thread")]
     async fn declared_idle_lifetime_evicts_an_unused_session() {
-        let (_dir, root) = two_branch_repo();
+        let (_dir, _base_dir, root, base) = two_branch_repo();
         let pool = LspSessionPool::new();
         let idle = Duration::from_millis(300);
-        let lease = lease(&pool, &root, "main", keep(idle, 4)).await;
+        let lease = lease(&pool, &root, &base, "main", keep(idle, 4)).await;
         let (pids, checkout) = (lease.server_pids(), lease.checkout_root().to_owned());
         lease.release().await;
         assert!(alive(pids[0]), "evicted before the declared lifetime");
@@ -661,11 +599,11 @@ mod tests {
     /// is evicted; the newer one stays warm.
     #[tokio::test(flavor = "multi_thread")]
     async fn declared_idle_capacity_evicts_the_oldest() {
-        let (_dir, root) = two_branch_repo();
+        let (_dir, _base_dir, root, base) = two_branch_repo();
         let pool = LspSessionPool::new();
         let policy = keep(Duration::from_secs(60), 1);
-        let older = lease(&pool, &root, "main", policy).await;
-        let newer = lease(&pool, &root, "feature", policy).await;
+        let older = lease(&pool, &root, &base, "main", policy).await;
+        let newer = lease(&pool, &root, &base, "feature", policy).await;
         let (older_pids, older_checkout) = (older.server_pids(), older.checkout_root().to_owned());
         let newer_pids = newer.server_pids();
         older.release().await;
@@ -679,15 +617,16 @@ mod tests {
     /// lease is refused by name rather than sharing the server.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_leased_session_is_refused_to_a_second_ingest() {
-        let (_dir, root) = two_branch_repo();
+        let (_dir, _base_dir, root, base) = two_branch_repo();
         let pool = LspSessionPool::new();
         let policy = keep(Duration::from_secs(60), 4);
-        let held = lease(&pool, &root, "main", policy).await;
+        let held = lease(&pool, &root, &base, "main", policy).await;
         let source = SourceTree::open(&root, "main").expect("open");
         let err = pool
             .acquire(
                 key(&root, "main"),
                 &source,
+                &base,
                 &rust_analyzer(),
                 bounds(),
                 policy,
@@ -706,14 +645,21 @@ mod tests {
     /// still reaps its server and removes its checkout.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_dropped_lease_reaps_server_and_checkout() {
-        let (_dir, root) = two_branch_repo();
+        let (_dir, _base_dir, root, base) = two_branch_repo();
         let pool = LspSessionPool::new();
-        let lease = lease(&pool, &root, "main", keep(Duration::from_secs(60), 4)).await;
+        let lease = lease(
+            &pool,
+            &root,
+            &base,
+            "main",
+            keep(Duration::from_secs(60), 4),
+        )
+        .await;
         let (pids, checkout) = (lease.server_pids(), lease.checkout_root().to_owned());
         drop(lease);
         assert!(!alive(pids[0]));
         assert!(!checkout.exists());
-        let again = self::lease(&pool, &root, "main", keep(Duration::ZERO, 4)).await;
+        let again = self::lease(&pool, &root, &base, "main", keep(Duration::ZERO, 4)).await;
         assert!(!again.reused());
         again.release().await;
     }
@@ -721,9 +667,16 @@ mod tests {
     /// Dropping the pool reaps every idle server and removes every checkout.
     #[tokio::test(flavor = "multi_thread")]
     async fn dropping_the_pool_reaps_idle_sessions() {
-        let (_dir, root) = two_branch_repo();
+        let (_dir, _base_dir, root, base) = two_branch_repo();
         let pool = LspSessionPool::new();
-        let lease = lease(&pool, &root, "main", keep(Duration::from_secs(60), 4)).await;
+        let lease = lease(
+            &pool,
+            &root,
+            &base,
+            "main",
+            keep(Duration::from_secs(60), 4),
+        )
+        .await;
         let (pids, checkout) = (lease.server_pids(), lease.checkout_root().to_owned());
         lease.release().await;
         assert!(alive(pids[0]));

@@ -467,7 +467,7 @@ mod tests {
     async fn hylla_imports_find_returns_the_importer_scope_filtered() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let importer = node(&artifact, "main.rs", "code.File", "main.rs");
+        let importer = node(&artifact, "main.rs", "file.Source", "main.rs");
         let package = node(&artifact, "pkg-glamour", "code.Import", "glamour");
         let edges = vec![edge(scope.clone(), &importer, &package, "imports")];
         let server = server_with(
@@ -564,7 +564,7 @@ mod tests {
         let importer_v1 = node_at(
             &artifact,
             "imp.rs",
-            "code.File",
+            "file.Source",
             "oldimporter",
             Snapshot::committed(1).unwrap(),
         );
@@ -587,7 +587,7 @@ mod tests {
         let importer_v2 = node_at(
             &artifact,
             "imp.rs",
-            "code.File",
+            "file.Source",
             "newimporter",
             Snapshot::committed(2).unwrap(),
         );
@@ -699,9 +699,9 @@ mod tests {
         let dev = ArtifactRef::new("github.com/hylla-io/mcp-link-fixture", "dev").unwrap();
         let main_scope = Scope::Artifact(main.clone());
         let dev_scope = Scope::Artifact(dev.clone());
-        let main_importer = node(&main, "m.rs", "code.File", "mainimporter");
+        let main_importer = node(&main, "m.rs", "file.Source", "mainimporter");
         let main_glamour = node(&main, "pkg-glamour", "code.Import", "glamour");
-        let dev_importer = node(&dev, "d.rs", "code.File", "devimporter");
+        let dev_importer = node(&dev, "d.rs", "file.Source", "devimporter");
         let dev_glamour = node(&dev, "pkg-glamour", "code.Import", "glamour");
         let main_edge = edge(main_scope.clone(), &main_importer, &main_glamour, "imports");
         let dev_edge = edge(dev_scope.clone(), &dev_importer, &dev_glamour, "imports");

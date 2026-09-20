@@ -202,7 +202,7 @@ pub struct ParsedFile {
     /// error, per bage's tier-2 contract §8b).
     pub sites: Vec<ParsedSite>,
     /// The whole-file source text (byte-for-byte the bytes read from disk)
-    /// — grounds the `code.File` node's `NodeCore.content` per SPEC §6.2
+    /// — grounds the `file.Source` node's `NodeCore.content` per SPEC §6.2
     /// content-duplication (DL-45: file node content == full file text).
     /// `None` iff the file is not valid UTF-8 (see [`ParsedBlock::content`]).
     pub content: Option<String>,

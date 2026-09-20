@@ -322,12 +322,13 @@ impl SettingsDb {
                  ORDER BY language",
                 (),
             )
-            .await?;
+            .await
+            .seal()?;
         let mut out = BTreeMap::new();
-        while let Some(row) = rows.next().await? {
-            let language: String = row.get(0)?;
-            let kind: Option<String> = row.get(1)?;
-            let scope: Option<String> = row.get(2)?;
+        while let Some(row) = rows.next().await.seal()? {
+            let language: String = row.get(0).seal()?;
+            let kind: Option<String> = row.get(1).seal()?;
+            let scope: Option<String> = row.get(2).seal()?;
             let corrupt = |msg: String| {
                 SettingsError::CorruptRow(format!("unit_language_rules `{language}`: {msg}"))
             };

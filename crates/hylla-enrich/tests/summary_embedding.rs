@@ -142,6 +142,7 @@ impl World {
                 content: content.map(str::to_owned),
                 veracity: None,
                 embedding_rejected: false,
+                external_calls: Vec::new(),
             },
             version: SnapshotWindow::open(Snapshot::committed(1).expect("setup: committed")),
             enrichment: None,

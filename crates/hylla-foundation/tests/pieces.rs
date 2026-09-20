@@ -1,5 +1,6 @@
 //! Every byte of every fixture file lives in exactly one leaf piece, reached
-//! from the file over spanned `contains` edges in ordinal order (DL-351 item 4).
+//! from the file's per-file holder over spanned `contains` edges in ordinal
+//! order (DL-351 item 4).
 //! Interstitial pieces keep their ids when their file's bytes do not change.
 
 mod support;
@@ -25,9 +26,9 @@ fn pieces<'a>(edges: &'a [Edge], parent: &NodeId) -> Vec<(ContainsSpan, &'a Node
 
 /// Walks `id`'s pieces depth first, checking each container is tiled
 /// front to back over `[start, end)`, and appends every leaf's bytes. Returns
-/// the number of spanned pieces reached. A `code.File` holds its whole file,
-/// so it stands as its own leaf only when it contains nothing at all; a file
-/// with any `contains` child must be tiled by spanned ones.
+/// the number of spanned pieces reached. A `file.Source` holder holds its whole
+/// file, so it stands as its own leaf only when it contains nothing at all; a
+/// file with any `contains` child must be tiled by spanned ones.
 fn walk(
     by_id: &BTreeMap<&NodeId, &Node>,
     edges: &[Edge],
@@ -39,7 +40,7 @@ fn walk(
     let kids = pieces(edges, id);
     if kids.is_empty() {
         let node = by_id.get(id);
-        if node.is_some_and(|n| n.core.kind == "code.File") {
+        if node.is_some_and(|n| n.core.kind == "file.Source") {
             let children = edges
                 .iter()
                 .filter(|e| e.edge_family == EdgeFamily::Contains && &e.from == id)
@@ -108,8 +109,8 @@ async fn pieces_tile_every_fixture_file_exactly() {
             continue;
         };
         assert_eq!(
-            file.core.kind, "code.File",
-            "precondition: {path} is a code file"
+            file.core.kind, "file.Source",
+            "precondition: {path} has a per-file holder"
         );
         let ext = path.rsplit('.').next().unwrap_or_default().to_owned();
         languages.insert(ext.clone());

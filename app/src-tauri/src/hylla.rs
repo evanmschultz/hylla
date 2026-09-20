@@ -23,10 +23,10 @@ use hylla_fe_api::workflow_start::WorkflowStarter;
 use hylla_fe_api::{
     resolve_content_embedding_runtime, ArtifactSummary, AuditDb, Author, CardAnswerOutcome,
     CardAnswerRequest, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery,
-    IngestRequest, IngestSummary, LiveFeApi, NodeDetail, WorkGraph, WorkflowStartOutcome,
-    WorkflowStartRequest, EMBED_CONTENT_ALGO,
+    IngestRequest, IngestSummary, LiveFeApi, NodeDetail, SearchRequest, WorkGraph,
+    WorkflowStartOutcome, WorkflowStartRequest, EMBED_CONTENT_ALGO,
 };
-use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit, SearchQuery};
+use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{HarnessProfile, SettingsDb, SettingsError};
 use hylla_storage::{GraphHead, Storage};
@@ -209,15 +209,20 @@ pub async fn hylla_graph_view(
     graph_view_impl(&state, query).await
 }
 
-async fn search_impl(state: &HyllaState, query: SearchQuery) -> Result<Page<SearchHit>, String> {
+async fn search_impl(state: &HyllaState, query: SearchRequest) -> Result<Page<SearchHit>, String> {
     state.api.search(query).await.map_err(to_wire_err)
 }
 
-/// Runs a search-first query for the FE's search box.
+/// Runs a search-first query for the FE's search box, at the retrieval mode the
+/// request DECLARES.
+///
+/// `SearchRequest`, not the storage query shape: a key this surface cannot
+/// honour is refused naming it, and a declared vector mode reaches vector
+/// retrieval instead of being dropped into a keyword answer.
 #[tauri::command]
 pub async fn hylla_search(
     state: State<'_, HyllaState>,
-    query: SearchQuery,
+    query: SearchRequest,
 ) -> Result<Page<SearchHit>, String> {
     search_impl(&state, query).await
 }
@@ -564,6 +569,9 @@ async fn build_state_from(
     // defaults while MCP blends on the declaration makes one corpus answer two
     // ways. Malformed = the typed refusal, never a silent default.
     let w = hylla_config::resolve_weights_config(cascade)?;
+    // Vector retrieval mode comes from that same cascade, so a declared
+    // approximate index is not honoured on MCP and silently exact here.
+    let vector = hylla_config::resolve_vector_search(cascade)?;
     let api = LiveFeApi::new(storage)
         .with_blend_weights(hylla_search::BlendWeights {
             veracity_weight: w.veracity_weight.value,
@@ -572,6 +580,7 @@ async fn build_state_from(
             decay_half_life_snapshots: w.decay_half_life_snapshots.value,
             decay_floor: w.decay_floor.value,
         })
+        .with_vector_search(vector.mode)
         // Read per ingest from the same settings.db, so a server the user
         // declares while the app runs is honoured without a relaunch.
         .with_language_server_source(Arc::new(settings.clone()))

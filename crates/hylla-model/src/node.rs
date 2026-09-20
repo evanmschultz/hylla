@@ -125,7 +125,13 @@ pub fn content_fingerprint(
 pub const SLOT_ANCHOR_KIND: &str = "registry.SlotAnchor";
 
 /// The EXACT `kind` `hylla-ingest`'s `builder::code::file_node` mints for a
-/// walked source file.
+/// walked source file: the per-file holder of the byte tiling, and the root of
+/// the ordered piece edges whose offsets are file-relative.
+///
+/// OUTSIDE the `code.` namespace by construction: a code node is a language
+/// unit, and no language calls a file one (DL-348 item 2). The prefix is what
+/// routes a node to a per-language parser-kind declaration, and no declaration
+/// can speak for a node Hylla's own builder mints.
 ///
 /// Public because that producer blanks `content` to `None` IFF the file's bytes
 /// are not valid UTF-8, and the node is locator-less — so this kind is the ONLY
@@ -133,7 +139,7 @@ pub const SLOT_ANCHOR_KIND: &str = "registry.SlotAnchor";
 /// "a genuinely contentless row". Without it
 /// [`NodeCore::embedding_eligibility`] would report
 /// [`EmbeddingIneligibleReason::NoContent`] for a file that HAS bytes.
-pub const CODE_FILE_KIND: &str = "code.File";
+pub const SOURCE_FILE_KIND: &str = "file.Source";
 
 /// Whether a node may enter the §6.3.2 structural-exit content-embedding pass.
 ///
@@ -201,7 +207,7 @@ pub enum EmbeddingIneligibleReason {
     /// is empty/degenerate (`start_byte >= end_byte`) so resolving it would
     /// yield zero bytes.
     NoContent,
-    /// A [`CODE_FILE_KIND`] row whose producer blanked `content` because the
+    /// A [`SOURCE_FILE_KIND`] row whose producer blanked `content` because the
     /// file's bytes are not valid UTF-8. The file HAS bytes, so `NoContent`
     /// would be a confident falsehood; the omission is a decode failure and is
     /// reported as one.
@@ -348,7 +354,7 @@ pub struct NodeCore {
     ///   non-empty) and — since E6/DL-89 (R6 closed) — a `concept.*` node's
     ///   grounded summary, whose durable home IS this field (a corpus concept
     ///   node is locator-less, so its summary has nowhere else to live).
-    /// * **`code.File`**: carries the WHOLE file source (`builder::code`
+    /// * **`file.Source`**: carries the WHOLE file source (`builder::code`
     ///   `file_node`, DL-45 full conformance) so a skill/enrichment reader never
     ///   re-reads disk; `None` iff the file is not valid UTF-8.
     /// * **Declarations and tier-2 sites**: carry the EXACT source slice of
@@ -518,7 +524,7 @@ impl NodeCore {
     /// 4. `content: None` + locator with `start_byte < end_byte` ⇒ `Eligible`
     ///    (the mainline `doc.Section` shape); no locator, or an
     ///    empty/degenerate range ⇒ `Ineligible(NoContent)` — EXCEPT for
-    ///    [`CODE_FILE_KIND`], whose producer blanks `content` only on a UTF-8
+    ///    [`SOURCE_FILE_KIND`], whose producer blanks `content` only on a UTF-8
     ///    decode failure ⇒ `Ineligible(NonUtf8Source)`.
     ///
     /// **Caller obligations (B1R).** Arm-4 `Eligible` REQUIRES resolving the
@@ -542,7 +548,7 @@ impl NodeCore {
             Some(_) => Ineligible(NoContent),
             None => match &self.locator {
                 Some(l) if l.start_byte < l.end_byte => Eligible,
-                _ if self.kind == CODE_FILE_KIND => Ineligible(NonUtf8Source),
+                _ if self.kind == SOURCE_FILE_KIND => Ineligible(NonUtf8Source),
                 _ => Ineligible(NoContent),
             },
         }
@@ -1294,17 +1300,17 @@ mod tests {
     }
 
     #[test]
-    fn non_utf8_code_file_is_not_reported_as_no_content() {
+    fn non_utf8_source_file_is_not_reported_as_no_content() {
         // The producer shape a non-UTF-8 file exits ingest with
         // (hylla-ingest `builder::code::file_node`: locator-less, `content: None`
         // IFF the bytes did not decode). The file HAS bytes, so `NoContent` is a
         // falsehood the §6.3.2 receipt would carry.
-        assert_eq!(CODE_FILE_KIND, "code.File");
+        assert_eq!(SOURCE_FILE_KIND, "file.Source");
         let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
         let file = NodeCore {
             id: NodeIdBuilder::new(&artifact).segment("logo.bin.rs").build(),
             scope: Scope::Artifact(artifact),
-            kind: SmolStr::from(CODE_FILE_KIND),
+            kind: SmolStr::from(SOURCE_FILE_KIND),
             name: SmolStr::from("logo.bin.rs"),
             ..Default::default()
         };

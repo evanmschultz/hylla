@@ -321,7 +321,7 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
 
-        let importer = node(&artifact, "main.rs", "code.File", "main.rs");
+        let importer = node(&artifact, "main.rs", "file.Source", "main.rs");
         let package = node(&artifact, "pkg-glamour", "code.Import", "glamour");
         let edge = imports_edge(scope.clone(), &importer, &package);
 
@@ -349,7 +349,7 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
 
-        let importer = node(&artifact, "other.rs", "code.File", "other.rs");
+        let importer = node(&artifact, "other.rs", "file.Source", "other.rs");
         let unrelated_package = node(&artifact, "pkg-serde", "code.Import", "serde");
         let edge = imports_edge(scope.clone(), &importer, &unrelated_package);
 
@@ -421,8 +421,8 @@ mod tests {
 
         // Two importers, one under `main.rs` (will be evicted below) and one
         // under `other.rs` (stays live), both importing `glamour`.
-        let evicted_importer = node_with_locator(&artifact, "main.rs", "code.File", "main.rs");
-        let live_importer = node(&artifact, "other.rs", "code.File", "other.rs");
+        let evicted_importer = node_with_locator(&artifact, "main.rs", "file.Source", "main.rs");
+        let live_importer = node(&artifact, "other.rs", "file.Source", "other.rs");
         let package = node(&artifact, "pkg-glamour", "code.Import", "glamour");
         let evicted_edge = imports_edge(scope.clone(), &evicted_importer, &package);
         let live_edge = imports_edge(scope.clone(), &live_importer, &package);
@@ -487,7 +487,7 @@ mod tests {
             version: SnapshotWindow::open(c2),
             ..n
         };
-        let importer = at_c2(node(&artifact, "main.rs", "code.File", "main.rs"));
+        let importer = at_c2(node(&artifact, "main.rs", "file.Source", "main.rs"));
         let package = at_c2(node(&artifact, "pkg-glamour", "code.Import", "glamour"));
         let mut edge = imports_edge(scope.clone(), &importer, &package);
         edge.version = SnapshotWindow::open(c2);
@@ -542,8 +542,8 @@ mod tests {
             ..n
         };
 
-        let early = opened_at(node(&artifact, "early.rs", "code.File", "early.rs"), c1);
-        let late = opened_at(node(&artifact, "late.rs", "code.File", "late.rs"), c1);
+        let early = opened_at(node(&artifact, "early.rs", "file.Source", "early.rs"), c1);
+        let late = opened_at(node(&artifact, "late.rs", "file.Source", "late.rs"), c1);
         let package = opened_at(node(&artifact, "pkg-glamour", "code.Import", "glamour"), c1);
         let mut early_edge = imports_edge(scope.clone(), &early, &package);
         early_edge.version = SnapshotWindow::open(c1);
@@ -627,7 +627,7 @@ mod tests {
             ..n
         };
 
-        let importer = opened_at(node(&artifact, "early.rs", "code.File", "early.rs"), c1);
+        let importer = opened_at(node(&artifact, "early.rs", "file.Source", "early.rs"), c1);
         let package = opened_at(node(&artifact, "pkg-glamour", "code.Import", "glamour"), c1);
         let mut edge = imports_edge(scope.clone(), &importer, &package);
         edge.version = SnapshotWindow::open(c1);
@@ -686,7 +686,7 @@ mod tests {
         );
         assert_eq!(
             (pinned.items[0].name.as_str(), pinned.items[0].kind.as_str()),
-            ("early.rs", "code.File"),
+            ("early.rs", "file.Source"),
             "the hit carries the row whose window straddles the pin, never the HEAD row"
         );
     }
@@ -697,7 +697,7 @@ mod tests {
     /// hydrated row an unspecified pick among every version of that id, HEAD
     /// included. Each edge is only ever true of the world it opened in, so the
     /// fixture renames BOTH endpoints at band 2 — package `glamour` → `glamour2`,
-    /// importer `early.rs`/`code.File` → `early2.rs`/`code.Module` — and asserts
+    /// importer `early.rs`/`file.Source` → `early2.rs`/`code.Module` — and asserts
     /// each edge's hit carries its OWN band's spelling. `Before` then excludes the
     /// band-2 edge entirely, proving the range really moved.
     #[tokio::test]
@@ -713,7 +713,7 @@ mod tests {
             ..n
         };
 
-        let importer = opened_at(node(&artifact, "early.rs", "code.File", "early.rs"), c1);
+        let importer = opened_at(node(&artifact, "early.rs", "file.Source", "early.rs"), c1);
         let package = opened_at(node(&artifact, "pkg-glamour", "code.Import", "glamour"), c1);
         let mut band_one_edge = imports_edge(scope.clone(), &importer, &package);
         band_one_edge.version = SnapshotWindow::open(c1);
@@ -770,7 +770,7 @@ mod tests {
             .expect("imports_find AtOrBefore band-1 name");
         assert_eq!(
             spelling(&band_one),
-            vec![("early.rs".to_string(), "code.File".to_string())],
+            vec![("early.rs".to_string(), "file.Source".to_string())],
             "the band-1 edge answers to the band-1 package name and carries the band-1 importer row"
         );
 
@@ -790,7 +790,7 @@ mod tests {
                     .await
                     .expect("imports_find Before band-1 name")
             ),
-            vec![("early.rs".to_string(), "code.File".to_string())],
+            vec![("early.rs".to_string(), "file.Source".to_string())],
             "only the band-1 edge opened strictly before band 2"
         );
         assert!(
@@ -881,7 +881,7 @@ mod tests {
             legacy_raw,
         );
         let legacy_importer = opened_at(
-            node(&artifact, "legacy.rs", "code.File", "legacy.rs"),
+            node(&artifact, "legacy.rs", "file.Source", "legacy.rs"),
             legacy_raw,
         );
         let mut legacy_edge = imports_edge(scope.clone(), &legacy_importer, &package);
@@ -897,7 +897,7 @@ mod tests {
             .await
             .expect("legacy apply");
 
-        let wip = opened_at(node(&artifact, "wip.rs", "code.File", "wip.rs"), working);
+        let wip = opened_at(node(&artifact, "wip.rs", "file.Source", "wip.rs"), working);
         let mut wip_edge = imports_edge(scope.clone(), &wip, &package);
         wip_edge.version = SnapshotWindow::open(working);
         storage

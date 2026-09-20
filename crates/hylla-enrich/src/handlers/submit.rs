@@ -371,7 +371,7 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let policy = fixture_policy();
 
-        let parent = node(&artifact, "parent", "code.File", 1);
+        let parent = node(&artifact, "parent", "file.Source", 1);
         let child = node(&artifact, "child", "code.Function", 1);
         let cs = ChangeSet {
             scope: scope.clone(),
@@ -611,7 +611,7 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let policy = fixture_policy();
 
-        let parent = node(&artifact, "parent", "code.File", 1);
+        let parent = node(&artifact, "parent", "file.Source", 1);
         let child = node(&artifact, "child", "code.Function", 1);
         let leaf = node(&artifact, "leaf", "code.Function", 1);
         storage
@@ -705,7 +705,7 @@ mod tests {
 
         // Child drift: parent context quoted pass 1; a child re-review to pass
         // 2 invalidates that context and leaves the parent unwritten.
-        let parent = node(&artifact, "parent", "code.File", version);
+        let parent = node(&artifact, "parent", "file.Source", version);
         let child = node(&artifact, "child", "code.Function", version);
         storage
             .apply(ChangeSet {
@@ -783,7 +783,7 @@ mod tests {
 
         // Frontier drift: a child added after the context pin invalidates the
         // set-equal contains anchor and leaves the target unwritten.
-        let frontier = node(&artifact, "frontier", "code.File", version);
+        let frontier = node(&artifact, "frontier", "file.Source", version);
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),

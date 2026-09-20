@@ -1410,16 +1410,11 @@ where
         nodes.extend(dockerfiles.nodes);
         edges.extend(dockerfiles.edges);
 
-        // Last, so the containers see every file node and its members: a
-        // package is built from what its files declare, and the artifact node
-        // closes the containment tree above them.
-        let (containers, undeclared) = build_containers(
-            &artifact,
-            version,
-            &nodes,
-            &edges,
-            &self.language_containers,
-        );
+        // Last, so the containers see every file node: a package groups the
+        // files the language binds together, and the artifact node closes the
+        // containment tree above them.
+        let (containers, undeclared) =
+            build_containers(&artifact, version, &nodes, &self.language_containers);
         if !undeclared.is_empty() {
             tracing::info!(
                 artifact = %artifact,
@@ -1858,7 +1853,7 @@ fn encloses(outer: (u64, u64), inner: (u64, u64)) -> bool {
 /// `references` edges from the fully-assembled node set + per-file facts (import
 /// linkage §8c + scope/occurrence §8d).
 ///
-/// Indexes every `code.File` node (repo-relative path → id) and, via the per-
+/// Indexes every per-file holder node (repo-relative path → id) and, via the per-
 /// kind [`decl_index_role`](crate::builder::code::decl_index_role) POLICY, every
 /// IMPORTABLE tier-1 decl node (`(repo-relative path, name)` → id) straight off
 /// the assembled nodes — the file/decl ids the build fan-out already minted,
@@ -1901,7 +1896,7 @@ fn build_cross_file(
 
     for node in nodes {
         let kind = node.core.kind.as_str();
-        if kind == "code.File" {
+        if kind == hylla_model::node::SOURCE_FILE_KIND {
             let r = Utf8PathBuf::from(node.core.name.as_str());
             if r.as_str() == "go.mod" {
                 go_mod = node.core.content.as_deref();
@@ -2066,7 +2061,7 @@ fn build_cross_file(
 fn scan_ignored_project_configs(nodes: &[Node]) -> Vec<Utf8PathBuf> {
     let mut ignored: Vec<Utf8PathBuf> = Vec::new();
     for node in nodes {
-        if node.core.kind.as_str() != "code.File" {
+        if node.core.kind.as_str() != hylla_model::node::SOURCE_FILE_KIND {
             continue;
         }
         let r = Utf8PathBuf::from(node.core.name.as_str());

@@ -452,7 +452,7 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let policy = fixture_policy();
 
-        let parent = node(&artifact, "parent", "code.File", 1);
+        let parent = node(&artifact, "parent", "file.Source", 1);
         let child = node(&artifact, "child", "code.Function", 1);
         storage
             .apply(ChangeSet {
@@ -517,7 +517,7 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let policy = fixture_policy();
 
-        let parent = node(&artifact, "parent", "code.File", 1);
+        let parent = node(&artifact, "parent", "file.Source", 1);
         let anon_block = node(&artifact, "block_0", "code.Block", 1);
         storage
             .apply(ChangeSet {

@@ -248,7 +248,7 @@ pub struct RetractionWorkingBandConflict {
 /// One DOI whose deterministic notice id collided with a pre-existing FOREIGN
 /// node at HEAD (DL-51.4 / M4). Recorded so an operator sees WHY the DOI was
 /// skipped: minting the notice would ON CONFLICT overwrite a node of a different
-/// kind (e.g. a `code.File`) — an unguarded destructive side-write — so the
+/// kind (e.g. a `file.Source`) — an unguarded destructive side-write — so the
 /// notice/edge/veracity legs are all refused for this DOI while siblings run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetractionNoticeCollision {
@@ -3493,7 +3493,7 @@ mod tests {
         assert_eq!(head.version.version_start, working);
     }
 
-    /// M4: a FOREIGN node (a `code.File`) squatting on the deterministic notice
+    /// M4: a FOREIGN node (a `file.Source`) squatting on the deterministic notice
     /// id is a collision — reported per-DOI + skipped, the foreign node NEVER
     /// closed/overwritten, siblings unaffected.
     #[tokio::test]
@@ -3504,7 +3504,7 @@ mod tests {
             .segment("_retraction")
             .segment("10.1/x")
             .build();
-        // Squat a code.File on the notice id.
+        // Squat a file.Source on the notice id.
         Storage::apply(
             &store,
             ChangeSet {
@@ -3514,7 +3514,7 @@ mod tests {
                     core: NodeCore {
                         id: notice_id.clone(),
                         scope: scope.clone(),
-                        kind: SmolStr::from("code.File"),
+                        kind: SmolStr::from("file.Source"),
                         name: SmolStr::from("squatter.rs"),
                         locator: None,
                         content: Some("fn main() {}".to_string()),
@@ -3544,7 +3544,7 @@ mod tests {
         assert_eq!(r.notice_collisions.len(), 1);
         assert_eq!(r.notice_collisions[0].doi, "10.1/x");
         assert_eq!(r.notice_collisions[0].node_id, notice_id.to_string());
-        assert_eq!(r.notice_collisions[0].found_kind, "code.File");
+        assert_eq!(r.notice_collisions[0].found_kind, "file.Source");
         assert_eq!(r.veracity_writes, 0, "DOI skipped entirely");
         assert_eq!(r.notices_minted, 0);
         assert_eq!(r.edges_minted, 0);
@@ -3552,7 +3552,7 @@ mod tests {
         let foreign = Storage::get_node(&store, &scope, &notice_id)
             .await
             .expect("foreign");
-        assert_eq!(foreign.core.kind, "code.File");
+        assert_eq!(foreign.core.kind, "file.Source");
         assert_eq!(foreign.core.content.as_deref(), Some("fn main() {}"));
         assert_eq!(
             foreign.version.version_start,

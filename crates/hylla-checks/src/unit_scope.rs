@@ -19,10 +19,10 @@ pub type LanguageOf = fn(&NodeCore) -> Option<&'static str>;
 /// Stored kinds of parser nodes are `code.<parser kind>`.
 const PARSER_KIND_PREFIX: &str = "code.";
 
-/// The builder-minted whole-file node. Reaching it means no declared unit
+/// The builder-minted per-file holder. Reaching it means no declared unit
 /// encloses the site: a file-scope acquisition is process-lifetime, so it has
 /// no pairing scope rather than an error.
-const FILE_KIND: &str = "code.File";
+const FILE_KIND: &str = hylla_model::node::SOURCE_FILE_KIND;
 
 /// Failures deciding a site's declared unit.
 #[derive(Debug, Error, PartialEq, Eq)]

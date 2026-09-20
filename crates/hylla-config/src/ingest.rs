@@ -17,7 +17,7 @@ use crate::provenance::Resolved;
 /// wins over this layer.
 pub const INGEST_DEFAULTS_TOML: &str = "\
 [ingest]
-file_root_kinds = [\"code.File\", \"doc.File\", \"doc.Doc\"]
+file_root_kinds = [\"file.Source\", \"doc.File\", \"doc.Doc\"]
 ";
 
 /// Dotted cascade key for the file-root inventory.
@@ -57,11 +57,11 @@ mod tests {
     fn defaults_declare_the_path_named_kinds_with_default_provenance() {
         let kinds = resolve_file_root_kinds(&defaults_cascade()).expect("defaults resolve");
 
-        assert_eq!(kinds.value, vec!["code.File", "doc.File", "doc.Doc"]);
+        assert_eq!(kinds.value, vec!["file.Source", "doc.File", "doc.Doc"]);
         assert_eq!(kinds.provenance, Provenance::Default);
     }
 
-    /// Lockstep guard against the mint sites: `code.File`
+    /// Lockstep guard against the mint sites: `file.Source`
     /// (`hylla-ingest/src/builder/code.rs` `file_node`), `doc.File`
     /// (`builder/doc.rs` `file_node`) and `doc.Doc` (`builder/docload.rs`
     /// `doc_node`) all set `name: file_segment`. The excluded kinds do not —
@@ -84,13 +84,13 @@ mod tests {
     fn toml_file_layer_overrides_the_inventory_and_reports_file_provenance() {
         let dir = tempfile::tempdir().unwrap();
         let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&path, "[ingest]\nfile_root_kinds = [\"code.File\"]\n").unwrap();
+        std::fs::write(&path, "[ingest]\nfile_root_kinds = [\"file.Source\"]\n").unwrap();
 
         let mut c = defaults_cascade();
         c.push(Layer::from_file(&path).unwrap());
         let kinds = resolve_file_root_kinds(&c).unwrap();
 
-        assert_eq!(kinds.value, vec!["code.File"]);
+        assert_eq!(kinds.value, vec!["file.Source"]);
         assert!(matches!(kinds.provenance, Provenance::File(_)));
     }
 
@@ -123,7 +123,7 @@ mod tests {
         c.push(Layer::from_pairs(
             vec![(
                 "HYLLA_INGEST__FILE_ROOT_KINDS".to_owned(),
-                "code.File".to_owned(),
+                "file.Source".to_owned(),
             )]
             .into_iter(),
         ));
@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn non_string_element_is_a_loud_deserialize_error() {
         let mut c = Cascade::new();
-        c.push(Layer::defaults("[ingest]\nfile_root_kinds = [\"code.File\", 42]\n").unwrap());
+        c.push(Layer::defaults("[ingest]\nfile_root_kinds = [\"file.Source\", 42]\n").unwrap());
 
         let err = resolve_file_root_kinds(&c).unwrap_err();
         assert!(

@@ -172,7 +172,7 @@ mod tests {
 
         let a = node(&artifact, "a.rs", "code.Function", "a");
         let b = node(&artifact, "b.rs", "code.Function", "b");
-        let c = node(&artifact, "c.rs", "code.File", "c");
+        let c = node(&artifact, "c.rs", "file.Source", "c");
         let calls = edge(scope.clone(), &a, &b, "calls", ConfidenceTier::Extracted);
         let imports = edge(scope.clone(), &c, &a, "imports", ConfidenceTier::Inferred);
 
@@ -192,7 +192,7 @@ mod tests {
         assert_eq!(stats.node_count, 3);
         assert_eq!(stats.edge_count, 2);
         assert_eq!(stats.nodes_by_kind.get("code.Function").copied(), Some(2));
-        assert_eq!(stats.nodes_by_kind.get("code.File").copied(), Some(1));
+        assert_eq!(stats.nodes_by_kind.get("file.Source").copied(), Some(1));
         assert_eq!(stats.edges_by_kind.get("calls").copied(), Some(1));
         assert_eq!(stats.edges_by_kind.get("imports").copied(), Some(1));
         assert_eq!(

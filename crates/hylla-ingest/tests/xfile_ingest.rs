@@ -126,7 +126,7 @@ fn copy_tree(src: &std::path::Path, dst: &std::path::Path) {
     }
 }
 
-/// Last `/`-segment of a node id — the file name (for a `code.File` id) or the
+/// Last `/`-segment of a node id — the file name (for a `file.Source` id) or the
 /// decl symbol (for a decl id) — for readable SKIP-report lines.
 fn short(id: &NodeId) -> &str {
     id.as_str().rsplit('/').next().unwrap_or("")

@@ -6330,9 +6330,9 @@ async fn eviction_reingest_readded_node_drops_outbound_edge_closes_it_through_th
     );
 }
 
-/// EXACT production `code.File` shape, replicated from hylla-ingest's builder
-/// (`crates/hylla-ingest/src/builder/code.rs` `file_node`, ~L640-660): kind
-/// `code.File`, **`locator: None`** (file nodes are never byte-addressable — the
+/// EXACT production per-file holder shape, replicated from hylla-ingest's
+/// builder (`crates/hylla-ingest/src/builder/code.rs` `file_node`): kind
+/// `file.Source`, **`locator: None`** (file nodes are never byte-addressable — the
 /// adapter stores `file_path` NULL), whole-file `content`, `veracity: None`,
 /// OPEN window. Replicated rather than imported because `hylla-test-support`
 /// cannot depend on `hylla-ingest` (dependency cycle); byte-shape verified
@@ -6341,13 +6341,13 @@ async fn eviction_reingest_readded_node_drops_outbound_edge_closes_it_through_th
 /// before changing any field.
 fn make_file_node(artifact: &ArtifactRef, segment: &str, content: &str, version: i64) -> Node {
     let mut node = make_node(artifact, segment, version);
-    node.core.kind = "code.File".into();
+    node.core.kind = hylla_model::node::SOURCE_FILE_KIND.into();
     node.core.content = Some(content.to_string());
     node
 }
 
 /// Port invariant (fixB P1a — the REAL ingest shape; IDENTITY-seeded readded
-/// close): production `code.File` nodes are LOCATOR-LESS ([`make_file_node`]),
+/// close): production `file.Source` nodes are LOCATOR-LESS ([`make_file_node`]),
 /// so the readded-open outbound close MUST seed by NODE IDENTITY from the
 /// batch, never from the evicted path's open rows — a NULL-`file_path` node can
 /// never match a path query. Shape mirrors a per-file re-ingest exactly:
@@ -6489,7 +6489,7 @@ async fn eviction_reingest_locatorless_file_node_drops_imports_edge_closes_it_th
 /// retiring concept edges on routine re-ingest. This locks selectivity: the
 /// co-existing ingest-owned `imports` edge (also dropped) DOES close, proving the
 /// gate discriminates by kind, not a blanket skip. The from-node is a
-/// LOCATOR-LESS `code.File` (the P1a production shape, [`make_file_node`]) so
+/// LOCATOR-LESS `file.Source` (the P1a production shape, [`make_file_node`]) so
 /// the gate is proven on the identity-seeded path, not the located strawman.
 /// Both backends.
 async fn eviction_reingest_readded_node_keeps_cross_surface_outbound_edge_through_the_port<
@@ -6512,7 +6512,7 @@ async fn eviction_reingest_readded_node_keeps_cross_surface_outbound_edge_throug
     let v3 = Snapshot::committed(3).expect("c3").value();
     let v5 = Snapshot::committed(5).expect("c5").value();
 
-    // `kept` = the re-ingested file's LOCATOR-LESS `code.File` node (P1a real
+    // `kept` = the re-ingested file's LOCATOR-LESS `file.Source` node (P1a real
     // shape — never findable by a path query); `ext` is the imports target;
     // `cpt` stands in for a concept node the expresses edge points at.
     let kept = make_file_node(&artifact, "xkeep", "pub fn kept() {}\n", v2);

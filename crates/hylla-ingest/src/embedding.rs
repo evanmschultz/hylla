@@ -23,7 +23,7 @@ use hylla_llm::{
         resolve_fallback,
     },
 };
-use hylla_model::node::CODE_FILE_KIND;
+use hylla_model::node::SOURCE_FILE_KIND;
 use hylla_model::{
     EmbeddingEligibility, EmbeddingIneligibleReason, HashHex, Locator, Node, NodeCore, NodeId,
     Scope, Snapshot, UnitClass, UnitRuleError, UnitRules, declared_spelling,
@@ -1042,7 +1042,7 @@ impl EmbeddingUnits {
     /// parser declaration can speak for them.
     fn class_of(&self, node: &NodeCore) -> Result<Option<UnitClass>, EmbeddingPlanError> {
         let kind = node.kind.as_str();
-        if kind == CODE_FILE_KIND || kind == crate::builder::code::IMPORT_TARGET_KIND {
+        if kind == SOURCE_FILE_KIND || kind == crate::builder::code::IMPORT_TARGET_KIND {
             return Ok(None);
         }
         let Some(parser_kind) = kind.strip_prefix("code.") else {
@@ -1886,7 +1886,7 @@ mod tests {
 
     #[test]
     fn declared_graph_only_kind_is_omitted_and_reported() {
-        let file = kinded(CODE_FILE_KIND, "notes.txt", Some("a line\n"), None);
+        let file = kinded(SOURCE_FILE_KIND, "notes.txt", Some("a line\n"), None);
         let line = text_line("line", "a line");
         let plan = ready(
             plan_content_embeddings(

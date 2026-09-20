@@ -275,7 +275,7 @@ async fn locator_less_doc_doc_root_reaches_the_kind_read_from_a_real_pipeline_in
             FileRootInventory {
                 kinds: vec![
                     KindRoots {
-                        kind: "code.File".into(),
+                        kind: "file.Source".into(),
                         paths: vec![Utf8PathBuf::from("lib.rs")],
                     },
                     KindRoots {

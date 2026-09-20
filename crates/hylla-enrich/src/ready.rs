@@ -357,7 +357,7 @@ mod durable_completion_survives_restart {
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
 
-        let file = node(&artifact, "file", "code.File");
+        let file = node(&artifact, "file", "file.Source");
         let a = node(&artifact, "a", "code.Function");
         let b = node(&artifact, "b", "code.Function");
 
@@ -416,8 +416,8 @@ mod durable_completion_survives_restart {
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
 
-        let a = node(&artifact, "a", "code.File");
-        let b = node(&artifact, "b", "code.File");
+        let a = node(&artifact, "a", "file.Source");
+        let b = node(&artifact, "b", "file.Source");
 
         {
             let storage = LibsqlStorage::open_local(&db).await.expect("open");

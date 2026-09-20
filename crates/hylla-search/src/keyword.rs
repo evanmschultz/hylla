@@ -296,7 +296,7 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
 
-        let importer = node(&artifact, "main.rs", "code.File", "main.rs");
+        let importer = node(&artifact, "main.rs", "file.Source", "main.rs");
         let package = node(&artifact, "pkg-glamour", "code.Import", "glamour");
         let edge = hylla_model::Edge {
             from: importer.core.id.clone(),
@@ -333,7 +333,7 @@ mod tests {
             .expect("kind-filtered imports search");
         assert!(
             page.items.is_empty(),
-            "the importer's real kind (code.File) must be excluded by an unrelated kind filter"
+            "the importer's real kind (file.Source) must be excluded by an unrelated kind filter"
         );
     }
 
@@ -343,7 +343,7 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
 
-        let importer = node(&artifact, "main.rs", "code.File", "main.rs");
+        let importer = node(&artifact, "main.rs", "file.Source", "main.rs");
         let package = node(&artifact, "pkg-glamour", "code.Import", "glamour");
         let edge = hylla_model::Edge {
             from: importer.core.id.clone(),
