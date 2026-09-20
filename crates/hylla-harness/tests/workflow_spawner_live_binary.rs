@@ -223,10 +223,10 @@ async fn spawner_drives_real_claude_isolated_promotes_audit_and_gcs_rundir() {
         agent_type: AGENT_TYPE.into(),
         branch: "main".into(),
         snapshot: 5,
-        authority: Some(SpawnAuthority {
+        authority: SpawnAuthority {
             workflow_id: WORKFLOW_ID.into(),
             artifact_id: "github.com/hylla/live-e2e".into(),
-        }),
+        },
         prompt: None,
         inputs: json!({}),
     };

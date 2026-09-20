@@ -92,6 +92,7 @@ pub fn to_harness_profile(declared: &DeclaredProfile) -> Result<HarnessProfile, 
             auth_mode: match declared.api_auth_mode {
                 ApiAuthMode::Subscription => AuthMode::Subscription,
                 ApiAuthMode::ApiKey => AuthMode::ApiKey,
+                ApiAuthMode::None => AuthMode::None,
             },
             key_env_var: declared.api_key_env_var.clone().unwrap_or_default(),
             base_url,
@@ -458,10 +459,10 @@ mod tests {
         }
     }
 
-    /// PART 3.2: settings expresses only two auth tokens, so `AuthMode::None` is NEVER
-    /// synthesized here — it is unreachable from a declaration, not silently defaulted.
+    /// PART 3.2: every declarable auth token lowers to its own spawn-side arm, so a
+    /// no-auth declaration reaches the runner as no-auth rather than as a default.
     #[test]
-    fn auth_mode_maps_both_representable_arms() {
+    fn auth_mode_maps_every_declarable_arm() {
         let mut sub = declared();
         sub.api_auth_mode = ApiAuthMode::Subscription;
         assert_eq!(
@@ -475,6 +476,16 @@ mod tests {
         assert_eq!(
             to_harness_profile(&key).expect("row lowers").api.auth_mode,
             AuthMode::ApiKey
+        );
+
+        let mut no_auth = declared();
+        no_auth.api_auth_mode = ApiAuthMode::None;
+        assert_eq!(
+            to_harness_profile(&no_auth)
+                .expect("row lowers")
+                .api
+                .auth_mode,
+            AuthMode::None
         );
     }
 

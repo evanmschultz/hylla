@@ -36,7 +36,7 @@ use super::PromptError;
 /// use hylla_llm::prompts::{CodeBlockKind, PromptKind, lookup};
 ///
 /// let body = lookup(PromptKind::Code(CodeBlockKind::Function)).unwrap().body;
-/// let out = checked_render(body, "fn f() {}").unwrap();
+/// let out = checked_render(&body, "fn f() {}").unwrap();
 /// assert!(out.contains("⟪HYLLA_DATA⟫"));
 /// assert!(out.contains("fn f() {}"));
 /// // Editor-facing prose never reaches the model.

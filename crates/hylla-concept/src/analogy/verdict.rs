@@ -207,6 +207,8 @@ impl<C: ChatModel> AnalogyJudge for ChatAnalogyJudge<C> {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -216,7 +218,7 @@ mod tests {
     /// slot — because that is the shape a real producer emits and the shape
     /// `render_body` strips and fills.
     const TASK_A: Template = Template {
-        body: concat!(
+        body: Cow::Borrowed(concat!(
             "WHY THE FENCE: editor-facing, never rendered.\n",
             "⟦HYLLA_CLAUSE⟧",
             "Your task: judge whether the two concepts are analogous; reply with ",
@@ -226,14 +228,14 @@ mod tests {
             "⟪HYLLA_DATA⟫\n",
             "⟦HYLLA_CONTENT⟧\n",
             "⟪/HYLLA_DATA⟫",
-        ),
+        )),
         prompt_version: "vA.1.0-fixture",
     };
 
     /// A SECOND, visibly different body carrying a different version — the
     /// oracle's contrast case.
     const TASK_B: Template = Template {
-        body: concat!(
+        body: Cow::Borrowed(concat!(
             "WHY THE FENCE: editor-facing, never rendered.\n",
             "⟦HYLLA_CLAUSE⟧",
             "Your task: decide, in the vocabulary of category theory, whether the ",
@@ -244,7 +246,7 @@ mod tests {
             "⟪HYLLA_DATA⟫\n",
             "⟦HYLLA_CONTENT⟧\n",
             "⟪/HYLLA_DATA⟫",
-        ),
+        )),
         prompt_version: "vB.7.3-fixture",
     };
 
@@ -429,16 +431,17 @@ mod tests {
     async fn reported_version_belongs_to_the_template_that_was_rendered() {
         let (a, b) = pair();
         for template in [TASK_A, TASK_B] {
+            let rendered = template.clone();
             let judge = ChatAnalogyJudge::new(CapturingChat::default(), "m", template);
             judge.judge(&a, &b).await.expect("judge");
             let sent = judge.chat.0.lock().expect("lock")[0].clone();
-            let task = template
+            let task = rendered
                 .body
                 .rsplit("⟦HYLLA_CLAUSE⟧")
                 .next()
                 .expect("clause marker present in fixture body");
             assert!(sent.starts_with(task.split("⟪HYLLA_DATA⟫").next().expect("fence")));
-            assert_eq!(judge.prompt_version(), template.prompt_version);
+            assert_eq!(judge.prompt_version(), rendered.prompt_version);
         }
     }
 

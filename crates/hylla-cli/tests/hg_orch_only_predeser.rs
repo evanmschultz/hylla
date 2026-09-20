@@ -527,6 +527,10 @@ fn tool_name(tool: &Value) -> &str {
 /// issued. Reaching it proves the parameters deserialized.
 const WITNESS_UNADMITTED: &str = "workflow-not-admitted";
 
+/// Refused by the HANDLER after a store lookup: a synthesized key names no declared prompt
+/// template. Reaching it proves the parameters deserialized.
+const WITNESS_PROMPT_MISSING: &str = "prompt-not-found";
+
 /// Refused by the HANDLER after a store lookup: a synthesized id names no declared workflow.
 /// Reaching it proves the parameters deserialized.
 const WITNESS_UNDECLARED: &str = "workflow-not-found";
@@ -549,6 +553,29 @@ fn assert_unbound_valid_response(wire_name: &str, response: &Value) {
                 .is_some_and(|id| !id.is_empty()),
             "{wire_name}: undeclared-id refusal does not name the id: {response}"
         );
+        return;
+    }
+    if response.pointer("/error/data/hylla_error") == Some(&json!(WITNESS_PROMPT_MISSING)) {
+        assert!(
+            response.get("result").is_none(),
+            "{wire_name}: typed refusal also carried a result: {response}"
+        );
+        assert_eq!(
+            response.pointer("/error/code"),
+            Some(&json!(-32602)),
+            "{wire_name}: undeclared-prompt refusal changed code: {response}"
+        );
+        // The refusal must name the key the lookup used, or a caller cannot tell
+        // which registry missed.
+        for field in ["prompt_group", "node_type", "action"] {
+            assert!(
+                response
+                    .pointer(&format!("/error/data/{field}"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.is_empty()),
+                "{wire_name}: undeclared-prompt refusal does not name {field}: {response}"
+            );
+        }
         return;
     }
     if response.pointer("/error/data/hylla_error") == Some(&json!(WITNESS_UNADMITTED)) {

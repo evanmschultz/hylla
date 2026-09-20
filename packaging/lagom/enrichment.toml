@@ -6,6 +6,11 @@
 # node's own content before summarizing it. No graph-edit, shadow, concept,
 # or ingest surface — an enrichment worker's whole job is writing summaries
 # through the gated `hylla_submit_summary` tool, nothing else.
+#
+# Every `description` below is the registry's summary for that wire name,
+# verbatim: an agent reads THIS text, so a hand-edit here would ship a tool
+# contract the generated docs never said. `crates/hylla-mcp/tests/
+# lagom_policy_descriptions.rs` is what makes that impossible to do quietly.
 default-presence = "drop"
 
 # --- the enrichment trio (SPEC §1.1.24: agent-driven enrichment is the
@@ -13,11 +18,11 @@ default-presence = "drop"
 
 [tools.hylla_enrichment_context]
 presence = "keep"
-description = "Returns a node's containment children + their summaries as grounding for the next summary."
+description = "Returns a node's CONTAINMENT children + their summaries as grounding."
 
 [tools.hylla_submit_summary]
 presence = "keep"
-description = "Writes a grounded summary; rejected until every containment child is already summarized, or while another caller_id holds the node's claim; an accepted write releases the claim."
+description = "Writes a grounded summary; rejected if any CONTAINMENT child is unsummarized, or if another caller_id holds the node's claim; an accepted write releases the claim."
 
 [tools.hylla_enrichment_ready]
 presence = "keep"
@@ -27,8 +32,8 @@ description = "Returns the nodes ready to summarize now: every containment child
 
 [tools.hylla_search]
 presence = "keep"
-description = "Keyword search over the graph, or vector nearest-neighbour when `mode` is supplied; never mutates the graph, but records activation for the nodes it serves."
+description = "Keyword search over the graph, or vector nearest-neighbour when mode is set."
 
 [tools.hylla_node_full]
 presence = "keep"
-description = "Full detail for a single node (read-only)."
+description = "Full detail for a single node."

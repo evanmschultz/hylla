@@ -11,10 +11,11 @@
 //!
 //! ## Per-call lifecycle (each is fail-loud, typed, pre-process where it can be)
 //!
-//! 1. **Route + authority** — look the [`AgentRoute`] up by `agent_type` and read
-//!    the request's [`SpawnAuthority`]; a miss on EITHER is a typed failure BEFORE
-//!    any process/dir is created (DF-4: this crate reads no settings/env — the
-//!    route table is fully resolved by the caller).
+//! 1. **Route** — look the [`AgentRoute`] up by `agent_type`; a miss is a typed
+//!    failure BEFORE any process/dir is created (DF-4: this crate reads no
+//!    settings/env — the route table is fully resolved by the caller). The
+//!    request's [`SpawnAuthority`] needs no check: it is non-optional, so an
+//!    unauthorized request cannot be built.
 //! 2. **Fresh child run id** — a unique UUIDv7 (the audit `run_id`), seeding its
 //!    OWN [`RunDir`] (zero parent-config inheritance, §14.1).
 //! 3. **Authority mint** — [`compile_authority_overlay`] pins
@@ -144,10 +145,6 @@ pub enum WorkflowSpawnError {
     /// BEFORE any process/dir creation (DF-4).
     #[error("no route registered for agent_type `{0}`")]
     UnknownAgentType(String),
-    /// The request carried no [`SpawnAuthority`] — a workflow+artifact identity is
-    /// mandatory to pin the mint; refused BEFORE any process/dir creation.
-    #[error("spawn request carries no authority (workflow+artifact identity required)")]
-    MissingAuthority,
     /// The per-spawn authority mint/verify failed (widening, partial tuple,
     /// schema drift, pin drift, …).
     #[error("authority gate: {0}")]
@@ -311,11 +308,8 @@ async fn spawn_one(
     req: AgentSpawnRequest,
     cancel: CancelToken,
 ) -> Result<AgentOutcome, AgentSpawnError> {
-    // (1) Authority — pre-process typed refusal (no dir/process yet).
-    let authority: SpawnAuthority = req
-        .authority
-        .clone()
-        .ok_or_else(|| as_spawn(WorkflowSpawnError::MissingAuthority))?;
+    // (1) Authority — carried by type, so there is nothing to refuse here.
+    let authority: SpawnAuthority = req.authority.clone();
 
     // (2) Fresh child run id + its own isolated seeded tree.
     let child_run_id = Uuid::now_v7().to_string();

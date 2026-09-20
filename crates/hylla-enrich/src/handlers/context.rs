@@ -177,6 +177,44 @@ pub async fn containment_children_bounded<S: EnrichmentStore>(
     Ok(children)
 }
 
+/// The two dependency classes the ready frontier gates on, read from ONE
+/// `from = node` edge stream at `at`: containment children and `imports`
+/// targets. Bounded by the node's out-degree exactly as
+/// [`containment_children_bounded`] is — the frontier already waited on this
+/// same set, so reading it costs no edge query the context path did not
+/// already spend.
+struct FrontierDeps {
+    contains: Vec<NodeId>,
+    imports: Vec<NodeId>,
+}
+
+async fn frontier_deps_bounded<S: EnrichmentStore>(
+    store: &S,
+    scope: &Scope,
+    node: &NodeId,
+    at: SnapshotPredicate,
+) -> Result<FrontierDeps, HandlerError<S::Error>> {
+    let mut stream = store.edges(EdgeQuery {
+        scope: Some(scope.clone()),
+        from: Some(node.clone()),
+        snapshot: Some(at),
+        ..Default::default()
+    });
+    let mut deps = FrontierDeps {
+        contains: Vec::new(),
+        imports: Vec::new(),
+    };
+    while let Some(edge) = stream.next().await {
+        let edge = edge.map_err(HandlerError::Store)?;
+        if is_containment_edge(&edge) {
+            deps.contains.push(edge.to);
+        } else if is_import_edge(&edge) {
+            deps.imports.push(edge.to);
+        }
+    }
+    Ok(deps)
+}
+
 /// Snapshot-bounded point read of ONE node — the `hylla-enrich` analogue of the
 /// MCP `read_node_at` (`hylla_mcp::tools::search::read_node_at`): drains the
 /// port's snapshot-honoring `nodes` stream under `at` + bound `scope`, matches
@@ -348,6 +386,13 @@ pub struct EnrichmentContext {
     /// Its direct containment children, each with resolved eligibility +
     /// enrichment state.
     pub children: Vec<ChildStatus>,
+    /// Its direct `imports` dependencies, resolved at the same pin. The ready
+    /// frontier holds this target back until each of these is satisfied, so
+    /// withholding their summaries here would spend the wait and deliver
+    /// nothing. Kept SEPARATE from `children`: [`gate_inputs`] feeds the
+    /// containment-completeness gate, whose acceptance is containment-only,
+    /// and folding dependencies in would silently widen what a submit demands.
+    pub dependencies: Vec<ChildStatus>,
 }
 
 /// Store-backed logic for `hylla_enrichment_context`: read `node_id` plus its
@@ -399,12 +444,19 @@ pub async fn enrichment_context_from_pinned_target<S: EnrichmentStore>(
             reason,
         });
     }
-    let child_ids = containment_children_bounded(store, scope, &node.core.id, Some(at)).await?;
-    let children = resolve_children_at(store, policy, scope, &child_ids, at).await?;
+    let deps = frontier_deps_bounded(store, scope, &node.core.id, at).await?;
+    let children = resolve_children_at(store, policy, scope, &deps.contains, at).await?;
+    // A dependency edge whose target does not resolve at the pin is fail-loud
+    // here for the same reason a dangling containment edge is: the frontier
+    // quarantines such a node rather than dispatching it, so a context read of
+    // one is already off-frontier and must not be answered with silently
+    // incomplete grounding.
+    let dependencies = resolve_children_at(store, policy, scope, &deps.imports, at).await?;
     Ok(EnrichmentContext {
         node,
         target_eligibility,
         children,
+        dependencies,
     })
 }
 
@@ -544,10 +596,87 @@ mod tests {
         }
     }
 
+    fn import_edge(artifact: &ArtifactRef, from: &str, to: &str, version: i64) -> Edge {
+        Edge {
+            from: NodeIdBuilder::new(artifact).segment(from).build(),
+            to: NodeIdBuilder::new(artifact).segment(to).build(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("imports".into()),
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "hylla-ingest.xfile_imports@0.2.0".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
+        }
+    }
+
+    fn enriched(summary: &str) -> Enrichment {
+        Enrichment {
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: EnrichmentStatus::Enriched,
+            summary: summary.to_string(),
+        }
+    }
+
     /// The pin every bounded-read test in this module reads AS OF — the single
     /// committed band the fixtures land at.
     fn pin1() -> SnapshotPredicate {
         SnapshotPredicate::at(Snapshot::committed(1).unwrap())
+    }
+
+    /// The frontier holds an importer back until its imported dependency is
+    /// summarized, so a context omitting that summary makes the agent wait for
+    /// prose it never receives — the whole point of the wait is the grounding.
+    #[tokio::test]
+    async fn enrichment_context_carries_the_import_dependency_the_frontier_waited_on() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = fixture_policy();
+
+        let importer = node(&artifact, "importer", "code.Function", 1);
+        let mut imported = node(&artifact, "imported", "code.Function", 1);
+        imported.enrichment = Some(enriched("imported parses the declared config"));
+
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![importer.clone(), imported.clone()],
+                edges: vec![import_edge(&artifact, "importer", "imported", 1)],
+            })
+            .await
+            .expect("apply");
+
+        let ctx = enrichment_context(&storage, &policy, &scope, &importer.core.id, pin1())
+            .await
+            .expect("enrichment_context");
+
+        let grounding: Vec<&str> = ctx
+            .children
+            .iter()
+            .chain(ctx.dependencies.iter())
+            .filter_map(|c| c.enrichment.as_ref())
+            .map(|e| e.summary.as_str())
+            .collect();
+        assert!(
+            grounding.contains(&"imported parses the declared config"),
+            "context must carry the imported dependency's summary; got {grounding:?}"
+        );
+
+        // Guard: widening the grounding must not widen what a submit demands.
+        assert!(
+            ctx.children.is_empty(),
+            "an imports dep is never a containment child"
+        );
+        let (gate_ids, gate_summaries, _) = gate_inputs(&ctx.children);
+        assert!(gate_ids.is_empty() && gate_summaries.is_empty());
     }
 
     #[tokio::test]

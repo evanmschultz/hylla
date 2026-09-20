@@ -181,12 +181,10 @@ pub struct FusionCtx {
     pub branch: String,
     /// Pinned snapshot — lagom policy bound.
     pub snapshot: i64,
-    /// Pinned artifact id (G14-D). EXPLICIT + optional (AC2): a fusion panel run
-    /// outside a workflow may have none — `spawn_agent` then hands `None` rather
-    /// than inventing one. `Some` ⇒ each sub-agent gets the full [`SpawnAuthority`]
-    /// (this ctx's `workflow_id` + `artifact_id`); the `workflow_id` field stays
-    /// mandatory because events always need it even when no artifact is pinned.
-    pub artifact_id: Option<String>,
+    /// Pinned artifact id (G14-D). With `workflow_id` it is the [`SpawnAuthority`]
+    /// every sub-agent inherits, so a fusion panel that pins no artifact cannot be
+    /// expressed rather than inventing one at spawn time.
+    pub artifact_id: String,
 }
 
 /// Fusion failures — typed, branched never string-matched (HYLLA.md §8).
@@ -333,12 +331,10 @@ pub(crate) async fn spawn_agent<S: AgentSpawner>(
     inputs: Value,
     cancel: &CancelToken,
 ) -> Result<Value, FusionError> {
-    // Authority is present ONLY when the ctx pins an artifact — never invented
-    // (AC2): no artifact ⇒ `None`, and workflow_id alone is not an authority.
-    let authority = ctx.artifact_id.clone().map(|artifact_id| SpawnAuthority {
+    let authority = SpawnAuthority {
         workflow_id: ctx.workflow_id.clone(),
-        artifact_id,
-    });
+        artifact_id: ctx.artifact_id.clone(),
+    };
     let req = AgentSpawnRequest {
         run_id: ctx.run_id.clone(),
         step_key: format!("{}/{}", ctx.step_key, sub),
@@ -438,7 +434,7 @@ pub(crate) mod testutil {
             step_key: "fuse".into(),
             branch: "main".into(),
             snapshot: 7,
-            artifact_id: Some("github.com/acme/fused".into()),
+            artifact_id: "github.com/acme/fused".into(),
         }
     }
 
@@ -506,11 +502,9 @@ mod tests {
     }
 
     /// AC1/AC2: `spawn_agent` folds the ctx's workflow+artifact into each
-    /// sub-agent's [`SpawnAuthority`] when the ctx pins an artifact, and hands
-    /// `None` (never invented) when it does not.
+    /// sub-agent's [`SpawnAuthority`] — never invented, never partial.
     #[tokio::test]
     async fn spawn_agent_carries_ctx_authority() {
-        // Artifact pinned ⇒ full authority.
         let spawner = ScriptedSpawner::new(|_, _| Ok(json!({ "ok": true })));
         spawn_agent(
             &spawner,
@@ -525,20 +519,11 @@ mod tests {
         let req = spawner.requests().pop().expect("one request");
         assert_eq!(
             req.authority,
-            Some(SpawnAuthority {
+            SpawnAuthority {
                 workflow_id: "wf-fuse".into(),
                 artifact_id: "github.com/acme/fused".into(),
-            })
+            }
         );
-
-        // No artifact ⇒ None (workflow_id alone is not an authority).
-        let spawner = ScriptedSpawner::new(|_, _| Ok(json!({ "ok": true })));
-        let mut c = ctx();
-        c.artifact_id = None;
-        spawn_agent(&spawner, &c, "judge", "j", json!({}), &CancelToken::new())
-            .await
-            .expect("spawn");
-        assert_eq!(spawner.requests().pop().expect("one").authority, None);
     }
 
     /// AUDrange converter golden (pure): `audit_fraction` = `pct/100.0`; a percent

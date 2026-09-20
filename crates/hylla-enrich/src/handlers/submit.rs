@@ -223,6 +223,11 @@ async fn submit_one<S: EnrichmentSubmitStore>(
             node,
             target_eligibility,
             children,
+            // The write gate's acceptance is containment-completeness only.
+            // Carrying dependency grounding here would put `imports` targets
+            // into the CAS child-anchor set and make a submit fail on an
+            // unrelated dependency's concurrent edit.
+            dependencies: Vec::new(),
         },
         item,
     )
