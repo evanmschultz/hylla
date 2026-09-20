@@ -457,3 +457,88 @@ async fn polluted_meta_latest_version_is_typed_reject() {
         .expect_err("second re-ingest is the SAME typed reject, not a silent rewrite");
     assert!(matches!(err2, IngestError::NonCommittedMeta { .. }));
 }
+
+/// An open edit session SURVIVES a re-ingest of its own artifact. The product
+/// goal is that agents edit through GDD tools rather than their built-in file
+/// tools, which holds only while a session is durable against ordinary
+/// re-ingest; a sweep that deletes a live session's rows is silent data loss.
+///
+/// On-disk store, because durability is the subject: the surviving rows are
+/// read back through a SEPARATE connection to the same file, so the assertion
+/// rests on committed bytes rather than one handle's view.
+#[tokio::test]
+async fn reingest_refuses_and_the_open_edit_session_survives_on_disk() {
+    let db_dir = TempDir::new().expect("tempdir");
+    let db_path = db_dir.path().join("hylla.db");
+    let storage = LibsqlStorage::open_local(&db_path).await.expect("open");
+    storage
+        .configure_embedding_dim(testing::dimension())
+        .expect("configure embedding dimension before schema");
+    storage.ensure_schema().await.expect("ensure_schema");
+
+    let (blobs, _blob_dir) = blob_store();
+    let pipeline = embedding_pipeline(storage.clone(), blobs);
+    let repo = fixture_repo();
+    let root = utf8_root(&repo);
+    let artifact = ArtifactRef::new("github.com/me/live-session", "main").unwrap();
+
+    pipeline
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+        .await
+        .expect("seed committed band 1");
+
+    // The edit session: one open working row over the committed band.
+    let edited = make_located_node(
+        &artifact,
+        "live-edit",
+        Snapshot::working(1, 1).unwrap().value(),
+        "bbbbbbbbbbbbbbbb",
+    );
+    Storage::advance_working_set(
+        &storage,
+        vec![WorkingSetOp::Open(WorkingOpen { node: edited })],
+    )
+    .await
+    .expect("open an edit session");
+
+    let before = Storage::working_band_state(&storage, &artifact)
+        .await
+        .expect("read band state")
+        .expect("the session exists before the re-ingest");
+    assert_eq!(before.row_count, 1, "one open working row: {before:?}");
+
+    // The re-ingest a user runs without realising the session is open.
+    let err = pipeline
+        .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+        .await
+        .expect_err("ingest must REFUSE while an edit session is open");
+    assert!(
+        matches!(err, IngestError::EditSessionOpen { .. }),
+        "expected EditSessionOpen, got {err:?}"
+    );
+
+    // Read the rows back from a fresh connection to the same file: the session
+    // is still on disk, unswept.
+    drop(storage);
+    let reopened = LibsqlStorage::open_local(&db_path)
+        .await
+        .expect("reopen the same file");
+    let after = Storage::working_band_state(&reopened, &artifact)
+        .await
+        .expect("read band state after the refusal")
+        .expect("the session SURVIVED the re-ingest");
+    assert_eq!(
+        after, before,
+        "the refused ingest must leave the edit session byte-identical"
+    );
+
+    // Zero mutation: the refusal did not advance the head either.
+    let meta = Storage::get_artifact(&reopened, &artifact)
+        .await
+        .expect("meta present");
+    assert_eq!(
+        meta.latest_version,
+        Snapshot::committed(1).unwrap(),
+        "a refused ingest advances nothing"
+    );
+}

@@ -690,10 +690,25 @@ pub(crate) enum GddToolError {
     /// locator anchored against.
     #[error("region_hash conflict for {path:?}: {reason}")]
     RegionConflict { path: String, reason: String },
-    /// Any other `Coordinator`/`Session` failure (format/lint/parse/WAL/IO)
-    /// the shared edit-session surfaced.
+    /// Any other `Coordinator`/`Session` failure (format/lint/parse/IO, and a
+    /// WAL failure outside the post-write clear) the shared edit-session
+    /// surfaced. Every failure reaching here left the file's bytes untouched.
     #[error("gdd session error: {0}")]
     Session(String),
+    /// The edit LANDED on disk and bage then failed clearing its WAL intent,
+    /// so the surviving intent will REVERT those bytes at the next recovery.
+    /// Carries its own tag because the recovery is the opposite of a reject's:
+    /// the caller owns a durable mutation to reconcile, not a retry.
+    #[error(
+        "edit landed on {path:?} but its WAL intent could not be cleared \
+         (recovery will revert it): {reason}"
+    )]
+    PostEditWalDangling {
+        /// The file whose new bytes landed.
+        path: String,
+        /// The WAL failure that left the intent behind.
+        reason: String,
+    },
     /// Folding the landed `EditResult` back into the node's locator failed.
     #[error(transparent)]
     Reingest(#[from] ReingestError),
@@ -1114,26 +1129,42 @@ impl From<CoordinatorError> for GddToolError {
             CoordinatorError::Drift { path } => GddToolError::Drift { path },
             CoordinatorError::Exists { path } => GddToolError::Exists { path },
             CoordinatorError::NotFound { path } => GddToolError::NotFound { path },
+            ref e @ CoordinatorError::PostCommitWalClear { ref path, .. } => {
+                GddToolError::PostEditWalDangling {
+                    path: path.clone(),
+                    reason: e.to_string(),
+                }
+            }
             other => GddToolError::Session(other.to_string()),
         }
     }
 }
 
 /// F3 (sol r2): TRUE iff a bage `apply_edit` outcome represents a DURABLE on-disk
-/// mutation — either it SUCCEEDED (`Ok`: bytes written + read-back verified) or it
-/// failed AFTER the commit already wrote the file
-/// ([`CoordinatorError::PostEditRead`]/[`CoordinatorError::PostEditDrift`] both
-/// read-back/verify the POST-write bytes). A prepare/commit reject (region
-/// conflict, drift, WAL fault) rolls the plan back with NO disk change → FALSE. The
-/// reserve-settle consults this to RETAIN the trusted-root pin on ANY post-mutation
-/// edit failure (never release a root the artifact demonstrably wrote under to a
-/// rival), where the generic `Session`-wrapped error type alone cannot tell a
-/// pre-write reject from a post-write fault.
+/// mutation — it SUCCEEDED (`Ok`: bytes written + read-back verified), or it failed
+/// AFTER the commit already wrote the file: the two read-back variants observe the
+/// POST-write bytes, and [`CoordinatorError::PostCommitWalClear`] is the commit's
+/// own WAL clear failing past the write. Every remaining reject is caught before
+/// that file's bytes land → FALSE. The reserve-settle consults this to RETAIN the
+/// trusted-root pin on ANY post-mutation edit failure (never release a root the
+/// artifact demonstrably wrote under to a rival).
+///
+/// Matched EXHAUSTIVELY with no wildcard: a new `CoordinatorError` variant must
+/// fail to COMPILE here rather than default into the arm that tells the settle
+/// nothing was written.
 fn applied_landed_disk(applied: &Result<AppliedEdit, CoordinatorError>) -> bool {
-    matches!(
-        applied,
-        Ok(_) | Err(CoordinatorError::PostEditRead { .. } | CoordinatorError::PostEditDrift { .. })
-    )
+    let Err(err) = applied else { return true };
+    match err {
+        CoordinatorError::PostEditRead { .. }
+        | CoordinatorError::PostEditDrift { .. }
+        | CoordinatorError::PostCommitWalClear { .. } => true,
+        CoordinatorError::Resolve(_)
+        | CoordinatorError::RegionConflict { .. }
+        | CoordinatorError::Drift { .. }
+        | CoordinatorError::Exists { .. }
+        | CoordinatorError::NotFound { .. }
+        | CoordinatorError::Session(_) => false,
+    }
 }
 
 impl From<GddToolError> for rmcp::ErrorData {
@@ -1237,6 +1268,19 @@ impl From<GddToolError> for rmcp::ErrorData {
             // bare `internal_error`. Stays `internal_error` (a genuine server-side
             // fault, not caller-fault `invalid_params`), but now with a recovery
             // payload. The Display string still names the hash for logs.
+            // The file write LANDED and its WAL intent survived: machine-driven
+            // recovery has to reconcile durable bytes that the next `recover` will
+            // revert, so the wire error carries a stable tag and the path rather
+            // than making a client string-parse it off a generic session error.
+            ref e @ GddToolError::PostEditWalDangling { ref path, .. } => {
+                rmcp::ErrorData::internal_error(
+                    e.to_string(),
+                    Some(serde_json::json!({
+                        "hylla_error": "post_edit_wal_dangling",
+                        "path": path,
+                    })),
+                )
+            }
             ref e @ GddToolError::PromoteAfterCommit { ref commit, .. } => {
                 rmcp::ErrorData::internal_error(
                     e.to_string(),
@@ -2469,11 +2513,11 @@ impl HyllaServer {
         // WAL-backed session lives on `HyllaServer`.
         //
         // F3 (sol r2): drive it OUT of the settle body so the settle learns whether
-        // bytes LANDED. `apply_edit`'s post-write variants
-        // (`PostEditRead`/`PostEditDrift`) mean the file was ALREADY rewritten — a
-        // subsequent re-ingest failure must RETAIN the trusted-root pin (never
-        // release it to a rival); a prepare/commit reject rolls back with NO disk
-        // change (`applied_landed_disk` = false → released).
+        // bytes LANDED. `apply_edit`'s post-write variants (`PostEditRead`,
+        // `PostEditDrift`, `PostCommitWalClear`) mean the file was ALREADY
+        // rewritten — a subsequent re-ingest failure must RETAIN the trusted-root
+        // pin (never release it to a rival); every earlier reject leaves the bytes
+        // untouched (`applied_landed_disk` = false → released).
         let applied = self.gdd().apply_edit(&resolver, &node_id, new_text);
         let mutated = applied_landed_disk(&applied);
         // DL-86: disk bytes landed → an abort now PROMOTES the pin, never releases.
@@ -12719,6 +12763,31 @@ mod tests {
         let payload = data.data.expect("structured recovery payload");
         assert_eq!(payload["hylla_error"], "promote_after_commit");
         assert_eq!(payload["commit"], "deadbeefcafe");
+    }
+
+    /// A landed-then-dangling edit and a clean session reject need OPPOSITE
+    /// recovery — reconcile durable bytes a recovery will revert, versus retry —
+    /// so a caller must be able to tell them apart off the wire payload alone,
+    /// never by string-parsing a shared generic error.
+    #[test]
+    fn a_dangling_wal_intent_is_distinguishable_from_a_clean_session_reject() {
+        let landed = rmcp::ErrorData::from(GddToolError::PostEditWalDangling {
+            path: "/repo/main.go".into(),
+            reason: "wal: remove: Permission denied".into(),
+        });
+        let payload = landed.data.expect("structured recovery payload");
+        assert_eq!(payload["hylla_error"], "post_edit_wal_dangling");
+        assert_eq!(payload["path"], "/repo/main.go");
+
+        let clean = rmcp::ErrorData::from(GddToolError::Session("lint rejected".into()));
+        assert!(
+            clean
+                .data
+                .as_ref()
+                .and_then(|d| d.get("hylla_error"))
+                .is_none_or(|tag| tag != "post_edit_wal_dangling"),
+            "a reject that touched no bytes must not wear the landed tag"
+        );
     }
 
     /// F4 (sol BLOCKER): a trust decision REVOKED in the gate->write window must be
