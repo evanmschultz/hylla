@@ -722,6 +722,11 @@ pub fn run() {
     let remote_desktop = desktop.clone();
 
     let builder = tauri::Builder::default();
+    // Serves W3C WebDriver over HTTP against the real WKWebView, which is the
+    // only way a test reaches this app's real `invoke()` path on macOS. Behind
+    // an off-by-default feature so it cannot reach a shipped binary.
+    #[cfg(feature = "wdio")]
+    let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
     #[cfg(target_os = "linux")]
     let builder = builder.plugin(tauri_plugin_clipboard_manager::init());
     builder

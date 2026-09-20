@@ -1,0 +1,84 @@
+# The real-app tier
+
+Drives the **actual desktop app** — real window, real WKWebView, real `invoke()`.
+
+Playwright cannot reach this. Playwright talks to the devserver over HTTP, and
+`src/lib/hylla/client.ts` sends Tauri and HTTP down **different branches**. The
+Tauri branch had no test at all. `tauri::test`'s mock runtime has no webview, so
+it cannot cover it either.
+
+The test lives at `app/src-tauri/tests/real_app_ipc.rs`.
+
+## What it covers that Playwright cannot
+
+- The real `invoke()` IPC path, end to end.
+- The real WKWebView, not Chromium.
+- Real data-dir resolution and real app startup.
+- Screenshots of the real window, taken through the driver.
+
+It **adds to** Playwright. It does not replace it. Playwright stays the right
+tool for what renders in a browser context.
+
+## How it works
+
+macOS ships no WKWebView WebDriver, so the driver runs **inside the app**:
+`tauri-plugin-wdio-webdriver` serves W3C WebDriver on `TAURI_WEBDRIVER_PORT`.
+It is behind the `wdio` Cargo feature, off by default, so it cannot reach a
+shipped binary.
+
+The test spawns the app, waits for `/status`, opens a session, asks the page to
+`invoke("hylla_graph_stats")`, and asserts the node count is above a floor an
+empty corpus cannot reach.
+
+## Run it
+
+Three things are needed first.
+
+**1. A corpus copy.** Never point the app at a corpus you care about.
+
+```
+mkdir -p /path/to/scratch/data
+cp ~/your/corpus.db /path/to/scratch/data/hylla.db
+```
+
+**2. The frontend, built.** Without it the app opens a blank window.
+
+```
+cd app && pnpm build
+```
+
+**3. The app binary, with the feature and with `tauri/custom-protocol`.**
+Without `custom-protocol` Tauri builds in dev mode and the app points at the
+Vite dev server instead of its own assets.
+
+```
+cargo build --manifest-path app/src-tauri/Cargo.toml \
+  --features wdio,tauri/custom-protocol \
+  --target-dir /path/to/target-wdio
+```
+
+**Use a target dir of its own.** `cargo nextest run` rebuilds the binary
+*without* the feature and overwrites it in a shared target dir.
+
+Then:
+
+```
+HYLLA_REALAPP_BIN=/path/to/target-wdio/debug/terax \
+HYLLA_REALAPP_DATA_DIR=/path/to/scratch/data \
+HYLLA_REALAPP_SHOT=/path/to/scratch/real-app.png \
+cargo nextest run --manifest-path app/src-tauri/Cargo.toml \
+  -E 'test(real_app_ipc)' --no-capture
+```
+
+`pnpm -C app test:real-app` does steps 2-4 for you once
+`HYLLA_REALAPP_DATA_DIR` is set.
+
+Without `HYLLA_REALAPP_BIN` and `HYLLA_REALAPP_DATA_DIR` the test prints a named
+SKIP. It opens a window, so it is opt-in.
+
+`HYLLA_REALAPP_SHOT` is optional. Read the screenshot it writes — a green run is
+not acceptance for a surface.
+
+## Not in CI
+
+It needs a windowing session and a real corpus, so nothing gates on it yet.
