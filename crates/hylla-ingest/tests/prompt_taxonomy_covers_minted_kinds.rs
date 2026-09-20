@@ -265,7 +265,13 @@ fn every_declared_summarized_kind_reaches_a_registered_prompt() {
                 continue;
             }
             graded += 1;
-            let raw = format!("code.{kind}");
+            // The file holder is declared under its own minted kind; every
+            // other declared kind is a grammar kind the builder prefixes.
+            let raw = if kind == hylla_model::node::SOURCE_FILE_KIND {
+                kind.to_string()
+            } else {
+                format!("code.{kind}")
+            };
             if let Err(why) = grade_summarized(&raw, &cascade, &registry) {
                 gaps.push(format!(
                     "{lang}/{kind} ({class:?}) mints {raw} and is summarized, but {why}",

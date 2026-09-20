@@ -5,7 +5,6 @@
 branch::ingest_reads_declared_branch_objects_not_worktree | U6 | ingest refuses the checkout because a tracked file differs from declared branch `main`, so the branch's committed objects are never ingested; Q3 ruling pending
 content::file_bytes_reproduce_exactly_from_graph | U18b | 10 non-Rust fixture files rebuild short: a unit holding a tier-2 site (e.g. an early_return in typescript/geometry.ts) has a spanless `contains` child, so the leaf reading takes the site's bytes instead of the unit's
 content::content_stored_once | U18b | file nodes, blocks with children and tier-2 sites repeat bytes their pieces already hold (5829 bytes stored for a 2468-byte artifact)
-embedding::container_has_summary_vector_only | U17b | the file container now holds its summary vector, and a content vector beside it: `file.Source` is not a parser kind, so no unit-rule declaration classes it and structural eligibility embeds its bytes
 gdd::ni_gdd_root_relative | U4g (Q8) | the GDD edit result path and every node id/locator after the edit carry the absolute checkout root
 gdd::gdd_edit_to_callee_marks_callers_stale | U14g | the GDD edit of `area_sum` is refused before the stale-marking is reached: the trust check canonicalizes the root-relative path against the wrong directory
 levels::caller_level_exceeds_callee_level | U8p | `pyright-langserver` reports no outgoing calls, so caller `report` and callee `square_area` have no dependency edge between them and both level 0
