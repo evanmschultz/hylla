@@ -21,7 +21,8 @@ use hylla_model::{
 };
 use hylla_storage::traits::InitializeContentExpected;
 use hylla_storage::{
-    CasExpectation, CasIntent, EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, VeracityAnchor,
+    CasExpectation, CasIntent, ConceptRefineWrite, EmbeddingFacet, EmbeddingOutcome,
+    EmbeddingWrite, VeracityAnchor,
 };
 use libsql::{Transaction, TransactionBehavior};
 
@@ -274,6 +275,227 @@ impl LibsqlStorage {
             .await?;
         self.apply_cas_with_summary_vector(cs, expect, Some(write))
             .await
+    }
+
+    /// A whole [`ConceptRefineWrite`] — the corpus concept/alias mutation plus
+    /// every artifact scope whose `expresses` membership moves — in ONE
+    /// transaction.
+    ///
+    /// [`apply_cas`](Self::apply_cas) cannot express this: it writes ONE
+    /// [`ChangeSet`], hence ONE scope, and `ConceptMutation`'s `mint` widens
+    /// that by exactly one corpus NODE. A merge closes membership in every
+    /// artifact that expressed the source sense, so lowering it as N `apply_cas`
+    /// calls can strand k artifacts repointed with the concept still canonical.
+    ///
+    /// Gate order differs from `apply_cas` in exactly one place, and it is why
+    /// the two cannot share a body: the retirement zero-member predicate runs
+    /// AFTER the membership writes. Those closes are what empty the concept, and
+    /// they are inside this transaction, so checking first would refuse every
+    /// merge that has any member at all.
+    ///
+    /// # Errors
+    /// - [`LibsqlError::CasDrift`] with [`CasDriftCause::MalformedIntent`] for a
+    ///   corpus batch that is not corpus-scoped, a membership batch that is not
+    ///   artifact-scoped, two membership batches naming ONE artifact scope, an
+    ///   empty write, or any batch failing the concept-mutation vocabulary.
+    /// - [`LibsqlError::CasDrift`] with [`CasDriftCause::AnchorDrift`] for a
+    ///   drifted anchor, a drifted alias inventory, or a retiring concept that
+    ///   still has live `expresses` membership once the batches have landed.
+    /// - Every error [`LibsqlStorage::apply`] can raise, plus
+    ///   [`LibsqlError::WriteContention`].
+    pub async fn apply_concept_refine(
+        &self,
+        write: ConceptRefineWrite,
+    ) -> Result<ApplyReport, LibsqlError> {
+        let malformed = |id: &NodeId, detail: String| LibsqlError::CasDrift {
+            id: id.clone(),
+            cause: CasDriftCause::MalformedIntent,
+            detail,
+        };
+        if !write.anchors.contains_key(&write.gated) {
+            return Err(malformed(
+                &write.gated,
+                "ConceptRefineWrite anchors map omits the gated node_id".to_string(),
+            ));
+        }
+        if let Some(corpus) = &write.corpus
+            && corpus.scope != Scope::Corpus
+        {
+            return Err(malformed(
+                &write.gated,
+                "ConceptRefineWrite corpus batch is not corpus-scoped".to_string(),
+            ));
+        }
+        let mut seen_scopes = BTreeSet::<(String, String)>::new();
+        for batch in &write.memberships {
+            let Scope::Artifact(artifact) = &batch.scope else {
+                return Err(malformed(
+                    &write.gated,
+                    "ConceptRefineWrite membership batch is not artifact-scoped".to_string(),
+                ));
+            };
+            // One scope, one batch: a second batch at the same scope would write
+            // twice at one scope in an order nothing defines, and the later write
+            // would close the earlier one's rows.
+            if !seen_scopes.insert((
+                artifact.artifact_id.to_string(),
+                artifact.branch.to_string(),
+            )) {
+                return Err(malformed(
+                    &write.gated,
+                    format!(
+                        "ConceptRefineWrite names artifact scope {}@{} twice",
+                        artifact.artifact_id, artifact.branch
+                    ),
+                ));
+            }
+        }
+        if write.corpus.is_none() && write.memberships.is_empty() {
+            return Err(malformed(
+                &write.gated,
+                "ConceptRefineWrite carries no batches".to_string(),
+            ));
+        }
+
+        let mut versioned = Vec::new();
+        let no_retirements = BTreeSet::new();
+        for batch in write.corpus.iter().chain(&write.memberships) {
+            let batch_version = validate_batch(batch)?;
+            if let Some((id, detail)) = find_duplicate_identity(batch) {
+                return Err(LibsqlError::CasDrift {
+                    id,
+                    cause: CasDriftCause::MalformedIntent,
+                    detail,
+                });
+            }
+            // Retirement is a CORPUS mutation and the vocabulary guard refuses
+            // it on an artifact batch. In a multi-scope lowering the retirement
+            // rows are in the corpus batch, so the artifact batches are checked
+            // as what they are — edge-only membership — while their `anchors`
+            // still bound which senses they may point at.
+            let batch_retirements = match batch.scope {
+                Scope::Corpus => &write.retirements,
+                Scope::Artifact(_) => &no_retirements,
+            };
+            validate_concept_mutation_batch(
+                batch,
+                &write.gated,
+                &write.anchors,
+                batch_retirements,
+                None,
+            )?;
+            versioned.push(batch_version);
+        }
+
+        let _write_guard = self.lock_write().await;
+        crate::contention::with_lock_retry(self.write_contention().as_ref(), || {
+            self.apply_concept_refine_attempt(&write, &versioned)
+        })
+        .await
+    }
+
+    /// One fresh-transaction attempt of
+    /// [`apply_concept_refine`](Self::apply_concept_refine).
+    ///
+    /// Starts from the PRISTINE caller batches for the same reason
+    /// [`apply_cas_attempt`](Self::apply_cas_attempt) does: the graft rewrites
+    /// corpus rows from live state, and a batch shared across attempts would
+    /// carry attempt N's grafted values into attempt N+1.
+    async fn apply_concept_refine_attempt(
+        &self,
+        write: &ConceptRefineWrite,
+        versioned: &[Option<Snapshot>],
+    ) -> Result<ApplyReport, LibsqlError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+
+        for batch in &write.memberships {
+            if let Scope::Artifact(artifact) = &batch.scope {
+                reject_applied_checkpoint(&tx, artifact, "apply_concept_refine").await?;
+            }
+        }
+
+        // The graft and the anchor gate both speak `CasExpectation`; this states
+        // the same intent the single-scope path states, so neither behaves
+        // differently here than it does under `apply_cas`.
+        let expect = CasExpectation {
+            node_id: write.gated.clone(),
+            expected_version_start: write
+                .anchors
+                .get(&write.gated)
+                .expect("gated id was validated as an anchor key")
+                .expected_version_start,
+            intent: CasIntent::ConceptMutation {
+                anchors: write.anchors.clone(),
+                retirements: write.retirements.clone(),
+                mint: None,
+            },
+        };
+
+        let empty_nodes: &[Node] = &[];
+        let empty_edges: &[Edge] = &[];
+        gate_concept_anchors(
+            &tx,
+            &write.anchors,
+            &write.retirements,
+            None,
+            write.corpus.as_ref().map_or(empty_nodes, |cs| &cs.nodes),
+            write.corpus.as_ref().map_or(empty_edges, |cs| &cs.edges),
+        )
+        .await?;
+
+        let mut report = ApplyReport::default();
+        let mut versions = versioned.iter();
+        let mut swept_corpus = false;
+
+        if let Some(corpus) = &write.corpus {
+            let batch_version = *versions.next().expect("one version per batch");
+            let mut attempt = corpus.clone();
+            graft_open_carryforward(&tx, "corpus", "", "", &mut attempt.nodes, &expect).await?;
+            let outcome = write_batch(&tx, &attempt, "corpus", "", "", batch_version, true).await?;
+            report.nodes_written += attempt.nodes.len() as u64;
+            report.edges_written += attempt.edges.len() as u64;
+            report.windows_closed += outcome.windows_closed;
+            swept_corpus = !outcome.committed_node_closes.is_empty();
+        }
+
+        for batch in &write.memberships {
+            let batch_version = *versions.next().expect("one version per batch");
+            let (scope_kind, artifact_id, branch) = scope_columns(&batch.scope);
+            let outcome = write_batch(
+                &tx,
+                batch,
+                scope_kind,
+                artifact_id,
+                branch,
+                batch_version,
+                true,
+            )
+            .await?;
+            report.edges_written += batch.edges.len() as u64;
+            report.windows_closed += outcome.windows_closed;
+            // Membership batches are edge-only (the vocabulary guard rejects a
+            // node), so they close no node window and orphan no embedding.
+        }
+
+        // AFTER the writes, never before: the closes that empty a retiring
+        // concept are the membership batches above, and they are in THIS
+        // transaction. Reading the predicate first would refuse every merge that
+        // had any member at all.
+        gate_retirements_have_no_members(&tx, &write.retirements).await?;
+
+        if swept_corpus {
+            crate::vector::sweep_orphan_embedding_windows(&tx, "corpus", "", "").await?;
+        }
+        for batch in &write.memberships {
+            if let Scope::Artifact(artifact) = &batch.scope {
+                bump_mutation_epoch(&tx, artifact).await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(report)
     }
 
     async fn apply_cas_with_summary_vector(
@@ -2899,79 +3121,20 @@ async fn cas_gate(
             retirements,
             mint,
         } => {
-            // A mint under `Missing` has no live corpus row to anchor — this
-            // transaction is what creates it — so the create-or-heal gate stands
-            // in for the liveness check on exactly that id.
-            let minted_missing = mint.as_deref().and_then(|mint| {
-                (mint.expected == InitializeContentExpected::Missing).then_some(&mint.node.core.id)
-            });
-            if let Some(mint) = mint.as_deref() {
-                let anchor = anchors
-                    .get(&mint.node.core.id)
-                    .expect("mint id was validated as an anchor key");
-                gate_initialize_content(
-                    tx,
-                    "corpus",
-                    "",
-                    "",
-                    &mint.node.core.id,
-                    mint.expected,
-                    anchor.expected_version_start,
-                    &[],
-                )
-                .await?;
-            }
-            for (id, anchor) in anchors {
-                if minted_missing == Some(id) {
-                    continue;
-                }
-                let row = open_cas_row(tx, "corpus", "", "", id).await?;
-                if row.kind != "concept.Concept" {
-                    return Err(LibsqlError::CasDrift {
-                        id: id.clone(),
-                        cause: CasDriftCause::AnchorDrift,
-                        detail: format!(
-                            "exact concept target has live kind {}, expected concept.Concept",
-                            row.kind
-                        ),
-                    });
-                }
-                if row.version_start != anchor.expected_version_start.value() {
-                    return Err(LibsqlError::CasDrift {
-                        id: id.clone(),
-                        cause: CasDriftCause::AnchorDrift,
-                        detail: format!(
-                            "concept version_start expected {} but open row is {}",
-                            anchor.expected_version_start.value(),
-                            row.version_start
-                        ),
-                    });
-                }
-                let actual_aliases = live_alias_inventory(tx, id).await?;
-                if actual_aliases != anchor.expected_aliases {
-                    return Err(LibsqlError::CasDrift {
-                        id: id.clone(),
-                        cause: CasDriftCause::AnchorDrift,
-                        detail: format!(
-                            "live alias inventory drifted: expected {:?}, actual {:?}",
-                            anchor.expected_aliases, actual_aliases
-                        ),
-                    });
-                }
-            }
-            validate_alias_transitions(tx, anchors, retirements, batch_nodes, batch_edges).await?;
-            for id in retirements {
-                if let Some(member) = first_live_expresses_member(tx, id).await? {
-                    return Err(LibsqlError::CasDrift {
-                        id: id.clone(),
-                        cause: CasDriftCause::AnchorDrift,
-                        detail: format!(
-                            "cannot retire concept with live expresses membership from {member}"
-                        ),
-                    });
-                }
-            }
-            Ok(())
+            gate_concept_anchors(
+                tx,
+                anchors,
+                retirements,
+                mint.as_deref(),
+                batch_nodes,
+                batch_edges,
+            )
+            .await?;
+            // Nothing in an `apply_cas` batch can empty a retiring concept: its
+            // artifact membership lives in another scope this single-scope batch
+            // cannot reach. `apply_concept_refine` is exactly the caller that
+            // can, and it runs this predicate AFTER its own membership closes.
+            gate_retirements_have_no_members(tx, retirements).await
         }
         CasIntent::EnrichmentSubmit {
             expected_content_fingerprint,
@@ -3154,6 +3317,105 @@ async fn live_alias_inventory(
 struct LiveAliasProjection {
     to: NodeId,
     version_start: Snapshot,
+}
+
+/// The in-transaction anchor half of the concept substrate's gate: every
+/// anchored corpus concept is live, `concept.Concept`, at its expected
+/// `version_start`, with a set-equal live alias inventory, and every alias
+/// transition in the batch matches live projection state.
+///
+/// Split from the retirement predicate because the two run at DIFFERENT points
+/// for a multi-scope refine: anchors before any write, zero-member after the
+/// membership closes that make it true.
+async fn gate_concept_anchors(
+    tx: &Transaction,
+    anchors: &BTreeMap<NodeId, hylla_storage::traits::ConceptMutationAnchor>,
+    retirements: &BTreeSet<NodeId>,
+    mint: Option<&hylla_storage::traits::ConceptMint>,
+    batch_nodes: &[Node],
+    batch_edges: &[Edge],
+) -> Result<(), LibsqlError> {
+    // A mint under `Missing` has no live corpus row to anchor — this
+    // transaction is what creates it — so the create-or-heal gate stands
+    // in for the liveness check on exactly that id.
+    let minted_missing = mint.and_then(|mint| {
+        (mint.expected == InitializeContentExpected::Missing).then_some(&mint.node.core.id)
+    });
+    if let Some(mint) = mint {
+        let anchor = anchors
+            .get(&mint.node.core.id)
+            .expect("mint id was validated as an anchor key");
+        gate_initialize_content(
+            tx,
+            "corpus",
+            "",
+            "",
+            &mint.node.core.id,
+            mint.expected,
+            anchor.expected_version_start,
+            &[],
+        )
+        .await?;
+    }
+    for (id, anchor) in anchors {
+        if minted_missing == Some(id) {
+            continue;
+        }
+        let row = open_cas_row(tx, "corpus", "", "", id).await?;
+        if row.kind != "concept.Concept" {
+            return Err(LibsqlError::CasDrift {
+                id: id.clone(),
+                cause: CasDriftCause::AnchorDrift,
+                detail: format!(
+                    "exact concept target has live kind {}, expected concept.Concept",
+                    row.kind
+                ),
+            });
+        }
+        if row.version_start != anchor.expected_version_start.value() {
+            return Err(LibsqlError::CasDrift {
+                id: id.clone(),
+                cause: CasDriftCause::AnchorDrift,
+                detail: format!(
+                    "concept version_start expected {} but open row is {}",
+                    anchor.expected_version_start.value(),
+                    row.version_start
+                ),
+            });
+        }
+        let actual_aliases = live_alias_inventory(tx, id).await?;
+        if actual_aliases != anchor.expected_aliases {
+            return Err(LibsqlError::CasDrift {
+                id: id.clone(),
+                cause: CasDriftCause::AnchorDrift,
+                detail: format!(
+                    "live alias inventory drifted: expected {:?}, actual {:?}",
+                    anchor.expected_aliases, actual_aliases
+                ),
+            });
+        }
+    }
+    validate_alias_transitions(tx, anchors, retirements, batch_nodes, batch_edges).await
+}
+
+/// Proves every retiring concept has ZERO live `expresses` membership across ALL
+/// artifact scopes, read inside the caller's write-locked transaction.
+async fn gate_retirements_have_no_members(
+    tx: &Transaction,
+    retirements: &BTreeSet<NodeId>,
+) -> Result<(), LibsqlError> {
+    for id in retirements {
+        if let Some(member) = first_live_expresses_member(tx, id).await? {
+            return Err(LibsqlError::CasDrift {
+                id: id.clone(),
+                cause: CasDriftCause::AnchorDrift,
+                detail: format!(
+                    "cannot retire concept with live expresses membership from {member}"
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Validates each corpus alias mutation against its exact live node/projection

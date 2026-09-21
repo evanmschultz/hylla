@@ -761,6 +761,15 @@ pub enum StorageError {
     #[error("atomic summary submit with its embedding is not supported by this storage adapter")]
     EnrichmentSubmitUnsupported,
 
+    /// [`crate::traits::Storage::apply_concept_refine`]'s DEFAULT reject: a
+    /// refine lowering spans the corpus scope and N artifact scopes, and partial
+    /// per-scope lowering is FORBIDDEN — so an adapter that cannot land every
+    /// scope in ONE transaction refuses rather than landing some of them. The
+    /// embedded libsql adapter OVERRIDES the method and never returns this.
+    /// Mirrors the [`StorageError::EnrichmentSubmitUnsupported`] precedent.
+    #[error("atomic multi-scope concept refine is not supported by this storage adapter")]
+    ConceptRefineUnsupported,
+
     /// [`crate::traits::Storage::apply_cas`] under
     /// [`crate::CasIntent::VeracityWrite`] (or a plain [`crate::traits::Storage::apply`])
     /// was handed a batch minting a node/edge at a GDD *working-band* snapshot

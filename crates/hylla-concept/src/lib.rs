@@ -11,12 +11,14 @@
 //! upsert + edge-minting-with-provenance building blocks.
 
 pub mod candidate;
+pub mod lower;
 pub mod mint;
 pub mod refine;
 pub mod sense;
 pub mod slug;
 
 pub use candidate::{CandidateError, ConceptCandidate};
+pub use lower::{LiveRefineState, LowerError, lower};
 pub use mint::{
     HUMAN_CURATED_PROVENANCE, MintedEdges, REFINE_VERSION, concept_sense_alias_node,
     mint_or_resolve, resolve_sense_through_alias, sense_alias_of_edge,
