@@ -8,6 +8,7 @@ with "would be overwritten". This refuses that case up front instead.
 
     python3 -B land.py <lane> -m "type(scope): subject"
     python3 -B land.py <lane> --check      # report readiness, change nothing
+    python3 -B land.py <lane> --reap       # already-merged lane: delete it only
 
 REFUSES rather than guesses:
   · a lane with nothing to commit
@@ -85,12 +86,68 @@ def readiness(lane_name: str) -> tuple[list[str], set[str]]:
     return problems, lane_paths
 
 
+def reap(lane: Path, branch: str) -> int:
+    # The commit hook regenerates graphify-out inside the lane and it is
+    # gitignored, so `worktree remove` DEREGISTERS the lane and THEN fails with
+    # "Directory not empty" — leaving a folder that git no longer knows about
+    # and that the next `worktree add` on the same name refuses.
+    generated = lane / "graphify-out"
+    if generated.is_dir():
+        shutil.rmtree(generated, ignore_errors=True)
+        print("ok clear generated output")
+
+    for step, cmd in (
+        ("reap worktree", ["git", "worktree", "remove", "--force", str(lane)]),
+        ("reap branch", ["git", "branch", "-d", branch]),
+    ):
+        done = run(cmd, REPO)
+        if done.returncode != 0:
+            err = done.stderr.strip() or done.stdout.strip()
+            # A lane already deregistered by a half-failed remove is the case
+            # this tool exists to clean up, not a reason to stop.
+            if step == "reap worktree" and "is not a working tree" in err:
+                print("ok reap worktree (already deregistered)")
+                continue
+            if step == "reap branch" and "not found" in err:
+                print("ok reap branch (already gone)")
+                continue
+            print(f"FAILED at {step}: {err}", file=sys.stderr)
+            return 1
+        print(f"ok {step}")
+
+    if lane.exists():
+        shutil.rmtree(lane, ignore_errors=True)
+        run(["git", "worktree", "prune"], REPO)
+        print("ok prune leftover")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("lane")
     ap.add_argument("-m", "--message")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--reap", action="store_true", help="delete an already-merged lane")
     args = ap.parse_args()
+
+    lane_dir = LANES / f"cas-wt-{args.lane}"
+    branch_name = f"cas/{args.lane}"
+
+    if args.reap:
+        refusals = []
+        if changed_paths(lane_dir):
+            refusals.append("lane holds uncommitted work; land it instead of reaping it")
+        exists = run(["git", "branch", "--list", branch_name], REPO).stdout.strip()
+        merged = run(["git", "branch", "--merged", "main", "--list", branch_name], REPO)
+        # A branch that is GONE was already reaped; what is left is the
+        # directory a half-failed remove stranded, which is exactly this case.
+        if exists and branch_name not in merged.stdout:
+            refusals.append(f"{branch_name} is not merged into main")
+        if refusals:
+            for r in refusals:
+                print(f"REFUSE: {r}", file=sys.stderr)
+            return 1
+        return reap(lane_dir, branch_name)
 
     problems, _ = readiness(args.lane)
     if args.check:
@@ -120,29 +177,8 @@ def main() -> int:
             return 1
         print(f"ok {step}")
 
-    # The commit hook regenerates graphify-out inside the lane and it is
-    # gitignored, so `worktree remove` DEREGISTERS the lane and THEN fails with
-    # "Directory not empty" — leaving a folder that git no longer knows about
-    # and that the next `worktree add` on the same name refuses.
-    generated = lane / "graphify-out"
-    if generated.is_dir():
-        shutil.rmtree(generated, ignore_errors=True)
-        print("ok clear generated output")
-
-    for step, cmd in (
-        ("reap worktree", ["git", "worktree", "remove", "--force", str(lane)]),
-        ("reap branch", ["git", "branch", "-d", branch]),
-    ):
-        done = run(cmd, REPO)
-        if done.returncode != 0:
-            print(f"FAILED at {step}: {done.stderr.strip() or done.stdout.strip()}", file=sys.stderr)
-            return 1
-        print(f"ok {step}")
-
-    if lane.exists():
-        shutil.rmtree(lane, ignore_errors=True)
-        run(["git", "worktree", "prune"], REPO)
-        print("ok prune leftover")
+    if rc := reap(lane, branch):
+        return rc
     print(run(["git", "log", "--oneline", "-1"], REPO).stdout.strip())
     return 0
 

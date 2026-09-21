@@ -2,12 +2,71 @@
 
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 TOOL = Path(__file__).with_name("land.py")
 sys.path.insert(0, str(TOOL.parent))
 
+import land  # noqa: E402
 from land import subject_problem  # noqa: E402
+
+
+def git(*args, cwd):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+
+
+def reap_guard_failures() -> list[str]:
+    """--reap must refuse an unmerged branch and a dirty lane.
+
+    Run against a real repository: the guard reads `git branch --merged` and
+    `git status`, so a stub of either would be testing the stub.
+    """
+    bad = []
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        repo, lanes = root / "main", root / "lanes"
+        repo.mkdir()
+        lanes.mkdir()
+        git("init", "-q", "-b", "main", cwd=repo)
+        git("config", "user.email", "t@t", cwd=repo)
+        git("config", "user.name", "t", cwd=repo)
+        (repo / "a.txt").write_text("one\n")
+        git("add", "-A", cwd=repo)
+        git("commit", "-q", "-m", "feat(x): one", cwd=repo)
+
+        lane = lanes / "cas-wt-probe"
+        git("worktree", "add", "-q", "-b", "cas/probe", str(lane), cwd=repo)
+        (lane / "b.txt").write_text("two\n")
+        git("add", "-A", cwd=lane)
+        git("commit", "-q", "-m", "feat(x): two", cwd=lane)
+
+        land.REPO, land.LANES = repo, lanes
+
+        def reap():
+            argv = sys.argv
+            sys.argv = ["land.py", "probe", "--reap"]
+            try:
+                return land.main()
+            finally:
+                sys.argv = argv
+
+        if reap() == 0:
+            bad.append("--reap accepted an UNMERGED branch")
+
+        git("merge", "--no-ff", "-q", "cas/probe", "-m", "merge: two", cwd=repo)
+        (lane / "c.txt").write_text("three\n")
+        if reap() == 0:
+            bad.append("--reap accepted a lane holding uncommitted work")
+
+        (lane / "c.txt").unlink()
+        # Positive control: with both conditions cleared it must actually reap,
+        # or the two refusals above prove nothing about the guard.
+        if reap() != 0:
+            bad.append("--reap refused a merged, clean lane")
+        elif lane.exists():
+            bad.append("--reap returned ok but left the lane directory")
+    return bad
 
 REFUSED = [
     ("Feat(x): capitalised type", "not a conventional type"),
@@ -46,6 +105,8 @@ def main() -> int:
     # apart.
     if '"--no-verify"' in TOOL.read_text() or "'--no-verify'" in TOOL.read_text():
         failures.append("land.py passes --no-verify as an argument")
+
+    failures.extend(reap_guard_failures())
 
     for line in failures:
         print(line)
