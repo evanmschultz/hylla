@@ -247,8 +247,7 @@ fn split_text(text: &str, limit: usize) -> Vec<String> {
             .or_else(|| {
                 window
                     .char_indices()
-                    .filter(|(_, c)| c.is_whitespace())
-                    .next_back()
+                    .rfind(|(_, c)| c.is_whitespace())
                     .map(|(at, c)| at + c.len_utf8())
             })
             .filter(|at| *at > 0)
