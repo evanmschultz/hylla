@@ -1,0 +1,15 @@
+# hylla-agent-skill — the agent-protocol skill BODY, over a tool slice and nothing else.
+#
+# LEAF BY NECESSITY, not by taste: `hylla-mcp` renders it from the static registry and
+# `hylla-runtime` renders it from a spawn's PROBED `tools/list`, and DL-286 forbids
+# `hylla-runtime` an `hylla-mcp` edge. One body, two callers, zero shared dependency.
+[package]
+name = "hylla-agent-skill"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
