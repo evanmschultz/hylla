@@ -67,10 +67,25 @@ def subject_problem(subject: str) -> str | None:
 # Anchored to a COMMENT, so this file naming the markers does not trip its own
 # guard and no path needs carving out of the scan — a carve-out could only make
 # the guard refuse less.
+#
+# RANGES over the INTENT rather than enumerating phrasings. The first cut listed
+# two exact strings and a third spelling walked straight past it ("SCRATCH PROBE
+# — delete this file"), which is the enumeration failure: a list of known
+# spellings refuses only what someone already thought of. Two shapes catch the
+# intent instead — a comment that asks for the file's removal, and a comment
+# that labels the file disposable — plus the falsifier-mutation marker, which is
+# a fixed convention rather than prose.
 SCRATCH_MARKER = re.compile(
-    r"^\s*(?://|#|/\*|\*)\s*.{0,24}?"
-    r"(TEMPORARY REVIEW PROBE|delete after reading|MUTANT-\d)",
-    re.MULTILINE,
+    r"^\s*(?://|#|/\*|\*)[^\n]{0,40}?(?:"
+    r"delet\w+\s+(?:this|the)\s+(?:file|probe)"
+    r"|delet\w+\s+(?:after|once|when)\b"
+    # SCRATCH/THROWAWAY/DISPOSABLE only. "temp" is ordinary production prose —
+    # `crash-safe (temp file → fsync → atomic rename)` tripped an earlier cut of
+    # this arm, and a guard that cries wolf on real code gets switched off.
+    r"|\b(?:SCRATCH|THROWAWAY|DISPOSABLE)\b[^\n]{0,20}\b(?:PROBE|FILE|SCRIPT|TEST|HARNESS)\b"
+    r"|MUTANT-\d"
+    r")",
+    re.MULTILINE | re.IGNORECASE,
 )
 
 

@@ -87,18 +87,32 @@ ALLOWED = [
 
 
 def scratch_guard_failures() -> list[str]:
-    """The two shapes that actually reached main, plus what must stay allowed."""
+    """Shapes that actually reached a lane, plus what must stay allowed."""
     bad = []
     caught = {
         "probe.rs": "//! TEMPORARY REVIEW PROBE — delete after reading.\nfn x() {}\n",
         "clamp.rs": "fn f() {\n    // MUTANT-5: quietly fit it to the cap\n    g()\n}\n",
         "note.py": "# delete after reading\nprint(1)\n",
+        # The spelling that walked past the first cut, verbatim from the lane
+        # that produced it. Every new spelling belongs here.
+        "probe_imports.rs": "// SCRATCH PROBE — delete this file. Emptied because this lane cannot remove it.\n",
+        "throwaway.ts": "// throwaway harness, delete once the measurement lands\n",
+        "scratch.rs": "//! Temporary file — delete this file when the ruling arrives.\n",
     }
     allowed = {
         # A marker inside a STRING is data, not a comment — this tool's own
         # source is the case that proves the anchor discriminates.
         "tool.py": 'MARKERS = ("MUTANT-1", "delete after reading")\n',
         "real.rs": "/// A mutant-resistant guard on the declared cap.\nfn f() {}\n",
+        # Real prose ABOUT deletion, in code meant to stay. Ranging over intent
+        # must not flag the delete path itself.
+        "delete.rs": "/// Deletes the node and closes its embedding window.\npub fn delete() {}\n",
+        "retain.rs": "// The caller decides when to delete the temporary directory.\nfn f() {}\n",
+        # Verbatim from hylla-workflow/src/engine.rs, which an earlier cut of
+        # the disposable-label arm flagged. A guard that cries wolf on real
+        # production prose is a guard someone switches off.
+        "engine.rs": "/// crash-safe (temp file → fsync → atomic rename → dir fsync) so a completed\nfn f() {}\n",
+        "wal.rs": "//! write-temp → fsync → atomic rename keeps the temp file off the live path\n",
     }
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
