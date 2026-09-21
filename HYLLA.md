@@ -917,7 +917,7 @@ banned[1]{never,why}:
 - **Work tracking = the active runtime's native task/plan tools.**
 - For §0-START's PENDING WORK chain, batch bounded units into coherent, materially useful product
   waves. Each RISKY unit keeps its own single-oracle bar (DL-241), focused tests, executed probe,
-  complete delegate-call audit, independent lenses, bounded commit; Graphify refreshes after
+  complete delegate-call audit, a reviewer that tries to break it, bounded commit; Graphify refreshes after
   each code commit. Run ONE full quiet-tree gate, ONE documentation refresh, ONE push, ONE
   exact-SHA hosted CI watch at the end of the coherent code wave. Documentation-only
   reconciliation rides with the next code wave and NEVER triggers a full Rust/hosted-CI cycle by
@@ -967,9 +967,11 @@ banned[1]{never,why}:
   proved coverage canary + exclusion of unobservable tool paths; Hylla MCP uses NCA's
   server-boundary `audit.db` rows + WF5C inventory/denial evidence. Parent byte-verifies the
   compact audit against real files + state before relying on it.
-- RISKY units require BOTH independent lenses (proof + a falsification lens routed by ROLE per the
-  role table, DL-332) + an executed probe. Byte-verify every external-lens finding before acting. Split at PLAN time when no single
-  observable serves the whole acceptance array (DL-241) — never on a file or symbol count alone.
+- **RISKY work gets a SECOND AGENT that tries to break it, plus an EXECUTED PROBE** (DL-355 cut the
+  lens pairing and its family routing; it kept the part that actually found defects). A reviewer's
+  finding is a CLAIM — byte-verify it before acting, in BOTH directions: a review has fabricated a
+  defect no commit ever contained. Split the work when no single observable serves the whole
+  acceptance (DL-241) — never on a file or symbol count alone.
 - Research spawns at every tier include tool-call-per-claim / quote-actual / verify-existence /
   block-not-invent / self-audit clauses.
 - MCP/profile ergonomics = acceptance telemetry: record tool count, serialized definition bytes +
@@ -1110,9 +1112,8 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   library, framework, tool or API fact that drives a plan, a build, a verdict or a recommendation is
   looked up in Context7 at the version the lockfile pins, before the claim is made and after any
   failure, and cited as the library id and query; docs.rs or the primary source when Context7 lacks
-  it. This binds the orchestrator, planners, builders, both QA lenses, research and probes, on every
-  route: interactive, Agent-tool subagents, headless `supervise.py` runs (whose generated MCP
-  configuration declares it) and `codex exec` runs (which declare it via `-c`). An executed probe
+  it. This binds EVERY agent on every route — the orchestrator, workflow agents, reviewers, research
+  and probes alike — and a route that cannot reach Context7 is the defect, never an excuse. An executed probe
   outranks documentation and documentation never outranks the bytes; a claim about external behaviour
   backed by neither is memory, and memory is a finding. *Falsifiable: an agent route that cannot reach
   Context7; a library-behaviour claim in a plan, verdict or recommendation with no lookup and no
