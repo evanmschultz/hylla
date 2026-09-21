@@ -57,6 +57,7 @@ use crate::embedding::{
 use crate::lsp::calls::LSP_CALLS_PROVENANCE;
 use crate::lsp::calls::{self as lsp_calls, CallEdgeError};
 use crate::lsp::detect::{self as lsp_detect, LanguageServerMissing, LanguageServers};
+use crate::lsp::imports::{self as lsp_imports, ImportEdgeError};
 use crate::lsp::pool::{LspSessionPool, SessionKey, SessionLease, warn_close_failures};
 use crate::lsp::session::LanguageServerSessionError;
 use crate::parser::{FileFacts, FileLinkage, FileParser};
@@ -443,6 +444,10 @@ where
     /// units, so the graph's `calls` edges cannot be built.
     #[error("build `calls` edges from the language servers: {0}")]
     CallEdges(#[from] CallEdgeError),
+    /// A ready server could not say where a used imported name is defined, so
+    /// the graph's `imports` edges cannot be built.
+    #[error("build `imports` edges from the language servers: {0}")]
+    ImportEdges(#[from] ImportEdgeError),
     /// A walked project-config file (`tsconfig.json`) that the XH2 cross-file
     /// resolver needs did not parse. Fail-loud (never a silent no-alias
     /// fallback): a silently-skipped alias map would fabricate `External`
@@ -1387,14 +1392,34 @@ where
         // config-only / unsupported-language tree still has unconsulted nested
         // `go.mod`/`tsconfig.json`. Scan UNCONDITIONALLY (NO SILENT CAPS) —
         // the cross-file pass below still gates on facts.
+        //
+        // A SERVED language's facts are withheld from it: its cross-file edges
+        // come from the server below, and static resolution is never a second
+        // source for the same language (DL-348 item 1).
+        let served_languages: BTreeSet<String> = detected
+            .iter()
+            .map(|d| d.language.to_ascii_lowercase())
+            .collect();
+        let static_facts: Vec<Option<FileFacts>> = per_file_facts
+            .iter()
+            .map(|facts| {
+                facts
+                    .as_ref()
+                    .filter(|f| {
+                        !served_languages.contains(&f.linkage.lang.name().to_ascii_lowercase())
+                    })
+                    .cloned()
+            })
+            .collect();
         let ignored_project_configs = scan_ignored_project_configs(&nodes);
-        if per_file_facts.iter().any(Option::is_some) {
-            let cross = build_cross_file(&artifact, version, &nodes, &per_file_facts).map_err(
-                |source| IngestError::ResolveConfig {
-                    repo: repo.to_owned(),
-                    source,
-                },
-            )?;
+        if static_facts.iter().any(Option::is_some) {
+            let cross =
+                build_cross_file(&artifact, version, &nodes, &static_facts).map_err(|source| {
+                    IngestError::ResolveConfig {
+                        repo: repo.to_owned(),
+                        source,
+                    }
+                })?;
             nodes.extend(cross.nodes);
             edges.extend(cross.edges);
         }
@@ -1602,6 +1627,28 @@ where
                 "every queried unit is a node of the candidate"
             );
             cs.edges.extend(calls.edges);
+
+            let facts: Vec<FileFacts> = per_file_facts.iter().flatten().cloned().collect();
+            let imports = lsp_imports::build(
+                lease.sessions(),
+                &root,
+                parallelism,
+                &self.embedding_units,
+                &source,
+                &facts,
+                &artifact,
+                version,
+                &cs.nodes,
+            )
+            .await?;
+            if !imports.external.is_empty() {
+                tracing::info!(
+                    artifact = %artifact,
+                    external = ?imports.external,
+                    "go-to-definition: imported names defined outside the ingested tree carry no edge"
+                );
+            }
+            cs.edges.extend(imports.edges);
         }
 
         // After the last edge lands, so the dependency graph the carry-over

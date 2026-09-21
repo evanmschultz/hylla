@@ -15,6 +15,7 @@ pub mod lsp {
 
     pub mod calls;
     pub mod detect;
+    pub mod imports;
     pub mod pool;
     pub mod session;
     pub mod workspace;
