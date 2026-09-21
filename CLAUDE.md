@@ -8,10 +8,16 @@
 > outward-facing action outside the approved flow · a QA verdict needing a human ruling · WF-4 G12 ·
 > or the work being complete and proven.
 >
-> **2. RUN `/cascade` PROPERLY, EVERY TIME — the skill is the operating procedure, not a suggestion.**
-> Plan-QA both lenses on every planner · THE SEAL before any builder anywhere · droplet QA on EVERY
-> droplet (DL-213) · executed probe plus a cross-family Sol lens on every RISKY unit · full tool-call
-> audit before accepting any result · node records persisted on EVERY transition.
+> **2. WORK RUNS AS CLAUDE CODE WORKFLOWS, AND CASCADE IS RETIRED (dev-ruled 2026-09-21).**
+> The `cas_*` personas are DELETED — do not recreate them, do not name one in `agentType`, and do not
+> reach for cascade vocabulary: no lenses, no falsification twins, no verdict tokens, no BLOCKING
+> grades, no node records. Ask for what you actually want in plain words — *review this, try to break
+> it* — and say what evidence you expect back.
+> What SURVIVES cascade, because it was never cascade's: **every mutating agent gets its own git
+> worktree lane and its own build dir** · the work is reviewed by a second agent that tries to break
+> it · **the orchestrator audits the real tool-call stream and real bytes, never a self-report** ·
+> `.claude/skills/cascade/` keeps living TOOLING (`reap.py`, `worktrees.py` — both gated in CI) and
+> is not a process to follow.
 >
 > **3. PARALLELIZE EVERYTHING THAT CAN SAFELY BE PARALLELIZED. THIS IS A HARD EXPECTATION, NOT A
 > PREFERENCE.** Planning quality is measured by how wide the tree fans out: **MULTIPLE CASCADES RUN
