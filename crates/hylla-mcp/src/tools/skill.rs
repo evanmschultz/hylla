@@ -2025,6 +2025,7 @@ mod tests {
             StorageError::ActivationUnsupported => "activation-unsupported",
             StorageError::WorkingAdvanceUnsupported => "working-advance-unsupported",
             StorageError::EnrichmentSubmitUnsupported => "enrichment-submit-unsupported",
+            StorageError::ConceptRefineUnsupported => "concept-refine-unsupported",
             _ => "some other variant",
         }
     }
@@ -2058,6 +2059,10 @@ mod tests {
     /// two scans and holds this table to it — so this decides only what each
     /// inherited default is allowed to do.
     const INHERITED_DEFAULTS: &[(&str, Inherited)] = &[
+        // DOI-keyed veracity: a corpus-wide fact store keyed by DOI, carrying
+        // NO artifact or branch, so the view's pin has nothing to bind it to.
+        // The write could not be held inside the pin and the read could not be
+        // narrowed to it — both refuse rather than answer off-pin.
         (
             "record_external_facts",
             Inherited::Refuses("external-facts-unsupported"),
@@ -2074,11 +2079,20 @@ mod tests {
             "doi_bindings",
             Inherited::Refuses("external-facts-unsupported"),
         ),
+        // Activation is a NON-VERSIONED side table that never goes through
+        // `apply()` (HYLLA.md §1 weighted graph), so it carries no window for a
+        // snapshot pin to select. Reinforcement through a read-only view would
+        // also let a pinned agent move live ranking for every other caller —
+        // an effect that escapes the pin by construction.
         (
             "record_activation",
             Inherited::Refuses("activation-unsupported"),
         ),
         ("activations", Inherited::Refuses("activation-unsupported")),
+        // GDD working band: scaled working snapshots live OFF the committed
+        // ordinal the view pins, and `promote_working` is a PUBLICATION that
+        // re-stamps committed history. A view whose authority is one committed
+        // snapshot may neither edit that band nor publish out of it.
         (
             "advance_working",
             Inherited::Refuses("working-advance-unsupported"),
@@ -2099,9 +2113,20 @@ mod tests {
             "abandon_working_band",
             Inherited::Refuses("working-advance-unsupported"),
         ),
+        // A summary submit MINTS a new open window above the pin, so it is a
+        // write the pin cannot contain.
         (
             "apply_enrichment_submit",
             Inherited::Refuses("enrichment-submit-unsupported"),
+        ),
+        // A refine lowering spans the CORPUS scope plus N artifact scopes in
+        // one transaction — by definition wider than the single artifact the
+        // view is pinned to, so honouring it would write outside the pin and
+        // narrowing it to the pin would be the partial per-scope lowering the
+        // concept substrate forbids (HYLLA.md §1 concept mapping).
+        (
+            "apply_concept_refine",
+            Inherited::Refuses("concept-refine-unsupported"),
         ),
         ("node_ids", Inherited::PinnedByProjection),
     ];
@@ -2290,6 +2315,20 @@ mod tests {
                     .await,
                 ),
                 "enrichment-submit-unsupported",
+            ),
+            (
+                door(
+                    "apply_concept_refine",
+                    view.apply_concept_refine(hylla_storage::ConceptRefineWrite {
+                        corpus: None,
+                        memberships: Vec::new(),
+                        anchors: std::collections::BTreeMap::new(),
+                        retirements: std::collections::BTreeSet::new(),
+                        gated: probe.core.id.clone(),
+                    })
+                    .await,
+                ),
+                "concept-refine-unsupported",
             ),
         ];
 
