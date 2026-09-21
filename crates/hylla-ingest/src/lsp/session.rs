@@ -13,6 +13,7 @@
 //! bage's client is synchronous, so every handshake and close runs on the
 //! blocking pool, one task per session.
 
+use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -95,7 +96,8 @@ pub enum LanguageServerSessionError {
         "ingest refused: `{language}` file {path} is under no project root its server can load: \
          none of the declared root markers {root_markers:?} is in its directory or any directory \
          above it up to the ingest root ({unserved_files} such file(s)); add the project file or \
-         declare the markers (settings `lsp_servers.root_markers`)"
+         declare the markers (settings `lsp_servers.root_markers`){}",
+        CommittedOnly(*committed_tree_only)
     )]
     LayoutUnserved {
         /// Parser language name.
@@ -106,6 +108,11 @@ pub enum LanguageServerSessionError {
         root_markers: Vec<String>,
         /// How many files of the language are unserved, `path` included.
         unserved_files: usize,
+        /// Whether the source is a committed tree, whose UNTRACKED files the
+        /// server never sees. Load-bearing for C and C++: `compile_commands.json`
+        /// is generated into an ignored build directory by convention, so a
+        /// checkout that looks served is not, and only the message can say so.
+        committed_tree_only: bool,
     },
     /// One or more servers did not start, or did not complete `initialize`
     /// within the declared bound. Every such server is named, so one run shows
@@ -120,6 +127,27 @@ pub enum LanguageServerSessionError {
         /// Every server that was not ready, in language order; never empty.
         servers: Vec<ServerNotReady>,
     },
+}
+
+/// The clause a committed-tree source adds to [`LanguageServerSessionError::LayoutUnserved`].
+///
+/// A git ingest reads the declared branch, so a marker present in the working
+/// copy but not committed is invisible to both the check and the server. Naming
+/// that is the difference between a refusal a user can act on and one that looks
+/// wrong to anyone who can see the file on disk.
+struct CommittedOnly(bool);
+
+impl fmt::Display for CommittedOnly {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.0 {
+            return Ok(());
+        }
+        f.write_str(
+            ". This ingest reads the declared branch, so an UNCOMMITTED or ignored marker does \
+             not count — a generated `compile_commands.json` under an ignored build directory is \
+             the common case. Commit a marker, or ingest the directory instead of the branch",
+        )
+    }
 }
 
 /// One server that was not ready.

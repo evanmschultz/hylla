@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! TWENTY-SEVEN versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! TWENTY-EIGHT versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -42,7 +42,9 @@
 //! `tsc --lsp --stdio`, v26 `enrichment_claims`, the leased per-node holds on
 //! the enrichment ready frontier, v27 `unit_language_rules.container_kind` and
 //! `.container_scope`, the per-language declaration of the container above the
-//! file). Each
+//! file, v28 fills the still-unspecified `lsp_servers.root_markers` of the
+//! shipped C, C++ and Go rows with the project files those servers actually
+//! load a project from). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -57,7 +59,7 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 27;
+pub const SCHEMA_VERSION: i64 = 28;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -929,6 +931,48 @@ const DDL_V27_CONTAINER_SCOPE: &str = r#"
 ALTER TABLE unit_language_rules ADD COLUMN container_scope TEXT;
 "#;
 
+/// The v28 fill: the shipped C, C++ and Go `lsp_servers` rows whose
+/// `root_markers` is still NULL receive the project files their server loads a
+/// project from.
+///
+/// WHY a migration and not a seed edit: the seed records one key per language
+/// and never writes that key again, so a marker added to the shipped JSON
+/// reaches a FRESH file only. Without this step every existing settings.db —
+/// the developer's own included — keeps an unspecified layout and the gate stays
+/// inert exactly where code already exists.
+///
+/// `root_markers IS NULL` is the decisive clause and carries the whole safety
+/// argument: NULL is the "unspecified" sentinel, DISTINCT from `'[]'`, which is
+/// a user's explicit "this language needs no layout". A user who declared either
+/// their own markers or none at all is untouched; only the unanswered case is
+/// answered. `command`/`args`/`fallbacks` pin the row to the shipped
+/// declaration, so a swapped server keeps whatever its declarer chose.
+/// `install_hint` is deliberately NOT matched: it is orthogonal to layout, and a
+/// row seeded before v22 carries NULL there.
+///
+/// `?1` is the stamp. Self-idempotent: a filled row no longer matches. FROZEN
+/// once shipped.
+const DDL_V28_CLANGD_MARKERS: &str = r#"
+UPDATE lsp_servers
+   SET root_markers = '["compile_commands.json","build/compile_commands.json","compile_flags.txt"]',
+       updated_at = ?1
+ WHERE language IN ('c', 'cpp')
+   AND root_markers IS NULL
+   AND command = 'clangd'
+   AND args = '[]'
+   AND fallbacks = '[]'
+"#;
+
+const DDL_V28_GOPLS_MARKERS: &str = r#"
+UPDATE lsp_servers
+   SET root_markers = '["go.mod","go.work"]', updated_at = ?1
+ WHERE language = 'go'
+   AND root_markers IS NULL
+   AND command = 'gopls'
+   AND args = '[]'
+   AND fallbacks = '[]'
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -1578,7 +1622,20 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                 }
             }
         }
-        // Unreachable while SCHEMA_VERSION == 27: every gap has a step above.
+        27 => {
+            // TABLE guard as on the `21` arm: a file without a registry has no
+            // row whose layout could be unspecified.
+            if table_exists(tx, "lsp_servers").await? {
+                let now = util::now_rfc3339()?;
+                tx.execute(DDL_V28_CLANGD_MARKERS, [Value::Text(now.clone())])
+                    .await
+                    .seal()?;
+                tx.execute(DDL_V28_GOPLS_MARKERS, [Value::Text(now)])
+                    .await
+                    .seal()?;
+            }
+        }
+        // Unreachable while SCHEMA_VERSION == 28: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
@@ -4265,6 +4322,70 @@ mod tests {
         assert_eq!(
             db.lsp_declaration("tsx").await.expect("tsx").candidates(),
             edited
+        );
+    }
+
+    /// THE ORACLE for the v28 step, and the whole reason it exists: an EXISTING
+    /// settings.db — not a fresh seed — ends up with the markers.
+    ///
+    /// Three rows stage the three cases. Unspecified (NULL) is filled. A user's
+    /// explicit "no layout" (`'[]'`) survives, which is the clause that keeps
+    /// the fill from overruling a declaration. A swapped command survives, NULL
+    /// or not. The replay then changes nothing further.
+    #[tokio::test]
+    async fn v28_fills_unspecified_clangd_and_gopls_layouts_only() {
+        let db = crate::SettingsDb::open_in_memory().await.expect("open");
+        let row = |language: &str, command: &str, markers: &str| {
+            format!(
+                "INSERT INTO lsp_servers \
+                 (language, command, args, root_markers, install_hint, fallbacks, updated_at) \
+                 VALUES ('{language}', '{command}', '[]', {markers}, 'hint', '[]', 'then');"
+            )
+        };
+        db.conn()
+            .execute_batch(&format!(
+                "{}{}{}PRAGMA user_version = 27",
+                row("c", "clangd", "NULL"),
+                row("cpp", "clangd", "'[]'"),
+                row("go", "my-gopls-fork", "NULL"),
+            ))
+            .await
+            .expect("stage a v27 file holding the prior marker-less rows");
+
+        migrate(db.conn()).await.expect("migrate 27 -> 28");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        assert_eq!(
+            db.lsp_declaration("c").await.expect("c").root_markers(),
+            Some(
+                [
+                    "compile_commands.json".to_owned(),
+                    "build/compile_commands.json".to_owned(),
+                    "compile_flags.txt".to_owned(),
+                ]
+                .as_slice()
+            ),
+            "an existing install never received the markers"
+        );
+        let untouched: Option<&[String]> = Some(&[]);
+        assert_eq!(
+            db.lsp_declaration("cpp").await.expect("cpp").root_markers(),
+            untouched,
+            "an explicit `no layout` declaration was overruled"
+        );
+        assert_eq!(
+            db.lsp_declaration("go").await.expect("go").root_markers(),
+            None,
+            "a swapped server was given another server's layout"
+        );
+
+        let tx = begin_migration_tx(db.conn())
+            .await
+            .expect("step transaction");
+        apply_step(&tx, 27).await.expect("replayed v28 step");
+        tx.commit().await.expect("commit");
+        assert_eq!(
+            db.lsp_declaration("cpp").await.expect("cpp").root_markers(),
+            untouched
         );
     }
 

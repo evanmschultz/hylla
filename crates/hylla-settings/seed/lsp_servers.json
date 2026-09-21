@@ -7,6 +7,11 @@
         "args": [],
         "install_hint": "brew install llvm, then put $(brew --prefix llvm)/bin on PATH (llvm is keg-only, so clangd is not linked)"
       }
+    ],
+    "root_markers": [
+      "compile_commands.json",
+      "build/compile_commands.json",
+      "compile_flags.txt"
     ]
   },
   {
@@ -17,6 +22,11 @@
         "args": [],
         "install_hint": "brew install llvm, then put $(brew --prefix llvm)/bin on PATH (llvm is keg-only, so clangd is not linked)"
       }
+    ],
+    "root_markers": [
+      "compile_commands.json",
+      "build/compile_commands.json",
+      "compile_flags.txt"
     ]
   },
   {
@@ -37,7 +47,8 @@
         "args": [],
         "install_hint": "go install golang.org/x/tools/gopls@latest"
       }
-    ]
+    ],
+    "root_markers": ["go.mod", "go.work"]
   },
   {
     "language": "java",

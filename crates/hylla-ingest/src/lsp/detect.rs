@@ -284,12 +284,18 @@ pub fn detect<'a>(
 /// for a root-relative path in the tree being ingested. The refusal names the
 /// first unserved file in path order and counts the rest.
 ///
+/// `committed_tree_only` says whether `has_file` is answering from a committed
+/// tree rather than a directory, so the refusal can say that an uncommitted
+/// marker was not consulted — the reader is otherwise looking at a file on disk
+/// the message claims is absent.
+///
 /// # Errors
 /// [`LanguageServerSessionError::LayoutUnserved`].
 pub fn unserved_layout<'a>(
     files: impl IntoIterator<Item = (&'a str, &'a Utf8Path)>,
     detected: &[DetectedServer],
     servers: &LanguageServers,
+    committed_tree_only: bool,
     has_file: impl Fn(&Utf8Path) -> bool,
 ) -> Result<(), LanguageServerSessionError> {
     let marked: BTreeMap<&str, &[String]> = detected
@@ -323,6 +329,7 @@ pub fn unserved_layout<'a>(
                 .to_path_buf(),
             root_markers: marked[language].to_vec(),
             unserved_files: paths.len(),
+            committed_tree_only,
         }),
     }
 }
@@ -460,7 +467,13 @@ mod tests {
             paths.iter().map(|p| ("rust", Utf8Path::new(*p))).collect()
         };
         assert_eq!(
-            unserved_layout(files(&["crates/a/src/deep/x.rs"]), &[rust()], &servers, has),
+            unserved_layout(
+                files(&["crates/a/src/deep/x.rs"]),
+                &[rust()],
+                &servers,
+                false,
+                has
+            ),
             Ok(())
         );
         let err = unserved_layout(
@@ -471,6 +484,7 @@ mod tests {
             ]),
             &[rust()],
             &servers,
+            false,
             has,
         )
         .expect_err("sibling and nested markers serve nothing above them");
@@ -481,6 +495,7 @@ mod tests {
                 path: "crates/b/src/lib.rs".into(),
                 root_markers: vec!["Cargo.toml".into()],
                 unserved_files: 2,
+                committed_tree_only: false,
             }
         );
         assert_eq!(
@@ -488,14 +503,96 @@ mod tests {
                 files(&["tools/y.rs"]),
                 &[rust()],
                 &LanguageServers::new([]),
+                false,
                 has
             ),
             Ok(())
         );
         let with_root = |p: &Utf8Path| p.as_str() == "Cargo.toml";
         assert_eq!(
-            unserved_layout(files(&["tools/y.rs"]), &[rust()], &servers, with_root),
+            unserved_layout(
+                files(&["tools/y.rs"]),
+                &[rust()],
+                &servers,
+                false,
+                with_root
+            ),
             Ok(())
+        );
+    }
+
+    /// A marker under a subdirectory of an ancestor serves the file, which is
+    /// what lets `build/compile_commands.json` be declared as clangd finds it:
+    /// clangd searches each ancestor AND its `build` subdirectory.
+    #[test]
+    fn a_marker_may_name_a_subpath_below_an_ancestor() {
+        let c = || DetectedServer {
+            language: "c".into(),
+            server: candidate("true", &[], None),
+        };
+        let servers = LanguageServers::new([("c".to_owned(), vec![candidate("true", &[], None)])])
+            .with_root_markers([(
+                "c".to_owned(),
+                vec!["build/compile_commands.json".to_owned()],
+            )]);
+        let has = |p: &Utf8Path| p.as_str() == "build/compile_commands.json";
+        assert_eq!(
+            unserved_layout(
+                [("c", Utf8Path::new("src/deep/main.c"))],
+                &[c()],
+                &servers,
+                false,
+                has
+            ),
+            Ok(())
+        );
+        let elsewhere = |p: &Utf8Path| p.as_str() == "other/compile_commands.json";
+        assert!(
+            unserved_layout(
+                [("c", Utf8Path::new("src/deep/main.c"))],
+                &[c()],
+                &servers,
+                false,
+                elsewhere
+            )
+            .is_err(),
+            "a database outside every ancestor's build dir must not serve the file"
+        );
+    }
+
+    /// A committed-tree ingest says an uncommitted marker was not consulted.
+    /// Without that clause the refusal contradicts a `compile_commands.json`
+    /// the reader can see on disk, and reads as a bug rather than an action.
+    #[test]
+    fn a_committed_tree_refusal_names_the_uncommitted_marker_case() {
+        let c = || DetectedServer {
+            language: "c".into(),
+            server: candidate("true", &[], None),
+        };
+        let servers = LanguageServers::new([("c".to_owned(), vec![candidate("true", &[], None)])])
+            .with_root_markers([("c".to_owned(), vec!["compile_commands.json".to_owned()])]);
+        let none = |_: &Utf8Path| false;
+        let refuse = |committed_tree_only| {
+            unserved_layout(
+                [("c", Utf8Path::new("src/main.c"))],
+                &[c()],
+                &servers,
+                committed_tree_only,
+                none,
+            )
+            .expect_err("no marker anywhere refuses")
+            .to_string()
+        };
+        let committed = refuse(true);
+        assert!(
+            committed.contains("UNCOMMITTED or ignored marker does not count")
+                && committed.contains("ingest the directory"),
+            "{committed}"
+        );
+        let directory = refuse(false);
+        assert!(
+            !directory.contains("UNCOMMITTED"),
+            "a directory ingest must not be told about commits: {directory}"
         );
     }
 
