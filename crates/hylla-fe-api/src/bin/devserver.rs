@@ -611,7 +611,8 @@ async fn main() -> Result<(), BoxError> {
 
     let api = live_api(&cascade, storage)?
         .with_content_embedding(Ok(content_embedding))
-        .with_language_server_source(Arc::new(settings.clone()));
+        .with_language_server_source(Arc::new(settings.clone()))
+        .with_artifact_root_sink(Arc::new(settings.clone()));
     // Servers are rooted at a copy under this host's resolved data dir, never
     // at the repository: a server writes into the tree it is rooted at, and
     // ingest must leave the checkout exactly as it found it. Undeclared dirs

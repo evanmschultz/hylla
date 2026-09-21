@@ -60,11 +60,15 @@ async fn ni_gdd_root_relative() {
         .expect("setup: canonicalize checkout")
         .to_string_lossy()
         .into_owned();
-    let mut recorded: Vec<String> = Vec::new();
-    match &edited {
-        Ok(result) => recorded.push(result["path"].to_string()),
-        Err(reply) => panic!("precondition: GDD edit of `area_sum` refused: {reply}"),
-    }
+    // A REFUSAL is scanned too, not short-circuited: the refusal text is a
+    // surface an agent reads, and the mismatch a re-introduced absolute path
+    // produces names the checkout root in it. Panicking here instead would make
+    // "the edit succeeded" the only thing the assertion below can observe, and a
+    // leak would be reported as an unrelated precondition failure.
+    let mut recorded: Vec<String> = match &edited {
+        Ok(result) => vec![result["path"].to_string()],
+        Err(reply) => vec![reply.to_string()],
+    };
     for n in world.nodes().await {
         recorded.push(n.core.id.to_string());
         if let Some(l) = &n.core.locator {
@@ -82,6 +86,11 @@ async fn ni_gdd_root_relative() {
         leaks.len(),
         recorded[0],
         leaks.iter().take(3).collect::<Vec<_>>()
+    );
+    assert!(
+        edited.is_ok(),
+        "precondition: GDD edit of `area_sum` refused: {:?}",
+        edited.as_ref().err()
     );
 }
 

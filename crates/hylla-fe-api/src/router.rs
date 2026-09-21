@@ -569,6 +569,10 @@ impl IntoResponse for SettingsHttpError {
             SettingsHttpError::Settings(e) => {
                 let status = match &e {
                     SettingsError::RelativeTrustPath { .. }
+                    // Same class as the sibling above: a caller-supplied path
+                    // that cannot anchor anything. The variant carries only the
+                    // path the caller itself sent.
+                    | SettingsError::RelativeArtifactRoot { .. }
                     | SettingsError::UnknownTrustDecision { .. }
                     | SettingsError::TrustPathTooBroad { .. }
                     | SettingsError::InvalidTimeout { .. }

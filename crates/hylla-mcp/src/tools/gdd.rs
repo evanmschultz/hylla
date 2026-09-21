@@ -668,6 +668,30 @@ pub(crate) enum GddToolError {
         #[source]
         source: std::io::Error,
     },
+    /// A root-relative locator (DL-348 item 4) reached a disk leg for an
+    /// artifact this machine has no recorded checkout for. The corpus names no
+    /// directory by design, so there is nothing to resolve the path against and
+    /// the leg refuses rather than resolving against this process's `cwd` —
+    /// which is exactly the machine-dependent binding the ruling removed.
+    #[error(
+        "no checkout recorded for {artifact} on this machine, so its root-relative paths cannot be located; ingest it here first"
+    )]
+    ArtifactRootUnknown {
+        /// `artifact_id@branch` that has no `artifact_roots` row.
+        artifact: String,
+    },
+    /// A disk leg needed the recorded checkout but this server holds no
+    /// settings.db to read one from. DISTINCT from
+    /// [`GddToolError::ArtifactRootUnknown`]: the row is not missing, the STORE
+    /// is, and telling an operator to re-ingest would name a fix that cannot
+    /// work.
+    #[error(
+        "this server holds no settings.db, so the checkout {artifact}'s root-relative paths resolve against cannot be read"
+    )]
+    ArtifactRootStoreUnavailable {
+        /// `artifact_id@branch` the leg was for.
+        artifact: String,
+    },
     /// The target node has no [`hylla_model::Locator`] — it is not
     /// byte-addressable (e.g. a PDF page, SPEC §6.6), so there is no region
     /// a file-leg edit can anchor against.
@@ -1387,7 +1411,14 @@ pub struct GraphEditParams {
 pub struct GraphEditOutput {
     /// The node that was edited.
     pub node_id: String,
-    /// The file path the edit landed in.
+    /// The file the edit landed in, IN THE SAME TERMS AS `node_id`.
+    ///
+    /// `edit_region` addresses an existing node, whose path ids are relative to
+    /// the artifact root (DL-348 item 4), so it answers the ROOT-RELATIVE path —
+    /// the string that appears in the graph, not a directory on this machine.
+    /// `create_file` / `move_file` mint a node from the path the CALLER supplied
+    /// and echo that same string back, so an absolute argument yields an
+    /// absolute path and an absolute `node_id` with it.
     pub path: String,
     /// Inclusive starting byte offset of the changed range.
     pub changed_start: u64,
@@ -1751,8 +1782,11 @@ pub struct GddReadOutput {
     pub node_id: String,
     /// The node's structural kind.
     pub kind: String,
-    /// Canonical on-disk path the bytes came from; `None` for a whole-file read
-    /// served from the node's own stored source.
+    /// The file the bytes came from, IN THE SAME TERMS AS `node_id` — the path
+    /// the graph holds, which is relative to the artifact root (DL-348 item 4).
+    /// Answering the on-disk path instead would hand an agent the checkout root
+    /// this machine happens to use, and a string `edit_region` does not accept.
+    /// `None` for a whole-file read served from the node's own stored source.
     pub path: Option<String>,
     /// Start of the returned span, 0-based UTF-8 byte offset.
     pub start_byte: Option<u64>,
@@ -2054,6 +2088,48 @@ impl HyllaServer {
                         .is_none_or(|bound| bound == artifact.artifact_id.as_str())
             });
         if usable { Ok(()) } else { Err(refuse()) }
+    }
+
+    /// The checkout `artifact`'s root-relative path ids resolve against, as
+    /// ingest recorded it in settings.db.
+    ///
+    /// Machine-local by construction: the corpus holds no absolute path (DL-348
+    /// item 4), so this is the ONLY binding from an artifact to a directory, and
+    /// an absent one REFUSES. It is deliberately not inferred from the trust
+    /// table — one trusted directory may cover many artifacts, and picking one
+    /// would be a guess that lands bytes in the wrong tree.
+    async fn artifact_workdir(&self, artifact: &ArtifactRef) -> Result<Utf8PathBuf, GddToolError> {
+        let named = format!("{}@{}", artifact.artifact_id, artifact.branch);
+        // NO settings.db is a different fact from an absent ROW, and the two
+        // name different fixes: "ingest it here first" cannot work when there is
+        // nowhere for ingest to put the row either.
+        let gate = self
+            .trust()
+            .ok_or_else(|| GddToolError::ArtifactRootStoreUnavailable {
+                artifact: named.clone(),
+            })?;
+        gate.artifact_root(artifact.artifact_id.as_str(), artifact.branch.as_str())
+            .await?
+            .ok_or(GddToolError::ArtifactRootUnknown { artifact: named })
+    }
+
+    /// Where a graph path names a file on THIS machine: the artifact's recorded
+    /// checkout joined to the root-relative path ids carry since DL-348 item 4.
+    ///
+    /// An ALREADY-ABSOLUTE path is returned untouched and needs no checkout
+    /// record — it is a locator minted before the ruling and it already names a
+    /// file, so joining it would be nonsense. That branch is not an
+    /// endorsement: the trust gate still decides what may be touched. Nothing
+    /// here canonicalizes; [`canonicalize_for_trust`] owns that.
+    async fn locate_on_disk(
+        &self,
+        artifact: &ArtifactRef,
+        path: &Utf8Path,
+    ) -> Result<Utf8PathBuf, GddToolError> {
+        if path.is_absolute() {
+            return Ok(path.to_owned());
+        }
+        Ok(self.artifact_workdir(artifact).await?.join(path))
     }
 
     /// The in-process adopted-band key for `(artifact_id, branch, band)` (finding
@@ -2390,13 +2466,12 @@ impl HyllaServer {
             });
         };
 
-        let plan = self
-            .trust_gate(locator.file_path.as_str(), &artifact)
-            .await?;
-        let path = plan
-            .target_path()
-            .unwrap_or(locator.file_path.as_str())
-            .to_string();
+        // Same resolution as the write legs: the graph's path is root-relative
+        // (DL-348 item 4), and a read that resolved it against `cwd` would show
+        // an agent bytes no edit could land in.
+        let disk_path = self.locate_on_disk(&artifact, &locator.file_path).await?;
+        let plan = self.trust_gate(disk_path.as_str(), &artifact).await?;
+        let path = plan.target_path().unwrap_or(disk_path.as_str()).to_string();
         let bytes = std::fs::read(&path).map_err(|source| GddToolError::ReadFailed {
             path: path.clone(),
             source,
@@ -2417,7 +2492,11 @@ impl HyllaServer {
         Ok(GddReadOutput {
             node_id: node_id.to_string(),
             kind,
-            path: Some(path),
+            // The GRAPH's path, not the disk one the read rode: `edit_region`
+            // answers root-relative, so a read that answered absolute would give
+            // an agent two different names for one file and a string no edit leg
+            // takes.
+            path: Some(locator.file_path.to_string()),
             start_byte: Some(locator.start_byte),
             end_byte: Some(locator.end_byte),
             region_hash: Some(locator.region_hash.as_str().to_string()),
@@ -2477,25 +2556,38 @@ impl HyllaServer {
             .clone()
             .ok_or_else(|| GddToolError::NotByteAddressable(node_id.to_string()))?;
 
+        // The graph holds a root-relative path (DL-348 item 4); disk needs the
+        // checkout it is relative to. Resolved BEFORE the trust gate, because
+        // gating the relative string would canonicalize it against this
+        // process's `cwd` — a directory that has nothing to do with the artifact.
+        let disk_path = self.locate_on_disk(&artifact, &locator.file_path).await?;
+
         // DL-1/DL-10/DL-12 + D4c: refuse an untrusted repo BEFORE the coordinator
         // touches disk. Canonicalizes the node's real file path first, so a
         // symlinked path cannot escape the trusted subtree. S1: the trust DECISION
         // runs here; the first-write CAS is deferred to `reserve` just before the
         // disk write below (so a mid-flight read failure never leaves a pin).
-        let plan = self
-            .trust_gate(locator.file_path.as_str(), &artifact)
-            .await?;
+        let plan = self.trust_gate(disk_path.as_str(), &artifact).await?;
 
         // L2 (DL-40 · DL-60 fork 8): AFTER trust, refuse a CODE-language edit whose
         // language has no configured LSP; doc + config grammars (Text/Markdown +
         // Json/Yaml/Toml/Xml/Makefile) are exempt. Runs before `reserve` so a
         // refusal leaves nothing pinned. Classifies the CANONICAL target the trust
         // gate resolved (finding 8), never the raw locator alias.
-        self.lsp_gate(plan.target_path().unwrap_or(locator.file_path.as_str()))
+        self.lsp_gate(plan.target_path().unwrap_or(disk_path.as_str()))
             .await?;
 
+        // bage addresses files on disk, so it is handed the resolved path; the
+        // graph keeps the relative one, and the fold below puts it back.
+        let graph_path = locator.file_path.clone();
         let mut resolver = InMemoryLocatorResolver::new();
-        resolver.insert(node_id.clone(), locator);
+        resolver.insert(
+            node_id.clone(),
+            Locator {
+                file_path: disk_path,
+                ..locator
+            },
+        );
 
         // S1: RESERVE the trusted-root bind immediately before the write — a rival
         // artifact loses the CAS and is rejected here, pre-mutation.
@@ -2532,7 +2624,13 @@ impl HyllaServer {
         // a pre-mutation failure, RETAIN once bytes landed).
         let outcome: Result<GraphEditOutput, GddToolError> = async {
             let applied = applied?;
-            let edit_result = applied.result;
+            // bage echoes back the DISK path it wrote; every graph row and every
+            // id below is keyed on the root-relative one, so the result is put
+            // back into graph terms before anything reads it. Skipping this both
+            // fails the fold's path check and would republish the checkout root
+            // into the graph, which is the defect DL-348 item 4 closes.
+            let mut edit_result = applied.result;
+            edit_result.path = graph_path.as_str().to_owned();
 
             // Intersection re-ingest (SPEC §6.7.5:1621-1623): one edit shifts the
             // byte offsets of every node AFTER it, changes the CONTENT of every
@@ -5175,8 +5273,18 @@ fn canonicalize_for_trust(path: &str) -> Result<Utf8PathBuf, GddToolError> {
     })
 }
 
-/// Re-writes an absolute node-locator `file_path` to its repo-RELATIVE form for
-/// git tree staging: canonicalizes both `file_path` and `workdir_canon` (already
+/// Re-writes a node-locator `file_path` to its repo-RELATIVE form for git tree
+/// staging.
+///
+/// An ALREADY-RELATIVE `file_path` is returned UNCHANGED: since DL-348 item 4 a
+/// locator is relative to the artifact root, which is the repo root git stages
+/// against, so it is already the answer. Passing it to `canonicalize` instead
+/// would resolve it against the SERVING PROCESS'S `cwd` — a directory with
+/// nothing to do with the artifact — and a cwd that happened to hold the same
+/// relative path would stage bytes from an unrelated tree.
+///
+/// An ABSOLUTE one (a locator minted before the ruling) still strips:
+/// canonicalizes both `file_path` and `workdir_canon` (already
 /// canonical) so the strip is symlink-stable (macOS `/var`→`/private/var`), then
 /// strips the prefix. A DELETED / moved-away session file cannot canonicalize
 /// itself — it falls back to canonicalizing the still-present PARENT dir and
@@ -5190,6 +5298,13 @@ fn relativize_to_workdir(
     workdir_canon: &std::path::Path,
     file_path: &Utf8Path,
 ) -> Result<Utf8PathBuf, GddToolError> {
+    // A relative locator is ALREADY the answer, and canonicalizing it would
+    // resolve it against the serving process's `cwd` — a directory with nothing
+    // to do with the artifact — silently staging bytes from an unrelated tree
+    // whenever that cwd happens to hold the same relative path.
+    if file_path.is_relative() {
+        return Ok(file_path.to_owned());
+    }
     let abs = match std::fs::canonicalize(file_path.as_std_path()) {
         Ok(p) => p,
         // Absent leaf (deleted / moved source): canonicalize the existing parent
@@ -5994,6 +6109,12 @@ mod tests {
     /// `lsp_gate`. `python` is deliberately LEFT UNREGISTERED — the refusal tests
     /// drive a `.py` target to prove the fail-closed miss.
     async fn temp_trust() -> TrustGate {
+        TrustGate::new(temp_trust_db().await)
+    }
+
+    /// The same settings.db [`temp_trust`] rides, handed back OPEN so a test can
+    /// also seed the artifact-root row the relative-locator legs read.
+    async fn temp_trust_db() -> SettingsDb {
         let db = SettingsDb::open_in_memory().await.expect("settings db");
         let canon = std::fs::canonicalize(std::env::temp_dir()).expect("canonicalize temp dir");
         let utf8 = Utf8PathBuf::from_path_buf(canon).expect("utf8 temp dir");
@@ -6001,7 +6122,7 @@ mod tests {
             .await
             .expect("trust temp dir");
         seed_fixture_lsps(&db).await;
-        TrustGate::new(db)
+        db
     }
 
     /// L2 (DL-40): registers L1 LSP rows for the code languages the GDD fixtures
@@ -6158,6 +6279,204 @@ mod tests {
             Snapshot::working(1, 1).unwrap()
         );
         assert!(updated.version.version_start.is_working());
+    }
+
+    /// Seeds ONE node carrying a ROOT-RELATIVE locator plus the `artifact_roots`
+    /// row naming the checkout it resolves against, in a temp dir holding
+    /// `main.go`. Returns the server, the scope, the node id and the root.
+    /// What the relative-locator fixture wires behind the server: the checkout
+    /// row present, the row absent, or no settings.db at all.
+    #[derive(Clone, Copy)]
+    enum RootSeed {
+        Recorded,
+        RowAbsent,
+        NoStore,
+    }
+
+    async fn relative_locator_server(
+        seed: RootSeed,
+        dir: &std::path::Path,
+    ) -> (HyllaServer, Scope, NodeId, Utf8PathBuf) {
+        let root = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir).expect("canonicalize"))
+            .expect("utf8 root");
+        std::fs::write(root.join("main.go"), SRC).unwrap();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(id.clone(), scope.clone(), "main.go", "code.Function");
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![n],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        let server = match seed {
+            RootSeed::NoStore => server,
+            RootSeed::RowAbsent => server.with_trust(TrustGate::new(temp_trust_db().await)),
+            RootSeed::Recorded => {
+                let db = temp_trust_db().await;
+                db.artifact_root_set(
+                    artifact.artifact_id.as_str(),
+                    artifact.branch.as_str(),
+                    &root,
+                )
+                .await
+                .expect("record artifact root");
+                server.with_trust(TrustGate::new(db))
+            }
+        };
+        (server, scope, id, root)
+    }
+
+    /// The DL-348 item 4 shape end to end: the graph holds a ROOT-RELATIVE
+    /// locator, the recorded checkout is what turns it into a file, and what
+    /// comes back out is the relative path again — never the checkout root.
+    ///
+    /// Every other test in this module seeds an ABSOLUTE locator, so without
+    /// this one the relative branch of [`HyllaServer::locate_on_disk`] ships
+    /// unexecuted.
+    #[tokio::test]
+    async fn tools_gdd_edit_region_resolves_a_root_relative_locator() {
+        let dir = tempfile::tempdir().unwrap();
+        let (server, scope, id, root) =
+            relative_locator_server(RootSeed::Recorded, dir.path()).await;
+        let artifact = artifact();
+
+        let out = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return }".into(),
+                },
+            ))
+            .await
+            .expect("graph edit over a root-relative locator");
+
+        assert_eq!(
+            out.path, "main.go",
+            "the result path stays in graph terms, never the checkout root"
+        );
+        let live = std::fs::read_to_string(root.join("main.go")).unwrap();
+        assert!(live.contains("func a() { return }"), "{live}");
+        let updated = server.storage().get_node(&scope, &id).await.unwrap();
+        assert_eq!(
+            updated.core.locator.as_ref().unwrap().file_path.as_str(),
+            "main.go",
+            "the re-ingested locator stays root-relative"
+        );
+    }
+
+    /// `hylla_gdd_read` answers in the SAME terms as `edit_region`: the graph's
+    /// root-relative path, never the checkout root it resolved the bytes
+    /// through. An agent that reads then edits must see one name for one file,
+    /// and `edit_region` does not accept an absolute one.
+    #[tokio::test]
+    async fn tools_gdd_read_answers_the_root_relative_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let (server, _scope, id, root) =
+            relative_locator_server(RootSeed::Recorded, dir.path()).await;
+
+        let read = server
+            .run_gdd_read(read_params(&artifact(), &id.to_string()))
+            .await
+            .expect("read over a root-relative locator");
+
+        assert_eq!(
+            read.path.as_deref(),
+            Some("main.go"),
+            "the read path stays in graph terms"
+        );
+        assert!(
+            !read
+                .path
+                .as_deref()
+                .unwrap_or_default()
+                .contains(root.as_str()),
+            "the checkout root {root} leaked into the read output"
+        );
+        assert_eq!(read.text, SRC[START_BYTE as usize..END_BYTE as usize]);
+    }
+
+    /// A relative locator with NO recorded checkout refuses by name rather than
+    /// resolving against whatever `cwd` this process happens to hold.
+    #[tokio::test]
+    async fn tools_gdd_relative_locator_without_a_recorded_root_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let (server, _scope, id, _root) =
+            relative_locator_server(RootSeed::RowAbsent, dir.path()).await;
+        let err = server
+            .run_graph_edit(params(
+                &artifact(),
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return }".into(),
+                },
+            ))
+            .await
+            .expect_err("no artifact_roots row must refuse");
+        assert!(
+            matches!(err, GddToolError::ArtifactRootUnknown { .. }),
+            "expected ArtifactRootUnknown, got {err:?}"
+        );
+    }
+
+    /// An absent settings.db is a MISSING STORE, not a missing row: telling the
+    /// operator to re-ingest would name a fix that cannot work, because there is
+    /// nowhere for the ingest to put the row either.
+    #[tokio::test]
+    async fn tools_gdd_relative_locator_without_settings_names_the_missing_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let (server, _scope, id, _root) =
+            relative_locator_server(RootSeed::NoStore, dir.path()).await;
+        let err = server
+            .run_graph_edit(params(
+                &artifact(),
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return }".into(),
+                },
+            ))
+            .await
+            .expect_err("no settings.db must refuse");
+        assert!(
+            matches!(err, GddToolError::ArtifactRootStoreUnavailable { .. }),
+            "expected ArtifactRootStoreUnavailable, got {err:?}"
+        );
+    }
+
+    /// `relativize_to_workdir` must NOT hand a relative locator to
+    /// `canonicalize`, which resolves against the SERVING PROCESS'S `cwd`: a cwd
+    /// holding the same relative path yields an unrelated absolute path the
+    /// commit leg would stage from the wrong tree.
+    #[test]
+    fn tools_gdd_relativize_leaves_a_relative_locator_alone() {
+        // Positive control on the instrument: the input must actually resolve
+        // under `cwd`, or the cwd-dependent branch is never reached and this
+        // test would pass on a no-op.
+        assert!(
+            std::path::Path::new("Cargo.toml").exists(),
+            "precondition: this test's cwd holds Cargo.toml"
+        );
+        let rel = relativize_to_workdir(
+            std::path::Path::new("/nowhere/this/is/not/the/cwd"),
+            Utf8Path::new("Cargo.toml"),
+        )
+        .expect("relativize");
+        assert_eq!(
+            rel,
+            Utf8PathBuf::from("Cargo.toml"),
+            "a relative locator is already repo-relative"
+        );
     }
 
     /// THE LOOP: read a region through MCP, derive the replacement FROM what was

@@ -152,6 +152,12 @@ pub enum FeError {
     /// The host's per-language embedding-unit declarations could not be read.
     #[error("read the declared per-language embedding units: {0}")]
     UnitDeclarations(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The checkout this ingest's root-relative path ids resolve against could
+    /// not be recorded. LOUD, not best-effort: without the row every later GDD
+    /// leg on the artifact refuses, so a success returned here would tell the
+    /// operator an artifact is editable when it is not.
+    #[error("record the checkout this artifact's path ids are relative to: {0}")]
+    ArtifactRoot(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The ingest ROOT does not name a directory. CALLER input — the FE user
     /// types this path — so letting it reach the walk renders it as an opaque
     /// storage-backend error the response mapper answers `500`, sending an

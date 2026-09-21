@@ -357,6 +357,44 @@ pub trait LanguageServerSource: Send + Sync {
     async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError>;
 }
 
+/// Where a host records the checkout an ingested artifact's root-relative path
+/// ids resolve against (DL-348 item 4).
+///
+/// A port rather than a direct settings edge, for the same reason
+/// [`LanguageServerSource`] is one: this is the FE CONTRACT crate, and the host
+/// owns which store the row lands in. Ingest is the writer because ingest is the
+/// one moment the root is known as a fact; every GDD disk leg is the reader, and
+/// an absent row makes it refuse.
+#[async_trait]
+pub trait ArtifactRootSink: Send + Sync {
+    /// Records `root` — ABSOLUTE and canonical — as the checkout `artifact` was
+    /// ingested from, replacing any earlier row for that pair.
+    async fn record_artifact_root(
+        &self,
+        artifact: &hylla_model::ArtifactRef,
+        root: &camino::Utf8Path,
+    ) -> Result<(), FeError>;
+}
+
+/// settings.db is where machine-local state lives, on both hosts.
+#[cfg(feature = "work-board")]
+#[async_trait]
+impl ArtifactRootSink for hylla_settings::SettingsDb {
+    async fn record_artifact_root(
+        &self,
+        artifact: &hylla_model::ArtifactRef,
+        root: &camino::Utf8Path,
+    ) -> Result<(), FeError> {
+        self.artifact_root_set(
+            artifact.artifact_id.as_str(),
+            artifact.branch.as_str(),
+            root,
+        )
+        .await
+        .map_err(|e| FeError::ArtifactRoot(Box::new(e)))
+    }
+}
+
 /// settings.db is the declaration both desktop and devserver hosts hold.
 #[cfg(feature = "work-board")]
 #[async_trait]
@@ -484,6 +522,10 @@ pub struct LiveFeApi {
     /// (DL-345 item 6), never silently traded for speed.
     vector_search: VectorSearchMode,
     language_servers: Option<Arc<dyn LanguageServerSource>>,
+    /// Where an ingest records the checkout its path ids are relative to. A host
+    /// that supplies none serves no GDD leg either, so there is no reader to
+    /// starve.
+    artifact_roots: Option<Arc<dyn ArtifactRootSink>>,
     lsp_workspace_root: Option<camino::Utf8PathBuf>,
     /// Shared by every ingest this host starts, so a branch's servers stay
     /// warm between ingests for as long as the declared pool policy allows.
@@ -500,6 +542,7 @@ impl LiveFeApi {
             weights: *SEARCH_BLEND_WEIGHTS,
             vector_search: VectorSearchMode::Exact,
             language_servers: None,
+            artifact_roots: None,
             lsp_workspace_root: None,
             lsp_session_pool: hylla_ingest::LspSessionPool::new(),
         }
@@ -526,6 +569,17 @@ impl LiveFeApi {
     #[must_use]
     pub fn with_language_server_source(mut self, source: Arc<dyn LanguageServerSource>) -> Self {
         self.language_servers = Some(source);
+        self
+    }
+
+    /// Takes the store an ingest records its artifact root in — the checkout
+    /// root-relative path ids resolve against on THIS machine (DL-348 item 4).
+    ///
+    /// Every GDD disk leg reads it and refuses without it, so a host serving GDD
+    /// that omits this sink ingests artifacts nothing can then edit.
+    #[must_use]
+    pub fn with_artifact_root_sink(mut self, sink: Arc<dyn ArtifactRootSink>) -> Self {
+        self.artifact_roots = Some(sink);
         self
     }
 
@@ -758,6 +812,24 @@ impl LiveFeApi {
             .ingest_with_publication(&req.repo, req.artifact.clone(), snapshot, Some(mapping))
             .await
             .map_err(map_code_ingest_error)?;
+
+        // The checkout these path ids are relative to (DL-348 item 4). CANONICAL,
+        // so it is the same string the GDD trust gate resolves a target to.
+        // Nothing else on the machine can supply it: the corpus deliberately
+        // holds no absolute path.
+        if let Some(sink) = &self.artifact_roots {
+            let root = std::fs::canonicalize(req.repo.as_std_path())
+                .map_err(|e| FeError::ArtifactRoot(Box::new(e)))
+                .and_then(|p| {
+                    camino::Utf8PathBuf::from_path_buf(p).map_err(|bad| {
+                        FeError::ArtifactRoot(
+                            format!("ingested checkout is not UTF-8: {}", bad.display()).into(),
+                        )
+                    })
+                })?;
+            sink.record_artifact_root(&req.artifact, &root).await?;
+        }
+
         Ok(ingest_summary(report))
     }
 }

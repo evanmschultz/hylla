@@ -134,6 +134,17 @@ impl TrustGate {
         self.db.trust_binding(canonical).await
     }
 
+    /// The checkout `(artifact_id, branch)` was ingested from, or `None` when
+    /// this machine has no record of it. Reaches the same one settings handle
+    /// the trust binding rides, so the GDD server still holds exactly ONE.
+    pub(crate) async fn artifact_root(
+        &self,
+        artifact_id: &str,
+        branch: &str,
+    ) -> Result<Option<camino::Utf8PathBuf>, hylla_settings::SettingsError> {
+        self.db.artifact_root_get(artifact_id, branch).await
+    }
+
     /// REFCOUNTED first-write reserve (F2, sol r2 finding-2): claims an in-flight
     /// hold on the trusted `root` for `artifact_id`. `root` must be a canonical
     /// trusted-row path the gate just resolved `Trusted`. Returns

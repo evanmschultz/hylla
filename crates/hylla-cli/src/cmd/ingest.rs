@@ -442,6 +442,27 @@ pub async fn run(
     )
     .await?;
 
+    // The checkout these path ids are relative to (DL-348 item 4). Recorded
+    // AFTER a successful ingest, for the same reason as the mapping above, and
+    // CANONICAL so it is the same string the GDD trust gate resolves a target
+    // to. Nothing else on the machine can supply it: the corpus deliberately
+    // holds no absolute path, and one trusted directory may cover many
+    // artifacts, so a later reader could not tell which is which.
+    let root = Utf8PathBuf::from_path_buf(
+        std::fs::canonicalize(args.repo.as_std_path())
+            .with_context(|| format!("canonicalize the ingested checkout {}", args.repo))?,
+    )
+    .map_err(|bad| anyhow::anyhow!("ingested checkout is not UTF-8: {}", bad.display()))?;
+    common::open_settings_db(config_path)
+        .await?
+        .artifact_root_set(
+            artifact.artifact_id.as_str(),
+            artifact.branch.as_str(),
+            &root,
+        )
+        .await
+        .context("record the checkout this artifact's path ids are relative to")?;
+
     // OQ5 DOI binding: recorded AFTER a successful ingest so the `doc.Doc`
     // root it targets actually exists at HEAD. A binding failure (no root /
     // multi-root, DL-42) is REPORTED-NOT-FATAL (DL-46): the ingest itself
