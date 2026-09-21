@@ -376,10 +376,16 @@ export interface HarnessProfile {
 /**
  * One prompt-registry row on the wire — byte-mirror of devserver `PromptRow` /
  * src-tauri `PromptTemplateWire`, itself `hylla_settings::PromptTemplate`
- * (SPEC §14.3). Key = `(node_type, action)`; there is NO generic fallback on
- * read (HYLLA.md §1) — a missing key fails loud, never a substituted default.
+ * (SPEC §14.3). Key = `(prompt_group, node_type, action)`; there is NO generic
+ * fallback on read (HYLLA.md §1, DL-253) — a missing key fails loud, and one
+ * group NEVER borrows another group's body.
  */
 export interface PromptTemplate {
+  /**
+   * PROFILE half of the key: a user-named set chosen at ingest (`math-books`,
+   * `rust-project`), with NO fixed vocabulary. `default` is the reserved group.
+   */
+  prompt_group: string;
   /** Node-TYPE half of the composite key (e.g. `function`, `module`). */
   node_type: string;
   /** ACTION half of the composite key (e.g. `summarize`, `enrich`). */

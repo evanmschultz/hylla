@@ -336,20 +336,38 @@ export interface HyllaClient {
   harnessUpsert(profile: HarnessProfile): Promise<void>;
   /** Deletes the profile called `name` (idempotent from the FE's view). */
   harnessDelete(name: string): Promise<void>;
-  /** Every prompt template, `(node_type, action)`-ordered + fully drained (SPEC §14.3). */
+  /**
+   * EVERY group's prompt templates, `(prompt_group, node_type, action)`-ordered
+   * + fully drained (SPEC §14.3).
+   *
+   * Deliberately UN-SCOPED. Both backend legs accept a group filter and both are
+   * tested there (`crates/hylla-fe-api/tests/prompt_group_http.rs`,
+   * `app/src-tauri/src/settings_cmds.rs`), but the registry editor is the only
+   * FE consumer and it enumerates the whole registry — a filter parameter here
+   * would be a branch no caller takes and no test reaches.
+   */
   promptList(): Promise<PromptTemplate[]>;
   /**
-   * Upserts the template for `(node_type, action)` (upsert on the composite key).
-   * `template` round-trips byte-exact; there is NO generic fallback on read
-   * (HYLLA.md §1) so an unregistered key stays a fail-loud miss, never a default.
+   * Upserts the template for `(prompt_group, node_type, action)` — the FULL
+   * three-axis key (DL-253). `template` round-trips byte-exact; there is NO
+   * generic fallback on read (HYLLA.md §1), so an unregistered key stays a
+   * fail-loud miss and one profile never borrows another profile's body.
+   *
+   * `promptGroup` leads because it is the axis a two-axis caller silently
+   * dropped onto `default`, clobbering a row it was not looking at.
    */
   promptUpsert(
+    promptGroup: string,
     nodeType: string,
     action: string,
     template: string,
   ): Promise<void>;
-  /** Deletes the template for `(node_type, action)` (idempotent from the FE's view). */
-  promptDelete(nodeType: string, action: string): Promise<void>;
+  /** Deletes `(prompt_group, node_type, action)` (idempotent from the FE's view). */
+  promptDelete(
+    promptGroup: string,
+    nodeType: string,
+    action: string,
+  ): Promise<void>;
   /** Every stored per-algo model setting, `algo_id`-keyed + fully drained (§7.7/§5.4). */
   modelSettingsList(): Promise<ModelSettingWire[]>;
   /**
@@ -589,41 +607,60 @@ class HyllaTransportClient implements HyllaClient {
 
   async promptList(): Promise<PromptTemplate[]> {
     const t = this.transport;
-    // Wire shape is fixed (4 scalar fields); no enum to re-narrow, so the drained
+    // Wire shape is fixed scalar fields; no enum to re-narrow, so the drained
     // rows pass straight through — the byte-exact `template` is the load-bearing bit.
+    // An omitted group spans EVERY group; both legs read that the same way.
     return t.kind === "tauri"
       ? tauriInvoke<PromptTemplate[]>("hylla_prompt_list")
       : httpRequest<PromptTemplate[]>(t.baseUrl, "/prompt");
   }
 
   async promptUpsert(
+    promptGroup: string,
     nodeType: string,
     action: string,
     template: string,
   ): Promise<void> {
     const t = this.transport;
     if (t.kind === "tauri") {
-      // Tauri `hylla_prompt_upsert` takes the three key/body parts as named args.
-      await tauriInvoke("hylla_prompt_upsert", { nodeType, action, template });
+      await tauriInvoke("hylla_prompt_upsert", {
+        promptGroup,
+        nodeType,
+        action,
+        template,
+      });
       return;
     }
-    // devserver: `POST /prompt` with `{node_type, action, template}` (204 on success).
+    // devserver: `POST /prompt` with the full three-axis key (204 on success).
     await httpRequest<null>(t.baseUrl, "/prompt", {
-      body: { node_type: nodeType, action, template },
+      body: {
+        prompt_group: promptGroup,
+        node_type: nodeType,
+        action,
+        template,
+      },
     });
   }
 
-  async promptDelete(nodeType: string, action: string): Promise<void> {
+  async promptDelete(
+    promptGroup: string,
+    nodeType: string,
+    action: string,
+  ): Promise<void> {
     const t = this.transport;
     if (t.kind === "tauri") {
       // Returns removed/already-absent bool — discarded (idempotent-delete view).
-      await tauriInvoke<boolean>("hylla_prompt_delete", { nodeType, action });
+      await tauriInvoke<boolean>("hylla_prompt_delete", {
+        promptGroup,
+        nodeType,
+        action,
+      });
       return;
     }
-    // devserver: `DELETE /prompt?node_type=&action=` (204 removed / 404 absent).
+    // devserver: `DELETE /prompt?prompt_group=&node_type=&action=`.
     await httpRequest<null>(t.baseUrl, "/prompt", {
       method: "DELETE",
-      query: { node_type: nodeType, action },
+      query: { prompt_group: promptGroup, node_type: nodeType, action },
     });
   }
 
