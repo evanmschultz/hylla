@@ -431,6 +431,12 @@ mod tests {
             policies.join("enrichment.toml"),
         )
         .expect("copy the sealed ceiling");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../packaging/lagom/deny/claude-default.toml"),
+            policies.join("claude-default.toml"),
+        )
+        .expect("copy the declared deny set");
 
         settings
             .seed_default_harness_profiles()
@@ -463,7 +469,7 @@ mod tests {
                 upstream_args: Vec::new(),
                 upstream_env_names: Vec::new(),
                 updated_at: profile.updated_at,
-                deny_set_ref: None,
+                deny_set_ref: Some("claude-default.toml".to_owned()),
             })
             .await
             .expect("declare the route");
