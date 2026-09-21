@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE shapes>
+<shapes count="2">
+  <!-- one square and one circle -->
+  <shape kind="square">
+    <name>s</name>
+    <side>2.0</side>
+  </shape>
+  <shape kind="circle">
+    <name>c</name>
+    <radius>1.0</radius>
+  </shape>
+  <meta><![CDATA[raw & unparsed]]></meta>
+</shapes>

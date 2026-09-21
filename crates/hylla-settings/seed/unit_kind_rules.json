@@ -1,4 +1,117 @@
 {
+  "bash": {
+    "requires_server": false,
+    "server_why": "a script reaches another script by running it as a process, not by a resolvable reference a server answers; `source` is a runtime read of whatever path the expansion produces, so there is no compile-time cross-file edge to get wrong",
+    "why": {
+      "unit": "a shell function is the script's function-level unit, and the script itself is mostly top-level commands no inner node holds, so the file carries them as content plus summary",
+      "graph_only": "case arms, declare/export commands, parameter expansions and the interstitial runs between them are statement-sized structure, never summarized"
+    },
+    "unit": [
+      "file.Source",
+      "function_definition"
+    ],
+    "container": [],
+    "graph_only": [
+      "interstitial",
+      "case_item",
+      "declaration_command",
+      "simple_expansion"
+    ]
+  },
+  "c": {
+    "requires_server": true,
+    "server_why": "a call crosses a translation unit through a header the preprocessor resolves against include paths, so only clangd reading the compilation database can say which definition it reaches",
+    "why": {
+      "unit": "function definitions and the type declarations that name a struct, enum or typedef are the translation unit's function-level units a summary describes",
+      "container": "a file holds the units defined in it: its summary accumulates from them, and its bytes are already held by those units",
+      "graph_only": "prototypes and file-scope variable declarations, enumerators, fields, declarators and the interstitial runs between units are structure, never summarized"
+    },
+    "unit": [
+      "enum_specifier",
+      "function_definition",
+      "struct_specifier",
+      "type_definition"
+    ],
+    "container": [
+      "file.Source"
+    ],
+    "graph_only": [
+      "interstitial",
+      "declaration",
+      "enumerator",
+      "field_declaration",
+      "function_declarator",
+      "storage_class_specifier"
+    ]
+  },
+  "cpp": {
+    "requires_server": true,
+    "server_why": "overload resolution, templates and using-declarations decide which definition a name reaches, and none of that is visible in one file's syntax; clangd answers it from the compilation database",
+    "why": {
+      "unit": "function definitions, class, struct and enum specifiers and type aliases are the translation unit's function-level units a summary describes",
+      "container": "namespaces and a file hold the units defined in them: each is summarized from what it holds, and its bytes are already held by those units",
+      "graph_only": "base-class and specifier clauses, prototypes, enumerators, fields, declarators, destructor and template-call names, the template header wrapping the entity it parameterizes, and the interstitial runs between units are structure, never summarized"
+    },
+    "unit": [
+      "alias_declaration",
+      "class_specifier",
+      "enum_specifier",
+      "function_definition",
+      "struct_specifier"
+    ],
+    "container": [
+      "file.Source",
+      "namespace_definition"
+    ],
+    "graph_only": [
+      "interstitial",
+      "base_class_clause",
+      "declaration",
+      "default_method_clause",
+      "destructor_name",
+      "enumerator",
+      "explicit_function_specifier",
+      "field_declaration",
+      "function_declarator",
+      "namespace_identifier",
+      "template_declaration",
+      "template_function"
+    ]
+  },
+  "csharp": {
+    "requires_server": true,
+    "server_why": "a type name binds through usings, partial classes and project references the file never states, so only a server holding the compilation can name the member a call reaches",
+    "why": {
+      "unit": "methods, constructors, properties, delegates, enums, records and structs are the function-level units a summary describes",
+      "container": "namespaces, classes, interfaces and a file hold the units declared in them: each is summarized from what it holds, and its bytes are already held by those units",
+      "graph_only": "accessors, constructor initializers, enum members, events, fields, local declarations and the interstitial runs between units are statement-level structure, never summarized"
+    },
+    "unit": [
+      "constructor_declaration",
+      "delegate_declaration",
+      "enum_declaration",
+      "method_declaration",
+      "property_declaration",
+      "record_declaration",
+      "struct_declaration"
+    ],
+    "container": [
+      "class_declaration",
+      "file.Source",
+      "interface_declaration",
+      "namespace_declaration"
+    ],
+    "graph_only": [
+      "interstitial",
+      "accessor_declaration",
+      "constructor_initializer",
+      "enum_member_declaration",
+      "event_field_declaration",
+      "field_declaration",
+      "local_declaration_statement",
+      "variable_declaration"
+    ]
+  },
   "css": {
     "requires_server": false,
     "why": {
@@ -16,6 +129,7 @@
   },
   "go": {
     "requires_server": true,
+    "server_why": "an identifier binds through an import path the module graph resolves, and an interface method's implementations are found by structural matching, so only gopls can name what a call reaches",
     "above_file": {
       "kind": "package",
       "scope": "directory",
@@ -68,8 +182,45 @@
       "element"
     ]
   },
+  "java": {
+    "requires_server": true,
+    "server_why": "an unqualified name binds through imports, inheritance and the classpath, and overloads pick a target by argument types, so only a server holding the project can resolve a call",
+    "why": {
+      "unit": "methods, constructors, records and enums are the function-level units a summary describes",
+      "container": "classes, interfaces and a file hold the units declared in them: each is summarized from what it holds, and its bytes are already held by those units",
+      "graph_only": "bodies, heritage clauses, enum constants, fields, imports, the package statement, local declarations, constructor and method invocations and the interstitial runs between units are structure, never summarized"
+    },
+    "unit": [
+      "constructor_declaration",
+      "enum_declaration",
+      "method_declaration",
+      "record_declaration"
+    ],
+    "container": [
+      "class_declaration",
+      "file.Source",
+      "interface_declaration"
+    ],
+    "graph_only": [
+      "interstitial",
+      "class_body",
+      "constructor_body",
+      "enum_body",
+      "enum_constant",
+      "explicit_constructor_invocation",
+      "field_declaration",
+      "import_declaration",
+      "interface_body",
+      "local_variable_declaration",
+      "method_invocation",
+      "package_declaration",
+      "super_interfaces",
+      "superclass"
+    ]
+  },
   "javascript": {
     "requires_server": true,
+    "server_why": "a specifier resolves through the resolver's own algorithm — package exports, conditions, extensions — so the file a re-exported name comes from is decidable only by the server holding that resolution",
     "why": {
       "unit": "functions and methods are the function-level units a summary describes",
       "container": "classes hold methods, and a file holds the units declared in it: both are summarized from what they hold, and their bytes are already held by those units",
@@ -126,6 +277,23 @@
       "pair"
     ]
   },
+  "makefile": {
+    "requires_server": false,
+    "server_why": "a makefile names targets and shell commands, not code definitions: `include` splices text and a recipe invokes programs, so there is no cross-file reference between definitions for a server to resolve",
+    "why": {
+      "unit": "a makefile declares rules and variables with no function-level boundary inside it, so the file itself is the unit carrying content and summary",
+      "graph_only": "expansions and built-in function calls are sub-line fragments, and the interstitial runs between them are bytes only"
+    },
+    "unit": [
+      "file.Source"
+    ],
+    "container": [],
+    "graph_only": [
+      "interstitial",
+      "function_call",
+      "shell_function"
+    ]
+  },
   "markdown": {
     "requires_server": false,
     "why": {
@@ -144,6 +312,7 @@
   },
   "python": {
     "requires_server": true,
+    "server_why": "an import binds against sys.path and re-exports at runtime, and an attribute call needs the inferred type of its receiver, so a call's target is not decidable from the calling file",
     "above_file": {
       "kind": "package",
       "scope": "directory",
@@ -178,8 +347,33 @@
       "lock_release"
     ]
   },
+  "ruby": {
+    "requires_server": true,
+    "server_why": "a method call binds at runtime through the ancestor chain a `require` or an included module builds, so the receiver's definition is never decidable from the calling file's syntax",
+    "why": {
+      "unit": "instance and singleton methods are the function-level units a summary describes",
+      "container": "modules, classes, singleton-class bodies and a file hold the methods defined in them: each is summarized from what it holds, and its bytes are already held by those methods",
+      "graph_only": "superclass clauses, bare symbols and the interstitial runs between units are structure, never summarized"
+    },
+    "unit": [
+      "method",
+      "singleton_method"
+    ],
+    "container": [
+      "class",
+      "file.Source",
+      "module",
+      "singleton_class"
+    ],
+    "graph_only": [
+      "interstitial",
+      "simple_symbol",
+      "superclass"
+    ]
+  },
   "rust": {
     "requires_server": true,
+    "server_why": "a path binds through `use` trees, macro expansion and trait resolution across the crate graph, so only rust-analyzer can say which item a call reaches",
     "why": {
       "unit": "functions and type-level items are the function-level units a summary describes",
       "container": "impls, traits, modules and a file hold the items declared in them: each is summarized from what it holds, and its bytes are already held by those items",
@@ -264,6 +458,7 @@
   },
   "tsx": {
     "requires_server": true,
+    "server_why": "path aliases, package exports and type-only re-exports decide which file a name comes from, and only the TypeScript server holds that resolution",
     "why": {
       "unit": "functions, methods, signatures, enums and type aliases are the function-level units a summary describes",
       "container": "classes, interfaces, modules and a file hold the units declared in them: each is summarized from what it holds, and its bytes are already held by those units",
@@ -321,6 +516,7 @@
   },
   "typescript": {
     "requires_server": true,
+    "server_why": "path aliases, package exports and type-only re-exports decide which file a name comes from, and only the TypeScript server holds that resolution",
     "why": {
       "unit": "functions, methods, signatures, enums and type aliases are the function-level units a summary describes",
       "container": "classes, interfaces, modules and a file hold the units declared in them: each is summarized from what it holds, and its bytes are already held by those units",

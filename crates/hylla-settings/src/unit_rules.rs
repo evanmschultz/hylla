@@ -37,6 +37,11 @@ const SEED_UNIT_RULES: &str = include_str!("../seed/unit_kind_rules.json");
 #[derive(serde::Deserialize)]
 struct SeedLanguage {
     requires_server: bool,
+    /// Why this language's code does or does not refuse without a server,
+    /// contestable where the flag is set. Required where `requires_server` is
+    /// true: a refusal nobody justified is one nobody can argue with.
+    #[serde(default)]
+    server_why: Option<String>,
     why: BTreeMap<String, String>,
     #[serde(default)]
     above_file: Option<SeedContainer>,
@@ -83,6 +88,15 @@ fn parse_seed(src: &str) -> Result<Vec<SeedDeclaration>, SettingsError> {
     let seed: BTreeMap<String, SeedLanguage> = serde_json::from_str(src)?;
     let mut out = Vec::with_capacity(seed.len());
     for (language, declared) in seed {
+        let justified = declared
+            .server_why
+            .as_deref()
+            .is_some_and(|w| !w.is_empty());
+        if declared.requires_server && !justified {
+            return Err(corrupt(format!(
+                "{language} requires a server with no `server_why`"
+            )));
+        }
         for class in declared.why.keys() {
             class
                 .parse::<UnitClass>()
@@ -490,16 +504,53 @@ mod tests {
     use super::*;
     use hylla_model::UnitRuleError;
 
-    const CODE_LANGUAGES: [&str; 6] = ["go", "javascript", "python", "rust", "tsx", "typescript"];
+    /// The languages whose cross-file edges only a language server can resolve,
+    /// and so the only ones whose code ingests only with a runnable server.
+    const SERVER_LANGUAGES: [&str; 11] = [
+        "c",
+        "cpp",
+        "csharp",
+        "go",
+        "java",
+        "javascript",
+        "python",
+        "ruby",
+        "rust",
+        "tsx",
+        "typescript",
+    ];
 
-    const SEEDED_LANGUAGES: [&str; 14] = [
+    /// The languages whose units live INSIDE the file, so the file holds them
+    /// and embeds only its summary. Every other language's file IS the unit.
+    const FILE_IS_CONTAINER: [&str; 11] = [
+        "c",
+        "cpp",
+        "csharp",
+        "go",
+        "java",
+        "javascript",
+        "python",
+        "ruby",
+        "rust",
+        "tsx",
+        "typescript",
+    ];
+
+    const SEEDED_LANGUAGES: [&str; 21] = [
+        "bash",
+        "c",
+        "cpp",
+        "csharp",
         "css",
         "go",
         "html",
+        "java",
         "javascript",
         "json",
+        "makefile",
         "markdown",
         "python",
+        "ruby",
         "rust",
         "text",
         "toml",
@@ -509,12 +560,13 @@ mod tests {
         "yaml",
     ];
 
-    /// Every code language ships a declaration covering all three classes.
+    /// Every language whose units live inside the file ships both a unit and a
+    /// graph-only declaration, so neither class is decided off the declaration.
     #[tokio::test]
     async fn each_code_language_ships_units_containers_and_graph_only() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         assert!(db.seed_default_unit_rules().await.expect("seed") > 0);
-        for lang in CODE_LANGUAGES {
+        for lang in FILE_IS_CONTAINER {
             let rules = db.unit_rules(lang).await.expect("load");
             assert!(!rules.is_empty(), "{lang} ships no rules");
             let classes: std::collections::BTreeSet<UnitClass> =
@@ -656,7 +708,46 @@ mod tests {
             .filter(|(_, requires)| **requires)
             .map(|(language, _)| language.as_str())
             .collect();
-        assert_eq!(requiring, CODE_LANGUAGES);
+        assert_eq!(requiring, SERVER_LANGUAGES);
+    }
+
+    /// Every language that refuses without a server ships one to name: the
+    /// ruling owes the user the server AND how to install it, and a required
+    /// language with no declaration can only say "declare one".
+    #[tokio::test]
+    async fn every_required_language_ships_a_server_to_name() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_unit_rules().await.expect("seed");
+        db.seed_default_lsp_servers().await.expect("seed servers");
+        for (language, requires) in db.unit_language_requirements().await.expect("load") {
+            if !requires {
+                continue;
+            }
+            let declared = db.lsp_declaration(&language).await.expect(&language);
+            for candidate in declared.candidates() {
+                assert!(
+                    candidate
+                        .install_hint
+                        .as_deref()
+                        .is_some_and(|hint| !hint.is_empty()),
+                    "{language} `{}` refuses with no install hint",
+                    candidate.command
+                );
+            }
+        }
+    }
+
+    /// A language declared as requiring a server with no reason is a malformed
+    /// seed: a refusal nobody justified is one nobody can contest.
+    #[test]
+    fn seed_requiring_a_server_without_a_reason_is_refused() {
+        let Err(err) = parse_seed(
+            r#"{"rust": {"requires_server": true, "why": {"graph_only": "x"},
+                "graph_only": ["line"]}}"#,
+        ) else {
+            panic!("a required server with no reason must be refused");
+        };
+        assert!(err.to_string().contains("server_why"), "{err}");
     }
 
     /// An edited `requires_server` survives a reopen and re-seed.
@@ -888,7 +979,7 @@ mod tests {
         db.seed_default_unit_rules().await.expect("seed");
         let file = hylla_model::node::SOURCE_FILE_KIND;
         for language in SEEDED_LANGUAGES {
-            let expected = if CODE_LANGUAGES.contains(&language) {
+            let expected = if FILE_IS_CONTAINER.contains(&language) {
                 UnitClass::Container
             } else {
                 UnitClass::Unit

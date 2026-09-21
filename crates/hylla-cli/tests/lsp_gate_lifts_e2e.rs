@@ -130,6 +130,9 @@ fn hylla_lsp_add_lifts_the_code_language_gdd_gate() {
     // The gate under test sits AFTER the trust gate, so trust must already pass
     // in BOTH sessions or the refusal would be the wrong one.
     run_cli(&config, &["trust", "add", &repo_str, "--dir"]);
+    // Java ships a declaration, so the undeclared half of the gate only exists
+    // once that row is gone.
+    run_cli(&config, &["lsp", "remove", "java"]);
 
     let refused = graph_edit_create(&config, artifact, &target_str, content);
     let tag = refused

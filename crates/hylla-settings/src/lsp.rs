@@ -471,7 +471,19 @@ mod tests {
     use super::*;
     use crate::util::PREALLOC_CAP;
 
-    const CODE_LANGUAGES: [&str; 6] = ["go", "javascript", "python", "rust", "tsx", "typescript"];
+    const CODE_LANGUAGES: [&str; 11] = [
+        "c",
+        "cpp",
+        "csharp",
+        "go",
+        "java",
+        "javascript",
+        "python",
+        "ruby",
+        "rust",
+        "tsx",
+        "typescript",
+    ];
 
     /// A freshly seeded settings.db declares every code language with a
     /// non-empty command and install hint on every candidate.
