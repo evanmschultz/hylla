@@ -202,16 +202,16 @@ Lanes are `lanes/wt-<job>` on branch `work/<job>`; `.claude/tools/land.py` merge
   `FailureMode` are now declaration-supplied registries, and MAST ships as the replaceable
   `crates/hylla-workflow/definitions/taxonomies/mast.json`. Events and kanban columns were already
   open; all four now are.
-- **BAGE DROPS A DIAGNOSTICS PUBLISH WHOSE URI THE SERVER CASE-FOLDED, AND OUR PRODUCTION ROOTS
-  TRIGGER IT.** `bage` v0.9.2 `src/lsp.rs` `drain_to_barrier` compares `p.uri.as_str() != want`
-  BYTE FOR BYTE (re-derived against the pinned checkout, not the probe's word). On a
-  case-insensitive filesystem `tsc --lsp --stdio` publishes `tsconfig.json` diagnostics under a
-  LOWERCASED uri, so the publish is discarded and the call ends in `DiagnosticsTimeout`. Every Hylla
-  LSP workspace root sits under the platform data dir (`…/Library/Application Support/…`), which has
-  uppercase components — so this is the production path. Navigation answers keep their case; only
-  the pushed config diagnostics fold. **Per DL-307 this is fixed IN BAGE, released, and bumped —
-  never shimmed in Hylla.** The blast radius beyond `tsconfig.json` is UNMEASURED: any server that
-  normalises a published uri hits the same compare.
+- **BAGE DROPS A DIAGNOSTICS PUBLISH WHOSE URI THE SERVER CASE-FOLDED — REAL, AND UNREACHABLE FROM
+  HYLLA TODAY.** `bage` v0.9.2 `src/lsp.rs` `drain_to_barrier` compares `p.uri.as_str() != want`
+  BYTE FOR BYTE (re-derived against the pinned checkout, not a probe's word). On a case-insensitive
+  filesystem `tsc --lsp --stdio` publishes `tsconfig.json` diagnostics under a LOWERCASED uri, so
+  the publish is discarded and the call ends in `DiagnosticsTimeout` — and a root under the platform
+  data dir (`…/Library/Application Support/…`) always has uppercase components.
+  **BUT `drain_to_barrier`'s only caller is `Client::diagnostics`, and HYLLA CALLS IT NOWHERE:**
+  `crates/hylla-ingest/src/lsp/` never mentions diagnostics. So no shipped path hits this, and it is
+  a latent defect to fix before someone wires diagnostics up, not a live break.
+  **Per DL-307 it is fixed IN BAGE, released, and bumped — never shimmed in Hylla.**
 - **THE AUDIT AGENT HAS NO PRODUCTION CALLER.** `hylla-runtime` and `hylla-cli` reference neither
   `AuditReport` nor `FailureTaxonomy`; `hylla-workflow/src/lib.rs` only declares the module and
   re-exports it. So the open registry refuses an invented failure mode in tests and nowhere else —
