@@ -8,12 +8,12 @@ use std::sync::Arc;
 
 use common::FsFixture;
 use grep_regex::RegexMatcherBuilder;
-use terax_lib::modules::fs::grep::{glob_in, search_tree};
-use terax_lib::modules::fs::protected::ProtectedSet;
-use terax_lib::modules::fs::search::{list_files_in, search_in};
-use terax_lib::modules::fs::to_canon;
-use terax_lib::modules::fs::tree::{read_dir_with, EntryKind};
-use terax_lib::modules::workspace::WorkspaceEnv;
+use hylla_app_lib::modules::fs::grep::{glob_in, search_tree};
+use hylla_app_lib::modules::fs::protected::ProtectedSet;
+use hylla_app_lib::modules::fs::search::{list_files_in, search_in};
+use hylla_app_lib::modules::fs::to_canon;
+use hylla_app_lib::modules::fs::tree::{read_dir_with, EntryKind};
+use hylla_app_lib::modules::workspace::WorkspaceEnv;
 
 const BUNDLE: &str = "code/Photos Library.photoslibrary";
 

@@ -3,9 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use hylla_app_lib::modules::fs::to_canon;
+use hylla_app_lib::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 use tempfile::TempDir;
-use terax_lib::modules::fs::to_canon;
-use terax_lib::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
 pub struct GitRepoFixture {
     pub registry: WorkspaceRegistry,
@@ -17,7 +17,7 @@ pub struct GitRepoFixture {
 /// Stands in for app startup, which installs the declared protected set
 /// before any walk command can run. Declared empty: these trees hold none.
 pub fn install_no_protected() {
-    terax_lib::modules::fs::protected::install(Default::default());
+    hylla_app_lib::modules::fs::protected::install(Default::default());
 }
 
 impl GitRepoFixture {

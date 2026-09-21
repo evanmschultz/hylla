@@ -51,8 +51,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 0.1.0
-        CFBundleVersion: "0.1.0"
+        CFBundleShortVersionString: 0.0.1
+        CFBundleVersion: "0.0.1"
     entitlements:
       path: hylla-mobile_iOS/hylla-mobile_iOS.entitlements
     scheme:

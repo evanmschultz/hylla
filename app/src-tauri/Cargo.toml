@@ -1,8 +1,8 @@
 [package]
-name = "terax"
-version = "0.8.5"
-description = "Terax — an open-source AI-native terminal emulator"
-authors = ["crynta"]
+name = "hylla-app"
+version = "0.0.1"
+description = "Hylla desktop app — local-first knowledge-graph workbench on a terminal"
+authors = ["Hylla, Inc"]
 license = "Apache-2.0"
 edition = "2021"
 
@@ -12,7 +12,7 @@ edition = "2021"
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
-name = "terax_lib"
+name = "hylla_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -46,8 +46,8 @@ reqwest = { version = "0.12", default-features = false, features = [
 ] }
 bytes = "1"
 futures-util = "0.3"
-# rt-multi-thread + sync added for Hylla: `block_on` a real libsql-backed
-# FeApi at startup (see src/hylla.rs). Additive to terax's own `rt` use.
+# rt-multi-thread + sync: `block_on` a real libsql-backed FeApi at startup
+# (see src/hylla.rs), on top of the terminal shell's own `rt` use.
 tokio = { version = "1", default-features = false, features = [
 	"rt",
 	"rt-multi-thread",
@@ -64,8 +64,7 @@ which = "8.0.4"
 camino = "1"
 
 # Hylla graph backend, consumed as path deps from the workspace at ../../crates
-# (app/ is excluded from that workspace; own Cargo.lock). Crate name stays
-# `terax` for now — de-branding rename is a later pass.
+# (app/ is excluded from that workspace; own Cargo.lock).
 # `card-answer` (with `work-board`): the kanban command reads work.db, and the
 # desktop hosts the runner a card answer resumes, through the same seam.
 hylla-fe-api = { path = "../../crates/hylla-fe-api", features = ["card-answer"] }
@@ -82,7 +81,7 @@ axum = { version = "0.8", features = ["ws"] }
 getrandom = "0.4"
 uuid = { version = "1.26.1", features = ["v4"] }
 tauri-plugin-dialog = "2"
-hylla-remote-link = { version = "0.1.0", path = "../../crates/hylla-remote-link" }
+hylla-remote-link = { version = "0.0.1", path = "../../crates/hylla-remote-link" }
 # WHY: the pairing link rendered as an SVG QR next to where it is minted; svg only, no image stack.
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 # WHY optional: this plugin embeds an HTTP automation server that can drive the

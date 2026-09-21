@@ -18,7 +18,7 @@ fn a_refused_log_declaration_exits_one_and_leaves_the_named_file() {
     // declaration: both continue past the refusal into `Builder::run` and open
     // a window on whoever is running the suite. The single arm is the seam —
     // the refusal exits before `Builder`, which is why this spawn is safe.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_terax"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla-app"))
         .env("RUST_LOG", "hylla_llm::guard=offf")
         .env("HYLLA_DATA_DIR", data_root.path())
         // Nobody is at the suite to dismiss a native dialog.

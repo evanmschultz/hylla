@@ -1,6 +1,6 @@
 [package]
 name = "hylla-mobile"
-version = "0.1.0"
+version = "0.0.1"
 description = "Hylla on iOS — the Tauri shell hosting the Hylla app, linked to its desktop"
 authors = ["Evan Schultz <evan@hylla.io>"]
 license = "Apache-2.0"

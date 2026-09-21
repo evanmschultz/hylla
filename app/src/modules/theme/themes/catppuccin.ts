@@ -1,3 +1,5 @@
+// Palette from Catppuccin (https://github.com/catppuccin/catppuccin),
+// Copyright (c) 2021 Catppuccin, MIT. Full text in the repository-root NOTICE.
 import type { Theme } from "../types";
 
 export const catppuccin: Theme = {

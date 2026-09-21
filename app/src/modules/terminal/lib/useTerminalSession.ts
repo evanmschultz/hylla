@@ -1262,6 +1262,6 @@ export function terminalDebugStats() {
 }
 
 if (import.meta.env?.DEV && typeof window !== "undefined") {
-  (window as unknown as { __teraxTerm?: unknown }).__teraxTerm =
+  (window as unknown as { __hyllaTerm?: unknown }).__hyllaTerm =
     terminalDebugStats;
 }
