@@ -389,6 +389,44 @@ pub struct ConceptMint {
     pub expected: InitializeContentExpected,
 }
 
+/// A whole refine lowering: the corpus concept/alias mutation plus every
+/// artifact scope whose `expresses` membership it rewrites, as ONE transaction.
+///
+/// [`CasIntent::ConceptMutation`]'s `mint` carries exactly ONE corpus node
+/// beside ONE artifact scope, which is the arity a submission needs and the
+/// arity a refine does not: merging a sense closes `expresses` in EVERY artifact
+/// that expressed it, and a [`hylla_model::ChangeSet`] is single-scope by
+/// construction (`ChangeSet::scope`). Splitting the lowering across N
+/// `apply_cas` calls is the partial per-scope lowering the concept substrate
+/// forbids — a failure after call k leaves members repointed in k artifacts and
+/// the concept still canonical.
+///
+/// The retirement gate is what forces one transaction rather than an ordering
+/// convention: a retired concept must have ZERO live `expresses` membership, and
+/// the closes that make that true are in the `memberships` batches. So the
+/// zero-member predicate runs AFTER those writes, inside the same transaction —
+/// the one ordering difference from [`Storage::apply_cas`], where nothing in the
+/// batch can change the predicate.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConceptRefineWrite {
+    /// Corpus-scope concept/alias mutation. `None` for a lowering that only
+    /// moves membership (a split or a repoint retires nothing).
+    pub corpus: Option<ChangeSet>,
+    /// Artifact-scoped, node-free `expresses` batches, at most one per distinct
+    /// artifact scope. Order does not affect the result: the transaction commits
+    /// whole or not at all.
+    pub memberships: Vec<ChangeSet>,
+    /// Every exact canonical concept this lowering relies on, paired with the
+    /// live lineage and alias inventory the caller observed. Same meaning as
+    /// [`CasIntent::ConceptMutation`]'s.
+    pub anchors: BTreeMap<NodeId, ConceptMutationAnchor>,
+    /// Anchored canonical concepts this lowering retires.
+    pub retirements: BTreeSet<NodeId>,
+    /// The anchored concept the refine is gated on — the merge target, the split
+    /// source, the pruned sense. Must be a key of `anchors`.
+    pub gated: NodeId,
+}
+
 /// One exact canonical concept's transactional pre-write state for
 /// [`CasIntent::ConceptMutation`].
 ///
@@ -2001,6 +2039,38 @@ pub trait Storage: Send + Sync {
     ) -> Result<ApplyReport, StorageError> {
         let _ = (changes, expect, summary_embedding);
         Err(StorageError::EnrichmentSubmitUnsupported)
+    }
+
+    /// A whole [`ConceptRefineWrite`] — corpus mutation plus N artifact
+    /// membership scopes — in ONE transaction.
+    ///
+    /// [`Storage::apply_cas`] cannot express this: its batch is one
+    /// [`hylla_model::ChangeSet`] and therefore one scope, and
+    /// [`CasIntent::ConceptMutation`]'s `mint` widens that to exactly one extra
+    /// corpus NODE, not to N artifact scopes. A refine lowered as N `apply_cas`
+    /// calls can fail between them, which is the partial per-scope lowering the
+    /// concept substrate forbids.
+    ///
+    /// Gating is [`CasIntent::ConceptMutation`]'s, with the retirement
+    /// zero-member predicate moved AFTER the membership writes: the closes that
+    /// empty the retiring concept are part of this same transaction.
+    ///
+    /// DEFAULT REFUSES: an adapter that cannot do all of it atomically says so
+    /// rather than doing some of it.
+    ///
+    /// # Errors
+    /// [`StorageError::ConceptRefineUnsupported`] from the default; from an
+    /// override, every error [`Storage::apply_cas`] raises under
+    /// [`CasIntent::ConceptMutation`], plus a refusal for a `memberships` entry
+    /// that is corpus-scoped, a `corpus` batch that is artifact-scoped, or two
+    /// entries naming the SAME artifact scope (one scope, one batch — a second
+    /// batch would write twice at one scope with no defined order).
+    async fn apply_concept_refine(
+        &self,
+        write: ConceptRefineWrite,
+    ) -> Result<ApplyReport, StorageError> {
+        let _ = write;
+        Err(StorageError::ConceptRefineUnsupported)
     }
 
     /// Advances a GDD working-band edit for one node IN PLACE (F5 substrate,

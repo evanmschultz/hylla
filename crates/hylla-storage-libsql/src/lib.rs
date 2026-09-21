@@ -56,11 +56,11 @@ use hylla_model::{
 };
 use hylla_storage::error::WorkingEdgeConflict;
 use hylla_storage::{
-    AbandonReport, Activation, ArtifactMeta, CasExpectation, DoiBinding, ExternalFact, GraphHead,
-    IngestCandidateApply, IngestCandidateOutcome, IngestCheckpoint, IngestCheckpointState,
-    IngestDigest, IngestFinalize, IngestFinalizeOutcome, PromoteReport, PromoteWorking,
-    ReconcileReport, SnapshotVersion, Storage, StorageError, VectorIndex, WorkingAdvance,
-    WorkingAdvanceConflict, WorkingAdvanceReport, WorkingBandState, WorkingSetOp,
+    AbandonReport, Activation, ArtifactMeta, CasExpectation, ConceptRefineWrite, DoiBinding,
+    ExternalFact, GraphHead, IngestCandidateApply, IngestCandidateOutcome, IngestCheckpoint,
+    IngestCheckpointState, IngestDigest, IngestFinalize, IngestFinalizeOutcome, PromoteReport,
+    PromoteWorking, ReconcileReport, SnapshotVersion, Storage, StorageError, VectorIndex,
+    WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingBandState, WorkingSetOp,
 };
 use libsql::{Builder, Connection};
 use thiserror::Error;
@@ -1412,6 +1412,15 @@ impl Storage for LibsqlStorage {
         summary_embedding: Vec<f32>,
     ) -> Result<ApplyReport, StorageError> {
         LibsqlStorage::apply_enrichment_submit(self, changes, expect, summary_embedding)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn apply_concept_refine(
+        &self,
+        write: ConceptRefineWrite,
+    ) -> Result<ApplyReport, StorageError> {
+        LibsqlStorage::apply_concept_refine(self, write)
             .await
             .map_err(StorageError::from)
     }

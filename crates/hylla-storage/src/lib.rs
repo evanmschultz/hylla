@@ -24,8 +24,8 @@ pub use error::{
 /// Re-exported beside [`EmbeddingWrite`], whose target identity it completes.
 pub use hylla_model::EmbeddingFacet;
 pub use traits::{
-    AbandonReport, Activation, ArtifactMeta, CasExpectation, CasIntent, DoiBinding,
-    EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, ExternalFact, GraphHead,
+    AbandonReport, Activation, ArtifactMeta, CasExpectation, CasIntent, ConceptRefineWrite,
+    DoiBinding, EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, ExternalFact, GraphHead,
     INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestCandidateOutcome, IngestCheckpoint,
     IngestCheckpointState, IngestDigest, IngestFinalize, IngestFinalizeOutcome, PromoteReport,
     PromoteWorking, ReconcileReport, SnapshotVersion, Storage, VectorIndex, VeracityAnchor,
