@@ -21,6 +21,25 @@ use anyhow::{Context, Result, bail};
 
 pub(crate) const PACKAGE: &str = "hylla-foundation";
 
+/// Runnable processes per core the suite can absorb before its verdict stops
+/// meaning anything.
+///
+/// Every foundation test drives a real ingest that starts a language server per
+/// fixture language, and a server's readiness is bounded in WALL CLOCK
+/// (`lsp.session_bounds.ready_deadline_ms`). On a machine running many times
+/// more runnable processes than it has cores, rust-analyzer gets a fraction of
+/// a core, misses that bound, and tests whose behaviour is PRESENT fail exactly
+/// like tests whose behaviour is absent — which this gate then reports as
+/// regressions. Measured on a 12-core machine: a 1-minute load average of 721
+/// produced eight such false regressions, and three of the same tests run alone
+/// failed the same way, so no amount of suite-side throttling reaches it.
+/// Refusing NAMES the contention; running would mint findings against working
+/// code.
+const LOAD_PER_CORE_BOUND: f64 = 4.0;
+
+/// Declares the 1-minute load-average ceiling, overriding the derived one.
+const MAX_LOAD_ENV: &str = "HYLLA_FOUNDATION_MAX_LOAD";
+
 /// `cargo xtask foundation [nextest args…]`: run the suite, then hold it to
 /// the known-red list. Extra args pass through to `cargo nextest run`.
 pub fn check(workspace_root: &Path, extra_args: &[String]) -> Result<()> {
@@ -31,6 +50,7 @@ pub fn check(workspace_root: &Path, extra_args: &[String]) -> Result<()> {
     let list = std::fs::read_to_string(&list_path)
         .with_context(|| format!("read {}", list_path.display()))?;
     let known_red = parse_known_red(&list)?;
+    println!("{}", quiet_machine()?);
 
     // The suite exits non-zero whenever a known-red test fails, so the exit
     // status carries no verdict here; the event stream does. Stderr stays on
@@ -78,6 +98,94 @@ pub fn check(workspace_root: &Path, extra_args: &[String]) -> Result<()> {
         "foundation suite and KNOWN_RED.txt disagree (nextest exit: {})",
         output.status
     )
+}
+
+/// The measured line to print, or the refusal naming the contention.
+fn quiet_machine() -> Result<String> {
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let ceiling = declared_ceiling()?.unwrap_or(LOAD_PER_CORE_BOUND * cores as f64);
+    // A load average is a decaying mean, so the figure right after this gate's
+    // own build step describes work that has already finished. Sampling until
+    // it falls tells a spike apart from sustained contention; a busy machine
+    // still refuses, one minute later.
+    let mut load = load_average().context(
+        "foundation: the machine's load average could not be read, so contention cannot be ruled \
+         out; declare a ceiling in HYLLA_FOUNDATION_MAX_LOAD to run anyway",
+    )?;
+    let settle = std::time::Instant::now();
+    while load > ceiling && settle.elapsed() < SETTLE_WINDOW {
+        println!("foundation: load average {load:.1} over the {ceiling:.1} ceiling; waiting");
+        std::thread::sleep(SETTLE_POLL);
+        load = load_average()?;
+    }
+    verdict(load, cores, ceiling)
+}
+
+/// How long a decaying spike is given to fall before it counts as contention.
+const SETTLE_WINDOW: std::time::Duration = std::time::Duration::from_secs(120);
+const SETTLE_POLL: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn verdict(load: f64, cores: usize, ceiling: f64) -> Result<String> {
+    if load > ceiling {
+        bail!(
+            "foundation: REFUSED — 1-minute load average {load:.1} on {cores} core(s) exceeds \
+             {ceiling:.1}. The suite drives real language servers on wall-clock readiness bounds, \
+             so this run would report working behaviour as regressions. Quiesce the other build \
+             and agent processes and re-run, or declare a ceiling in {MAX_LOAD_ENV}."
+        );
+    }
+    Ok(format!(
+        "foundation: load average {load:.1} on {cores} core(s), under the {ceiling:.1} ceiling"
+    ))
+}
+
+/// `None` when undeclared. An unparseable declaration is an error, never a
+/// silent fall back to the derived ceiling.
+fn declared_ceiling() -> Result<Option<f64>> {
+    let Some(raw) = std::env::var_os(MAX_LOAD_ENV) else {
+        return Ok(None);
+    };
+    let text = raw.to_string_lossy().trim().to_owned();
+    let value: f64 = text
+        .parse()
+        .with_context(|| format!("{MAX_LOAD_ENV}=`{text}` is not a number"))?;
+    if !value.is_finite() || value <= 0.0 {
+        bail!("{MAX_LOAD_ENV}=`{text}` is not a positive load average");
+    }
+    Ok(Some(value))
+}
+
+fn load_average() -> Result<f64> {
+    if cfg!(target_os = "linux") {
+        let text = std::fs::read_to_string("/proc/loadavg").context("read /proc/loadavg")?;
+        return parse_proc_loadavg(&text);
+    }
+    let out = Command::new("sysctl")
+        .args(["-n", "vm.loadavg"])
+        .output()
+        .context("spawn `sysctl -n vm.loadavg`")?;
+    if !out.status.success() {
+        bail!("`sysctl -n vm.loadavg` exited {}", out.status);
+    }
+    parse_sysctl_loadavg(&String::from_utf8(out.stdout).context("sysctl output is not UTF-8")?)
+}
+
+/// `0.42 0.51 0.60 2/431 1234` → the 1-minute figure.
+fn parse_proc_loadavg(text: &str) -> Result<f64> {
+    text.split_whitespace()
+        .next()
+        .and_then(|f| f.parse().ok())
+        .with_context(|| format!("/proc/loadavg has no 1-minute field: `{}`", text.trim()))
+}
+
+/// `{ 0.42 0.51 0.60 }` → the 1-minute figure.
+fn parse_sysctl_loadavg(text: &str) -> Result<f64> {
+    text.trim()
+        .trim_start_matches('{')
+        .split_whitespace()
+        .next()
+        .and_then(|f| f.parse().ok())
+        .with_context(|| format!("vm.loadavg has no 1-minute field: `{}`", text.trim()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -405,6 +513,36 @@ mod tests {
             out.get("lsp::calls_edge_cross_file_rust"),
             Some(&Outcome::Failed)
         );
+    }
+
+    #[test]
+    fn loadavg_parsers_read_the_one_minute_field() {
+        assert_eq!(
+            parse_proc_loadavg("0.42 9.99 9.99 2/431 1234\n").expect("proc"),
+            0.42
+        );
+        assert_eq!(
+            parse_sysctl_loadavg("{ 721.94 739.85 564.18 }\n").expect("sysctl"),
+            721.94
+        );
+        assert!(parse_proc_loadavg("").is_err());
+        assert!(parse_sysctl_loadavg("{ }").is_err());
+        assert!(parse_sysctl_loadavg("{ busy }").is_err());
+    }
+
+    #[test]
+    fn the_contention_that_minted_false_regressions_is_refused() {
+        let ceiling = LOAD_PER_CORE_BOUND * 12.0;
+        let refusal = verdict(721.9, 12, ceiling).expect_err("refused");
+        for needle in ["REFUSED", "721.9", "12 core", MAX_LOAD_ENV] {
+            assert!(
+                refusal.to_string().contains(needle),
+                "refusal names {needle}: {refusal}"
+            );
+        }
+        // A quiet machine, and a busy-but-serviceable one, both run.
+        assert!(verdict(2.5, 12, ceiling).is_ok());
+        assert!(verdict(ceiling, 12, ceiling).is_ok());
     }
 
     #[test]

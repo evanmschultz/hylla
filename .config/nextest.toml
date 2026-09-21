@@ -29,9 +29,20 @@ global-timeout = "20m"
 # one also declares a server that never answers. Each must still end on its
 # own and be NAMED: 60s x 3 = killed at 180s, roughly 50x the slowest
 # foundation test today and far inside the 20m run ceiling.
+#
+# threads-required: ONE foundation test is not one thread of work. Each drives
+# a real ingest that spawns a language server per fixture language —
+# rust-analyzer, pyright, two tsc, gopls, plus rust-analyzer's proc-macro
+# servers — every one of which indexes on its own cores. Run at the default
+# one-test-per-core and a 46-test suite has ~100 indexing servers competing for
+# 12 cores, so servers miss `lsp.session_bounds.ready_deadline_ms` and tests
+# that assert PRESENT behaviour fail as if it were absent. Reserving 4 slots
+# per test sizes the run by the work a test actually starts, and scales with
+# the machine because the budget is the profile's test-threads (num-cpus).
 [[profile.default.overrides]]
 filter = 'package(hylla-foundation)'
 slow-timeout = { period = "60s", terminate-after = 3 }
+threads-required = 4
 
 # CI mirrors default; kept explicit so a future CI-only tweak has a home.
 [profile.ci]
@@ -42,3 +53,4 @@ global-timeout = "20m"
 [[profile.ci.overrides]]
 filter = 'package(hylla-foundation)'
 slow-timeout = { period = "60s", terminate-after = 3 }
+threads-required = 4
