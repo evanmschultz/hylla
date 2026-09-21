@@ -23,7 +23,7 @@ import type { NodeResult, Result } from "axe-core";
 const WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] as const;
 
 /** The `--seed-fixture` artifact, the one scope the harness guarantees. */
-const GRAPH_URL = "/graph.html?artifact_id=hylla-fixture/hylla-model&branch=main";
+const GRAPH_URL = "/graph.html?artifact_id=hylla-fixture/e2e-seed&branch=main";
 
 interface CosmosSeam {
   readonly ready: boolean;

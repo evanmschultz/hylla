@@ -10,7 +10,7 @@
 //! Binds `127.0.0.1:4952` by default, overridable via `HYLLA_FE_API_ADDR`
 //! through `hylla-config` (the
 //! sole `std::env` reader in the workspace). `--seed-fixture` ingests a
-//! real, small, in-repo Rust source tree (`crates/hylla-model/src`) through
+//! real, small, standalone in-repo Rust crate (`fixtures/e2e-seed`) through
 //! the same code-only ingest path `FeApi::ingest_start` uses, so Playwright
 //! always has real graph content to assert against rather than an empty
 //! store.
@@ -382,21 +382,38 @@ async fn open_corpus_storage(
     Ok((storage, embedding_dim))
 }
 
-/// The real, small, in-repo Rust source tree `--seed-fixture` ingests —
-/// `hylla-model`'s own `src/`, resolved relative to this crate's manifest
-/// dir so it works regardless of the process's current working directory.
+/// The small, committed, STANDALONE Rust crate `--seed-fixture` ingests,
+/// resolved relative to this crate's manifest dir so it works regardless of
+/// the process's current working directory.
+///
+/// Standalone is the whole requirement. Ingest is language-server-first and a
+/// server reads a COPY of the ingest root alone, so a real workspace member
+/// seeds a copy whose manifest inherits keys no workspace supplies and names
+/// dependencies no network can fetch; the server never loads a project and the
+/// seed only ever runs out its deadline. `fixtures/e2e-seed` carries its own
+/// `[workspace]` and no dependency, so the copy resolves standing on its own.
+///
+/// Not `fixtures/foundation`: that tree is ruled a deliberately-moving target
+/// (DL-348 item 10), and a browser tier pinned to it would go red on work that
+/// is supposed to move it.
 fn seed_fixture_repo() -> Utf8PathBuf {
     let manifest_dir = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     manifest_dir
         .parent()
         .expect("crates/hylla-fe-api has a parent crates/ dir")
-        .join("hylla-model")
-        .join("src")
+        .parent()
+        .expect("crates/ has a parent repository root")
+        .join("fixtures")
+        .join("e2e-seed")
 }
 
 /// The artifact identity `--seed-fixture` ingests the fixture repo under.
+///
+/// Named for the tree it actually holds: an id naming some other crate makes
+/// every scope assertion in the tier read as being about a tree the corpus
+/// does not carry.
 fn seed_fixture_artifact() -> ArtifactRef {
-    ArtifactRef::new("hylla-fixture/hylla-model", "main")
+    ArtifactRef::new("hylla-fixture/e2e-seed", "main")
         .expect("literal artifact_id/branch are non-empty")
 }
 
@@ -590,6 +607,18 @@ async fn main() -> Result<(), BoxError> {
     });
 
     if std::env::args().any(|arg| arg == "--seed-fixture") {
+        // Refused here rather than deep in ingest: the seed is Rust, ingest is
+        // language-server-first, and a server is rooted at a copy under the
+        // data dir so it never writes into the checkout it reads. Undeclared,
+        // the ingest below refuses anyway — naming the flag at the flag is
+        // what makes it actionable.
+        if dirs.is_none() {
+            return Err(format!(
+                "--seed-fixture ingests Rust, which needs a language server rooted outside the \
+                 checkout; declare {DATA_DIR_KEY} (HYLLA_DATA_DIR) so one has somewhere to live"
+            )
+            .into());
+        }
         seed_fixture(api.as_ref()).await?;
     }
 

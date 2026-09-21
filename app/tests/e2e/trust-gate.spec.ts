@@ -1,10 +1,7 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
 import { expect, test, type Page } from "@playwright/test";
 
 import { collectBrowserErrors } from "./console-collectors";
+import { makeStandaloneRepo } from "./standalone-repo";
 
 /**
  * T4b — trust dialog + FE pre-gate, vs the LIVE devserver D2 routes
@@ -49,11 +46,11 @@ function freshPath(tag: string): string {
  * (no `/trust_delete` route), and DL-12 deeper-denied-wins would then block a
  * future legitimate ingest of any real repo we touched — a disposable tmp path
  * can never be a legitimate future target, so its residual `denied` row is inert.
+ *
+ * Standalone by requirement — see `standalone-repo.ts`.
  */
 function makeDisposableRepo(): string {
-  const dir = mkdtempSync(join(tmpdir(), "hylla-trust-e2e-repo-"));
-  writeFileSync(join(dir, "lib.rs"), "pub fn answer() -> i32 {\n    42\n}\n");
-  return dir;
+  return makeStandaloneRepo("trust-gate").path;
 }
 
 /** Types `path` into the launcher + clicks Ingest. */

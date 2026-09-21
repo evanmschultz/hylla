@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { collectBrowserErrors } from "./console-collectors";
 import { grantSweepBudget, sweepForNode } from "./hover-sweep";
+import { makeStandaloneRepo } from "./standalone-repo";
 
 /**
  * FE1e — the DURABLE graph e2e suite: locks the full FE1a–d lifecycle end to
@@ -33,10 +34,17 @@ const GRAPH_URL = "/graph.html";
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 
 /** Isolated throwaway artifact for the live-growth test — NEVER the shared
- * corpus. Re-ingesting the same xtask files upserts (monotonic max_snapshot),
- * so it stays xtask-sized + repeatable across runs (no corpus pollution). */
+ * corpus. The id is a literal owned by this file alone, so "no other spec reads
+ * it" is greppable. Re-ingesting the same tree upserts (monotonic
+ * max_snapshot), so it stays tiny + repeatable across runs (no corpus
+ * pollution). */
 const GROWTH_ARTIFACT = { artifact_id: "graph-e2e-growth", branch: "main" };
-const XTASK_REPO = "/Users/evanschultz/Developer/hylla/hylla/main/xtask";
+
+/** Synthesised: see `standalone-repo.ts` for why no in-repo crate can be an
+ * ingest root, and why this tree is smaller than the seeded fixture. */
+const growthRepo = makeStandaloneRepo("graph-growth");
+
+test.afterAll(() => growthRepo.remove());
 
 /**
  * Narrow, data-only DEV seam. Renderer methods and point coordinates remain
@@ -257,10 +265,14 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     // prevents a refetch crash from passing as mere poll staleness.
     const consoleErrors = collectBrowserErrors(page);
 
-    /** Ingests xtask into the throwaway artifact; returns nodes_written. */
+    /** Ingests the throwaway tree into the throwaway artifact; returns nodes_written. */
     async function ingestGrowth(): Promise<number> {
       const res = await request.post(`http://${BACKEND}/ingest`, {
-        data: { repo: XTASK_REPO, artifact: GROWTH_ARTIFACT, version: `0.1.${Date.now() % 100_000}` },
+        data: {
+          repo: growthRepo.path,
+          artifact: GROWTH_ARTIFACT,
+          version: `0.1.${Date.now() % 100_000}`,
+        },
       });
       expect(res.ok(), `ingest failed: ${res.status()} ${await res.text()}`).toBe(true);
       return ((await res.json()) as { nodes_written: number }).nodes_written;

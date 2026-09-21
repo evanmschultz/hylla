@@ -189,6 +189,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "settings-prompts.spec.ts": "not-readiness",
   "settled-summary.spec.ts": "fixture",
   "smoke.spec.ts": "not-readiness",
+  "standalone-repo.ts": "not-readiness",
   "transport-timeout.spec.ts": "not-readiness",
   "trust-gate.spec.ts": "not-readiness",
   "trust.spec.ts": "not-readiness",

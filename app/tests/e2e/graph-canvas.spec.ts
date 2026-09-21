@@ -37,7 +37,7 @@ import {
  * `useGraphData`'s largest-artifact default and a sibling spec's ingest can
  * re-scope this one mid-run (HYLLA.md §2.1).
  */
-const GRAPH_URL = "/graph.html?artifact_id=hylla-fixture/hylla-model&branch=main";
+const GRAPH_URL = "/graph.html?artifact_id=hylla-fixture/e2e-seed&branch=main";
 /**
  * Exact DEV seam exposed by GraphCanvas. This is deliberately data-only:
  * renderer methods and internal point coordinates never become a test API.

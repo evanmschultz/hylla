@@ -1,0 +1,14 @@
+[package]
+name = "e2e_seed"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Its own workspace root, and no dependency at all. A language server reads a
+# COPY of the ingest root alone, so anything the manifest does not carry inside
+# the copied tree is unresolvable there: workspace-inherited keys have no
+# workspace, and a registry dependency has no network. Either one leaves the
+# server unable to load a project and the seeding ingest runs out its deadline.
+[workspace]
+
+[dependencies]

@@ -1,9 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { makeStandaloneRepo } from "./standalone-repo";
 
 /**
  * T4c — DURABLE trust e2e suite. Locks the four ratified trust-boundary clauses
@@ -71,12 +70,13 @@ function freshPath(info: TestInfo, tag: string): string {
  *
  * Every dir is registered in `leakedRepoDirs` so `afterEach` unlinks the fs tree
  * — a mkdtemp per run otherwise leaks a tmp dir every suite pass.
+ *
+ * Standalone by requirement — see `standalone-repo.ts`.
  */
 function makeDisposableRepo(): string {
-  const dir = mkdtempSync(join(tmpdir(), "hylla-trust-t4c-repo-"));
-  leakedRepoDirs.add(dir);
-  writeFileSync(join(dir, "lib.rs"), "pub fn answer() -> i32 {\n    42\n}\n");
-  return dir;
+  const { path } = makeStandaloneRepo("trust-t4c");
+  leakedRepoDirs.add(path);
+  return path;
 }
 
 /** Types `path` into the launcher + clicks Ingest. */

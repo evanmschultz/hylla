@@ -153,11 +153,27 @@ const settingsDbPath = path.join(runDir, "e2e-settings.db");
 process.env.HYLLA_SETTINGS_DB = settingsDbPath;
 
 /**
+ * The data dir the devserver declares. Ingest is language-server-first, and a
+ * server is rooted at a COPY under this dir rather than at the checkout it is
+ * reading — a server writes into the tree it is rooted at. Undeclared, the
+ * devserver holds no root and any ingest of a served language refuses, which
+ * takes `--seed-fixture` and therefore the whole tier down.
+ *
+ * Under the run dir, so a run never adopts the developer's real state and the
+ * copies go with the run's artifacts.
+ */
+const dataDirPath = path.join(runDir, "hylla-data");
+
+/**
  * The `work.db` the kanban board reads. Without it the devserver's work graph
  * is in-memory, so no out-of-process projection could ever reach the board.
- * Beside the settings db for the same per-run isolation.
+ *
+ * Inside the data dir, at the name that dir resolves: the devserver REFUSES a
+ * `--work-db` naming any other file, because a run resumed under a declared
+ * data dir projects into that dir's work graph and a board reading elsewhere
+ * would never show it.
  */
-const workDbPath = path.join(runDir, "e2e-work.db");
+const workDbPath = path.join(dataDirPath, "work.db");
 process.env.HYLLA_WORK_DB = workDbPath;
 
 /**
@@ -225,7 +241,7 @@ export default defineConfig({
       // Corpus-scope stats: 200 only once the seeding ingest has landed, so
       // readiness means POPULATED, never merely bound.
       url: `http://127.0.0.1:${DEVSERVER_PORT}/graph_stats`,
-      env: embeddingsDeclarationEnv,
+      env: { ...embeddingsDeclarationEnv, HYLLA_DATA_DIR: dataDirPath },
       // Covers a cold cargo build of the devserver binary.
       timeout: 900_000,
       reuseExistingServer,

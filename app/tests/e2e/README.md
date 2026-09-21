@@ -89,8 +89,18 @@ including unset and the `0` that `test:e2e:graph-scale` pins, refuses reuse.
 
 ## The harness supplies a backend, not the dogfood corpus
 
-`--seed-fixture` ingests `crates/hylla-model/src` as `hylla-fixture/hylla-model@main`. Specs
+`--seed-fixture` ingests `fixtures/e2e-seed` as `hylla-fixture/e2e-seed@main`. Specs
 that deep-link `/graph.html` with no scope take the largest artifact and run against that.
+
+That fixture is a committed, dependency-free crate carrying its own `[workspace]`, and it has
+to be. Ingest is language-server-first and the server reads a COPY of the ingest root alone,
+so a real workspace member seeds a copy whose manifest inherits keys no workspace supplies and
+names dependencies no network can fetch — the server never loads a project and the seed runs
+out its deadline instead. The same rule binds every spec that provisions its own artifact: a
+synthesised tmp tree needs a standalone manifest written into it.
+
+It is deliberately NOT `fixtures/foundation`. That tree is ruled a moving target (DL-348 item
+10), so a browser tier pinned to it would go red on work meant to move it.
 
 `search.spec.ts` and `graph-scale.spec.ts` pin `hylla@main` — the DL-104 fixture
 (`docs/fixtures/FE3B_E4C0_FIXTURE.json`), 283 MB, gitignored, not reproducible by the harness.
@@ -138,8 +148,14 @@ export HYLLA_PROVIDERS__OPENROUTER__KEY_ENV_VAR=OPENROUTER_API_KEY
 export HYLLA_PROVIDERS__OPENROUTER__TIMEOUT_MS=30000
 export HYLLA_PROVIDERS__OPENROUTER__CONNECT_TIMEOUT_MS=5000
 
+export HYLLA_DATA_DIR=/tmp/hylla-e2e-data
+
 cargo run -p hylla-fe-api --features devserver --bin devserver -- --seed-fixture
 ```
+
+`HYLLA_DATA_DIR` is not optional for `--seed-fixture`. Ingest is language-server-first and a
+server is rooted at a COPY under that dir, never at the checkout it reads — a server writes into
+the tree it is rooted at. Undeclared, the devserver holds no root and `--seed-fixture` refuses.
 
 Any openai-compat route works (a local Ollama at `http://127.0.0.1:11434/v1` with
 `auth_mode = "none"` needs no key). `EMBEDDING_DIM` must match the model's real
@@ -148,10 +164,11 @@ different width fails loud.
 
 ## Choosing the cap
 
-`--seed-fixture` ingests `crates/hylla-model/src`, whose largest node measures
-13884 cl100k tokens. `fallback_policy = "split"` defers rather than splitting, so
-one over-cap node aborts the whole ingest — `max_input_tokens - margin` must clear
-the largest node in whatever tree is seeded. `fallback_policy = "reject"` completes
+`fallback_policy = "split"` defers rather than splitting, so one over-cap node aborts
+the whole ingest — `max_input_tokens - margin` must clear the largest node in whatever
+tree is seeded. The shipped `fixtures/e2e-seed` tree clears the harness cap with room
+to spare; a spec that points an ingest at something bigger owes its own check.
+`fallback_policy = "reject"` completes
 instead, at the cost of persisting the over-cap node with a reported rejection and
 no vector, which leaves a seeded corpus the vector-search specs assert against
 missing its largest node.
