@@ -324,11 +324,12 @@ mod tests {
     ///
     /// The cap is bounded, never pinned: a consumer seeding a real in-repo tree
     /// under the batch-fatal `split` policy needs an EFFECTIVE cap
-    /// (`max_input_tokens - margin`) clear of that tree's largest node. The floor
-    /// is the largest node measured across the trees consumers seed today
-    /// (`crates/hylla-model/src`, 13884 cl100k tokens), doubled — so lowering the
-    /// cap or raising the margin toward it reds here rather than at a devserver
-    /// start nobody runs in CI.
+    /// (`max_input_tokens - margin`) clear of that tree's largest node. The
+    /// floor is deliberately loose rather than tight to any one tree, because
+    /// which trees consumers seed moves; it clears by a wide margin every
+    /// in-repo tree seeded today, the `fixtures/e2e-seed` crate included. So
+    /// lowering the cap or raising the margin toward it reds here rather than
+    /// at a devserver start nobody runs in CI.
     #[test]
     fn declaration_binds_the_values_a_consumer_cannot_re_derive() {
         let doc = parsed(BASE_URL);

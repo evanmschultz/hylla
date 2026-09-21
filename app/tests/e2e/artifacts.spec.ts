@@ -1,8 +1,7 @@
-import path from "node:path";
-
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 
 import { collectBrowserErrors } from "./console-collectors";
+import { makeStandaloneRepo } from "./standalone-repo";
 
 /**
  * FE3 — artifact pane, vs the LIVE devserver (never a fixture/binding-less
@@ -34,11 +33,17 @@ const GRAPH_URL = "/graph.html";
 const SCOPE_ARTIFACT = { artifact_id: "artifacts-e2e-scope", branch: "main" };
 
 /**
- * Two files against the seeded fixture's nineteen, so the provisioned artifact
+ * One tiny file against the seeded fixture's four, so the provisioned artifact
  * can never win `useGraphData`'s largest-`node_count` default pick and become
  * the default scope for specs that pass no override.
+ *
+ * Synthesised rather than an in-repo crate: see `standalone-repo.ts` for why no
+ * workspace member can be an ingest root.
  */
-const SCOPE_REPO = path.resolve(import.meta.dirname, "../../../crates/hylla-blob-fs/src");
+const scopeRepo = makeStandaloneRepo("artifacts-scope");
+const SCOPE_REPO = scopeRepo.path;
+
+test.afterAll(() => scopeRepo.remove());
 
 /**
  * A release identity unique per millisecond. Each semver field is 21 bits in

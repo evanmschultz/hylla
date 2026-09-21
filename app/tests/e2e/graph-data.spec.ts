@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { makeStandaloneRepo } from "./standalone-repo";
 
 /**
  * FE1b — graph data wiring @ corpus scale, vs the LIVE devserver (never a
@@ -54,12 +55,18 @@ function parseMaxSnapshot(text: string): number {
 }
 
 /** Spec-owned throwaway artifact for the live-growth test — never the seeded
- * fixture, so no other spec's node counts move. Re-ingesting the same xtask
- * files upserts, so it stays xtask-sized across runs and never wins the
+ * fixture, so no other spec's node counts move. The id is a literal owned by
+ * this file alone, so "no other spec reads it" is greppable. Re-ingesting the
+ * same tree upserts, so it stays tiny across runs and never wins the
  * largest-artifact pick. It DOES add its own row to the shared artifact LIST
  * that every scope-listing spec reads. */
-const GROWTH_ARTIFACT = { artifact_id: "graph-e2e-growth", branch: "main" };
-const XTASK_REPO = "/Users/evanschultz/Developer/hylla/hylla/main/xtask";
+const GROWTH_ARTIFACT = { artifact_id: "graph-data-e2e-growth", branch: "main" };
+
+/** Synthesised: see `standalone-repo.ts` for why no in-repo crate can be an
+ * ingest root, and why this tree is smaller than the seeded fixture. */
+const growthRepo = makeStandaloneRepo("graph-data-growth");
+
+test.afterAll(() => growthRepo.remove());
 
 test.describe("graph data wiring (live devserver)", () => {
   // Drain in-flight fault-injection routes (abort/heal) before context teardown:
@@ -128,10 +135,14 @@ test.describe("graph data wiring (live devserver)", () => {
       testInfo.project.name !== "mobile-375x667",
       "live-growth is viewport-agnostic — runs once",
     );
-    /** Ingests xtask into the throwaway artifact; returns nodes_written. */
+    /** Ingests the throwaway tree into the throwaway artifact; returns nodes_written. */
     async function ingestGrowth(): Promise<number> {
       const res = await request.post(`http://${BACKEND}/ingest`, {
-        data: { repo: XTASK_REPO, artifact: GROWTH_ARTIFACT, version: `0.1.${Date.now() % 100_000}` },
+        data: {
+          repo: growthRepo.path,
+          artifact: GROWTH_ARTIFACT,
+          version: `0.1.${Date.now() % 100_000}`,
+        },
       });
       expect(res.ok(), `ingest failed: ${res.status()} ${await res.text()}`).toBe(true);
       return ((await res.json()) as { nodes_written: number }).nodes_written;
@@ -253,7 +264,7 @@ test.describe("graph data wiring (live devserver)", () => {
     );
     // A partial pair (artifact_id without branch) is a malformed deep-link:
     // surface it, never silently fall back to the largest-artifact default.
-    await page.goto(`${GRAPH_URL}?artifact_id=graph-e2e-growth`);
+    await page.goto(`${GRAPH_URL}?artifact_id=${GROWTH_ARTIFACT.artifact_id}`);
 
     const alert = page.locator('[role="alert"], [data-tone="error"]');
     await expect(alert.first()).toBeVisible({ timeout: 15_000 });

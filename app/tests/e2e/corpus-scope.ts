@@ -68,7 +68,7 @@ export async function skipUnlessDogfoodCorpus(
     request,
     DOGFOOD_SCOPE.artifact_id,
     DOGFOOD_SCOPE.branch,
-    "The harness seeds crates/hylla-model/src only (--seed-fixture, no --db). " +
+    "The harness seeds fixtures/e2e-seed only (--seed-fixture, no --db). " +
       "Run the devserver with --db pointed at the DL-104 fixture named in " +
       "docs/fixtures/FE3B_E4C0_FIXTURE.json and HYLLA_E2E_REUSE_SERVER=1, then " +
       "re-run: see app/tests/e2e/README.md.",
