@@ -89,8 +89,7 @@ async fn artifact_node_is_highest_level() {
     );
 }
 
-/// Encodes the planner's Q1 recommendation (container level = 1 + the highest
-/// level it contains), which the developer has not yet ruled.
+/// A container's level is 1 + the highest level it contains (DL-351 item 1).
 #[tokio::test(flavor = "multi_thread")]
 async fn container_level_follows_ruled_rule() {
     let (nodes, edges, levels) = drained().await;
@@ -110,7 +109,7 @@ async fn container_level_follows_ruled_rule() {
     assert!(
         matches!(verdict, Some((Some(c), Some(inner))) if c == inner + 1),
         "Go package `geometry` container: (level, highest contained level) = {verdict:?}; \
-         expected level = 1 + highest contained (Q1 recommendation, pending ruling). None = no \
+         expected level = 1 + highest contained (DL-351 item 1). None = no \
          container node above the files"
     );
 }

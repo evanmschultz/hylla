@@ -455,7 +455,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_enrichment_context",
-        summary: "Returns a node's CONTAINMENT children + their summaries as grounding.",
+        summary: "Returns a node's immediate CONTAINMENT children AND its direct dependencies, with their summaries, as grounding.",
         category: ToolCategory::Enrichment,
         mutating: false,
         authority: AuthorityClass::R,
