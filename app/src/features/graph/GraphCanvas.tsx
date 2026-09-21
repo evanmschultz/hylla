@@ -9,6 +9,7 @@
 
 import { Graph } from "@cosmos.gl/graph";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ConceptPane } from "./ConceptPane";
 import { SearchPane } from "./SearchPane";
 import { useGraphStore } from "./store";
 import {
@@ -1197,6 +1198,10 @@ export function GraphCanvas({
         ))}
       </div>
       <SearchPane focusNode={focusNode} />
+      {/* Anchored below the search pane and right of the artifact picker, so it
+          shares a corner with neither the search pane nor the HUD column — see
+          ConceptPane's own doc for the measured boxes. */}
+      <ConceptPane focusNode={focusNode} />
       {/* Bottom-left: the top-left corner belongs to the artifact picker, which
           is `fixed z-40` and silently covers this whole stack. The stack is
           bottom-anchored and grows UP, so this offset is a HEADROOM BUDGET, not
