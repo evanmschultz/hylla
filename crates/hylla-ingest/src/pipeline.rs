@@ -1108,6 +1108,7 @@ where
             }),
             &detected,
             &self.language_servers,
+            source.is_committed_tree(),
             |path| source.has_file(path),
         )?;
         if let Some(first) = detected.first() {
@@ -3684,6 +3685,7 @@ mod tests {
             path,
             root_markers,
             unserved_files,
+            committed_tree_only,
         }) = &error
         else {
             panic!("expected a LayoutUnserved refusal, got {error:?}");
@@ -3696,6 +3698,10 @@ mod tests {
                 *unserved_files
             ),
             ("rust", "lib.rs", &markers, 1)
+        );
+        assert!(
+            !committed_tree_only,
+            "a directory ingest must not report a committed tree"
         );
         let text = error.to_string();
         for needle in ["`rust`", "lib.rs", "Cargo.toml", "rust-project.json"] {

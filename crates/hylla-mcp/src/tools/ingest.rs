@@ -1125,7 +1125,21 @@ mod tests {
             declared.root_markers("rust"),
             ["Cargo.toml".to_owned(), "rust-project.json".to_owned()]
         );
-        assert!(declared.root_markers("go").is_empty());
+        assert_eq!(
+            declared.root_markers("c"),
+            [
+                "compile_commands.json".to_owned(),
+                "build/compile_commands.json".to_owned(),
+                "compile_flags.txt".to_owned(),
+            ]
+        );
+        assert_eq!(
+            declared.root_markers("go"),
+            ["go.mod".to_owned(), "go.work".to_owned()]
+        );
+        // A language whose server resolves from the workspace root alone
+        // declares nothing, so the gate cannot refuse a layout pyright serves.
+        assert!(declared.root_markers("python").is_empty());
     }
 
     /// A small, real single-language fixture repo — enough to exercise the

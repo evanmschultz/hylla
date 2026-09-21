@@ -539,20 +539,36 @@ mod tests {
         }
     }
 
-    /// Rust declares the project files rust-analyzer loads a workspace from,
-    /// so an ingest can refuse a file outside every project before a server
-    /// waits on it; no other language declares a layout its server needs.
+    /// A language declares root markers exactly when its server cannot resolve
+    /// a project without one of them, and every declared marker is a file that
+    /// server itself loads a project from — never a mere presence signal.
+    ///
+    /// Measured per language, not assumed. `clangd` with no compilation
+    /// database falls back to `clang <file>` and leaves every `#include`
+    /// unresolved; `gopls` outside a module answers `could not import … in
+    /// GOROOT`. Both answer, so the ingest looks complete and the graph is
+    /// thin — which is what the markers refuse. `pyright` and `tsc --lsp`
+    /// resolve a cross-file import from the workspace root with no config file
+    /// at all, so declaring a marker for them would refuse layouts their server
+    /// serves. `.clangd`, `CMakeLists.txt` and `package.json` are NOT markers:
+    /// a server that finds one still has no project.
     #[tokio::test]
-    async fn only_rust_declares_root_markers() {
+    async fn a_language_declares_root_markers_iff_its_server_needs_them() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         db.seed_default_lsp_servers().await.expect("seed");
         for language in CODE_LANGUAGES {
             let decl = db.lsp_declaration(language).await.expect("declared");
-            let expected: Option<&[String]> = match language {
-                "rust" => Some(&["Cargo.toml".to_owned(), "rust-project.json".to_owned()]),
+            let expected: Option<Vec<String>> = match language {
+                "rust" => Some(vec!["Cargo.toml".into(), "rust-project.json".into()]),
+                "c" | "cpp" => Some(vec![
+                    "compile_commands.json".into(),
+                    "build/compile_commands.json".into(),
+                    "compile_flags.txt".into(),
+                ]),
+                "go" => Some(vec!["go.mod".into(), "go.work".into()]),
                 _ => None,
             };
-            assert_eq!(decl.root_markers(), expected, "{language}");
+            assert_eq!(decl.root_markers(), expected.as_deref(), "{language}");
         }
     }
 

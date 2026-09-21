@@ -410,6 +410,13 @@ impl SourceTree {
         }
     }
 
+    /// Whether this source is a committed tree, whose untracked and ignored
+    /// files neither [`Self::has_file`] nor [`Self::materialize`] consults.
+    #[must_use]
+    pub fn is_committed_tree(&self) -> bool {
+        matches!(self, Self::Git(_))
+    }
+
     /// The declared branch, for a git source.
     #[must_use]
     pub fn branch(&self) -> Option<&str> {
