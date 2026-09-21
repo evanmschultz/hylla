@@ -459,6 +459,10 @@ fn session_bounds(declared: &hylla_settings::LspSessionBounds) -> hylla_ingest::
         shutdown_timeout: ms(shutdown_timeout_ms),
         exit_deadline: ms(exit_deadline_ms),
         exit_poll: ms(exit_poll_ms),
+        // Settings declare no handshake members yet, so these carry bage's own
+        // values rather than a Hylla choice; declaring them is owed.
+        process_id: Some(std::process::id()),
+        initialization_options: None,
     }
 }
 

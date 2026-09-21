@@ -196,7 +196,7 @@ impl LspSessions {
         source: &SourceTree,
         workspace_root: &Utf8Path,
         detected: &[DetectedServer],
-        bounds: SessionBounds,
+        bounds: &SessionBounds,
     ) -> Result<Self, LanguageServerSessionError> {
         let workspace = LspWorkspace::open(workspace_root, source)
             .map_err(|e: WorkspaceError| LanguageServerSessionError::Workspace(e.to_string()))?;
@@ -218,7 +218,9 @@ impl LspSessions {
                 .collect();
             match Client::new_stdio(&argv) {
                 Ok(mut client) => {
-                    client.configure(bounds);
+                    // `Client::configure` consumes the config and each session
+                    // owns its own, so the borrow cannot reach the call.
+                    client.configure(bounds.clone());
                     started.sessions.push(Session {
                         language: language.clone(),
                         server: server.clone(),
@@ -228,7 +230,7 @@ impl LspSessions {
                 Err(e) => {
                     let error = LanguageServerSessionError::NotReady {
                         root: started.root.clone(),
-                        servers: vec![not_ready(language, server, &bounds, &e)],
+                        servers: vec![not_ready(language, server, bounds, &e)],
                     };
                     started.close().await;
                     return Err(error);
@@ -448,6 +450,8 @@ mod tests {
             shutdown_timeout: Duration::from_millis(200),
             exit_deadline: Duration::from_millis(200),
             exit_poll: Duration::from_millis(20),
+            process_id: Some(std::process::id()),
+            initialization_options: None,
         }
     }
 
@@ -469,7 +473,7 @@ mod tests {
             &source,
             &base,
             &[detected("rust", "sleep", &["3600"])],
-            short_bounds(Duration::from_millis(40)),
+            &short_bounds(Duration::from_millis(40)),
         )
         .await
         .expect("sleep spawns");
@@ -513,7 +517,7 @@ mod tests {
                 detected("go", "sleep", &["3600"]),
                 detected("rust", "sleep", &["3601"]),
             ],
-            short_bounds(Duration::from_millis(40)),
+            &short_bounds(Duration::from_millis(40)),
         )
         .await
         .expect("sleep spawns");
@@ -549,7 +553,7 @@ mod tests {
             .collect();
         for (declared, peak_expected) in [(1, 1), (2, 2), (8, 4)] {
             let mut sessions =
-                LspSessions::start(&source, &base, &detected, short_bounds(Duration::MAX))
+                LspSessions::start(&source, &base, &detected, &short_bounds(Duration::MAX))
                     .await
                     .expect("sleep spawns");
             let active = Arc::new(AtomicUsize::new(0));
@@ -587,7 +591,7 @@ mod tests {
                 detected("go", "sleep", &["3600"]),
                 detected("rust", "hylla-ingest-session-absent-server", &[]),
             ],
-            short_bounds(Duration::from_millis(40)),
+            &short_bounds(Duration::from_millis(40)),
         )
         .await
         .err()
