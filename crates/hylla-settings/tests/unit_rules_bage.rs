@@ -9,9 +9,12 @@ use bage::inspect::{open_file, read_blocks};
 use bage::tier2::tier2_sites;
 use hylla_settings::SettingsDb;
 
-/// Every seeded language, code and non-code alike: a repo's `go.mod`, README
-/// and manifests reach the frontier just as its source does.
-const SEEDED_LANGUAGES: [&str; 14] = [
+/// The languages this fixture corpus carries, code and non-code alike: a repo's
+/// `go.mod`, README and manifests reach the frontier just as its source does.
+/// NOT the seeded set — totality over every `bage::Lang` is graded by
+/// `hylla-ingest`'s `unit_rules_cover_every_parser_kind`, which reads the kinds
+/// through the ingest lookup rather than off bage directly.
+const FIXTURE_LANGUAGES: [&str; 14] = [
     "css",
     "go",
     "html",
@@ -70,8 +73,8 @@ async fn every_bage_kind_in_foundation_fixture_classifies_once() {
     }
     let langs: Vec<&str> = seen.keys().map(String::as_str).collect();
     assert_eq!(
-        langs, SEEDED_LANGUAGES,
-        "every seeded language has a parsed sample"
+        langs, FIXTURE_LANGUAGES,
+        "every language this corpus carries has a parsed sample"
     );
 
     let mut undeclared = Vec::new();

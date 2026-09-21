@@ -115,6 +115,24 @@ node_types = [
   { raw = "code.function_definition", semantic = "function", required = [{ action = "summarize", key = "code.function" }] },
   { raw = "code.class_definition", semantic = "class", required = [{ action = "summarize", key = "code.class" }] },
 
+  { raw = "code.enum_specifier", semantic = "enumeration", required = [{ action = "summarize", key = "code.enumeration" }] },
+  { raw = "code.struct_specifier", semantic = "struct_or_class", required = [{ action = "summarize", key = "code.struct_or_class" }] },
+  { raw = "code.class_specifier", semantic = "class", required = [{ action = "summarize", key = "code.class" }] },
+  { raw = "code.type_definition", semantic = "type_alias", required = [{ action = "summarize", key = "code.type_alias" }] },
+  { raw = "code.alias_declaration", semantic = "type_alias", required = [{ action = "summarize", key = "code.type_alias" }] },
+  { raw = "code.namespace_definition", semantic = "module", required = [{ action = "summarize", key = "code.module" }] },
+  { raw = "code.namespace_declaration", semantic = "module", required = [{ action = "summarize", key = "code.module" }] },
+
+  { raw = "code.constructor_declaration", semantic = "method", required = [{ action = "summarize", key = "code.method" }] },
+  { raw = "code.property_declaration", semantic = "method", required = [{ action = "summarize", key = "code.method" }] },
+  { raw = "code.delegate_declaration", semantic = "signature", required = [{ action = "summarize", key = "code.signature" }] },
+  { raw = "code.record_declaration", semantic = "struct_or_class", required = [{ action = "summarize", key = "code.struct_or_class" }] },
+  { raw = "code.struct_declaration", semantic = "struct_or_class", required = [{ action = "summarize", key = "code.struct_or_class" }] },
+
+  { raw = "code.method", semantic = "method", required = [{ action = "summarize", key = "code.method" }] },
+  { raw = "code.singleton_method", semantic = "method", required = [{ action = "summarize", key = "code.method" }] },
+  { raw = "code.singleton_class", semantic = "class", required = [{ action = "summarize", key = "code.class" }] },
+
   { raw = "code.rule_set", semantic = "style_rule", required = [{ action = "summarize", key = "code.style_rule" }] },
   { raw = "code.table", semantic = "config_block", required = [{ action = "summarize", key = "code.config_block" }] },
 

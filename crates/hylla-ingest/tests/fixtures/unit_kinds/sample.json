@@ -1,0 +1,15 @@
+{
+  "name": "sample",
+  "max_items": 16,
+  "enabled": true,
+  "missing": null,
+  "shapes": [
+    { "kind": "square", "side": 2.0 },
+    { "kind": "circle", "radius": 1.0 }
+  ],
+  "nested": {
+    "deep": {
+      "leaf": "value"
+    }
+  }
+}

@@ -1,0 +1,16 @@
+name = "sample"
+max_items = 16
+enabled = true
+
+[shapes]
+square = 2.0
+circle = 1.0
+
+[nested.deep]
+leaf = "value"
+
+[[entries]]
+kind = "square"
+
+[[entries]]
+kind = "circle"

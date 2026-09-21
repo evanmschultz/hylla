@@ -1,0 +1,5 @@
+The grammar-free fallback routes this file to the text language.
+
+Every line is its own piece, and the file itself is the unit.
+
+	A tab-indented line.
