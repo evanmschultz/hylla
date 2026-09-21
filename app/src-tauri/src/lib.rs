@@ -146,6 +146,11 @@ const REMOTE_CONNECTIONS_EVENT: &str = "hylla:remote-connections";
 /// opposite of what another window just did. `REMOTE_PAUSED_EVENT` in
 /// `src/lib/remote/phoneLink.ts` is the twin.
 const REMOTE_PAUSED_EVENT: &str = "hylla:remote-paused";
+/// Who holds a terminal, on every change and on a renewal while one side keeps
+/// typing. Both ends listen: a phone's `listen` rides this same desktop, so one
+/// emit draws the cursor in both apps. `TERMINAL_OWNER_EVENT` in
+/// `src/modules/terminal/lib/terminalOwner.ts` is the twin.
+const TERMINAL_OWNER_EVENT: &str = "hylla:terminal-owner";
 
 #[derive(Debug)]
 enum HostError {
@@ -515,6 +520,22 @@ fn remote_connections() -> Vec<remote::LiveConnection> {
     remote::live_connections()
 }
 
+/// Who holds terminal `id` right now, read on mount so a view does not have to
+/// wait for a keystroke to learn where it stands. `null` means nobody: either
+/// side may type with no wait.
+#[tauri::command]
+fn terminal_owner(id: u32) -> Option<remote::Ownership> {
+    remote::terminal_owner(id)
+}
+
+/// The desktop takes its own terminal by pointer. Never refused: a click at the
+/// machine the user is sitting at carries what its keyboard does. A phone's
+/// take is not this — it goes through the typing floor, as its keystrokes do.
+#[tauri::command]
+fn terminal_take(id: u32) {
+    remote::terminal_take(id);
+}
+
 /// Holds every paired phone off, or lets them back; answers the state that
 /// actually landed, never the one asked for, and tells every window what did.
 #[tauri::command]
@@ -795,6 +816,7 @@ pub fn run() {
             }
             _app.manage(host);
             announce_connections(_app.handle().clone());
+            announce_terminal_owner(_app.handle().clone());
             let handle = _app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let emitter = handle.clone();
@@ -862,6 +884,17 @@ fn announce_connections<R: tauri::Runtime>(emitter: tauri::AppHandle<R>) {
     remote::on_connections_change(Box::new(move |live| {
         if let Err(e) = emitter.emit(REMOTE_CONNECTIONS_EVENT, live.to_vec()) {
             log::error!("remote terminal: the pairing panel was not told who is on: {e}");
+        }
+    }));
+}
+
+/// Points the ownership cursor at this app's windows. Named for the same reason
+/// `announce_connections` is: nothing fails to compile when a surface is wired
+/// to no emitter, so a test drives THIS wiring.
+fn announce_terminal_owner<R: tauri::Runtime>(emitter: tauri::AppHandle<R>) {
+    remote::on_terminal_owner_change(Box::new(move |owner| {
+        if let Err(e) = emitter.emit(TERMINAL_OWNER_EVENT, owner) {
+            log::error!("remote terminal: neither end was told who holds it: {e}");
         }
     }));
 }
@@ -946,6 +979,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         remote_device_revoke,
         remote_link_rotate,
         remote_connections,
+        terminal_owner,
+        terminal_take,
         remote_set_paused,
         remote_paused,
         agent::agent_enable_hooks,

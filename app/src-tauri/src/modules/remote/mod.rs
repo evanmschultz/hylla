@@ -26,7 +26,10 @@ pub use server::{
     ORIGINS_KEY, PENDING_HANDSHAKES_KEY, RECORD_BUCKETS_KEY,
 };
 pub(crate) use share::typed_locally;
-pub use share::{TYPING_HOLD_KEY, TYPING_QUEUE_MAX_KEY, TYPING_WAIT_LIMIT_KEY};
+pub use share::{
+    on_owner_change as on_terminal_owner_change, owner_of as terminal_owner, take as terminal_take,
+    Holder, Ownership, TYPING_HOLD_KEY, TYPING_QUEUE_MAX_KEY, TYPING_WAIT_LIMIT_KEY,
+};
 
 /// A handle over no window, so a test serves real calls without a display.
 #[cfg(test)]

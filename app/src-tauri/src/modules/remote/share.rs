@@ -91,13 +91,15 @@ impl SessionLimits {
                 reason: "no selector declared",
             });
         }
+        let typing_hold = Duration::from_millis(positive(cascade, TYPING_HOLD_KEY)? as u64);
+        remember_hold(typing_hold);
         Ok(Self {
             osc: OscPolicy {
                 selectors: selectors.into(),
                 max_bytes: positive(cascade, OSC_MAX_BYTES_KEY)?,
             },
             hold_max: positive(cascade, REPLY_HOLD_MAX_KEY)?,
-            typing_hold: Duration::from_millis(positive(cascade, TYPING_HOLD_KEY)? as u64),
+            typing_hold,
             typing_wait_limit: Duration::from_millis(
                 positive(cascade, TYPING_WAIT_LIMIT_KEY)? as u64
             ),
@@ -202,9 +204,53 @@ pub(super) fn next_connection() -> u64 {
 
 /// Who types into a desktop session.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub(super) struct Holder {
+pub struct Holder {
     pub device: String,
     pub connection: u64,
+}
+
+/// One terminal's holder as both ends draw it. `hold_ms` rides along because
+/// the view of a session someone ELSE holds DECAYS: only a holder still typing
+/// renews it, so a link that dies cannot leave the other end dimmed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ownership {
+    pub pty: u32,
+    /// None means nobody holds it: either side may type with no wait at all.
+    pub holder: Option<Holder>,
+    pub hold_ms: u64,
+}
+
+type Watcher = Box<dyn Fn(&Ownership) + Send + Sync>;
+static WATCH: LazyLock<Mutex<Option<Watcher>>> = LazyLock::new(Mutex::default);
+
+/// The host's way of telling its windows; replacing one is how a restart
+/// re-points it rather than accumulating dead emitters.
+pub fn on_owner_change(watch: Watcher) {
+    *WATCH.lock().unwrap_or_else(PoisonError::into_inner) = Some(watch);
+}
+
+/// The declared hold, kept where the paths that set a holder can read it. They
+/// are reached from the desktop's own keyboard as well as from a connection, and
+/// that path carries no declaration; taking one from thin air would compile the
+/// number §1 requires the user to declare.
+static HOLD: LazyLock<Mutex<Option<Duration>>> = LazyLock::new(Mutex::default);
+
+fn declared_hold() -> Option<Duration> {
+    *HOLD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Undeclared until a remote bind is declared, and then nothing is announced:
+/// with no link there is no second end, and one end holds everything it can see.
+fn remember_hold(hold: Duration) {
+    *HOLD.lock().unwrap_or_else(PoisonError::into_inner) = Some(hold);
+}
+
+fn tell(ownership: Ownership) {
+    let watch = WATCH.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(fn_) = watch.as_ref() {
+        fn_(&ownership);
+    }
 }
 
 /// `next_connection` starts at 1, so 0 can only be the machine itself.
@@ -217,6 +263,10 @@ const DESKTOP_DEVICE: &str = "this Mac";
 struct Typist {
     holder: Holder,
     last: Instant,
+    /// When the other end was last told. A holder who keeps typing emits one
+    /// change and then nothing, so without a renewal the other end's view would
+    /// decay out from under a session still being typed into.
+    told: Instant,
 }
 
 /// Per session, so two devices can drive two different terminals but never
@@ -272,33 +322,103 @@ fn claim_at(id: u32, me: &Holder, hold: Duration, now: Instant) -> Result<(), He
             }
         }
     }
+    let word = mark(&mut typists, id, me, now, Some(hold));
+    drop(typists);
+    if let Some(word) = word {
+        tell(word);
+    }
+    Ok(())
+}
+
+/// Sets `me` as the holder and answers what the other end is owed: a word on a
+/// change, and a renewal once the last one is half a hold old — half, because
+/// the other end's view decays after a whole one. The word is returned rather
+/// than sent, so the caller sends it with the map unlocked: a watcher reaching
+/// back in would deadlock, and this one crosses into the host's emitter.
+/// `hold` is None only where no bind is declared, and then nothing is
+/// announced: with no link there is no second end, and the one end holds
+/// everything it can see.
+fn mark(
+    typists: &mut HashMap<u32, Typist>,
+    id: u32,
+    me: &Holder,
+    now: Instant,
+    hold: Option<Duration>,
+) -> Option<Ownership> {
+    let before = typists.get(&id);
+    let changed = before.is_none_or(|t| t.holder != *me);
+    // Half a hold, so a renewal lands before the other end's view decays.
+    let stale = hold.is_some_and(|hold| {
+        before.is_some_and(|t| now.saturating_duration_since(t.told) >= hold / 2)
+    });
+    let told = (changed || stale) && hold.is_some();
+    let kept = match (told, before) {
+        (false, Some(t)) => t.told,
+        _ => now,
+    };
     typists.insert(
         id,
         Typist {
             holder: me.clone(),
             last: now,
+            told: kept,
         },
     );
-    Ok(())
+    match (told, hold) {
+        (true, Some(hold)) => Some(ownership(id, Some(me.clone()), hold)),
+        _ => None,
+    }
+}
+
+fn ownership(pty: u32, holder: Option<Holder>, hold: Duration) -> Ownership {
+    Ownership {
+        pty,
+        holder,
+        hold_ms: hold.as_millis() as u64,
+    }
+}
+
+/// Who holds `id` NOW, or None for a session whose holder has gone quiet past
+/// the declared hold — quiet that long is free, which is exactly what `claim`
+/// would find. A view reads this on mount so it does not wait for a keystroke
+/// to learn where it stands.
+pub fn owner_of(id: u32) -> Option<Ownership> {
+    owner_of_at(id, Instant::now())
+}
+
+fn owner_of_at(id: u32, now: Instant) -> Option<Ownership> {
+    let hold = declared_hold()?;
+    let typists = typists();
+    let typist = typists.get(&id)?;
+    (now.saturating_duration_since(typist.last) < hold)
+        .then(|| ownership(id, Some(typist.holder.clone()), hold))
 }
 
 /// The machine's own keystrokes, which never travel through `claim` because
 /// nothing may delay or refuse the keyboard the user is sitting at.
 pub(crate) fn typed_locally(id: u32) {
-    typed_locally_at(id, Instant::now());
+    typed_locally_at(id, Instant::now(), declared_hold());
 }
 
-fn typed_locally_at(id: u32, now: Instant) {
-    typists().insert(
-        id,
-        Typist {
-            holder: Holder {
-                device: DESKTOP_DEVICE.to_owned(),
-                connection: DESKTOP_CONNECTION,
-            },
-            last: now,
-        },
-    );
+fn typed_locally_at(id: u32, now: Instant, hold: Option<Duration>) {
+    let me = Holder {
+        device: DESKTOP_DEVICE.to_owned(),
+        connection: DESKTOP_CONNECTION,
+    };
+    let mut typists = typists();
+    let word = mark(&mut typists, id, &me, now, hold);
+    drop(typists);
+    if let Some(word) = word {
+        tell(word);
+    }
+}
+
+/// The desktop taking a terminal by pointer rather than by keystroke. It goes
+/// through the local path deliberately: a click at the machine the user is
+/// sitting at carries the same authority its keyboard does, so nothing may
+/// refuse or delay it.
+pub fn take(id: u32) {
+    typed_locally(id);
 }
 
 #[cfg(test)]
@@ -308,13 +428,24 @@ fn holder_of(id: u32) -> Option<Holder> {
 
 /// Frees `id` only if `connection` still typed on it last: a session another
 /// side has since taken over belongs to that side.
+/// A link that goes away while its phone held the terminal MUST free it here:
+/// the other end is then told, rather than being left waiting on a device that
+/// is no longer there.
 pub(super) fn release(id: u32, connection: u64) {
+    release_with(id, connection, declared_hold());
+}
+
+fn release_with(id: u32, connection: u64, hold: Option<Duration>) {
     let mut typists = typists();
-    if typists
+    let freed = typists
         .get(&id)
-        .is_some_and(|t| t.holder.connection == connection)
-    {
+        .is_some_and(|t| t.holder.connection == connection);
+    if freed {
         typists.remove(&id);
+    }
+    drop(typists);
+    if let (true, Some(hold)) = (freed, hold) {
+        tell(ownership(id, None, hold));
     }
 }
 
@@ -411,7 +542,7 @@ mod tests {
     fn desktop_typing_holds_a_phone_off_and_the_phone_takes_over_once_it_stops() {
         let id = pty();
         let t0 = Instant::now();
-        typed_locally_at(id, t0);
+        typed_locally_at(id, t0, None);
 
         let during = claim_at(id, &phone(7), HOLD, t0 + Duration::from_millis(100));
         let after = claim_at(id, &phone(7), HOLD, t0 + Duration::from_millis(500));
@@ -425,6 +556,147 @@ mod tests {
             (Some(DESKTOP_CONNECTION), Ok(()), Some(7)),
         );
         release(id, 7);
+    }
+
+    /// One watcher slot serves the whole process, so the announcing tests take
+    /// turns at it. Each reads only its own pty out of what it caught, so a
+    /// session another test is typing into cannot reach its assertions.
+    static SPEAKING: Mutex<()> = Mutex::new(());
+
+    struct Heard(std::sync::Arc<Mutex<Vec<Ownership>>>);
+
+    impl Heard {
+        fn listening() -> (Self, MutexGuard<'static, ()>) {
+            let turn = SPEAKING.lock().unwrap_or_else(PoisonError::into_inner);
+            let caught: std::sync::Arc<Mutex<Vec<Ownership>>> = Default::default();
+            let into = caught.clone();
+            on_owner_change(Box::new(move |owner| {
+                into.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(owner.clone());
+            }));
+            (Self(caught), turn)
+        }
+
+        fn about(&self, id: u32) -> Vec<(Option<u64>, u64)> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .filter(|o| o.pty == id)
+                .map(|o| (o.holder.as_ref().map(|h| h.connection), o.hold_ms))
+                .collect()
+        }
+    }
+
+    impl Drop for Heard {
+        fn drop(&mut self) {
+            *WATCH.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
+    }
+
+    /// The cursor both ends draw. A holder who keeps typing announces its
+    /// change once, so without the renewal the other end's view would decay out
+    /// from under a session still being typed into.
+    #[test]
+    fn a_change_of_holder_is_announced_and_a_holder_still_typing_is_renewed() {
+        let id = pty();
+        let t0 = Instant::now();
+        let (heard, _turn) = Heard::listening();
+
+        assert_eq!(claim_at(id, &phone(1), HOLD, t0), Ok(()));
+        // Inside the same half-hold: the other end already knows this.
+        assert_eq!(
+            claim_at(id, &phone(1), HOLD, t0 + Duration::from_millis(100)),
+            Ok(())
+        );
+        // Past it, still the same holder: a renewal, so the view stays up.
+        assert_eq!(
+            claim_at(id, &phone(1), HOLD, t0 + Duration::from_millis(220)),
+            Ok(())
+        );
+        typed_locally_at(id, t0 + Duration::from_secs(9), Some(HOLD));
+
+        assert_eq!(
+            heard.about(id),
+            vec![
+                (Some(1), 400),
+                (Some(1), 400),
+                (Some(DESKTOP_CONNECTION), 400),
+            ],
+        );
+        release(id, DESKTOP_CONNECTION);
+    }
+
+    /// The worst outcome this design can produce is a Mac left dimmed because a
+    /// phone in another room holds its terminal. The link going away frees it
+    /// and SAYS so, rather than leaving the other end waiting on a device that
+    /// is no longer there.
+    #[test]
+    fn a_link_that_goes_away_holding_the_terminal_frees_it_and_tells_the_other_end() {
+        let id = pty();
+        let t0 = Instant::now();
+        let (heard, _turn) = Heard::listening();
+        assert_eq!(claim_at(id, &phone(4), HOLD, t0), Ok(()));
+
+        release_with(id, 4, Some(HOLD));
+        // The desktop is free to type the instant it wants to, with no wait.
+        let desktop_now = claim_at(
+            id,
+            &Holder {
+                device: DESKTOP_DEVICE.to_owned(),
+                connection: DESKTOP_CONNECTION,
+            },
+            HOLD,
+            t0 + Duration::from_millis(1),
+        );
+
+        assert_eq!(
+            (heard.about(id), desktop_now),
+            (
+                vec![
+                    (Some(4), 400),
+                    (None, 400),
+                    (Some(DESKTOP_CONNECTION), 400),
+                ],
+                Ok(()),
+            ),
+        );
+        release(id, DESKTOP_CONNECTION);
+    }
+
+    /// A holder that has gone quiet past the hold IS free — which is what
+    /// `claim` finds — so the view a mounting end reads says so rather than
+    /// dimming it for a burst that ended hours ago.
+    #[test]
+    fn the_mount_read_reports_a_live_hold_and_never_a_stale_one() {
+        let id = pty();
+        let t0 = Instant::now();
+        let (_heard, _turn) = Heard::listening();
+        remember_hold(HOLD);
+        assert_eq!(claim_at(id, &phone(5), HOLD, t0), Ok(()));
+
+        let live = owner_of_at(id, t0 + Duration::from_millis(399));
+        let stale = owner_of_at(id, t0 + Duration::from_millis(400));
+
+        assert_eq!(
+            (live.and_then(|o| o.holder).map(|h| h.connection), stale),
+            (Some(5), None),
+        );
+        release(id, 5);
+    }
+
+    /// Nothing to announce with no link declared: one end holds everything it
+    /// can see, and a cursor over it would be noise.
+    #[test]
+    fn an_undeclared_hold_announces_nothing() {
+        let id = pty();
+        let (heard, _turn) = Heard::listening();
+
+        typed_locally_at(id, Instant::now(), None);
+
+        assert_eq!(heard.about(id), Vec::new());
+        release(id, DESKTOP_CONNECTION);
     }
 
     #[test]

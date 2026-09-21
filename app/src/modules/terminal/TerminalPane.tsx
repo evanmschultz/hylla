@@ -23,6 +23,7 @@ import {
 import { BlockOverlay } from "./block/BlockOverlay";
 import { BlockWatermark } from "./block/BlockWatermark";
 import type { RemoteTarget } from "./lib/remote-bridge";
+import { LeafOwnerCursor, TerminalOwnerCursor } from "./TerminalOwnerCursor";
 import { getLiveSlotForLeaf } from "./lib/rendererPool";
 import {
   focusLeafInput,
@@ -293,6 +294,10 @@ export const TerminalPane = memo(
                 if (session.blockMode === "prompt") focusLeafInput(leafId);
               }}
             />
+            <LeafOwnerCursor
+              leafId={leafId}
+              onTaken={() => focusLeafInput(leafId)}
+            />
             <BlockWatermark
               leafId={leafId}
               subscribe={session.subscribeBlocks}
@@ -317,25 +322,32 @@ export const TerminalPane = memo(
 
     if (remote) {
       return (
-        <div
-          ref={scrollRef}
-          data-mirror-scroll
-          className="zoom-exempt h-full w-full overflow-auto"
-          // pan-x pan-y leaves the browser its scrolling and keeps the pinch,
-          // which sizes the font here rather than zooming the page.
-          style={{ ...hideStyle, touchAction: "pan-x pan-y" }}
-        >
-          <div ref={containerRef} className="h-full w-full" />
+        // The cursor is a sibling of the scroller, not a child: it marks the
+        // whole view rather than scrolling away with the grid.
+        <div className="relative h-full w-full" style={hideStyle}>
+          <div
+            ref={scrollRef}
+            data-mirror-scroll
+            className="zoom-exempt h-full w-full overflow-auto"
+            // pan-x pan-y leaves the browser its scrolling and keeps the pinch,
+            // which sizes the font here rather than zooming the page.
+            style={{ touchAction: "pan-x pan-y" }}
+          >
+            <div ref={containerRef} className="h-full w-full" />
+          </div>
+          <TerminalOwnerCursor
+            pty={remote.sessionId}
+            onTaken={() => session.focus()}
+          />
         </div>
       );
     }
 
     return (
-      <div
-        ref={containerRef}
-        className="zoom-exempt h-full w-full"
-        style={hideStyle}
-      />
+      <div className="relative h-full w-full" style={hideStyle}>
+        <div ref={containerRef} className="zoom-exempt h-full w-full" />
+        <LeafOwnerCursor leafId={leafId} onTaken={() => session.focus()} />
+      </div>
     );
   }),
 );

@@ -6,6 +6,7 @@ import {
 } from "@/lib/remote/connection";
 import type { CloseInfo, ServerFrame } from "@/lib/remote/frames";
 import { linkStatus, onLinkStatus } from "@/lib/remote/linkStatus";
+import { rememberMyConnection } from "@/modules/terminal/lib/terminalOwner";
 import { invoke, transformCallback } from "@tauri-apps/api/core";
 
 /**
@@ -393,6 +394,11 @@ export function desktopSession(device: string): {
       (reply: unknown) => {
         if (gen !== generation) return;
         waitLimitMs = declaredWaitLimit(reply);
+        // Without it this phone cannot tell its own hold from the other end's,
+        // and would draw itself dimmed over its own typing.
+        const connection = (reply as { connection?: unknown } | null)
+          ?.connection;
+        if (typeof connection === "number") rememberMyConnection(connection);
         // Whatever the phone typed while the link was away goes now.
         flush();
       },
