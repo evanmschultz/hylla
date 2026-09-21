@@ -36,3 +36,12 @@
 > never on the orchestrator's own judgement.**
 
 @HYLLA.md
+
+> **THIS MACHINE'S BUILD SCRATCH AND ITS CLEANUP TOOLS: `.hylla/MACHINE.md`, loaded below.**
+> Untracked by design (`.gitignore:28`) — paths and volume sizes are per-host and never belong in a
+> tracked doc, so a clone without one simply loads nothing.
+> **READ IT BEFORE ASKING ANYONE TO FREE DISK.** `cargo clean` on a finished lane and `reap.py sweep`
+> both need no approval and recover tens of GiB; asking the developer to run `rm` is the wrong move
+> and he has said so.
+
+@.hylla/MACHINE.md
