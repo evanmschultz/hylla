@@ -202,6 +202,17 @@ Lanes are `lanes/wt-<job>` on branch `work/<job>`; `.claude/tools/land.py` merge
   `FailureMode` are now declaration-supplied registries, and MAST ships as the replaceable
   `crates/hylla-workflow/definitions/taxonomies/mast.json`. Events and kanban columns were already
   open; all four now are.
+- **THE AUDIT AGENT HAS NO PRODUCTION CALLER.** `hylla-runtime` and `hylla-cli` reference neither
+  `AuditReport` nor `FailureTaxonomy`; `hylla-workflow/src/lib.rs` only declares the module and
+  re-exports it. So the open registry refuses an invented failure mode in tests and nowhere else —
+  a built capability nothing reaches. The registry work is not the defect; the missing wiring is.
+- **THE FOUNDATION RATCHET GATES ON RAW LOAD AVERAGE, AND IDLE PROCESSES FOOL IT.**
+  `xtask/src/foundation.rs` refuses above `LOAD_PER_CORE_BOUND (4.0) * cores` = 48 here. Measured:
+  load 694 with THREE `rustc` running, because two booted iOS simulators accounted for 1,358 of
+  2,509 processes. Since `GATE_RESULT: PASS` needs this step and a push needs the gate, **any wave
+  containing simulator work structurally cannot reach a push.** The ceiling's intent is sound — the
+  suite is timing-sensitive — so the fix is the measurement, never raising the ceiling or reaching
+  for its declared override.
 
 ### 6. Open developer questions
 
