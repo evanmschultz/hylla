@@ -1082,9 +1082,9 @@ recovery; a `"Artifact list failed / request to /artifacts timed out after 10000
 same shim persists after the view recovers. A stale error that never clears teaches users to ignore
 error surfaces.
 
-**3. Order-dependent spec isolation, one rotating failure per run.** Two observed: an artifact-count
-assertion that only passes if another spec's out-of-process ingest already ran, and a WebGL
-`renderer: missing` under 3-worker parallel load. Same class — specs share mutable corpus state.
+**3. Order-dependent spec isolation.** A WebGL `renderer: missing` under 3-worker parallel load —
+specs share mutable corpus state. `artifacts.spec.ts` no longer contributes: it provisions its own
+literal scope and asserts identity rather than a count (`585dbc67`, `dfc9e138`).
 
 **Why deferred:** each needs its own droplet against the FE, and the tier stays behind
 `GATE_BLIND_SURFACES` until they close (see AF55 for the blocker that gates the rest).
@@ -1096,15 +1096,18 @@ alert clears.
 
 `search.spec.ts` pins `CANONICAL_NODE_TOTAL = 65_275` / `CANONICAL_EDGE_TOTAL = 72_896` against
 `artifact_id=hylla`, and `graph-scale.spec.ts` names `FIXTURE_ID = "fe3b-e4c0-schema30-v1"` at
-`.hylla/dogfood-fe3b-e4c0.db`. **`--seed-fixture` cannot produce either** — it ingests
-`crates/hylla-model/src` as a different artifact at 4404 nodes, so the specs fail during graph boot on
-an empty scope, before any search call is ever made.
+`.hylla/dogfood-fe3b-e4c0.db`. **`--seed-fixture` cannot produce either** — it ingests the standalone
+crate `fixtures/e2e-seed` as `hylla-fixture/e2e-seed@main`, a different and much smaller artifact.
+
+Both specs therefore SKIP rather than fail, through `skipUnlessDogfoodCorpus`
+(`app/tests/e2e/corpus-scope.ts`), naming the absent scope, what the live corpus does serve, and how
+to provision. A skip is honest but it is not coverage: neither spec guards anything in a default run.
 
 The fixture file exists locally, **270 MB and untracked**. It is the DL-104 developer-ratified
 versioned fixture, and specs in this tier perform out-of-process ingests that would **MUTATE** it.
 
-**This is a corpus-authority question, not a configuration one, and it is the real blocker on an e2e
-tier that is green from a clean checkout.** Three shapes, none free: serve the versioned fixture
+**This is a corpus-authority question, not a configuration one, and it blocks the FE2 search and
+FE3b scale CLAIMS — the tier itself runs green, because the two specs skip.** Three shapes, none free: serve the versioned fixture
 read-only and forbid mutating specs against it; generate a reproducible fixture of comparable scale
 from source; or re-pin the specs to what `--seed-fixture` actually produces and accept a smaller
 corpus, losing the scale claim. `graph-scale.spec.ts` additionally has its own
@@ -1113,7 +1116,7 @@ belong in the default project run at all.
 
 **Why deferred:** needs a developer ruling on fixture authority before any droplet can be specced.
 
-**Falsifiable:** a clean checkout running `pnpm test:e2e` green with no developer-local database.
+**Falsifiable:** a search or scale number published from a run in which these two specs skipped.
 
 ## AF56 — scope-triple interning on the temporal tables
 
