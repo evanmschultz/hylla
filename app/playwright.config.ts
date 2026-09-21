@@ -236,7 +236,8 @@ export default defineConfig({
     {
       command:
         "cargo run -p hylla-fe-api --features devserver --bin devserver -- " +
-        `--seed-fixture --settings-db "${settingsDbPath}" --work-db "${workDbPath}"`,
+        `--seed-fixture --seed-concepts fixtures/e2e-seed-concepts.json ` +
+        `--settings-db "${settingsDbPath}" --work-db "${workDbPath}"`,
       cwd: "..",
       // Corpus-scope stats: 200 only once the seeding ingest has landed, so
       // readiness means POPULATED, never merely bound.

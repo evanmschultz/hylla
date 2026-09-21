@@ -1,0 +1,362 @@
+//! `--seed-concepts <path>`: writes the concept groups a DECLARED file names
+//! into the corpus through `hylla_concept::handlers::submit_concepts` — the
+//! same handler `hylla_submit_concepts` calls.
+//!
+//! WHY A DECLARATION RATHER THAN AN EXTRACTION RUN: a real concept group is an
+//! embeddings PREFILTER plus an LLM pairwise VERDICT, so minting one needs a
+//! configured model. A browser tier that dialled a model would gate on the
+//! model's mood. This path therefore takes the VERDICTS as input and performs
+//! only the write, which is why the file's own `honesty` field states what the
+//! seeded groups do and do not represent — see `fixtures/e2e-seed-concepts.json`.
+//!
+//! WHY THE PRODUCTION HANDLER: writing `concept.Concept` rows and `expresses`
+//! edges here would mint a shape nothing in the product produces, and a test
+//! resting on it would pass over a corpus the product cannot build.
+//!
+//! Members are declared by file and name, never by node id: ids are derived
+//! from paths the ingest model may re-shape, and a stale id resolves to nothing
+//! while reading like a corpus with no such member. A declaration matching
+//! anything but exactly one live node FAILS LOUD naming what it matched.
+
+use camino::Utf8PathBuf;
+use futures::StreamExt;
+use hylla_concept::handlers::{SubmitConceptRequest, submit_concepts};
+use hylla_model::{ArtifactRef, NodeId, NodeQuery, Scope, Snapshot};
+use hylla_storage::Storage;
+use serde::Deserialize;
+
+use crate::BoxError;
+
+/// One declared member: the file it lives in, its display name, and optionally
+/// its structural kind when the name alone is ambiguous.
+#[derive(Debug, Deserialize)]
+pub(crate) struct MemberDecl {
+    file_path: Utf8PathBuf,
+    name: String,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+/// One declared concept plus the nodes a verdict placed in its group.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ConceptDecl {
+    name: String,
+    summary: String,
+    domain: String,
+    members: Vec<MemberDecl>,
+}
+
+/// The whole declaration file.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ConceptSeedDecl {
+    artifact_id: String,
+    branch: String,
+    /// What the seeded groups do and do not represent. Read back into the log
+    /// so the caveat reaches whoever reads a run, not only whoever opens the
+    /// file.
+    honesty: String,
+    concepts: Vec<ConceptDecl>,
+}
+
+/// Reads `--seed-concepts <path>` from the raw arg list, mirroring the flag
+/// scan the rest of this bin uses. Absent = no concept seeding; present with no
+/// value is a loud usage error.
+pub(crate) fn seed_concepts_arg() -> Result<Option<Utf8PathBuf>, BoxError> {
+    let mut args = std::env::args();
+    while let Some(arg) = args.next() {
+        if arg == "--seed-concepts" {
+            let value = args.next().ok_or(
+                "--seed-concepts requires a path argument, e.g. --seed-concepts \
+                 fixtures/e2e-seed-concepts.json",
+            )?;
+            return Ok(Some(Utf8PathBuf::from(value)));
+        }
+    }
+    Ok(None)
+}
+
+/// Resolves the one live node in `artifact` that `member` names.
+///
+/// Anything but exactly one match is an error: zero means the declaration has
+/// drifted from the tree, and several mean the declaration cannot say which
+/// node a verdict was about.
+async fn resolve_member(
+    storage: &dyn Storage,
+    artifact: &ArtifactRef,
+    member: &MemberDecl,
+) -> Result<NodeId, BoxError> {
+    let mut nodes = storage.nodes(NodeQuery {
+        scope: Some(Scope::Artifact(artifact.clone())),
+        kinds: member.kind.iter().map(|k| k.as_str().into()).collect(),
+        file_path: Some(member.file_path.clone()),
+        snapshot: None,
+    });
+    let mut matched = Vec::new();
+    let mut seen_in_file = 0usize;
+    while let Some(node) = nodes.next().await {
+        let node = node?;
+        seen_in_file += 1;
+        if node.core.name.as_str() == member.name {
+            matched.push((node.core.id, node.core.kind));
+        }
+    }
+    match matched.len() {
+        1 => Ok(matched.remove(0).0),
+        0 => Err(format!(
+            "concept seed member {name:?} in {path} matched no live node ({seen_in_file} live \
+             nodes in that file{kind}); the declaration has drifted from the ingested tree",
+            name = member.name,
+            path = member.file_path,
+            kind = member
+                .kind
+                .as_ref()
+                .map_or_else(String::new, |k| format!(" of kind {k:?}")),
+        )
+        .into()),
+        _ => Err(format!(
+            "concept seed member {name:?} in {path} matched {count} live nodes ({kinds}); declare \
+             a `kind` so the membership names one node",
+            name = member.name,
+            path = member.file_path,
+            count = matched.len(),
+            kinds = matched
+                .iter()
+                .map(|(_, kind)| kind.to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+        )
+        .into()),
+    }
+}
+
+/// The committed snapshot the `expresses` edges open at: the artifact's own
+/// HEAD, so an edge never opens at a band the corpus has not reached.
+///
+/// A WORKING head refuses. `expresses` edges minted onto a GDD overlay would
+/// vanish with it, and a seed that reported success over vanishing rows is the
+/// silent false-pass this refusal exists to prevent.
+async fn edge_snapshot(
+    storage: &dyn Storage,
+    artifact: &ArtifactRef,
+) -> Result<Snapshot, BoxError> {
+    let head = storage
+        .graph_head(Some(Scope::Artifact(artifact.clone())))
+        .await?;
+    let snapshot = Snapshot(head.max_snapshot);
+    if head.max_snapshot == 0 {
+        return Err(format!(
+            "artifact {artifact} holds no open nodes, so there is nothing for a concept to be \
+             expressed by; ingest it before seeding concepts"
+        )
+        .into());
+    }
+    if snapshot.is_working() {
+        return Err(format!(
+            "artifact {artifact} HEAD is the working band ({raw}); seeding concepts onto a GDD \
+             overlay would lose them when it is abandoned",
+            raw = head.max_snapshot,
+        )
+        .into());
+    }
+    Ok(snapshot)
+}
+
+/// Writes every declared concept group in `path` through the production
+/// submission handler.
+pub(crate) async fn seed_concepts(
+    storage: &dyn Storage,
+    path: &Utf8PathBuf,
+) -> Result<(), BoxError> {
+    let bytes = std::fs::read(path.as_std_path())
+        .map_err(|e| format!("--seed-concepts cannot read {path}: {e}"))?;
+    let decl: ConceptSeedDecl = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("--seed-concepts cannot decode {path}: {e}"))?;
+    let artifact = ArtifactRef::new(&decl.artifact_id, &decl.branch)?;
+    let snapshot = edge_snapshot(storage, &artifact).await?;
+
+    let mut requests = Vec::with_capacity(decl.concepts.len());
+    for concept in &decl.concepts {
+        let mut node_ids = Vec::with_capacity(concept.members.len());
+        for member in &concept.members {
+            node_ids.push(resolve_member(storage, &artifact, member).await?);
+        }
+        requests.push(SubmitConceptRequest {
+            name: concept.name.as_str().into(),
+            summary: concept.summary.as_str().into(),
+            domain: concept.domain.as_str().into(),
+            node_ids,
+        });
+    }
+
+    let outcomes = submit_concepts(storage, &artifact, snapshot, requests).await?;
+    for outcome in &outcomes {
+        tracing::info!(
+            slug = %outcome.slug,
+            sense_id = %outcome.sense_id,
+            created = outcome.created,
+            expresses_written = outcome.expresses_written,
+            "seeded concept group"
+        );
+    }
+    tracing::info!(
+        concepts = outcomes.len(),
+        %artifact,
+        honesty = %decl.honesty,
+        "concept seed landed"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use hylla_model::{ChangeSet, HashHex, Locator, Node, NodeCore, NodeIdBuilder, SnapshotWindow};
+    use hylla_search::analytics::get_concept_group;
+    use hylla_storage_libsql::LibsqlStorage;
+
+    use super::*;
+
+    fn artifact() -> ArtifactRef {
+        ArtifactRef::new("hylla-fixture/e2e-seed", "main").expect("literal artifact")
+    }
+
+    /// A located, content-bearing declaration node in `file`, the shape
+    /// `resolve_member` reads — the locator is what puts it in the indexed
+    /// `file_path` column the resolution query filters on.
+    fn decl_node(file: &str, name: &str, kind: &str) -> Node {
+        let artifact = artifact();
+        let hash = HashHex::parse("0123456789abcdef").expect("literal digest");
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact)
+                    .segment(file)
+                    .segment(name)
+                    .build(),
+                scope: Scope::Artifact(artifact),
+                kind: kind.into(),
+                name: name.into(),
+                locator: Some(Locator {
+                    file_path: Utf8PathBuf::from(file),
+                    start_byte: 0,
+                    end_byte: 1,
+                    start_line: 1,
+                    start_col: 0,
+                    end_line: 1,
+                    end_col: 1,
+                    region_hash: hash.clone(),
+                    file_raw_hash: hash.clone(),
+                    file_norm_hash: hash,
+                }),
+                content: Some(format!("fn {name}() {{}}")),
+                ..Default::default()
+            },
+            version: SnapshotWindow::open(Snapshot::committed(1).expect("band 1")),
+            enrichment: None,
+        }
+    }
+
+    async fn store_with(nodes: Vec<Node>) -> LibsqlStorage {
+        let storage = LibsqlStorage::open_in_memory().await.expect("store");
+        storage
+            .configure_embedding_dim(8.try_into().expect("dim"))
+            .expect("dim");
+        Storage::ensure_schema(&storage).await.expect("schema");
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact()),
+                evict_file_paths: Vec::new(),
+                nodes,
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+        storage
+    }
+
+    fn write_decl(dir: &Utf8PathBuf, body: &str) -> Utf8PathBuf {
+        let path = dir.join("concepts.json");
+        std::fs::write(path.as_std_path(), body).expect("write decl");
+        path
+    }
+
+    #[tokio::test]
+    async fn a_declared_group_is_readable_back_as_a_concept_group() {
+        let storage = store_with(vec![
+            decl_node("src/pricing.rs", "apply", "code.function_item"),
+            decl_node("src/inventory.rs", "total_cents", "code.function_item"),
+        ])
+        .await;
+        let dir = Utf8PathBuf::from_path_buf(tempfile::tempdir().expect("tempdir").keep())
+            .expect("utf8 tempdir");
+        let path = write_decl(
+            &dir,
+            r#"{
+              "artifact_id": "hylla-fixture/e2e-seed",
+              "branch": "main",
+              "honesty": "declared verdicts, not model-derived",
+              "concepts": [{
+                "name": "Monetary amount",
+                "summary": "money handled as whole minor units",
+                "domain": "commerce",
+                "members": [
+                  {"file_path": "src/pricing.rs", "name": "apply"},
+                  {"file_path": "src/inventory.rs", "name": "total_cents"}
+                ]
+              }]
+            }"#,
+        );
+
+        seed_concepts(&storage, &path).await.expect("seed");
+
+        let groups = get_concept_group(&storage).await.expect("groups");
+        assert_eq!(groups.len(), 1, "one declared concept = one group");
+        assert_eq!(groups[0].slug, "monetary-amount");
+        assert_eq!(
+            groups[0].members.len(),
+            2,
+            "both declared members express the concept: {:?}",
+            groups[0].members
+        );
+    }
+
+    #[tokio::test]
+    async fn a_member_naming_no_live_node_refuses_and_writes_nothing() {
+        let storage = store_with(vec![decl_node(
+            "src/pricing.rs",
+            "apply",
+            "code.function_item",
+        )])
+        .await;
+        let dir = Utf8PathBuf::from_path_buf(tempfile::tempdir().expect("tempdir").keep())
+            .expect("utf8 tempdir");
+        let path = write_decl(
+            &dir,
+            r#"{
+              "artifact_id": "hylla-fixture/e2e-seed",
+              "branch": "main",
+              "honesty": "declared verdicts, not model-derived",
+              "concepts": [{
+                "name": "Monetary amount",
+                "summary": "money handled as whole minor units",
+                "domain": "commerce",
+                "members": [{"file_path": "src/pricing.rs", "name": "gone"}]
+              }]
+            }"#,
+        );
+
+        let err = seed_concepts(&storage, &path)
+            .await
+            .expect_err("a drifted member must refuse");
+        let message = err.to_string();
+        assert!(
+            message.contains("gone") && message.contains("matched no live node"),
+            "refusal must name the member: {message}"
+        );
+        assert!(
+            get_concept_group(&storage)
+                .await
+                .expect("groups")
+                .is_empty(),
+            "a refused seed writes no concept"
+        );
+    }
+}

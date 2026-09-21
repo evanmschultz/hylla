@@ -26,12 +26,22 @@
 //! running server's board exactly this way, which is what the kanban e2e tier
 //! watches.
 //!
+//! `--seed-concepts <path>` writes the concept groups a declared file names
+//! through the production submission handler, so a corpus carries concepts
+//! without an extraction run dialling a model. See [`concept_seed`] for what
+//! that does and does not represent.
+//!
 //! `--db <path>` opens a persistent on-disk corpus at `path` instead of
 //! the default in-memory store, mirroring the Tauri shell's
 //! `build_state_from` (`app/src-tauri/src/hylla.rs`) sequence —
 //! `create_dir_all` → `open_local` → `configure_embedding_dim` → fully-qualified
 //! `Storage::ensure_schema` — so the corpus survives process restarts (no
 //! `--db` = unchanged in-memory behavior).
+
+// `#[path]`: a bin crate root resolves modules beside itself, and a sibling
+// `src/bin/concept_seed.rs` is auto-discovered by cargo as a SECOND binary.
+#[path = "devserver/concept_seed.rs"]
+mod concept_seed;
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -582,6 +592,11 @@ async fn main() -> Result<(), BoxError> {
     // serves reaches a declared embedder or the process never starts.
     let content_embedding = hylla_ingest::resolve_content_embedding_runtime(&cascade, &corpus_dim)?;
     let storage: Arc<dyn Storage> = Arc::new(storage);
+    // `--seed-concepts` writes through the storage port directly, so the handle
+    // is kept before `live_api` consumes it. Parsed here so a flag with no value
+    // refuses before any ingest runs.
+    let seed_concepts_path = concept_seed::seed_concepts_arg()?;
+    let corpus = seed_concepts_path.is_some().then(|| Arc::clone(&storage));
 
     // Opened before the api so every ingest, the fixture seed included, is
     // checked against the declared language servers.
@@ -620,6 +635,12 @@ async fn main() -> Result<(), BoxError> {
             .into());
         }
         seed_fixture(api.as_ref()).await?;
+    }
+
+    // After the ingest: a concept is expressed BY nodes, so its members must
+    // already be live.
+    if let (Some(path), Some(corpus)) = (seed_concepts_path.as_ref(), corpus.as_ref()) {
+        concept_seed::seed_concepts(corpus.as_ref(), path).await?;
     }
 
     let work = open_work(dirs.as_ref(), &cascade).await?;

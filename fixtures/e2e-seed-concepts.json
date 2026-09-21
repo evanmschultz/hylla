@@ -1,0 +1,39 @@
+{
+  "artifact_id": "hylla-fixture/e2e-seed",
+  "branch": "main",
+  "honesty": "DECLARED VERDICTS, NOT MODEL-DERIVED. A real concept group is an embeddings prefilter plus an LLM pairwise verdict over grounded summaries. These groups were written by hand and are seeded through the production submission handler, so the STORAGE SHAPE, the identity rules and the read-back are the product's. The DECISION is not: nothing here evidences extraction quality, prefilter recall, verdict agreement, or grounded summaries. It exists so a test can rely on concepts being present. The `summary` text below is also NOT served: no summary predicate is persisted on a concept node, so every read-back reports the slug (crates/hylla-search/src/analytics/concept_group.rs). The summaries are here to say what a verdict was about, and a surface must not read them as product data.",
+  "concepts": [
+    {
+      "name": "Money in minor units",
+      "domain": "commerce",
+      "summary": "Money is carried as whole minor units so an amount never depends on float formatting. Every member takes or returns a count of cents.",
+      "members": [
+        { "file_path": "src/pricing.rs", "name": "line_cents", "kind": "code.function_item" },
+        { "file_path": "src/pricing.rs", "name": "discounted_total", "kind": "code.function_item" },
+        { "file_path": "src/inventory.rs", "name": "extended_cents", "kind": "code.function_item" },
+        { "file_path": "src/inventory.rs", "name": "total_cents", "kind": "code.function_item" },
+        { "file_path": "src/report.rs", "name": "format_cents", "kind": "code.function_item" }
+      ]
+    },
+    {
+      "name": "Stock shortfall",
+      "domain": "commerce",
+      "summary": "Whether a line holds enough units to meet what is asked of it. The three members answer that question at three altitudes and call none of one another.",
+      "members": [
+        { "file_path": "src/inventory.rs", "name": "covers", "kind": "code.function_item" },
+        { "file_path": "src/inventory.rs", "name": "below", "kind": "code.function_item" },
+        { "file_path": "src/report.rs", "name": "has_low_stock", "kind": "code.function_item" }
+      ]
+    },
+    {
+      "name": "Proportional reduction",
+      "domain": "commerce",
+      "summary": "A reduction held in basis points and applied to an amount, saturating at the whole price.",
+      "members": [
+        { "file_path": "src/pricing.rs", "name": "apply", "kind": "code.function_item" },
+        { "file_path": "src/pricing.rs", "name": "basis_points", "kind": "code.function_item" },
+        { "file_path": "src/pricing.rs", "name": "discounted_total", "kind": "code.function_item" }
+      ]
+    }
+  ]
+}
