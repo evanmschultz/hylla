@@ -69,6 +69,7 @@ use crate::runner::{
     self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file,
 };
 use crate::source::SourceTree;
+use crate::split::SplitSize;
 use crate::surfaces::dockerfile::{DockerfileError, DockerfileWalker};
 use crate::surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
 use crate::surfaces::lockfile::{LockfileError, LockfileWalker};
@@ -589,6 +590,7 @@ where
     language_containers: LanguageContainers,
     session_pool: Arc<LspSessionPool>,
     embedding_units: EmbeddingUnits,
+    split_size: Option<SplitSize>,
     #[cfg(test)]
     stop_after_candidate_apply_once: AtomicBool,
 }
@@ -626,6 +628,7 @@ where
             language_containers: LanguageContainers::default(),
             session_pool: LspSessionPool::new(),
             embedding_units: EmbeddingUnits::default(),
+            split_size: None,
             #[cfg(test)]
             stop_after_candidate_apply_once: AtomicBool::new(false),
         }
@@ -667,6 +670,18 @@ where
     #[must_use]
     pub fn with_language_containers(mut self, containers: LanguageContainers) -> Self {
         self.language_containers = containers;
+        self
+    }
+
+    /// THIS ingest's content-split size, overriding whatever the caller
+    /// resolved globally (DL-319: settable globally AND per ingest).
+    ///
+    /// Without this call nothing splits, and an over-size unit reaches the
+    /// embedding guard, which refuses loudly. That is the honest state for a
+    /// caller that declared no size — never a compiled one chosen here.
+    #[must_use]
+    pub fn with_split_size(mut self, size: SplitSize) -> Self {
+        self.split_size = Some(size);
         self
     }
 
@@ -1431,6 +1446,33 @@ where
         }
         nodes.extend(containers.nodes);
         edges.extend(containers.edges);
+
+        // Split size IS node parsing size, so this is the last point an edge
+        // can be re-pointed: past the ChangeSet an edge would name an id the
+        // split removed (DL-319, DL-320).
+        if let Some(size) = self.split_size {
+            // What splits is what the DECLARATION says embeds its content. A
+            // kind the declaration cannot speak for is left whole, and the
+            // embedding plan refuses it loudly by name a few lines below.
+            let units = &self.embedding_units;
+            let is_content_unit =
+                |node: &Node| -> bool { units.is_unit(&node.core).unwrap_or(false) };
+            let split = crate::split::split_oversized_content(
+                &mut nodes,
+                &mut edges,
+                size,
+                &is_content_unit,
+            );
+            for unit in &split.units {
+                tracing::info!(
+                    node = %unit.original,
+                    chars = unit.chars,
+                    limit = size.chars(),
+                    pieces = unit.pieces.len(),
+                    "content over the declared split size; split into enumerated pieces"
+                );
+            }
+        }
 
         let mut cs = ChangeSet {
             scope,

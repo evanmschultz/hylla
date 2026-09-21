@@ -29,6 +29,7 @@ pub mod pdf_gate;
 pub mod prompts;
 pub mod provenance;
 pub mod providers;
+pub mod split_size;
 pub mod storage_write;
 pub mod thresholds;
 pub mod vector_search;
@@ -62,6 +63,7 @@ pub use providers::{
 };
 // Keys stay module-scoped: `workflow_run`'s backoff keys already own the
 // crate-root names.
+pub use split_size::{SPLIT_DEFAULTS_TOML, SPLIT_MAX_CHARS_KEY, resolve_split_max_chars};
 pub use storage_write::{
     STORAGE_WRITE_DEFAULTS_TOML, StorageWriteContention, resolve_storage_write_contention,
 };

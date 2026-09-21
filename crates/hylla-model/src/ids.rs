@@ -27,6 +27,17 @@ impl NodeId {
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
+
+    /// The `_N` piece of a unit too large to embed whole (DL-320).
+    ///
+    /// Suffixes the LAST segment rather than adding one: a piece is the same
+    /// logical unit, not a child of it, so a consumer splitting on `/` still
+    /// reads the same containment chain. Deterministic in `ordinal` alone, so
+    /// re-ingesting unchanged bytes re-derives the identical id.
+    #[must_use]
+    pub fn piece(&self, ordinal: u32) -> Self {
+        Self(SmolStr::from(format!("{}_{ordinal}", self.0)))
+    }
 }
 
 impl fmt::Display for NodeId {
@@ -109,6 +120,26 @@ mod tests {
         let artifact = ArtifactRef::new("a", "main").unwrap();
         let id = NodeIdBuilder::new(&artifact).segment("x").build();
         assert_eq!(id.to_string(), id.as_str());
+    }
+
+    #[test]
+    fn piece_suffixes_the_last_segment_and_is_deterministic() {
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let id = NodeIdBuilder::new(&artifact)
+            .segment("lib.rs")
+            .segment("big_fn")
+            .build();
+        assert_eq!(
+            id.piece(0).as_str(),
+            "github.com/me/foo@main/lib.rs/big_fn_0"
+        );
+        assert_eq!(
+            id.piece(1).as_str(),
+            "github.com/me/foo@main/lib.rs/big_fn_1"
+        );
+        assert_eq!(id.piece(1), id.piece(1), "same ordinal, same id");
+        assert_ne!(id.piece(0), id.piece(1));
+        assert_ne!(id.piece(0), id, "a piece is never the original");
     }
 
     #[test]

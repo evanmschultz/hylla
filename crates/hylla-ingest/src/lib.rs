@@ -28,6 +28,7 @@ pub mod router;
 pub mod runner;
 pub mod skiplist;
 pub mod source;
+pub mod split;
 pub mod surfaces {
     //! Build-surface walkers: `.github/workflows` CI, `Dockerfile`s, and
     //! dependency lockfiles — flat, whole-file nodes for build artifacts the
@@ -80,6 +81,7 @@ pub use runner::{
     BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file, run_file,
 };
 pub use source::{GitSource, SourceError, SourceTree};
+pub use split::{SplitReport, SplitSize, SplitSizeError, SplitUnit, split_oversized_content};
 pub use surfaces::dockerfile::{DockerfileError, DockerfileWalker};
 pub use surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
 pub use surfaces::lockfile::{

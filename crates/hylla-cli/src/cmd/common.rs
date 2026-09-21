@@ -100,6 +100,10 @@ fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()> {
         Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML)
             .context("build the storage-write defaults layer")?,
     );
+    cascade.push(
+        Layer::defaults(hylla_config::SPLIT_DEFAULTS_TOML)
+            .context("build the content-split defaults layer")?,
+    );
     Ok(())
 }
 
