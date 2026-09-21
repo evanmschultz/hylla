@@ -127,6 +127,13 @@ pub(crate) enum IngestToolError {
     /// The declared prompt profile did not resolve. Raised before any write.
     #[error(transparent)]
     PromptProfile(#[from] ProfileResolveError),
+    /// The checkout this ingest's root-relative path ids resolve against could
+    /// not be canonicalized or recorded. LOUD, not best-effort: without the row
+    /// every later GDD leg on this artifact refuses with
+    /// `ArtifactRootUnknown`, and a success returned here would tell the caller
+    /// an artifact is editable when it is not.
+    #[error("record the checkout this artifact's path ids are relative to: {0}")]
+    ArtifactRoot(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// A profile was declared to a server holding no settings.db, which is
     /// where profiles and their bodies live. Refused rather than ignored: a
     /// declaration nobody can read is not a declaration that was honoured.
@@ -986,6 +993,33 @@ impl HyllaServer {
                 },
             )
             .await?;
+
+        // The checkout these path ids are relative to (DL-348 item 4). CANONICAL,
+        // so it is the same string the GDD trust gate resolves a target to.
+        // Nothing else on the machine can supply it: the corpus deliberately
+        // holds no absolute path. A server built WITHOUT settings.db has nowhere
+        // to put it and no GDD disk leg to read it — the trust gate rides the
+        // same handle — so there is no consumer to starve.
+        if let Some(settings) = &self.settings {
+            let root = std::fs::canonicalize(repo.as_std_path())
+                .map_err(|e| IngestToolError::ArtifactRoot(Box::new(e)))
+                .and_then(|p| {
+                    Utf8PathBuf::from_path_buf(p).map_err(|bad| {
+                        IngestToolError::ArtifactRoot(
+                            format!("ingested checkout is not UTF-8: {}", bad.display()).into(),
+                        )
+                    })
+                })?;
+            settings
+                .artifact_root_set(
+                    artifact.artifact_id.as_str(),
+                    artifact.branch.as_str(),
+                    &root,
+                )
+                .await
+                .map_err(|e| IngestToolError::ArtifactRoot(Box::new(e)))?;
+        }
+
         let mut output: IngestOutput = report.into();
         // The NORMALIZED key, not the raw declaration: NFC is what the registry
         // compares on, so echoing the input would let a caller read back a

@@ -27,6 +27,7 @@
 //!   at all: it is stored exactly as declared, so a literal typed there is
 //!   persisted in plaintext (HYLLA.md §12).
 
+mod artifact_root;
 mod composite;
 mod enrich_claim;
 mod error;
@@ -238,7 +239,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 29);
+        assert_eq!(v, 30);
 
         for table in [
             "settings",
@@ -262,6 +263,7 @@ mod tests {
             "shipped_seed_rows",
             "unit_language_rules",
             "enrichment_claims",
+            "artifact_roots",
         ] {
             let mut rows = db
                 .conn()

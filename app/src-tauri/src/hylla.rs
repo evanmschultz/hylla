@@ -620,6 +620,9 @@ async fn build_state_from(
         // Read per ingest from the same settings.db, so a server the user
         // declares while the app runs is honoured without a relaunch.
         .with_language_server_source(Arc::new(settings.clone()))
+        // Where GDD later finds the checkout these path ids are relative to;
+        // without it every disk leg on a freshly ingested artifact refuses.
+        .with_artifact_root_sink(Arc::new(settings.clone()))
         // Servers are rooted at a copy under this host's resolved data dir,
         // never at the repository: a server writes into the tree it is rooted
         // at, and ingest must leave the checkout exactly as it found it.

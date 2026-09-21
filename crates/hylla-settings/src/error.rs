@@ -142,6 +142,16 @@ pub enum SettingsError {
         path: String,
     },
 
+    /// An artifact-root write was handed a RELATIVE checkout path. The root is
+    /// what a root-relative path id resolves against, so a relative one would
+    /// resolve against whatever `cwd` the reader happened to have — the same
+    /// defect one layer down. Rejected fail-loud before the row is stored.
+    #[error("artifact root must be absolute, got relative path {root:?}")]
+    RelativeArtifactRoot {
+        /// The offending relative root as supplied by the caller.
+        root: String,
+    },
+
     /// `trust_set` was asked to persist [`crate::TrustDecision::Unknown`].
     /// `Unknown` is the ABSENCE of a decision (no matching prefix) — it exists
     /// only as a `trust_check` result and can never be stored, else a headless

@@ -46,7 +46,9 @@
 //! shipped C, C++ and Go rows with the project files those servers actually
 //! load a project from, v29 `lsp_servers.initialization_options` and
 //! `.send_process_id`, the two `initialize` handshake members that belong to
-//! the server rather than to a timing bound). Each
+//! the server rather than to a timing bound, v30 `artifact_roots`, the checkout
+//! an artifact was last ingested from — the machine-local anchor a root-relative
+//! path id resolves against). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -61,7 +63,7 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 29;
+pub const SCHEMA_VERSION: i64 = 30;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -1000,6 +1002,31 @@ const DDL_V29_SEND_PROCESS_ID: &str = r#"
 ALTER TABLE lsp_servers ADD COLUMN send_process_id INTEGER NOT NULL DEFAULT 1 CHECK (send_process_id IN (0, 1));
 "#;
 
+/// The v30 DDL: `artifact_roots`, the checkout an artifact@branch was last
+/// ingested from.
+///
+/// A path id is relative to the ARTIFACT root (DL-348 item 4), so nothing in the
+/// corpus names a directory on this machine — which is the point, and which
+/// leaves every disk-touching surface (GDD) with no way back to the file. The
+/// anchor belongs HERE rather than in the corpus: it is machine-local state, and
+/// a corpus carrying it would stop being portable for exactly the reason the
+/// ruling made ids relative.
+///
+/// `root` is absolute (the write path refuses a relative one). One row per
+/// `(artifact_id, branch)`: a branch is a line of development with its own
+/// checkout (DL-257), and a re-ingest from elsewhere REPLACES the row rather
+/// than accumulating candidates a reader would have to choose between.
+/// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent. FROZEN once shipped.
+const DDL_V30_ARTIFACT_ROOTS: &str = r#"
+CREATE TABLE IF NOT EXISTS artifact_roots (
+    artifact_id TEXT NOT NULL,
+    branch      TEXT NOT NULL,
+    root        TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (artifact_id, branch)
+);
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -1674,7 +1701,11 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                 }
             }
         }
-        // Unreachable while SCHEMA_VERSION == 29: every gap has a step above.
+        29 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(DDL_V30_ARTIFACT_ROOTS).await.seal()?;
+        }
+        // Unreachable while SCHEMA_VERSION == 30: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
