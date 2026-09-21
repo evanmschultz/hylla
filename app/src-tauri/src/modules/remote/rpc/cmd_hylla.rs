@@ -179,6 +179,9 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_model_settings_list(),
         settings_cmds::hylla_model_settings_upsert("setting", "createOnly"),
         settings_cmds::hylla_model_settings_delete("algoId"),
+        settings_cmds::hylla_provider_settings_list(),
+        settings_cmds::hylla_provider_settings_upsert("setting", "createOnly"),
+        settings_cmds::hylla_provider_settings_delete("providerId"),
         settings_cmds::hylla_workflow_events("after", "runId", "limit"),
         settings_cmds::hylla_kanban_board(),
         settings_cmds::hylla_workflow_upsert("definition"),
@@ -719,6 +722,47 @@ mod tests {
             .await;
         let d = seen(settings_cmds::hylla_model_settings_delete(st(), "concepts".into()).await);
         pairs.push(("hylla_model_settings_delete", r, d));
+
+        // Provider endpoints. The key field takes a variable NAME on both legs,
+        // so the refusal below must read the same over the link as it does in
+        // the shell — a link that answered differently would be a second
+        // validation domain.
+        let provider = |id: &str| {
+            json!({"provider_id": id, "setting": {
+                "base_url": "https://openrouter.ai/api/v1",
+                "auth_mode": "api_key",
+                "key_env_var": "OPENROUTER_API_KEY",
+                "timeout_ms": 30000,
+                "connect_timeout_ms": 5000,
+            }})
+        };
+        let r = p
+            .call(
+                "hylla_provider_settings_upsert",
+                json!({"setting": provider("phone_router")}),
+            )
+            .await;
+        let d = seen(
+            settings_cmds::hylla_provider_settings_upsert(
+                st(),
+                from(&provider("desk_router")),
+                None,
+            )
+            .await,
+        );
+        pairs.push(("hylla_provider_settings_upsert", r, d));
+        let r = p.call("hylla_provider_settings_list", json!({})).await;
+        let d = seen(settings_cmds::hylla_provider_settings_list(st()).await);
+        pairs.push(("hylla_provider_settings_list", r, d));
+        let r = p
+            .call(
+                "hylla_provider_settings_delete",
+                json!({"providerId": "phone_router"}),
+            )
+            .await;
+        let d =
+            seen(settings_cmds::hylla_provider_settings_delete(st(), "desk_router".into()).await);
+        pairs.push(("hylla_provider_settings_delete", r, d));
 
         // Workflows, events and the board.
         let r = p

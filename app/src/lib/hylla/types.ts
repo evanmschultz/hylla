@@ -449,6 +449,43 @@ export interface ModelSettingWire {
 }
 
 /**
+ * One provider endpoint, PRE-normalization — byte-mirror of
+ * `hylla_config::ProviderSetting`.
+ *
+ * THE SECRET RULE: {@link ProviderSetting.key_env_var} is a variable NAME and
+ * there is no field a VALUE could live in. The backend screens the name before
+ * serialization, so a pasted credential is a typed refusal with nothing
+ * persisted; the value itself is read from the environment at spawn time.
+ */
+export interface ProviderSetting {
+  /** OpenAI-compatible HTTP(S) endpoint (required). */
+  base_url: string;
+  /** `none` or `api_key` (required); anything else is a loud backend refusal. */
+  auth_mode: string;
+  /** NAME of the environment variable holding the key — never the key itself. */
+  key_env_var?: string;
+  /** Whole-request bound in ms; MUST be `> 0` (backend fail-loud, no unbounded request). */
+  timeout_ms: number;
+  /** Connection bound in ms; MUST be `> 0` (backend fail-loud). */
+  connect_timeout_ms: number;
+}
+
+/**
+ * One provider endpoint on the wire, keyed by `provider_id` at the canonical
+ * `providers.<provider_id>` settings row — the same pair of words the config
+ * cascade reads. `updated_at` (Unix seconds) is OUTPUT-only. The Rust wire is
+ * `deny_unknown_fields`, so never widen this without the matching backend field.
+ */
+export interface ProviderSettingWire {
+  /** Canonical provider id (`openrouter`, `ollama`, …). */
+  provider_id: string;
+  /** The validated endpoint payload. */
+  setting: ProviderSetting;
+  /** Last-write time as Unix epoch SECONDS — OUTPUT-only (backend stamps). */
+  updated_at: number;
+}
+
+/**
  * Trust-path classification — mirrors `hylla_settings::TrustKind` on-disk tokens
  * (`Dir`→`"dir"`, `Repo`→`"repo"`). Coverage-identical; the split is UX metadata.
  *

@@ -22,13 +22,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use camino::Utf8PathBuf;
-use hylla_config::AlgoModelSetting;
+use hylla_config::{AlgoModelSetting, ProviderSetting};
 use hylla_model::{ArtifactRef, Page, Scope, SearchHit};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{
     AgentRouteRow, ApiAuthMode, DEFAULT_PROFILE, EventRow, GranularityError, HarnessProfile,
     NodeTypeGranularity, OutputMode, ProfileName, PromptTemplate, SettingsDb, SettingsError,
-    TrustDecision, TrustKind, model_setting_key, strip_model_setting_prefix,
+    TrustDecision, TrustKind, model_setting_key, provider_setting_key, strip_model_setting_prefix,
+    strip_provider_setting_prefix,
 };
 use hylla_storage::GraphHead;
 use hylla_work::WorkGraph;
@@ -199,6 +200,12 @@ pub fn router(state: RouterState) -> Router {
             get(model_settings_list)
                 .post(model_settings_upsert)
                 .delete(model_settings_delete),
+        )
+        .route(
+            "/provider_settings",
+            get(provider_settings_list)
+                .post(provider_settings_upsert)
+                .delete(provider_settings_delete),
         )
         .route(
             "/routes",
@@ -1376,6 +1383,132 @@ async fn model_settings_delete(
 }
 
 // ---------------------------------------------------------------------------
+// Provider endpoints, mirroring the Tauri `hylla_provider_settings_*` commands.
+// They live in the flat `settings` KV under the shared canonical
+// `providers.<provider_id>` key ([`hylla_settings::provider_setting_key`]), the
+// same pair of words the config cascade reads, and
+// `ProviderSetting::validate` gates every upsert BEFORE the write.
+//
+// SECRETS: the wire carries `key_env_var`, a variable NAME. `validate` runs it
+// through `EnvVarName::parse`, so a pasted VALUE is a 400 with nothing
+// persisted, and `deny_unknown_fields` refuses any field a caller invents to
+// carry one.
+// ---------------------------------------------------------------------------
+
+/// One provider endpoint on the wire: routing `provider_id` + its validated
+/// [`ProviderSetting`]; `updated_at` (Unix seconds) is OUTPUT-only.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderSettingWire {
+    provider_id: String,
+    setting: ProviderSetting,
+    #[serde(default)]
+    updated_at: i64,
+}
+
+/// Core of `GET /provider_settings`. A row that fails to deserialize is a LOUD
+/// corrupt-row 500 naming the key — never silently skipped.
+async fn fetch_provider_settings(
+    settings: &SettingsDb,
+) -> Result<Vec<ProviderSettingWire>, SettingsHttpError> {
+    let listing = settings.setting_list(None).await?;
+    let mut out = Vec::new();
+    for entry in listing.items {
+        let Some(provider_id) = strip_provider_setting_prefix(&entry.key) else {
+            continue;
+        };
+        let setting: ProviderSetting = serde_json::from_value(entry.value).map_err(|e| {
+            SettingsHttpError::Settings(SettingsError::CorruptRow(format!(
+                "provider setting {:?}: {e}",
+                entry.key
+            )))
+        })?;
+        out.push(ProviderSettingWire {
+            provider_id: provider_id.to_owned(),
+            setting,
+            updated_at: entry.updated_at.unix_timestamp(),
+        });
+    }
+    Ok(out)
+}
+
+/// Core of `POST /provider_settings`: validates BEFORE any write, then creates
+/// atomically when `create_only` or upserts otherwise.
+async fn store_provider_setting(
+    settings: &SettingsDb,
+    wire: &ProviderSettingWire,
+    create_only: bool,
+) -> Result<(), SettingsHttpError> {
+    wire.setting
+        .validate(&wire.provider_id)
+        .map_err(|e| SettingsHttpError::Bad(e.to_string()))?;
+    let value = serde_json::to_value(&wire.setting)
+        .map_err(|e| SettingsHttpError::Bad(format!("serialize provider setting: {e}")))?;
+    let key = provider_setting_key(&wire.provider_id);
+    if create_only {
+        if !settings.setting_create(&key, &value).await? {
+            return Err(SettingsHttpError::Conflict(format!(
+                "provider setting for provider_id {:?} already exists",
+                wire.provider_id
+            )));
+        }
+    } else {
+        settings.setting_set(&key, &value).await?;
+    }
+    Ok(())
+}
+
+/// `GET /provider_settings`: every declared endpoint, fully drained.
+async fn provider_settings_list(
+    State(state): State<RouterState>,
+) -> Result<Json<Vec<ProviderSettingWire>>, SettingsHttpError> {
+    Ok(Json(fetch_provider_settings(&state.settings).await?))
+}
+
+/// `POST /provider_settings`: upserts; `?create_only=true` requests an atomic
+/// create (duplicate = typed 409). Invalid payload = 400 with no row.
+async fn provider_settings_upsert(
+    State(state): State<RouterState>,
+    Query(params): Query<ModelSettingWriteParams>,
+    WireJson(wire): WireJson<ProviderSettingWire>,
+) -> Result<StatusCode, SettingsHttpError> {
+    // Validate BEFORE taking the write-lock, so a pasted secret 400s without
+    // contending the lock and without reaching serialization.
+    wire.setting
+        .validate(&wire.provider_id)
+        .map_err(|e| SettingsHttpError::Bad(e.to_string()))?;
+    let _write = state.write_lock.lock().await;
+    store_provider_setting(&state.settings, &wire, params.create_only).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `?provider_id=<id>` for `DELETE /provider_settings`.
+#[derive(Deserialize)]
+struct ProviderIdParam {
+    provider_id: String,
+}
+
+/// `DELETE /provider_settings?provider_id=<id>`: 204 removed, 404 absent.
+async fn provider_settings_delete(
+    State(state): State<RouterState>,
+    Query(q): Query<ProviderIdParam>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let _write = state.write_lock.lock().await;
+    if state
+        .settings
+        .setting_delete(&provider_setting_key(&q.provider_id))
+        .await?
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(SettingsHttpError::NotFound(format!(
+            "no provider setting for provider_id {:?}",
+            q.provider_id
+        )))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Declaration doors — workflow definitions + agent routes.
 //
 // Mirrors the Tauri `hylla_workflow_*` / `hylla_routes_*` commands so a browser
@@ -2343,6 +2476,152 @@ mod tests {
             fallback_policy: None,
             margin: None,
         }
+    }
+
+    /// The developer's own route, as `README.md` declares it.
+    fn openrouter_setting() -> ProviderSetting {
+        ProviderSetting {
+            base_url: "https://openrouter.ai/api/v1".into(),
+            auth_mode: "api_key".into(),
+            key_env_var: Some("OPENROUTER_API_KEY".into()),
+            timeout_ms: 30_000,
+            connect_timeout_ms: 5_000,
+        }
+    }
+
+    /// The HTTP door stores a NAME and REFUSES a pasted VALUE, against a REAL
+    /// in-memory `SettingsDb`.
+    ///
+    /// Positive control first: the same call path accepts the real NAME and the
+    /// row reads back, so the refusal below cannot be a blanket one.
+    #[tokio::test]
+    async fn provider_settings_store_a_name_and_refuse_a_pasted_value() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+
+        store_provider_setting(
+            &db,
+            &ProviderSettingWire {
+                provider_id: "openrouter".into(),
+                setting: openrouter_setting(),
+                updated_at: 0,
+            },
+            false,
+        )
+        .await
+        .expect("positive control: a declared NAME is stored");
+
+        let listed = fetch_provider_settings(&db).await.expect("list");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].provider_id, "openrouter");
+        assert_eq!(listed[0].setting.base_url, "https://openrouter.ai/api/v1");
+        assert_eq!(
+            listed[0].setting.key_env_var.as_deref(),
+            Some("OPENROUTER_API_KEY")
+        );
+        assert!(listed[0].updated_at > 0);
+
+        // A pasted key VALUE where the NAME belongs: 400 before the write.
+        const PASTE: &str = "sk-or-v1-9f3c2b7a41de8c05b6a29d7e4f10c83b";
+        let mut pasted = openrouter_setting();
+        pasted.key_env_var = Some(PASTE.into());
+        let err = store_provider_setting(
+            &db,
+            &ProviderSettingWire {
+                provider_id: "openrouter".into(),
+                setting: pasted,
+                updated_at: 0,
+            },
+            false,
+        )
+        .await
+        .expect_err("a pasted VALUE must be refused");
+        let SettingsHttpError::Bad(message) = err else {
+            panic!("expected a 400 refusal, got {err:?}");
+        };
+        assert!(
+            !message.contains(PASTE) && !message.contains("9f3c2b7a"),
+            "the refusal rendered the paste: {message}"
+        );
+
+        // And the stored row is still the NAME — nothing was overwritten.
+        let after = fetch_provider_settings(&db).await.expect("list2");
+        assert_eq!(after.len(), 1);
+        assert_eq!(
+            after[0].setting.key_env_var.as_deref(),
+            Some("OPENROUTER_API_KEY"),
+            "a refused write must leave the declared NAME untouched"
+        );
+
+        // No field on the wire can carry a VALUE past that screen.
+        let decoded = serde_json::from_str::<ProviderSettingWire>(
+            r#"{"provider_id":"openrouter","setting":{"base_url":"https://openrouter.ai/api/v1",
+                "auth_mode":"api_key","key_env_var":"OPENROUTER_API_KEY","timeout_ms":30000,
+                "connect_timeout_ms":5000,"api_key":"sk-or-v1-deadbeef"}}"#,
+        );
+        match decoded {
+            Ok(_) => panic!("an invented secret field must fail loud"),
+            Err(e) => assert!(format!("{e}").contains("api_key"), "names the field: {e}"),
+        }
+    }
+
+    /// THE ROUTE ITSELF, not its handlers: a declaration POSTed to
+    /// `/provider_settings` reads back from `GET /provider_settings` through
+    /// `router()`.
+    ///
+    /// The handler test above passes with the route table unwired — an FE
+    /// calling this path would get 404 and the endpoint would be declarable
+    /// only by hand. Only a request driven through `router` can see that.
+    #[tokio::test]
+    async fn router_round_trips_a_provider_declaration_over_http() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings, empty_work().await)
+                .await
+                .expect("state"),
+        );
+
+        let declared = serde_json::json!({
+            "provider_id": "openrouter",
+            "setting": {
+                "base_url": "https://openrouter.ai/api/v1",
+                "auth_mode": "api_key",
+                "key_env_var": "OPENROUTER_API_KEY",
+                "timeout_ms": 30_000,
+                "connect_timeout_ms": 5_000,
+            }
+        });
+        let post = axum::http::Request::post("/provider_settings")
+            .header("content-type", "application/json")
+            .body(Body::from(declared.to_string()))
+            .expect("request");
+        let response = oneshot(app.clone(), post).await.expect("infallible");
+        assert_eq!(
+            response.status(),
+            StatusCode::NO_CONTENT,
+            "POST /provider_settings answered {} (an unwired route is 404)",
+            response.status()
+        );
+
+        let get = axum::http::Request::get("/provider_settings")
+            .body(Body::empty())
+            .expect("request");
+        let response = oneshot(app, get).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let listed: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        let rows = listed.as_array().expect("a JSON array");
+        assert_eq!(rows.len(), 1, "got {listed}");
+        assert_eq!(rows[0]["provider_id"], "openrouter");
+        assert_eq!(rows[0]["setting"], declared["setting"]);
     }
 
     /// `store_model_setting` + `fetch_model_settings` against a REAL in-memory

@@ -117,6 +117,30 @@ pub fn strip_model_setting_prefix(key: &str) -> Option<&str> {
     key.strip_prefix(MODEL_SETTING_PREFIX)
 }
 
+/// The SINGLE canonical `settings.db` key prefix for one provider-endpoint row
+/// (`providers.<provider_id>`), for the same reason [`MODEL_SETTING_PREFIX`]
+/// exists: a model row names a provider, so the two namespaces must be the same
+/// pair of words the config cascade uses or one surface's endpoint is another
+/// surface's missing key.
+pub const PROVIDER_SETTING_PREFIX: &str = "providers.";
+
+/// Builds the canonical `settings.db` key for `provider_id`'s endpoint row.
+///
+/// `provider_id` MUST be a canonical `[a-z0-9_]` segment (gated upstream by
+/// `hylla_config::ProviderSetting::validate` → `ProviderRef::parse`), so the key
+/// carries exactly one `.` and [`strip_provider_setting_prefix`] inverts it.
+#[must_use]
+pub fn provider_setting_key(provider_id: &str) -> String {
+    format!("{PROVIDER_SETTING_PREFIX}{provider_id}")
+}
+
+/// Recovers `provider_id` from a canonical provider key, or `None` for any
+/// other settings row. Exact inverse of [`provider_setting_key`].
+#[must_use]
+pub fn strip_provider_setting_prefix(key: &str) -> Option<&str> {
+    key.strip_prefix(PROVIDER_SETTING_PREFIX)
+}
+
 use camino::Utf8Path;
 use libsql::{Builder, Connection};
 

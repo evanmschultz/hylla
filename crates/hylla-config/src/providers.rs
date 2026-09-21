@@ -11,8 +11,10 @@
 use std::fmt;
 use std::num::NonZeroU64;
 
+use serde::{Deserialize, Serialize};
 use url::Url;
 
+use crate::layers::{ENV_PREFIX, PinnedLeaf};
 use crate::models::{ModelEntry, resolve_algo_model};
 use crate::{Cascade, ConfigError, Provenance, Resolved};
 
@@ -294,6 +296,142 @@ pub struct ResolvedProviderModel {
     pub provider: ProviderConfig,
 }
 
+/// One `[providers.<provider>]` table as a settings surface WRITES it.
+///
+/// The write-side twin of [`ProviderConfig`], which is the read side. Every
+/// field is the raw declared text so an out-of-domain value survives to
+/// [`Self::validate`] and is REFUSED there by name, rather than being coerced
+/// on the way in.
+///
+/// SECRETS: [`Self::key_env_var`] is a variable NAME and nothing else. It is
+/// screened by [`EnvVarName::parse`] before serialization, so a pasted
+/// credential never reaches disk, and the refusal carries the declaration site
+/// only — never the rejected text. There is deliberately no field a VALUE could
+/// live in: the value is read from the environment at spawn time
+/// ([`resolve_secret_from_env`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderSetting {
+    /// OpenAI-compatible HTTP(S) endpoint (required).
+    pub base_url: String,
+    /// `none` or `api_key` (required); anything else is a loud
+    /// [`ConfigError::UnsupportedProviderAuthMode`].
+    pub auth_mode: String,
+    /// Environment-variable NAME holding the key, for `api_key` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_env_var: Option<String>,
+    /// Whole-request bound, milliseconds; `i64` so `<= 0` is a loud keyed
+    /// [`ConfigError::InvalidCap`] rather than a silently unbounded request.
+    pub timeout_ms: i64,
+    /// Connection-establishment bound, milliseconds; same keyed refusal.
+    pub connect_timeout_ms: i64,
+}
+
+impl ProviderSetting {
+    /// Fail-loud validation REUSING the read-side domain rules.
+    ///
+    /// Every check is the predicate [`resolve_provider`] applies after a cascade
+    /// resolve — [`ProviderRef::parse`] for the keypath segment,
+    /// [`parse_base_url`] for the endpoint, the closed `none|api_key` token set,
+    /// the key-name presence rules keyed on that token, [`EnvVarName::parse`]
+    /// for the NAME itself, and a positive bound on each timeout. So a setting
+    /// this accepts resolves through project→cascade→[`resolve_provider`]
+    /// without a mis-classed error.
+    ///
+    /// # Errors
+    /// The FIRST offending field as its typed [`ConfigError`], naming the
+    /// provider and never the rejected key-name text.
+    pub fn validate(&self, provider_id: &str) -> Result<(), ConfigError> {
+        let provider = ProviderRef::parse(provider_id)?;
+        parse_base_url(&provider, &self.base_url)?;
+        let auth_mode = match self.auth_mode.as_str() {
+            "none" => ProviderAuthMode::None,
+            "api_key" => ProviderAuthMode::ApiKey,
+            _ => {
+                return Err(ConfigError::UnsupportedProviderAuthMode {
+                    provider: provider.as_str().to_owned(),
+                });
+            }
+        };
+        match (auth_mode, &self.key_env_var) {
+            (ProviderAuthMode::None, Some(_)) => {
+                return Err(ConfigError::ProviderKeyEnvForbidden {
+                    provider: provider.as_str().to_owned(),
+                });
+            }
+            (ProviderAuthMode::ApiKey, None) => {
+                return Err(ConfigError::ProviderKeyEnvRequired {
+                    provider: provider.as_str().to_owned(),
+                });
+            }
+            (ProviderAuthMode::ApiKey, Some(name)) => {
+                EnvVarName::parse(provider.as_str(), name.clone())?;
+            }
+            (ProviderAuthMode::None, None) => {}
+        }
+        for (field, value) in [
+            ("timeout_ms", self.timeout_ms),
+            ("connect_timeout_ms", self.connect_timeout_ms),
+        ] {
+            if value <= 0 {
+                return Err(ConfigError::InvalidCap {
+                    key: format!("providers.{}.{field}", provider.as_str()),
+                    value,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Project into TYPED env-layer `(name, leaf)` pairs for
+    /// [`crate::Layer::from_settings_rows`].
+    ///
+    /// Emits EXACTLY the leaves [`resolve_provider`] reads, in the
+    /// `HYLLA_PROVIDERS__<PROVIDER>__<FIELD>` form. An absent `key_env_var`
+    /// emits NOTHING, because `auth_mode = "none"` must resolve to a genuine
+    /// absence — an emitted empty leaf would trip
+    /// [`ConfigError::ProviderKeyEnvForbidden`] on a setting `validate`
+    /// accepted.
+    ///
+    /// The string leaves are pinned [`PinnedLeaf::Str`] so a scalar-lookalike
+    /// endpoint survives type inference; the two bounds are
+    /// [`PinnedLeaf::Inferred`] so they re-infer to integers the read side
+    /// resolves as [`NonZeroU64`].
+    ///
+    /// # Errors
+    /// [`ConfigError::InvalidProviderId`] when `provider_id` is not a canonical
+    /// segment — `__` or an uppercase byte would split to a DIFFERENT keypath
+    /// than the one [`resolve_provider`] reads, silently misrouting the table.
+    pub fn to_layer_pairs(
+        &self,
+        provider_id: &str,
+    ) -> Result<Vec<(String, PinnedLeaf)>, ConfigError> {
+        let provider = ProviderRef::parse(provider_id)?;
+        let key = |field: &str| {
+            format!(
+                "{ENV_PREFIX}PROVIDERS__{}__{field}",
+                provider.as_str().to_ascii_uppercase()
+            )
+        };
+        let mut pairs = vec![
+            (key("BASE_URL"), PinnedLeaf::Str(self.base_url.clone())),
+            (key("AUTH_MODE"), PinnedLeaf::Str(self.auth_mode.clone())),
+            (
+                key("TIMEOUT_MS"),
+                PinnedLeaf::Inferred(self.timeout_ms.to_string()),
+            ),
+            (
+                key("CONNECT_TIMEOUT_MS"),
+                PinnedLeaf::Inferred(self.connect_timeout_ms.to_string()),
+            ),
+        ];
+        if let Some(name) = &self.key_env_var {
+            pairs.push((key("KEY_ENV_VAR"), PinnedLeaf::Str(name.clone())));
+        }
+        Ok(pairs)
+    }
+}
+
 /// Splits a resolved `<provider>/<wire-model>` identifier, fail-loud.
 ///
 /// The first slash separates the canonical provider key. Remaining slashes
@@ -487,6 +625,198 @@ mod tests {
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(toml).expect("valid provider fixture"));
         cascade
+    }
+
+    /// The developer's own route, as `README.md` declares it.
+    fn openrouter() -> ProviderSetting {
+        ProviderSetting {
+            base_url: "https://openrouter.ai/api/v1".to_owned(),
+            auth_mode: "api_key".to_owned(),
+            key_env_var: Some("OPENROUTER_API_KEY".to_owned()),
+            timeout_ms: 30_000,
+            connect_timeout_ms: 5_000,
+        }
+    }
+
+    /// THE SECRET RULE, watched firing: a pasted VALUE in the NAME field is
+    /// refused BEFORE serialization, and the refusal never renders the paste.
+    ///
+    /// Positive control first — the same call path accepts the real NAME — so a
+    /// blanket refusal cannot pass this test.
+    #[test]
+    fn a_pasted_key_value_is_refused_and_never_rendered() {
+        openrouter()
+            .validate("openrouter")
+            .expect("positive control: the declared NAME is accepted");
+
+        // Shapes a person actually pastes into a field labelled for a key.
+        let pastes = [
+            "sk-or-v1-9f3c2b7a41de8c05b6a29d7e4f10c83b",
+            "SK_OR_V1_9F3C2B7A41DE8C05B6A29D7E4F10C83B",
+            "Bearer sk-or-v1-9f3c2b7a41de8c05b6a29d7e4f10c83b",
+        ];
+        for paste in pastes {
+            let mut setting = openrouter();
+            setting.key_env_var = Some(paste.to_owned());
+            let err = setting
+                .validate("openrouter")
+                .expect_err("a pasted key VALUE must be refused");
+            assert!(
+                matches!(err, ConfigError::InvalidProviderKeyEnvVar { .. }),
+                "expected the key-NAME refusal, got {err:?}"
+            );
+            let rendered = format!("{err}");
+            assert!(
+                !rendered.contains(paste),
+                "the refusal rendered the pasted secret: {rendered}"
+            );
+            // Nothing partial either: no run of the paste may survive.
+            assert!(
+                !rendered.contains("9f3c2b7a") && !rendered.contains("9F3C2B7A"),
+                "the refusal leaked a fragment of the paste: {rendered}"
+            );
+            assert_eq!(rendered.contains("openrouter"), true);
+        }
+    }
+
+    /// `validate()`-accepted ⇒ [`resolve_provider`]-resolvable: the projection
+    /// lands on the exact keypaths the read side reads.
+    #[test]
+    fn an_accepted_setting_round_trips_to_the_resolved_provider() {
+        let setting = openrouter();
+        setting.validate("openrouter").expect("valid");
+        let pairs = setting.to_layer_pairs("openrouter").expect("projects");
+        let mut c = Cascade::new();
+        c.push(Layer::from_settings_rows(std::iter::once((
+            "providers.openrouter".to_owned(),
+            pairs,
+        ))));
+        let provider = resolve_provider(&c, &ProviderRef::parse("openrouter").unwrap())
+            .expect("the projected row resolves");
+        assert_eq!(
+            provider.base_url.value.as_str(),
+            "https://openrouter.ai/api/v1"
+        );
+        assert_eq!(provider.auth_mode.value, ProviderAuthMode::ApiKey);
+        assert_eq!(
+            provider.key_env_var.expect("name").value.as_str(),
+            "OPENROUTER_API_KEY"
+        );
+        assert_eq!(provider.timeout_ms.value.get(), 30_000);
+        assert_eq!(provider.connect_timeout_ms.value.get(), 5_000);
+    }
+
+    /// `auth_mode = "none"` emits NO key leaf, so the round trip does not trip
+    /// the forbidden-key refusal on a setting `validate` accepted.
+    #[test]
+    fn a_keyless_provider_projects_without_a_key_leaf() {
+        let setting = ProviderSetting {
+            base_url: "http://127.0.0.1:11434/v1".to_owned(),
+            auth_mode: "none".to_owned(),
+            key_env_var: None,
+            timeout_ms: 60_000,
+            connect_timeout_ms: 2_000,
+        };
+        setting.validate("ollama").expect("valid");
+        let pairs = setting.to_layer_pairs("ollama").expect("projects");
+        assert!(
+            !pairs.iter().any(|(k, _)| k.ends_with("KEY_ENV_VAR")),
+            "a keyless provider must emit no key leaf, got {pairs:?}"
+        );
+        let mut c = Cascade::new();
+        c.push(Layer::from_settings_rows(std::iter::once((
+            "providers.ollama".to_owned(),
+            pairs,
+        ))));
+        let provider = resolve_provider(&c, &ProviderRef::parse("ollama").unwrap())
+            .expect("the projected row resolves");
+        assert!(provider.key_env_var.is_none());
+    }
+
+    /// The other write-boundary refusals, each naming its own field.
+    #[test]
+    fn the_remaining_write_boundary_refusals_are_typed_and_named() {
+        let bad_url = ProviderSetting {
+            base_url: "openrouter.ai/api/v1".to_owned(),
+            ..openrouter()
+        };
+        assert!(matches!(
+            bad_url.validate("openrouter").unwrap_err(),
+            ConfigError::InvalidProviderBaseUrl { ref provider, .. } if provider == "openrouter"
+        ));
+
+        let bad_mode = ProviderSetting {
+            auth_mode: "bearer".to_owned(),
+            ..openrouter()
+        };
+        assert!(matches!(
+            bad_mode.validate("openrouter").unwrap_err(),
+            ConfigError::UnsupportedProviderAuthMode { ref provider } if provider == "openrouter"
+        ));
+
+        let keyless_api = ProviderSetting {
+            key_env_var: None,
+            ..openrouter()
+        };
+        assert!(matches!(
+            keyless_api.validate("openrouter").unwrap_err(),
+            ConfigError::ProviderKeyEnvRequired { .. }
+        ));
+
+        let keyed_none = ProviderSetting {
+            auth_mode: "none".to_owned(),
+            ..openrouter()
+        };
+        assert!(matches!(
+            keyed_none.validate("openrouter").unwrap_err(),
+            ConfigError::ProviderKeyEnvForbidden { .. }
+        ));
+
+        for (field, setting) in [
+            (
+                "providers.openrouter.timeout_ms",
+                ProviderSetting {
+                    timeout_ms: 0,
+                    ..openrouter()
+                },
+            ),
+            (
+                "providers.openrouter.connect_timeout_ms",
+                ProviderSetting {
+                    connect_timeout_ms: -1,
+                    ..openrouter()
+                },
+            ),
+        ] {
+            assert!(
+                matches!(
+                    setting.validate("openrouter").unwrap_err(),
+                    ConfigError::InvalidCap { ref key, .. } if key == field
+                ),
+                "a non-positive bound must name {field}"
+            );
+        }
+
+        assert!(matches!(
+            openrouter().to_layer_pairs("Open__Router").unwrap_err(),
+            ConfigError::InvalidProviderId { .. }
+        ));
+    }
+
+    /// A provider row carries no place to PUT a value: the wire shape refuses an
+    /// unknown field, so a surface cannot smuggle one past the NAME screen.
+    #[test]
+    fn a_provider_row_has_no_field_a_secret_value_could_live_in() {
+        let err = serde_json::from_str::<ProviderSetting>(
+            r#"{"base_url":"https://openrouter.ai/api/v1","auth_mode":"api_key",
+                "key_env_var":"OPENROUTER_API_KEY","timeout_ms":30000,
+                "connect_timeout_ms":5000,"api_key":"sk-or-v1-deadbeef"}"#,
+        )
+        .expect_err("an unknown field must fail loud");
+        assert!(
+            format!("{err}").contains("api_key"),
+            "the refusal must name the offending field, got {err}"
+        );
     }
 
     fn resolve_test_provider_model(

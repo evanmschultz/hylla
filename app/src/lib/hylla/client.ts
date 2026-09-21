@@ -44,6 +44,7 @@ import type {
   NodeId,
   Page,
   PromptTemplate,
+  ProviderSettingWire,
   Scope,
   SearchHit,
   SearchQuery,
@@ -386,6 +387,18 @@ export interface HyllaClient {
   modelSettingsCreate(setting: ModelSettingWire): Promise<void>;
   /** Deletes the setting for `algoId` (idempotent from the FE's view). */
   modelSettingsDelete(algoId: string): Promise<void>;
+  /** Every declared provider endpoint, `provider_id`-keyed + fully drained. */
+  providerSettingsList(): Promise<ProviderSettingWire[]>;
+  /**
+   * Declares a provider endpoint (upsert on `provider_id`). The backend
+   * `validate(provider_id)` runs BEFORE the write, so a pasted key VALUE, a bad
+   * endpoint, an unsupported auth mode or a non-positive bound fails loud with
+   * NOTHING persisted; the detail rides through the raised
+   * {@link HyllaClientError}'s message.
+   */
+  providerSettingsUpsert(setting: ProviderSettingWire): Promise<void>;
+  /** Deletes the endpoint for `providerId` (idempotent from the FE's view). */
+  providerSettingsDelete(providerId: string): Promise<void>;
   /**
    * Replays durable workflow events with `id > after` (or from the start when
    * `after` is omitted / `"0"`), optionally scoped to one `runId`, `id`-ordered
@@ -716,6 +729,39 @@ class HyllaTransportClient implements HyllaClient {
     await httpRequest<null>(t.baseUrl, "/model_settings", {
       method: "DELETE",
       query: { algo_id: algoId },
+    });
+  }
+
+  async providerSettingsList(): Promise<ProviderSettingWire[]> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke<ProviderSettingWire[]>("hylla_provider_settings_list")
+      : httpRequest<ProviderSettingWire[]>(t.baseUrl, "/provider_settings");
+  }
+
+  async providerSettingsUpsert(setting: ProviderSettingWire): Promise<void> {
+    const t = this.transport;
+    if (t.kind === "tauri") {
+      await tauriInvoke("hylla_provider_settings_upsert", { setting });
+      return;
+    }
+    // devserver: `POST /provider_settings` (204 on success; a refused
+    // declaration — a pasted key VALUE among them — is a loud 400).
+    await httpRequest<null>(t.baseUrl, "/provider_settings", { body: setting });
+  }
+
+  async providerSettingsDelete(providerId: string): Promise<void> {
+    const t = this.transport;
+    if (t.kind === "tauri") {
+      // Returns removed/already-absent bool — discarded (idempotent-delete view).
+      await tauriInvoke<boolean>("hylla_provider_settings_delete", {
+        providerId,
+      });
+      return;
+    }
+    await httpRequest<null>(t.baseUrl, "/provider_settings", {
+      method: "DELETE",
+      query: { provider_id: providerId },
     });
   }
 
