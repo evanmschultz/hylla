@@ -1502,7 +1502,8 @@ mod tests {
         let sessions = ask(&mut a, &mut seen_a, plain(1, "remote_sessions")).await;
         let listed = matches!(&sessions, DesktopFrame::OkJson { value, .. }
             if value.as_array().is_some_and(|all| all.iter().any(|s| s["id"] == PTY && s["cols"] == 80 && s["rows"] == 24)));
-        let attached = ask(&mut a, &mut seen_a, attach_to(2, PTY, "phone-a")).await;
+        let mut attached = ask(&mut a, &mut seen_a, attach_to(2, PTY, "phone-a")).await;
+        let a_connection = attach_connection(&mut attached);
         watch_until(&mut a, &mut seen_a, |g| g.saw(&replay_end())).await;
         let head: Vec<serde_json::Value> = seen_a
             .pieces
@@ -1535,7 +1536,15 @@ mod tests {
 
         let mut b = phone(&server).await;
         let mut seen_b = Viewer::default();
-        let b_attached = ask(&mut b, &mut seen_b, attach_to(1, PTY, "phone-b")).await;
+        let mut b_attached = ask(&mut b, &mut seen_b, attach_to(1, PTY, "phone-b")).await;
+        // Each phone is told which connection it IS, and no two share one:
+        // without it neither can tell its own hold from the other end's.
+        let named_apart = match (a_connection, attach_connection(&mut b_attached)) {
+            (Some(a), Some(b)) => {
+                a != b && a != crate::modules::remote::share::DESKTOP_CONNECTION
+            }
+            _ => false,
+        };
         let b_wrote = ask(&mut b, &mut seen_b, typed(2, PTY, b"x-from-b\n")).await;
         let b_typed = shows(&desktop, b"x-from-b\r\n", 2).await;
         drop(a);
@@ -1560,7 +1569,13 @@ mod tests {
                     matches!(&resized, DesktopFrame::Error { message, .. }
                         if message.contains("pty_resize") && message.contains("the desktop owns its size")),
                 ),
-                (b_attached, b_wrote.clone(), b_typed, spawned.alive()),
+                (
+                    b_attached,
+                    b_wrote.clone(),
+                    b_typed,
+                    spawned.alive(),
+                    named_apart,
+                ),
             ),
             (
                 (
@@ -1598,6 +1613,7 @@ mod tests {
                     },
                     true,
                     true,
+                    true,
                 ),
             ),
             "sessions {sessions:?}\nresized {resized:?}\nb wrote {b_wrote:?}\nphone a {:?}\ndesktop {:?}\nstray a {:?} b {:?}",
@@ -1609,6 +1625,18 @@ mod tests {
     }
 
     /// The desktop's size, as the attach answered it.
+    /// The connection the attach reply names, taken out of the compared body:
+    /// the counter is process-wide, so the number depends on what else ran.
+    fn attach_connection(answer: &mut DesktopFrame) -> Option<u64> {
+        match answer {
+            DesktopFrame::OkJson { value, .. } => value
+                .as_object_mut()
+                .and_then(|o| o.remove("connection"))
+                .and_then(|c| c.as_u64()),
+            other => panic!("remote_pty_attach answered {other:?}"),
+        }
+    }
+
     fn attach_size(answer: &DesktopFrame) -> serde_json::Value {
         match answer {
             DesktopFrame::OkJson { value, .. } => {

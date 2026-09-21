@@ -91,6 +91,34 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>, limits
         async move { answer }
     });
 
+    table.add("terminal_owner", |args, _| {
+        let answer = json("terminal_owner", args)
+            .and_then(|args| arg::<u32>("terminal_owner", &args, "id"))
+            .and_then(|id| {
+                serde_json::to_value(share::owner_of(id))
+                    .map(Reply::Json)
+                    .map_err(|e| e.to_string())
+            });
+        async move { answer }
+    });
+
+    // A tap is the phone saying what a keystroke says, so it takes the session
+    // the same way one does: refused only while the other side is mid-burst,
+    // and the refusal names the wait so the tap can be sent again.
+    let held = limits.clone();
+    table.add("terminal_take", move |args, out| {
+        let answer = json("terminal_take", args)
+            .and_then(|args| arg::<u32>("terminal_take", &args, "id"))
+            .and_then(|id| {
+                let (me, _) = viewer_of(id, &out).ok_or_else(|| {
+                    format!("terminal_take: pty {id} is not attached by this connection")
+                })?;
+                share::claim(id, &me, held.typing_hold()).map_err(|held| held.to_string())?;
+                Ok(Reply::Json(Value::Null))
+            });
+        async move { answer }
+    });
+
     let held = app.clone();
     table.add("pty_write", move |args, out| {
         let (app, limits) = (held.clone(), limits.clone());
@@ -203,9 +231,10 @@ fn attach(limits: &SessionLimits, args: Args, out: Outbound) -> Result<Reply, St
         ));
     }
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+    let connection = out.connection;
     attached().push(Attached {
         pty: id,
-        connection: out.connection,
+        connection,
         token,
         device,
         session: view.session.clone(),
@@ -215,7 +244,6 @@ fn attach(limits: &SessionLimits, args: Args, out: Outbound) -> Result<Reply, St
     let wait_limit_ms = limits.typing_wait_limit().as_millis() as u64;
     let limits = limits.clone();
     tokio::spawn(async move {
-        let connection = out.connection;
         if let Err(e) = stream(on_data, view, &limits, &out).await {
             log::warn!("remote rpc: attached pty {id} stopped streaming: {e}");
         }
@@ -225,6 +253,9 @@ fn attach(limits: &SessionLimits, args: Args, out: Outbound) -> Result<Reply, St
         "cols": cols,
         "rows": rows,
         "typingWaitLimitMs": wait_limit_ms,
+        // The same number a refusal names and the ownership cursor carries:
+        // without it this phone cannot tell its own hold from the other end's.
+        "connection": connection,
     })))
 }
 

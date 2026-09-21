@@ -297,6 +297,36 @@ export function leafIdForPty(ptyId: number): number | null {
   return null;
 }
 
+/** Views watching which session a leaf is bound to; the ownership cursor is one. */
+const ptyIdListeners = new Map<number, Set<() => void>>();
+
+function notifyPtyId(leafId: number): void {
+  for (const cb of ptyIdListeners.get(leafId) ?? []) cb();
+}
+
+/**
+ * The session `leafId` types into, or null before one is bound. A view reads
+ * it to ask the desktop who holds that session, so it cannot wait for the
+ * binding to arrive as a keystroke.
+ */
+export function ptyIdForLeaf(leafId: number): number | null {
+  return sessions.get(leafId)?.pty?.id ?? null;
+}
+
+export function subscribePtyId(leafId: number, cb: () => void): () => void {
+  let set = ptyIdListeners.get(leafId);
+  if (!set) {
+    set = new Set();
+    ptyIdListeners.set(leafId, set);
+  }
+  set.add(cb);
+  return () => {
+    const live = ptyIdListeners.get(leafId);
+    live?.delete(cb);
+    if (live && live.size === 0) ptyIdListeners.delete(leafId);
+  };
+}
+
 function leafBusy(s: Session): boolean {
   return s.commandRunning || (s.pty !== null && isAgentActivePty(s.pty.id));
 }
@@ -590,6 +620,7 @@ function endRemoteLeaf(
 ): void {
   s.shellExited = true;
   s.pty = null;
+  notifyPtyId(leafId);
   s.pendingInput = "";
   s.commandRunning = false;
   const slot = getSlotForLeaf(leafId);
@@ -628,6 +659,7 @@ async function openPtyForSession(
       onExit: (code) => {
         s.shellExited = true;
         s.pty = null;
+        notifyPtyId(leafId);
         s.pendingInput = "";
         s.commandRunning = false;
         const slot = getSlotForLeaf(leafId);
@@ -825,6 +857,7 @@ function attachSession(
           return;
         }
         s.pty = pty;
+        notifyPtyId(leafId);
         if (s.pendingInput) {
           void pty.write(s.pendingInput);
           s.pendingInput = "";
@@ -890,6 +923,7 @@ export async function respawnSession(
     return;
   }
   s.pty = pty;
+  notifyPtyId(leafId);
   if (s.pendingInput) {
     void pty.write(s.pendingInput);
     s.pendingInput = "";
@@ -928,6 +962,7 @@ export function disposeSession(leafId: number): void {
   s.snapshot = null;
   s.pty?.close();
   s.pty = null;
+  notifyPtyId(leafId);
   s.pendingInput = "";
   sessions.delete(leafId);
   blockViewportListeners.delete(leafId);
