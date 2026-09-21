@@ -5,7 +5,8 @@
 > planned or in flight → §0-START below (work runs as Claude Code workflows, DL-348 items 17-18) ·
 > follow-ups → `docs/evidence/FOLLOWUPS_2026-09-18.md` · what landed → `git log`.
 > Ratified intent resolves by DL NUMBER in `docs/MVP_DECISIONS_LOG.md`; normative detail is `SPEC.md`;
-> process is `docs/CASCADE_METHODOLOGY.md`; execution authority is `HYLLA.md`.
+> process and execution authority are both `HYLLA.md` — `docs/CASCADE_METHODOLOGY.md` is RETIRED
+> (DL-355) and describes a process nobody runs.
 >
 > **A fact copied into this file starts rotting the moment it is written**, and a stale copy tells
 > agents that finished work is unbuilt. If you find yourself adding a status, a count, a line number

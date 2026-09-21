@@ -1,6 +1,22 @@
 # CASCADE_METHODOLOGY.md
 
-> **This file owns PROCESS (DL-142, DL-203)** — how we decompose, build and verify Hylla. Its
+> # ⛔ RETIRED — DO NOT FOLLOW THIS (DL-355, 2026-09-21)
+>
+> **Cascade is dead. Work runs as Claude Code workflows.** The `cas_*` personas are DELETED and
+> `HYLLA.md` owns process now. Nothing below is in force: not the lens pairs, not the seal, not the
+> droplet/planner node records, not the verdict tokens, not the family routing.
+>
+> **It is kept, unedited, as a RECORD of what we tried** — several of its measured failures are the
+> reason rules in `HYLLA.md` exist, and deleting it would delete the evidence behind them. Read it as
+> history; never as instructions. **What survived was moved INTO `HYLLA.md`**, which is where it is
+> enforced: the graph goes stale per-unit not per-commit (§7) · a capability-ABSENCE claim needs a
+> control probe and a second agent, and "zero callers" is banned unqualified (§12) · a reviewer
+> mutates production code in its own tree and restores byte-exact (§5).
+>
+> **`.claude/skills/cascade/` still holds LIVE TOOLING** — `reap.py` and `worktrees.py`, both gated
+> in CI. The directory name is the only thing they share with this document.
+
+> **This file owned PROCESS (DL-142, DL-203)** — how we decomposed, built and verified Hylla. Its
 > history lives in the decisions log and `git log`, never here.
 >
 > **SCOPE — load-bearing.** Cascade governs how WE build Hylla. It does **NOT** enter the
