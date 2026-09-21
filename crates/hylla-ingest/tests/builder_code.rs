@@ -747,13 +747,12 @@ async fn builder_code_real_multi_decl_file_mints_unique_ids_for_every_declaratio
         .expect("apply must accept the whole real-file build output");
 }
 
-/// Content-duplication FULL conformance at the builder
-/// seam: the `file.Source` node carries the whole file source byte-for-byte,
-/// and every decl node carries the EXACT source slice of its locator byte
-/// range — asserted against the on-disk source, and the build still applies
-/// (`Node::validate` accepts the populated content). Identity is untouched:
-/// re-ingest of the same source keeps the same ids (covered elsewhere), so
-/// this only pins the content grounding.
+/// Content is stored ONCE at the builder seam (DL-348 item 7): a node with
+/// pieces below it carries no bytes of its own, a leaf carries the EXACT
+/// source slice of its locator range, and concatenating the leaves in offset
+/// order rebuilds the file byte-for-byte. The build still applies
+/// (`Node::validate` accepts both shapes). Identity is untouched: re-ingest of
+/// the same source keeps the same ids (covered elsewhere).
 #[tokio::test]
 async fn builder_code_file_and_decl_nodes_carry_exact_source_content() {
     let storage = store().await;
@@ -764,10 +763,12 @@ async fn builder_code_file_and_decl_nodes_carry_exact_source_content() {
     let src = "fn foo() -> i32 {\n    1\n}\n\nimpl Foo {\n    fn method(&self) {}\n}\n";
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let out = CodeBuilder::new(&reader)
+    let mut out = CodeBuilder::new(&reader)
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .expect("build");
+    // The production pass, run where ingest runs it: after every piece exists.
+    hylla_ingest::builder::code::strip_container_content(&mut out.nodes, &out.edges);
 
     let file_node = out
         .nodes
@@ -775,27 +776,61 @@ async fn builder_code_file_and_decl_nodes_carry_exact_source_content() {
         .find(|n| n.core.kind.as_str() == "file.Source")
         .expect("file node present");
     assert_eq!(
-        file_node.core.content.as_deref(),
-        Some(src),
-        "file node content == whole file text"
+        file_node.core.content, None,
+        "the file's bytes live in its pieces, not a second copy on the holder"
+    );
+    let file_locator = file_node
+        .core
+        .locator
+        .as_ref()
+        .expect("the holder addresses its own whole-file region");
+    assert_eq!(
+        (file_locator.start_byte, file_locator.end_byte),
+        (0, src.len() as u64),
+        "the holder's region is the whole file"
     );
 
-    // Every decl node's content == the exact slice of its own locator range.
-    let mut decl_count = 0usize;
+    // A node with pieces below it holds none of their bytes; a leaf holds the
+    // exact slice of its own locator range, and the leaves rebuild the file.
+    let has_piece = |id: &hylla_model::NodeId| {
+        out.edges
+            .iter()
+            .any(|e| e.label() == "contains" && e.span.is_some() && &e.from == id)
+    };
+    let mut leaves: Vec<(usize, &str)> = Vec::new();
     for node in &out.nodes {
-        if let Some(loc) = &node.core.locator {
-            let start = loc.start_byte as usize;
-            let end = loc.end_byte as usize;
+        // A marker is not a piece of the text; it is asserted separately.
+        if is_tier2(node) {
+            continue;
+        }
+        let Some(loc) = &node.core.locator else {
+            continue;
+        };
+        let (start, end) = (loc.start_byte as usize, loc.end_byte as usize);
+        if has_piece(&node.core.id) {
             assert_eq!(
-                node.core.content.as_deref(),
-                Some(&src[start..end]),
-                "decl {:?} content == exact source slice",
+                node.core.content,
+                None,
+                "container {:?} keeps a copy of its pieces' bytes",
                 node.core.name.as_str()
             );
-            decl_count += 1;
+            continue;
         }
+        assert_eq!(
+            node.core.content.as_deref(),
+            Some(&src[start..end]),
+            "leaf {:?} content == exact source slice",
+            node.core.name.as_str()
+        );
+        leaves.push((start, &src[start..end]));
     }
-    assert!(decl_count >= 3, "fn foo + impl Foo + method all located");
+    leaves.sort_by_key(|(start, _)| *start);
+    assert!(leaves.len() >= 3, "fn foo + impl Foo + method all located");
+    assert_eq!(
+        leaves.iter().map(|(_, text)| *text).collect::<String>(),
+        src,
+        "the leaves in offset order rebuild the file"
+    );
 
     // Applies cleanly — validate() accepts the populated content field.
     storage
@@ -816,8 +851,9 @@ fn fn_decl_id(nodes: &[Node], name: &str) -> NodeId {
 
 /// S2b acceptance (1,2,3): ingesting a Rust fn with `File::open` + `drop`
 /// mints `code.ResourceAcquisition` + `code.ResourceRelease` tier-2 nodes,
-/// each with an EXTRACTED `contains` edge from its enclosing FUNCTION node,
-/// each node's content a byte-substring of the parent decl's content, and NO
+/// each with an EXTRACTED `annotates` edge to its enclosing FUNCTION node,
+/// each holding NO bytes of its own — its locator range lies inside the
+/// function's, which is where those bytes are stored (DL-348 item 7) — and NO
 /// INFERRED/`imports`/`renamed-to` edge ever touches a tier-2 node.
 #[tokio::test]
 async fn builder_code_tier2_sites_emit_nodes_with_extracted_containment_and_no_inferred_edges() {
@@ -837,15 +873,16 @@ async fn builder_code_tier2_sites_emit_nodes_with_extracted_containment_and_no_i
         .expect("build");
 
     let work_id = fn_decl_id(&out.nodes, "work");
-    let work_content = out
+    let work_range = out
         .nodes
         .iter()
         .find(|n| n.core.id == work_id)
         .unwrap()
         .core
-        .content
-        .clone()
-        .expect("fn work has content");
+        .locator
+        .as_ref()
+        .map(|l| (l.start_byte, l.end_byte))
+        .expect("fn work is located");
 
     let acq = out
         .nodes
@@ -858,30 +895,38 @@ async fn builder_code_tier2_sites_emit_nodes_with_extracted_containment_and_no_i
         .find(|n| n.core.kind.as_str() == "code.ResourceRelease")
         .expect("drop(f) -> code.ResourceRelease node");
 
-    // Content-duplication invariant: each tier-2 node's content is
-    // a byte-substring of its enclosing decl's content.
+    // Stored once: the marker points at bytes the function holds and keeps no
+    // copy of them.
     for site in [acq, rel] {
-        let c = site
-            .core
-            .content
-            .as_deref()
-            .expect("tier-2 node has content");
-        assert!(
-            work_content.contains(c),
-            "tier-2 content {c:?} must be a substring of parent decl content"
+        assert_eq!(
+            site.core.content, None,
+            "tier-2 marker keeps a copy of bytes its enclosing decl holds"
         );
-        // EXTRACTED `contains` edge from the enclosing FUNCTION node.
-        let contains = out
+        let range = site
+            .core
+            .locator
+            .as_ref()
+            .map(|l| (l.start_byte, l.end_byte))
+            .expect("tier-2 marker is located");
+        assert!(
+            range.0 >= work_range.0 && range.1 <= work_range.1,
+            "tier-2 range {range:?} must lie inside the parent decl range {work_range:?}"
+        );
+        assert!(
+            !out.edges
+                .iter()
+                .any(|e| e.label() == "contains" && e.to == site.core.id),
+            "a marker is not a piece: it must not be a `contains` child"
+        );
+        // EXTRACTED `annotates` edge to the enclosing FUNCTION node.
+        let annotates = out
             .edges
             .iter()
-            .find(|e| e.label() == "contains" && e.to == site.core.id)
-            .expect("contains edge into the tier-2 node");
+            .find(|e| e.label() == "annotates" && e.from == site.core.id)
+            .expect("annotates edge out of the tier-2 node");
+        assert_eq!(annotates.to, work_id, "annotates the enclosing function");
         assert_eq!(
-            contains.from, work_id,
-            "contained by the enclosing function"
-        );
-        assert_eq!(
-            contains.confidence_tier,
+            annotates.confidence_tier,
             hylla_model::ConfidenceTier::Extracted
         );
     }

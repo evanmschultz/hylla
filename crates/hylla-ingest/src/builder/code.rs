@@ -135,6 +135,7 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
             &scope,
             &file_segment,
             parsed.content.clone(),
+            parsed.locator.clone(),
             version,
         ));
 
@@ -409,10 +410,12 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
 
             out.nodes
                 .push(tier2_node(&id, &scope, site, family, version));
-            // Spanless: a site annotates bytes its enclosing piece already
-            // holds, and sites may overlap, so it is never a piece.
+            // `annotates`, never `contains`: a site marks bytes its enclosing
+            // piece already holds and sites overlap each other, so it is not a
+            // piece of anything and must not appear where a reader tiles a
+            // container's bytes (`ANNOTATES_VERB`).
             out.edges
-                .push(contains_edge(parent_id, &id, &scope, version, None));
+                .push(annotates_edge(&id, parent_id, &scope, version));
         }
 
         // Defense in depth against a resolution bug reintroducing the
@@ -681,16 +684,17 @@ async fn resolve_unmatched_group<R: NodeLookup>(
 /// Its kind sits OUTSIDE the `code.` namespace because a code node is a
 /// language unit and a file is not one in any language (DL-348 item 2).
 ///
-/// `content` = the whole-file source text (SPEC §6.2 content-duplication,
-/// DL-45 FULL conformance) — the holder carries the entire file byte-for-byte
-/// so a skill/enrichment reader never re-reads disk to see a file's source.
-/// `None` iff the file is not valid UTF-8 (see
+/// `content` is the whole-file source text, but survives [`strip_container_content`]
+/// only when the file has no pieces — a file WITH pieces holds its bytes in
+/// them and addresses its own region through `locator` (DL-348 item 7).
+/// Both are `None` iff the file is not valid UTF-8 (see
 /// [`crate::parser::ParsedFile::content`]).
 fn file_node(
     id: &NodeId,
     scope: &Scope,
     file_segment: &str,
     content: Option<String>,
+    locator: Option<hylla_model::Locator>,
     version: Snapshot,
 ) -> Node {
     Node {
@@ -699,7 +703,7 @@ fn file_node(
             scope: scope.clone(),
             kind: hylla_model::node::SOURCE_FILE_KIND.into(),
             name: file_segment.into(),
-            locator: None,
+            locator,
             content,
             veracity: None,
             embedding_rejected: false,
@@ -1037,8 +1041,9 @@ fn innermost_enclosing_block(blocks: &[ParsedBlock], site: &ParsedSite) -> Optio
 /// canonical family, matching the enrichment substrate denylist); `name` = the
 /// site's best-effort call target, falling back to the family name when bage
 /// found no named child (a bare `return;`) so `Node::validate` never rejects
-/// an empty name. `content` = the exact source slice (SPEC §6.2, always a
-/// byte-substring of the enclosing decl's content). No slot anchor: identity
+/// an empty name. It carries NO content: a site is a MARKER on bytes a piece
+/// already holds, and its locator is how it points at them — copying them here
+/// would store the same bytes twice (DL-348 item 7). No slot anchor: identity
 /// is disposable, keyed only on the deterministic id built by the caller.
 fn tier2_node(
     id: &NodeId,
@@ -1059,7 +1064,7 @@ fn tier2_node(
             kind: format!("code.{family}").into(),
             name: name.into(),
             locator: Some(site.locator.clone()),
-            content: Some(site.content.clone()),
+            content: None,
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
@@ -1087,6 +1092,47 @@ pub(crate) fn contains_edge(
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span,
+        version: SnapshotWindow::open(version),
+    }
+}
+
+/// Drops the `content` of every node the spanned `contains` edges make a
+/// CONTAINER: its bytes live in the pieces below it, which tile it exactly, so
+/// keeping a copy here would store them twice (DL-348 item 7).
+///
+/// A container is not left without a way to reach its bytes — it keeps the
+/// `contains` edges that address them, and its own `locator`.
+///
+/// Runs over the WHOLE ingest output, after the split has re-pointed pieces:
+/// whether a node is a container is only known once every piece exists, and a
+/// unit the split divided becomes one only there.
+pub fn strip_container_content(nodes: &mut [Node], edges: &[Edge]) {
+    let containers: HashSet<&NodeId> = edges
+        .iter()
+        .filter(|e| e.edge_family == EdgeFamily::Contains && e.span.is_some())
+        .map(|e| &e.from)
+        .collect();
+    for node in nodes.iter_mut() {
+        if containers.contains(&node.core.id) {
+            node.core.content = None;
+        }
+    }
+}
+
+/// Binds a tier-2 marker to the node whose bytes it annotates
+/// ([`hylla_model::edge::ANNOTATES_VERB`]).
+fn annotates_edge(site: &NodeId, target: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
+    Edge {
+        from: site.clone(),
+        to: target.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some(hylla_model::edge::ANNOTATES_VERB.into()),
+        scope: scope.clone(),
+        algo_provenance: "hylla-ingest.code_builder@0.1.0".into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        span: None,
         version: SnapshotWindow::open(version),
     }
 }
