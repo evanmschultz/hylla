@@ -18,7 +18,7 @@ default-presence = "drop"
 
 [tools.hylla_enrichment_context]
 presence = "keep"
-description = "Returns a node's CONTAINMENT children + their summaries as grounding."
+description = "Returns a node's immediate CONTAINMENT children AND its direct dependencies, with their summaries, as grounding."
 
 [tools.hylla_submit_summary]
 presence = "keep"

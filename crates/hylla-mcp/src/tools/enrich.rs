@@ -354,6 +354,14 @@ pub struct EnrichmentContextOutput {
     /// [`hylla_submit_summary`](HyllaServer::hylla_submit_summary_tool)
     /// re-checks needs to ground a summary of `node_id`.
     pub children: Vec<ChildStatusDto>,
+    /// Its direct DEPENDENCIES — imports, calls, references — each with the
+    /// same resolved state `children` carries. The ready frontier held this
+    /// target back until every one of these was summarized, so withholding
+    /// their summaries here would spend the wait and deliver nothing. Kept
+    /// SEPARATE from `children`: the containment-completeness gate
+    /// `hylla_submit_summary` re-checks is containment-only, and folding
+    /// dependencies in would silently widen what a submit demands.
+    pub dependencies: Vec<ChildStatusDto>,
     /// The TARGET's own raw kind — the coordinate `prompt` was selected by, so
     /// a reader can tell which body it got without re-deriving the mapping.
     pub node_kind: String,
@@ -578,11 +586,11 @@ pub struct EnrichmentReadyOutput {
 
 #[tool_router(router = enrich_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
-    /// Returns a node's CONTAINMENT children plus their resolved
-    /// eligibility/enrichment state (SPEC §1.1.21).
+    /// Returns a node's CONTAINMENT children and its direct dependencies, each
+    /// with their resolved eligibility/enrichment state (SPEC §1.1.21).
     #[tool(
         name = "hylla_enrichment_context",
-        description = "Returns a node's CONTAINMENT children + their summaries as grounding."
+        description = "Returns a node's immediate CONTAINMENT children AND its direct dependencies, with their summaries, as grounding."
     )]
     async fn hylla_enrichment_context_tool(
         &self,
@@ -698,44 +706,46 @@ impl HyllaServer {
             Err(_) => return Err(EnrichToolError::ContextUnavailable),
         };
 
-        let children = ctx
-            .children
-            .into_iter()
-            // SPEC §1.1.16 applies to EVERY row a tool returns, children
-            // included: the target's own visibility verdict says nothing about
-            // its children's kinds, so an unfiltered projection published a
-            // hidden child's id/name/kind/status/summary to a binding that may
-            // not see that kind at all. Filter BEFORE projecting — the DTO is
-            // never built for an invisible child, so no field of it can leak.
-            .filter(|c| super::search::visible(self.scope(), c.kind.as_str(), None))
-            .map(|c| {
-                let (eligible, ineligible_reason) = match c.eligibility {
-                    hylla_enrich::Eligibility::Summarizable => (true, None),
-                    hylla_enrich::Eligibility::Ineligible(reason) => {
-                        (false, Some(ineligible_reason_str(reason).to_string()))
-                    }
-                };
-                let summary = c
-                    .enrichment
-                    .as_ref()
-                    .filter(|e| e.status == hylla_model::EnrichmentStatus::Enriched)
-                    .map(|e| e.summary.clone());
-                ChildStatusDto {
-                    id: c.id.to_string(),
-                    name: c.name.to_string(),
-                    kind: c.kind.to_string(),
-                    eligible,
-                    ineligible_reason,
-                    enrichment_status: c.enrichment.map(|e| match e.status {
-                        hylla_model::EnrichmentStatus::Enriched => "enriched".to_string(),
-                        hylla_model::EnrichmentStatus::EnrichmentIneligible => {
-                            "enrichment_ineligible".to_string()
+        // SPEC §1.1.16 applies to EVERY row a tool returns, children and
+        // dependencies alike: the target's own visibility verdict says nothing
+        // about another node's kind, so an unfiltered projection published a
+        // hidden row's id/name/kind/status/summary to a binding that may not
+        // see that kind at all. Filter BEFORE projecting — the DTO is never
+        // built for an invisible row, so no field of it can leak.
+        let project = |rows: Vec<hylla_enrich::ChildStatus>| -> Vec<ChildStatusDto> {
+            rows.into_iter()
+                .filter(|c| super::search::visible(self.scope(), c.kind.as_str(), None))
+                .map(|c| {
+                    let (eligible, ineligible_reason) = match c.eligibility {
+                        hylla_enrich::Eligibility::Summarizable => (true, None),
+                        hylla_enrich::Eligibility::Ineligible(reason) => {
+                            (false, Some(ineligible_reason_str(reason).to_string()))
                         }
-                    }),
-                    summary,
-                }
-            })
-            .collect();
+                    };
+                    let summary = c
+                        .enrichment
+                        .as_ref()
+                        .filter(|e| e.status == hylla_model::EnrichmentStatus::Enriched)
+                        .map(|e| e.summary.clone());
+                    ChildStatusDto {
+                        id: c.id.to_string(),
+                        name: c.name.to_string(),
+                        kind: c.kind.to_string(),
+                        eligible,
+                        ineligible_reason,
+                        enrichment_status: c.enrichment.map(|e| match e.status {
+                            hylla_model::EnrichmentStatus::Enriched => "enriched".to_string(),
+                            hylla_model::EnrichmentStatus::EnrichmentIneligible => {
+                                "enrichment_ineligible".to_string()
+                            }
+                        }),
+                        summary,
+                    }
+                })
+                .collect()
+        };
+        let children = project(ctx.children);
+        let dependencies = project(ctx.dependencies);
 
         let (eligible, ineligible_reason) = match ctx.target_eligibility {
             hylla_enrich::Eligibility::Summarizable => (true, None),
@@ -770,6 +780,7 @@ impl HyllaServer {
             eligible,
             ineligible_reason,
             children,
+            dependencies,
             node_kind,
             prompt,
         })
@@ -1456,6 +1467,160 @@ mod tests {
             .expect("enrichment_context");
 
         assert_eq!(out.prompt, None);
+    }
+
+    fn imports_edge(artifact: &ArtifactRef, from: &str, to: &str) -> ModelEdge {
+        ModelEdge {
+            from: NodeIdBuilder::new(artifact).segment(from).build(),
+            to: NodeIdBuilder::new(artifact).segment(to).build(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("imports".into()),
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "hylla-ingest.imports@0.1.0".into(),
+            confidence: 0.6,
+            confidence_tier: ConfidenceTier::Inferred,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+        }
+    }
+
+    /// The frontier holds a node back until its DEPENDENCIES carry summaries,
+    /// so the grounding it waited on must reach the agent. Withholding it
+    /// spends the wait and delivers nothing (DL-351 rule: a summary uses its
+    /// immediate children AND deps).
+    #[tokio::test]
+    async fn hylla_enrichment_context_serves_the_dependency_summary_it_waited_on() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let importer = node(&artifact, "importer", "code.Function");
+        let mut target = node(&artifact, "target", "code.Function");
+        target.enrichment = Some(hylla_model::Enrichment {
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: hylla_model::EnrichmentStatus::Enriched,
+            summary: "what the dependency does".to_string(),
+        });
+        let server = server_with(
+            vec![importer.clone(), target.clone()],
+            vec![imports_edge(&artifact, "importer", "target")],
+            scope,
+        )
+        .await;
+
+        let out = server
+            .run_enrichment_context(ctx_params(
+                importer.core.id.to_string(),
+                &artifact,
+                "@LATEST",
+            ))
+            .await
+            .expect("enrichment_context");
+
+        assert!(
+            out.children.is_empty(),
+            "an imports dep is not a containment child"
+        );
+        assert_eq!(out.dependencies.len(), 1);
+        assert_eq!(out.dependencies[0].id, target.core.id.to_string());
+        assert_eq!(
+            out.dependencies[0].summary.as_deref(),
+            Some("what the dependency does")
+        );
+    }
+
+    /// SPEC §1.1.16 binds the DEPENDENCY rows exactly as it binds the
+    /// containment rows: the importer's own visibility verdict says nothing
+    /// about the kind of a node it depends on. The hidden dependency is
+    /// genuinely present in the handler's input — the visible one beside it
+    /// proves the arm was populated and reached — so dropping the filter from
+    /// this arm publishes its id/name/kind/status/summary to a binding that
+    /// may not see that kind at all.
+    #[tokio::test]
+    async fn hidden_dependency_leaks_no_field_through_enrichment_context() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let importer = node(&artifact, "importer", "code.Function");
+
+        let enriched = |summary: &str| {
+            Some(hylla_model::Enrichment {
+                algo_provenance: "summarize@0.1.0".into(),
+                algo_version: "v1".into(),
+                review_due: false,
+                last_reviewed_at: None,
+                review_pass: 1,
+                status: hylla_model::EnrichmentStatus::Enriched,
+                summary: summary.to_string(),
+            })
+        };
+
+        let mut hidden = node(&artifact, "hiddendepsegment", "code.Method");
+        hidden.core.name = "private dep name".into();
+        hidden.core.content = Some("private dep content".into());
+        hidden.enrichment = enriched("private dep summary");
+
+        // The positive control: same arm, same request, visible kind. Without
+        // it a green assertion could mean "nothing was filtered" rather than
+        // "the hidden row was filtered".
+        let mut shown = node(&artifact, "shown", "code.Function");
+        shown.enrichment = enriched("public dep summary");
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("declare the vector width before schema");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![importer.clone(), hidden.clone(), shown.clone()],
+                edges: vec![
+                    imports_edge(&artifact, "importer", "hiddendepsegment"),
+                    imports_edge(&artifact, "importer", "shown"),
+                ],
+            })
+            .await
+            .expect("apply");
+
+        let mut binding = ScopeBinding::unrestricted();
+        binding.kinds_deny = std::collections::HashSet::from([String::from("code.Method")]);
+        let server = HyllaServer::new(binding, Arc::new(storage));
+
+        let ctx = server
+            .run_enrichment_context(ctx_params(
+                importer.core.id.to_string(),
+                &artifact,
+                "@LATEST",
+            ))
+            .await
+            .expect("the importer itself stays visible");
+
+        assert_eq!(
+            ctx.dependencies.len(),
+            1,
+            "exactly the visible dependency survives the filter: {:?}",
+            ctx.dependencies
+        );
+        assert_eq!(ctx.dependencies[0].id, shown.core.id.to_string());
+        assert_eq!(
+            ctx.dependencies[0].summary.as_deref(),
+            Some("public dep summary"),
+            "the visible dependency still carries the grounding it waited on"
+        );
+
+        let rendered = serde_json::to_string(&ctx).expect("serialize context");
+        assert!(!rendered.contains("hiddendepsegment"), "{rendered}");
+        assert!(!rendered.contains("code.Method"), "{rendered}");
+        assert!(!rendered.contains("private dep name"), "{rendered}");
+        assert!(!rendered.contains("private dep summary"), "{rendered}");
+        assert!(
+            !rendered.contains(&hidden.core.id.to_string()),
+            "{rendered}"
+        );
     }
 
     #[tokio::test]
