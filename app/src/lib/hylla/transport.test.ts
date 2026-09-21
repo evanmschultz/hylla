@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createHyllaClient } from "./client";
 import {
+  DEFAULT_FE_API_URL,
   HTTP_BODY_TIMEOUT_MS,
   HTTP_TIMEOUT_MS,
   HyllaClientError,
@@ -23,6 +25,69 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
  * fails a unit test, not silently in prod. `client.test.ts`'s live suite already
  * covers the wire-shape + trust legs; this file is the transport-primitive lock.
  */
+/**
+ * Pins the leg the whole FE hangs off, by EFFECT rather than by predicate: each
+ * case asserts WHICH WIRE the client drove, so weakening the detection kills
+ * the leg assertion rather than a setup line.
+ *
+ * WHY a name-presence probe is not enough, reproduced in a booted page under
+ * Vite dev against the live devserver: with `__TAURI_INTERNALS__` set to a bare
+ * object carrying no `invoke`, `client.search` rejected
+ * `invoke hylla_search failed` with ZERO HTTP requests issued — a live backend
+ * two lines of JSON away, never dialled.
+ */
+describe("isTauriRuntime leg selection", () => {
+  const KEY = "__TAURI_INTERNALS__";
+  afterEach(() => {
+    delete (globalThis as Record<string, unknown>)[KEY];
+  });
+
+  /** Observes the leg by EFFECT — which wire the client actually drove. */
+  async function legTaken(
+    client: ReturnType<typeof createHyllaClient>,
+  ): Promise<"http" | "tauri"> {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("[]", { status: 200 }));
+    vi.mocked(invoke).mockResolvedValue([]);
+    await client.listArtifacts();
+    const used = fetchSpy.mock.calls.length > 0 ? "http" : "tauri";
+    vi.restoreAllMocks();
+    vi.mocked(invoke).mockReset();
+    return used;
+  }
+
+  it("with no injected global the client drives HTTP, never invoke", async () => {
+    expect(await legTaken(createHyllaClient())).toBe("http");
+  });
+
+  it("once the shell injects a callable invoke the client drives invoke", async () => {
+    (globalThis as Record<string, unknown>)[KEY] = { invoke: () => {} };
+    expect(await legTaken(createHyllaClient())).toBe("tauri");
+  });
+
+  // The three shapes that bear the name without being able to carry a call.
+  // Each is a real page state: a bridge that only stubbed `metadata`, a global
+  // written before the runtime filled it, a key cleared to a placeholder.
+  it.each([
+    ["a bare object", {}],
+    ["metadata but no invoke", { metadata: { currentWindow: { label: "x" } } }],
+    ["a non-callable invoke", { invoke: "not-a-function" }],
+    ["null", null],
+  ])("a global carrying %s still drives HTTP", async (_shape, value) => {
+    (globalThis as Record<string, unknown>)[KEY] = value;
+    expect(await legTaken(createHyllaClient())).toBe("http");
+  });
+
+  it("an explicit transport overrides detection", async () => {
+    (globalThis as Record<string, unknown>)[KEY] = { invoke: () => {} };
+    const pinned = createHyllaClient({
+      transport: { kind: "http", baseUrl: DEFAULT_FE_API_URL },
+    });
+    expect(await legTaken(pinned)).toBe("http");
+  });
+});
+
 describe("httpRequest transport primitive (offline)", () => {
   afterEach(() => vi.restoreAllMocks());
 

@@ -62,9 +62,12 @@ function viewport(compact: boolean): void {
  * The Tauri v2 runtime probe `isTauriRuntime` reads. jsdom has no such global, so a test wanting
  * the DESKTOP arm must say so — without it the code takes the browser arm, which is the real
  * behaviour there and not a mock artefact.
+ *
+ * A CALLABLE `invoke` is what the probe requires: the global's name alone is worn by stubs and
+ * half-initialised webviews that cannot carry a call.
  */
 function tauriRuntime(): void {
-  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: async () => null });
 }
 
 async function load() {

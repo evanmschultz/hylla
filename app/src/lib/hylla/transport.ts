@@ -100,15 +100,28 @@ export const HTTP_TIMEOUT_MS = 10_000;
 export const HTTP_BODY_TIMEOUT_MS = 30_000;
 
 /**
- * True when running inside the Tauri shell. Detection = presence of the
- * `__TAURI_INTERNALS__` global the runtime injects (v2's canonical probe) —
- * absent in Vite dev, the browser, and vitest's node env, all of which take the
- * HTTP leg. Guarded for a `globalThis` with no such key rather than assuming a
- * DOM `window`, so it is safe to call under node.
+ * True when running inside the Tauri shell — i.e. when the IPC leg can actually
+ * CARRY a call.
+ *
+ * The probe is a CALLABLE `__TAURI_INTERNALS__.invoke`, not the presence of the
+ * global's name. WHY the stronger test: key presence is satisfied by any object
+ * that happens to bear the name — an e2e shell bridge, a half-initialised
+ * webview, a page-context stub — and the client then latches the IPC leg for
+ * its whole lifetime. Measured consequence: `client.search` rejects
+ * `invoke hylla_search failed` having issued NO HTTP request at all, which
+ * reads as a dead backend rather than as a transport that was never there.
+ * `invoke` is what the leg calls, so `invoke` is what decides the leg.
+ *
+ * Guarded for a `globalThis` with no such key rather than assuming a DOM
+ * `window`, so it is safe to call under node.
  */
 export function isTauriRuntime(): boolean {
+  if (typeof globalThis === "undefined") return false;
+  const internals = (globalThis as Record<string, unknown>).__TAURI_INTERNALS__;
   return (
-    typeof globalThis !== "undefined" && "__TAURI_INTERNALS__" in globalThis
+    typeof internals === "object" &&
+    internals !== null &&
+    typeof (internals as { invoke?: unknown }).invoke === "function"
   );
 }
 

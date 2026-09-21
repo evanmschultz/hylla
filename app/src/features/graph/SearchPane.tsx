@@ -213,15 +213,28 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
         </select>
       </label>
 
-      {status === "error" && (
+      {status === "error" && error !== null && (
         <Alert
           variant="destructive"
           data-tone="error"
           data-testid="search-error"
         >
-          <AlertTitle>Search failed</AlertTitle>
-          <AlertDescription>
-            {error ?? "The search request failed."}
+          <AlertTitle>{error.title}</AlertTitle>
+          {/* One idea per line, action last, jargon behind a disclosure (RULE ZERO). */}
+          <AlertDescription className="flex flex-col gap-1">
+            <span>{error.what}</span>
+            <span>{error.next}</span>
+            <details className="mt-1">
+              <summary className="cursor-pointer text-xs underline">
+                Technical detail
+              </summary>
+              <span
+                className="block text-xs break-all"
+                data-testid="search-error-detail"
+              >
+                {error.detail}
+              </span>
+            </details>
           </AlertDescription>
         </Alert>
       )}

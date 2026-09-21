@@ -17,6 +17,7 @@ import {
   type Cursor,
   createHyllaClient,
   type HyllaClient,
+  HyllaClientError,
   type Scope,
   type SearchHit,
 } from "@/lib/hylla";
@@ -65,8 +66,8 @@ export interface SearchState {
   nextCursor: Cursor | null;
   /** The adapter's explicit "this page was cut" flag (SPEC §1.1.22). */
   truncated: boolean;
-  /** Fail-loud message when `status === "error"`, else `null`. */
-  error: string | null;
+  /** Plain-language failure the pane shows when `status === "error"`, else `null`. */
+  error: SearchFailure | null;
   /** The query string behind the current `hits` (empty-state messaging). */
   query: string;
 }
@@ -82,9 +83,67 @@ export const IDLE_SEARCH_STATE: SearchState = {
   query: "",
 };
 
-/** Best-effort human message from an unknown throw (never console-only). */
-function describeError(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+/**
+ * A search failure as a READER can act on it (RULE ZERO): a short title, one
+ * line of what happened, one line of what to do, and the raw transport text
+ * kept apart as `detail` for progressive disclosure. WHY split rather than one
+ * string: `HyllaClientError.message` is wire jargon ("invoke hylla_search
+ * failed"), which names no action and reads as a crash to the person typing.
+ */
+export interface SearchFailure {
+  title: string;
+  what: string;
+  next: string;
+  /** Raw underlying message — shown only behind a disclosure, never first. */
+  detail: string;
+}
+
+/**
+ * Maps a throw off {@link HyllaClient.search} onto {@link SearchFailure}.
+ * Branches on the typed `kind`, never on message text (mirrors the Rust
+ * typed-variant policy), so new transport wording cannot silently change what
+ * the user is told.
+ */
+export function explainSearchFailure(err: unknown): SearchFailure {
+  const detail = err instanceof Error ? err.message : String(err);
+  if (err instanceof HyllaClientError) {
+    switch (err.kind) {
+      case "network":
+        return {
+          title: "Can't reach Hylla",
+          what: "The Hylla backend did not answer.",
+          next: "Check it is running, then search again.",
+          detail,
+        };
+      case "http":
+        return {
+          title: "Search was refused",
+          what: `The backend rejected the search (status ${err.status ?? "unknown"}).`,
+          next: "Try a different query, or check the backend log.",
+          detail,
+        };
+      case "tauri":
+        return {
+          title: "Search did not run",
+          what: "The app could not reach its own backend.",
+          next: "Restart Hylla, then search again.",
+          detail,
+        };
+      case "decode":
+        return {
+          title: "Unreadable answer",
+          what: "The backend sent something Hylla could not read.",
+          next: "This is a bug. Check the backend log.",
+          detail,
+        };
+    }
+  }
+  return {
+    title: "Search failed",
+    what: "Something went wrong running the search.",
+    next: "Try again.",
+    detail,
+  };
 }
 
 /**
@@ -233,7 +292,7 @@ export class SearchRunner {
       this.setState({
         status: "error",
         loadingMore: false,
-        error: describeError(err),
+        error: explainSearchFailure(err),
         hits: [],
         nextCursor: null,
         truncated: false,
