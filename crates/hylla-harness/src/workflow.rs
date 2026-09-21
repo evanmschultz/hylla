@@ -60,6 +60,7 @@ use hylla_workflow::{
 };
 
 use crate::adapters::{AdapterError, HarnessKind, SeedFile, adapter_for};
+use crate::deny::BuiltinDenySet;
 use crate::gate::{
     CapabilityGap, CardScope, GateError, Policy, SnapshotPin, SpawnScope, ToolDef, UpstreamCommand,
     compile_authority_overlay, load_mint, materialize_authority_upstream, mint_and_seed,
@@ -101,6 +102,15 @@ pub struct AgentRoute {
     /// Sealed capability CEILING (`packaging/lagom/*.toml` loaded to a [`Policy`]);
     /// the per-spawn overlay only ever NARROWS it.
     pub base_policy: Policy,
+    /// The route's DECLARED builtin-tool deny set, loaded from the asset its
+    /// `deny_set_ref` names (DL-304 item 1). Reaches the adapter verbatim.
+    ///
+    /// This is a SECOND, WEAKER mechanism than [`Self::base_policy`], and the two
+    /// must not be read as one. The sealed policy governs Hylla's OWN MCP tools
+    /// and is enforced server-side with pinned arguments; this list governs the
+    /// harness's BUILTIN tools, which never reach Hylla at all, and is enforced
+    /// only by the harness itself refusing the call (DL-197).
+    pub deny_tools: BuiltinDenySet,
     /// Live `tools/list` [`ToolDef`]s the authority compiler reads to detect the
     /// authority shape and lagom `validate` confirms pins against.
     pub pin_tools: Vec<ToolDef>,
@@ -387,7 +397,13 @@ async fn spawn_one(
     let prepared = {
         let adapter = adapter_for(route.kind);
         adapter
-            .prepare_with_credentials(&profile, &seeded, &prompt, &route.credentials)
+            .prepare_with_credentials(
+                &profile,
+                &seeded,
+                &prompt,
+                &route.deny_tools,
+                &route.credentials,
+            )
             .map_err(as_spawn)?
     };
 

@@ -194,6 +194,15 @@ impl Fixture {
             policies.join("enrichment.toml"),
         )
         .expect("copy the sealed ceiling");
+        // The route's deny-set asset resolves under the same root. The SHIPPED default is copied
+        // rather than hand-written: the spawn reads whatever the asset says, so a test asset that
+        // drifted from the shipped one would exercise a policy nobody ships.
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../packaging/lagom/deny/claude-default.toml"),
+            policies.join("claude-default.toml"),
+        )
+        .expect("copy the shipped deny set");
 
         let harness = tmp.path().join("harness.sh");
         write_script(&harness, "printf 'stub harness done\\n'\n");
@@ -230,7 +239,7 @@ impl Fixture {
                 upstream_args: Vec::new(),
                 upstream_env_names: Vec::new(),
                 updated_at: profile.updated_at,
-                deny_set_ref: None,
+                deny_set_ref: Some("claude-default.toml".to_owned()),
             })
             .await
             .expect("declare the route");

@@ -18,6 +18,7 @@
 
 pub mod adapters;
 pub mod defaults;
+pub mod deny;
 pub mod gate;
 pub mod outcome;
 pub mod parse;
@@ -34,6 +35,7 @@ pub use adapters::{
     PreparedSpawn, SeedFile, adapter_for,
 };
 pub use defaults::{default_claude, default_codex, default_ingestion, default_omp};
+pub use deny::{BuiltinDenySet, DenySetDocument};
 pub use gate::{
     AuthorityAdmission, CapabilityGap, CardScope, CompiledOverlay, GateError, MintRecord,
     MintedGate, Policy, ResolvedPolicy, SnapshotPin, SpawnScope, ToolDef, UpstreamCommand,

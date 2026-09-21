@@ -73,6 +73,7 @@ pub mod omp;
 use camino::Utf8PathBuf;
 use thiserror::Error;
 
+use crate::deny::BuiltinDenySet;
 use crate::profile::HarnessProfile;
 use crate::rundir::SeededRunDir;
 use crate::seed::{SensitiveCopy, SpawnCredentials};
@@ -202,6 +203,22 @@ pub enum AdapterError {
     /// than silently pick one — the two auth models never mix. Unit W9-B.
     #[error("spawn credentials do not match the profile auth_mode")]
     AuthModeMismatch,
+    /// A non-empty [`BuiltinDenySet`] was declared for a harness whose config
+    /// exposes no per-tool deny surface at all (codex: the shipped mitigation is
+    /// an OS sandbox plus whole-feature switches, not a tool-name list).
+    ///
+    /// DL-197: where a declaration cannot be honoured, Hylla FAILS LOUD rather
+    /// than pretend it was. Accepting the list and stamping nothing would hand
+    /// back a tool policy nobody enforces.
+    #[error(
+        "harness {kind:?} has no per-tool deny surface; declared deny set {declared:?} cannot be honoured"
+    )]
+    DenySetUnsupported {
+        /// The harness the declaration targeted.
+        kind: HarnessKind,
+        /// The tool names that could not be denied.
+        declared: Vec<String>,
+    },
 }
 
 /// One external headless harness: turn a validated profile + seeded run dir +
@@ -222,8 +239,9 @@ pub trait HarnessAdapter {
         profile: &HarnessProfile,
         run: &SeededRunDir,
         prompt: &str,
+        deny: &BuiltinDenySet,
     ) -> Result<PreparedSpawn, AdapterError> {
-        self.prepare_with_credentials(profile, run, prompt, &SpawnCredentials::None)
+        self.prepare_with_credentials(profile, run, prompt, deny, &SpawnCredentials::None)
     }
 
     /// Build the [`PreparedSpawn`]. Pure + synchronous — no I/O; generated
@@ -238,11 +256,19 @@ pub trait HarnessAdapter {
     /// verified to carry its resolved value in `profile.env`. `run` is a
     /// [`SeededRunDir`] by type-state (unit H2). `profile` is assumed already
     /// [`HarnessProfile::validate`]d by the caller.
+    ///
+    /// `deny` is the route's DECLARED builtin-tool deny set (DL-304 item 1),
+    /// stamped into the generated config VERBATIM. No adapter may substitute,
+    /// widen or narrow it: a compiled deny value a user cannot override is the
+    /// HYLLA.md §1 violation this argument exists to remove. An adapter with no
+    /// per-tool deny surface refuses a non-empty set
+    /// ([`AdapterError::DenySetUnsupported`]) rather than drop it silently.
     fn prepare_with_credentials(
         &self,
         profile: &HarnessProfile,
         run: &SeededRunDir,
         prompt: &str,
+        deny: &BuiltinDenySet,
         credentials: &SpawnCredentials,
     ) -> Result<PreparedSpawn, AdapterError>;
 }

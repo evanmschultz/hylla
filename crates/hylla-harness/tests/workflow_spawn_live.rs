@@ -223,6 +223,10 @@ fn route(profile: hylla_harness::HarnessProfile, base_policy: Policy) -> AgentRo
         model: "opus".into(),
         agent_id: "agent-a".into(),
         base_policy,
+        // EMPTY: this probe drives a live binary and asserts the SPAWN path, not the deny set.
+        // What a declared set stamps is locked in
+        // `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`.
+        deny_tools: hylla_harness::BuiltinDenySet::default(),
         pin_tools: authority_upstream(),
         upstream: upstream_cmd(),
         // Read-only researcher route: no GDD write identity is bound.

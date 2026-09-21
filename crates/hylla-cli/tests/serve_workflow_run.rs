@@ -165,6 +165,14 @@ async fn declare(dir: &Path, dirs: &DataDirs) -> PathBuf {
         policies.join("enrichment.toml"),
     )
     .expect("copy the sealed ceiling");
+    // The route's deny-set asset resolves under the same root. The SHIPPED default is copied so
+    // this fixture cannot drift from the policy the product actually stamps.
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packaging/lagom/deny/claude-default.toml"),
+        policies.join("claude-default.toml"),
+    )
+    .expect("copy the shipped deny set");
 
     let spawns = dir.join("spawns.log");
     let harness = dir.join("harness.sh");
@@ -208,7 +216,7 @@ async fn declare(dir: &Path, dirs: &DataDirs) -> PathBuf {
             upstream_args: Vec::new(),
             upstream_env_names: Vec::new(),
             updated_at: profile.updated_at,
-            deny_set_ref: None,
+            deny_set_ref: Some("claude-default.toml".to_owned()),
         })
         .await
         .expect("declare the route");

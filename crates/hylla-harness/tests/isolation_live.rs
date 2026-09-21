@@ -40,10 +40,22 @@ use hylla_harness::parse::ClaudeJsonParser;
 use hylla_harness::profile::HarnessProfile;
 use hylla_harness::rundir::{RunDir, SeededRunDir};
 use hylla_harness::{
-    ClaudeAdapter, CodexAdapter, HarnessAdapter, OmpAdapter, OutcomeStatus, OutputMode, Policy,
-    PreparedSpawn, SpawnCredentials, SpawnEngine, UpstreamCommand, mint_and_seed, parser_for_mode,
+    BuiltinDenySet, ClaudeAdapter, CodexAdapter, HarnessAdapter, OmpAdapter, OutcomeStatus,
+    OutputMode, Policy, PreparedSpawn, SpawnCredentials, SpawnEngine, UpstreamCommand,
+    mint_and_seed, parser_for_mode,
 };
 use tokio_util::sync::CancellationToken;
+
+/// EMPTY on purpose. These are ISOLATION probes — what a spawned harness can see of parent config
+/// — and every one drives a live binary. Denying the builtin tools would block the very calls the
+/// probes make; what a DECLARED deny set stamps is locked in
+/// `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs` instead.
+///
+/// codex additionally refuses a non-empty set outright (it has no per-tool deny surface), so an
+/// empty declaration is the only one all three adapters here accept.
+fn deny_set() -> BuiltinDenySet {
+    BuiltinDenySet::default()
+}
 
 /// A distinctive token that appears in a parent config ONLY — if it ever surfaces
 /// in a spawned harness's loaded-server set or transcript, isolation leaked.
@@ -216,7 +228,13 @@ async fn claude_bare_run_loads_only_seeded_servers_and_smoke_succeeds() {
     // there is no auth.json copy leg, so the W9-B contract call carries no spawn
     // credentials.
     let prep = ClaudeAdapter
-        .prepare_with_credentials(&profile, &run, SMOKE_PROMPT, &SpawnCredentials::None)
+        .prepare_with_credentials(
+            &profile,
+            &run,
+            SMOKE_PROMPT,
+            &deny_set(),
+            &SpawnCredentials::None,
+        )
         .expect("prepare claude");
     write_seed_files(&prep);
 
@@ -333,7 +351,7 @@ async fn codex_isolated_home_sees_only_generated_config_and_smoke_runs() {
     }
 
     let prep = CodexAdapter
-        .prepare_with_credentials(&profile, &run, SMOKE_PROMPT, &credentials)
+        .prepare_with_credentials(&profile, &run, SMOKE_PROMPT, &deny_set(), &credentials)
         .expect("prepare codex");
     write_seed_files(&prep);
 
@@ -463,7 +481,7 @@ async fn codex_lagom_gated_wires_mcp_exec_config_and_reaps_auth() {
     profile.validate().expect("profile validates");
 
     let prep = CodexAdapter
-        .prepare_with_credentials(&profile, &run, SMOKE_PROMPT, &credentials)
+        .prepare_with_credentials(&profile, &run, SMOKE_PROMPT, &deny_set(), &credentials)
         .expect("prepare codex gated");
     write_seed_files(&prep);
 
@@ -567,7 +585,13 @@ async fn omp_first_run_inherits_zero_parent_mcp_and_smoke_runs() {
     // omp = ApiKey auth_mode (OpenRouter); the resolved key VALUE rides
     // profile.env, verified by the adapter — the W9-B contract call is ApiKey.
     let prep = OmpAdapter
-        .prepare_with_credentials(&profile, &run, "List the names of every MCP server available to you, one per line. If none, reply NONE.", &SpawnCredentials::ApiKey)
+        .prepare_with_credentials(
+            &profile,
+            &run,
+            "List the names of every MCP server available to you, one per line. If none, reply NONE.",
+            &deny_set(),
+            &SpawnCredentials::ApiKey,
+        )
         .expect("prepare omp");
     write_seed_files(&prep);
 
@@ -681,7 +705,13 @@ async fn lagom_gated_spawn_loads_only_the_minted_server() {
     profile.validate().expect("profile validates");
 
     let prep = ClaudeAdapter
-        .prepare_with_credentials(&profile, &run, SMOKE_PROMPT, &SpawnCredentials::None)
+        .prepare_with_credentials(
+            &profile,
+            &run,
+            SMOKE_PROMPT,
+            &deny_set(),
+            &SpawnCredentials::None,
+        )
         .expect("prepare claude gated");
     write_seed_files(&prep);
 
