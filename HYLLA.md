@@ -116,7 +116,12 @@ Decided, load-bearing every wave:
   inside the artifact (stdlib and third-party do not count), and level n is ALWAYS the artifact
   itself — the same for code, papers and ebooks. Code nodes are language units, never file nodes;
   containers above the file are built as the language defines them (a Go package is a directory).
-  How a container receives its level is an OPEN question owed to the developer (DL-348 item 2).
+  **A CONTAINER'S LEVEL IS 1 + THE HIGHEST LEVEL BELOW IT** — modules, packages, directories, and
+  above them branch and artifact — and **LEVELS NEVER SCHEDULE ANYTHING** (DL-351, answering DL-348
+  item 2). A node summarises the moment its children and dependencies carry summaries, so a level-15
+  node may run while a level-4 node is still going; the only ordering is "start at level 0 and
+  proceed as each node is unblocked". A summary's context is the summaries of its IMMEDIATE children
+  and dependencies plus its own raw content — never the whole chain below it.
   (3) **A change re-summarises everything above it**: a node whose dependency changed gets a new
   summary even when its own bytes did not, all the way up to the artifact (DL-348 item 3).
   (4) Path ids are relative to the ARTIFACT root — a code base, a paper or an ebook — never absolute

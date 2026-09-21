@@ -89,6 +89,16 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/wave_hygiene.py\""
+          }
+        ]
+      }
     ]
   },
   "enableAllProjectMcpServers": true,
