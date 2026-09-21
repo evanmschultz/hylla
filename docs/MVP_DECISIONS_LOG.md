@@ -13798,3 +13798,44 @@ viewport-specific rendering defect rather than a collision.
 *Falsifiable: a cap on workflows or agents reintroduced without a dated ruling; a mutating agent
 without its own worktree; two concurrent agents sharing a devserver port, a simulator device, or a
 desktop build.*
+
+## DL-355 · CASCADE IS RETIRED; THE MODEL TABLE IS CUT (dev-ruled 2026-09-21)
+
+**SUPERSEDES, BY NAME:** DL-140's role table and its "ONLY model policy" claim · DL-332's
+"falsification is OpenAI, proof is Anthropic" family routing · DL-333's Fable/astra big-plan tiering
+· DL-318's builder/builder-FALLBACK rows · DL-329's per-call routing overrides · DL-330 and DL-331
+insofar as they pin planner ids and fallbacks. **DL-330's BANNED line SURVIVES** as the single
+standing model rule.
+
+**THE RULING, in his words:** we use Claude Code workflows and nothing else. The `cas_*` personas are
+DELETED. **Model choice belongs to the workflow that spawns the agent** — the orchestrator names a
+model per `agent()` call to fit the task, exactly as it names the prompt.
+
+**WHY THE TABLE HAD TO GO RATHER THAN BE TRIMMED.** It was not merely a list of models; it encoded
+cascade's review MECHANISM — proof/falsification pairing, family-by-role routing, `codex exec` lens
+dispatch, verdict tokens, lens-family declarations on a verdict's first line. HYLLA is the OPERATIVE
+AUTHORITY, so leaving the table meant every future session read an order to rebuild the process the
+developer had just deleted. Three separate times in one week he had to repeat that cascade was dead
+while the constitution still mandated it. **A rule nobody follows is not harmless; it is a trap for
+whoever reads it next.**
+
+**WHAT SURVIVES, and none of it was cascade's:** a git worktree lane and its own build dir per
+mutating agent · a second agent asked, in plain words, to try to break the work · the orchestrator
+auditing real tool calls and real bytes rather than a self-report · varying effort to match task
+weight (DL-148) · exhausting flags and prompt structure before writing off a model (2026-08-07) ·
+never haiku or luna (DL-330).
+
+**WHAT WAS ACTUALLY LOAD-BEARING IN THE LENS PAIR, kept without the machinery:** the value came from
+a reviewer that MUTATES production code and watches a test go red, never from model provenance.
+Measured the same day this ruling landed: a reviewer ran three falsifier mutations against a resolver,
+including the exact compiled-default cheat its brief named, and each went red correctly — with no
+family routing anywhere. **Provenance was the ceremony; mutation was the mechanism.**
+
+**THE COST, STATED:** a same-model reviewer can share the author's blind spot. DL-140 measured that
+and it remains true. It is accepted deliberately: the orchestrator verifies every finding against
+real bytes, which is the check that actually caught defects, and a reviewer is free to be given a
+different model whenever the orchestrator judges it worth doing.
+
+*Falsifiable: a role table or compiled routing reintroduced into HYLLA without a dated ruling; a
+`cas_*` persona recreated; a brief carrying lens/verdict/BLOCKING vocabulary; an agent dispatched on
+haiku or luna.*
