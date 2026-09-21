@@ -10,16 +10,49 @@ const isFe3bCanonicalRun = process.env.HYLLA_FE3B_CANONICAL_RUN === "1";
 
 const embeddingsBaseUrl = new URL(embeddingsDeclarationEnv.HYLLA_PROVIDERS__FIXTURE__BASE_URL);
 
+/**
+ * Shifts EVERY port this tier binds by one integer, so a worktree lane can run
+ * the suite against a backend built from ITS OWN branch while another lane
+ * holds the pinned ones.
+ *
+ * ONE knob for all three, because they are not independent: the devserver dials
+ * embeddings and the browser dials the devserver, so a per-port override lets a
+ * run bind its own frontend against somebody else's corpus — the wrong-BACKEND
+ * false-PASS the reuse flag below already warns about. A single offset cannot
+ * express that state.
+ *
+ * Unset means the pinned defaults, so the declared tier is unchanged.
+ */
+const PORT_OFFSET = Number(process.env.HYLLA_E2E_PORT_OFFSET ?? 0);
+if (!Number.isInteger(PORT_OFFSET) || PORT_OFFSET < 0 || PORT_OFFSET > 500) {
+  throw new Error(
+    `HYLLA_E2E_PORT_OFFSET must be an integer in 0..=500, got ` +
+      `${JSON.stringify(process.env.HYLLA_E2E_PORT_OFFSET)}`,
+  );
+}
+
 /** Loopback address the embeddings fixture answers on. */
 const EMBEDDINGS_HOST = embeddingsBaseUrl.hostname;
-const EMBEDDINGS_PORT = Number(embeddingsBaseUrl.port);
+const EMBEDDINGS_PORT = Number(embeddingsBaseUrl.port) + PORT_OFFSET;
 const EMBEDDINGS_ROUTE = `${embeddingsBaseUrl.pathname.replace(/\/$/, "")}/embeddings`;
 
 /** Loopback port the Rust devserver binds (SPEC.md DES-154). */
-const DEVSERVER_PORT = 4952;
+const DEVSERVER_PORT = 4952 + PORT_OFFSET;
 
 /** Loopback port Vite binds (`strictPort`, vite.config.ts). */
-const VITE_PORT = 1420;
+const VITE_PORT = 1420 + PORT_OFFSET;
+
+/** The devserver address every leg must agree on: bind, browser and specs. */
+const DEVSERVER_ADDR = `127.0.0.1:${DEVSERVER_PORT}`;
+process.env.HYLLA_FE_API_ADDR = DEVSERVER_ADDR;
+
+/**
+ * The page origin, for specs that spawn their OWN devserver (Em4f, DL-118) and
+ * must therefore widen its CORS allowlist themselves — the bin's undeclared
+ * allowlist is the pinned :1420 pair and refuses mutating requests from
+ * anywhere else.
+ */
+process.env.HYLLA_E2E_VITE_ORIGIN = `http://localhost:${VITE_PORT}`;
 
 /**
  * Adopt an already-bound server INSTEAD of starting the declared one. OPT-IN,
@@ -202,7 +235,7 @@ export default defineConfig({
   repeatEach: isFe3bCanonicalRun ? 3 : 1,
   reporter: "list",
   use: {
-    baseURL: "http://localhost:1420",
+    baseURL: `http://localhost:${VITE_PORT}`,
     // Recorded on a test's FIRST run, kept only where that run FAILED. The
     // evidence needs no retry to exist, so obtaining it never turns an
     // intermittent red green — a retry-gated mode captures nothing at all
@@ -234,15 +267,31 @@ export default defineConfig({
       timeout: 15_000,
     },
     {
+      // `--allow-origin`: the bin's undeclared CORS allowlist is the pinned
+      // :1420 pair, and it refuses only MUTATING methods — so an offset run
+      // without this serves every GET and fails every POST, which presents as
+      // a broken FEATURE (the graph's `/graph_view`) rather than a CORS
+      // refusal. Declared only when offset, leaving the pinned tier untouched.
       command:
         "cargo run -p hylla-fe-api --features devserver --bin devserver -- " +
         `--seed-fixture --seed-concepts fixtures/e2e-seed-concepts.json ` +
-        `--settings-db "${settingsDbPath}" --work-db "${workDbPath}"`,
+        `--settings-db "${settingsDbPath}" --work-db "${workDbPath}"` +
+        (PORT_OFFSET === 0
+          ? ""
+          : ` --allow-origin http://localhost:${VITE_PORT}` +
+            ` --allow-origin http://127.0.0.1:${VITE_PORT}`),
       cwd: "..",
       // Corpus-scope stats: 200 only once the seeding ingest has landed, so
       // readiness means POPULATED, never merely bound.
       url: `http://127.0.0.1:${DEVSERVER_PORT}/graph_stats`,
-      env: { ...embeddingsDeclarationEnv, HYLLA_DATA_DIR: dataDirPath },
+      env: {
+        ...embeddingsDeclarationEnv,
+        // The offset moved the fixture, so the declaration the devserver
+        // resolves has to move with it or it dials a port nothing answers.
+        HYLLA_PROVIDERS__FIXTURE__BASE_URL: `http://${EMBEDDINGS_HOST}:${EMBEDDINGS_PORT}${embeddingsBaseUrl.pathname.replace(/\/$/, "")}`,
+        HYLLA_FE_API_ADDR: DEVSERVER_ADDR,
+        HYLLA_DATA_DIR: dataDirPath,
+      },
       // Covers a cold cargo build of the devserver binary.
       timeout: 900_000,
       reuseExistingServer,
@@ -250,6 +299,13 @@ export default defineConfig({
     {
       command: "pnpm dev",
       url: `http://localhost:${VITE_PORT}`,
+      // The browser's backend URL is baked at dev-server start, so it is
+      // declared HERE rather than left to the compiled default — otherwise an
+      // offset run serves a frontend pointing at the pinned devserver.
+      env: {
+        HYLLA_VITE_PORT: String(VITE_PORT),
+        VITE_HYLLA_FE_API_URL: `http://${DEVSERVER_ADDR}`,
+      },
       reuseExistingServer,
       timeout: 30_000,
     },

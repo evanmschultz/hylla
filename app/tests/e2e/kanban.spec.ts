@@ -3,6 +3,7 @@ import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
 import { runSeeder } from "../global-setup";
+import { BACKEND_URL, backendRoute } from "./backend";
 import { collectBrowserErrors, collectPageErrors } from "./console-collectors";
 
 /**
@@ -30,9 +31,10 @@ import { collectBrowserErrors, collectPageErrors } from "./console-collectors";
  * bytes are 100% live-devserver, no mock.
  */
 
-// Pinned to :4952 ({@link DEFAULT_FE_API_URL}); the CORS passthrough and the
-// unreachable-leg abort route match it literally.
-const DEVSERVER = "http://127.0.0.1:4952";
+// Resolved, not pinned: `HYLLA_E2E_PORT_OFFSET` moves the devserver, and a
+// literal address here would leave the CORS passthrough and the
+// unreachable-leg abort route matching nothing while still reporting green.
+const DEVSERVER = BACKEND_URL;
 const KANBAN_URL = "/kanban.html";
 
 /** The `GET /kanban_board` fields these assertions read. */
@@ -51,7 +53,7 @@ async function fetchBoard(page: Page): Promise<BoardDto> {
 
 /** Installs a CORS passthrough for the devserver — real request, +ACAO header. */
 async function allowCors(page: Page): Promise<void> {
-  await page.route(/127\.0\.0\.1:4952/, async (route) => {
+  await page.route(backendRoute(), async (route) => {
     const cors = {
       "access-control-allow-origin": "*",
       "access-control-allow-methods": "GET,POST,OPTIONS",
@@ -234,7 +236,7 @@ test.describe("kanban board (live devserver)", () => {
 
     // Fail every backend call — both pollers must catch the rejection, each
     // surface its own retained banner, and keep the page alive.
-    await page.route(/127\.0\.0\.1:4952/, (route) => route.abort());
+    await page.route(backendRoute(), (route) => route.abort());
     await page.goto(KANBAN_URL);
 
     const board = page.getByTestId("kanban-error");

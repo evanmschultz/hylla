@@ -306,7 +306,13 @@ class RealBackend {
   async start(): Promise<void> {
     if (this.child) throw this.evidence("backend child is already assigned");
     this.appendLog(`\n[start ${this.executable}]\n`);
-    const child = spawn(this.executable, ["--settings-db", this.settingsDb], {
+    // This devserver is spawned by the spec, so nothing else can widen its
+    // CORS allowlist — and the bin's undeclared one is the pinned :1420 pair,
+    // which refuses MUTATING requests only. Under a port offset that yields a
+    // suite where every GET works and every POST is refused.
+    const viteOrigin = process.env.HYLLA_E2E_VITE_ORIGIN;
+    const originArgs = viteOrigin === undefined ? [] : ["--allow-origin", viteOrigin];
+    const child = spawn(this.executable, ["--settings-db", this.settingsDb, ...originArgs], {
       cwd: REPO_ROOT,
       env: {
         ...process.env,

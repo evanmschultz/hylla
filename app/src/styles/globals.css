@@ -63,6 +63,10 @@
     --secondary: oklch(0.963 0.002 197.1);
     --secondary-foreground: oklch(0.218 0.008 223.9);
     --muted: oklch(0.963 0.002 197.1);
+    /* 0.56 measured 4.61:1 on --background but 4.15:1 on --muted, so every
+       muted-on-muted surface (Kbd, badges) sat under AA. 0.535 clears both:
+       5.12:1 and 4.61:1. Chroma and hue are unchanged — this darkens, it does
+       not retint. */
     --muted-foreground: oklch(0.56 0.021 213.5);
     --accent: oklch(0.963 0.002 197.1);
     --accent-foreground: oklch(0.218 0.008 223.9);

@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 
+import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 import { makeStandaloneRepo } from "./standalone-repo";
 
@@ -20,7 +21,7 @@ import { makeStandaloneRepo } from "./standalone-repo";
  *  (4) 3 viewports, 0 console errors.
  */
 
-const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
+const BACKEND = BACKEND_ADDR;
 const GRAPH_URL = "/graph.html";
 
 /**
@@ -68,7 +69,7 @@ async function provisionScopeArtifact(request: APIRequestContext): Promise<numbe
 
 /** Installs a CORS passthrough for the devserver — real request, +ACAO header. */
 async function allowCors(page: Page): Promise<void> {
-  await page.route(/127\.0\.0\.1:4952/, async (route) => {
+  await page.route(backendRoute(), async (route) => {
     const cors = {
       "access-control-allow-origin": "*",
       "access-control-allow-methods": "GET,POST,OPTIONS",

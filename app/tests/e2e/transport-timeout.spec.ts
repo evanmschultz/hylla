@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { backendRoute } from "./backend";
+
 /**
  * FE0X — DL-27 F1: the HTTP transport's per-request deadline
  * ({@link HTTP_TIMEOUT_MS}, transport.ts). WHY a dedicated probe (the FE1b suite
@@ -16,7 +18,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 /** Installs a CORS passthrough for the devserver — real request, +ACAO header. */
 async function allowCors(page: Page): Promise<void> {
-  await page.route(/127\.0\.0\.1:4952/, async (route) => {
+  await page.route(backendRoute(), async (route) => {
     const cors = {
       "access-control-allow-origin": "*",
       "access-control-allow-methods": "GET,POST,OPTIONS",
