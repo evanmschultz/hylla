@@ -6,10 +6,20 @@
 //! A concept group IS a `concept.Concept` node (corpus-scoped, one per slug per
 //! SPEC §1.1.18) plus every node with an `expresses` edge pointing at it — the
 //! exact node/edge-kind convention `hylla-concept`'s submission handler writes
-//! (`hylla-concept/src/handlers/submit.rs`). Membership is EDGE-READ here, but
-//! the edges themselves are minted semantically (embeddings prefilter + LLM
-//! pairwise verdict over grounded summaries). This module only reads that shape
+//! (`hylla-concept/src/handlers/submit.rs`). This module only reads that shape
 //! back; it mints nothing.
+//!
+//! WHAT THE MEMBERSHIP EDGES ACTUALLY CARRY, because a read-back must not claim
+//! more than its input holds: every production mint stamps
+//! `algo_provenance = "human-curated"` and takes the member list FROM ITS
+//! CALLER — `submit_concepts` writes the `node_ids` it is handed, and the refine
+//! lowering re-points edges a refine op named. So the SHAPE and the identity
+//! rules are the product's, and the DECISION is whatever the caller supplied:
+//! an agent through `hylla_submit_concepts`, or a declaration file through the
+//! devserver's `--seed-concepts`. No path in this workspace runs an embeddings
+//! prefilter or an LLM pairwise verdict before minting one. That is the
+//! designed provenance for a group (SPEC §4.3.2) and the standard these edges
+//! are owed — it is not a property a reader may assume of the rows here.
 //!
 //! This is NOT the network-science construct whose name this module vacated
 //! (SPEC §4.20.1) — that term denotes a vertex subset more densely connected

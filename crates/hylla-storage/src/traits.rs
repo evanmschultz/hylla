@@ -3093,6 +3093,70 @@ mod tests {
         ));
     }
 
+    /// Both atomic-or-nothing defaults fail LOUD rather than landing part of
+    /// what they were handed.
+    ///
+    /// `apply_concept_refine` spans the corpus scope and N artifact scopes and
+    /// partial per-scope lowering is FORBIDDEN; `apply_enrichment_submit` spans
+    /// a summary and its vector, and a summary is always embedded. An adapter
+    /// that cannot do either atomically says so here — the alternative is
+    /// silently doing some of it, which is the state neither caller can detect
+    /// or retry.
+    #[tokio::test]
+    async fn atomic_multi_part_writes_default_to_unsupported() {
+        use hylla_model::Snapshot;
+
+        let store = DefaultOnlyStore;
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let gated = hylla_model::NodeIdBuilder::new(&artifact)
+            .segment("concept")
+            .build();
+        let changes = ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+        };
+
+        assert!(matches!(
+            store
+                .apply_concept_refine(ConceptRefineWrite {
+                    corpus: Some(changes.clone()),
+                    memberships: Vec::new(),
+                    anchors: BTreeMap::from([(
+                        gated.clone(),
+                        ConceptMutationAnchor {
+                            expected_version_start: Snapshot::committed(1).unwrap(),
+                            expected_aliases: BTreeSet::new(),
+                        },
+                    )]),
+                    retirements: BTreeSet::new(),
+                    gated: gated.clone(),
+                })
+                .await,
+            Err(StorageError::ConceptRefineUnsupported)
+        ));
+        assert!(matches!(
+            store
+                .apply_enrichment_submit(
+                    changes,
+                    CasExpectation {
+                        node_id: gated,
+                        expected_version_start: Snapshot::committed(1).unwrap(),
+                        intent: CasIntent::EnrichmentSubmit {
+                            expected_content_fingerprint: HashHex::parse("0123456789abcdef")
+                                .unwrap(),
+                            expected_prior_enrichment: None,
+                            children: BTreeMap::new(),
+                        },
+                    },
+                    vec![0.0; 8],
+                )
+                .await,
+            Err(StorageError::EnrichmentSubmitUnsupported)
+        ));
+    }
+
     #[test]
     fn artifact_meta_serde_round_trips() {
         use hylla_model::Snapshot;

@@ -307,3 +307,166 @@ fn expresses_edge(member: &NodeId, sense_id: &ConceptSenseId, scope: &Scope, at:
         version: SnapshotWindow::open(at),
     }
 }
+
+/// Every refusal `lower` can raise, watched firing.
+///
+/// A plan compiled against one live read and lowered against another is the
+/// state these arms exist for. Lowering it anyway would write an `expresses`
+/// edge into a plausible artifact, or anchor a transaction on a concept row
+/// that is not there — both silent, both corrupting.
+#[cfg(test)]
+mod tests {
+    use hylla_model::{ArtifactRef, NodeCore, NodeIdBuilder};
+
+    use super::*;
+
+    const LIVE: Snapshot = Snapshot(Snapshot::SCALE);
+    const AT: Snapshot = Snapshot(2 * Snapshot::SCALE);
+
+    fn sense(n: u64) -> ConceptSenseId {
+        ConceptSenseId::from_mint_key(
+            uuid::Uuid::parse_str(&format!("00000000-0000-4000-8000-{n:012x}")).unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn artifact() -> ArtifactRef {
+        ArtifactRef::new("github.com/me/one", "main").unwrap()
+    }
+
+    fn member() -> NodeId {
+        NodeIdBuilder::new(&artifact()).segment("m").build()
+    }
+
+    fn concept_node(sense_id: &ConceptSenseId) -> Node {
+        Node {
+            core: NodeCore {
+                id: sense_id.as_node_id().clone(),
+                scope: Scope::Corpus,
+                kind: smol_str::SmolStr::from("concept.Concept"),
+                name: smol_str::SmolStr::from("alpha"),
+                ..Default::default()
+            },
+            version: SnapshotWindow::open(LIVE),
+            enrichment: None,
+        }
+    }
+
+    /// The plan closes a membership the live read does not hold: the two
+    /// disagree, and closing nothing while reporting a landed refine is the
+    /// silent outcome this refuses.
+    #[test]
+    fn closing_a_membership_no_live_edge_holds_is_refused() {
+        let sense_id = sense(1);
+        let plan = vec![RefineIntent::CloseExpresses {
+            member: member(),
+            sense_id: sense_id.clone(),
+        }];
+        let live = LiveRefineState {
+            concepts: vec![concept_node(&sense_id)],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            lower(&plan, &live, &sense_id, AT),
+            Err(LowerError::NoLiveMembership {
+                member: member(),
+                sense_id,
+            })
+        );
+    }
+
+    /// Nothing says which artifact a new membership belongs in. Guessing one
+    /// writes the edge into an artifact the member does not live in.
+    #[test]
+    fn opening_a_membership_with_no_known_scope_is_refused() {
+        let sense_id = sense(1);
+        let plan = vec![RefineIntent::OpenExpresses {
+            member: member(),
+            sense_id: sense_id.clone(),
+        }];
+        let live = LiveRefineState {
+            concepts: vec![concept_node(&sense_id)],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            lower(&plan, &live, &sense_id, AT),
+            Err(LowerError::UnknownMemberScope { member: member() })
+        );
+    }
+
+    /// Closing a window restates the row, so a close with no live row to restate
+    /// has nothing to write.
+    #[test]
+    fn mutating_a_concept_with_no_live_row_is_refused() {
+        let sense_id = sense(1);
+        let plan = vec![RefineIntent::CloseConcept {
+            sense_id: sense_id.clone(),
+        }];
+
+        assert_eq!(
+            lower(&plan, &LiveRefineState::default(), &sense_id, AT),
+            Err(LowerError::NoLiveConcept {
+                sense_id: sense_id.clone()
+            })
+        );
+    }
+
+    /// The same refusal from the ANCHOR pass rather than an intent: a gated
+    /// sense with no live row cannot supply the lineage the CAS gate compares
+    /// against, and an unanchored transaction is an ungated one.
+    #[test]
+    fn a_gated_sense_with_no_live_row_is_refused() {
+        let gated = sense(9);
+
+        assert_eq!(
+            lower(&[], &LiveRefineState::default(), &gated, AT),
+            Err(LowerError::NoLiveConcept {
+                sense_id: gated.clone()
+            })
+        );
+    }
+
+    /// An alias close restates the live projection edge, so there must be one.
+    #[test]
+    fn closing_an_alias_with_no_live_row_is_refused() {
+        let alias_id = sense(1);
+        let canonical_id = sense(2);
+        let plan = vec![RefineIntent::CloseAlias {
+            alias_id: alias_id.clone(),
+            canonical_id: canonical_id.clone(),
+        }];
+        let live = LiveRefineState {
+            concepts: vec![concept_node(&canonical_id)],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            lower(&plan, &live, &canonical_id, AT),
+            Err(LowerError::NoLiveAlias { alias_id })
+        );
+    }
+
+    /// An alias row pointing at itself is a cycle of one: resolving the sense
+    /// would never reach a canonical concept.
+    #[test]
+    fn an_alias_edge_targeting_itself_is_refused() {
+        let id = sense(1);
+        let plan = vec![RefineIntent::OpenAliasEdge {
+            alias_id: id.clone(),
+            canonical_id: id.clone(),
+        }];
+        let live = LiveRefineState {
+            concepts: vec![concept_node(&id)],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            lower(&plan, &live, &id, AT),
+            Err(LowerError::SelfAlias {
+                alias_id: id.clone()
+            })
+        );
+    }
+}

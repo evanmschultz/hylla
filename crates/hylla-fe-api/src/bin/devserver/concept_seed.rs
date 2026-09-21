@@ -222,6 +222,9 @@ mod tests {
     /// A located, content-bearing declaration node in `file`, the shape
     /// `resolve_member` reads — the locator is what puts it in the indexed
     /// `file_path` column the resolution query filters on.
+    ///
+    /// `kind` is an id segment so one file can hold two nodes of one name, which
+    /// is the ambiguity the resolution refuses.
     fn decl_node(file: &str, name: &str, kind: &str) -> Node {
         let artifact = artifact();
         let hash = HashHex::parse("0123456789abcdef").expect("literal digest");
@@ -230,6 +233,7 @@ mod tests {
                 id: NodeIdBuilder::new(&artifact)
                     .segment(file)
                     .segment(name)
+                    .segment(kind)
                     .build(),
                 scope: Scope::Artifact(artifact),
                 kind: kind.into(),
@@ -315,6 +319,99 @@ mod tests {
             2,
             "both declared members express the concept: {:?}",
             groups[0].members
+        );
+    }
+
+    /// The shipped fixture declares `apply` in `src/pricing.rs` and leans on
+    /// `kind` to say which node it means. Drop the `kind` and the name matches
+    /// two live nodes — the seed must say so rather than pick one, because a
+    /// silently chosen member puts a verdict on a node no verdict was about.
+    #[tokio::test]
+    async fn a_member_matching_two_live_nodes_refuses_and_writes_nothing() {
+        let storage = store_with(vec![
+            decl_node("src/pricing.rs", "apply", "code.function_item"),
+            decl_node("src/pricing.rs", "apply", "code.impl_item"),
+        ])
+        .await;
+        let dir = Utf8PathBuf::from_path_buf(tempfile::tempdir().expect("tempdir").keep())
+            .expect("utf8 tempdir");
+        let path = write_decl(
+            &dir,
+            r#"{
+              "artifact_id": "hylla-fixture/e2e-seed",
+              "branch": "main",
+              "honesty": "declared verdicts, not model-derived",
+              "concepts": [{
+                "name": "Proportional reduction",
+                "summary": "a reduction applied to an amount",
+                "domain": "commerce",
+                "members": [{"file_path": "src/pricing.rs", "name": "apply"}]
+              }]
+            }"#,
+        );
+
+        let err = seed_concepts(&storage, &path)
+            .await
+            .expect_err("an ambiguous member must refuse");
+        let message = err.to_string();
+        assert!(
+            message.contains("matched 2 live nodes"),
+            "refusal must count the matches: {message}"
+        );
+        assert!(
+            message.contains("code.function_item") && message.contains("code.impl_item"),
+            "refusal must name the kinds that would disambiguate: {message}"
+        );
+        assert!(
+            get_concept_group(&storage)
+                .await
+                .expect("groups")
+                .is_empty(),
+            "a refused seed writes no concept"
+        );
+    }
+
+    /// A concept is expressed BY nodes, so seeding before the ingest has nothing
+    /// to attach to, and the refusal says the operator skipped the ingest.
+    ///
+    /// The member resolution would also refuse — every declared member is
+    /// missing from an empty artifact — but it names the wrong cause, sending a
+    /// reader to edit a declaration that is correct. This locks the DIAGNOSIS,
+    /// which is the only thing the earlier refusal buys.
+    #[tokio::test]
+    async fn seeding_an_artifact_with_no_open_nodes_refuses() {
+        let storage = store_with(Vec::new()).await;
+        let dir = Utf8PathBuf::from_path_buf(tempfile::tempdir().expect("tempdir").keep())
+            .expect("utf8 tempdir");
+        let path = write_decl(
+            &dir,
+            r#"{
+              "artifact_id": "hylla-fixture/e2e-seed",
+              "branch": "main",
+              "honesty": "declared verdicts, not model-derived",
+              "concepts": [{
+                "name": "Monetary amount",
+                "summary": "money handled as whole minor units",
+                "domain": "commerce",
+                "members": [{"file_path": "src/pricing.rs", "name": "apply"}]
+              }]
+            }"#,
+        );
+
+        let err = seed_concepts(&storage, &path)
+            .await
+            .expect_err("an un-ingested artifact must refuse");
+        let message = err.to_string();
+        assert!(
+            message.contains("holds no open nodes") && message.contains("ingest it before"),
+            "refusal must name the missing ingest: {message}"
+        );
+        assert!(
+            get_concept_group(&storage)
+                .await
+                .expect("groups")
+                .is_empty(),
+            "a refused seed writes no concept"
         );
     }
 

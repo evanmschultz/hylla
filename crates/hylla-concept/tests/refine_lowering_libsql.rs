@@ -505,6 +505,109 @@ async fn two_batches_at_one_artifact_scope_are_refused() {
     );
 }
 
+/// The gated id MUST be an anchor key: the attempt indexes `anchors[gated]`
+/// with an `expect`, so an unanchored gated id would panic inside the write.
+///
+/// The refusal is DEFENCE IN DEPTH, not a sole guard — the per-batch
+/// vocabulary check refuses the same state with the same words, and it runs on
+/// every batch a non-empty write carries. Removing either alone leaves this
+/// test green; removing both turns it red. What it locks is that the refusal is
+/// REACHABLE and typed, and that it names the gated id rather than some other
+/// anchor.
+#[tokio::test]
+async fn a_write_whose_anchors_omit_the_gated_id_is_refused() {
+    let store = store().await;
+    let (from, to, members) = seed(&store).await;
+    let mut write = merge_write(&store, &from, &to, &members).await;
+    let gated = write.gated.clone();
+    assert!(
+        write.anchors.remove(&gated).is_some(),
+        "the lowering anchors the gated sense"
+    );
+
+    let error = Storage::apply_concept_refine(&store, write)
+        .await
+        .expect_err("an unanchored gated id is refused");
+    let StorageError::CasDrift { id, detail, .. } = &error else {
+        panic!("expected CasDrift, got {error:?}");
+    };
+    assert_eq!(id, &gated, "refusal names the gated id");
+    assert!(
+        detail.contains("omits the gated node_id"),
+        "refusal names the missing anchor: {detail}"
+    );
+}
+
+/// The corpus batch carries corpus rows. An artifact-scoped one would write
+/// concept identities into an artifact scope.
+#[tokio::test]
+async fn a_corpus_batch_that_is_not_corpus_scoped_is_refused() {
+    let store = store().await;
+    let (from, to, members) = seed(&store).await;
+    let mut write = merge_write(&store, &from, &to, &members).await;
+    let corpus = write
+        .corpus
+        .as_mut()
+        .expect("a merge lowering carries a corpus batch");
+    corpus.scope = Scope::Artifact(members[0].0.clone());
+
+    let error = Storage::apply_concept_refine(&store, write)
+        .await
+        .expect_err("an artifact-scoped corpus batch is refused");
+    let StorageError::CasDrift { detail, .. } = &error else {
+        panic!("expected CasDrift, got {error:?}");
+    };
+    assert!(
+        detail.contains("corpus batch is not corpus-scoped"),
+        "refusal names the mis-scoped batch: {detail}"
+    );
+}
+
+/// A membership batch carries artifact-scoped `expresses` edges. A corpus-scoped
+/// one would land membership in the scope that holds concept identity.
+#[tokio::test]
+async fn a_membership_batch_that_is_not_artifact_scoped_is_refused() {
+    let store = store().await;
+    let (from, to, members) = seed(&store).await;
+    let mut write = merge_write(&store, &from, &to, &members).await;
+    write.memberships[0].scope = Scope::Corpus;
+
+    let error = Storage::apply_concept_refine(&store, write)
+        .await
+        .expect_err("a corpus-scoped membership batch is refused");
+    let StorageError::CasDrift { detail, .. } = &error else {
+        panic!("expected CasDrift, got {error:?}");
+    };
+    assert!(
+        detail.contains("membership batch is not artifact-scoped"),
+        "refusal names the mis-scoped batch: {detail}"
+    );
+}
+
+/// A write with nothing in it is refused rather than reported as a landed
+/// refine: the anchor gate would still run and the call would return an empty
+/// `ApplyReport` a caller reads as success.
+#[tokio::test]
+async fn a_write_carrying_no_batches_at_all_is_refused() {
+    let store = store().await;
+    let (from, to, members) = seed(&store).await;
+    let mut write = merge_write(&store, &from, &to, &members).await;
+    write.corpus = None;
+    write.memberships.clear();
+    write.retirements.clear();
+
+    let error = Storage::apply_concept_refine(&store, write)
+        .await
+        .expect_err("an empty write is refused");
+    let StorageError::CasDrift { detail, .. } = &error else {
+        panic!("expected CasDrift, got {error:?}");
+    };
+    assert!(
+        detail.contains("carries no batches"),
+        "refusal names the empty write: {detail}"
+    );
+}
+
 /// Makes a batch fail INSIDE the write transaction rather than in validation:
 /// an edge window opening BEHIND the live open row is a forward-only violation
 /// the adapter raises while writing, which is the only way to reach a boundary
