@@ -25,9 +25,10 @@
 //!   [`AgentSpawner`] seam (SPEC INV-200 — agents spawn through the harness
 //!   runner) pinning branch+snapshot onto each [`AgentSpawnRequest`] it builds.
 //!
-//! End-of-workflow audit (`docs/MVP_DECISIONS_LOG.md` DL-10):
-//! - [`audit_agent`] — the closed MAST [`FailureMode`] taxonomy (14 verified
-//!   arXiv-2503.13657v3 modes), the typed [`AuditReport`] (per-agent percent
+//! End-of-workflow audit:
+//! - [`audit_agent`] — the open [`FailureTaxonomy`] registry whose shipped default
+//!   seeds MAST's 14 verified arXiv-2503.13657v3 modes and which refuses an
+//!   undeclared [`FailureMode`] by name, the typed [`AuditReport`] (per-agent percent
 //!   shares in `[0,100]` — the range `AuditReport::validate` enforces — plus
 //!   findings + `audit_discrepancy` events + prompting-vs-model verdict) with a
 //!   stub-value guard, and [`spawn_audit`] routing the auditor through the
@@ -61,8 +62,9 @@ pub mod validate;
 
 pub use audit_agent::{
     AUDIT_RUN_KIND, AgentContribution, AgentRunView, AuditDiscrepancy, AuditReport,
-    AuditReportError, AuditSuspect, ClaimedCheck, EvidenceVerdict, FailureMode, MastFinding,
-    RootCause, SpawnAuditError, ToolCallView, audit_report_prompt, audit_workflow, spawn_audit,
+    AuditReportError, AuditSuspect, ClaimedCheck, EvidenceVerdict, FailureFinding, FailureMode,
+    FailureModeDecl, FailureTaxonomy, RootCause, SpawnAuditError, TaxonomyError, ToolCallView,
+    audit_report_prompt, audit_workflow, spawn_audit,
 };
 pub use board::{Board, Column};
 pub use def::{

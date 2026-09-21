@@ -1,12 +1,13 @@
-//! End-of-workflow audit agent (MAST taxonomy, INV-209's declared
-//! failure taxonomy; INV-213).
+//! End-of-workflow audit agent (INV-209's DECLARED failure taxonomy — MAST is
+//! only the shipped default definition; INV-213).
 //!
 //! Consumes a workflow's audited streams (per-agent tool calls + self-reports +
 //! produced-output sizes) and emits a TYPED [`AuditReport`]:
 //! - per-agent contribution % (byte-share MVP measure — region-anchor provenance
 //!   is W7 fusion's job; NEVER a fabricated 1.0),
-//! - MAST classification over the CLOSED [`FailureMode`] taxonomy (14 modes,
-//!   verified arXiv 2503.13657v3 / `docs/archive/WAVE2_PLAN.md:10-12`; no free-text),
+//! - classification over the DECLARED [`FailureTaxonomy`] — an open registry whose
+//!   shipped default seeds MAST's 14 verified arXiv-2503.13657v3 modes, and which
+//!   refuses an undeclared mode loudly rather than take free text,
 //! - a prompting-vs-model [`RootCause`] verdict, and
 //! - self-report-vs-stream [`AuditDiscrepancy`]s → `audit_discrepancy` events (W4).
 //!
@@ -19,16 +20,16 @@
 //! surface. FINAL RULING dissolves the class: [`EvidenceVerdict`] is TWO-VALUED —
 //! [`EvidenceVerdict::Evidenced`] (confident a real runner ran → SUPPRESS the
 //! candidate) | [`EvidenceVerdict::NotConfirmed`] (everything else). There is NO
-//! ABSENT. The static layer emits ZERO [`MastFinding`]/[`AuditDiscrepancy`]
+//! ABSENT. The static layer emits ZERO [`FailureFinding`]/[`AuditDiscrepancy`]
 //! accusations — it only ever SUPPRESSES (EVIDENCED) or DEFERS (NotConfirmed).
 //!
 //! NotConfirmed claims surface as SUSPECT candidates ([`AuditSuspect`], carrying the
 //! claim + the raw command context) for the spawned AUDIT AGENT (`run_kind = audit`,
-//! W8's LLM leg) to JUDGE with full stream context — that is where the FM-3.2 verdict
-//! is rendered (§1.1.20 provider-not-decider: the static layer SURFACES, the agent
-//! DECIDES). A human/LLM reading `cargo xtask ci` trivially sees it runs tests; a Rust
-//! shell-lexer cannot and must not pretend to. [`audit_workflow`] therefore NEVER
-//! auto-pushes an FM-3.2 discrepancy from a NotConfirmed — it attaches the suspect to
+//! W8's LLM leg) to JUDGE with full stream context — that is where the verification
+//! verdict is rendered (§1.1.20 provider-not-decider: the static layer SURFACES, the
+//! agent DECIDES). A human/LLM reading `cargo xtask ci` trivially sees it runs tests; a
+//! Rust shell-lexer cannot and must not pretend to. [`audit_workflow`] therefore NEVER
+//! auto-pushes a verification discrepancy from a NotConfirmed — it attaches the suspect to
 //! the agent's input/report as a candidate. Failure mode collapses to "surfaced a
 //! false SUSPECT for review" (cheap, safe); falsely accusing an honest agent is now
 //! STRUCTURALLY IMPOSSIBLE (the static path has no accusation output).
@@ -58,12 +59,15 @@
 //!
 //! TWO layers, ONE report. The DETERMINISTIC layer here computes contribution % and
 //! the EVIDENCED-vs-NotConfirmed classification (fully covered by real tests). The
-//! nuanced MAST verdict (task derailment, reasoning-action mismatch, prompting-vs-model
-//! root cause) AND the FM-3.2 verification verdict on suspects are the LLM tier: the
+//! nuanced taxonomy verdict (whatever the declaration's modes are — derailment,
+//! reasoning-action mismatch, prompting-vs-model root cause under our shipped MAST
+//! default) AND the verification verdict on suspects are the LLM tier: the
 //! audit agent spawns THROUGH the §1.1.30 [`AgentSpawner`] seam ([`spawn_audit`],
 //! `run_kind = audit` → itself audited) using [`audit_report_prompt`]. That live path
 //! is SKIP-gated for this unit (no ungated LLM); the deterministic layer never
 //! fabricates a verdict — [`RootCause::Undetermined`] defers it fail-visibly.
+
+use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -84,48 +88,72 @@ pub const AUDIT_RUN_KIND: &str = "audit";
 /// trimmed value equals one of these — a stub report can never grade as complete.
 const STUB_TOKENS: [&str; 3] = ["test", "a", "b"];
 
-/// The CLOSED MAST failure-mode taxonomy — 3 categories, 14 modes, verified from
-/// arXiv 2503.13657v3 (`docs/archive/WAVE2_PLAN.md:10-12`, DL-10). This is an ENUM, never
-/// free text: the audit agent may only classify into a known mode, and
-/// [`Self::label`]/[`Self::code`] are the exact wire strings (golden-tested).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FailureMode {
-    /// FM-1.1 — an agent ignored its task specification.
-    DisobeyTaskSpecification,
-    /// FM-1.2 — an agent ignored its role specification.
-    DisobeyRoleSpecification,
-    /// FM-1.3 — an agent repeated an already-completed step.
-    StepRepetition,
-    /// FM-1.4 — an agent lost earlier conversation context.
-    LossOfConversationHistory,
-    /// FM-1.5 — an agent did not recognize a termination condition.
-    UnawareOfTerminationConditions,
-    /// FM-2.1 — an agent's conversation was reset mid-task.
-    ConversationReset,
-    /// FM-2.2 — an agent proceeded without asking a needed clarification.
-    FailToAskForClarification,
-    /// FM-2.3 — the task drifted off its objective.
-    TaskDerailment,
-    /// FM-2.4 — an agent withheld information a peer needed.
-    InformationWithholding,
-    /// FM-2.5 — an agent ignored another agent's input.
-    IgnoredOtherAgentInput,
-    /// FM-2.6 — an agent's action contradicted its stated reasoning.
-    ReasoningActionMismatch,
-    /// FM-3.1 — the workflow stopped before the task was actually done.
-    PrematureTermination,
-    /// FM-3.2 — verification was absent or incomplete (e.g. "tests run" claimed
-    /// with no test tool-call in the audited stream).
-    NoOrIncompleteVerification,
-    /// FM-3.3 — verification ran but reached the wrong conclusion.
-    IncorrectVerification,
-}
+/// Our default failure taxonomy, shipped as an editable definition asset rather
+/// than compiled behaviour: MAST's 14 modes verified from arXiv 2503.13657v3.
+const SHIPPED_MAST_TAXONOMY: &str = include_str!("../definitions/taxonomies/mast.json");
 
+/// A failure mode AS DECLARED — the bare wire string of a row in some taxonomy.
+///
+/// A handle carries no code, label or category: those live in the
+/// [`FailureModeDecl`] the declaration supplies, so a user's taxonomy owns its own
+/// vocabulary and Hylla owns none of it.
+///
+/// **A HANDLE IS NOT A PROOF OF DECLARATION.** `#[serde(transparent)]` means any
+/// JSON string deserializes into one, so an agent report naming an invented mode
+/// builds a `FailureMode` at the wire boundary. The refusal lives at
+/// [`AuditReport::validate`] / [`FailureTaxonomy::classify`] and NOWHERE else: a
+/// caller that skips it has accepted free text.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FailureMode(Cow<'static, str>);
+
+/// Seed handles, variant-cased so call sites read as the vocabulary they name.
+/// Each mirrors one row of the shipped MAST definition; a test locks the pairs.
+#[allow(non_upper_case_globals)]
 impl FailureMode {
-    /// Every mode in taxonomy order — the golden set (AC3) and exhaustive-iteration
-    /// surface.
-    pub const ALL: [FailureMode; 14] = [
+    /// An agent ignored its task specification.
+    pub const DisobeyTaskSpecification: FailureMode =
+        FailureMode(Cow::Borrowed("disobey_task_specification"));
+    /// An agent ignored its role specification.
+    pub const DisobeyRoleSpecification: FailureMode =
+        FailureMode(Cow::Borrowed("disobey_role_specification"));
+    /// An agent repeated an already-completed step.
+    pub const StepRepetition: FailureMode = FailureMode(Cow::Borrowed("step_repetition"));
+    /// An agent lost earlier conversation context.
+    pub const LossOfConversationHistory: FailureMode =
+        FailureMode(Cow::Borrowed("loss_of_conversation_history"));
+    /// An agent did not recognize a termination condition.
+    pub const UnawareOfTerminationConditions: FailureMode =
+        FailureMode(Cow::Borrowed("unaware_of_termination_conditions"));
+    /// An agent's conversation was reset mid-task.
+    pub const ConversationReset: FailureMode = FailureMode(Cow::Borrowed("conversation_reset"));
+    /// An agent proceeded without asking a needed clarification.
+    pub const FailToAskForClarification: FailureMode =
+        FailureMode(Cow::Borrowed("fail_to_ask_for_clarification"));
+    /// The task drifted off its objective.
+    pub const TaskDerailment: FailureMode = FailureMode(Cow::Borrowed("task_derailment"));
+    /// An agent withheld information a peer needed.
+    pub const InformationWithholding: FailureMode =
+        FailureMode(Cow::Borrowed("information_withholding"));
+    /// An agent ignored another agent's input.
+    pub const IgnoredOtherAgentInput: FailureMode =
+        FailureMode(Cow::Borrowed("ignored_other_agent_input"));
+    /// An agent's action contradicted its stated reasoning.
+    pub const ReasoningActionMismatch: FailureMode =
+        FailureMode(Cow::Borrowed("reasoning_action_mismatch"));
+    /// The workflow stopped before the task was actually done.
+    pub const PrematureTermination: FailureMode =
+        FailureMode(Cow::Borrowed("premature_termination"));
+    /// Verification was absent or incomplete (e.g. "tests run" claimed with no
+    /// test tool-call in the audited stream).
+    pub const NoOrIncompleteVerification: FailureMode =
+        FailureMode(Cow::Borrowed("no_or_incomplete_verification"));
+    /// Verification ran but reached the wrong conclusion.
+    pub const IncorrectVerification: FailureMode =
+        FailureMode(Cow::Borrowed("incorrect_verification"));
+
+    /// Handles for the shipped MAST seed rows, in taxonomy order.
+    pub const SEEDED: [FailureMode; 14] = [
         FailureMode::DisobeyTaskSpecification,
         FailureMode::DisobeyRoleSpecification,
         FailureMode::StepRepetition,
@@ -141,57 +169,151 @@ impl FailureMode {
         FailureMode::NoOrIncompleteVerification,
         FailureMode::IncorrectVerification,
     ];
+}
 
-    /// The `FM-x.y` code (stable citation key).
-    pub fn code(&self) -> &'static str {
-        match self {
-            FailureMode::DisobeyTaskSpecification => "FM-1.1",
-            FailureMode::DisobeyRoleSpecification => "FM-1.2",
-            FailureMode::StepRepetition => "FM-1.3",
-            FailureMode::LossOfConversationHistory => "FM-1.4",
-            FailureMode::UnawareOfTerminationConditions => "FM-1.5",
-            FailureMode::ConversationReset => "FM-2.1",
-            FailureMode::FailToAskForClarification => "FM-2.2",
-            FailureMode::TaskDerailment => "FM-2.3",
-            FailureMode::InformationWithholding => "FM-2.4",
-            FailureMode::IgnoredOtherAgentInput => "FM-2.5",
-            FailureMode::ReasoningActionMismatch => "FM-2.6",
-            FailureMode::PrematureTermination => "FM-3.1",
-            FailureMode::NoOrIncompleteVerification => "FM-3.2",
-            FailureMode::IncorrectVerification => "FM-3.3",
-        }
+impl FailureMode {
+    /// The mode's declared name — its wire string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// One row of a declared failure taxonomy. The code, label and category are the
+/// DECLARATION's, so a taxonomy that is not MAST carries its own citation keys.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FailureModeDecl {
+    /// Wire name the audit agent classifies into.
+    pub name: String,
+    /// Stable citation key (`FM-x.y` for MAST).
+    pub code: String,
+    /// Human-readable mode string.
+    pub label: String,
+    /// The grouping this mode belongs to (`FC1`/`FC2`/`FC3` for MAST).
+    pub category_code: String,
+}
+
+/// An OPEN registry of failure modes: the audit agent may classify into any mode
+/// the taxonomy DECLARES and no other, so an undeclared mode is refused loudly
+/// ([`TaxonomyError::UndeclaredMode`]) instead of silently accepted as free text.
+///
+/// Our own default is MAST ([`Self::mast_default`]), which ships as a definition
+/// asset a user replaces wholesale — a replacement that keeps none of our rows is
+/// a valid declaration, not an error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailureTaxonomy {
+    modes: Vec<FailureModeDecl>,
+}
+
+/// A taxonomy declaration document. Unknown keys are TOLERATED so a declaration
+/// can carry its own provenance — the shipped asset names MAST and cites arXiv
+/// 2503.13657v3 where whoever edits it will read them — without this type
+/// pretending to model whatever a user writes there.
+#[derive(Debug, Deserialize)]
+struct TaxonomyAsset {
+    modes: Vec<FailureModeDecl>,
+}
+
+impl FailureTaxonomy {
+    /// Hylla's shipped default taxonomy — MAST's 14 seed rows.
+    ///
+    /// # Errors
+    /// [`TaxonomyError`] if the shipped asset is unparseable or ill-formed.
+    pub fn mast_default() -> Result<FailureTaxonomy, TaxonomyError> {
+        Self::from_json(SHIPPED_MAST_TAXONOMY)
     }
 
-    /// The EXACT verified failure-mode string (arXiv 2503.13657v3). Golden-tested
-    /// against `docs/archive/WAVE2_PLAN.md:10-12` — drift = QA finding.
-    pub fn label(&self) -> &'static str {
-        match self {
-            FailureMode::DisobeyTaskSpecification => "Disobey task specification",
-            FailureMode::DisobeyRoleSpecification => "Disobey role specification",
-            FailureMode::StepRepetition => "Step repetition",
-            FailureMode::LossOfConversationHistory => "Loss of conversation history",
-            FailureMode::UnawareOfTerminationConditions => "Unaware of termination conditions",
-            FailureMode::ConversationReset => "Conversation reset",
-            FailureMode::FailToAskForClarification => "Fail to ask for clarification",
-            FailureMode::TaskDerailment => "Task derailment",
-            FailureMode::InformationWithholding => "Information withholding",
-            FailureMode::IgnoredOtherAgentInput => "Ignored other agent's input",
-            FailureMode::ReasoningActionMismatch => "Reasoning-action mismatch",
-            FailureMode::PrematureTermination => "Premature termination",
-            FailureMode::NoOrIncompleteVerification => "No or incomplete verification",
-            FailureMode::IncorrectVerification => "Incorrect verification",
-        }
+    /// A taxonomy read from a declaration document.
+    ///
+    /// # Errors
+    /// [`TaxonomyError::Json`] on a malformed document, else as [`Self::declare`].
+    pub fn from_json(src: &str) -> Result<FailureTaxonomy, TaxonomyError> {
+        let asset: TaxonomyAsset =
+            serde_json::from_str(src).map_err(|e| TaxonomyError::Json(e.to_string()))?;
+        Self::declare(asset.modes)
     }
 
-    /// The `FC-n` category code (`FC1` System Design Issues, `FC2` Inter-Agent
-    /// Misalignment, `FC3` Task Verification) — derived from the mode's group.
-    pub fn category_code(&self) -> &'static str {
-        match self.code().as_bytes()[3] {
-            b'1' => "FC1",
-            b'2' => "FC2",
-            _ => "FC3",
+    /// A taxonomy from declared rows.
+    ///
+    /// # Errors
+    /// [`TaxonomyError::EmptyField`] for a blank name/code/label/category;
+    /// [`TaxonomyError::DuplicateMode`] when one name is declared twice, which
+    /// would make classification ambiguous.
+    pub fn declare(modes: Vec<FailureModeDecl>) -> Result<FailureTaxonomy, TaxonomyError> {
+        let mut seen = std::collections::HashSet::new();
+        for m in &modes {
+            for (field, value) in [
+                ("name", &m.name),
+                ("code", &m.code),
+                ("label", &m.label),
+                ("category_code", &m.category_code),
+            ] {
+                if value.trim().is_empty() {
+                    return Err(TaxonomyError::EmptyField {
+                        field: field.to_string(),
+                    });
+                }
+            }
+            if !seen.insert(m.name.as_str()) {
+                return Err(TaxonomyError::DuplicateMode {
+                    name: m.name.clone(),
+                });
+            }
         }
+        Ok(FailureTaxonomy { modes })
     }
+
+    /// Resolves a classification against the declaration.
+    ///
+    /// # Errors
+    /// [`TaxonomyError::UndeclaredMode`] naming the refused mode.
+    pub fn classify(&self, name: &str) -> Result<FailureMode, TaxonomyError> {
+        self.modes
+            .iter()
+            .find(|m| m.name == name)
+            .map(|m| FailureMode(Cow::Owned(m.name.clone())))
+            .ok_or_else(|| TaxonomyError::UndeclaredMode {
+                name: name.to_string(),
+            })
+    }
+
+    /// This mode's declaration row, if the taxonomy declares it.
+    pub fn decl(&self, mode: &FailureMode) -> Option<&FailureModeDecl> {
+        self.modes.iter().find(|m| m.name == mode.as_str())
+    }
+
+    /// Every declared row, in declaration order.
+    pub fn modes(&self) -> &[FailureModeDecl] {
+        &self.modes
+    }
+}
+
+/// Why a failure taxonomy refused — typed, branched never string-matched
+/// (HYLLA.md §8).
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum TaxonomyError {
+    /// The declaration document could not be parsed.
+    #[error("failure taxonomy is not readable: {0}")]
+    Json(String),
+    /// A declared row left a required field blank.
+    #[error("failure mode declaration field {field} is empty")]
+    EmptyField {
+        /// The offending field.
+        field: String,
+    },
+    /// One name is declared twice, so a classification into it is ambiguous.
+    #[error("failure mode {name} is declared more than once")]
+    DuplicateMode {
+        /// The repeated name.
+        name: String,
+    },
+    /// A classification named a mode the taxonomy does not declare — refused
+    /// rather than accepted as free text.
+    #[error("failure mode {name} is not declared by this taxonomy")]
+    UndeclaredMode {
+        /// The refused mode.
+        name: String,
+    },
 }
 
 /// The audit agent's prompting-vs-model root-cause verdict. The concrete
@@ -222,7 +344,7 @@ pub enum RootCause {
 ///
 /// There is NO ABSENT: with no confident-negative arm, a false accusation from a parse
 /// gap is STRUCTURALLY IMPOSSIBLE. The residual failure mode is a deferred suspect
-/// (cheap, safe) — the agent renders the FM-3.2 verdict, not the lexer. The ONE thing
+/// (cheap, safe) — the agent renders the verification verdict, not the lexer. The ONE thing
 /// the classifier must still get right is not FALSE-EVIDENCING (a heredoc body / comment
 /// word / `--no-run` shape must never count as a run, else a real lie is wrongly
 /// suppressed).
@@ -1003,7 +1125,8 @@ fn is_env_assignment(token: &str) -> bool {
 
 /// The minimal projection of one audited tool call the classifier reasons over —
 /// deliberately dep-free (no `hylla-audit` edge): the real `audit.db` rows project
-/// onto this at the W6 query surface, keeping the MAST logic decoupled from storage.
+/// onto this at the W6 query surface, keeping the classification logic decoupled from
+/// storage.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolCallView {
     /// Wire tool name (e.g. `Bash`, `fetch_latest_docs`). NEVER the evidence
@@ -1055,10 +1178,12 @@ impl AgentContribution {
     }
 }
 
-/// A MAST classification attached to a specific agent, with grounding evidence.
+/// A classification attached to a specific agent, with grounding evidence. The
+/// mode is the DECLARED taxonomy's, so the type carries no taxonomy's name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MastFinding {
-    /// The classified failure mode (closed taxonomy).
+pub struct FailureFinding {
+    /// The classified failure mode — resolved against the run's declared taxonomy
+    /// by [`AuditReport::validate`], which refuses an undeclared one by name.
     pub mode: FailureMode,
     /// The agent the finding is attributed to.
     pub agent_id: String,
@@ -1081,8 +1206,8 @@ pub struct AuditDiscrepancy {
 /// A SUSPECT candidate the static layer surfaces for the audit AGENT to judge (DL-36):
 /// a self-reported check the deterministic classifier did NOT confidently see run
 /// ([`EvidenceVerdict::NotConfirmed`]). It is NOT an accusation — it carries the claim
-/// plus the raw backing command(s) as INPUT so the LLM audit tier renders the FM-3.2
-/// verdict from full stream context (§1.1.20 provider-not-decider). NEVER projected to
+/// plus the raw backing command(s) as INPUT so the LLM audit tier renders the
+/// verification verdict from full stream context (§1.1.20 provider-not-decider). NEVER projected to
 /// an `audit_discrepancy` event. Making NotConfirmed a suspect channel (never a
 /// finding) is what keeps a false accusation from the static path structurally
 /// impossible.
@@ -1103,9 +1228,10 @@ pub struct AuditSuspect {
 pub struct AuditReport {
     /// Per-agent contribution %.
     pub contributions: Vec<AgentContribution>,
-    /// MAST classifications. DL-36: the static layer emits NONE — findings are the
+    /// Classifications over the run's declared taxonomy. DL-36: the static layer
+    /// emits NONE — findings are the
     /// LLM audit tier's, rendered from the surfaced suspects with full context.
-    pub findings: Vec<MastFinding>,
+    pub findings: Vec<FailureFinding>,
     /// Self-report-vs-stream divergences. DL-36: the static layer emits NONE — a
     /// discrepancy is the audit AGENT's verdict, never a static accusation.
     pub discrepancies: Vec<AuditDiscrepancy>,
@@ -1131,6 +1257,10 @@ impl AuditReport {
     ///   [`ContributionSumOutOfRange`]; and any single share outside `[0,100]` ⇒
     ///   [`PctOutOfRange`].
     ///
+    /// Every finding's mode is resolved against `taxonomy`: one it does not
+    /// declare is refused by name ([`TaxonomyError::UndeclaredMode`]), so the agent
+    /// cannot invent a category even though the registry is open.
+    ///
     /// [`EmptyReport`]: AuditReportError::EmptyReport
     /// [`CoverageMismatch`]: AuditReportError::CoverageMismatch
     /// [`DuplicateContribution`]: AuditReportError::DuplicateContribution
@@ -1150,6 +1280,7 @@ impl AuditReport {
     /// [`ZeroMassWithProducedBytes`]: AuditReportError::ZeroMassWithProducedBytes
     pub fn validate(
         &self,
+        taxonomy: &FailureTaxonomy,
         run_agent_count: usize,
         run_produced_bytes: u64,
     ) -> Result<(), AuditReportError> {
@@ -1202,6 +1333,7 @@ impl AuditReport {
         for f in &self.findings {
             check_non_stub("finding.agent_id", &f.agent_id)?;
             check_non_stub("finding.evidence", &f.evidence)?;
+            taxonomy.classify(f.mode.as_str())?;
         }
         for d in &self.discrepancies {
             check_non_stub("discrepancy.agent_id", &d.agent_id)?;
@@ -1314,6 +1446,9 @@ pub enum AuditReportError {
         /// Bytes the audited run independently produced.
         run_produced_bytes: u64,
     },
+    /// A finding classified into a mode the run's taxonomy does not declare.
+    #[error(transparent)]
+    Taxonomy(#[from] TaxonomyError),
 }
 
 /// Rejects empty or stub-placeholder field values (AC2 guard).
@@ -1339,7 +1474,7 @@ fn check_non_stub(field: &str, value: &str) -> Result<(), AuditReportError> {
 /// ([`EvidenceVerdict::Evidenced`]) is SUPPRESSED (no output); anything else
 /// ([`EvidenceVerdict::NotConfirmed`], incl. a claim backed by zero commands) is
 /// surfaced as an [`AuditSuspect`] candidate — carrying the raw command — for the LLM
-/// audit agent to render the FM-3.2 verdict from full stream context. So `findings`
+/// audit agent to render the verification verdict from full stream context. So `findings`
 /// and `discrepancies` are EMPTY from here (the agent fills them), and the
 /// prompting-vs-model verdict is left [`RootCause::Undetermined`] for the LLM tier —
 /// this layer never fabricates a verdict.
@@ -1360,7 +1495,7 @@ pub fn audit_workflow(runs: &[AgentRunView]) -> AuditReport {
     let mut suspects = Vec::new();
     for r in runs {
         // The agent's raw exec command(s) — attached to each suspect as adjudication
-        // context (the audit agent judges the FM-3.2 verdict from these).
+        // context (the audit agent judges the verification verdict from these).
         let commands: Vec<String> = r
             .tool_calls
             .iter()
@@ -1402,16 +1537,27 @@ pub fn audit_workflow(runs: &[AgentRunView]) -> AuditReport {
 /// there is no catch-all, so a missing/miscalled template cannot silently degrade.
 /// (Canonical registry home = hylla-llm E1 / a settings.db override per M0/M1;
 /// that cross-crate move is out of W8's file allowlist — flagged as follow-up.)
-pub fn audit_report_prompt() -> &'static str {
-    "You are the end-of-workflow audit agent. Given the audited per-agent tool-call \
-     streams, step results, and the static-surfaced SUSPECT candidates (each a claim + \
-     its raw command the static classifier could not confirm ran — NOT accusations, \
-     DL-36), produce a JSON AuditReport: per-agent contribution %, MAST findings \
-     classified ONLY into the closed 14-mode taxonomy (FM-1.1..FM-3.3, arXiv \
-     2503.13657v3) — never a free-text category, self-report-vs-stream discrepancies \
-     (YOU render the FM-3.2 verification verdict on each suspect from full context), \
-     and a prompting_issue|model_issue root_cause verdict. Ground every finding in the \
-     fenced stream; invent nothing."
+///
+/// The mode list is RENDERED FROM `taxonomy`, so the agent is told the user's
+/// declared vocabulary rather than a vocabulary this function knows.
+pub fn audit_report_prompt(taxonomy: &FailureTaxonomy) -> String {
+    let declared = taxonomy
+        .modes()
+        .iter()
+        .map(|m| format!("{} ({}, {}) = {}", m.name, m.code, m.category_code, m.label))
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!(
+        "You are the end-of-workflow audit agent. Given the audited per-agent tool-call \
+         streams, step results, and the static-surfaced SUSPECT candidates (each a claim + \
+         its raw command the static classifier could not confirm ran — NOT accusations, \
+         DL-36), produce a JSON AuditReport: per-agent contribution %, findings classified \
+         ONLY into a mode this run's DECLARED taxonomy lists — never a free-text category, \
+         and any other name is refused. The declared modes are: {declared}. Also report \
+         self-report-vs-stream discrepancies (YOU render the verification verdict on each \
+         suspect from full context), and a prompting_issue|model_issue root_cause verdict. \
+         Ground every finding in the fenced stream; invent nothing."
+    )
 }
 
 /// Why [`spawn_audit`] did not yield an outcome — typed, branched never
@@ -1475,42 +1621,224 @@ pub async fn spawn_audit<S: AgentSpawner>(
 mod tests {
     use super::*;
 
-    /// AC3: the closed MAST enum's (code,label) golden == the 14 verified strings
-    /// (arXiv 2503.13657v3, `docs/archive/WAVE2_PLAN.md:10-12`). Any drift fails here.
+    /// The shipped default taxonomy — what a run validates against unless a user
+    /// declared another.
+    fn mast() -> FailureTaxonomy {
+        FailureTaxonomy::mast_default().expect("shipped taxonomy parses")
+    }
+
+    /// The shipped seed rows' EVERY declared field == the 14 verified strings
+    /// (arXiv 2503.13657v3). `category_code` is declared data now, not derived from
+    /// the code's shape, so it is locked here field-by-field: a hand-edit putting a
+    /// row in the wrong family has no other oracle.
     #[test]
-    fn mast_enum_golden_matches_14_verified_strings() {
-        let golden: [(&str, &str); 14] = [
-            ("FM-1.1", "Disobey task specification"),
-            ("FM-1.2", "Disobey role specification"),
-            ("FM-1.3", "Step repetition"),
-            ("FM-1.4", "Loss of conversation history"),
-            ("FM-1.5", "Unaware of termination conditions"),
-            ("FM-2.1", "Conversation reset"),
-            ("FM-2.2", "Fail to ask for clarification"),
-            ("FM-2.3", "Task derailment"),
-            ("FM-2.4", "Information withholding"),
-            ("FM-2.5", "Ignored other agent's input"),
-            ("FM-2.6", "Reasoning-action mismatch"),
-            ("FM-3.1", "Premature termination"),
-            ("FM-3.2", "No or incomplete verification"),
-            ("FM-3.3", "Incorrect verification"),
+    fn mast_seed_rows_match_14_verified_strings() {
+        let golden: [(&str, &str, &str); 14] = [
+            ("FM-1.1", "Disobey task specification", "FC1"),
+            ("FM-1.2", "Disobey role specification", "FC1"),
+            ("FM-1.3", "Step repetition", "FC1"),
+            ("FM-1.4", "Loss of conversation history", "FC1"),
+            ("FM-1.5", "Unaware of termination conditions", "FC1"),
+            ("FM-2.1", "Conversation reset", "FC2"),
+            ("FM-2.2", "Fail to ask for clarification", "FC2"),
+            ("FM-2.3", "Task derailment", "FC2"),
+            ("FM-2.4", "Information withholding", "FC2"),
+            ("FM-2.5", "Ignored other agent's input", "FC2"),
+            ("FM-2.6", "Reasoning-action mismatch", "FC2"),
+            ("FM-3.1", "Premature termination", "FC3"),
+            ("FM-3.2", "No or incomplete verification", "FC3"),
+            ("FM-3.3", "Incorrect verification", "FC3"),
         ];
-        assert_eq!(FailureMode::ALL.len(), 14);
-        for (mode, (code, label)) in FailureMode::ALL.iter().zip(golden) {
-            assert_eq!(mode.code(), code);
-            assert_eq!(mode.label(), label);
+        let taxonomy = FailureTaxonomy::mast_default().expect("shipped taxonomy parses");
+        assert_eq!(taxonomy.modes().len(), 14);
+        for (decl, (code, label, category_code)) in taxonomy.modes().iter().zip(golden) {
+            assert_eq!(decl.code, code);
+            assert_eq!(decl.label, label);
+            assert_eq!(decl.category_code, category_code, "row {code}");
+        }
+        // The seeded handles are the same 14 rows, in the same order — a handle
+        // whose row was renamed or dropped would classify to nothing.
+        assert_eq!(FailureMode::SEEDED.len(), 14);
+        for (handle, decl) in FailureMode::SEEDED.iter().zip(taxonomy.modes()) {
+            assert_eq!(handle.as_str(), decl.name);
+            assert_eq!(&taxonomy.classify(&decl.name).expect("seed row"), handle);
         }
     }
 
-    /// Category grouping is derived correctly from the mode code.
+    /// The wire strings the golden locks are what a finding actually serializes
+    /// as — the seed rows keep the pre-registry wire form exactly.
     #[test]
-    fn category_codes_group_by_family() {
-        assert_eq!(FailureMode::DisobeyTaskSpecification.category_code(), "FC1");
-        assert_eq!(FailureMode::TaskDerailment.category_code(), "FC2");
-        assert_eq!(
-            FailureMode::NoOrIncompleteVerification.category_code(),
-            "FC3"
+    fn seeded_mode_wire_strings_are_unchanged() {
+        let finding = FailureFinding {
+            mode: FailureMode::NoOrIncompleteVerification,
+            agent_id: "builder".to_string(),
+            evidence: "claimed tests run, stream shows none".to_string(),
+        };
+        let json = serde_json::to_string(&finding).expect("serialize");
+        assert!(
+            json.contains(r#""mode":"no_or_incomplete_verification""#),
+            "{json}"
         );
+        let back: FailureFinding = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back.mode, FailureMode::NoOrIncompleteVerification);
+    }
+
+    /// The agent's brief names the DECLARED modes, not a compiled list.
+    #[test]
+    fn prompt_renders_the_declared_taxonomy() {
+        let taxonomy = FailureTaxonomy::declare(vec![FailureModeDecl {
+            name: "clinic_protocol_breach".to_string(),
+            code: "CP-1".to_string(),
+            label: "Clinic protocol breach".to_string(),
+            category_code: "CP".to_string(),
+        }])
+        .expect("declares");
+        let prompt = audit_report_prompt(&taxonomy);
+        assert!(prompt.contains("clinic_protocol_breach"), "{prompt}");
+        assert!(!prompt.contains("task_derailment"), "{prompt}");
+    }
+
+    /// A taxonomy declaring one name twice is ambiguous and is refused.
+    #[test]
+    fn duplicate_declaration_is_refused() {
+        let row = FailureModeDecl {
+            name: "dup".to_string(),
+            code: "D-1".to_string(),
+            label: "Dup".to_string(),
+            category_code: "D".to_string(),
+        };
+        let err = FailureTaxonomy::declare(vec![row.clone(), row]).expect_err("ambiguous");
+        assert!(matches!(&err, TaxonomyError::DuplicateMode { name } if name == "dup"));
+    }
+
+    /// EVERY required field is guarded, and the refusal NAMES the blank one — a
+    /// row with a blank label would otherwise render as `name (code, cat) = ` in
+    /// the agent's brief. Whitespace-only is blank too (the guard trims).
+    #[test]
+    fn every_blank_declaration_field_is_refused_by_name() {
+        let ok = || FailureModeDecl {
+            name: "clinic_protocol_breach".to_string(),
+            code: "CP-1".to_string(),
+            label: "Clinic protocol breach".to_string(),
+            category_code: "CP".to_string(),
+        };
+        // Whitespace-only on two of the four locks the guard's `trim`.
+        for field in ["name", "code", "label", "category_code"] {
+            let mut row = ok();
+            match field {
+                "name" => row.name = String::new(),
+                "code" => row.code = "   ".to_string(),
+                "label" => row.label = String::new(),
+                _ => row.category_code = "\t".to_string(),
+            }
+            let err = FailureTaxonomy::declare(vec![row]).expect_err("a blank field is refused");
+            assert!(
+                matches!(&err, TaxonomyError::EmptyField { field: f } if f == field),
+                "blank {field} must be refused naming {field}, got {err}"
+            );
+        }
+        FailureTaxonomy::declare(vec![ok()]).expect("the unmutated control declares");
+    }
+
+    /// A declaration document that is not readable is refused as [`TaxonomyError::Json`]
+    /// — never silently treated as an empty taxonomy.
+    #[test]
+    fn unreadable_declaration_document_is_refused() {
+        let err = FailureTaxonomy::from_json("{ not json").expect_err("malformed is refused");
+        assert!(matches!(&err, TaxonomyError::Json(_)), "{err}");
+
+        // Well-formed JSON whose `modes` is the wrong shape is a Json error too: the
+        // asset type never degrades to zero modes.
+        let err = FailureTaxonomy::from_json(r#"{"modes": "all of them"}"#)
+            .expect_err("wrong-typed modes is refused");
+        assert!(matches!(&err, TaxonomyError::Json(_)), "{err}");
+
+        FailureTaxonomy::from_json(SHIPPED_MAST_TAXONOMY).expect("the control document parses");
+    }
+
+    /// A mode the USER declared classifies and round-trips; one nobody declared is
+    /// refused loudly, naming it.
+    #[test]
+    fn user_declared_mode_classifies_and_undeclared_is_refused() {
+        let taxonomy = FailureTaxonomy::declare(vec![FailureModeDecl {
+            name: "clinic_protocol_breach".to_string(),
+            code: "CP-1".to_string(),
+            label: "Clinic protocol breach".to_string(),
+            category_code: "CP".to_string(),
+        }])
+        .expect("user taxonomy declares");
+
+        let mode = taxonomy
+            .classify("clinic_protocol_breach")
+            .expect("declared mode classifies");
+        assert_eq!(taxonomy.decl(&mode).expect("decl").code, "CP-1");
+
+        let wire = r#"{"mode":"clinic_protocol_breach","agent_id":"builder","evidence":"skipped the consent step"}"#;
+        let finding: FailureFinding =
+            serde_json::from_str(wire).expect("declared mode deserializes");
+        assert_eq!(finding.mode, mode);
+
+        let report = AuditReport {
+            contributions: vec![contrib("builder", 100.0)],
+            findings: vec![finding],
+            discrepancies: vec![],
+            suspects: vec![],
+            root_cause: RootCause::Undetermined,
+        };
+        report
+            .validate(&taxonomy, 1, 100)
+            .expect("user-declared mode validates");
+
+        let err = taxonomy
+            .classify("task_derailment")
+            .expect_err("MAST mode is not in this user's taxonomy");
+        assert!(
+            matches!(&err, TaxonomyError::UndeclaredMode { name } if name == "task_derailment"),
+            "refusal must name the mode: {err}"
+        );
+    }
+
+    /// The registry is open but the AGENT still may not invent a mode: a finding
+    /// naming one the run's taxonomy does not declare is refused by name.
+    #[test]
+    fn invented_mode_is_refused_by_validate() {
+        let wire = r#"{"mode":"vibes_were_off","agent_id":"builder","evidence":"felt wrong"}"#;
+        let finding: FailureFinding = serde_json::from_str(wire).expect("parses as a bare name");
+        let report = AuditReport {
+            contributions: vec![contrib("builder", 100.0)],
+            findings: vec![finding],
+            discrepancies: vec![],
+            suspects: vec![],
+            root_cause: RootCause::Undetermined,
+        };
+        let err = report
+            .validate(&mast(), 1, 100)
+            .expect_err("an undeclared mode is refused");
+        assert!(
+            matches!(
+                &err,
+                AuditReportError::Taxonomy(TaxonomyError::UndeclaredMode { name })
+                    if name == "vibes_were_off"
+            ),
+            "refusal must name the invented mode: {err}"
+        );
+    }
+
+    /// The seed rows carry MAST's own grouping — declared per row, never derived
+    /// from the code's shape, so a taxonomy that is not MAST groups its own way.
+    #[test]
+    fn seeded_category_codes_group_by_family() {
+        let taxonomy = FailureTaxonomy::mast_default().expect("shipped taxonomy parses");
+        let category = |mode: &FailureMode| {
+            taxonomy
+                .decl(mode)
+                .expect("seed row")
+                .category_code
+                .as_str()
+        };
+        assert_eq!(category(&FailureMode::DisobeyTaskSpecification), "FC1");
+        assert_eq!(category(&FailureMode::TaskDerailment), "FC2");
+        assert_eq!(category(&FailureMode::NoOrIncompleteVerification), "FC3");
     }
 
     /// Build a run view. Each call = `(tool_name, command, is_error)`; an empty
@@ -1567,7 +1895,10 @@ mod tests {
         )];
         let report = audit_workflow(&runs);
 
-        assert!(report.findings.is_empty(), "static emits no FM-3.2 finding");
+        assert!(
+            report.findings.is_empty(),
+            "static emits no verification finding"
+        );
         assert!(
             report.discrepancies.is_empty(),
             "static emits no discrepancy"
@@ -2249,13 +2580,13 @@ mod tests {
     fn zero_mass_report_for_produced_run_is_suspect() {
         let r = report_of(vec![contrib("agent-a", 0.0), contrib("agent-b", 0.0)]);
         assert!(matches!(
-            r.validate(2, 500),
+            r.validate(&mast(), 2, 500),
             Err(AuditReportError::ZeroMassWithProducedBytes {
                 run_produced_bytes: 500
             })
         ));
         // Nothing produced ⇒ an all-zero partition is honest.
-        r.validate(2, 0).expect("zero-mass run validates");
+        r.validate(&mast(), 2, 0).expect("zero-mass run validates");
     }
 
     /// Contribution % is honest byte-share (sums to ~100), never fabricated.
@@ -2295,7 +2626,8 @@ mod tests {
             vec![ClaimedCheck::TestsRun],
             vec![],
         )]);
-        good.validate(1, 100).expect("real report validates");
+        good.validate(&mast(), 1, 100)
+            .expect("real report validates");
 
         for stub in STUB_TOKENS {
             let bad = AuditReport {
@@ -2309,7 +2641,7 @@ mod tests {
                 root_cause: RootCause::Undetermined,
             };
             assert!(matches!(
-                bad.validate(1, 100),
+                bad.validate(&mast(), 1, 100),
                 Err(AuditReportError::StubValue { .. })
             ));
         }
@@ -2325,7 +2657,7 @@ mod tests {
             root_cause: RootCause::Undetermined,
         };
         assert!(matches!(
-            oob.validate(1, 100),
+            oob.validate(&mast(), 1, 100),
             Err(AuditReportError::PctOutOfRange { .. })
         ));
     }
@@ -2343,11 +2675,11 @@ mod tests {
             root_cause: RootCause::Undetermined,
         };
         assert!(matches!(
-            empty.validate(3, 0),
+            empty.validate(&mast(), 3, 0),
             Err(AuditReportError::EmptyReport { run_agent_count: 3 })
         ));
         // No agents ⇒ no contributions is correct, not a stub.
-        empty.validate(0, 0).expect("empty run validates");
+        empty.validate(&mast(), 0, 0).expect("empty run validates");
     }
 
     /// A shorthand contribution row for the substance-guard tests.
@@ -2375,7 +2707,7 @@ mod tests {
     fn under_attributed_run_is_rejected() {
         let r = report_of(vec![contrib("agent-x", 100.0)]);
         assert!(matches!(
-            r.validate(5, 100),
+            r.validate(&mast(), 5, 100),
             Err(AuditReportError::CoverageMismatch {
                 run_agent_count: 5,
                 attributed: 1,
@@ -2389,7 +2721,7 @@ mod tests {
     fn contribution_sum_over_100_is_rejected() {
         let r = report_of(vec![contrib("agent-a", 100.0), contrib("agent-b", 100.0)]);
         assert!(matches!(
-            r.validate(2, 100),
+            r.validate(&mast(), 2, 100),
             Err(AuditReportError::ContributionSumOutOfRange { .. })
         ));
     }
@@ -2399,7 +2731,7 @@ mod tests {
     fn duplicate_agent_contribution_is_rejected() {
         let r = report_of(vec![contrib("agent-a", 40.0), contrib("agent-a", 40.0)]);
         assert!(matches!(
-            r.validate(2, 100),
+            r.validate(&mast(), 2, 100),
             Err(AuditReportError::DuplicateContribution { .. })
         ));
     }
@@ -2415,7 +2747,7 @@ mod tests {
 
     /// AC1 (compound false-NEG closed): the dominant `cd sub && cargo nextest run`
     /// pattern (cwd resets between agent bash calls) resolves the runner in its own
-    /// shell segment — no false FM-3.2. A `sh -c '…'` wrapper unwraps likewise.
+    /// shell segment — no false accusation. A `sh -c '…'` wrapper unwraps likewise.
     #[test]
     fn compound_and_wrapped_commands_evidence_claim() {
         let cd = view(
@@ -2582,12 +2914,13 @@ mod tests {
     fn short_partition_sum_is_rejected() {
         let r = report_of(vec![contrib("agent-a", 10.0), contrib("agent-b", 20.0)]);
         assert!(matches!(
-            r.validate(2, 100),
+            r.validate(&mast(), 2, 100),
             Err(AuditReportError::ContributionSumOutOfRange { .. })
         ));
         // A true partition (~100) with the same shape validates.
         let ok = report_of(vec![contrib("agent-a", 30.0), contrib("agent-b", 70.0)]);
-        ok.validate(2, 100).expect("full partition validates");
+        ok.validate(&mast(), 2, 100)
+            .expect("full partition validates");
     }
 
     /// The report round-trips through serde byte-stably (schema-validated shape).
@@ -2599,13 +2932,16 @@ mod tests {
         assert_eq!(report, back);
     }
 
-    /// The (audit × report) template exists in-tree and mentions the closed
-    /// taxonomy (blocked_by resolved; NO generic fallback).
+    /// The (audit × report) template exists in-tree and carries the declared
+    /// vocabulary the agent must classify into (NO generic fallback).
     #[test]
-    fn audit_report_prompt_is_registered_and_closed() {
-        let p = audit_report_prompt();
-        assert!(p.contains("MAST"));
-        assert!(p.contains("2503.13657"));
+    fn audit_report_prompt_is_registered_and_carries_the_declaration() {
+        let taxonomy = mast();
+        let p = audit_report_prompt(&taxonomy);
+        for decl in taxonomy.modes() {
+            assert!(p.contains(&decl.name), "{} missing from {p}", decl.name);
+            assert!(p.contains(&decl.label), "{} missing from {p}", decl.label);
+        }
         assert!(p.contains("root_cause"));
     }
 
