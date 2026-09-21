@@ -44,6 +44,12 @@ function view(nodes: GraphNode[], edges: GraphViewEdge[]): GraphView {
     node_total: nodes.length,
     edge_total: edges.length,
     truncated: false,
+    excluded: {
+      nodes: 0,
+      nodes_by_kind: {},
+      edges_dangling_filtered: 0,
+      edges_dangling_unresolved: 0,
+    },
     concept_groups: [],
   };
 }

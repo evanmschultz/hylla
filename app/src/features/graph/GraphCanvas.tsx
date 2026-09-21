@@ -301,6 +301,11 @@ export function GraphCanvas({
 
   const select = useGraphStore((state) => state.select);
   const selection = useGraphStore((state) => state.selection);
+  // The kind filter is a REDUCTION, so `graph` holds only what survived it and
+  // can never account for what it dropped. That count exists ONLY on the wire;
+  // reading it here is what keeps the HUD from understating the corpus by six
+  // figures (§1.1.22 NO SILENT CAPS).
+  const excluded = useGraphStore((state) => state.view?.excluded ?? null);
   const input = useMemo(
     () => toCosmos(graph, fold.hidden, selection),
     [graph, fold.hidden, selection],
@@ -315,6 +320,20 @@ export function GraphCanvas({
   const legendRestCount = input.legend
     .slice(LEGEND_ROWS)
     .reduce((sum, entry) => sum + entry.count, 0);
+
+  const notDrawnNodes = excluded?.nodes ?? 0;
+  // The graph attribute is what this canvas actually failed to draw; the wire's
+  // two dangling buckets are the same edges counted server-side, and they are
+  // carried only as the CAUSE split behind the disclosure. One number on
+  // screen, one place it comes from.
+  const notDrawnEdges = graph.getAttribute("droppedEdges");
+  const notDrawnByKind = useMemo(
+    () =>
+      Object.entries(excluded?.nodes_by_kind ?? {}).sort(
+        (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+      ),
+    [excluded],
+  );
 
   /**
    * Re-places the name overlay from wherever the points currently sit.
@@ -1179,22 +1198,100 @@ export function GraphCanvas({
       </div>
       <SearchPane focusNode={focusNode} />
       {/* Bottom-left: the top-left corner belongs to the artifact picker, which
-          is `fixed z-40` and silently covered this whole stack. */}
-      <div className="pointer-events-none absolute bottom-24 left-3 z-10 flex max-w-[15rem] flex-col gap-1 text-xs">
+          is `fixed z-40` and silently covers this whole stack. The stack is
+          bottom-anchored and grows UP, so this offset is a HEADROOM BUDGET, not
+          a margin: every pixel buys a row before the TOP row vanishes behind
+          the picker, and the ingest bar below is its floor. At 1280x800 the
+          budget is spent — a new row here costs an old one. */}
+      <div className="pointer-events-none absolute bottom-16 left-3 z-10 flex max-w-[15rem] flex-col gap-1 text-xs">
+        {/* ONE box for status AND its disclosure: a second box in this column
+            costs its own border, padding and gap out of the budget above, and
+            what it pushes out of sight is `rendered` — the number `not drawn`
+            is read against. */}
         <div
           className="rounded-md border bg-background/90 px-3 py-2 text-foreground shadow-sm backdrop-blur"
-          role="status"
-          aria-label="Graph status"
           data-testid="graph-hud"
         >
-          <p data-testid="graph-rendered-count">rendered: {input.total}</p>
-          <p data-testid="graph-visible-count">visible: {input.visibleCount}</p>
-          <p data-testid="graph-folded-count">folded: {fold.foldedCount}</p>
-          <p data-testid="graph-hidden-count">hidden: {input.hiddenCount}</p>
-          <p className="truncate" data-testid="graph-selection">
-            selected: {selection ?? "none"}
-          </p>
-          {layingOut && <p data-testid="graph-layout-state">laying out…</p>}
+          {/* `role="status"` carries an implicit `aria-atomic="true"`, so the
+              WHOLE region is re-announced on any change. The disclosure sits
+              OUTSIDE it: opening one must not re-read every count. */}
+          <div role="status" aria-label="Graph status">
+            <p data-testid="graph-rendered-count">rendered: {input.total}</p>
+            <p data-testid="graph-visible-count">
+              visible: {input.visibleCount}
+            </p>
+            <p data-testid="graph-folded-count">folded: {fold.foldedCount}</p>
+            <p data-testid="graph-hidden-count">hidden: {input.hiddenCount}</p>
+            {/* NOT the `hidden` line above: that one counts nodes this view HAS
+                and folded away, and is literally true for what it measures.
+                This counts nodes the view never received at all — merging the
+                two would bury the larger number inside the smaller one's
+                label. */}
+            <p data-testid="graph-not-drawn">
+              not drawn:{" "}
+              <span data-testid="graph-not-drawn-nodes">
+                {notDrawnNodes} nodes
+              </span>
+              {" · "}
+              <span data-testid="graph-not-drawn-edges">
+                {notDrawnEdges} edges
+              </span>
+            </p>
+            <p className="truncate" data-testid="graph-selection">
+              selected: {selection ?? "none"}
+            </p>
+            {layingOut && <p data-testid="graph-layout-state">laying out…</p>}
+          </div>
+          {notDrawnByKind.length > 0 && (
+            <details
+              className="pointer-events-auto relative mt-1"
+              data-testid="graph-not-drawn-detail"
+            >
+              <summary className="cursor-pointer rounded-sm text-muted-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+                Why not drawn?
+              </summary>
+              {/* md+ opens SIDEWAYS into empty canvas so the box does not grow:
+                  growing would push `rendered` — the number this panel exists
+                  to explain — behind the picker, hiding the fact at the moment
+                  someone asks about it. Below md the picker is a toggle, not a
+                  panel, so there is headroom and the body stays in flow. */}
+              <div className="md:absolute md:bottom-0 md:left-full md:ml-2 md:w-56 md:rounded-md md:border md:bg-background/95 md:px-3 md:py-2 md:shadow-sm md:backdrop-blur">
+                <p>Kinds left out:</p>
+                <ul className="flex max-h-32 flex-col overflow-y-auto">
+                  {notDrawnByKind.map(([kind, count]) => (
+                    <li key={kind} className="flex items-center gap-1.5">
+                      <span className="truncate">{shortKind(kind)}</span>
+                      <span className="ml-auto text-muted-foreground">
+                        {count}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                {excluded !== null && (
+                  <>
+                    <p className="mt-1">Edges, by reason:</p>
+                    <p className="flex items-center gap-1.5">
+                      <span className="truncate">an end was filtered out</span>
+                      <span className="ml-auto text-muted-foreground">
+                        {excluded.edges_dangling_filtered}
+                      </span>
+                    </p>
+                    <p className="flex items-center gap-1.5">
+                      <span className="truncate">an end was never read</span>
+                      <span className="ml-auto text-muted-foreground">
+                        {excluded.edges_dangling_unresolved}
+                      </span>
+                    </p>
+                  </>
+                )}
+                {/* The backend counts open windows only, so "in the corpus"
+                    here would promise a history neither number covers. */}
+                <p className="mt-1 text-muted-foreground">
+                  Current nodes only.
+                </p>
+              </div>
+            </details>
+          )}
         </div>
         <div
           className="rounded-md border bg-background/90 px-3 py-2 text-foreground shadow-sm backdrop-blur"

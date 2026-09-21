@@ -66,7 +66,19 @@ const GROWTH_ARTIFACT = { artifact_id: "graph-data-e2e-growth", branch: "main" }
  * ingest root, and why this tree is smaller than the seeded fixture. */
 const growthRepo = makeStandaloneRepo("graph-data-growth");
 
-test.afterAll(() => growthRepo.remove());
+/** Spec-owned artifact for the not-drawn arithmetic. A literal owned by this
+ * file alone, and DISTINCT from {@link GROWTH_ARTIFACT}: the growth test
+ * re-ingests that one mid-run, which would move these counts under the poll.
+ * Smaller than the seeded fixture, so it never wins the largest-artifact pick
+ * and never becomes another spec's default scope. */
+const EXCLUSION_ARTIFACT = { artifact_id: "graph-data-e2e-exclusions", branch: "main" };
+
+const exclusionRepo = makeStandaloneRepo("graph-data-exclusions");
+
+test.afterAll(() => {
+  growthRepo.remove();
+  exclusionRepo.remove();
+});
 
 test.describe("graph data wiring (live devserver)", () => {
   // Drain in-flight fault-injection routes (abort/heal) before context teardown:
@@ -121,6 +133,103 @@ test.describe("graph data wiring (live devserver)", () => {
     // No error surface on the happy path, console clean.
     await expect(page.locator('[role="alert"], [data-tone="error"]')).toHaveCount(0);
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+  });
+
+  test("HUD accounts for every raw node: rendered + not drawn === graph_stats", async ({
+    page,
+    request,
+  }, testInfo) => {
+    // Pure arithmetic over two numbers on screen and one off the wire — nothing
+    // about it is viewport-dependent, so it runs once.
+    test.skip(
+      testInfo.project.name !== "mobile-375x667",
+      "count arithmetic is viewport-agnostic — runs once",
+    );
+    // Ingest is language-server-first, so the seed is the slow part here.
+    test.setTimeout(180_000);
+
+    // PROVISION ITS OWN, and PIN to it. The default pick is the largest
+    // artifact, which on a dogfood machine is a corpus whose `graph_view` is
+    // measured at 12.3s to first byte — past the client's `HTTP_TIMEOUT_MS`, so
+    // the page never renders and this test would fail on someone else's defect.
+    const ingest = await request.post(`http://${BACKEND}/ingest`, {
+      data: {
+        repo: exclusionRepo.path,
+        artifact: EXCLUSION_ARTIFACT,
+        // `Date.now() % 100_000` REPEATS every 100s and a re-mapped snapshot is
+        // rejected; the second term keeps the version unique across a re-run.
+        version: `0.1.${(Date.now() % 100_000) + (process.pid % 1000)}`,
+      },
+    });
+    expect(ingest.ok(), `ingest failed: ${ingest.status()} ${await ingest.text()}`).toBe(
+      true,
+    );
+
+    const scopeQuery = `artifact_id=${EXCLUSION_ARTIFACT.artifact_id}&branch=${EXCLUSION_ARTIFACT.branch}`;
+    await page.goto(`${GRAPH_URL}?${scopeQuery}`);
+    const summary = page.getByTestId("graph-data-summary");
+    await expect(summary).toBeVisible({ timeout: 30_000 });
+    await expect(summary).toContainText(SETTLED_SUMMARY, { timeout: 30_000 });
+    await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 30_000 });
+
+    /** `raw − rendered − notDrawn`; 0 = the HUD accounts for every raw node. */
+    async function residual(): Promise<number> {
+      // Re-read the raw count INSIDE the poll: the corpus is shared and mutable,
+      // so a sibling spec's ingest between two separate reads would present as a
+      // HUD defect. Re-reading together lets the pair settle.
+      const stats = (await (
+        await request.get(`http://${BACKEND}/graph_stats?${scopeQuery}`)
+      ).json()) as { node_count: number };
+      const rendered = Number(
+        /rendered:\s*(\d+)/.exec(
+          (await page.getByTestId("graph-rendered-count").textContent()) ?? "",
+        )?.[1] ?? "NaN",
+      );
+      const notDrawn = Number(
+        /(\d+)\s*nodes/.exec(
+          (await page.getByTestId("graph-not-drawn-nodes").textContent()) ?? "",
+        )?.[1] ?? "NaN",
+      );
+      return stats.node_count - rendered - notDrawn;
+    }
+
+    // POSITIVE CONTROL on the instrument, before trusting a zero from it.
+    // (a) both numbers were really parsed out of the DOM — a missing element
+    //     yields NaN, and NaN would sail past a `.not.toBe(0)`-shaped check;
+    // (b) the subtraction DISCRIMINATES: a HUD under-reporting not-drawn by a
+    //     single node must not still land on zero.
+    const rawNodes = (
+      (await (await request.get(`http://${BACKEND}/graph_stats?${scopeQuery}`)).json()) as {
+        node_count: number;
+      }
+    ).node_count;
+    const rendered = Number(
+      /rendered:\s*(\d+)/.exec(
+        (await page.getByTestId("graph-rendered-count").textContent()) ?? "",
+      )?.[1] ?? "NaN",
+    );
+    const notDrawn = Number(
+      /(\d+)\s*nodes/.exec(
+        (await page.getByTestId("graph-not-drawn-nodes").textContent()) ?? "",
+      )?.[1] ?? "NaN",
+    );
+    expect(Number.isFinite(rendered) && Number.isFinite(notDrawn)).toBe(true);
+    expect(rendered).toBeGreaterThan(0);
+    // A real ingest emits bookkeeping kinds the decl-level filter drops, so a
+    // zero here would mean the HUD is reading nothing and the arithmetic below
+    // would close trivially.
+    expect(notDrawn).toBeGreaterThan(0);
+    expect(rawNodes - rendered - (notDrawn + 1)).not.toBe(0);
+
+    await expect
+      .poll(residual, { timeout: 20_000, intervals: [500, 1000, 2000, 2000] })
+      .toBe(0);
+
+    // The edge line is the other half of the same rule: a number on screen, not
+    // an sr-only paragraph nobody can see.
+    await expect(page.getByTestId("graph-not-drawn-edges")).toContainText(
+      /\d+\s*edges/,
+    );
   });
 
   test("refetches within ~2 poll ticks after an out-of-process ingest", async ({
