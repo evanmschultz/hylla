@@ -1,5 +1,6 @@
 import { resolveFontFamily } from "@/lib/fonts";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { terminalBaseFontSize } from "@/modules/settings/store";
 import { buildTerminalTheme } from "@/styles/terminalTheme";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { FitAddon } from "@xterm/addon-fit";
@@ -181,7 +182,10 @@ function termOptions() {
     fontFamily: resolveFontFamily(prefs.terminalFontFamily),
     fontWeight: prefs.terminalFontWeight as FontWeight,
     letterSpacing: prefs.terminalLetterSpacing,
-    fontSize: Math.max(4, Math.round(prefs.terminalFontSize * prefs.zoomLevel)),
+    fontSize: Math.max(
+      4,
+      Math.round(terminalBaseFontSize(prefs) * prefs.zoomLevel),
+    ),
     theme: buildTerminalTheme(),
     cursorBlink: false,
     cursorStyle: "bar" as const,

@@ -71,52 +71,51 @@ export function PairScreen({
     }
   }
 
+  // A grey button that never says why is a dead end; each one names its one
+  // missing thing, and the name is what a screen reader reads out too.
+  const scanWait = busy ? "Pairing…" : name ? null : "Name this phone first";
+  const pairWait = busy
+    ? "Pairing…"
+    : !trimmed
+      ? "Paste the pairing link first"
+      : !name
+        ? "Name this phone first"
+        : null;
+
   return (
-    <main className="flex flex-1 flex-col justify-center gap-6 overflow-y-auto p-6">
-      <header className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold">Pair with Hylla</h1>
-        <p className="text-sm text-muted-foreground">
-          Use this phone to watch and type into the terminals open in Hylla on
-          your desktop.
-        </p>
-      </header>
-      <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm text-muted-foreground">
-        <li>On the desktop, open Hylla Settings → Pairing and show the QR code.</li>
-        {/* The link is an http URL: the Camera app would open it in Safari and keep the secret in history. */}
-        <li>Tap Scan QR code here. Scan from inside Hylla, not the Camera app.</li>
-        <li>No camera? Copy the pairing link instead and paste it below.</li>
-      </ol>
-      {/* Above both paths: scanning pairs at once, so the name must be settled first. */}
-      <div className="flex flex-col gap-3">
-        <label htmlFor="device-name" className="text-sm font-medium">
-          Device name
-        </label>
-        <Input
-          id="device-name"
-          value={label}
-          onChange={(e) => setLabel(e.target.value)}
-          autoComplete="off"
-          enterKeyHint="done"
-        />
+    <main className="flex flex-1 flex-col gap-5 overflow-y-auto p-5 pt-8">
+      <h1 className="text-2xl font-semibold">Pair with Hylla</h1>
+      <p className="text-base">Run your desktop terminals from this phone.</p>
+
+      <div className="flex flex-col gap-2">
+        <Button
+          type="button"
+          size="lg"
+          onClick={() => void scanAndPair()}
+          disabled={scanWait !== null}
+          aria-describedby={scanWait ? "scan-wait" : undefined}
+        >
+          Scan QR code
+        </Button>
+        {scanWait ? (
+          <p id="scan-wait" className="text-sm text-muted-foreground">
+            {scanWait}
+          </p>
+        ) : null}
       </div>
-      <Button
-        type="button"
-        onClick={() => void scanAndPair()}
-        disabled={!name || busy}
-      >
-        Scan QR code
-      </Button>
+
       {scanError ? (
         <Alert variant="destructive" data-tone="error">
           <AlertTitle>Scan failed</AlertTitle>
           <AlertDescription>
-            {scanError}. Paste the pairing link below instead.
+            {scanError}. Paste the link instead.
           </AlertDescription>
         </Alert>
       ) : null}
-      <form className="flex flex-col gap-3" onSubmit={submit}>
-        <label htmlFor="pairing-link" className="text-sm font-medium">
-          Pairing link
+
+      <form className="flex flex-col gap-2" onSubmit={submit}>
+        <label htmlFor="pairing-link" className="text-base font-medium">
+          Or paste the pairing link
         </label>
         <Input
           id="pairing-link"
@@ -128,27 +127,59 @@ export function PairScreen({
           spellCheck={false}
           inputMode="url"
           enterKeyHint="go"
-          placeholder="http://…/#v=2&k=…&p=…"
+          placeholder="Paste the link from your desktop"
           // The link carries a one-time secret: masked so a shoulder or a screenshot does not carry it.
           className={trimmed ? "[-webkit-text-security:disc]" : undefined}
         />
-        <p className="text-xs text-muted-foreground">
-          Pairing link from the desktop (hidden once pasted)
-        </p>
         <Button
           type="submit"
+          size="lg"
           variant="outline"
-          disabled={!trimmed || !name || busy}
+          disabled={pairWait !== null}
+          aria-describedby={pairWait ? "pair-wait" : undefined}
         >
           Pair
         </Button>
+        {pairWait ? (
+          <p id="pair-wait" className="text-sm text-muted-foreground">
+            {pairWait}
+          </p>
+        ) : null}
       </form>
+
       {error ? (
         <Alert variant="destructive" data-tone="error">
           <AlertTitle>Pairing failed</AlertTitle>
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
+
+      {/* Prefilled, so it is a thing to change rather than a thing to do. */}
+      <div className="flex flex-col gap-2">
+        <label htmlFor="device-name" className="text-base font-medium">
+          This phone's name
+        </label>
+        <Input
+          id="device-name"
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+          autoComplete="off"
+          enterKeyHint="done"
+        />
+      </div>
+
+      <details className="text-sm text-muted-foreground">
+        <summary className="cursor-pointer py-2 text-base text-foreground">
+          Where is the QR code?
+        </summary>
+        <ul className="flex flex-col gap-2 pt-1">
+          <li>On the desktop: Hylla Settings, then Pairing.</li>
+          {/* The link is an http URL: the Camera app would open it in Safari and keep the secret in history. */}
+          <li>Scan it here, not with the Camera app.</li>
+          <li>No camera? Copy the link and paste it above.</li>
+          <li>The link is hidden once pasted.</li>
+        </ul>
+      </details>
     </main>
   );
 }

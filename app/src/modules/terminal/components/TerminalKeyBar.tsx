@@ -5,12 +5,6 @@ import {
   type ViewportBox,
   viewportBox,
 } from "@/mobile/viewport";
-import { usePreferencesStore } from "@/modules/settings/preferences";
-import {
-  setTerminalFontSize,
-  TERMINAL_FONT_SIZE_MAX,
-  TERMINAL_FONT_SIZE_MIN,
-} from "@/modules/settings/store";
 import type { Tab } from "@/modules/tabs";
 import {
   type RefObject,
@@ -34,6 +28,7 @@ import {
   tapModifier,
   wordAt,
 } from "../lib/keyBar";
+import { clampZoom, MAGNIFY_MIN, trackPinch } from "../lib/pinchGesture";
 import { focusSlot, getSlotForLeaf } from "../lib/rendererPool";
 import {
   readTerminalClipboard,
@@ -411,16 +406,15 @@ export function TerminalKeyBar({ leafId }: Props) {
   return <div className={cn("shrink-0", floating && ROW_HEIGHT)}>{bar}</div>;
 }
 
-function distance(t: TouchList): number {
-  const a = t[0];
-  const b = t[1];
-  return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-}
-
 /**
  * xterm 6.0.0 owns no touch gesture (pinch, long-press select), so the phone
- * gets them here: pinch sets the saved font size, a long-press selects the
- * word under the finger and offers Copy.
+ * gets them here: pinch magnifies the pixels for as long as the fingers are
+ * down, a long-press selects the word under the finger and offers Copy.
+ *
+ * The magnifier is deliberately not a font change: the font is what the grid
+ * is measured from, so writing it would refit, resize the pty, and reflow the
+ * desktop's own terminal — a gesture must not reach that far, and it must not
+ * reach the saved size either, which the phone sets in Settings.
  */
 function useTerminalGestures(
   surface: RefObject<HTMLElement | null> | undefined,
@@ -430,7 +424,28 @@ function useTerminalGestures(
   useEffect(() => {
     const el = surface?.current;
     if (!el) return;
-    let pinch: { d0: number; f0: number; size: number } | null = null;
+    // A transformed element is not clipped by its own overflow, so the scaled
+    // surface would paint over the key bar and the chrome around it. The clip
+    // that bounds it has to sit on the parent, and only while the fingers are
+    // down: a standing clip would cut anything a pane wants to overhang with.
+    const clip = el.parentElement;
+    const unpinch = trackPinch(el, {
+      onStart: (at) => {
+        el.style.transformOrigin = `${at.x}px ${at.y}px`;
+        if (clip) clip.style.overflow = "hidden";
+      },
+      onScale: (s) => {
+        el.style.transform = `scale(${clampZoom(s, MAGNIFY_MIN)})`;
+      },
+      onRelease: () => {
+        el.style.transform = "";
+        el.style.transformOrigin = "";
+        if (clip) clip.style.overflow = "";
+      },
+      // A mirrored pane sizes itself to the desktop's grid and owns its pinch.
+      ignore: (t) =>
+        t instanceof Element && t.closest("[data-mirror-scroll]") !== null,
+    });
     let press: {
       x: number;
       y: number;
@@ -462,11 +477,6 @@ function useTerminalGestures(
     const onStart = (e: TouchEvent) => {
       setAt(null);
       cancelPress();
-      if (e.touches.length === 2) {
-        const f0 = usePreferencesStore.getState().terminalFontSize;
-        pinch = { d0: distance(e.touches), f0, size: f0 };
-        return;
-      }
       if (e.touches.length !== 1) return;
       const { clientX: x, clientY: y } = e.touches[0];
       press = {
@@ -479,25 +489,6 @@ function useTerminalGestures(
       };
     };
     const onMove = (e: TouchEvent) => {
-      if (pinch && e.touches.length === 2) {
-        e.preventDefault();
-        const d = distance(e.touches);
-        if (pinch.d0 <= 0) return;
-        const size = Math.min(
-          TERMINAL_FONT_SIZE_MAX,
-          Math.max(
-            TERMINAL_FONT_SIZE_MIN,
-            Math.round((pinch.f0 * d) / pinch.d0),
-          ),
-        );
-        if (size !== pinch.size) {
-          pinch.size = size;
-          // Live: the phone's pref-change events ride the desktop link, so
-          // the local store is set directly and persisted when the pinch ends.
-          usePreferencesStore.setState({ terminalFontSize: size });
-        }
-        return;
-      }
       if (press) {
         const t = e.touches[0];
         if (
@@ -508,10 +499,6 @@ function useTerminalGestures(
     };
     const onEnd = (e: TouchEvent) => {
       cancelPress();
-      if (pinch && e.touches.length < 2) {
-        if (pinch.size !== pinch.f0) void setTerminalFontSize(pinch.size);
-        pinch = null;
-      }
       // The tap that ends a long-press would otherwise raise the keyboard.
       if (pressed) {
         pressed = false;
@@ -525,6 +512,12 @@ function useTerminalGestures(
     el.addEventListener("touchcancel", onEnd, opts);
     return () => {
       cancelPress();
+      unpinch();
+      // Unbinding mid-pinch reports no release, and a left-behind scale or
+      // clip would outlive the gesture on a surface that is still on screen.
+      el.style.transform = "";
+      el.style.transformOrigin = "";
+      if (clip) clip.style.overflow = "";
       el.removeEventListener("touchstart", onStart, opts);
       el.removeEventListener("touchmove", onMove, opts);
       el.removeEventListener("touchend", onEnd, opts);
@@ -580,7 +573,8 @@ function PhoneTerminalControls({
 
 /**
  * Mounts the key bar and touch gestures for the focused pane of the active
- * terminal tab, and only on a compact (phone-width) layout.
+ * terminal tab. `compact` is the phone BUILD (useCompactLayout), never a
+ * width, so a narrow desktop window gets neither the bar nor the gestures.
  */
 export function ActiveTerminalKeyBar({
   tabs,

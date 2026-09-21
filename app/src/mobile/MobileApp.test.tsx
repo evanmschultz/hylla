@@ -109,7 +109,7 @@ async function pairWith(value: string, label?: string): Promise<void> {
   const input = await screen.findByRole("textbox", { name: /pairing link/i });
   fireEvent.change(input, { target: { value } });
   if (label !== undefined) {
-    fireEvent.change(screen.getByRole("textbox", { name: /device name/i }), {
+    fireEvent.change(screen.getByRole("textbox", { name: /phone.s name/i }), {
       target: { value: label },
     });
   }
@@ -238,7 +238,7 @@ describe("mobile entry", () => {
 
     render(<MobileApp />);
     fireEvent.change(
-      await screen.findByRole("textbox", { name: /device name/i }),
+      await screen.findByRole("textbox", { name: /phone.s name/i }),
       { target: { value: "Evan's iPhone" } },
     );
     fireEvent.click(screen.getByRole("button", { name: /scan qr code/i }));
@@ -269,9 +269,7 @@ describe("mobile entry", () => {
         await screen.findByRole("button", { name: /scan qr code/i }),
       );
 
-      expect((await screen.findByRole("alert")).textContent).toContain(
-        refusal,
-      );
+      expect((await screen.findByRole("alert")).textContent).toContain(refusal);
       expect(refused.pairs).toEqual([]);
       const paste = screen.getByRole("textbox", { name: /pairing link/i });
       expect((paste as HTMLInputElement).disabled).toBe(false);
@@ -694,9 +692,7 @@ describe("phone boot", () => {
     };
     fireEvent.click(screen.getByRole("button", { name: /^unlock$/i }));
     await waitFor(() =>
-      expect(screen.getByRole("alert").textContent).toContain(
-        "not recognised",
-      ),
+      expect(screen.getByRole("alert").textContent).toContain("not recognised"),
     );
     expect(unlocks()).toBe(2);
     expect(desktop.link.opened).toEqual([]);
@@ -744,7 +740,8 @@ describe("phone boot", () => {
 
   it("names the link's state on the indicator, with the fingerprint one tap in", async () => {
     const socket = await bootPaired();
-    const link = () => screen.getByLabelText("Encrypted link").textContent ?? "";
+    const link = () =>
+      screen.getByLabelText("Encrypted link").textContent ?? "";
     expect(link()).toContain(`Connected to ${PINNED.host}`);
 
     fireEvent.click(screen.getByRole("button", { name: /^connected to/i }));
