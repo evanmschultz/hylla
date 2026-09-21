@@ -350,6 +350,48 @@ mod tests {
         );
     }
 
+    /// THE DECAY-ORIGIN ORACLE. A pinned read measures activation recency from
+    /// the PIN, never from live HEAD. The node is served at snapshot 1 and HEAD
+    /// is then carried to 100 by an unrelated write, so the two origins are 99
+    /// bands apart and the same row cannot score the same under both: pinned at
+    /// 1 its usage is distance-0 fresh, while at HEAD it has decayed. Resolve
+    /// `now` from HEAD unconditionally and the two scores collapse to equal.
+    #[tokio::test]
+    async fn a_pinned_read_decays_from_the_pin_not_from_live_head() {
+        let storage = store().await;
+        let pin = Snapshot::committed(1).expect("committed 1");
+        let head = Snapshot::committed(100).expect("committed 100");
+        let served = node("served", "decaytok served", pin);
+        let served_id = served.core.id.clone();
+        write(&storage, vec![served]).await;
+        // Carries graph_head to 100 without matching the query, so the two reads
+        // see the identical hit set and differ only in decay origin.
+        write(&storage, vec![node("later", "unrelated filler", head)]).await;
+        storage
+            .record_activation(std::slice::from_ref(&served_id), pin)
+            .await
+            .expect("record_activation");
+
+        let mut pinned_args = args("decaytok");
+        pinned_args.snapshot = Some(pin.value());
+        let pinned = execute(&storage, &weights(), pinned_args)
+            .await
+            .expect("pinned");
+        let head_read = execute(&storage, &weights(), args("decaytok"))
+            .await
+            .expect("head");
+
+        assert_eq!(pinned.hits.len(), 1, "control: the pinned read found it");
+        assert_eq!(head_read.hits.len(), 1, "control: so did the HEAD read");
+        assert_eq!(pinned.hits[0].id, head_read.hits[0].id, "same row, twice");
+        assert!(
+            pinned.hits[0].score > head_read.hits[0].score,
+            "a pin must decay from the pin: pinned {:?} vs head {:?}",
+            pinned.hits[0],
+            head_read.hits[0]
+        );
+    }
+
     /// THE TRUNCATION ORACLE. The adapter pages at 20, so 25 matching nodes
     /// prove BOTH rules at once: the limit-less read DRAINS past one page and
     /// reports no truncation, and an explicit `--limit` cuts and REPORTS it —
