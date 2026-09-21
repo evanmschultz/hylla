@@ -337,16 +337,10 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                 ],
             ),
             // The sweep deletes scratch without asking, so its guards need a test nothing skips.
-            cmd(
-                root,
-                "python3",
-                &["-B", ".claude/skills/cascade/reap_test.py"],
-            ),
-            cmd(
-                root,
-                "python3",
-                &["-B", ".claude/skills/cascade/worktrees_test.py"],
-            ),
+            cmd(root, "python3", &["-B", ".claude/tools/reap_test.py"]),
+            cmd(root, "python3", &["-B", ".claude/tools/worktrees_test.py"]),
+            // land.py commits and merges; its refusals are what stop a bad merge.
+            cmd(root, "python3", &["-B", ".claude/tools/land_test.py"]),
         ],
         // Binaries run from node_modules/.bin, never through a pnpm script: the script
         // indirection has masked an exit status. Absolute, because a relative program path is
@@ -1100,7 +1094,7 @@ mod tests {
         let unaffected = [
             "docs/HANDOFF.md",
             "docs/evidence/run.json",
-            ".claude/skills/cascade/node.py",
+            ".claude/tools/reap.py",
             "graphify-out/graph.json",
             "HYLLA.md",
             ".github/workflows/coverage.yml",

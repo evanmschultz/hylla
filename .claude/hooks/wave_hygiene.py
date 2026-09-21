@@ -17,6 +17,12 @@ import time
 from pathlib import Path
 
 REPO = Path("/Users/evanschultz/Developer/hylla/hylla/main")
+# Resolved from THIS file, not from REPO: a hook running inside a lane must read the lane's own
+# tools, or it imports a copy that does not yet carry the change under test.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+# ONE source of truth for lane naming — see the note in land.py.
+from worktrees import BRANCH_PREFIX, PREFIX  # noqa: E402
+
 LANES = REPO.parent / "lanes"
 BUILD_ROOT = Path("/Volumes/HyllaBuild")
 JUNK_SUFFIX = (".png", ".jpeg", ".jpg", ".gif", ".webp")
@@ -42,7 +48,7 @@ def lanes_with_uncommitted() -> list[str]:
     out = []
     if not LANES.is_dir():
         return out
-    for lane in sorted(LANES.glob("cas-wt-*")):
+    for lane in sorted(LANES.glob(f"{PREFIX}*")):
         if not (lane / ".git").exists():
             continue
         if _touched_within(lane, IDLE_SECONDS):
@@ -67,11 +73,11 @@ def spent_lanes_still_present() -> list[str]:
     merged = {
         line.strip().lstrip("+ ").strip()
         for line in git("branch", "--merged", "main").splitlines()
-        if "cas/" in line
+        if BRANCH_PREFIX in line
     }
     out = []
     for branch in sorted(merged):
-        lane = LANES / f"cas-wt-{branch.removeprefix('cas/')}"
+        lane = LANES / f"{PREFIX}{branch.removeprefix(BRANCH_PREFIX)}"
         if not lane.is_dir():
             continue
         behind = git("rev-list", "--count", f"{branch}..main")
@@ -97,7 +103,11 @@ def _touched_within(lane: Path, seconds: float) -> bool:
     worktree alone, and three were reported stranded while their reviews ran.
     """
     newest = 0.0
-    candidates = [lane, lane / ".git", BUILD_ROOT / f"hylla-gate-lane-{lane.name.removeprefix('cas-wt-')}"]
+    candidates = [
+        lane,
+        lane / ".git",
+        BUILD_ROOT / f"hylla-gate-lane-{lane.name.removeprefix(PREFIX)}",
+    ]
     try:
         candidates.extend(c for c in lane.iterdir() if c.name != ".git")
     except OSError:
