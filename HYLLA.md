@@ -495,9 +495,17 @@ cargo xtask ci      # merge gate, in the order xtask/src/main.rs:74-102 runs the
                     #   Coverage floor is NOT hard — degrades to a REPORTED SKIP when
                     #   cargo-llvm-cov is absent, xtask/src/main.rs:157-164. Nightly
                     #   .github/workflows/coverage.yml IS blocking where it runs.
+# EVERY cargo command needs CARGO_TARGET_DIR under the declared scratch root. A build into
+# `<workspace>/target` or a session scratchpad is REFUSED by `.claude/hooks/cargo_target_guard.py`,
+# and the refusal names the declared root. WHY: 65 GiB of cargo target dirs accumulated in Claude
+# session scratch — outside every sweep's reach, because the reaper only governs the declared root.
+export CARGO_TARGET_DIR="$(python3 -B .claude/tools/reap.py root)/hylla-gate-lane-<lane>"
 cargo check --locked -q          # quick sanity
 cargo nextest run -p <crate>     # focused tests
 ```
+`cargo fmt`, `cargo --version` and `cargo locate-project` need no target dir — they write no
+artefacts, and the guard lets them through. Machine-specific paths live in `.hylla/MACHINE.md`
+(untracked), never here.
 
 **Dependency policy:** latest STABLE of every dep **that is >72h old** = default (younger =
 supply-chain/fresh-regression window → take previous stable, note pending bump).
@@ -594,7 +602,7 @@ superseded; `xtask/src/doc_foundation.rs`), `size`, `env-guard`, `test-doubles-g
 set -o pipefail
 export PATH="/Users/evanschultz/.cargo/bin:$PATH"
 # The declared, initialised scratch root (DL-350 item 1); refuses loudly when undeclared.
-GATE_ROOT="$(python3 -B .claude/skills/cascade/reap.py root)" || exit 1
+GATE_ROOT="$(python3 -B .claude/tools/reap.py root)" || exit 1
 export GATE_TARGET="$GATE_ROOT/hylla-gate"   # STANDING + REUSED. Never mktemp -d — DL-167.
 # CARGO_INCREMENTAL=0: a gate dir runs full-workspace suites where almost nothing is reused, so
 # incremental is pure cache cost here. Worth ~22 GB; see §11.
