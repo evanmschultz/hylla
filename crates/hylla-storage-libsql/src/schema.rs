@@ -332,14 +332,20 @@ const INGEST_CHECKPOINT_PUBLICATION_COLUMNS: &[(&str, &str)] = &[
 /// The `edges` columns placing a piece inside its container.
 const EDGE_SPAN_COLUMNS: &[&str] = &["span_ordinal", "span_start", "span_end"];
 
-/// Creates the index over the promoted `enrichment_status` column. Run
-/// AFTER [`LibsqlStorage::ensure_enrichment_columns`] — a database created
-/// before those columns existed only grows them via `ALTER TABLE`, so the
-/// index (which names `enrichment_status`) cannot be part of the base
-/// `SCHEMA_SQL` batch or it would reference a not-yet-added column on upgrade.
+/// Creates the indexes over the promoted `enrichment_status` and `review_due`
+/// columns. Run AFTER [`LibsqlStorage::ensure_enrichment_columns`] — a database
+/// created before those columns existed only grows them via `ALTER TABLE`, so
+/// an index naming them cannot be part of the base `SCHEMA_SQL` batch or it
+/// would reference a not-yet-added column on upgrade.
+///
+/// `review_due` earns an index because the refutation bubble writes it and the
+/// ready feed filters on it (INV-029: a field Hylla filters on is an indexed
+/// column).
 const ENRICHMENT_INDEX_SQL: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_nodes_enrichment_status
     ON nodes (scope_kind, artifact_id, branch, enrichment_status);
+CREATE INDEX IF NOT EXISTS idx_nodes_review_due
+    ON nodes (scope_kind, artifact_id, branch, review_due);
 "#;
 
 impl LibsqlStorage {
