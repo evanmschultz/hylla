@@ -168,10 +168,11 @@ on the desktop). Model policy: HYLLA §5 only.
 
 - **The ingest chain owed is exactly the owning units in `crates/hylla-foundation/KNOWN_RED.txt`,
   and that file is the authority — read it, not a chain drawn here.** At `0bd3ee1a` those units are
-  U6, U18b, U4g, U14g, U8p, U9 and U9c. U9b's upstream half (bage `implementation`, type hierarchy)
+  U6, U18b, U4g, U14g, U9 and U9c. U9b's upstream half (bage `implementation`, type hierarchy)
   ships in bage `v0.9.1`.
-- **U8p is a SERVER gap, not a Hylla one:** go, javascript, rust and typescript build `calls` edges;
-  `pyright-langserver` returns none, so python has no `calls` edge and its caller/callee share level 0.
+- **U8p IS CLOSED.** `lsp::calls_edge_cross_file_python` and `levels::caller_level_exceeds_callee_level`
+  both PASS; their lines are struck from `KNOWN_RED.txt`. The ratchet caught it — it fails in BOTH
+  directions, so a listed test that passes is as red as an unlisted one that fails.
 - **U14g never reaches its behaviour:** the GDD trust check canonicalizes the root-relative path
   against the wrong directory, so the edit of `area_sum` is refused before stale-marking runs.
   **U4g** is a different failure — the edit result path and every node id/locator after the edit carry
@@ -182,11 +183,31 @@ on the desktop). Model policy: HYLLA §5 only.
 - **B4** (speed/size at matched recall).
 - **TOPOLOGICAL community detection** (HYLLA §7 parity gate) — no owner.
 - **A history cleanup is owed before any public release.**
+- **THE ALLOWLIST FLOOR IS UNBUILT, AND A DENYLIST CANNOT REPLACE IT.** Claude's BUILTIN tool set
+  changes between CLI versions, so any list we ship is correct only against the version we checked —
+  a new read-capable builtin is reachable BY DEFAULT the day it ships. This is HYLLA §1's own
+  "deny-by-name is NOT a capability boundary" surfacing in the shipped adapter. The floor is
+  `--permission-mode dontAsk` plus explicit `--allowed-tools`; `crates/hylla-harness/src/adapters/claude.rs`
+  emits NEITHER. DL-156 wants it, `docs/MVP_EXECUTION_PLAN.md` names WF5C.
+- **TYPESCRIPT FORMATTING IS GATED NOWHERE** while Rust formatting is gated three times (§2.1,
+  hosted CI, and a commit hook). `app/package.json` already declares `format:check`; nothing calls
+  it, so an unformatted TS file lands silently.
+- **TWO COMPILED POLICIES WHERE §1 REQUIRES A DECLARED REGISTRY:** `HookKind` (a 3-variant enum) and
+  `FailureMode` (a closed 14-mode MAST enum whose docstring cites DL-10, which **DL-312 superseded on
+  exactly that point**). Events and kanban columns are correctly open and seeded; these two are not.
 
 ### 6. Open developer questions
 
 - **Q6** language servers execute repo code; a trust binding would narrow DL-250, so it is the
   developer's alone.
+- **LSP IN THE DEFAULT DENY SET, AND WHETHER DEFAULTS SPLIT BY ROLE.** Recommendation in hand and
+  measured, not argued: deny `LSP` for the enrichment route. An enrichment agent is
+  `hylla_enrichment_context` in, `hylla_submit_summary` out, grounded through gated MCP — an executed
+  control returned symbol names, signatures and line numbers off disk, and `hover` returns doc
+  comments verbatim; LSP takes an ABSOLUTE path, so a RunDir cwd does not contain it. For claude a
+  bare-name deny also removes the tool from the model's CONTEXT, so the cost is negative. **The part
+  that is genuinely the developer's: the SPLIT.** A GDD-editor route plausibly wants LSP, DL-304
+  item 1c makes the deny set per-ROUTE, but the shipped assets are per-HARNESS and cannot express it.
 - Q1 and Q2 are ruled by the developer (DL-351 items 1 and 4); Q3 is superseded by the developer's
   per-branch ruling; Q4, Q5 and Q7-Q12 are ruled by the orchestrator (plan file). Also open per `FOLLOWUPS_2026-09-18.md`:
   process fork (A)/(B), safeguards 1 and 3-7, founding requirements M1-M6.
