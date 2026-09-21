@@ -37,7 +37,7 @@
 //! `settings.db`-backed repo is a valid future alternative but needs a
 //! `hylla-settings` migration (a separate unit), so W5 stays self-contained.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -55,10 +55,10 @@ use xxhash_rust::xxh64::xxh64;
 use hylla_settings::{GateOpen, GateRow, GateStatus, SettingsError};
 
 use crate::def::{
-    Arm, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, WorkflowDefinition,
+    Arm, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, Subscription, WorkflowDefinition,
     conditional_input_hash, expiry_targets, input_hash,
 };
-use crate::event::{EventEmitter, EventError, EventId, EventName};
+use crate::event::{Event, EventEmitter, EventError, EventId, EventName};
 use crate::hooks::{HookError, HookKind, HookLimits, HookRuntime};
 use crate::selector::{Selector, StepKey, StepSeg};
 use crate::validate::{ValidationError, validate};
@@ -759,6 +759,20 @@ pub enum EngineError {
         /// Node ids that never reached in-degree 0 (declaration-sorted).
         unexecuted: Vec<String>,
     },
+    /// A subscription names an event the declared vocabulary does not hold.
+    /// Refused BEFORE `run_started`, so an undeclared name activates nothing and
+    /// leaves no half-run behind. Own variant so a definition editor can pin the
+    /// refusal to the subscription that wrote the name.
+    #[error(
+        "subscription {subscription:?} names event {event:?}, which is not declared in the \
+         workflow event vocabulary"
+    )]
+    UndeclaredSubscriptionEvent {
+        /// The offending subscription's id.
+        subscription: String,
+        /// The undeclared name it wrote.
+        event: String,
+    },
     /// The pinned definition violated a post-validation invariant at run time
     /// (e.g. a `loop` with no `max_iterations`, which [`validate`] guarantees is
     /// `Some(>=1)`). Own variant — NOT [`Self::Task`] (a panicked step task) —
@@ -960,6 +974,10 @@ impl<S: AgentSpawner + 'static> Engine<S> {
         if spec.branch.is_empty() {
             return Err(EngineError::EmptyRunField { field: "branch" });
         }
+        // Resolve the definition's subscribers BEFORE `run_started`: an
+        // undeclared event name refuses the run outright rather than leaving a
+        // started run whose subscriber can never match.
+        let subscriber = Subscriber::resolve(&spec.definition.subscriptions, &self.emitter).await?;
         let content_hash = format!("{:016x}", spec.definition.content_hash());
         let resumed_by = spec.caused_by.clone();
 
@@ -999,6 +1017,7 @@ impl<S: AgentSpawner + 'static> Engine<S> {
             false,
             Arc::new(Vec::new()),
             root_cause,
+            subscriber,
         )
         .await;
 
@@ -1173,6 +1192,103 @@ fn now_unix_ms() -> i64 {
 /// sibling reads/writes. `std::sync::Mutex` (never held across `.await`).
 type Outputs = Arc<Mutex<BTreeMap<String, Value>>>;
 
+/// One definition-supplied subscription with its event names already resolved
+/// against the declared vocabulary — so a name reaching the matcher is a name
+/// that exists, and an undeclared one never got this far.
+#[derive(Debug, Clone)]
+struct ResolvedSub {
+    id: String,
+    on: HashSet<String>,
+    activate: String,
+}
+
+/// The definition-supplied subscriber: the engine's WHOLE knowledge of what an
+/// event means. It matches names and nothing else — no process concept, no
+/// event→action table of its own.
+#[derive(Debug, Default)]
+struct Subscriber {
+    subs: Vec<ResolvedSub>,
+    /// `(subscription id, event id)` pairs already activated, so re-reading the
+    /// log cannot fire one match twice.
+    fired: HashSet<(String, String)>,
+}
+
+impl Subscriber {
+    /// Resolves every declared name, refusing an undeclared one by subscription.
+    async fn resolve(
+        subs: &[Subscription],
+        emitter: &EventEmitter,
+    ) -> Result<Subscriber, EngineError> {
+        let mut resolved = Vec::with_capacity(subs.len());
+        for sub in subs {
+            let mut on = HashSet::new();
+            for name in &sub.on {
+                match emitter.resolve(name).await {
+                    Ok(declared) => {
+                        on.insert(declared.wire().to_string());
+                    }
+                    Err(EventError::UnknownName(name)) => {
+                        return Err(EngineError::UndeclaredSubscriptionEvent {
+                            subscription: sub.id.clone(),
+                            event: name,
+                        });
+                    }
+                    Err(e) => return Err(EngineError::Event(e)),
+                }
+            }
+            resolved.push(ResolvedSub {
+                id: sub.id.clone(),
+                on,
+                activate: sub.activate.clone(),
+            });
+        }
+        Ok(Subscriber {
+            subs: resolved,
+            fired: HashSet::new(),
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.subs.is_empty()
+    }
+
+    /// Every not-yet-fired match in `events`, as `(handler id, cause)`. The
+    /// cause is the MATCHED event's id — never the log position — so an
+    /// activation answers *which* event it exists because of.
+    fn matches(&mut self, events: &[Event]) -> Vec<(String, Cause)> {
+        let mut out = Vec::new();
+        for event in events {
+            for sub in &self.subs {
+                if !sub.on.contains(event.name.wire()) {
+                    continue;
+                }
+                if !self.fired.insert((sub.id.clone(), event.id.0.clone())) {
+                    continue;
+                }
+                out.push((sub.activate.clone(), Some(event.id.clone())));
+            }
+        }
+        out
+    }
+}
+
+/// Reads the run's durable log past `cursor`, advancing it. Reads the LOG, not
+/// the broadcast channel: the match set is then a function of what is durable,
+/// so a restart replays the same matches.
+async fn drain_run_log(
+    emitter: &EventEmitter,
+    run_id: &str,
+    cursor: &mut Option<String>,
+) -> Result<Vec<Event>, EngineError> {
+    let listing = emitter
+        .events_after(cursor.as_deref(), Some(run_id), None)
+        .await?;
+    if let Some(last) = listing.items.last() {
+        *cursor = Some(last.id.0.clone());
+    }
+    Ok(listing.items)
+}
+
 /// Execute one graph scope by readiness. Ready nodes (in-degree 0) run
 /// concurrently in a `JoinSet` bounded by the shared semaphore; completing a node
 /// decrements its successors and enqueues newly-ready ones. On the first
@@ -1181,8 +1297,17 @@ type Outputs = Arc<Mutex<BTreeMap<String, Value>>>;
 /// output `{node_id: output}`.
 ///
 /// Causes: a node ready at scope entry is activated by `cause`; a node made
-/// ready later is activated by the completion that dropped its in-degree to 0.
+/// ready later is activated by the completion that dropped its in-degree to 0;
+/// a node a `subscriber` match activates is activated by the MATCHED EVENT.
 /// The scope completes with the last node that completed.
+///
+/// `subscriber` is the definition's own, and only the ROOT scope carries one —
+/// subscriptions name root-graph handlers, so a nested scope gets an empty one.
+///
+/// SCOPE LIMIT, stated rather than implied: the log is read at scope entry and
+/// after each completion, so a match is seen only while the run still has work
+/// in flight. An event logged after the last step completes activates nothing in
+/// that run; re-driving the run sees it.
 fn run_graph<S: AgentSpawner + 'static>(
     ctx: Arc<RunCtx<S>>,
     graph: Graph,
@@ -1190,6 +1315,7 @@ fn run_graph<S: AgentSpawner + 'static>(
     sequential: bool,
     ancestors: Arc<Vec<Outputs>>,
     cause: Cause,
+    mut subscriber: Subscriber,
 ) -> BoxFut<'static, NodeResult> {
     Box::pin(async move {
         if ctx.cancel.is_cancelled() {
@@ -1203,9 +1329,11 @@ fn run_graph<S: AgentSpawner + 'static>(
             Arc::new(v)
         };
 
-        // Dormant expiry handlers run only when their gate expires, so they are
-        // held apart from the scheduled set (and from its completeness check).
-        let dormant = expiry_targets(&graph);
+        // Dormant handlers run only when their gate expires or a subscription
+        // matches, so they are held apart from the scheduled set (and from its
+        // completeness check).
+        let mut dormant = expiry_targets(&graph);
+        dormant.extend(subscriber.subs.iter().map(|s| s.activate.clone()));
         let (handlers, nodes): (HashMap<String, Node>, HashMap<String, Node>) = graph
             .nodes
             .iter()
@@ -1236,12 +1364,22 @@ fn run_graph<S: AgentSpawner + 'static>(
 
         let mut set: JoinSet<Result<(String, Value, Cause), StepOrEngine>> = JoinSet::new();
         let mut first_err: Option<StepOrEngine> = None;
+        // The subscriber's read position in this run's durable log.
+        let mut log_cursor: Option<String> = None;
+        if !subscriber.is_empty() {
+            let logged = drain_run_log(&ctx.emitter, &ctx.run_id, &mut log_cursor).await?;
+            ready.extend(subscriber.matches(&logged));
+        }
 
         loop {
             // Schedule every ready node unless we are already failing/cancelling.
             if first_err.is_none() && !ctx.cancel.is_cancelled() {
                 for (id, activated_by) in ready.drain(..) {
-                    let node = nodes.get(&id).expect("ready id is a node").clone();
+                    let node = nodes
+                        .get(&id)
+                        .or_else(|| handlers.get(&id))
+                        .expect("ready id is a node or a dormant handler")
+                        .clone();
                     let ctx2 = ctx.clone();
                     let key = base_key.clone();
                     let scopes2 = scopes.clone();
@@ -1297,6 +1435,13 @@ fn run_graph<S: AgentSpawner + 'static>(
                 }
                 None => break,
             }
+
+            // Re-read the log each time work completes: an event logged while
+            // this scope was running can still activate its handler.
+            if !subscriber.is_empty() && first_err.is_none() && !ctx.cancel.is_cancelled() {
+                let logged = drain_run_log(&ctx.emitter, &ctx.run_id, &mut log_cursor).await?;
+                ready.extend(subscriber.matches(&logged));
+            }
         }
 
         if let Some(e) = first_err {
@@ -1312,13 +1457,15 @@ fn run_graph<S: AgentSpawner + 'static>(
         // cycle readiness cannot drive) would otherwise be silently skipped and
         // the scope returned as success (HYLLA.md §3 fail-loud; W5 readiness =
         // incoming edges satisfied is broken for that def class).
+        // Compared by MEMBERSHIP, not count: an activated dormant handler also
+        // lands in `map`, so a length check would read its presence as residue.
         let map = scope.lock().expect("scope mutex").clone();
-        if map.len() != nodes.len() {
-            let mut unexecuted: Vec<String> = nodes
-                .keys()
-                .filter(|k| !map.contains_key(*k))
-                .cloned()
-                .collect();
+        let mut unexecuted: Vec<String> = nodes
+            .keys()
+            .filter(|k| !map.contains_key(*k))
+            .cloned()
+            .collect();
+        if !unexecuted.is_empty() {
             unexecuted.sort();
             return Err(StepOrEngine::Engine(EngineError::UnexecutableResidue {
                 scope_key: base_key.render(),
@@ -1377,11 +1524,11 @@ async fn run_node<S: AgentSpawner + 'static>(
         }
         Node::Parallel { id, body } => {
             let key = base_key.push(StepSeg::Step(id));
-            run_graph(ctx, body, key, false, scopes, cause).await
+            run_graph(ctx, body, key, false, scopes, cause, Subscriber::default()).await
         }
         Node::Pipeline { id, body } => {
             let key = base_key.push(StepSeg::Step(id));
-            run_graph(ctx, body, key, true, scopes, cause).await
+            run_graph(ctx, body, key, true, scopes, cause, Subscriber::default()).await
         }
         Node::Loop {
             id,
@@ -1409,6 +1556,7 @@ async fn run_node<S: AgentSpawner + 'static>(
                     false,
                     scopes.clone(),
                     iteration_cause,
+                    Subscriber::default(),
                 )
                 .await?;
                 last = value;
@@ -1557,7 +1705,16 @@ async fn run_conditional<S: AgentSpawner + 'static>(
         .nth(arm_index)
         .expect("selected arm index in range")
         .body;
-    let (output, done) = run_graph(ctx.clone(), body, key, false, scopes, Some(gate)).await?;
+    let (output, done) = run_graph(
+        ctx.clone(),
+        body,
+        key,
+        false,
+        scopes,
+        Some(gate),
+        Subscriber::default(),
+    )
+    .await?;
 
     let result = StepResult {
         output: output.clone(),
@@ -2075,7 +2232,7 @@ mod tests {
     use super::*;
     use crate::board::{Board, Column};
     use crate::def::{DEFINITION_SCHEMA_VERSION, Edge};
-    use crate::event::Event;
+    use crate::event::EventScope;
     use hylla_settings::SettingsDb;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2250,6 +2407,7 @@ mod tests {
             name: "t".into(),
             schema_version: DEFINITION_SCHEMA_VERSION,
             graph,
+            subscriptions: Vec::new(),
         }
     }
 
@@ -4533,5 +4691,223 @@ mod tests {
             error.contains("ask") && error.contains("developer"),
             "{error}"
         );
+    }
+
+    // ---- DL-311 item 1: a definition-supplied subscriber ----
+
+    /// `s0` plus a DORMANT `handler` no edge touches. The only thing that can
+    /// start `handler` is a subscription match, so its presence in the log is
+    /// evidence the subscriber matched — never evidence the scheduler ran it.
+    fn sub_def(on: &[&str]) -> WorkflowDefinition {
+        let mut d = def(
+            "wf-sub",
+            Graph {
+                nodes: vec![
+                    agent("s0", "enrichment", Inputs::new()),
+                    agent("handler", "enrichment", Inputs::new()),
+                ],
+                edges: vec![],
+            },
+        );
+        d.subscriptions = vec![Subscription {
+            id: "on-answer".into(),
+            on: on.iter().map(|s| (*s).to_string()).collect(),
+            activate: "handler".into(),
+        }];
+        d
+    }
+
+    fn ok_engine(emitter: Arc<EventEmitter>, cache: StepCache) -> Engine<FakeHarness> {
+        Engine::new(
+            FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)),
+            cache,
+            emitter,
+            4,
+            RetryPolicy::none(),
+        )
+    }
+
+    /// THE ORACLE for "ordering is not causality". Two events are logged before
+    /// the run: the one the subscription names, and then a NON-matching one
+    /// strictly after it. The activation follows BOTH — so log position cannot
+    /// tell them apart — and the recorded cause names the MATCH, in the durable
+    /// row and in the caused-by query, in both directions.
+    #[tokio::test]
+    async fn a_subscribed_activation_records_the_matched_event_not_the_later_one() {
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+        let (_tmp, cache) = cache_dir();
+
+        let matched = emitter
+            .emit(
+                EventName::HumanGateResumed,
+                Some("run-sub".into()),
+                Some("wf-sub".into()),
+                None,
+                json!({ "answer": "go" }),
+            )
+            .await
+            .expect("matched");
+        let later = emitter
+            .emit(
+                EventName::AuditDiscrepancy,
+                Some("run-sub".into()),
+                None,
+                None,
+                json!({}),
+            )
+            .await
+            .expect("later");
+        assert!(matched.id < later.id, "the non-match is logged LATER");
+
+        let report = ok_engine(emitter, cache)
+            .run(
+                spec("run-sub", sub_def(&["human_gate_resumed"])),
+                CancelToken::new(),
+            )
+            .await
+            .expect("run");
+        assert_eq!(report.status, RunStatus::Completed);
+
+        let rows = rows_after(&db, &later.id, "run-sub").await;
+        let started = row_for(&rows, "step_started", "handler");
+        assert!(
+            started.id > later.id.0,
+            "the activation must FOLLOW the non-matching event for this to prove anything"
+        );
+        assert_eq!(started.caused_by.as_deref(), Some(matched.id.as_str()));
+        assert_ne!(started.caused_by.as_deref(), Some(later.id.as_str()));
+
+        let caused: Vec<String> = db
+            .events_caused_by(matched.id.as_str())
+            .await
+            .expect("caused-by")
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert!(
+            caused.contains(&started.id),
+            "caused-by({}) = {caused:?} lacks the activation {}",
+            matched.id.as_str(),
+            started.id
+        );
+        assert!(
+            db.events_caused_by(later.id.as_str())
+                .await
+                .expect("caused-by")
+                .is_empty(),
+            "the immediately-preceding non-match caused nothing"
+        );
+    }
+
+    /// The positive control on the matcher: the same definition, the same run,
+    /// the SAME non-matching event — and with no match logged the handler never
+    /// activates. Without this the test above would pass on a subscriber that
+    /// activates on everything.
+    #[tokio::test]
+    async fn an_unmatched_event_activates_nothing() {
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+        let (_tmp, cache) = cache_dir();
+
+        emitter
+            .emit(
+                EventName::AuditDiscrepancy,
+                Some("run-nomatch".into()),
+                None,
+                None,
+                json!({}),
+            )
+            .await
+            .expect("non-match");
+
+        let report = ok_engine(emitter, cache)
+            .run(
+                spec("run-nomatch", sub_def(&["human_gate_resumed"])),
+                CancelToken::new(),
+            )
+            .await
+            .expect("run");
+        assert_eq!(report.status, RunStatus::Completed);
+
+        let rows = db
+            .events_after(None, Some("run-nomatch"), None)
+            .await
+            .expect("read back")
+            .items;
+        assert!(
+            rows.iter().any(|r| r.step_key.as_deref() == Some("s0")),
+            "the scheduled step did run"
+        );
+        assert!(
+            rows.iter()
+                .all(|r| r.step_key.as_deref() != Some("handler")),
+            "a dormant handler with no match must never activate: {:?}",
+            rows.iter().map(|r| &r.name).collect::<Vec<_>>()
+        );
+    }
+
+    /// An undeclared event name is refused LOUDLY, naming the subscription and
+    /// the name, BEFORE the run starts — so nothing reaches the log.
+    #[tokio::test]
+    async fn a_subscription_on_an_undeclared_event_refuses_the_run() {
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+        let (_tmp, cache) = cache_dir();
+
+        let err = ok_engine(emitter, cache)
+            .run(
+                spec("run-undeclared", sub_def(&["qa_failed_repeatedly"])),
+                CancelToken::new(),
+            )
+            .await
+            .expect_err("an undeclared name must refuse the run");
+        assert!(
+            matches!(
+                &err,
+                EngineError::UndeclaredSubscriptionEvent { subscription, event }
+                    if subscription == "on-answer" && event == "qa_failed_repeatedly"
+            ),
+            "{err:?}"
+        );
+        assert!(
+            db.events_after(None, Some("run-undeclared"), None)
+                .await
+                .expect("read back")
+                .items
+                .is_empty(),
+            "a refused run must log nothing, not even run_started"
+        );
+    }
+
+    /// A name that IS declared but was never seeded — the open registry — works
+    /// exactly like a seeded one. Nothing about the engine knows either name.
+    #[tokio::test]
+    async fn a_user_declared_event_name_drives_a_subscription() {
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+        let (_tmp, cache) = cache_dir();
+
+        let name = emitter
+            .declare_event("tillsyn_escalated", EventScope::Verification, None)
+            .await
+            .expect("declare");
+        let matched = emitter
+            .emit(name, Some("run-open".into()), None, None, json!({}))
+            .await
+            .expect("emit");
+
+        let report = ok_engine(emitter, cache)
+            .run(
+                spec("run-open", sub_def(&["tillsyn_escalated"])),
+                CancelToken::new(),
+            )
+            .await
+            .expect("run");
+        assert_eq!(report.status, RunStatus::Completed);
+
+        let rows = rows_after(&db, &matched.id, "run-open").await;
+        let started = row_for(&rows, "step_started", "handler");
+        assert_eq!(started.caused_by.as_deref(), Some(matched.id.as_str()));
     }
 }

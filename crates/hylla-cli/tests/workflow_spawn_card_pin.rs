@@ -144,6 +144,7 @@ async fn declare(dir: &Path, dirs: &DataDirs, record_dir: &Path) {
         id: WF_ID.to_owned(),
         name: "Spawn Card Pin".to_owned(),
         schema_version: DEFINITION_SCHEMA_VERSION,
+        subscriptions: Vec::new(),
         graph: Graph {
             nodes: STEPS
                 .iter()

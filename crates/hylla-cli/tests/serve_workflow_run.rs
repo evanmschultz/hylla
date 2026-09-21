@@ -117,6 +117,7 @@ fn definition() -> WorkflowDefinition {
         id: WF_ID.to_owned(),
         name: "Serve Run".to_owned(),
         schema_version: DEFINITION_SCHEMA_VERSION,
+        subscriptions: Vec::new(),
         graph: Graph {
             nodes: vec![
                 step(

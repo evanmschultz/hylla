@@ -7,8 +7,9 @@
 //! - [`selector`] — lexically-scoped step [`Selector`]s + `step_key` instancing.
 //!
 //! Runtime observation:
-//! - [`event`] — the closed [`EventName`] taxonomy + UUIDv7 [`Event`] envelope +
-//!   persist-then-broadcast [`EventEmitter`] over the append-only settings.db log.
+//! - [`event`] — the OPEN declared [`EventName`] registry + UUIDv7 [`Event`]
+//!   envelope carrying the event that caused it + persist-then-broadcast
+//!   [`EventEmitter`] over the append-only settings.db log.
 //! - [`board`] — the versioned PURE kanban fold ([`Board`]) of events → columns.
 //!
 //! Sandboxed JS hooks (SPEC INV-210 — capability-scoped, guardrails set at
@@ -66,9 +67,9 @@ pub use audit_agent::{
 pub use board::{Board, Column};
 pub use def::{
     Arm, COMPOSITE_KIND, CompositeDef, CompositeError, CompositeLibrary, DEFINITION_SCHEMA_VERSION,
-    Edge, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, SchemaShapeError, WorkflowDefinition,
-    canonical_json, conditional_input_hash, definition_json_schema, executable_node_kinds,
-    input_hash,
+    Edge, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, SchemaShapeError, Subscription,
+    WorkflowDefinition, canonical_json, conditional_input_hash, definition_json_schema,
+    executable_node_kinds, input_hash,
 };
 pub use defaults::{
     SeedError, SeedReport, ShippedPrompt, seed_shipped_defaults, shipped_default_definitions,
@@ -316,6 +317,7 @@ mod tests {
             id: "wf1".into(),
             name: "Round".into(),
             schema_version: DEFINITION_SCHEMA_VERSION,
+            subscriptions: Vec::new(),
             graph: Graph {
                 nodes: vec![Node::Agent {
                     id: "a".into(),
@@ -354,6 +356,7 @@ mod tests {
             id: id.into(),
             name: "n".into(),
             schema_version: DEFINITION_SCHEMA_VERSION,
+            subscriptions: Vec::new(),
             graph: Graph {
                 nodes: vec![Node::Agent {
                     id: "a".into(),
