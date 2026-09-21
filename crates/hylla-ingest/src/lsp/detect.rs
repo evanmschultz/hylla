@@ -36,7 +36,7 @@ pub struct ServerCandidate {
 /// Every declared server, keyed by parser language name, candidates in try
 /// order, plus the languages declared as requiring one. Built by the caller
 /// from its registry and unit-rule declarations.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LanguageServers {
     by_language: BTreeMap<String, Vec<ServerCandidate>>,
     requires_server: BTreeSet<String>,
@@ -109,8 +109,8 @@ impl LanguageServers {
     }
 
     /// The declared session bounds, if any.
-    pub fn session_bounds(&self) -> Option<SessionBounds> {
-        self.session_bounds
+    pub fn session_bounds(&self) -> Option<&SessionBounds> {
+        self.session_bounds.as_ref()
     }
 
     /// The directory an ingest materialises its server workspace under.

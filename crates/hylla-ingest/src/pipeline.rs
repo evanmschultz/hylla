@@ -1139,7 +1139,14 @@ where
             };
             *lease = Some(
                 self.session_pool
-                    .acquire(key, &source, workspace_root, &detected, bounds, policy)
+                    .acquire(
+                        key,
+                        &source,
+                        workspace_root,
+                        &detected,
+                        bounds.clone(),
+                        policy,
+                    )
                     .await?,
             );
         }
@@ -3396,6 +3403,8 @@ mod tests {
             shutdown_timeout: Duration::from_secs(2),
             exit_deadline: Duration::from_secs(2),
             exit_poll: Duration::from_millis(20),
+            process_id: Some(std::process::id()),
+            initialization_options: None,
         }
     }
 

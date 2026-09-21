@@ -171,7 +171,7 @@ impl LspSessionPool {
             }
             warn_close_failures(entry.close().await);
         }
-        let mut sessions = LspSessions::start(source, workspace_root, detected, bounds).await?;
+        let mut sessions = LspSessions::start(source, workspace_root, detected, &bounds).await?;
         #[cfg(test)]
         self.spawned
             .lock()
@@ -374,6 +374,8 @@ mod tests {
             shutdown_timeout: Duration::from_secs(2),
             exit_deadline: Duration::from_secs(2),
             exit_poll: Duration::from_millis(20),
+            process_id: Some(std::process::id()),
+            initialization_options: None,
         }
     }
 
