@@ -1,3 +1,8 @@
+import {
+  type LiveConnection,
+  tauriPhoneLinkClient,
+  usePhoneLink,
+} from "@/lib/remote/phoneLink";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import * as React from "react";
 import {
@@ -76,7 +81,21 @@ export function TerminalOwnerCursor({
   );
 }
 
-/** The cursor for a terminal this leaf owns, whose session id arrives late. */
+/**
+ * Whether the question "who holds this terminal?" has a second answer. Enrolment
+ * says who MAY connect, so the LIVE list is what this reads.
+ */
+export function sharedWithAnotherDevice(live: LiveConnection[]): boolean {
+  return live.length > 0;
+}
+
+/**
+ * The cursor for a terminal THIS desktop owns, whose session id arrives late.
+ *
+ * Drawn only while a device is actually on the link. Who holds a terminal
+ * nobody else can reach is not a question, and answering it would put a mark on
+ * every terminal of every user who has never paired a phone.
+ */
 export function LeafOwnerCursor({
   leafId,
   onTaken,
@@ -89,5 +108,7 @@ export function LeafOwnerCursor({
     React.useCallback(() => ptyIdForLeaf(leafId), [leafId]),
     () => null,
   );
+  const { live } = usePhoneLink(tauriPhoneLinkClient);
+  if (!sharedWithAnotherDevice(live)) return null;
   return <TerminalOwnerCursor pty={pty} onTaken={onTaken} />;
 }

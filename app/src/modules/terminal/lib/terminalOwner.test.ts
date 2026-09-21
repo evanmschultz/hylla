@@ -107,6 +107,25 @@ describe("the ownership cursor", () => {
     stop();
   });
 
+  /**
+   * The other half of that asymmetry: this device's own hold can strand
+   * nobody, and a "yours" mark that blinks out between keystrokes — the hold is
+   * shorter than a pause for thought — would be noise rather than an answer.
+   */
+  it("never decays this device's own hold, so it cannot blink between keystrokes", async () => {
+    vi.useFakeTimers();
+    const { owner } = await watching();
+    owner.rememberMyConnection(0);
+    const seen: unknown[] = [];
+    const stop = owner.watchTerminalOwner(PTY, (s) => seen.push(s));
+    emit({ payload: word(0, "this Mac") });
+
+    await vi.advanceTimersByTimeAsync(HOLD * 50);
+
+    expect(drawn(seen)).toEqual({ held: "me" });
+    stop();
+  });
+
   it("clears it at once when the desktop says the link let it go", async () => {
     vi.useFakeTimers();
     const { seen, stop } = await watching();

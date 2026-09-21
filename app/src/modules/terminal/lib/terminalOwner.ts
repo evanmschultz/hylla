@@ -83,9 +83,14 @@ export function watchTerminalOwner(
     told = true;
     clearTimeout(decay);
     decay = undefined;
-    draw(stateOf(owner));
-    // Only a holder still typing is renewed, so an un-renewed one is over.
-    if (owner?.holder && owner.holdMs > 0) {
+    const state = stateOf(owner);
+    draw(state);
+    // ONLY the other end's hold decays, and the asymmetry is the whole safety
+    // property: a device that went away must not strand this view, while this
+    // device's own hold can strand nobody. Undecayed, "yours" reads as "this
+    // terminal is following you" and holds until the other side takes it —
+    // decayed, it would blink out between keystrokes and mean nothing.
+    if (state.held === "them" && owner?.holder && owner.holdMs > 0) {
       decay = setTimeout(() => {
         if (live) draw(FREE);
       }, owner.holdMs);

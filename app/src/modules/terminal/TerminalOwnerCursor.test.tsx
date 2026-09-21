@@ -114,6 +114,21 @@ describe("the terminal ownership cursor", () => {
     expect([afterKeys, takes()]).toEqual([0, [["terminal_take", { id: PTY }]]]);
   });
 
+  /**
+   * Who holds a terminal nobody else can reach is not a question. A user who
+   * has never paired a phone must never see a mark on their own terminal.
+   */
+  it("asks for a device on the link before a desktop terminal is marked", async () => {
+    const { sharedWithAnotherDevice } = await import("./TerminalOwnerCursor");
+
+    expect([
+      sharedWithAnotherDevice([]),
+      sharedWithAnotherDevice([
+        { connection: 7, deviceId: "d", label: "iPhone" },
+      ]),
+    ]).toEqual([false, true]);
+  });
+
   it("draws nothing before a session is bound", async () => {
     const mod = await import("./TerminalOwnerCursor");
     render(<mod.TerminalOwnerCursor pty={null} />);
