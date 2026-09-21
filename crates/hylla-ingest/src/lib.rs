@@ -15,8 +15,10 @@ pub mod lsp {
 
     pub mod calls;
     pub mod detect;
+    pub mod implements;
     pub mod pool;
     pub mod session;
+    pub mod symbols;
     pub mod workspace;
 }
 pub mod parser;

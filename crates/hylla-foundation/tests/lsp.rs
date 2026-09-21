@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::collections::BTreeSet;
+
 use hylla_model::EdgeFamily;
 use support::*;
 
@@ -128,9 +130,30 @@ async fn implements_edge_from_server_rust() {
         .find(|n| n.core.name == "Shape" && n.core.kind.ends_with("trait_item"))
         .map(|n| n.core.id.clone())
         .expect("precondition: trait `Shape` node exists");
-    assert!(
-        has_relation(&edges, square, &shape_trait, "implements"),
-        "no `implements` edge Square -> Shape from rust-analyzer. Edges present: {:?}",
+    // The exact set, not merely the presence of the wanted edge: the pass
+    // drops a site the queried declaration holds itself, and `impl Shape for
+    // Square` is such a site, so without that drop a second edge lands on the
+    // impl block. Provenance is asserted as the literal the pass owes, never
+    // that pass's own constant: a statically resolved edge satisfies an
+    // identity-only assertion just as well, and a constant compared to itself
+    // locks nothing.
+    let from_square: BTreeSet<(String, String)> = edges
+        .iter()
+        .filter(|e| {
+            e.edge_family == EdgeFamily::DependsOn
+                && e.relation_kind.as_deref() == Some("implements")
+                && &e.from == square
+        })
+        .map(|e| (e.to.to_string(), e.algo_provenance.to_string()))
+        .collect();
+    assert_eq!(
+        from_square,
+        BTreeSet::from([(
+            shape_trait.to_string(),
+            "lsp.implementation@0.1.0".to_owned(),
+        )]),
+        "`implements` edges out of Square are not exactly the one rust-analyzer reports for the \
+         trait `Shape`. Edges present: {:?}",
         relations_summary(&edges)
     );
 }

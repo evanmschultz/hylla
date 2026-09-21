@@ -8,4 +8,3 @@ content::content_stored_once | U18b | file nodes, blocks with children and tier-
 gdd::ni_gdd_root_relative | U4g (Q8) | the GDD edit result path and every node id/locator after the edit carry the absolute checkout root
 gdd::gdd_edit_to_callee_marks_callers_stale | U14g | the GDD edit of `area_sum` is refused before the stale-marking is reached: the trust check canonicalizes the root-relative path against the wrong directory
 lsp::no_cross_file_edge_has_static_provenance | U9 | 10 cross-file edges come from static xfile_imports / xfile_references resolution
-lsp::implements_edge_from_server_rust | U9c | no `implements` edges are built
