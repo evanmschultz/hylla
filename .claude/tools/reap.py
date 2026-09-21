@@ -38,7 +38,7 @@ No value is compiled in: an absent declaration refuses and names the variable.
 
 SWEEP deletes without asking, but only what is provably finished, and prints every deletion and
 every keep with its reason:
-    hylla-gate-lane-<lane>[-<any suffix>]  when no registered `cas-wt-*` worktree owns the name
+    hylla-gate-lane-<lane>[-<any suffix>]  when no registered `WORKTREE_PREFIX*` worktree owns the name
     hylla-gate-mut-<unit>[-<suffix>], mut<N>-<unit>[<suffix>] (and legacy mut copies under the
     session root's claude-<uid>/)          when the unit is not in the live registry AND idle
     hylla-* / cas-* / bage-gate-* dirs under the scratch root, and
@@ -112,7 +112,7 @@ STANDING = frozenset({"hylla-gate", "hylla-gate-tauri", "hylla-gate-mobile"})
 LANE_PREFIX = "hylla-gate-lane-"
 MUT_PREFIX = "hylla-gate-mut-"
 TAURI = "-tauri"
-WORKTREE_PREFIX = "cas-wt-"
+WORKTREE_PREFIX = "wt-"
 MIN_FREE_VAR = "CASCADE_MIN_FREE_GIB"
 IDLE_VAR = "CASCADE_REAP_IDLE_HOURS"
 SESSION_VARS = ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")

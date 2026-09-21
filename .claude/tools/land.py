@@ -28,6 +28,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# ONE source of truth for the lane naming. Four files used to hardcode it, which is why the
+# rename off cascade's `cas-` prefix never took: deleting the docs left the tools minting it.
+from worktrees import BRANCH_PREFIX, PREFIX  # noqa: E402
+
 REPO = Path("/Users/evanschultz/Developer/hylla/hylla/main")
 LANES = REPO.parent / "lanes"
 SUBJECT_MAX = 72
@@ -96,7 +101,7 @@ def self_declared_scratch(lane: Path, paths: set[str]) -> set[str]:
 
 
 def readiness(lane_name: str) -> tuple[list[str], set[str]]:
-    lane = LANES / f"cas-wt-{lane_name}"
+    lane = LANES / f"{PREFIX}{lane_name}"
     problems: list[str] = []
     if not (lane / ".git").exists():
         return [f"no worktree at {lane}"], set()
@@ -168,8 +173,8 @@ def main() -> int:
     ap.add_argument("--reap", action="store_true", help="delete an already-merged lane")
     args = ap.parse_args()
 
-    lane_dir = LANES / f"cas-wt-{args.lane}"
-    branch_name = f"cas/{args.lane}"
+    lane_dir = LANES / f"{PREFIX}{args.lane}"
+    branch_name = f"{BRANCH_PREFIX}{args.lane}"
 
     if args.reap:
         refusals = []
@@ -202,8 +207,8 @@ def main() -> int:
             print(f"REFUSE: {p}", file=sys.stderr)
         return 1
 
-    lane = LANES / f"cas-wt-{args.lane}"
-    branch = f"cas/{args.lane}"
+    lane = LANES / f"{PREFIX}{args.lane}"
+    branch = f"{BRANCH_PREFIX}{args.lane}"
     for step, cmd, cwd in (
         ("stage", ["git", "add", "-A"], lane),
         ("commit", ["git", "commit", "-q", "-m", args.message], lane),

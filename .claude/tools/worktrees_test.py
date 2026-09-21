@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory() as tmp, \
     _, err = attempt(lambda: wt.create(repo, "noroot", env={wt.reap.MIN_FREE_VAR: "0"}))
     check("create refuses when the scratch root is undeclared, naming the variable",
           isinstance(err, wt.WorktreeError) and wt.reap.SCRATCH_VAR in str(err)
-          and git(repo, "branch", "--list", "cas/noroot").strip() == "", repr(err))
+          and git(repo, "branch", "--list", wt.BRANCH_PREFIX + "noroot").strip() == "", repr(err))
     os.environ[wt.reap.SCRATCH_VAR] = scratch
     os.environ[wt.reap.REQUIRE_MOUNT_VAR] = "1"
     try:
@@ -79,11 +79,11 @@ with tempfile.TemporaryDirectory() as tmp, \
         os.environ.pop(wt.reap.REQUIRE_MOUNT_VAR)
     check("create refuses a scratch root that is not a mounted volume when the mount is required",
           isinstance(err, wt.WorktreeError) and wt.reap.REQUIRE_MOUNT_VAR in str(err)
-          and git(repo, "branch", "--list", "cas/unmounted").strip() == "", repr(err))
+          and git(repo, "branch", "--list", wt.BRANCH_PREFIX + "unmounted").strip() == "", repr(err))
     _, err = attempt(lambda: wt.create(repo, "unmarked", env={wt.reap.MIN_FREE_VAR: "0"}))
     check("create refuses a declared root with no init-root marker, before any git write",
           isinstance(err, wt.WorktreeError) and wt.reap.MARKER in str(err)
-          and git(repo, "branch", "--list", "cas/unmarked").strip() == "", repr(err))
+          and git(repo, "branch", "--list", wt.BRANCH_PREFIX + "unmarked").strip() == "", repr(err))
     wt.reap.init_root(scratch)
 
     # DISK GUARD: runs before any git write
@@ -103,7 +103,7 @@ with tempfile.TemporaryDirectory() as tmp, \
     sweeps = []
 
     def lock_is_free():
-        with open(os.path.join(wt.common_dir(repo), "cas-worktrees.lock"), "a") as fh:
+        with open(os.path.join(wt.common_dir(repo), wt.reap.WORKTREES_LOCK), "a") as fh:
             try:
                 fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -132,7 +132,7 @@ with tempfile.TemporaryDirectory() as tmp, \
     check("the automatic sweep never trims the standing dirs",
           os.path.isdir(std_inc) and not sweeps[0].get("trim_standing"), str(sweeps))
     check("the automatic sweep keeps a live-registry unit", os.path.isdir(live_unit), "")
-    check("create sweeps INSIDE cas-worktrees.lock, so no lane registers mid-sweep",
+    check(f"create sweeps INSIDE {wt.reap.WORKTREES_LOCK}, so no lane registers mid-sweep",
           sweeps and sweeps[0]["lock_free"] is False, str(sweeps))
     check("create's sweep does not re-take the lock it already holds",
           sweeps and sweeps[0].get("hold_worktrees_lock") is False, str(sweeps))
@@ -166,8 +166,8 @@ with tempfile.TemporaryDirectory() as tmp, \
           and f"kept {live_unit}: unit is in the live registry" in str(err)
           and "still short after an automatic sweep" in str(err), repr(err))
     check("a refused create leaves no worktree and no branch",
-          not os.path.exists(os.path.join(wt.lanes_root(repo), "cas-wt-guard"))
-          and git(repo, "branch", "--list", "cas/guard").strip() == "", "")
+          not os.path.exists(os.path.join(wt.lanes_root(repo), wt.PREFIX + "guard"))
+          and git(repo, "branch", "--list", wt.BRANCH_PREFIX + "guard").strip() == "", "")
     n = len(sweeps)
     attempt(lambda: wt.create(repo, "roomy", env=env, free=lambda p: 10 * 2**30, sweep=fake_sweep,
                               tmp_root=scratch))
@@ -192,7 +192,7 @@ with tempfile.TemporaryDirectory() as tmp, \
         os.environ[wt.reap.SCRATCH_VAR] = scratch
     check("a create reaching a marked root outside the box refuses under the test confinement, unswept",
           isinstance(err, wt.WorktreeError) and wt.reap.CONFINE_VAR in str(err) and spied == []
-          and not os.path.exists(os.path.join(wt.lanes_root(repo), "cas-wt-realroot")), repr(err))
+          and not os.path.exists(os.path.join(wt.lanes_root(repo), wt.PREFIX + "realroot")), repr(err))
     # The deleter is a recorder here, so even a broken guard deletes nothing real.
     removed, real_remove = [], wt.reap._remove
     wt.reap._remove = removed.append
@@ -216,7 +216,7 @@ with tempfile.TemporaryDirectory() as tmp, \
     check("the lane sits OUTSIDE the working tree",
           not os.path.realpath(path).startswith(os.path.realpath(repo) + os.sep), path)
     check("the lane is on its own branch",
-          git(path, "rev-parse", "--abbrev-ref", "HEAD").strip() == "cas/job1")
+          git(path, "rev-parse", "--abbrev-ref", "HEAD").strip() == wt.BRANCH_PREFIX + "job1")
     lanes = wt.list_lanes(repo)
     check("the lane is locked with a pid reason",
           any("pid=" in lane.get("locked", "") for lane in lanes), str(lanes))
@@ -242,7 +242,7 @@ with tempfile.TemporaryDirectory() as tmp, \
           os.path.isdir(neighbour) and os.path.isdir(standing), str(done))
 
     # REMOVE that fails: target dirs survive
-    ghost = os.path.join(wt.lanes_root(repo), "cas-wt-ghost")
+    ghost = os.path.join(wt.lanes_root(repo), wt.PREFIX + "ghost")
     os.makedirs(ghost)
     ghost_t = os.path.join(scratch, "hylla-gate-lane-ghost")
     mkdirs(ghost_t)
@@ -251,7 +251,8 @@ with tempfile.TemporaryDirectory() as tmp, \
           isinstance(err, wt.WorktreeError) and os.path.isdir(ghost_t), repr(err))
     subprocess.run(["rm", "-rf", ghost], check=True)
     check("remove deletes a merged branch",
-          "cas/job1" not in git(repo, "branch", "--list", "cas/job1"), str(done))
+          wt.BRANCH_PREFIX + "job1" not in git(repo, "branch", "--list", wt.BRANCH_PREFIX + "job1"),
+          str(done))
 
     # REMOVE, unmerged: branch must survive
     path2 = wt.create(repo, "job2")
@@ -261,7 +262,8 @@ with tempfile.TemporaryDirectory() as tmp, \
     git(path2, "commit", "-q", "-m", "work")
     done = wt.remove(repo, "job2")
     check("remove never deletes a branch with unmerged work",
-          "cas/job2" in git(repo, "branch", "--list", "cas/job2"), str(done))
+          wt.BRANCH_PREFIX + "job2" in git(repo, "branch", "--list", wt.BRANCH_PREFIX + "job2"),
+          str(done))
     check("the unmerged branch is reported as kept", any("KEPT" in d for d in done), str(done))
 
     # RECOVER: a crashed job (dead pid) is cleaned; a live job is kept
@@ -272,17 +274,18 @@ with tempfile.TemporaryDirectory() as tmp, \
     check("recover never touches a live job's lane", os.path.isdir(live), str(report))
     check("recover reports the kept live lane", live in report["kept_live"], str(report))
     check("recover reports orphan branches instead of deleting them",
-          "cas/crashed" in report["orphan_branches"] and "cas/job2" in report["orphan_branches"],
-          str(report))
+          wt.BRANCH_PREFIX + "crashed" in report["orphan_branches"]
+          and wt.BRANCH_PREFIX + "job2" in report["orphan_branches"], str(report))
     check("orphan branches still exist after recover",
-          "cas/crashed" in git(repo, "branch", "--list", "cas/crashed"), "")
+          wt.BRANCH_PREFIX + "crashed" in git(repo, "branch", "--list",
+                                              wt.BRANCH_PREFIX + "crashed"), "")
 
     # RECOVER after the directory itself vanished (process killed mid-cleanup)
     gone = wt.create(repo, "vanished", pid=999998)
     subprocess.run(["rm", "-rf", gone], check=True)
     report = wt.recover(repo)
     check("recover prunes a lane whose directory is gone",
-          all(not lane["worktree"].endswith("cas-wt-vanished") for lane in wt.list_lanes(repo)),
+          all(not lane["worktree"].endswith(wt.PREFIX + "vanished") for lane in wt.list_lanes(repo)),
           str(report))
 
     wt.remove(repo, "running")
@@ -347,7 +350,7 @@ with tempfile.TemporaryDirectory() as tmp, \
     git(repo, "worktree", "add", "-q", "--detach", detached, "main")
 
     lane = wt.create(repo, "lane1")
-    git(repo, "branch", "cas/u7-work", "main")
+    git(repo, "branch", wt.BRANCH_PREFIX + "u7-work", "main")
     wt.reap.live_add("U7", reg)
 
     report = wt.stale(repo, registry=reg)
@@ -365,9 +368,11 @@ with tempfile.TemporaryDirectory() as tmp, \
     check("stale: unmerged with its unique commit and uncommitted file counts",
           cls["unmerged"]["class"] == "UNMERGED"
           and cls["unmerged"]["reason"] == "1 unique commits, 1 uncommitted files", str(cls.get("unmerged")))
-    check("stale: a locked cas-wt lane is LIVE", cls["cas/lane1"]["class"] == "LIVE", str(cls.get("cas/lane1")))
+    lane1, u7 = wt.BRANCH_PREFIX + "lane1", wt.BRANCH_PREFIX + "u7-work"
+    check(f"stale: a locked {wt.PREFIX} lane is LIVE", cls[lane1]["class"] == "LIVE",
+          str(cls.get(lane1)))
     check("stale: a branch named in the live registry is LIVE though merged",
-          cls["cas/u7-work"]["class"] == "LIVE", str(cls.get("cas/u7-work")))
+          cls[u7]["class"] == "LIVE", str(cls.get(u7)))
     check("stale: a detached merged worktree is listed",
           cls[None]["class"] == "MERGED" and os.path.realpath(cls[None]["worktree"]) == os.path.realpath(detached), str(cls.get(None)))
     wf = sorted(it["branch"] for it in report["items"] if it["workflow"])
@@ -394,7 +399,7 @@ with tempfile.TemporaryDirectory() as tmp, \
           and any("KEPT worktree-wf_dirty" in a and "uncommitted" in a for a in report["actions"]),
           str(report["actions"]))
     check("stale --delete keeps the locked lane, the live-registry branch and the unmerged work",
-          os.path.isdir(lane) and {"cas/lane1", "cas/u7-work", "unmerged"} <= after
+          os.path.isdir(lane) and {lane1, u7, "unmerged"} <= after
           and os.path.isfile(os.path.join(unm, "wip.txt")), str(after))
     wt.remove(repo, "lane1")
 

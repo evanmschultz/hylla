@@ -49,8 +49,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import reap  # noqa: E402
 
-PREFIX = "cas-wt-"
-BRANCH_PREFIX = "cas/"
+# Hylla's own naming. `cas-` was cascade's, and cascade is retired (DL-355); a tool that keeps
+# minting the old prefix is how a retired process stays alive after its docs are deleted.
+PREFIX = "wt-"
+BRANCH_PREFIX = "work/"
 _JOB = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 _PID = re.compile(r"pid=(\d+)")
 
@@ -129,7 +131,7 @@ def _ensure_free(repo, paths, env, tmp_root, free, sweep):
 
 
 def create(repo, job, base="HEAD", pid=None, tmp_root=None, env=None, free=None, sweep=None):
-    """A locked worktree at `lanes/cas-wt-<job>` on new branch `cas/<job>`; returns its path.
+    """A locked worktree at `lanes/<PREFIX><job>` on new branch `<BRANCH_PREFIX><job>`; returns its path.
 
     Before any git write, when the scratch volume or the repository's volume is under the declared
     `CASCADE_MIN_FREE_GIB`, sweeps finished scratch and refuses only if the volume is still short:
@@ -231,7 +233,7 @@ def recover(repo):
     """Clean up after crashed jobs. Removes lanes whose owning PID is dead; never touches a live one.
 
     Returns a report: what was removed, what was kept because its owner lives, and every leftover
-    `cas/*` branch with no worktree, which is reported for a human decision and never force-deleted.
+    `BRANCH_PREFIX` branch with no worktree, reported for a human decision and never force-deleted.
     """
     report = {"removed": [], "kept_live": [], "orphan_branches": []}
     with _locked(repo):

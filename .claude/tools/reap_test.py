@@ -20,6 +20,10 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import reap  # noqa: E402
+import worktrees  # noqa: E402
+
+# Lane worktree and branch names are DERIVED, never respelled: the tools' own constants decide them.
+WT, BR = reap.WORKTREE_PREFIX, worktrees.BRANCH_PREFIX
 
 # Every scratch root below lives in BOX, and reap refuses any root or delete outside it.
 BOX = tempfile.mkdtemp(dir="/private/tmp", prefix="reap-test-box-")
@@ -244,7 +248,7 @@ with tempfile.TemporaryDirectory() as tmp, \
         tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
     repo = fresh_repo(tmp)
     lanes = os.path.join(tmp, "lanes")
-    git(repo, "worktree", "add", "-q", "-b", "cas/u7-live", os.path.join(lanes, "cas-wt-u7-live"))
+    git(repo, "worktree", "add", "-q", "-b", BR + "u7-live", os.path.join(lanes, WT + "u7-live"))
     c = root
     names = ["hylla-gate-lane-u7-live", "hylla-gate-lane-u7-live-tauri", "hylla-gate-lane-gone",
              "hylla-gate-lane-gone-tauri", "hylla-gate-mut-U7", "hylla-gate-mut-U70",
@@ -275,7 +279,7 @@ with tempfile.TemporaryDirectory() as tmp, \
               ("hylla-gate", "hylla-gate-tauri", "hylla-gate-mobile", "hylla-gate-lane-u7-live",
                "hylla-gate-mut-U7", "hylla-gate-oneoff-proof"))
           and os.path.isdir(os.path.join(c, "mut4-U7")), str(sorted(os.listdir(root))))
-    git(repo, "worktree", "remove", "--force", os.path.join(lanes, "cas-wt-u7-live"))
+    git(repo, "worktree", "remove", "--force", os.path.join(lanes, WT + "u7-live"))
 
 # DISK GUARD
 _, err = attempt(lambda: reap.min_free_bytes({}))
@@ -334,8 +338,8 @@ def session_root_of(root):
 def sweep_world(root, outside):
     """Returns (repo, registry, {label: path}). Everything is 48h old unless a case says otherwise."""
     repo = fresh_repo(outside)
-    git(repo, "worktree", "add", "-q", "-b", "cas/qr-phone",
-        os.path.join(outside, "lanes", "cas-wt-qr-phone"))
+    git(repo, "worktree", "add", "-q", "-b", BR + "qr-phone",
+        os.path.join(outside, "lanes", WT + "qr-phone"))
     c = os.path.join(session_root_of(root), f"claude-{UID}")
     proj = os.path.join(c, "-Users-x-proj")
     p = {n: os.path.join(root, n) for n in (
@@ -589,8 +593,8 @@ falsify_sweep("lsof-escape undecidability ignored",
 
 # RACE (B2): a lane registered between the worktree listing and the deletions.
 def lock_is_free(repo):
-    """True when cas-worktrees.lock can be taken right now by another open file description."""
-    path = os.path.join(reap._common_dir(repo), "cas-worktrees.lock")
+    """True when the worktrees lock can be taken right now by another open file description."""
+    path = os.path.join(reap._common_dir(repo), reap.WORKTREES_LOCK)
     with open(path, "a") as fh:
         try:
             reap.fcntl.flock(fh, reap.fcntl.LOCK_EX | reap.fcntl.LOCK_NB)
@@ -615,8 +619,8 @@ def run_race_cases():
         def listing_then_register(r):
             out = real_list(r)
             seen["lock free during listing"] = lock_is_free(repo)
-            git(repo, "worktree", "add", "-q", "-b", "cas/newlane",
-                os.path.join(outside, "lanes", "cas-wt-newlane"))
+            git(repo, "worktree", "add", "-q", "-b", BR + "newlane",
+                os.path.join(outside, "lanes", WT + "newlane"))
             os.makedirs(os.path.join(new_lane, "debug"))
             return out
 
@@ -634,10 +638,11 @@ def run_race_cases():
         res["a lane registered mid-sweep keeps its fresh target dir"] = os.path.isdir(new_lane)
         res["an idle unregistered lane dir is still reaped"] = (
             not os.path.lexists(old_lane) and any(x == old_lane for x, _, _ in rep["deleted"]))
-        res["cas-worktrees.lock is held from the listing"] = seen.get("lock free during listing") is False
-        res["cas-worktrees.lock is held through every lane deletion"] = (
+        res[f"{reap.WORKTREES_LOCK} is held from the listing"] = (
+            seen.get("lock free during listing") is False)
+        res[f"{reap.WORKTREES_LOCK} is held through every lane deletion"] = (
             seen.get("lock free at lane deletion") and not any(seen["lock free at lane deletion"]))
-        res["cas-worktrees.lock is released after the sweep"] = lock_is_free(repo)
+        res[f"{reap.WORKTREES_LOCK} is released after the sweep"] = lock_is_free(repo)
     return res
 
 

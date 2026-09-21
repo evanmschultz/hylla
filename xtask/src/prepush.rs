@@ -97,9 +97,9 @@ pub fn base_for(repo: &Path, p: &Pushed) -> Result<Option<String>> {
     Ok(None)
 }
 
-/// The declared scratch root when the cascade tooling resolves one, else the system temp dir.
+/// The declared scratch root when `reap.py` resolves one, else the system temp dir.
 pub fn scratch_parent(root: &Path) -> PathBuf {
-    let script = root.join(".claude/skills/cascade/reap.py");
+    let script = root.join(".claude/tools/reap.py");
     if script.is_file()
         && let Ok(out) = Command::new("python3")
             .arg("-B")

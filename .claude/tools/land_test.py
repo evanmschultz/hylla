@@ -35,8 +35,10 @@ def reap_guard_failures() -> list[str]:
         git("add", "-A", cwd=repo)
         git("commit", "-q", "-m", "feat(x): one", cwd=repo)
 
-        lane = lanes / "cas-wt-probe"
-        git("worktree", "add", "-q", "-b", "cas/probe", str(lane), cwd=repo)
+        # Derived from the constant, never spelled out: a test that hardcodes the prefix
+        # keeps passing after a rename while the tool mints something else.
+        lane = lanes / f"{land.PREFIX}probe"
+        git("worktree", "add", "-q", "-b", f"{land.BRANCH_PREFIX}probe", str(lane), cwd=repo)
         (lane / "b.txt").write_text("two\n")
         git("add", "-A", cwd=lane)
         git("commit", "-q", "-m", "feat(x): two", cwd=lane)
@@ -54,7 +56,7 @@ def reap_guard_failures() -> list[str]:
         if reap() == 0:
             bad.append("--reap accepted an UNMERGED branch")
 
-        git("merge", "--no-ff", "-q", "cas/probe", "-m", "merge: two", cwd=repo)
+        git("merge", "--no-ff", "-q", f"{land.BRANCH_PREFIX}probe", "-m", "merge: two", cwd=repo)
         (lane / "c.txt").write_text("three\n")
         if reap() == 0:
             bad.append("--reap accepted a lane holding uncommitted work")
