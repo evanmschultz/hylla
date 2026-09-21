@@ -13,7 +13,7 @@
 
 ## 0-START — READ FIRST
 
-Derived at `0bd3ee1a`. Re-derive before acting: commits with `git show`, foundation state with
+Derived at `101a7cf0`. Re-derive before acting: commits with `git show`, foundation state with
 `cargo xtask foundation`, rulings by DL number. Rulings governing this section: DL-348 (founding ingest
 model, phone is Hylla, work moves onto Hylla's kanban), DL-349 (phone is the full app, encrypted link,
 harness-based AI), DL-350 (scratch reclaims itself, link hardening, Face ID, QR pairing, no phone chrome
@@ -21,9 +21,20 @@ on the desktop). Model policy: HYLLA §5 only.
 
 ### 1. How work runs
 
-- **Claude Code workflows, not `supervise.py` cascades** (DL-348 item 17). `docs/cascades/` records
-  are not the tracker. Target tracker = Hylla's own kanban over MCP (DL-348 item 18) — built, not yet
-  driving the process.
+- **Claude Code workflows, and CASCADE IS RETIRED** (DL-348 item 17, dev-ruled again 2026-09-21).
+  The `cas_*` personas are DELETED — `.claude/agents/` is gone. Do not recreate one, do not name one
+  in `agentType`, and do not carry cascade vocabulary into a brief: no lenses, no falsification twins,
+  no verdict tokens, no BLOCKING grades, no node records. Ask in plain words and say what evidence you
+  expect back. `.claude/skills/cascade/` survives as TOOLING ONLY (`reap.py`, `worktrees.py`, both
+  gated in CI); `docs/cascades/` records are not the tracker. Target tracker = Hylla's own kanban over
+  MCP (DL-348 item 18) — built, not yet driving the process.
+- **Landing a finished lane = `.claude/tools/land.py`** (`66e1b0c0`, `fd2f457f`). One sequence:
+  commit → `merge --no-ff` → delete worktree AND branch. It REFUSES rather than guesses — nothing to
+  commit, a rustfmt-dirty lane, main holding uncommitted changes to a path the lane also touches (the
+  measured merge-abort case), a non-conventional subject, or a file whose own comments declare it
+  temporary. `--reap` alone deletes an already-merged lane, and clears the `graphify-out/` the commit
+  hook regenerates — without which `worktree remove` DEREGISTERS the lane and then fails, stranding a
+  directory git no longer knows about.
 - **Lanes = `.claude/skills/cascade/worktrees.py`**, never the workflow tool's built-in worktree
   isolation. `create` → locked worktree `<bare root>/lanes/cas-wt-<job>` on `cas/<job>`, from a SHA,
   `--no-track`; merges read `merge(<scope>): <job> lane`. `remove` deletes the worktree, its lane build
