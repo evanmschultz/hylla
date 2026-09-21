@@ -3765,16 +3765,28 @@ impl HyllaServer {
     /// (DL-60 fork 8, the BLOCKER this split fixes). G12 dogfood depends on plain +
     /// config files being writable.
     ///
-    /// CODE TARGETS (genuine programming/markup languages the GDD-IDE stack serves)
-    /// require a registered server: startup seeds editable defaults for the shipped
-    /// languages, and any other (or a user-removed one) is fail-closed, so
-    /// a code language with no [`hylla_settings::SettingsDb::lsp_get`] row refuses
-    /// LOUD with [`McpError::LspUnavailable`] (wire tag `lsp-unavailable`) rather
-    /// than editing code the stack cannot format/lint/serve. A driver failure on
+    /// CODE TARGETS require a DECLARED server: a code language with no
+    /// [`hylla_settings::SettingsDb::lsp_get`] row refuses LOUD with
+    /// [`McpError::LspUnavailable`] (wire tag `lsp-unavailable`). Startup seeds
+    /// editable defaults for the shipped languages, so the refusal is reachable
+    /// only for an unshipped language or a user-removed row. A driver failure on
     /// the lookup propagates as [`GddToolError::Trust`] — an unverifiable registry
     /// answer is never coerced to "registered". An ABSENT trust gate cannot be
     /// reached here (a wired gate is what let `trust_gate` return `Ok`); the
     /// defensive arm still refuses rather than silently proceed with no registry.
+    ///
+    /// THE BAR IS THE ROW, NOT A RUNNING SERVER — and it is DELIBERATELY WEAKER
+    /// than the one ingest applies. A row proves a language was declared; it
+    /// proves nothing about the executable existing, spawning, or serving, so a
+    /// declared-but-uninstalled server passes here and the edit lands.
+    /// `crates/hylla-cli/tests/lsp_gate_lifts_e2e.rs` locks exactly that: it
+    /// declares `jdtls`, which need not be on the machine, and the write lands.
+    /// A GDD write leg consumes NO server — bage's structural parse does the
+    /// edit — so a spawn probe here would refuse writes that work, and would pay
+    /// a subprocess on every leg. Ingest takes the STRONGER bar because its
+    /// cross-file edges come out of a running server: hylla-ingest's `detect`
+    /// proves runnability by SPAWNING each declared candidate. Do not read a
+    /// passing gate as "the stack can format/lint/serve this language".
     ///
     /// SCOPE (DL-60 fork 8 ratification): the gate fires ONLY on CONTENT-LANDING
     /// code legs — `edit_region`, `create_file`, and a `move_file` DESTINATION.

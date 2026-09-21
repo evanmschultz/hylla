@@ -157,18 +157,19 @@ pub enum McpError {
     /// `bage::parser::Lang::for_path` is a real code grammar (NOT the doc-class
     /// `Text`/`Markdown` fallback) yet the BYO L1 registry has NO language server
     /// registered for it. Hylla ships zero LSP defaults (fail-closed, DL-40): the
-    /// GDD-IDE stack (format/lint/hover/goto) launches a real server per language,
-    /// so a code write with no configured server refuses LOUD touching NEITHER
-    /// disk NOR graph rather than editing code it cannot serve. Doc-class targets
+    /// A code write whose language has NO row in the registry refuses LOUD,
+    /// touching NEITHER disk NOR graph. THE BAR IS THE ROW: it proves the
+    /// language was DECLARED, never that the server is installed or spawns, so
+    /// this refusal absent does NOT mean the GDD-IDE stack can format/lint/serve
+    /// the target. Ingest applies the stronger, spawn-proven bar. Doc-class targets
     /// (`.txt`, `LICENSE`, `.env`, `Dockerfile`, `Cargo.lock`, `.md` — the
     /// grammar-free whole-file Text fallback + Markdown) AND config grammars
     /// (`Json`/`Yaml`/`Toml`/`Xml`/`Makefile`, DL-60 fork 8) need NO server and are
     /// EXEMPT: they proceed in bage's whole-file/structural mode (G12 dogfood
     /// depends on it). `language` names the bage-resolved code language the caller
     /// must register a server for in the settings `lsp_servers` registry
-    /// ([`hylla_settings::SettingsDb::lsp_set`]; FE editor seam = Group F). There
-    /// is no `hylla` CLI subcommand for it yet — the message names the API surface,
-    /// never a command that does not exist.
+    /// ([`hylla_settings::SettingsDb::lsp_set`]; FE editor seam = Group F). The
+    /// operator door is `hylla lsp add`, which the message does not yet name.
     #[error(
         "lsp-unavailable: no language server registered for `{language}` (target `{path}`); a code-language GDD write leg requires a configured LSP — register a server for `{language}` in the settings lsp_servers registry (SettingsDb::lsp_set) or Hylla fails closed"
     )]
