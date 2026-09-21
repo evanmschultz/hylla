@@ -74,10 +74,10 @@ impl SplitSize {
         if u64::try_from(chars.get()).is_ok_and(|declared| declared <= cap_tokens) {
             return Ok(Self(chars));
         }
-        // MUTANT-5: quietly fit it to the cap
-        Ok(Self(
-            NonZeroUsize::new(usize::try_from(cap_tokens).unwrap_or(usize::MAX)).unwrap_or(chars),
-        ))
+        Err(SplitSizeError::AboveModelCap {
+            chars: chars.get(),
+            cap_tokens,
+        })
     }
 
     /// The declared character count.
