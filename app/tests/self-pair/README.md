@@ -1,0 +1,96 @@
+# Self-pairing: one agent, its own phone and its own desktop
+
+The phone app shows **Pair with Hylla** and nothing else until it is paired. So
+an agent that builds and launches it sees one screen, and every claim about the
+terminal, the header and the modifier bar rests on unit tests.
+
+**It is not a wall.** `remote_pairing_show` is a Tauri command
+(`app/src-tauri/src/lib.rs`), the frontend calls it as
+`invoke<PairingView>("remote_pairing_show")`
+(`app/src/features/pairing/PairingPanel.tsx`), and the real-app WebDriver tier
+(`app/tests/real-app/README.md`) drives any Tauri command from outside the app.
+An agent mints its own pairing link from its own desktop dev build, with no
+human and no second machine.
+
+`self-pair.sh` in this directory is that procedure, end to end.
+
+## Isolation — not optional
+
+Every one of these is per-agent: WebDriver port, remote-link port, data dir,
+cargo target dir, simulator UDID.
+
+**NEVER** touch the booted simulator or `~/Library/Application Support/io.hylla.app*`.
+Those are the developer's own phone and app.
+
+## The five moving parts
+
+1. **A desktop built with `--features wdio,tauri/custom-protocol`.** Without
+   `custom-protocol` Tauri builds in dev mode and the window points at a Vite
+   dev server.
+2. **A data dir of its own**, via `HYLLA_DATA_DIR`. The app writes
+   `desktop-settings.toml` there itself; the one edit is the `bind` it ships
+   commented out. `bind = "127.0.0.1:<port>"` is enough — a simulator shares the
+   host's loopback, so the phone reaches it and the port never touches the LAN.
+3. **A SIGNED phone build** (`pnpm ios:build:sim:dev:signed`). An unsigned build
+   cannot reach the Keychain (OSStatus -34018) and reads as a lock that never
+   opens.
+4. **The iOS 26.4 runtime.** On iOS 27 the app does not launch at all — see
+   *What broke* below.
+5. **`idb`** for taps and typing. `idb ui describe-all` does not see WKWebView
+   content, but `idb ui describe-point` does, so the centre column is walked for
+   an exact label. `mobile/src-tauri/tests/faceid_sim.rs` already does this and
+   is the model.
+
+## Proven run
+
+Executed 2026-09-21 in `lanes/cas-wt-selfpair`, WebDriver port 4971, link port
+4973, simulator `731B0E4F-FA0D-477E-9B57-94D49D436499` (iPhone 17, iOS 26.4).
+
+The desktop answered before anything was declared:
+
+```
+{"view":{"state":"off","envVar":"HYLLA_REMOTE_TERMINAL__BIND",
+ "key":"remote_terminal.bind",
+ "settingsFile":"/…/data/desktop-settings.toml"}}
+```
+
+and after uncommenting `bind`:
+
+```
+{"state":"on","link":"http://127.0.0.1:4973/#v=2&k=…&p=…&h=5000",
+ "fingerprint":"1c10:5009:7849:acd1:da0a:0d6c:b99d:7bcf","devices":[]}
+```
+
+The phone typed that link in, paired, and the desktop logged
+
+```
+remote: /rpc connect from 127.0.0.1:61555
+remote: /rpc admitted: 5f6f63df6434d1545e5a65273cb0a09f iPhone
+pty opened id=2 cols=43 rows=28 owner=Remote
+remote rpc: attached session id=1 at 138x62
+```
+
+`echo hylla-selfpair-proof` typed on the phone ran on the desktop and its output
+came back.
+
+## What broke, and what it means
+
+- **iOS 27 refuses to launch the app.** `Application failed to launch: UIScene
+  life cycle is required for apps built with this SDK.` The Tauri iOS template
+  has no UIScene adoption. Every simulator here must be on the 26.4 runtime
+  until that is fixed, and a phone on iOS 27 will not run Hylla at all.
+- **The first pair attempt failed with `handshake did not finish within 5s`**
+  under a host load average of ~700. The retry was admitted immediately. The
+  timeout is carried in the link as `h=`.
+- **`ios:build:sim:dev:signed` exits 1 after a successful, signed build** when
+  `mobile/src-tauri/gen/apple/…/project.pbxproj` already carries
+  `DEVELOPMENT_TEAM` from an earlier interrupted run: the guard restores the
+  snapshot it took at the start, which still contains the id, then fails on
+  finding it. Check for the `.app` bundle and `codesign --verify` rather than
+  the exit status, and get that file restored.
+
+## What this tier is not
+
+It opens a window and drives a simulator, so nothing gates on it. It is how an
+agent SEES a phone surface — never a substitute for reading the screenshot it
+writes.
