@@ -184,6 +184,34 @@ describe("graph and kanban open as tabs on the phone", () => {
   });
 });
 
+/**
+ * The starting tab list is what a fresh profile meets, and nothing else asserted
+ * it: deleting the home tab from `useTabs` left every other test in this file
+ * green, so the first screen could be removed without a single red.
+ */
+describe("a fresh profile starts on the home tab", () => {
+  it("opens a home tab titled Welcome, first in the list and active", async () => {
+    const { useTabs } = await load();
+    const { result } = renderHook(() => useTabs());
+
+    const [first] = result.current.tabs;
+    expect(first.kind).toBe("home");
+    expect(first.title).toBe("Welcome");
+    // ACTIVE, not merely present: a home tab behind the terminal is a tab
+    // nobody meets.
+    expect(result.current.activeId).toBe(first.id);
+  });
+
+  it("starts a terminal beside it, so the shell is one click away", async () => {
+    const { useTabs } = await load();
+    const { result } = renderHook(() => useTabs());
+
+    expect(
+      result.current.tabs.filter((t) => t.kind === "terminal"),
+    ).toHaveLength(1);
+  });
+});
+
 describe("desktop sessions in the drawer", () => {
   it("drawer desktop-sessions row attaches the session in a terminal tab", async () => {
     viewport(true);

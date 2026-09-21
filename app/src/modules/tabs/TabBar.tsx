@@ -31,6 +31,7 @@ import {
   GitCompareIcon,
   Globe02Icon,
   HierarchyCircle01Icon,
+  Home01Icon,
   IncognitoIcon,
   KanbanIcon,
   PencilEdit02Icon,
@@ -823,6 +824,16 @@ export function TabIcon({ tab }: { tab: Tab }) {
     return (
       <HugeiconsIcon
         icon={Clock01Icon}
+        size={14}
+        strokeWidth={2}
+        className="shrink-0"
+      />
+    );
+  }
+  if (tab.kind === "home") {
+    return (
+      <HugeiconsIcon
+        icon={Home01Icon}
         size={14}
         strokeWidth={2}
         className="shrink-0"

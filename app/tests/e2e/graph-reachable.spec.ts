@@ -128,6 +128,65 @@ async function installTauriShellBridge(
 }
 
 test.describe("the graph is reachable from the app's first screen", () => {
+  /**
+   * The first screen must SAY what the app is and OFFER the next action without
+   * the command palette — a palette entry is a shortcut for someone who already
+   * knows the name of the thing they want.
+   *
+   * TITLED FOR WHAT IT ASSERTS. That the Graph button actually OPENS the graph
+   * is asserted in `src/modules/header/Header.test.tsx`; the reason it cannot be
+   * asserted here is at the button below.
+   */
+  test("the first screen names Hylla and shows a keyboard-reachable graph button", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(180_000);
+    await installTauriShellBridge(page);
+
+    const shot = async (name: string) => {
+      const file = testInfo.outputPath(`${name}.png`);
+      await page.screenshot({ path: file });
+      await testInfo.attach(name, { path: file, contentType: "image/png" });
+    };
+
+    // No console-error assertion here, unlike the sibling below: the browser
+    // harness cannot reach the keychain, so every load raises a "Saved API keys
+    // could not be read" error that has nothing to do with this surface.
+    await page.goto(FIRST_SCREEN);
+
+    // The identity and the next action, both on the first screen.
+    await expect(
+      page.getByRole("heading", { name: "Hylla", level: 1 }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Open the graph" }),
+    ).toBeVisible();
+
+    // Rule Zero's progressive disclosure: the detail is CLOSED until asked for.
+    const disclosure = page.getByRole("button", { name: "What can I do here?" });
+    await expect(disclosure).toBeVisible();
+    await expect(page.getByText("Search it by meaning")).toBeHidden();
+
+    // The persistent route to the graph, visible without opening anything: the
+    // sidebar rail goes away with a collapsed sidebar and the palette entry is
+    // not an affordance anyone can see.
+    //
+    // PRESENCE AND KEYBOARD REACH ONLY. That this button OPENS the graph is
+    // asserted in `src/modules/header/Header.test.tsx`, because the tab arm of
+    // `openFeature` is unreachable under this harness: the shell stub defines
+    // `invoke`, which is the whole of `isTauriRuntime()`, so `openFeature` takes
+    // its `WebviewWindow` branch and waits for a `tauri://created` no browser
+    // fires. That is why the palette sibling below is red at HEAD too.
+    const graphButton = page.getByRole("button", { name: "Graph", exact: true });
+    await expect(graphButton).toBeVisible();
+    await graphButton.focus();
+    await expect(graphButton).toBeFocused();
+
+    await shot(`first-screen-${testInfo.project.name}`);
+
+    await expect(page.getByTestId("graph-canvas-root")).toHaveCount(0);
+  });
+
   test("command palette opens the graph with the canvas mounted", async ({
     page,
   }, testInfo) => {

@@ -2,6 +2,8 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import type { NodeResult, Result } from "axe-core";
 
+import { installTauriShellBridge } from "./tauri-shell-bridge";
+
 /**
  * Automated accessibility floor (RULE ZERO §2), scanned against the LIVE
  * devserver through the real `/graph.html` window.
@@ -21,6 +23,8 @@ import type { NodeResult, Result } from "axe-core";
  */
 
 const WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] as const;
+
+const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 
 /** The `--seed-fixture` artifact, the one scope the harness guarantees. */
 const GRAPH_URL = "/graph.html?artifact_id=hylla-fixture/e2e-seed&branch=main";
@@ -51,8 +55,10 @@ async function awaitGraphReady(page: Page): Promise<void> {
   await expect(page.locator('[role="alert"], [data-tone="error"]')).toHaveCount(0);
 }
 
-async function scan(page: Page): Promise<Result[]> {
-  const { violations } = await new AxeBuilder({ page }).withTags([...WCAG_TAGS]).analyze();
+async function scan(page: Page, include?: string): Promise<Result[]> {
+  const builder = new AxeBuilder({ page }).withTags([...WCAG_TAGS]);
+  if (include !== undefined) builder.include(include);
+  const { violations } = await builder.analyze();
   return violations;
 }
 
@@ -73,6 +79,38 @@ function assertClean(violations: Result[], label: string): void {
 }
 
 test.describe("accessibility floor", () => {
+  /**
+   * The welcome pane, which no scan reached before: the graph window is a place
+   * you have to navigate to.
+   *
+   * SCOPED TO `home-pane`, AND THE SCOPE IS THE CLAIM. A whole-document scan of
+   * the main window is red at every viewport on four pre-existing
+   * `color-contrast` nodes this work does not own — the space switcher's
+   * `max-w-36` label, the cwd breadcrumb's `text-muted-foreground/70`, a
+   * sidebar's `text-xs text-muted-foreground`, and the harness's own "Saved API
+   * keys could not be read" toast, which exists only because the browser cannot
+   * reach the keychain. Asserting over them would make this gate fail for the
+   * next person on something that was never theirs. The surrounding chrome is
+   * owed its own scan and does not have one.
+   *
+   * Run at all three viewports, because the pane's button row and disclosure
+   * re-lay-out across them.
+   */
+  test("the welcome pane has zero WCAG A/AA violations", async ({
+    page,
+  }, testInfo) => {
+    await installTauriShellBridge(page, BACKEND, {});
+    await page.goto("/", { waitUntil: "load" });
+    await expect(page.getByRole("heading", { name: "Hylla", level: 1 })).toBeVisible();
+
+    const violations = await scan(page, '[data-testid="home-pane"]');
+    await testInfo.attach(`axe-first-screen-${testInfo.project.name}.json`, {
+      body: JSON.stringify(violations, null, 2),
+      contentType: "application/json",
+    });
+    assertClean(violations, `axe ${WCAG_TAGS.join(",")} on the welcome pane`);
+  });
+
   test("graph window has zero WCAG A/AA violations", async ({ page }, testInfo) => {
     // MEASURED, not presumed: the artifact row's `text-muted-foreground` on its
     // own `bg-accent` active background reads 4.13:1 against the 4.5:1 floor, on

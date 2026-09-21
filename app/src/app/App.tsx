@@ -338,6 +338,19 @@ export default function App() {
     () => closeDrawerAfter(openHyllaFeature),
     [closeDrawerAfter, openHyllaFeature],
   );
+
+  const openGraphFeature = useCallback(
+    () => openHyllaFeature("graph"),
+    [openHyllaFeature],
+  );
+
+  // Reuses the shell the first screen already opened beside itself rather than
+  // stacking a second one.
+  const focusTerminalTab = useCallback(() => {
+    const existing = tabs.find((t) => t.kind === "terminal");
+    if (existing) setActiveId(existing.id);
+    else newTab();
+  }, [tabs, setActiveId, newTab]);
   const desktopSessions = useMemo(
     () =>
       isPhoneBuild()
@@ -1221,6 +1234,7 @@ export default function App() {
               onReorder={reorderTabByGap}
               onToggleSidebar={toggleSidebar}
               onOpenCommandPalette={() => openCommandPalette("commands")}
+              onOpenGraph={openGraphFeature}
               onActivateAgent={onActivateAgent}
               onActivateLocalAgent={onActivateLocalAgent}
               onOpenSettings={() => void openSettingsWindow()}
@@ -1317,6 +1331,8 @@ export default function App() {
                       onOpenCommitFile={openCommitFileDiffTab}
                       onGitHistorySearchHandle={setGitHistoryHandle}
                       onSetMarkdownView={setMarkdownView}
+                      onOpenGraph={openGraphFeature}
+                      onOpenTerminal={focusTerminalTab}
                     />
                   </div>
 
