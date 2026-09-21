@@ -13738,3 +13738,63 @@ unmaintained under the WebdriverIO organisation.
 
 *Falsifiable: the plugin reachable in a build without the `wdio` feature; a release artifact linking
 it; a real-app assertion that passes against an empty or fixture corpus.*
+
+## DL-353 · SPAWNED AGENTS ARE CONFIGURABLE AND SHIP STARVED (dev-ruled 2026-09-21)
+
+Covers every agent Hylla spawns for its own work — summaries and concept judging alike. The
+developer's words are quoted.
+
+1. **It is a user declaration, at three scopes.** "it is configurable by the settings and determined
+   by the user and they can change it however they like for a single run, for a single db, or
+   whatever through the app's or mcp." A route resolves per run, per corpus, or globally, and both
+   the desktop app and MCP can set it.
+
+2. **The shipped default is Claude Code on the harness's own auth, in a throwaway directory.**
+   "default is claude code with the auth and the harness's (run in a tmp dir) settings."
+
+3. **The default tool set is the MINIMUM the job needs, and nothing else.** "limited to ONLY hylla
+   mcp and using lagom, ONLY the things it needs for the hylla mcp to read the nodes and graph nav
+   and keyword and vector search and all for the db it is working in… our defaults are very very
+   strict and limited to JUST what the agent needs to do its job."
+
+4. **Concept judging follows the same rules as summaries.** "the same goes for summaries! ONLY the
+   limited mcp tools it needs to do its job, NOTHING more, no extra context bloat from shit like
+   artifacts and so on in claude code and so on, those are the defaults!" This settles whether a
+   verdict counts as generation for routing: it takes the same declared route, so nothing silently
+   reaches an API key while summaries run on the subscription.
+
+**WHY STARVED BY DEFAULT:** every advertised tool costs context before it is ever called, and a tool
+the job does not need is a way to do something nobody asked for. A user who wants more declares it;
+nobody should have to declare their way back OUT of a surface they never wanted.
+
+*Falsifiable: a spawned agent advertised a tool its job does not need; a route a user cannot change
+per run, per corpus and globally, from both the app and MCP; concept judging taking a different
+default route from summaries; a default that reaches a credential the declaration did not name.*
+
+## DL-354 · NO PARALLELISM CAPS; ISOLATION IS THE SAFETY (dev-ruled 2026-09-21)
+
+Repeals the ≤2-workflow cap of DL-338 and the near-10 agent guidance. The developer: "this isn't a
+rule anymore. Get rid of that! We go full parallel with workflows!" and "No cap. Just do workflows
+best practices full parallelism with git worktrees/branching for safety."
+
+1. **No limit on concurrent workflows or agents.** Work is decomposed as wide as it genuinely
+   divides. Fewer than a handful in flight while unblocked work exists means the plan is too narrow.
+
+2. **Every mutating agent gets its own git worktree and branch.** Safety comes from isolation, not
+   from throttling.
+
+3. **AND ITS OWN RUNTIME, BUILT FROM ITS OWN BRANCH.** "make sure that any agent that needs to run
+   the simulator, playwright, or hylla dev get their own versions from their branch so they are
+   actually running and testing and visually seeing the right things!" Playwright gets its own
+   devserver on its own port; a simulator agent its own device UDID; a desktop-app agent builds from
+   its branch.
+
+**WHY the runtime half matters as much as the worktree half:** an agent driving a build that is not
+its branch observes someone else's code and reports the result as its own — worse than running
+nothing, because it produces confident evidence about the wrong tree. The shared-port case is the
+measured one: the browser tier self-builds on a fixed port, so a second agent's run presents as a
+viewport-specific rendering defect rather than a collision.
+
+*Falsifiable: a cap on workflows or agents reintroduced without a dated ruling; a mutating agent
+without its own worktree; two concurrent agents sharing a devserver port, a simulator device, or a
+desktop build.*
