@@ -84,21 +84,40 @@ async fn container_tier_node_contains_units() {
     );
 }
 
+/// A file is not a language unit in any language, so the node standing for one
+/// sits OUTSIDE the `code.` namespace — the namespace every language unit is
+/// minted into.
+///
+/// Keyed on the node each fixture file actually resolves to, so the assertion
+/// cannot pass by naming a kind nothing emits.
 #[tokio::test(flavor = "multi_thread")]
-async fn no_code_file_nodes() {
+async fn no_file_node_is_a_code_node() {
     let world = Foundation::new();
     world.ingest_ok().await;
     let nodes = world.nodes().await;
-    assert!(!nodes.is_empty(), "precondition: ingest wrote nodes");
-    let files: Vec<String> = nodes
-        .iter()
-        .filter(|n| n.core.kind == "code.File")
-        .map(|n| n.core.id.to_string())
-        .collect();
+    let by_id: BTreeSet<&hylla_model::NodeId> = nodes.iter().map(|n| &n.core.id).collect();
+    let mut code_kinded = Vec::new();
+    let mut missing = Vec::new();
+    for path in world.git.files(BRANCH).keys() {
+        let id = hylla_model::NodeIdBuilder::new(&artifact())
+            .segment(path.clone())
+            .build();
+        match nodes.iter().find(|n| n.core.id == id) {
+            None => missing.push(path.clone()),
+            Some(node) if node.core.kind.starts_with("code.") => {
+                code_kinded.push((path.clone(), node.core.kind.to_string()));
+            }
+            Some(_) => {}
+        }
+    }
     assert!(
-        files.is_empty(),
-        "{} `code.File` nodes exist; code nodes are language units, never files: {:?}",
-        files.len(),
-        files.first()
+        missing.is_empty() && !by_id.is_empty(),
+        "precondition: every fixture file resolves to a node; absent = {missing:?}"
+    );
+    assert!(
+        code_kinded.is_empty(),
+        "{} file(s) are represented by a `code.` node; code nodes are language units, never \
+         files: {code_kinded:?}",
+        code_kinded.len()
     );
 }
