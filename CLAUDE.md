@@ -16,8 +16,8 @@
 > What SURVIVES cascade, because it was never cascade's: **every mutating agent gets its own git
 > worktree lane and its own build dir** · the work is reviewed by a second agent that tries to break
 > it · **the orchestrator audits the real tool-call stream and real bytes, never a self-report** ·
-> `.claude/skills/cascade/` keeps living TOOLING (`reap.py`, `worktrees.py` — both gated in CI) and
-> is not a process to follow.
+> `.claude/tools/` holds the living tooling — `land.py`, `reap.py`, `worktrees.py`, all gated in CI.
+> The cascade skill is DELETED; its history stays in git and `git show <sha>:<path>` still reads it.
 >
 > **3. PARALLELIZE EVERYTHING THAT CAN SAFELY BE PARALLELIZED. THIS IS A HARD EXPECTATION, NOT A
 > PREFERENCE.** Planning quality is measured by how wide the tree fans out: **MULTIPLE CASCADES RUN
