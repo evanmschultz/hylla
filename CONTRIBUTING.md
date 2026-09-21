@@ -135,7 +135,9 @@ each property. When you change it:
   paced record size are declared in `remote_terminal.*` and carried to the phone sealed in ADMIT.
   The phone compiles none. A new bound gets a key, a refusal when it is missing or unusable, a line
   in `docs/examples/desktop-settings.toml`, and an entry in
-  `the_documented_example_declares_every_remote_terminal_key`.
+  `the_shipped_declaration_declares_every_remote_terminal_key_but_bind`. That TOML is not only an
+  example: the desktop writes it verbatim into a data directory that has no file yet, so a key
+  missing from it is a fresh install that refuses to start once the link is turned on.
 - **A wire format change updates the hostile corpus.** `tests/corpus/record_plaintext.txt` carries
   hand-built record and ADMIT plaintexts, and `responder_hello_corpus_replays_without_panic` fails
   if any expected refusal stops being reached.
