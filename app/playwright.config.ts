@@ -8,18 +8,42 @@ import embeddingsDeclarationEnv from "./tests/e2e/fixtures/embedding-declaration
 
 const isFe3bCanonicalRun = process.env.HYLLA_FE3B_CANONICAL_RUN === "1";
 
+/**
+ * PORTS ARE DECLARABLE so two lanes can run this tier at once. The defaults are
+ * the pinned ones; a lane exporting its own gets its OWN backend, which is the
+ * point — a spec pointed at another branch's devserver reports on that branch.
+ */
+function declaredPort(key: string, pinned: number): number {
+  const declared = process.env[key];
+  if (declared === undefined) return pinned;
+  const parsed = Number(declared);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65_535) {
+    throw new Error(`${key} is not a port: ${declared}`);
+  }
+  return parsed;
+}
+
 const embeddingsBaseUrl = new URL(embeddingsDeclarationEnv.HYLLA_PROVIDERS__FIXTURE__BASE_URL);
 
 /** Loopback address the embeddings fixture answers on. */
 const EMBEDDINGS_HOST = embeddingsBaseUrl.hostname;
-const EMBEDDINGS_PORT = Number(embeddingsBaseUrl.port);
+const EMBEDDINGS_PORT = declaredPort(
+  "HYLLA_E2E_EMBEDDINGS_PORT",
+  Number(embeddingsBaseUrl.port),
+);
 const EMBEDDINGS_ROUTE = `${embeddingsBaseUrl.pathname.replace(/\/$/, "")}/embeddings`;
 
 /** Loopback port the Rust devserver binds (SPEC.md DES-154). */
-const DEVSERVER_PORT = 4952;
+const DEVSERVER_PORT = declaredPort("HYLLA_E2E_DEVSERVER_PORT", 4952);
 
 /** Loopback port Vite binds (`strictPort`, vite.config.ts). */
-const VITE_PORT = 1420;
+const VITE_PORT = declaredPort("HYLLA_E2E_VITE_PORT", 1420);
+
+/** Specs read the backend here, so a lane's port reaches them too. */
+process.env.HYLLA_FE_API_ADDR = `127.0.0.1:${DEVSERVER_PORT}`;
+embeddingsBaseUrl.port = String(EMBEDDINGS_PORT);
+embeddingsDeclarationEnv.HYLLA_PROVIDERS__FIXTURE__BASE_URL =
+  embeddingsBaseUrl.toString().replace(/\/$/, "");
 
 /**
  * Adopt an already-bound server INSTEAD of starting the declared one. OPT-IN,
@@ -202,7 +226,7 @@ export default defineConfig({
   repeatEach: isFe3bCanonicalRun ? 3 : 1,
   reporter: "list",
   use: {
-    baseURL: "http://localhost:1420",
+    baseURL: `http://localhost:${VITE_PORT}`,
     // Recorded on a test's FIRST run, kept only where that run FAILED. The
     // evidence needs no retry to exist, so obtaining it never turns an
     // intermittent red green — a retry-gated mode captures nothing at all
@@ -237,18 +261,24 @@ export default defineConfig({
       command:
         "cargo run -p hylla-fe-api --features devserver --bin devserver -- " +
         `--seed-fixture --seed-concepts fixtures/e2e-seed-concepts.json ` +
-        `--settings-db "${settingsDbPath}" --work-db "${workDbPath}"`,
+        `--settings-db "${settingsDbPath}" --work-db "${workDbPath}" ` +
+        `--allow-origin http://localhost:${VITE_PORT} ` +
+        `--allow-origin http://127.0.0.1:${VITE_PORT}`,
       cwd: "..",
       // Corpus-scope stats: 200 only once the seeding ingest has landed, so
       // readiness means POPULATED, never merely bound.
       url: `http://127.0.0.1:${DEVSERVER_PORT}/graph_stats`,
-      env: { ...embeddingsDeclarationEnv, HYLLA_DATA_DIR: dataDirPath },
+      env: {
+        ...embeddingsDeclarationEnv,
+        HYLLA_DATA_DIR: dataDirPath,
+        HYLLA_FE_API_ADDR: `127.0.0.1:${DEVSERVER_PORT}`,
+      },
       // Covers a cold cargo build of the devserver binary.
       timeout: 900_000,
       reuseExistingServer,
     },
     {
-      command: "pnpm dev",
+      command: `pnpm dev --port ${VITE_PORT} --strictPort`,
       url: `http://localhost:${VITE_PORT}`,
       reuseExistingServer,
       timeout: 30_000,

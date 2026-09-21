@@ -20,7 +20,8 @@ type Params = {
   launchCwd: string | null;
   launchCwdResolved: boolean;
   home: string | null;
-  sidebarView: SidebarViewId;
+  /** Whether a panel is the showing one of whichever sidebar holds it. */
+  isViewShowing: (view: SidebarViewId) => boolean;
   cycleSidebarView: (view: SidebarViewId) => void;
   openCommitHistoryTab: (args: {
     repoRoot: string;
@@ -41,7 +42,7 @@ export function useSourceControlContext({
   launchCwd,
   launchCwdResolved,
   home,
-  sidebarView,
+  isViewShowing,
   cycleSidebarView,
   openCommitHistoryTab,
 }: Params) {
@@ -68,7 +69,8 @@ export function useSourceControlContext({
       ),
     [tabs],
   );
-  const sourceControlActive = hasOpenGitTab || sidebarView === "source-control";
+  const sourceControlActive =
+    hasOpenGitTab || isViewShowing("source-control");
   // Ambient path tracks the explorer root so the rail badge and explorer git
   // decorations reflect the repo you are actually looking at. cd-within-repo
   // churn is absorbed by the status TTL + reusable-root path in useSourceControl.

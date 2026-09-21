@@ -8,10 +8,11 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   COMPACT_QUERY,
+  type DockedSidebar,
   useCompactLayout,
   useSidebarDrawer,
   WorkspaceLayout,
@@ -43,12 +44,38 @@ function stubViewport(initialCompact: boolean) {
   };
 }
 
-function Harness({ onDockedToggle }: { onDockedToggle: () => void }) {
+function dock(id: string, content: ReactNode): DockedSidebar {
+  return {
+    id,
+    panelRef: { current: null },
+    defaultSize: "240px",
+    minSize: "160px",
+    maxSize: "480px",
+    collapsedSize: 0,
+    onResize: () => {},
+    content,
+  };
+}
+
+function Harness({
+  onDockedToggle,
+  primarySide = "left",
+}: {
+  onDockedToggle: () => void;
+  primarySide?: "left" | "right";
+}) {
   const compact = useCompactLayout();
   const { drawerOpen, setDrawerOpen, toggleSidebar, closeDrawerAfter } =
     useSidebarDrawer(compact, onDockedToggle);
   const [opened, setOpened] = useState<string | null>(null);
   const openFile = closeDrawerAfter((path: string) => setOpened(path));
+  const files = (
+    <button type="button" onClick={() => openFile("/w/a.txt")}>
+      a.txt
+    </button>
+  );
+  const primary = dock("sidebar-primary", files);
+  const secondary = dock("sidebar-secondary", <div>Hylla</div>);
   return (
     <>
       <button type="button" onClick={toggleSidebar}>
@@ -58,18 +85,10 @@ function Harness({ onDockedToggle }: { onDockedToggle: () => void }) {
         compact={compact}
         drawerOpen={drawerOpen}
         onDrawerOpenChange={setDrawerOpen}
-        docked={{
-          panelRef: { current: null },
-          defaultSize: "240px",
-          minSize: "160px",
-          maxSize: "480px",
-          onResize: () => {},
-        }}
-        sidebar={
-          <button type="button" onClick={() => openFile("/w/a.txt")}>
-            a.txt
-          </button>
+        docked={
+          primarySide === "left" ? [primary, secondary] : [secondary, primary]
         }
+        drawer={files}
         workspace={<div data-testid="surface">{opened ?? "shell"}</div>}
       />
     </>
@@ -158,9 +177,10 @@ describe("WorkspaceLayout", () => {
     );
     expect(group).not.toBeNull();
     const panels = group?.querySelectorAll('[data-slot="resizable-panel"]');
-    expect(panels?.length).toBe(2);
+    expect(panels?.length).toBe(3);
     expect(panels?.[0]?.contains(screen.getByText("a.txt"))).toBe(true);
     expect(panels?.[1]?.contains(screen.getByTestId("surface"))).toBe(true);
+    expect(panels?.[2]?.contains(screen.getByText("Hylla"))).toBe(true);
     expect(
       container.querySelector('[data-slot="resizable-handle"]'),
     ).not.toBeNull();
@@ -168,6 +188,18 @@ describe("WorkspaceLayout", () => {
     fireEvent.click(screen.getByText("Toggle sidebar"));
     expect(docked).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  // The side is the declaration's. Nothing in the JSX order decides it.
+  it("a declared right-hand primary puts the workspace between the two", () => {
+    stubViewport(false);
+    const { container } = render(
+      <Harness onDockedToggle={() => {}} primarySide="right" />,
+    );
+    const panels = container.querySelectorAll('[data-slot="resizable-panel"]');
+    expect(panels.length).toBe(3);
+    expect(panels[0]?.contains(screen.getByText("Hylla"))).toBe(true);
+    expect(panels[2]?.contains(screen.getByText("a.txt"))).toBe(true);
   });
 
   it("crossing the breakpoint keeps the workspace mounted", () => {

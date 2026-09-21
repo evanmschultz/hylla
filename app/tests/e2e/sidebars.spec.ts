@@ -1,0 +1,138 @@
+import { expect, type Page, test } from "@playwright/test";
+
+import { installTauriShellBridge } from "./tauri-shell-bridge";
+
+/**
+ * TWO SIDEBARS, AND BOTH ARE DECLARED.
+ *
+ * The claim under test is not "two asides render" — it is that NOTHING in the
+ * code decides which side each sits on or which panels it holds. So every
+ * assertion here is made TWICE: once on the seeded default, once on a
+ * declaration that contradicts it. A compiled layout passes the first and
+ * fails the second.
+ */
+
+const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
+const LAYOUT_KEY = "terax.sidebar.layout";
+
+async function openShell(page: Page): Promise<void> {
+  await installTauriShellBridge(page, BACKEND, {});
+  await page.goto("/", { waitUntil: "load" });
+  await expect(page.getByRole("complementary", { name: "Workspace" })).toBeVisible();
+}
+
+/** Declares a layout BEFORE the app boots, the way a stored preference would. */
+async function declare(page: Page, layout: unknown): Promise<void> {
+  await page.addInitScript(
+    ([key, value]) => {
+      window.localStorage.setItem(key as string, JSON.stringify(value));
+    },
+    [LAYOUT_KEY, layout] as const,
+  );
+}
+
+/** Left-to-right order of the two sidebars, by accessible name. */
+async function sidebarOrder(page: Page): Promise<string[]> {
+  return page.evaluate(() =>
+    Array.from(document.querySelectorAll("aside[data-sidebar-group]"))
+      .map((el) => ({
+        name: el.getAttribute("data-sidebar-group") ?? "",
+        x: el.getBoundingClientRect().left,
+      }))
+      .sort((a, b) => a.x - b.x)
+      .map((s) => s.name),
+  );
+}
+
+test.describe("two sidebars", () => {
+  /** Capture FIRST, so the picture survives whatever the assertions say. */
+  test("look at the shell", async ({ page }, testInfo) => {
+    await openShell(page);
+    // Written to a path, not only attached: a passing test's attachment does
+    // not reach disk under the list reporter, and an unread screenshot is not
+    // evidence (RULE ZERO §3).
+    await page.screenshot({
+      path: testInfo.outputPath(`sidebars-${testInfo.project.name}.png`),
+    });
+    expect(await sidebarOrder(page)).toEqual(["Workspace", "Hylla"]);
+  });
+
+  test("the default declaration puts Workspace left and Hylla right", async ({
+    page,
+  }, testInfo) => {
+    // Below 1024 the second sidebar starts folded to its edge, so its rail is
+    // deliberately absent and this claim is about the wide layout.
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "both rails need a window at least 1024 wide (BOTH_SIDEBARS_QUERY)",
+    );
+    await openShell(page);
+
+    await expect(page.getByRole("complementary", { name: "Hylla" })).toBeVisible();
+    expect(await sidebarOrder(page)).toEqual(["Workspace", "Hylla"]);
+
+    // Each rail names its own sidebar, so two rails are not one surface.
+    await expect(page.getByRole("toolbar", { name: "Workspace panels" })).toBeVisible();
+    await expect(page.getByRole("toolbar", { name: "Hylla panels" })).toBeVisible();
+  });
+
+  test("a declared right-hand Workspace swaps the sides", async ({ page }) => {
+    await declare(page, { primarySide: "right" });
+    await openShell(page);
+    expect(await sidebarOrder(page)).toEqual(["Hylla", "Workspace"]);
+  });
+
+  test("a declared move puts Graph in the Workspace sidebar", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name === "mobile-375x667",
+      "the Hylla rail is folded below 1024, so 'not in it' proves nothing there",
+    );
+    await declare(page, {
+      groups: {
+        primary: ["explorer", "graph", "source-control"],
+        secondary: ["board"],
+      },
+      active: { primary: "graph", secondary: "board" },
+    });
+    await openShell(page);
+
+    const workspaceRail = page.getByRole("toolbar", { name: "Workspace panels" });
+    await expect(workspaceRail.getByRole("button", { name: "Graph" })).toBeVisible();
+    await expect(
+      page.getByRole("toolbar", { name: "Hylla panels" }).getByRole("button", { name: "Graph" }),
+    ).toHaveCount(0);
+  });
+
+  test("a declared id no panel answers is dropped, not fatal", async ({ page }) => {
+    const warnings: string[] = [];
+    page.on("console", (m) => {
+      if (m.type() === "warning") warnings.push(m.text());
+    });
+    await declare(page, {
+      groups: { primary: ["explorer", "a-panel-that-left"], secondary: ["graph"] },
+    });
+    await openShell(page);
+
+    await expect(page.getByRole("complementary", { name: "Hylla" })).toBeVisible();
+    expect(
+      warnings.filter((w) => w.includes("a-panel-that-left")),
+      `expected a dropped-id warning, saw:\n${warnings.join("\n")}`,
+    ).not.toHaveLength(0);
+  });
+
+  /**
+   * PHONE CHROME IS KEYED TO THE BUILD, NEVER TO WIDTH. This runs at every
+   * viewport, 375 included: the drawer belongs to the mobile build and a narrow
+   * desktop window must keep the docked layout.
+   */
+  test("a narrow desktop window is still the desktop app", async ({ page }) => {
+    await openShell(page);
+
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await sidebarOrder(page)).toEqual(["Workspace", "Hylla"]);
+    const handles = page.locator('[data-slot="resizable-handle"]');
+    expect(await handles.count()).toBeGreaterThanOrEqual(2);
+  });
+});

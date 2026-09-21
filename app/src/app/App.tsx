@@ -30,7 +30,7 @@ import {
   useEditorFileSync,
 } from "@/modules/editor";
 import { useDraftNotice } from "@/modules/editor/lib/drafts";
-import { FileExplorer, type FileExplorerHandle } from "@/modules/explorer";
+import type { FileExplorerHandle } from "@/modules/explorer";
 import type { GitHistorySearchHandle } from "@/modules/git-history";
 import {
   Header,
@@ -60,13 +60,12 @@ import {
   PhoneDrawerSection,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
-  SidebarRail,
-  useSidebarPanel,
+  SIDEBAR_PANELS,
+  SidebarDock,
+  type SidebarPanelContext,
+  useSidebarLayout,
 } from "@/modules/sidebar";
-import {
-  SourceControlPanel,
-  useSourceControlContext,
-} from "@/modules/source-control";
+import { useSourceControlContext } from "@/modules/source-control";
 import {
   SpaceSwitcher,
   useSpacePersistence,
@@ -111,10 +110,15 @@ import { useAppCloseGuard } from "./hooks/useAppCloseGuard";
 import { useTabCloseGuards } from "./hooks/useTabCloseGuards";
 import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
 import {
+  type DockedSidebar,
+  useBothSidebarsFit,
   useCompactLayout,
   useSidebarDrawer,
   WorkspaceLayout,
 } from "./WorkspaceLayout";
+
+/** Folded secondary sidebar: a thin edge you can still click. */
+const FOLDED_EDGE_WIDTH = 28;
 
 /** Only the phone mirrors desktop sessions, so only it can bring one back. */
 const REATTACH_DESKTOP_SESSION: ReattachDesktopSession | undefined =
@@ -310,21 +314,16 @@ export default function App() {
   );
 
   const {
-    sidebarRef,
-    sidebarWidthRef,
-    sidebarView,
-    initialSidebarCollapsed,
-    persistSidebarView,
-    persistSidebarCollapsed,
-    toggleSidebar: toggleDockedSidebar,
-    cycleSidebarView,
-    persistSidebarWidth,
+    groups: sidebarGroups,
+    isViewShowing,
+    cycleView: cycleSidebarView,
     toggleExplorerFocus,
-  } = useSidebarPanel(explorerRef);
+  } = useSidebarLayout<SidebarPanelContext>(SIDEBAR_PANELS, explorerRef);
 
   const compact = useCompactLayout();
+  const bothSidebarsFit = useBothSidebarsFit();
   const { drawerOpen, setDrawerOpen, toggleSidebar, closeDrawerAfter } =
-    useSidebarDrawer(compact, toggleDockedSidebar);
+    useSidebarDrawer(compact, sidebarGroups.primary.toggle);
 
   const openHyllaFeature = useCallback(
     (kind: FeatureKind) => {
@@ -694,7 +693,7 @@ export default function App() {
       launchCwd,
       launchCwdResolved,
       home,
-      sidebarView,
+      isViewShowing,
       cycleSidebarView,
       openCommitHistoryTab,
     });
@@ -1210,6 +1209,80 @@ export default function App() {
     terminalRefs,
   });
 
+  // What every panel gets. The shell hands it over; the registry decides which
+  // panels exist and the declaration decides where they sit.
+  const sidebarCtx: SidebarPanelContext = {
+    explorerRef,
+    explorerRoot,
+    explorerGitDecorations,
+    explorerActiveFilePath,
+    sourceControl,
+    onOpenFile: closeDrawerAfter(handleOpenFile),
+    onPathRenamed: handlePathRenamed,
+    onPathDeleted: handlePathDeleted,
+    onRevealInTerminal: cdInNewTab,
+    onAttachFileToAgent: handleAttachFileToAgent,
+    onOpenDiff: closeDrawerAfter(openGitDiffTab),
+    onOpenGitGraph: closeDrawerAfter(openGitGraphFromContext),
+    onNavigateToPath: cdInNewTab,
+    onOpenFeature: openFeatureFromDrawer,
+  };
+
+  const dockFor = (
+    group: typeof sidebarGroups.primary,
+    collapsedSize: number,
+    startFolded = false,
+  ): DockedSidebar => {
+    const folded = startFolded || group.activeView === null;
+    return {
+      id: `sidebar-${group.id}`,
+      panelRef: group.panelRef,
+      defaultSize: folded
+        ? `${collapsedSize}px`
+        : `${group.widthRef.current}px`,
+      minSize: `${SIDEBAR_MIN_WIDTH}px`,
+      maxSize: `${SIDEBAR_MAX_WIDTH}px`,
+      collapsedSize,
+      onResize: (size) => {
+        if (size.inPixels > collapsedSize) group.persistWidth(size.inPixels);
+        // A fold the WINDOW forced is not a fold the user declared, so it is
+        // never written back over their choice.
+        if (!startFolded) group.persistCollapsed(size.inPixels <= collapsedSize);
+      },
+      content: (
+        <SidebarDock
+          label={group.label}
+          side={group.side}
+          panels={group.panels}
+          ctx={sidebarCtx}
+          activeView={group.activeView}
+          onSelectView={group.select}
+          folded={folded}
+          onUnfold={group.toggle}
+        />
+      ),
+    };
+  };
+
+  // The primary sidebar folds to nothing because the header button brings it
+  // back; the secondary keeps a clickable edge, which is its only way back.
+  const primaryDock = dockFor(sidebarGroups.primary, 0);
+  const secondaryDock = dockFor(
+    sidebarGroups.secondary,
+    FOLDED_EDGE_WIDTH,
+    !bothSidebarsFit,
+  );
+  const dockedSidebars: readonly [DockedSidebar, DockedSidebar] =
+    sidebarGroups.primary.side === "left"
+      ? [primaryDock, secondaryDock]
+      : [secondaryDock, primaryDock];
+
+  // The phone gets ONE drawer listing every panel — never a drawer per side.
+  const drawerPanels = [
+    ...sidebarGroups.primary.panels,
+    ...sidebarGroups.secondary.panels,
+  ];
+
   const shell = (
     <ThemeProvider>
       <TooltipProvider>
@@ -1251,63 +1324,22 @@ export default function App() {
               compact={compact}
               drawerOpen={drawerOpen}
               onDrawerOpenChange={setDrawerOpen}
-              docked={{
-                panelRef: sidebarRef,
-                defaultSize: initialSidebarCollapsed
-                  ? "0px"
-                  : `${sidebarWidthRef.current}px`,
-                minSize: `${SIDEBAR_MIN_WIDTH}px`,
-                maxSize: `${SIDEBAR_MAX_WIDTH}px`,
-                onResize: (size) => {
-                  if (size.inPixels > 0) persistSidebarWidth(size.inPixels);
-                  persistSidebarCollapsed(size.inPixels <= 0);
-                },
-              }}
-              sidebar={
-                <div className="flex h-full min-h-0 flex-col border-r border-border/60 bg-card">
-                  <div
-                    key={sidebarView}
-                    className="min-h-0 flex-1 terax-panel-in"
-                  >
-                    {sidebarView === "explorer" ? (
-                      <FileExplorer
-                        ref={explorerRef}
-                        rootPath={explorerRoot}
-                        gitStatus={
-                          explorerGitDecorations ? sourceControl.status : null
-                        }
-                        activeFilePath={explorerActiveFilePath}
-                        onOpenFile={closeDrawerAfter(handleOpenFile)}
-                        onPathRenamed={handlePathRenamed}
-                        onPathDeleted={handlePathDeleted}
-                        onRevealInTerminal={cdInNewTab}
-                        onAttachToAgent={handleAttachFileToAgent}
-                      />
-                    ) : (
-                      <SourceControlPanel
-                        open
-                        sourceControl={sourceControl}
-                        onOpenDiff={closeDrawerAfter(openGitDiffTab)}
-                        onOpenGitGraph={closeDrawerAfter(
-                          openGitGraphFromContext,
-                        )}
-                        onOpenFile={closeDrawerAfter(handleOpenFile)}
-                        onNavigateToPath={cdInNewTab}
-                      />
-                    )}
-                  </div>
-                  {compact ? (
-                    <PhoneDrawerSection
-                      onOpenFeature={openFeatureFromDrawer}
-                      desktop={desktopSessions}
-                    />
-                  ) : null}
-                  <SidebarRail
-                    activeView={sidebarView}
-                    onSelectView={persistSidebarView}
-                    changedCount={sourceControl.changedCount}
-                  />
-                </div>
+              docked={dockedSidebars}
+              drawer={
+                <SidebarDock
+                  label="Sidebar"
+                  side="left"
+                  panels={drawerPanels}
+                  ctx={sidebarCtx}
+                  activeView={
+                    sidebarGroups.primary.activeView ??
+                    sidebarGroups.secondary.activeView
+                  }
+                  onSelectView={cycleSidebarView}
+                  footer={
+                    <PhoneDrawerSection desktop={desktopSessions} />
+                  }
+                />
               }
               workspace={
                 <div className="flex h-full min-h-0 flex-col">
