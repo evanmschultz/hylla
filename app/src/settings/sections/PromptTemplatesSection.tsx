@@ -3,12 +3,21 @@
  * `settings.db` prompt registry (SPEC §14.3) over the {@link HyllaClient} seam
  * (HTTP D2 in the browser, Tauri `invoke` in the desktop shell — one surface).
  *
- * FAIL-LOUD, NO GENERIC FALLBACK (HYLLA.md §1): templates are keyed strictly by
- * node-TYPE × ACTION; there is NO "default" template and this UI offers NO
- * fallback affordance — an unregistered key is a hard miss the enrichment/LLM
- * path errors on, never a silently-substituted default. The empty state says so
- * out loud (acceptance-2) so a user knows a missing key must be created, not
- * inherited. Client-side validation rejects an empty key BEFORE any write fires.
+ * FAIL-LOUD, NO GENERIC FALLBACK (HYLLA.md §1, DL-253): templates are keyed
+ * strictly by PROFILE × node-TYPE × ACTION; there is NO "default" template and
+ * this UI offers NO fallback affordance — an unregistered key is a hard miss the
+ * enrichment/LLM path errors on, never a silently-substituted default, and one
+ * profile never borrows another profile's body. The empty state says so out loud
+ * so a user knows a missing key must be created, not inherited. Client-side
+ * validation rejects an empty key BEFORE any write fires.
+ *
+ * THE PROFILE AXIS IS CARRIED BY EVERY MUTATION, not just displayed: the list
+ * spans every group, so a key identified by only two of its three axes lands a
+ * save on whichever row the backend defaults to — silently overwriting a row the
+ * user was not looking at. Profile names are USER-NAMED with no fixed vocabulary
+ * (HYLLA.md §1), so the field is free text and this UI offers no vocabulary of
+ * its own: a profile is found again by typing its name, exactly as it was
+ * declared.
  *
  * SOURCE BADGE (DL-10 M0 loud-shadow): the devserver/Tauri `/prompt` surface
  * returns the SETTINGS layer only, so every listed row is badged `Settings`.
@@ -29,36 +38,112 @@ import { EditorView, keymap, lineNumbers, placeholder } from "@codemirror/view";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SectionHeader } from "../components/SectionHeader";
 
+/**
+ * The reserved group a template lands in when no profile is named.
+ *
+ * WHY IT IS RESTATED HERE. `hylla-settings` keeps the literal private on
+ * purpose (`DEFAULT_PROFILE_LITERAL`), and no wire surface returns it, so a
+ * webview cannot ask for it. Prefilling the Profile field is what makes the
+ * axis VISIBLE — a blank field would land the save on this group anyway, which
+ * is the invisible third axis this section exists to remove — so the UI needs
+ * the spelling before it has any row to read one from.
+ *
+ * The duplication is locked rather than trusted: `settings-prompts.spec.ts`
+ * posts a template with NO profile and asserts the group the live backend hands
+ * back equals what this field is prefilled with, so a change to the reserved
+ * spelling turns this into a red test instead of a wrong prefill.
+ */
+const DEFAULT_GROUP = "default";
+
+/**
+ * Surrounding Unicode `White_Space` — the set Rust's `str::trim` removes, which
+ * `String.prototype.trim` is NOT.
+ *
+ * ECMAScript trims its own `WhiteSpace` ∪ `LineTerminator` productions; Rust
+ * keys on the Unicode `White_Space` property. The two differ at exactly two
+ * scalars, and each one reopens the hole {@link profileIdentity} exists to
+ * close: U+0085 is `White_Space` but not ECMAScript whitespace, so `trim()`
+ * keeps a character the backend strips and the collision guard misses a real
+ * row; U+FEFF is the reverse, so `trim()` merges two profiles the backend keeps
+ * apart. `\p{White_Space}` IS the property, so this cannot drift from the rule
+ * it restates the way an enumerated character class would.
+ *
+ * NOT PROVEN, and stated rather than papered over: nothing compares the two
+ * runtimes' Unicode versions, so the agreement rests on both naming the same
+ * property rather than on a check. `settings-prompts.spec.ts` pins the cases
+ * that actually reach a user against the live backend — NFC composition, which
+ * macOS produces on every keystroke, and an ASCII-space-only name.
+ */
+const SURROUNDING_WHITE_SPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
+
+/**
+ * The profile identity the BACKEND keys on: NFC, then surrounding `White_Space`
+ * removed — `ProfileName::parse`, `crates/hylla-settings/src/profile_name.rs`,
+ * in that order.
+ *
+ * WHY THE FE HAS TO AGREE ON IT. The collision guard in `save` is the only
+ * thing standing between a user and a silent overwrite, and it can only guard
+ * what it can compare. macOS hands text back decomposed, so a profile typed
+ * `café` reaches this form in a different encoding from the composed row the
+ * backend stored; a raw string comparison then reads "no such row", the guard
+ * stays quiet, and the upsert lands on the existing row's key and replaces its
+ * body. Two rows to the UI, one row to the backend.
+ *
+ * It restates the NORMALISATION only, never the refusal: which names are too
+ * invisible to key a profile is the backend's ruling. That refusal is NOT
+ * mirrored here — `settings-prompts.spec.ts` drives a name the backend refuses
+ * through the live form and asserts the typed 400 lands in the form alert,
+ * which is the only claim this side can make.
+ */
+export function profileIdentity(raw: string): string {
+  return raw.normalize("NFC").replace(SURROUNDING_WHITE_SPACE, "");
+}
+
 /** The mutable draft — key parts + body; `key` half is immutable once editing. */
 interface Draft {
+  prompt_group: string;
   node_type: string;
   action: string;
   template: string;
 }
 
-const BLANK: Draft = { node_type: "", action: "", template: "" };
+const BLANK: Draft = {
+  prompt_group: DEFAULT_GROUP,
+  node_type: "",
+  action: "",
+  template: "",
+};
 
 /**
  * Pure fail-loud validator — FIRST human-facing error or `null`. Mirrors the
- * backend `(node_type, action)` NOT-NULL key guard so an invalid draft is
- * rejected client-side before any request (acceptance-2), never round-tripped.
+ * backend's NOT-NULL key guard across ALL THREE axes so an invalid draft is
+ * rejected client-side before any request, never round-tripped.
  * An empty template body is allowed (a registered-but-blank template is a valid
  * explicit choice — distinct from an UNREGISTERED key, which stays a hard miss).
  */
 function validate(d: Draft): string | null {
+  if (!profileIdentity(d.prompt_group)) return "Profile is required.";
   if (!d.node_type.trim()) return "Node type is required.";
   if (!d.action.trim()) return "Action is required.";
   return null;
 }
 
 /** Collision-proof structural identity for the compound registry key. */
-function identityOf(node_type: string, action: string): string {
-  return JSON.stringify([node_type, action]);
+function identityOf(
+  prompt_group: string,
+  node_type: string,
+  action: string,
+): string {
+  return JSON.stringify([prompt_group, node_type, action]);
 }
 
 /** Selector-safe, deterministic projection of the structural registry key. */
-function testIdOf(node_type: string, action: string): string {
-  return encodeURIComponent(identityOf(node_type, action));
+function testIdOf(
+  prompt_group: string,
+  node_type: string,
+  action: string,
+): string {
+  return encodeURIComponent(identityOf(prompt_group, node_type, action));
 }
 
 export function PromptTemplatesSection() {
@@ -103,6 +188,15 @@ export function PromptTemplatesSection() {
     };
   }, [client]);
 
+  /** Opens a blank create form. Shared so the empty state offers the SAME
+   *  action as the header button rather than a second path to maintain. */
+  function startNewDraft(): void {
+    setNewDraftLifetime((lifetime) => lifetime + 1);
+    setDraft({ ...BLANK });
+    setIsNew(true);
+    setFormError(null);
+  }
+
   function set<K extends keyof Draft>(key: K, value: Draft[K]): void {
     setDraft((d) => (d ? { ...d, [key]: value } : d));
   }
@@ -115,15 +209,26 @@ export function PromptTemplatesSection() {
       setFormError(err);
       return;
     }
-    // Collision guard: a NEW draft whose (node_type, action) already exists would
+    // Collision guard: a NEW draft whose full three-axis key already exists would
     // silently clobber the stored row (backend upserts by key). Refuse loudly and
     // steer the user to Edit — no accidental overwrite of a registered template.
+    // The profile axis compares on the BACKEND's identity, never on raw bytes:
+    // two spellings that normalize together are ONE row there, so a raw compare
+    // would wave the clobber through (see `profileIdentity`).
+    const grp = profileIdentity(draft.prompt_group);
     if (isNew) {
       const nt = draft.node_type.trim();
       const act = draft.action.trim();
-      if (templates?.some((t) => t.node_type === nt && t.action === act)) {
+      if (
+        templates?.some(
+          (t) =>
+            profileIdentity(t.prompt_group) === grp &&
+            t.node_type === nt &&
+            t.action === act,
+        )
+      ) {
         setFormError(
-          `Template “${nt} × ${act}” already exists — edit it instead.`,
+          `Template “${grp} × ${nt} × ${act}” already exists — edit it instead.`,
         );
         return;
       }
@@ -131,6 +236,7 @@ export function PromptTemplatesSection() {
     setBusy(true);
     try {
       await client.promptUpsert(
+        grp,
         draft.node_type.trim(),
         draft.action.trim(),
         draft.template,
@@ -145,10 +251,14 @@ export function PromptTemplatesSection() {
     }
   }
 
-  async function remove(node_type: string, action: string): Promise<void> {
+  async function remove(
+    prompt_group: string,
+    node_type: string,
+    action: string,
+  ): Promise<void> {
     setBusy(true);
     try {
-      await client.promptDelete(node_type, action);
+      await client.promptDelete(prompt_group, node_type, action);
       await reload();
     } catch (e) {
       setLoadError(e instanceof HyllaClientError ? e.message : String(e));
@@ -162,18 +272,13 @@ export function PromptTemplatesSection() {
       <div className="flex items-start justify-between gap-4">
         <SectionHeader
           title="Prompt templates"
-          description="Per node-TYPE × ACTION templates for enrichment/summary (SPEC §14.3). There is NO generic fallback — a missing key fails loud; register one explicitly."
+          description="One template per profile × node type × action. Nothing falls back — a key you have not registered fails loud."
         />
         <Button
           variant="outline"
           size="sm"
           data-testid="prompt-new"
-          onClick={() => {
-            setNewDraftLifetime((lifetime) => lifetime + 1);
-            setDraft({ ...BLANK });
-            setIsNew(true);
-            setFormError(null);
-          }}
+          onClick={startNewDraft}
         >
           New template
         </Button>
@@ -195,22 +300,57 @@ export function PromptTemplatesSection() {
           <li className="text-sm text-muted-foreground">Loading…</li>
         ) : null}
         {templates?.length === 0 ? (
-          // Explicit fail-loud empty state — NO fallback affordance (acceptance-2):
-          // an absent key is a hard miss the LLM path errors on, never defaulted.
+          // Explicit fail-loud empty state — NO fallback affordance: an absent
+          // key is a hard miss the LLM path errors on, never defaulted. RULE
+          // ZERO: the three axes are three lines, detail behind a disclosure.
           <li>
             <Alert data-testid="prompt-empty" className="border-border/60">
-              <AlertTitle>No templates registered</AlertTitle>
+              <AlertTitle>No templates yet</AlertTitle>
               <AlertDescription>
-                Enrichment resolves prompts strictly by node type × action with
-                no generic fallback — an unregistered key fails loud at run
-                time. Add one to enable it.
+                <p>Hylla finds a template by three things:</p>
+                {/* `list-disc` is explicit because preflight resets every list
+                    to no marker: three unmarked lines read as loose sentences,
+                    and the marker is the scanning aid (RULE ZERO). */}
+                <ul className="my-2 list-disc pl-5">
+                  <li>Profile — the set you pick at ingest.</li>
+                  <li>Node type — what the node is.</li>
+                  <li>Action — what you want done.</li>
+                </ul>
+                <p className="font-medium text-foreground">
+                  Miss any one and the run stops.
+                </p>
+                {/* The next action belongs IN the empty state: the header
+                    button is across the page and reads as chrome. */}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="mt-3"
+                  data-testid="prompt-empty-new"
+                  onClick={startNewDraft}
+                >
+                  New template
+                </Button>
+                <details className="mt-3">
+                  {/* Focus ring stated, so the disclosure focuses like every
+                      other control here instead of the UA's full-width outline. */}
+                  {/* `w-fit`: a block summary draws its focus ring across the
+                      whole card, which reads as a stray input field. */}
+                  <summary className="w-fit cursor-pointer rounded-sm focus-visible:outline-hidden focus-visible:ring-4 focus-visible:ring-ring/30">
+                    Why it stops instead of guessing
+                  </summary>
+                  <p className="mt-1">
+                    Nothing falls back. A profile never borrows another
+                    profile&rsquo;s wording, so a summary can never be written
+                    from a prompt you did not choose.
+                  </p>
+                </details>
               </AlertDescription>
             </Alert>
           </li>
         ) : null}
         {templates?.map((t) => {
-          const identity = identityOf(t.node_type, t.action);
-          const testId = testIdOf(t.node_type, t.action);
+          const identity = identityOf(t.prompt_group, t.node_type, t.action);
+          const testId = testIdOf(t.prompt_group, t.node_type, t.action);
           return (
             <li
               key={identity}
@@ -219,8 +359,13 @@ export function PromptTemplatesSection() {
             >
               <div className="flex min-w-0 flex-col gap-1">
                 <span className="text-sm font-medium">
-                  {t.node_type} <span className="text-muted-foreground">×</span>{" "}
-                  {t.action}
+                  {/* The profile leads: it is the axis that decides WHICH row a
+                      save lands on, so it is never inferable from the rest. */}
+                  <span data-testid={`prompt-group-${testId}`}>
+                    {t.prompt_group}
+                  </span>{" "}
+                  <span className="text-muted-foreground">×</span> {t.node_type}{" "}
+                  <span className="text-muted-foreground">×</span> {t.action}
                 </span>
                 <span className="truncate text-xs text-muted-foreground">
                   {t.template.split("\n")[0] || "(empty template)"}
@@ -241,6 +386,7 @@ export function PromptTemplatesSection() {
                   data-testid={`prompt-edit-${testId}`}
                   onClick={() => {
                     setDraft({
+                      prompt_group: t.prompt_group,
                       node_type: t.node_type,
                       action: t.action,
                       template: t.template,
@@ -256,7 +402,9 @@ export function PromptTemplatesSection() {
                   size="xs"
                   disabled={busy}
                   data-testid={`prompt-delete-${testId}`}
-                  onClick={() => void remove(t.node_type, t.action)}
+                  onClick={() =>
+                    void remove(t.prompt_group, t.node_type, t.action)
+                  }
                 >
                   Delete
                 </Button>
@@ -278,7 +426,7 @@ export function PromptTemplatesSection() {
           <h2 className="text-sm font-semibold">
             {isNew
               ? "New template"
-              : `Edit “${draft.node_type} × ${draft.action}”`}
+              : `Edit “${draft.prompt_group} × ${draft.node_type} × ${draft.action}”`}
           </h2>
 
           {formError ? (
@@ -287,9 +435,32 @@ export function PromptTemplatesSection() {
               data-tone="error"
               data-testid="prompt-error"
             >
+              {/* A short headline before the detail: a backend refusal arrives
+                  as one long sentence, and RULE ZERO wants the first line
+                  actionable without reading the paragraph. */}
+              <AlertTitle>Could not save this template</AlertTitle>
               <AlertDescription>{formError}</AlertDescription>
             </Alert>
           ) : null}
+
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="prompt-group" className="text-xs">
+              Profile
+            </Label>
+            <Input
+              id="prompt-group"
+              data-testid="prompt-field-prompt_group"
+              value={draft.prompt_group}
+              // Key axis — immutable on edit, exactly like the other two.
+              disabled={!isNew}
+              // Free text: a profile is user-named with no fixed vocabulary
+              // (HYLLA.md §1), so nothing here constrains it to a known set.
+              onChange={(e) => set("prompt_group", e.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">
+              The set you pick at ingest. Name your own.
+            </p>
+          </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
@@ -332,7 +503,11 @@ export function PromptTemplatesSection() {
               key={
                 isNew
                   ? `new:${newDraftLifetime}`
-                  : `existing:${identityOf(draft.node_type, draft.action)}`
+                  : `existing:${identityOf(
+                      draft.prompt_group,
+                      draft.node_type,
+                      draft.action,
+                    )}`
               }
               labelId="prompt-template-label"
               value={draft.template}
@@ -422,7 +597,7 @@ function TemplateEditor({
           ),
           EditorView.lineWrapping,
           placeholder(
-            "Template body — resolved verbatim per node type × action…",
+            "Template body — resolved verbatim per profile × node type × action…",
           ),
           EditorView.updateListener.of((u) => {
             if (u.docChanged) onChangeRef.current(u.state.doc.toString());
