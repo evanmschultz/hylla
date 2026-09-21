@@ -15,6 +15,8 @@ use crate::cmd::data::MigrateReport;
 use crate::cmd::ingest::IngestRunReport;
 use crate::cmd::lsp::LspReport;
 use crate::cmd::retraction::RetractionReport;
+use crate::cmd::routes::RoutesReport;
+use crate::cmd::search::SearchCliReport;
 use crate::cmd::skill::SkillReport;
 use crate::cmd::trust::TrustReport;
 use crate::cmd::workflow::WorkflowRunReport;
@@ -37,6 +39,10 @@ pub enum Report {
     Trust(TrustReport),
     /// `hylla lsp {list,add,remove}`'s result.
     Lsp(LspReport),
+    /// `hylla routes {set,list}`'s result.
+    Routes(RoutesReport),
+    /// `hylla search`'s result — ranked hits plus the drain/truncation state.
+    Search(SearchCliReport),
     /// `hylla ingest retractions`' result — real veracity-reconcile counts plus
     /// resolved conflicts + unmatched DOIs surfaced verbatim.
     Retraction(RetractionReport),
@@ -45,6 +51,10 @@ pub enum Report {
     /// [`WorkflowRunReport`].
     Workflow(WorkflowRunReport),
 }
+
+/// How many hits the HUMAN search line lists before it says it is previewing.
+/// One screen, so the operator reads a result instead of scrolling past one.
+const SEARCH_PREVIEW: usize = 10;
 
 impl Report {
     /// Prints this report to stdout: pretty JSON when `json` is set,
@@ -220,6 +230,67 @@ impl Report {
                     }
                 ),
             },
+            Report::Routes(r) => match r {
+                RoutesReport::List { entries, truncated } => {
+                    let mut out =
+                        format!("{} agent route(s) (truncated={truncated})", entries.len());
+                    for e in entries {
+                        out.push_str(&format!(
+                            "\n  {} -> profile={} model={} kind={} cmd={} args={:?}",
+                            e.agent_type,
+                            e.profile_name,
+                            e.model,
+                            e.kind,
+                            e.upstream_command,
+                            e.upstream_args
+                        ));
+                    }
+                    out
+                }
+                RoutesReport::Declared(e) => format!(
+                    "declared route {} -> profile={} model={} kind={} cmd={} args={:?}",
+                    e.agent_type,
+                    e.profile_name,
+                    e.model,
+                    e.kind,
+                    e.upstream_command,
+                    e.upstream_args
+                ),
+            },
+            // The pin reads `open` when none was given, because "which snapshot
+            // answered this?" is the first question a temporal result raises and
+            // the absence of a flag is itself the answer.
+            //
+            // The human line PREVIEWS and SAYS it previews. A drained read over a
+            // real corpus is thousands of rows, and a terminal wall is unreadable
+            // — but a cap nobody announced is the thing the no-silent-caps rule
+            // forbids, so the count and the way to see the rest are on the first
+            // line. `--json` carries every hit regardless.
+            Report::Search(r) => {
+                let pin = match r.snapshot {
+                    Some(s) => s.to_string(),
+                    None => "open".to_string(),
+                };
+                let shown = r.hits.len().min(SEARCH_PREVIEW);
+                let mut out = format!(
+                    "{} hit(s), {} drained (truncated={}, snapshot={pin})",
+                    r.hits.len(),
+                    r.total_drained,
+                    r.truncated
+                );
+                if shown < r.hits.len() {
+                    out.push_str(&format!(
+                        "\nshowing top {shown}. --limit N for more, --json for all."
+                    ));
+                }
+                for hit in r.hits.iter().take(shown) {
+                    out.push_str(&format!(
+                        "\n  {:.3}  {}  {}  {}",
+                        hit.score, hit.kind, hit.name, hit.id
+                    ));
+                }
+                out
+            }
             Report::Migrate(r) => format!(
                 "migrated corpus db {} -> {} ({} bytes); {} blob(s) ({} bytes) {} -> {}; source left intact",
                 r.corpus_db_from,
@@ -515,6 +586,63 @@ mod tests {
         assert!(
             line.contains("no route for enrichment"),
             "the reason is on the human line: {line}"
+        );
+    }
+
+    /// THE PREVIEW CAP IS ANNOUNCED, NEVER SILENT. The human search line lists
+    /// [`SEARCH_PREVIEW`] hits out of a larger set; a cap nobody stated would be
+    /// exactly the silent cap §1 forbids, so the line must SAY it is previewing,
+    /// name how many it showed, and name the way to the rest. The control below
+    /// shows a set that fits printing no notice at all — so the notice tracks a
+    /// cut that happened rather than the cap's existence.
+    #[test]
+    fn the_search_preview_cap_is_reported_on_the_human_line() {
+        use crate::cmd::search::{SearchCliReport, SearchHitEntry};
+
+        let hits = |n: usize| {
+            (0..n)
+                .map(|i| SearchHitEntry {
+                    id: format!("id{i}"),
+                    kind: "code.Function".to_string(),
+                    name: format!("hit{i}"),
+                    language: None,
+                    score: 1.0,
+                })
+                .collect::<Vec<_>>()
+        };
+        let report = |n: usize| {
+            Report::Search(SearchCliReport {
+                hits: hits(n),
+                total_drained: n,
+                truncated: false,
+                snapshot: None,
+            })
+        };
+
+        let capped = report(SEARCH_PREVIEW + 1).human();
+        assert_eq!(
+            capped.lines().filter(|l| l.starts_with("  ")).count(),
+            SEARCH_PREVIEW,
+            "the cap is real: {capped}"
+        );
+        assert!(
+            capped.contains(&format!("showing top {SEARCH_PREVIEW}")),
+            "a preview that dropped hits MUST say how many it showed: {capped}"
+        );
+        assert!(
+            capped.contains("--json"),
+            "and MUST name the way to the rest: {capped}"
+        );
+
+        // Control: nothing was dropped, so there is no truncation to announce.
+        let whole = report(SEARCH_PREVIEW).human();
+        assert_eq!(
+            whole.lines().filter(|l| l.starts_with("  ")).count(),
+            SEARCH_PREVIEW
+        );
+        assert!(
+            !whole.contains("showing top"),
+            "the notice tracks the cut, not the cap: {whole}"
         );
     }
 
