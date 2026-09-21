@@ -13,8 +13,8 @@
 use std::{collections::HashMap, path::Path};
 
 use hylla_harness::{
-    AgentRoute, ApiConfig, AuthMode, ConfigSeed, ExtraSeedFile, HarnessKind, HarnessProfile,
-    OutputMode, Policy, SpawnCredentials, ToolDef, UpstreamCommand,
+    AgentRoute, ApiConfig, AuthMode, BuiltinDenySet, ConfigSeed, DenySetDocument, ExtraSeedFile,
+    HarnessKind, HarnessProfile, OutputMode, Policy, SpawnCredentials, ToolDef, UpstreamCommand,
 };
 use hylla_settings::{
     AgentRouteRow, ApiAuthMode, HarnessProfile as DeclaredProfile,
@@ -131,6 +131,47 @@ pub fn load_base_policy(path: impl AsRef<Path>) -> Result<Policy, RuntimeError> 
     Ok(policy)
 }
 
+/// What reading a declared deny-set asset can fail on. Separate from
+/// [`RuntimeError`] so the two causes stay distinguishable: an asset that is not THERE is a
+/// deployment problem, one that does not PARSE is an editing mistake, and collapsing them to a
+/// string would leave a caller matching on prose.
+#[derive(Debug, thiserror::Error)]
+pub enum DenySetLoadError {
+    /// The asset could not be read.
+    #[error("read failed")]
+    Io(#[from] std::io::Error),
+    /// The bytes are not a valid deny-set document. `deny_unknown_fields` lands here, so a
+    /// misspelled key is a refusal rather than a document parsing to an EMPTY deny set.
+    #[error("parse failed: {0}")]
+    Parse(#[from] toml::de::Error),
+}
+
+/// Loads a DECLARED builtin-tool deny set from the asset a route's `deny_set_ref` names.
+///
+/// The `base_policy_ref` sibling (DL-304 item 1b): the shipped defaults live under
+/// `packaging/lagom/deny/` beside the lagom policies, git-tracked and editable, so a team shares
+/// one deny policy the way it shares a ceiling. NOTHING is defaulted — a missing or malformed
+/// asset refuses by PATH rather than yielding an empty set, because an empty set is a legal
+/// DECLARATION meaning "deny nothing" (DL-304 item 1a) and must never arise from a failed read.
+///
+/// The set it returns is the WEAKER of Hylla's two tool mechanisms and must not be read as the
+/// stronger one. [`load_base_policy`] seals Hylla's OWN MCP tools, server-side, with pinned
+/// arguments; this governs the harness's BUILTIN tools, which never reach Hylla, and is enforced
+/// only by the harness refusing the call (DL-197).
+///
+/// # Errors
+/// [`RuntimeError::DenySetAsset`] naming the path, on either a read or a parse failure.
+pub fn load_deny_set(path: impl AsRef<Path>) -> Result<BuiltinDenySet, RuntimeError> {
+    let path = path.as_ref();
+    let named = |source: DenySetLoadError| RuntimeError::DenySetAsset {
+        path: path.to_path_buf(),
+        source,
+    };
+    let bytes = std::fs::read_to_string(path).map_err(|e| named(e.into()))?;
+    let doc: DenySetDocument = toml::from_str(&bytes).map_err(|e| named(e.into()))?;
+    Ok(doc.into())
+}
+
 /// The spawn-scoped half of an [`AgentRoute`] — everything the `agent_routes` row deliberately
 /// does not hold (`migrate.rs` `DDL_V12` docs): identity and content that varies per SPAWN, not
 /// per route, so a column for it would be a second source of truth or compiled-in policy.
@@ -158,10 +199,15 @@ pub struct SpawnInputs {
 
 /// Lowers a persisted `agent_routes` row into the spawnable [`AgentRoute`].
 ///
-/// The missing half of DL-188: the table stores the DECLARATION, this resolves it. Five route
+/// The missing half of DL-188: the table stores the DECLARATION, this resolves it. Six route
 /// fields come off the row (`kind`, the `profile_name` referent, `model`, the `base_policy_ref`
-/// asset, and the `upstream_command`/`upstream_args` pair); the other six are per-SPAWN and
-/// arrive in [`SpawnInputs`].
+/// asset, the `deny_set_ref` asset, and the `upstream_command`/`upstream_args` pair); the other
+/// six are per-SPAWN and arrive in [`SpawnInputs`].
+///
+/// The two ASSET refs are different mechanisms and are resolved separately on purpose:
+/// `base_policy_ref` seals Hylla's own MCP tools server-side with pinned arguments, while
+/// `deny_set_ref` names the harness's BUILTIN deny list, which Hylla never enforces and the
+/// harness refuses on its own (DL-197). Neither substitutes for the other.
 ///
 /// `policy_root` is the directory `base_policy_ref` is relative to (the row ships repo-relative
 /// refs such as `packaging/lagom/researcher.toml`). Caller-supplied because a compiled-in asset
@@ -201,6 +247,7 @@ pub struct DeclaredRoute {
     profile: HarnessProfile,
     model: String,
     base_policy: Policy,
+    deny_tools: BuiltinDenySet,
     upstream: UpstreamCommand,
 }
 
@@ -220,6 +267,7 @@ impl DeclaredRoute {
             model: self.model,
             agent_id: spawn.agent_id,
             base_policy: self.base_policy,
+            deny_tools: self.deny_tools,
             pin_tools: spawn.pin_tools,
             upstream: self.upstream,
             bind_gdd_identity: spawn.bind_gdd_identity,
@@ -251,12 +299,23 @@ pub async fn lower_route(
             })?;
     let profile = to_harness_profile(&declared)?;
     let base_policy = load_base_policy(policy_root.join(&row.base_policy_ref))?;
+    // ABSENCE is refused, never filled in: a compiled fallback is the DL-304 item 1 violation, and
+    // an empty fallback is a full shell. `Some("")` is a route declaring the empty-NAMED asset and
+    // goes to the loader, which refuses it by path.
+    let deny_ref = row
+        .deny_set_ref
+        .as_ref()
+        .ok_or_else(|| RuntimeError::MissingDenySetRef {
+            agent_type: row.agent_type.clone(),
+        })?;
+    let deny_tools = load_deny_set(policy_root.join(deny_ref))?;
 
     Ok(DeclaredRoute {
         kind,
         profile,
         model: row.model.clone(),
         base_policy,
+        deny_tools,
         upstream: UpstreamCommand {
             command: row.upstream_command.clone(),
             args: row.upstream_args.clone(),
@@ -679,7 +738,7 @@ mod tests {
             upstream_args: vec!["serve".to_owned(), "two words".to_owned()],
             upstream_env_names: vec![ENV_NAME.to_owned()],
             updated_at: OffsetDateTime::UNIX_EPOCH,
-            deny_set_ref: None,
+            deny_set_ref: Some("packaging/lagom/deny/codex-default.toml".to_owned()),
         }
     }
 

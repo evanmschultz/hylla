@@ -1,0 +1,9 @@
+# The shipped DEFAULT builtin-tool deny set for a codex route.
+#
+# EMPTY, AND THAT IS NOT A GAP. codex exposes no per-tool deny key at all: its
+# containment is `sandbox_mode = "read-only"` (an OS sandbox denying every
+# write) plus `[features] shell_tool = false, unified_exec = false`, which the
+# adapter pins unconditionally. There is nothing for a tool-name list to bind
+# to, so a NON-EMPTY list here is refused at spawn rather than silently dropped
+# (`AdapterError::DenySetUnsupported`, DL-197).
+deny = []

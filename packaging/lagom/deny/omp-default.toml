@@ -1,0 +1,29 @@
+# The shipped DEFAULT builtin-tool deny set for an omp route.
+#
+# Rendered into the generated `config.yml` as `tools.approval.<name> = deny`.
+# omp has no per-tool REMOVAL surface, so a denied tool stays advertised to the
+# model and only its CALL fails closed — this buys nothing for context
+# minimality (DL-197).
+#
+# NAMES MATCH EXACTLY: omp's approval lookup is `Object.hasOwn` with no
+# normalization, so `ast-edit` (hyphen) would be INERT under the default `yolo`
+# approval mode and leave AST-edit writes ALLOWED. The canonical id is
+# `ast_edit` (pi-coding-agent `src/tools/ast-edit.ts`).
+#
+# The read tier (`read`, `grep`, `glob`, `lsp`) and `mcp__*` are deliberately
+# absent: the gated GDD MCP is the only WRITE surface under this default, not
+# the only surface that reads code.
+deny = [
+  "bash",
+  "edit",
+  "write",
+  "ast_edit",
+  "memory_edit",
+  "eval",
+  "browser",
+  "task",
+  "generate_image",
+  "github",
+  "debug",
+  "checkpoint",
+]

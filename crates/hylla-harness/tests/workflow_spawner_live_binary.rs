@@ -167,6 +167,10 @@ fn claude_route(home: &Utf8PathBuf, api_key: String) -> AgentRoute {
         model: "claude-sonnet-5".into(),
         agent_id: "agent-live".into(),
         base_policy: authority_base(),
+        // EMPTY: the smoke prompt needs no builtin tool, and this probe asserts the gate SEAM.
+        // What a declared set stamps is locked in
+        // `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`.
+        deny_tools: hylla_harness::BuiltinDenySet::default(),
         pin_tools: authority_pin_tools(),
         // lagom wraps a no-op upstream — the gate SEAM is exercised end-to-end
         // without a live `hylla serve` MCP; the smoke prompt needs no tool.

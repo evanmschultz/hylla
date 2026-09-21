@@ -26,16 +26,10 @@
 
 use super::support::{base_argv, mcp_servers, resolve_auth, resolve_cwd, spawn_request};
 use super::{AdapterError, HarnessAdapter, HarnessKind, PreparedSpawn, SeedFile};
+use crate::deny::BuiltinDenySet;
 use crate::profile::HarnessProfile;
 use crate::rundir::SeededRunDir;
 use crate::seed::SpawnCredentials;
-
-/// Default-deny tool set stamped into every generated `permissions.deny`
-/// (SPEC §1.1.29). GDD MCP is the sole file surface, so all builtin file tools
-/// are denied AND `Bash` is denied WHOLE — shell-write vectors bypass file-tool
-/// denies (DL-60 fork 6), so no pattern allowlist is sound. Order is fixed for a
-/// deterministic generated settings.json (insta snapshot stability).
-const DEFAULT_DENY_TOOLS: [&str; 5] = ["Bash", "Read", "Edit", "Write", "NotebookEdit"];
 
 /// The claude adapter (zero-sized — no per-run state; all inputs flow through
 /// [`HarnessAdapter::prepare_with_credentials`]).
@@ -52,6 +46,7 @@ impl HarnessAdapter for ClaudeAdapter {
         profile: &HarnessProfile,
         run: &SeededRunDir,
         prompt: &str,
+        deny: &BuiltinDenySet,
         credentials: &SpawnCredentials,
     ) -> Result<PreparedSpawn, AdapterError> {
         // Isolation gate: refuse to spawn without a clean MCP seed (null ⇒ hard
@@ -73,19 +68,35 @@ impl HarnessAdapter for ClaudeAdapter {
         // + `--strict-mcp-config` doubly pins the server set to `--mcp-config`
         // only. No apiKeyHelper / key value — auth is the ANTHROPIC_API_KEY env.
         //
-        // `permissions.deny` = DEFAULT-DENY agent profile (SPEC §1.1.29): the
-        // gated GDD MCP is the ONLY file surface, so every BUILTIN file tool is
-        // denied — Read/Edit/Write/NotebookEdit AND `Bash` ENTIRELY. Bash is
-        // denied whole rather than by pattern because shell-write vectors
+        // `permissions.deny` = the ROUTE'S DECLARED deny set (DL-304 item 1),
+        // stamped verbatim. Nothing is added here: which tools a spawned agent
+        // loses is the user's declaration, and the shipped default lives in the
+        // editable asset its `deny_set_ref` names.
+        //
+        // WHAT THIS BUYS, at the limit it actually holds (DL-197). Claude Code
+        // REMOVES a bare-name denied tool from the model's context entirely, so
+        // this route buys CONTEXT MINIMALITY and not merely refusal — unlike the
+        // omp adapter's approval-gate deny (code.claude.com/docs permissions,
+        // "Manage permissions"). A SCOPED rule like `Bash(rm *)` leaves the tool
+        // advertised, so an entry must stay a BARE NAME to get the removal.
+        //
+        // It is still NOT a capability boundary — that is the lagom seal plus
+        // pinned arguments — and it is NOT a claim that the gated GDD MCP is an
+        // agent's only file surface. It is not: `LSP` is a builtin taking an
+        // arbitrary `filePath` and returning symbols, signatures and hover text
+        // read off disk, and the shipped default does not deny it. A DENYLIST
+        // cannot be complete over a builtin set that changes between CLI
+        // versions; the allowlist floor is `--permission-mode dontAsk` plus an
+        // explicit `--allowed-tools`, which this adapter does not emit.
+        //
+        // Denying `Bash` at all is denying it WHOLE: shell-write vectors
         // (`cat >`, `tee`, `sed -i`, `perl -pi`, `cp`) bypass file-tool denies
-        // (DL-60 fork 6): a pattern allowlist is unsound, so the tool is barred
-        // outright. The 10-field harness tuple carries NO opt-out field, so this
-        // deny set is unconditional (no per-profile relaxation surface exists).
+        // (DL-60 fork 6), so a pattern allowlist is unsound.
         let settings = serde_json::json!({
             "enableAllProjectMcpServers": false,
             "includeCoAuthoredBy": false,
             "permissions": {
-                "deny": DEFAULT_DENY_TOOLS,
+                "deny": deny.as_slice(),
             },
         });
         // Generated MCP config: the seed's servers, normalized under mcpServers.
@@ -142,6 +153,19 @@ mod tests {
 
     const SECRET: &str = "sk-ant-super-secret-value";
 
+    /// The set these tests hand the adapter. Mirrors `packaging/lagom/deny/claude-default.toml`
+    /// so the generated-settings snapshot stays the shipped shape; the adapter itself compiles no
+    /// deny value, and that the ASSET is what a real route resolves is locked in
+    /// `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`, not here.
+    fn deny_set() -> BuiltinDenySet {
+        BuiltinDenySet::new(
+            ["Bash", "Read", "Edit", "Write", "NotebookEdit"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        )
+    }
+
     fn seeded() -> (tempfile::TempDir, SeededRunDir) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let base = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).expect("utf8");
@@ -188,7 +212,7 @@ mod tests {
     fn argv_appends_only_path_bearing_flags_then_args_then_prompt() {
         let (_tmp, run) = seeded();
         let prep = ClaudeAdapter
-            .prepare(&profile(), &run, "the-prompt")
+            .prepare(&profile(), &run, "the-prompt", &deny_set())
             .unwrap();
         let cdir = run.claude();
         assert_eq!(
@@ -214,7 +238,9 @@ mod tests {
     #[test]
     fn transcript_and_timeout_come_from_run_and_profile() {
         let (_tmp, run) = seeded();
-        let prep = ClaudeAdapter.prepare(&profile(), &run, "hi").unwrap();
+        let prep = ClaudeAdapter
+            .prepare(&profile(), &run, "hi", &deny_set())
+            .unwrap();
         assert_eq!(prep.request.transcript, run.transcript());
         assert_eq!(prep.request.timeout_ms, 120_000);
     }
@@ -222,7 +248,9 @@ mod tests {
     #[test]
     fn cwd_defaults_to_seeded_workspace() {
         let (_tmp, run) = seeded();
-        let prep = ClaudeAdapter.prepare(&profile(), &run, "hi").unwrap();
+        let prep = ClaudeAdapter
+            .prepare(&profile(), &run, "hi", &deny_set())
+            .unwrap();
         assert_eq!(prep.request.cwd, run.workspace());
     }
 
@@ -231,14 +259,16 @@ mod tests {
         let (_tmp, run) = seeded();
         let mut p = profile();
         p.cwd = Some(Utf8PathBuf::from("/somewhere/else"));
-        let prep = ClaudeAdapter.prepare(&p, &run, "hi").unwrap();
+        let prep = ClaudeAdapter.prepare(&p, &run, "hi", &deny_set()).unwrap();
         assert_eq!(prep.request.cwd, Utf8PathBuf::from("/somewhere/else"));
     }
 
     #[test]
     fn seed_files_are_credential_free_and_key_rides_the_env() {
         let (_tmp, run) = seeded();
-        let prep = ClaudeAdapter.prepare(&profile(), &run, "hi").unwrap();
+        let prep = ClaudeAdapter
+            .prepare(&profile(), &run, "hi", &deny_set())
+            .unwrap();
         assert_eq!(prep.seed_files.len(), 2);
         for f in &prep.seed_files {
             assert!(
@@ -259,7 +289,9 @@ mod tests {
     #[test]
     fn mcp_seed_servers_render_into_generated_mcp_config() {
         let (_tmp, run) = seeded();
-        let prep = ClaudeAdapter.prepare(&profile(), &run, "hi").unwrap();
+        let prep = ClaudeAdapter
+            .prepare(&profile(), &run, "hi", &deny_set())
+            .unwrap();
         let mcp = prep
             .seed_files
             .iter()
@@ -275,7 +307,9 @@ mod tests {
         let mut p = profile();
         p.config_seed.mcp_seed = serde_json::Value::Null;
         assert_eq!(
-            ClaudeAdapter.prepare(&p, &run, "hi").unwrap_err(),
+            ClaudeAdapter
+                .prepare(&p, &run, "hi", &deny_set())
+                .unwrap_err(),
             AdapterError::MissingMcpSeed
         );
     }
@@ -285,7 +319,7 @@ mod tests {
         let (_tmp, run) = seeded();
         let mut p = profile();
         p.config_seed.mcp_seed = json!({ "mcpServers": {} });
-        let prep = ClaudeAdapter.prepare(&p, &run, "hi").unwrap();
+        let prep = ClaudeAdapter.prepare(&p, &run, "hi", &deny_set()).unwrap();
         let mcp = prep
             .seed_files
             .iter()
@@ -302,7 +336,9 @@ mod tests {
         let mut p = profile(); // ApiKey mode, ANTHROPIC_API_KEY in env
         p.env.clear();
         assert_eq!(
-            ClaudeAdapter.prepare(&p, &run, "hi").unwrap_err(),
+            ClaudeAdapter
+                .prepare(&p, &run, "hi", &deny_set())
+                .unwrap_err(),
             AdapterError::MissingApiKeyValue {
                 env_var: "ANTHROPIC_API_KEY".to_string()
             }
@@ -317,7 +353,7 @@ mod tests {
         };
         assert_eq!(
             ClaudeAdapter
-                .prepare_with_credentials(&profile(), &run, "hi", &creds)
+                .prepare_with_credentials(&profile(), &run, "hi", &deny_set(), &creds)
                 .unwrap_err(),
             AdapterError::AuthModeMismatch
         );
@@ -336,18 +372,24 @@ mod tests {
         };
         assert_eq!(
             ClaudeAdapter
-                .prepare_with_credentials(&p, &run, "hi", &sub_creds)
+                .prepare_with_credentials(&p, &run, "hi", &deny_set(), &sub_creds)
                 .unwrap_err(),
             AdapterError::AuthModeMismatch
         );
         assert_eq!(
             ClaudeAdapter
-                .prepare_with_credentials(&p, &run, "hi", &crate::seed::SpawnCredentials::ApiKey)
+                .prepare_with_credentials(
+                    &p,
+                    &run,
+                    "hi",
+                    &deny_set(),
+                    &crate::seed::SpawnCredentials::ApiKey
+                )
                 .unwrap_err(),
             AdapterError::AuthModeMismatch
         );
         // `SpawnCredentials::None` against `AuthMode::None` still succeeds.
-        assert!(ClaudeAdapter.prepare(&p, &run, "hi").is_ok());
+        assert!(ClaudeAdapter.prepare(&p, &run, "hi", &deny_set()).is_ok());
     }
 
     #[test]
@@ -356,7 +398,9 @@ mod tests {
         // file tool AND Bash whole (DL-60 fork 6 — shell-write vectors bypass
         // file-tool denies). Assert the EXACT deny list, not a superset.
         let (_tmp, run) = seeded();
-        let prep = ClaudeAdapter.prepare(&profile(), &run, "hi").unwrap();
+        let prep = ClaudeAdapter
+            .prepare(&profile(), &run, "hi", &deny_set())
+            .unwrap();
         let settings = prep
             .seed_files
             .iter()
@@ -373,7 +417,9 @@ mod tests {
     #[test]
     fn generated_settings_snapshot_is_credential_free() {
         let (_tmp, run) = seeded();
-        let prep = ClaudeAdapter.prepare(&profile(), &run, "hi").unwrap();
+        let prep = ClaudeAdapter
+            .prepare(&profile(), &run, "hi", &deny_set())
+            .unwrap();
         let settings = prep
             .seed_files
             .iter()

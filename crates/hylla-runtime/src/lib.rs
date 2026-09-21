@@ -1159,7 +1159,12 @@ pub mod run {
             let run = seeded_run().await;
 
             let err = adapter_for(HarnessKind::Omp)
-                .prepare(&profile, &run, "task")
+                .prepare(
+                    &profile,
+                    &run,
+                    "task",
+                    &hylla_harness::BuiltinDenySet::default(),
+                )
                 .expect_err("unresolved profile cannot authenticate");
 
             assert!(
@@ -1190,7 +1195,12 @@ pub mod run {
             let resolved =
                 super::with_resolved_api_key(&profile).expect("declared variable resolves");
             let prepared = adapter_for(HarnessKind::Omp)
-                .prepare(&resolved, &run, "task")
+                .prepare(
+                    &resolved,
+                    &run,
+                    "task",
+                    &hylla_harness::BuiltinDenySet::default(),
+                )
                 .expect("resolved profile spawns");
 
             assert_eq!(resolved.env.get(VAR).map(String::as_str), Some(VALUE));
@@ -1305,6 +1315,28 @@ pub enum RuntimeError {
     UnsealedBasePolicy {
         /// Projection that was loaded — a path, never its content.
         path: std::path::PathBuf,
+    },
+    /// A route persists no `deny_set_ref`, so which builtin tools its agent loses was never
+    /// declared. Refused, never defaulted: substituting a compiled list is the HYLLA.md §1
+    /// violation DL-304 item 1 removed, and substituting an EMPTY one hands the agent a full
+    /// shell. `Some("")` is a route declaring the empty-NAMED asset and reaches the loader, which
+    /// refuses it by path — only ABSENCE lands here.
+    #[error(
+        "route {agent_type:?}: no deny_set_ref declared; name an asset under packaging/lagom/deny"
+    )]
+    MissingDenySetRef {
+        /// `agent_routes` primary key of the offending declaration.
+        agent_type: String,
+    },
+    /// A declared deny-set asset could not be read or parsed. Carries the PATH only — the same
+    /// posture as [`Self::UnsealedBasePolicy`].
+    #[error("deny-set asset {path:?} is unreadable or malformed")]
+    DenySetAsset {
+        /// Asset that was named — a path, never its content.
+        path: std::path::PathBuf,
+        /// What the read or parse failed on.
+        #[source]
+        source: crate::routes::DenySetLoadError,
     },
     /// A route's declared `kind` names no harness adapter this build ships. Never substituted: an
     /// agent spawned through the wrong harness runs its declaration under a contract it was not

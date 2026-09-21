@@ -84,6 +84,7 @@ use serde_json::{Map, Value};
 
 use super::support::{base_argv, mcp_servers, resolve_auth, resolve_cwd, spawn_request};
 use super::{AdapterError, HarnessAdapter, HarnessKind, PreparedSpawn, SeedFile};
+use crate::deny::BuiltinDenySet;
 use crate::profile::HarnessProfile;
 use crate::rundir::SeededRunDir;
 use crate::seed::SpawnCredentials;
@@ -108,8 +109,22 @@ impl HarnessAdapter for CodexAdapter {
         profile: &HarnessProfile,
         run: &SeededRunDir,
         prompt: &str,
+        deny: &BuiltinDenySet,
         credentials: &SpawnCredentials,
     ) -> Result<PreparedSpawn, AdapterError> {
+        // codex exposes NO per-tool deny surface: the shipped containment is an
+        // OS sandbox plus whole-FEATURE switches (`shell_tool`, `unified_exec`),
+        // and there is no `tools.<name> = deny` key to stamp a declared list
+        // into. Accepting the declaration and rendering nothing would report a
+        // tool policy nobody enforces, so a non-empty set is refused by name
+        // (DL-197). An EMPTY declaration is honoured exactly — it asks for no
+        // per-tool denial, which is what this adapter applies.
+        if !deny.is_empty() {
+            return Err(AdapterError::DenySetUnsupported {
+                kind: HarnessKind::Codex,
+                declared: deny.as_slice().to_vec(),
+            });
+        }
         let servers = mcp_servers(&profile.config_seed.mcp_seed)?;
 
         // codex #15451: --output-schema is broken with active MCP servers.
@@ -270,6 +285,13 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// EMPTY, mirroring `packaging/lagom/deny/codex-default.toml`: codex has no per-tool deny
+    /// surface, so the only declaration it can honour is one asking for no per-tool denial. The
+    /// non-empty refusal is locked in `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`.
+    fn deny_set() -> BuiltinDenySet {
+        BuiltinDenySet::default()
+    }
     use crate::profile::{ApiConfig, AuthMode, ConfigSeed, OutputMode};
     use crate::rundir::RunDir;
     use crate::seed::SpawnCredentials;
@@ -320,7 +342,7 @@ mod tests {
     fn argv_is_headless_cmd_plus_positional_prompt() {
         let (_tmp, run) = seeded();
         let prep = CodexAdapter
-            .prepare(&profile(), &run, "do-the-thing")
+            .prepare(&profile(), &run, "do-the-thing", &deny_set())
             .unwrap();
         assert_eq!(
             prep.request.argv,
@@ -331,7 +353,9 @@ mod tests {
     #[test]
     fn codex_home_env_points_into_run_dir() {
         let (_tmp, run) = seeded();
-        let prep = CodexAdapter.prepare(&profile(), &run, "x").unwrap();
+        let prep = CodexAdapter
+            .prepare(&profile(), &run, "x", &deny_set())
+            .unwrap();
         assert_eq!(
             prep.request.env.get("CODEX_HOME").map(String::as_str),
             Some(run.codex_home().as_str())
@@ -341,7 +365,9 @@ mod tests {
     #[test]
     fn generated_config_toml_is_credential_free_and_key_rides_env() {
         let (_tmp, run) = seeded();
-        let prep = CodexAdapter.prepare(&profile(), &run, "x").unwrap();
+        let prep = CodexAdapter
+            .prepare(&profile(), &run, "x", &deny_set())
+            .unwrap();
         assert_eq!(prep.seed_files.len(), 1);
         let toml = &prep.seed_files[0];
         assert_eq!(toml.path, run.codex_home().join("config.toml"));
@@ -358,7 +384,9 @@ mod tests {
     #[test]
     fn config_toml_renders_approval_policy_and_mcp_server() {
         let (_tmp, run) = seeded();
-        let prep = CodexAdapter.prepare(&profile(), &run, "x").unwrap();
+        let prep = CodexAdapter
+            .prepare(&profile(), &run, "x", &deny_set())
+            .unwrap();
         insta::assert_snapshot!("codex_config", prep.seed_files[0].contents);
     }
 
@@ -370,7 +398,9 @@ mod tests {
         // hardening lines (pre-G12a-2 config had NONE of these — this is the
         // previously-FALSE shape) while MCP stays functional.
         let (_tmp, run) = seeded();
-        let prep = CodexAdapter.prepare(&profile(), &run, "x").unwrap();
+        let prep = CodexAdapter
+            .prepare(&profile(), &run, "x", &deny_set())
+            .unwrap();
         let toml = &prep.seed_files[0].contents;
         assert!(
             toml.contains("approval_policy = \"never\""),
@@ -412,7 +442,9 @@ mod tests {
         // tool EXECUTION (approval="never" alone auto-CANCELS MCP calls, #24135)
         // and carry a cold-start budget — WITHOUT dropping read-only sandbox.
         let (_tmp, run) = seeded();
-        let prep = CodexAdapter.prepare(&profile(), &run, "x").unwrap();
+        let prep = CodexAdapter
+            .prepare(&profile(), &run, "x", &deny_set())
+            .unwrap();
         let toml = &prep.seed_files[0].contents;
         assert!(
             toml.contains("default_tools_approval_mode = \"auto\""),
@@ -450,7 +482,7 @@ mod tests {
         let (_tmp, run) = seeded();
         let mut p = profile();
         p.config_seed.mcp_seed = json!({ "mcpServers": {} });
-        let prep = CodexAdapter.prepare(&p, &run, "x").unwrap();
+        let prep = CodexAdapter.prepare(&p, &run, "x", &deny_set()).unwrap();
         let toml = &prep.seed_files[0].contents;
         assert!(
             !toml.contains("default_tools_approval_mode"),
@@ -471,7 +503,9 @@ mod tests {
             "/tmp/schema.json".to_string(),
         ];
         assert_eq!(
-            CodexAdapter.prepare(&p, &run, "x").unwrap_err(),
+            CodexAdapter
+                .prepare(&p, &run, "x", &deny_set())
+                .unwrap_err(),
             AdapterError::CodexSchemaWithMcp
         );
     }
@@ -486,7 +520,7 @@ mod tests {
             "/tmp/schema.json".to_string(),
         ];
         // No servers ⇒ #15451 does not apply ⇒ schema passes through to argv.
-        let prep = CodexAdapter.prepare(&p, &run, "x").unwrap();
+        let prep = CodexAdapter.prepare(&p, &run, "x", &deny_set()).unwrap();
         assert!(prep.request.argv.iter().any(|a| a == "--output-schema"));
     }
 
@@ -496,7 +530,9 @@ mod tests {
         let mut p = profile();
         p.config_seed.mcp_seed = Value::Null;
         assert_eq!(
-            CodexAdapter.prepare(&p, &run, "x").unwrap_err(),
+            CodexAdapter
+                .prepare(&p, &run, "x", &deny_set())
+                .unwrap_err(),
             AdapterError::MissingMcpSeed
         );
     }
@@ -526,7 +562,7 @@ mod tests {
             auth_source: Utf8PathBuf::from("/caller/supplied/auth.json"),
         };
         let prep = CodexAdapter
-            .prepare_with_credentials(&subscription_profile(), &run, "x", &creds)
+            .prepare_with_credentials(&subscription_profile(), &run, "x", &deny_set(), &creds)
             .unwrap();
         assert_eq!(prep.sensitive_copies.len(), 1);
         let copy = &prep.sensitive_copies[0];
@@ -550,6 +586,7 @@ mod tests {
                     &subscription_profile(),
                     &run,
                     "x",
+                    &deny_set(),
                     &SpawnCredentials::None
                 )
                 .unwrap_err(),
@@ -558,7 +595,7 @@ mod tests {
         // 3-arg convenience defaults to None ⇒ same fail-loud for subscription.
         assert_eq!(
             CodexAdapter
-                .prepare(&subscription_profile(), &run, "x")
+                .prepare(&subscription_profile(), &run, "x", &deny_set())
                 .unwrap_err(),
             AdapterError::MissingAuthSource
         );
@@ -574,6 +611,7 @@ mod tests {
                     &subscription_profile(),
                     &run,
                     "x",
+                    &deny_set(),
                     &SpawnCredentials::ApiKey
                 )
                 .unwrap_err(),
@@ -585,7 +623,7 @@ mod tests {
         };
         assert_eq!(
             CodexAdapter
-                .prepare_with_credentials(&profile(), &run, "x", &creds)
+                .prepare_with_credentials(&profile(), &run, "x", &deny_set(), &creds)
                 .unwrap_err(),
             AdapterError::AuthModeMismatch
         );
@@ -597,7 +635,9 @@ mod tests {
         let mut p = profile(); // ApiKey mode, key_env_var = CODEX_API_KEY
         p.env.clear(); // caller never injected the resolved value
         assert_eq!(
-            CodexAdapter.prepare(&p, &run, "x").unwrap_err(),
+            CodexAdapter
+                .prepare(&p, &run, "x", &deny_set())
+                .unwrap_err(),
             AdapterError::MissingApiKeyValue {
                 env_var: "CODEX_API_KEY".to_string()
             }
@@ -613,7 +653,7 @@ mod tests {
             auth_source: Utf8PathBuf::from(format!("/src/{AUTH_TOKEN}.json")),
         };
         let prep = CodexAdapter
-            .prepare_with_credentials(&subscription_profile(), &run, "x", &creds)
+            .prepare_with_credentials(&subscription_profile(), &run, "x", &deny_set(), &creds)
             .unwrap();
         for f in &prep.seed_files {
             assert!(
@@ -640,14 +680,16 @@ mod tests {
         // Acceptance #4: the generated config.toml is identical whether auth is
         // api-key or subscription — auth never touches the config seed.
         let (_tmp, run_a) = seeded();
-        let api_key = CodexAdapter.prepare(&profile(), &run_a, "x").unwrap();
+        let api_key = CodexAdapter
+            .prepare(&profile(), &run_a, "x", &deny_set())
+            .unwrap();
 
         let (_tmp2, run_b) = seeded();
         let creds = SpawnCredentials::Subscription {
             auth_source: Utf8PathBuf::from("/a/auth.json"),
         };
         let sub = CodexAdapter
-            .prepare_with_credentials(&subscription_profile(), &run_b, "x", &creds)
+            .prepare_with_credentials(&subscription_profile(), &run_b, "x", &deny_set(), &creds)
             .unwrap();
 
         assert_eq!(api_key.seed_files[0].contents, sub.seed_files[0].contents);

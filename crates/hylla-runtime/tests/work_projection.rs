@@ -130,7 +130,7 @@ async fn declared_settings(base: &str) -> SettingsDb {
             upstream_args: vec!["serve".to_string()],
             upstream_env_names: Vec::new(),
             updated_at: OffsetDateTime::UNIX_EPOCH,
-            deny_set_ref: None,
+            deny_set_ref: Some("packaging/lagom/deny/claude-default.toml".to_string()),
         })
         .await
         .expect("route row");

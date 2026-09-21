@@ -1,0 +1,26 @@
+# The shipped DEFAULT builtin-tool deny set for a Claude Code route.
+#
+# WHY A FILE: a compiled deny constant is a HYLLA.md §1 violation even when its
+# value is the one we want (DL-304 item 1b). Edit this, or point a route's
+# `deny_set_ref` at your own asset — Hylla stamps whatever it is handed.
+#
+# EVERY ENTRY MUST BE A BARE TOOL NAME. Claude Code removes a bare-name denied
+# tool from the model's context entirely; a scoped rule like `Bash(rm *)` leaves
+# it advertised and only blocks matching calls. So the spelling decides whether
+# this buys context minimality or only refusal (DL-197).
+#
+# It is still NOT a capability boundary — that is the lagom seal plus pinned
+# arguments — and a tool ABSENT from this list stays reachable.
+#
+# NOT DENIED HERE, and it reads the filesystem: `LSP`. It takes an arbitrary
+# `filePath` and returns symbols, signatures and hover text read off disk, so
+# this list does not make the gated GDD MCP an agent's only file surface.
+# Whether a summary agent needs it is a scope call open to the developer.
+#
+# `Bash` is denied WHOLE rather than by pattern: shell-write vectors (`cat >`,
+# `tee`, `sed -i`, `perl -pi`, `cp`) bypass file-tool denies, so a pattern
+# allowlist is unsound (DL-60 fork 6).
+#
+# AN EMPTY LIST IS LEGAL and hands the agent its full builtin surface, shell
+# included (DL-304 item 1a). Do not ship one.
+deny = ["Bash", "Read", "Edit", "Write", "NotebookEdit"]

@@ -68,9 +68,12 @@ pub enum RoutesAction {
         /// value is refused by the store.
         #[arg(long = "env-name", required = true, num_args = 0..=1)]
         env_names: Vec<String>,
-        /// Reference to the builtin-tool deny-set asset. OMITTING it is
-        /// ABSENCE — no declaration at all — while `--deny-set-ref ''` declares
-        /// the empty-named asset (DL-304); the two must stay distinguishable.
+        /// Reference to the builtin-tool deny-set asset, relative to the lagom
+        /// policy root (`packaging/lagom/deny/claude-default.toml` ships one per
+        /// harness). OMITTING it is ABSENCE — no declaration at all — while
+        /// `--deny-set-ref ''` declares the empty-named asset (DL-304); the two
+        /// must stay distinguishable. A route with no declaration is REFUSED at
+        /// spawn, never given a compiled default.
         #[arg(long = "deny-set-ref")]
         deny_set_ref: Option<String>,
     },

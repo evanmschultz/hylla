@@ -120,7 +120,7 @@ fn declared_route() -> AgentRouteRow {
         upstream_args: vec!["serve".to_string()],
         upstream_env_names: Vec::new(),
         updated_at: OffsetDateTime::UNIX_EPOCH,
-        deny_set_ref: None,
+        deny_set_ref: Some("packaging/lagom/deny/omp-default.toml".to_string()),
     }
 }
 
@@ -195,7 +195,7 @@ async fn delivered_task_text(db: &SettingsDb, base: &str, slot: &str) -> String 
     .expect("the declared row lowers");
 
     let prepared = adapter_for(HarnessKind::Omp)
-        .prepare(&profile, &run, &route.task_text)
+        .prepare(&profile, &run, &route.task_text, &route.deny_tools)
         .expect("the declared profile prepares a spawn");
 
     prepared
