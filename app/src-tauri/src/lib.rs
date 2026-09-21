@@ -1988,16 +1988,23 @@ keystroke_record_bytes = 256
         );
     }
 
-    /// An example missing a key the server requires teaches a declaration that
-    /// refuses the launch.
+    /// The shipped declaration missing a key the server requires is the refusal
+    /// a fresh install would meet the first time it turns the link on.
+    ///
+    /// `bind` is excluded by design: it is the switch, and the shipped state is
+    /// the server OFF.
     #[test]
-    fn the_documented_example_declares_every_remote_terminal_key() {
+    fn the_shipped_declaration_declares_every_remote_terminal_key_but_bind() {
         let example = camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../docs/examples/desktop-settings.toml");
         let mut declared = Cascade::new();
         declared.push(Layer::from_file(&example).expect("the example parses"));
+        let bind_declared = declared.resolve_raw(remote::BIND_KEY).is_ok();
+        declared.push(Layer::from_pairs(std::iter::once((
+            BIND_ENV.to_owned(),
+            "127.0.0.1:0".to_owned(),
+        ))));
         let missing: Vec<&str> = [
-            remote::BIND_KEY,
             remote::ORIGINS_KEY,
             remote::EXPIRY_RECHECK_KEY,
             "remote_terminal.pairing_ttl_secs",
@@ -2030,18 +2037,21 @@ keystroke_record_bytes = 256
         assert_eq!(
             (
                 missing,
+                bind_declared,
                 RemoteHost::new(declared, example, remote::mock_app_handle())
                     .map(|h| h.recheck.is_some())
                     .ok()
             ),
-            (Vec::<&str>::new(), Some(true))
+            (Vec::<&str>::new(), false, Some(true))
         );
     }
 
+    /// The seeded file leaves `bind` commented out, so a fresh install binds no
+    /// socket and says where to turn the link on.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn no_file_and_no_env_leaves_the_server_off_naming_the_file_and_key() {
+    async fn a_seeded_data_dir_with_no_env_leaves_the_server_off_naming_the_file_and_key() {
         let dir = tempfile::tempdir().expect("a temp dir");
-        let desktop = load(dir.path()).expect("no file is env only");
+        let desktop = load(dir.path()).expect("a fresh dir is seeded and loads");
 
         let view = started(&desktop, env(dir.path(), &[]))
             .await
@@ -2055,6 +2065,72 @@ keystroke_record_bytes = 256
                 "key": "remote_terminal.bind",
                 "envVar": BIND_ENV,
             }),
+        );
+    }
+
+    /// What a download gets: nothing on disk, then a launch, then ONE line to
+    /// edit. Ranges over whatever the server requires rather than listing keys
+    /// — a key added later with no shipped value fails this.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fresh_data_dir_is_seeded_and_one_bind_line_is_the_whole_job() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        assert!(!file(dir.path()).exists(), "the dir must start empty");
+
+        let desktop = load(dir.path()).expect("a fresh dir is seeded and loads");
+        let on_disk = std::fs::read_to_string(file(dir.path())).expect("the seeded file");
+        let view = started(&desktop, env(dir.path(), &[(BIND_ENV, "127.0.0.1:0")]))
+            .await
+            .expect("the seeded declaration plus a bind starts the server");
+
+        assert_eq!(
+            (
+                on_disk == desktop_settings::SHIPPED,
+                matches!(view, PairingView::On { .. }),
+            ),
+            (true, true),
+            "{view:?}"
+        );
+    }
+
+    /// The behaviour the seed must not soften: a key the operator removes is
+    /// UNDECLARED, and Hylla refuses rather than supplying a value of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_key_deleted_from_the_seeded_file_still_refuses_and_names_the_line() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        load(dir.path()).expect("a fresh dir is seeded");
+        let seeded = std::fs::read_to_string(file(dir.path())).expect("the seeded file");
+        let line = "failed_auths_before_revoke = 3";
+        assert!(seeded.contains(line), "the fixture needs the line to delete");
+        std::fs::write(file(dir.path()), seeded.replace(line, "")).expect("the edited file");
+
+        let desktop = load(dir.path()).expect("an edited file still parses");
+        let refusal = started(&desktop, env(dir.path(), &[(BIND_ENV, "127.0.0.1:0")]))
+            .await
+            .expect_err("a deleted key is undeclared, not defaulted");
+
+        assert_eq!(
+            (
+                refusal.contains(remote::FAILED_AUTHS_KEY),
+                refusal.contains(line),
+            ),
+            (true, true),
+            "{refusal}"
+        );
+    }
+
+    /// The seed runs once. An operator's file is never rewritten, so an edit
+    /// cannot be undone by relaunching.
+    #[test]
+    fn an_existing_file_is_never_rewritten_by_the_seed() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let mine = "[remote_terminal]\ntyping_hold_ms = 999\n";
+        std::fs::write(file(dir.path()), mine).expect("the operator's file");
+
+        load(dir.path()).expect("the file loads");
+
+        assert_eq!(
+            std::fs::read_to_string(file(dir.path())).expect("the file"),
+            mine
         );
     }
 }
