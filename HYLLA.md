@@ -73,7 +73,7 @@ builds NO LLM infrastructure.
 > never a repeal. **NEVER cite this section as evidence that something is SHIPPED.**
 > Per DL-203, a fact lives in exactly ONE file: ratified intent = `docs/MVP_DECISIONS_LOG.md`
 > (resolve by DL NUMBER) · current state = `docs/HANDOFF.md` · normative detail = `SPEC.md` ·
-> process = THIS FILE (`docs/CASCADE_METHODOLOGY.md` is RETIRED, DL-355). This section STOPS SUMMARIZING RULINGS: it states the
+> process = THIS FILE (cascade is RETIRED and its docs deleted, DL-355). This section STOPS SUMMARIZING RULINGS: it states the
 > invariant and cites the DL. When a summary here and its DL entry disagree, **the DL entry wins
 > and this file is the defect.**
 
@@ -1233,11 +1233,11 @@ crates[33]{crate,role,invariants}:
 ```
 
 **WHERE STATE ACTUALLY LIVES — ask the tool, never this file.** What exists, what calls what, and what
-is finished: `graphify query` then read the bytes (§7) · cascade records under `docs/cascades/` ·
-`git log`. Unbuilt work that has not yet been decomposed: `docs/HANDOFF.md`. Unit specs and tracks:
+is finished: `graphify query` then read the bytes (§7) · `git log`. Unbuilt work that has not yet
+been decomposed: `docs/HANDOFF.md`. Unit specs and tracks:
 `docs/MVP_EXECUTION_PLAN.md`. Ratified intent, resolved by DL NUMBER: `docs/MVP_DECISIONS_LOG.md`.
-Normative detail: `SPEC.md`. Process: THIS FILE — `docs/CASCADE_METHODOLOGY.md` is RETIRED (DL-355)
-and describes a process nobody runs.
+Normative detail: `SPEC.md`. Process: THIS FILE — cascade is RETIRED (DL-355) and its docs are
+deleted; `git show <sha>:<path>` still reads them.
 
 ## 11. Known gotchas
 

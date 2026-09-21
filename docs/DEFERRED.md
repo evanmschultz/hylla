@@ -695,8 +695,8 @@ production reader all discriminate; containment does not.
 **Already fixed, do not re-open for these:** the `hylla-test-support` embedding-declaration fixture
 (MV-D-b3a).
 
-**Method authority for the class:** `docs/CASCADE_METHODOLOGY.md` §6.1 — the falsifying question is
-*could this assertion tell the difference?*, and it is asked before any other build-QA question.
+**The test for the class:** *could this assertion tell the difference?* — asked before any other
+review question, because an assertion that passes either way locks nothing.
 
 ---
 
