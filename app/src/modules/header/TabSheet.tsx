@@ -5,7 +5,7 @@ import type { Tab } from "@/modules/tabs";
 import { labelFor, TabIcon } from "@/modules/tabs";
 import { Add01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 type Props = {
   tabs: Tab[];
@@ -13,13 +13,22 @@ type Props = {
   onSelect: (id: number) => void;
   onClose: (id: number) => void;
   onNew: () => void;
+  /** What opens the list: the phone header hands it the active tab's name. */
+  trigger: (open: () => void) => ReactNode;
 };
 
 /**
  * Phone tab switcher: a finger-sized list in a bottom sheet, because a
  * scrolled-away tab in the header strip is out of reach on a narrow screen.
  */
-export function TabSheet({ tabs, activeId, onSelect, onClose, onNew }: Props) {
+export function TabSheet({
+  tabs,
+  activeId,
+  onSelect,
+  onClose,
+  onNew,
+  trigger,
+}: Props) {
   const [open, setOpen] = useState(false);
   const pick = (fn: () => void) => () => {
     fn();
@@ -28,18 +37,7 @@ export function TabSheet({ tabs, activeId, onSelect, onClose, onNew }: Props) {
 
   return (
     <>
-      <Button
-        variant="ghost"
-        size="icon"
-        className="size-11 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-        onClick={() => setOpen(true)}
-        title="Tabs"
-        aria-label={`Tabs (${tabs.length})`}
-      >
-        <span className="flex h-5 min-w-5 items-center justify-center rounded-[5px] border-[1.5px] border-current px-1 text-[11px] font-semibold tabular-nums">
-          {tabs.length}
-        </span>
-      </Button>
+      {trigger(() => setOpen(true))}
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetContent
           side="bottom"

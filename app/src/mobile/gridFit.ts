@@ -97,3 +97,21 @@ export function followsCursor(
 ): boolean {
   return scrollTop >= pinTop - rowHeight;
 }
+
+/**
+ * Whether to move the view back to the cursor. A RESIZE — the soft keyboard
+ * taking half the height — moves the pin without the reader touching
+ * anything, and the old offset is then further above it than a look-back ever
+ * is, so measuring after the resize reads every keyboard as "they scrolled
+ * away" and strands the prompt off-screen. What the reader was doing BEFORE
+ * the resize is the only honest answer, so a resize carries it forward.
+ */
+export function pinsToCursor(
+  resized: boolean,
+  wasFollowing: boolean,
+  scrollTop: number,
+  pinTop: number,
+  rowHeight: number,
+): boolean {
+  return resized ? wasFollowing : followsCursor(scrollTop, pinTop, rowHeight);
+}

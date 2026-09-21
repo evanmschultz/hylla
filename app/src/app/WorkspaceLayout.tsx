@@ -31,12 +31,14 @@ function subscribeCompact(onChange: () => void): () => void {
 }
 
 function compactSnapshot(): boolean {
-  return isPhoneBuild() && (compactQuery()?.matches ?? false);
+  return isPhoneBuild();
 }
 
 /**
- * Phone layout: the mobile build only, and there only while phone-narrow so
- * rotation still follows. A narrow desktop window stays the desktop app.
+ * Phone layout: the mobile build, in every orientation. A phone in landscape
+ * is wider than the breakpoint and still has no pointer, no hardware Ctrl and
+ * no room for a docked sidebar, so width must not decide it. A narrow desktop
+ * window stays the desktop app.
  */
 export function useCompactLayout(): boolean {
   return useSyncExternalStore(subscribeCompact, compactSnapshot, () => false);

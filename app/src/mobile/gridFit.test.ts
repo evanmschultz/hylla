@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   FIT_MIN_FONT,
   followsCursor,
+  pinsToCursor,
   gridFontSize,
   gridPans,
   MAX_FONT,
@@ -116,6 +117,27 @@ describe("cursor pinning", () => {
     expect(followsCursor(pin - RH / 2, pin, RH)).toBe(true);
     expect(followsCursor(pin - RH * 3, pin, RH)).toBe(false);
     expect(followsCursor(GRID - VIEW, pin, RH)).toBe(true);
+  });
+
+  // The soft keyboard halves the view, so the pin drops far below where the
+  // reader was sitting a frame ago. Measuring after the resize calls that a
+  // look-back and leaves the prompt off the bottom of the screen.
+  it("the keyboard shrinking the view keeps the prompt in sight", () => {
+    const openTop = pinScrollTop(50, RH, GRID, VIEW);
+    const shutTop = pinScrollTop(50, RH, GRID, VIEW / 2);
+    expect(followsCursor(openTop, shutTop, RH)).toBe(false);
+    expect(pinsToCursor(true, true, openTop, shutTop, RH)).toBe(true);
+  });
+
+  it("a resize does not drag back a reader who had scrolled away", () => {
+    const pin = pinScrollTop(50, RH, GRID, VIEW);
+    expect(pinsToCursor(true, false, pin, pin, RH)).toBe(false);
+  });
+
+  it("with no resize the scroll position alone decides", () => {
+    const pin = pinScrollTop(50, RH, GRID, VIEW);
+    expect(pinsToCursor(false, false, pin, pin, RH)).toBe(true);
+    expect(pinsToCursor(false, true, pin - RH * 3, pin, RH)).toBe(false);
   });
 });
 

@@ -31,14 +31,31 @@ export function shellPinnedToVisualViewport(): boolean {
 }
 
 /**
+ * WebKit scrolls the LAYOUT viewport to bring a focused field above the
+ * keyboard, and does it even where the document has nothing to scroll. The
+ * shell is fixed to the layout viewport, so that scroll drags the whole app —
+ * header, terminal and key bar — out from under the visual viewport that
+ * `--vv-top` pinned it to. Returning to zero is what keeps the two agreeing.
+ */
+function pinLayoutViewport(): () => void {
+  const home = () => {
+    if (window.scrollX !== 0 || window.scrollY !== 0) window.scrollTo(0, 0);
+  };
+  home();
+  window.addEventListener("scroll", home, true);
+  return () => window.removeEventListener("scroll", home, true);
+}
+
+/**
  * Pins `root` to the visual viewport via CSS vars; returns the unsubscribe.
  * iOS fires resize and scroll together for one keyboard animation, so the
  * write is coalesced to one per frame and skipped when the box is unchanged:
  * two writes for one movement race each other through every observer below.
  */
 export function trackVisualViewport(root: HTMLElement): () => void {
+  const unpin = pinLayoutViewport();
   const vv = window.visualViewport;
-  if (!vv) return () => {};
+  if (!vv) return unpin;
   let frame = 0;
   let last = "";
   const write = () => {
@@ -59,6 +76,7 @@ export function trackVisualViewport(root: HTMLElement): () => void {
   vv.addEventListener("scroll", schedule);
   return () => {
     if (frame !== 0) cancelAnimationFrame(frame);
+    unpin();
     vv.removeEventListener("resize", schedule);
     vv.removeEventListener("scroll", schedule);
   };
