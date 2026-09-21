@@ -1,0 +1,116 @@
+// @vitest-environment jsdom
+
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createRef } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SearchInlineHandle } from "./SearchInline";
+
+// `Header` pulls in the terminal module, which registers a Tauri event listener
+// at IMPORT time. Hoisted so the shell exists before that import runs.
+vi.hoisted(() => {
+  (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = {
+    transformCallback: (cb: unknown) => cb,
+    invoke: async () => null,
+    metadata: {
+      currentWindow: { label: "main" },
+      currentWebview: { windowLabel: "main", label: "main" },
+    },
+  };
+  (globalThis as Record<string, unknown>).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener: () => {},
+  };
+  (globalThis as Record<string, unknown>).ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  // jsdom ships no scrollIntoView; the desktop tab strip reveals its active tab.
+  Element.prototype.scrollIntoView = () => {};
+});
+
+const { Header } = await import("./Header");
+
+afterEach(cleanup);
+
+const tabs = [
+  {
+    id: 1,
+    kind: "terminal" as const,
+    spaceId: "s",
+    title: "zsh",
+    customTitle: "zsh",
+    paneTree: { kind: "leaf" as const, id: 11 },
+    activeLeafId: 11,
+  },
+  {
+    id: 2,
+    kind: "terminal" as const,
+    spaceId: "s",
+    title: "desktop 4",
+    customTitle: "desktop 4",
+    paneTree: { kind: "leaf" as const, id: 12 },
+    activeLeafId: 12,
+  },
+];
+
+const props = () => ({
+  tabs,
+  activeId: 2,
+  onSelect: vi.fn(),
+  onNew: vi.fn(),
+  onNewBlock: vi.fn(),
+  onNewPrivate: vi.fn(),
+  onNewPreview: vi.fn(),
+  onNewEditor: vi.fn(),
+  onNewGitGraph: vi.fn(),
+  onClose: vi.fn(),
+  onPin: vi.fn(),
+  onRename: vi.fn(),
+  onReorder: vi.fn(),
+  onToggleSidebar: vi.fn(),
+  onOpenCommandPalette: vi.fn(),
+  onOpenGraph: vi.fn(),
+  onActivateAgent: vi.fn(),
+  onActivateLocalAgent: vi.fn(),
+  onOpenSettings: vi.fn(),
+  spaceSwitcher: <div data-testid="space-switcher" />,
+  searchTarget: null as never,
+  searchRef: createRef<SearchInlineHandle>(),
+});
+
+describe("the phone header is not the desktop header", () => {
+  it("names the open tab and drops the desktop-only chrome", () => {
+    render(<Header {...props()} touch />);
+
+    // Where you are, in words, not a strip of tabs to squint at.
+    expect(screen.getByRole("button", { name: "Tabs (2)" }).textContent).toBe(
+      "desktop 4",
+    );
+    // The space switcher and the tab strip's own new-tab control are desktop.
+    expect(screen.queryByTestId("space-switcher")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Graph" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
+  });
+
+  it("Menu opens the sidebar; More carries the rest, labelled", () => {
+    const p = props();
+    render(<Header {...p} touch />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+    expect(p.onToggleSidebar).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("button", { name: "Graph" }));
+    expect(p.onOpenGraph).toHaveBeenCalledTimes(1);
+    expect(p.onOpenCommandPalette).not.toHaveBeenCalled();
+  });
+
+  it("the desktop header keeps its own chrome", () => {
+    const p = props();
+    render(<Header {...p} />);
+
+    expect(screen.getByTestId("space-switcher")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Graph" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+  });
+});

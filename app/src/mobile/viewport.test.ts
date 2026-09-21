@@ -101,6 +101,34 @@ describe("trackVisualViewport", () => {
     stop();
   });
 
+  it("a layout-viewport scroll is returned to the top", () => {
+    install(874);
+    const scrollTo = vi.fn();
+    Object.defineProperty(window, "scrollTo", {
+      value: scrollTo,
+      configurable: true,
+      writable: true,
+    });
+    const stop = trackVisualViewport(document.createElement("div"));
+    Object.defineProperty(window, "scrollY", {
+      value: 181,
+      configurable: true,
+      writable: true,
+    });
+    window.dispatchEvent(new Event("scroll"));
+    expect(scrollTo).toHaveBeenCalledWith(0, 0);
+
+    scrollTo.mockClear();
+    stop();
+    window.dispatchEvent(new Event("scroll"));
+    expect(scrollTo).not.toHaveBeenCalled();
+    Object.defineProperty(window, "scrollY", {
+      value: 0,
+      configurable: true,
+      writable: true,
+    });
+  });
+
   it("unsubscribes both listeners", () => {
     const fake = install(874);
     const stop = trackVisualViewport(document.createElement("div"));

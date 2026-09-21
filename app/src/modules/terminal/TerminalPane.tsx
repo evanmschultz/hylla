@@ -7,6 +7,7 @@ import {
   MAX_FONT,
   panScrollLeft,
   pinScrollTop,
+  pinsToCursor,
 } from "@/mobile/gridFit";
 import { useTheme } from "@/modules/theme";
 import type { SearchAddon } from "@xterm/addon-search";
@@ -82,6 +83,8 @@ function useMirrorFit(
     let frame = 0;
     let bound: Terminal | null = null;
     let subs: { dispose(): void }[] = [];
+    let lastHeight = 0;
+    let following = true;
 
     const apply = (): void => {
       frame = 0;
@@ -122,7 +125,12 @@ function useMirrorFit(
         term.rows * rowHeight,
         height,
       );
-      if (followsCursor(view.scrollTop, top, rowHeight)) view.scrollTop = top;
+      const resized = lastHeight !== height;
+      lastHeight = height;
+      if (pinsToCursor(resized, following, view.scrollTop, top, rowHeight)) {
+        view.scrollTop = top;
+      }
+      following = followsCursor(view.scrollTop, top, rowHeight);
       if (gridPans(width, term.cols, ratio.advance, size)) {
         view.scrollLeft = panScrollLeft(
           term.buffer.active.cursorX,

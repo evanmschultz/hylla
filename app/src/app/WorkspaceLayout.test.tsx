@@ -170,6 +170,18 @@ describe("WorkspaceLayout", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("the phone build stays compact in landscape, past the breakpoint", () => {
+    phoneBuild();
+    stubViewport(false);
+    let seen: boolean | null = null;
+    function Probe() {
+      seen = useCompactLayout();
+      return null;
+    }
+    render(<Probe />);
+    expect(seen).toBe(true);
+  });
+
   it("crossing the breakpoint keeps the workspace mounted", () => {
     phoneBuild();
     const resize = stubViewport(false);
