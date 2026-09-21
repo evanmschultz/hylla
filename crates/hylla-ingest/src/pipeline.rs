@@ -3381,11 +3381,10 @@ mod tests {
     fn server(command: &str, args: &[&str]) -> LanguageServers {
         LanguageServers::new([(
             "rust".to_owned(),
-            vec![crate::lsp::detect::ServerCandidate {
-                command: command.to_owned(),
-                args: args.iter().map(|a| (*a).to_owned()).collect(),
-                install_hint: None,
-            }],
+            vec![crate::lsp::detect::ServerCandidate::new(
+                command,
+                args.iter().map(|a| (*a).to_owned()).collect(),
+            )],
         )])
     }
 

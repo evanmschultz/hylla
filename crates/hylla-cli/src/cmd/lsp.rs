@@ -1,5 +1,5 @@
 //! `hylla lsp {list,add,remove}`: the operator door onto the BYO language-server
-//! registry ([`SettingsDb::lsp_set`]/`lsp_list`/`lsp_remove`).
+//! registry ([`SettingsDb::lsp_declare`]/`lsp_declarations`/`lsp_remove`).
 //!
 //! Without this surface the registry has no writer, so the MCP `lsp-unavailable`
 //! gate that reads it refuses every CONTENT-LANDING code-language leg —
@@ -15,7 +15,7 @@
 
 use anyhow::Context;
 use camino::Utf8Path;
-use hylla_settings::{LspServer, SettingsDb};
+use hylla_settings::{LspCandidate, LspDeclaration, SettingsDb};
 use serde::Serialize;
 
 use crate::cmd::common;
@@ -57,6 +57,17 @@ pub enum LspAction {
         /// Omit to declare none.
         #[arg(long = "install-hint")]
         install_hint: Option<String>,
+        /// The server's `initializationOptions`, as one JSON value handed over
+        /// VERBATIM. Invalid JSON is refused; omitting the flag omits the
+        /// member. A TypeScript server's type acquisition — which runs a
+        /// package manager and reaches the network — is switched off here.
+        #[arg(long = "initialization-options")]
+        initialization_options: Option<String>,
+        /// Whether `initialize` carries this process's id. Omit to send it, as
+        /// every release so far has; a server in another pid namespace needs
+        /// `--send-process-id false` or it exits at once.
+        #[arg(long = "send-process-id")]
+        send_process_id: Option<bool>,
     },
     /// Removes the registration for a language.
     Remove {
@@ -65,9 +76,9 @@ pub enum LspAction {
     },
 }
 
-/// One listed registration, flattened for `--json` ([`LspServer`] carries no
-/// `serde` derive).
-#[derive(Debug, Serialize, PartialEq, Eq)]
+/// One listed registration, flattened for `--json` ([`LspDeclaration`] carries
+/// no `serde` derive).
+#[derive(Debug, Serialize, PartialEq)]
 pub struct LspEntry {
     /// Canonical lowercase language key.
     pub language: String,
@@ -79,6 +90,10 @@ pub struct LspEntry {
     pub root_markers: Option<Vec<String>>,
     /// Declared install command; `null` when none was declared.
     pub install_hint: Option<String>,
+    /// Declared `initializationOptions`; `null` when the member is omitted.
+    pub initialization_options: Option<serde_json::Value>,
+    /// Whether `initialize` carries this process's id.
+    pub send_process_id: bool,
 }
 
 /// `hylla lsp`'s typed result, tagged by `action` so `--json` self-describes.
@@ -128,9 +143,12 @@ pub async fn run(config_path: Option<&Utf8Path>, args: LspArgs) -> anyhow::Resul
 async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspReport> {
     match action {
         LspAction::List { limit } => {
-            let listing = db.lsp_list(limit).await.context("lsp_list")?;
+            let listing = db
+                .lsp_declarations(limit)
+                .await
+                .context("lsp_declarations")?;
             Ok(LspReport::List {
-                entries: listing.items.into_iter().map(to_entry).collect(),
+                entries: listing.items.iter().map(to_entry).collect(),
                 truncated: listing.truncated,
             })
         }
@@ -140,21 +158,32 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
             args,
             root_markers,
             install_hint,
+            initialization_options,
+            send_process_id,
         } => {
-            let server = LspServer {
-                language,
-                command,
-                args,
-                root_markers: Some(root_markers),
-                install_hint,
-            };
-            db.lsp_set(&server)
+            // Parsed before any write, so a typo in the blob refuses the whole
+            // registration instead of persisting half of it.
+            let initialization_options = initialization_options
+                .map(|raw| serde_json::from_str(&raw))
+                .transpose()
+                .context("--initialization-options is not valid JSON")?;
+            let decl = LspDeclaration::new(
+                &language,
+                vec![LspCandidate {
+                    install_hint,
+                    initialization_options,
+                    send_process_id: send_process_id.unwrap_or(true),
+                    ..LspCandidate::new(command, args)
+                }],
+                Some(root_markers),
+            )?;
+            db.lsp_declare(&decl)
                 .await
-                .with_context(|| format!("lsp_set {}", server.language))?;
+                .with_context(|| format!("lsp_declare {}", decl.language()))?;
             Ok(LspReport::Registered(to_entry(
-                db.lsp_get(&server.language)
+                &db.lsp_declaration(decl.language())
                     .await
-                    .with_context(|| format!("lsp_get {}", server.language))?,
+                    .with_context(|| format!("lsp_declaration {}", decl.language()))?,
             )))
         }
         LspAction::Remove { language } => {
@@ -167,14 +196,22 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
     }
 }
 
-/// Flattens a stored [`LspServer`] into the serializable [`LspEntry`].
-fn to_entry(s: LspServer) -> LspEntry {
+/// Flattens a declaration's PRIMARY candidate into the serializable
+/// [`LspEntry`]. This surface writes exactly one candidate, so a row carrying
+/// fallbacks was written elsewhere and only its primary is reported.
+fn to_entry(decl: &LspDeclaration) -> LspEntry {
+    let primary = decl
+        .candidates()
+        .first()
+        .expect("LspDeclaration::new refuses an empty candidate list");
     LspEntry {
-        language: s.language,
-        command: s.command,
-        args: s.args,
-        root_markers: s.root_markers,
-        install_hint: s.install_hint,
+        language: decl.language().to_owned(),
+        command: primary.command.clone(),
+        args: primary.args.clone(),
+        root_markers: decl.root_markers().map(<[String]>::to_vec),
+        install_hint: primary.install_hint.clone(),
+        initialization_options: primary.initialization_options.clone(),
+        send_process_id: primary.send_process_id,
     }
 }
 
@@ -199,6 +236,8 @@ mod tests {
                 args: vec!["--stdio".into()],
                 root_markers: vec!["Cargo.toml".into()],
                 install_hint: Some("rustup component add rust-analyzer".into()),
+                initialization_options: None,
+                send_process_id: None,
             },
         )
         .await
@@ -253,6 +292,69 @@ mod tests {
         ));
     }
 
+    /// The handshake members are declarable through the operator door and read
+    /// back verbatim — the blob is the server's, so it round-trips unshaped.
+    #[tokio::test]
+    async fn handshake_members_round_trip_through_the_operator_door() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let declared = serde_json::json!({"disableAutomaticTypingAcquisition": true});
+        let added = dispatch(
+            &db,
+            LspAction::Add {
+                language: "typescript".into(),
+                command: "typescript-language-server".into(),
+                args: vec!["--stdio".into()],
+                root_markers: vec![],
+                install_hint: None,
+                initialization_options: Some(declared.to_string()),
+                send_process_id: Some(false),
+            },
+        )
+        .await
+        .expect("add");
+        match added {
+            LspReport::Registered(e) => {
+                assert_eq!(e.initialization_options, Some(declared.clone()));
+                assert!(!e.send_process_id);
+            }
+            other => panic!("expected Registered, got {other:?}"),
+        }
+        // The store, not just the report the write returned.
+        let primary = db.lsp_declaration("typescript").await.expect("decl");
+        let primary = &primary.candidates()[0];
+        assert_eq!(primary.initialization_options, Some(declared));
+        assert!(!primary.send_process_id);
+    }
+
+    /// A malformed blob is refused BEFORE the write, so the registry never
+    /// holds something no server could be handed.
+    #[tokio::test]
+    async fn malformed_initialization_options_refuse_the_registration() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let err = dispatch(
+            &db,
+            LspAction::Add {
+                language: "go".into(),
+                command: "gopls".into(),
+                args: vec![],
+                root_markers: vec![],
+                install_hint: None,
+                initialization_options: Some("{not json".into()),
+                send_process_id: None,
+            },
+        )
+        .await
+        .expect_err("malformed blob refuses");
+        assert!(
+            err.to_string().contains("--initialization-options"),
+            "{err:?}"
+        );
+        assert!(matches!(
+            db.lsp_get("go").await,
+            Err(SettingsError::LspNotRegistered { .. })
+        ));
+    }
+
     /// The MCP gate's fail-closed miss is unchanged by this surface: an
     /// unregistered language is the typed `LspNotRegistered`, never a default.
     #[tokio::test]
@@ -266,6 +368,8 @@ mod tests {
                 args: vec![],
                 root_markers: vec![],
                 install_hint: None,
+                initialization_options: None,
+                send_process_id: None,
             },
         )
         .await
@@ -289,6 +393,8 @@ mod tests {
                 args: vec![],
                 root_markers: vec![],
                 install_hint: None,
+                initialization_options: None,
+                send_process_id: None,
             },
         )
         .await
@@ -322,9 +428,15 @@ mod tests {
                         args,
                         root_markers,
                         install_hint,
+                        initialization_options,
+                        send_process_id,
                     },
             }) => {
                 assert_eq!(install_hint, None);
+                // Omitted, so the declaration says nothing and the previous
+                // wire stands.
+                assert_eq!(initialization_options, None);
+                assert_eq!(send_process_id, None);
                 assert_eq!(language, "rust");
                 assert_eq!(command, "rust-analyzer");
                 assert_eq!(args, vec!["--stdio".to_string()]);

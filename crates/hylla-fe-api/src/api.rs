@@ -386,6 +386,8 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
                         command: c.command.clone(),
                         args: c.args.clone(),
                         install_hint: c.install_hint.clone(),
+                        initialization_options: c.initialization_options.clone(),
+                        send_process_id: c.send_process_id,
                     })
                     .collect();
                 (decl.language().to_owned(), candidates)
@@ -459,9 +461,10 @@ fn session_bounds(declared: &hylla_settings::LspSessionBounds) -> hylla_ingest::
         shutdown_timeout: ms(shutdown_timeout_ms),
         exit_deadline: ms(exit_deadline_ms),
         exit_poll: ms(exit_poll_ms),
-        // Settings declare no handshake members yet, so these carry bage's own
-        // values rather than a Hylla choice; declaring them is owed.
-        process_id: Some(std::process::id()),
+        // Placeholders. The handshake members belong to the SERVER and are
+        // declared per candidate, so `ServerCandidate::handshake` overwrites
+        // both before any session is configured; nothing reads what is set here.
+        process_id: None,
         initialization_options: None,
     }
 }
@@ -2584,9 +2587,8 @@ mod tests {
         Arc::new(FixedServers(hylla_ingest::LanguageServers::new([(
             "rust".to_owned(),
             vec![hylla_ingest::ServerCandidate {
-                command: ABSENT_SERVER.to_owned(),
-                args: vec![],
                 install_hint: Some(INSTALL_HINT.to_owned()),
+                ..hylla_ingest::ServerCandidate::new(ABSENT_SERVER, vec![])
             }],
         )])))
     }

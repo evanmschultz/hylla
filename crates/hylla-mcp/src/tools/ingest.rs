@@ -198,6 +198,8 @@ pub async fn declared_language_servers(
                 command: c.command.clone(),
                 args: c.args.clone(),
                 install_hint: c.install_hint.clone(),
+                initialization_options: c.initialization_options.clone(),
+                send_process_id: c.send_process_id,
             })
             .collect();
         (decl.language().to_owned(), candidates)
@@ -265,9 +267,10 @@ pub fn session_bounds(declared: &hylla_settings::LspSessionBounds) -> hylla_inge
         shutdown_timeout: ms(shutdown_timeout_ms),
         exit_deadline: ms(exit_deadline_ms),
         exit_poll: ms(exit_poll_ms),
-        // Settings declare no handshake members yet, so these carry bage's own
-        // values rather than a Hylla choice; declaring them is owed.
-        process_id: Some(std::process::id()),
+        // Placeholders. The handshake members belong to the SERVER and are
+        // declared per candidate, so `ServerCandidate::handshake` overwrites
+        // both before any session is configured; nothing reads what is set here.
+        process_id: None,
         initialization_options: None,
     }
 }

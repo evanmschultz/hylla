@@ -353,11 +353,7 @@ mod tests {
     fn rust_analyzer() -> Vec<DetectedServer> {
         vec![DetectedServer {
             language: "rust".to_owned(),
-            server: ServerCandidate {
-                command: "rust-analyzer".to_owned(),
-                args: Vec::new(),
-                install_hint: None,
-            },
+            server: ServerCandidate::new("rust-analyzer", Vec::new()),
         }]
     }
 
