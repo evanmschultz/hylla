@@ -372,6 +372,13 @@ pub struct HyllaServer {
     /// The card and author this serve's agent is pinned to. `None` = no card
     /// pin: agent card tools refuse, and only then may `hylla_board_get` answer.
     card_pin: Option<tools::card::CardPin>,
+    /// The prompt profile this serve's agent summarizes under (DL-253). PINNED
+    /// rather than an argument, exactly as the card is: the agent picks no
+    /// profile and cannot name another one, so what an operator edited is what
+    /// the run gets. `None` = undeclared, and `hylla_enrichment_context`
+    /// carries no prompt at all rather than reaching for a profile nobody
+    /// named.
+    prompt_profile: Option<hylla_settings::ProfileName>,
     /// What `hylla_workflow_{run,resume}` drive declared workflows through. `None` = those tools
     /// refuse by name.
     workflow_control: Option<std::sync::Arc<dyn tools::workflow_run::WorkflowControl>>,
@@ -565,6 +572,7 @@ impl HyllaServer {
             pairing_units: None,
             work: None,
             card_pin: None,
+            prompt_profile: None,
             workflow_control: None,
             weights: default_weights(),
             vector_search: hylla_model::VectorSearchMode::Exact,
@@ -765,6 +773,18 @@ impl HyllaServer {
 
     pub(crate) fn card_pin(&self) -> Option<&tools::card::CardPin> {
         self.card_pin.as_ref()
+    }
+
+    /// Pins this serve to one prompt profile, so every summary it serves
+    /// grounding for is asked under the bodies filed under that profile.
+    #[must_use]
+    pub fn with_prompt_profile(mut self, profile: hylla_settings::ProfileName) -> Self {
+        self.prompt_profile = Some(profile);
+        self
+    }
+
+    pub(crate) fn prompt_profile(&self) -> Option<&hylla_settings::ProfileName> {
+        self.prompt_profile.as_ref()
     }
 
     /// Replays any GDD edit-session WAL intent a prior process left dangling

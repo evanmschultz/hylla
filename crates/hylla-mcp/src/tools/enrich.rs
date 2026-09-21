@@ -109,6 +109,13 @@ pub(crate) enum EnrichToolError {
     /// The host clock reads before the Unix epoch, so no lease can be dated.
     #[error("host clock is before the Unix epoch; claim leases cannot be dated")]
     ClaimClock,
+    /// The serve's pinned prompt profile could not serve this node's kind.
+    #[error(transparent)]
+    PromptProfile(#[from] crate::prompt_profile::ProfileResolveError),
+    /// A prompt profile was pinned on a server with no `settings.db`, where no
+    /// body can be read at all.
+    #[error("a pinned prompt profile needs a settings store; none is wired to this server")]
+    PromptProfileStoreNotConfigured,
 }
 
 impl From<EnrichToolError> for rmcp::ErrorData {
@@ -319,6 +326,10 @@ pub struct ChildStatusDto {
     pub summary: Option<String>,
 }
 
+/// The action half a summarization context resolves on. The vocabulary is the
+/// taxonomy declaration's own; this names which of its terms this tool asks for.
+const SUMMARIZE_ACTION: &str = "summarize";
+
 /// `hylla_enrichment_context` output.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct EnrichmentContextOutput {
@@ -343,6 +354,15 @@ pub struct EnrichmentContextOutput {
     /// [`hylla_submit_summary`](HyllaServer::hylla_submit_summary_tool)
     /// re-checks needs to ground a summary of `node_id`.
     pub children: Vec<ChildStatusDto>,
+    /// The TARGET's own raw kind — the coordinate `prompt` was selected by, so
+    /// a reader can tell which body it got without re-deriving the mapping.
+    pub node_kind: String,
+    /// The prompt body the SERVE-PINNED profile holds FOR THIS NODE'S KIND.
+    ///
+    /// `None` only when the serve pinned no profile, or when the taxonomy
+    /// asks nothing of this kind. A pinned profile missing the kind's body
+    /// REFUSES; it is never served another kind's body or a generic one.
+    pub prompt: Option<String>,
 }
 
 /// One summary submission, wire-shaped.
@@ -724,12 +744,34 @@ impl HyllaServer {
             }
         };
 
+        // PER NODE KIND, at the moment the node is in hand — the only point
+        // that knows which kind this is. A run-wide selection would hand every
+        // node one kind's body and make editing the rest pointless (DL-253).
+        let node_kind = ctx.node.core.kind.to_string();
+        let prompt = match self.prompt_profile() {
+            None => None,
+            Some(pinned) => {
+                let settings = self
+                    .settings
+                    .as_ref()
+                    .ok_or(EnrichToolError::PromptProfileStoreNotConfigured)?;
+                let resolved =
+                    crate::prompt_profile::resolve_declared_profile(settings, pinned.as_str())
+                        .await?;
+                resolved
+                    .body_for_kind(&node_kind, SUMMARIZE_ACTION)?
+                    .map(str::to_owned)
+            }
+        };
+
         Ok(EnrichmentContextOutput {
             node_id: ctx.node.core.id.to_string(),
             content: ctx.node.core.content.clone(),
             eligible,
             ineligible_reason,
             children,
+            node_kind,
+            prompt,
         })
     }
 
@@ -1294,6 +1336,126 @@ mod tests {
                 .expect("apply band");
         }
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+    }
+
+    /// Eligibility over the REAL grammar spellings the prompt taxonomy keys on
+    /// — `crate::testing::eligibility_policy`'s kinds are fixture spellings the
+    /// taxonomy declares nothing for, so a prompt could not be selected at all
+    /// under it.
+    fn grammar_eligibility() -> hylla_enrich::DeclaredEligibilityPolicy {
+        use hylla_model::{UnitClass, UnitRules};
+        let rules = UnitRules::new(
+            "rust",
+            [
+                ("function_item".to_string(), UnitClass::Unit),
+                ("mod_item".to_string(), UnitClass::Unit),
+            ],
+        )
+        .expect("distinct kinds");
+        hylla_enrich::DeclaredEligibilityPolicy::new([rules], |_| Some("rust"))
+            .expect("one language")
+    }
+
+    /// A freshly seeded `settings.db` with `mark` written over the body an
+    /// operator edits for FUNCTIONS, so a served prompt that did not come from
+    /// the edited row is recognisable on sight.
+    async fn settings_with_edited_function_body(mark: &str) -> hylla_settings::SettingsDb {
+        let db = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings.db");
+        hylla_workflow::seed_shipped_defaults(&db)
+            .await
+            .expect("the shipped defaults seed");
+        db.prompt_upsert(
+            &hylla_settings::DEFAULT_PROFILE,
+            "code.function",
+            SUMMARIZE_ACTION,
+            mark,
+        )
+        .await
+        .expect("edit the function body");
+        db
+    }
+
+    /// The prompt is selected BY THE NODE'S KIND, and the body it selects is
+    /// the one someone edited. Replacing the per-node selection with any fixed
+    /// kind fails here: the two nodes carry different kinds and the accept arm
+    /// asserts the EDITED marker while the control arm asserts the untouched
+    /// module body, so neither body can stand in for the other.
+    #[tokio::test]
+    async fn hylla_enrichment_context_serves_each_kind_the_edited_body_written_for_it() {
+        const MARK: &str = "EDITED function body 4c1f";
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let function = node(&artifact, "afunction", "code.function_item");
+        let module = node(&artifact, "amodule", "code.mod_item");
+        let settings = settings_with_edited_function_body(MARK).await;
+        let module_body = settings
+            .prompt_get(
+                &hylla_settings::DEFAULT_PROFILE,
+                "code.module",
+                SUMMARIZE_ACTION,
+            )
+            .await
+            .expect("the shipped module row")
+            .template;
+        assert_ne!(MARK, module_body, "the marker must not be the module body");
+
+        let server = server_with(vec![function.clone(), module.clone()], Vec::new(), scope)
+            .await
+            .with_eligibility(grammar_eligibility())
+            .with_settings(settings)
+            .with_prompt_profile(hylla_settings::DEFAULT_PROFILE.clone());
+
+        let served = |id: String| {
+            let server = &server;
+            let artifact = &artifact;
+            async move {
+                server
+                    .run_enrichment_context(ctx_params(id, artifact, "@LATEST"))
+                    .await
+                    .expect("enrichment_context")
+            }
+        };
+
+        let for_function = served(function.core.id.to_string()).await;
+        assert_eq!(for_function.node_kind, "code.function_item");
+        assert_eq!(
+            for_function.prompt.as_deref(),
+            Some(MARK),
+            "the function node did not get the edited function body"
+        );
+
+        let for_module = served(module.core.id.to_string()).await;
+        assert_eq!(for_module.node_kind, "code.mod_item");
+        assert_eq!(
+            for_module.prompt.as_deref(),
+            Some(module_body.as_str()),
+            "the module node was served a body written for another kind"
+        );
+    }
+
+    /// No pinned profile means NO prompt — never a guessed one.
+    #[tokio::test]
+    async fn hylla_enrichment_context_serves_no_prompt_without_a_pinned_profile() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let function = node(&artifact, "afunction", "code.function_item");
+        let server = server_with(vec![function.clone()], Vec::new(), scope)
+            .await
+            .with_eligibility(grammar_eligibility())
+            .with_settings(settings_with_edited_function_body("unreachable").await);
+
+        let out = server
+            .run_enrichment_context(ctx_params(
+                function.core.id.to_string(),
+                &artifact,
+                "@LATEST",
+            ))
+            .await
+            .expect("enrichment_context");
+
+        assert_eq!(out.prompt, None);
     }
 
     #[tokio::test]
