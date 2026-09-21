@@ -10,8 +10,10 @@
 > **2. MEET ACCESSIBILITY PROPERLY, NOT JUST THE DYSLEXIA LENS.** Keyboard reachability, focus order
 > and visible focus, accessible names and roles, contrast, motion, screen-reader output, target size.
 > Research current best practice and apply it; fixes land in the FE components so the DEFAULTS are
-> right rather than each screen re-deciding. **Automated accessibility checks are REQUIRED and are
-> OWED — none exist today.**
+> right rather than each screen re-deciding. **Automated accessibility checks are REQUIRED, and a
+> check that no gate RUNS is not one** — an a11y tier reached by neither hosted CI nor the pre-push
+> gate enforces nothing, however good its assertions. Whether a given tier runs is state: derive it
+> from `.github/workflows/`, `xtask/src/ci_job.rs` and §2.1, never from this file.
 >
 > **3. NO AGENT SHIPS A SURFACE IT HAS NOT RUN AND SEEN.** Planner, builder, reviewer and every
 > workflow step: run the real app, or a simulator running the real thing, use it as a person would,
