@@ -43,6 +43,7 @@ import {
   getAllCustomEndpointKeys,
   getAllKeys,
   reportKeyringError,
+  reportKeyringWriteError,
   setCustomEndpointKey,
   setKey,
 } from "@/modules/ai/lib/keyring";
@@ -185,8 +186,15 @@ export function ModelsSection() {
     await emitKeysChanged();
   };
 
+  // The state update sits AFTER the await on purpose: a rejected delete must
+  // not repaint the row as "no key saved" while the secret is still there.
   const onClearKey = async (provider: ProviderId) => {
-    await clearKey(provider);
+    try {
+      await clearKey(provider);
+    } catch (error) {
+      reportKeyringWriteError(error);
+      return;
+    }
     setKeys((prev) => (prev ? { ...prev, [provider]: null } : prev));
     await emitKeysChanged();
   };
@@ -198,7 +206,12 @@ export function ModelsSection() {
   };
 
   const onClearEndpointKey = async (endpointId: string) => {
-    await clearCustomEndpointKey(endpointId);
+    try {
+      await clearCustomEndpointKey(endpointId);
+    } catch (error) {
+      reportKeyringWriteError(error);
+      return;
+    }
     setEpKeys((prev) => ({ ...prev, [endpointId]: null }));
     await emitKeysChanged();
   };
@@ -224,7 +237,14 @@ export function ModelsSection() {
   };
 
   const removeCustomEndpoint = async (id: string) => {
-    await clearCustomEndpointKey(id);
+    // Key first, and the endpoint stays if the key will not go: forgetting the
+    // endpoint would orphan a secret nothing can reach to delete.
+    try {
+      await clearCustomEndpointKey(id);
+    } catch (error) {
+      reportKeyringWriteError(error);
+      return;
+    }
     setEpKeys((prev) => {
       const next = { ...prev };
       delete next[id];

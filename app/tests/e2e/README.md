@@ -84,7 +84,8 @@ only ever leave.
 One node is **excluded and that exclusion is a finding**: sonner's toast body is #929293 on
 #ffffff = 3.1:1. It is out because it RACES — the toast auto-dismisses, so it lands in the
 scan at some viewports and not others. Owed a fix at the Toaster component, where it will be
-deterministic to assert.
+deterministic to assert. The welcome screen itself no longer raises one, so on that surface
+the exclusion is now DEFENSIVE rather than load-bearing.
 
 ## A failure leaves a trace, and the next run does not eat it
 

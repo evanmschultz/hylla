@@ -78,6 +78,13 @@ export async function installTauriShellBridge(
             return 0;
           case "plugin:store|has":
             return false;
+          // A browser has no keychain, so every slot is genuinely absent. The
+          // bare `null` the default arm returns is a DIFFERENT answer — not
+          // "no key" but "no answer" — and the frontend rightly rejects it.
+          case "secrets_get":
+            return null;
+          case "secrets_get_all":
+            return ((args?.accounts as string[]) ?? []).map(() => null);
           default:
             if (cmd.startsWith("hylla_"))
               throw new Error(`e2e bridge has no route for ${cmd}`);
