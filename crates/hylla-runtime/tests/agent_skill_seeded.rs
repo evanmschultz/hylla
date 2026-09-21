@@ -170,6 +170,7 @@ fn definition() -> WorkflowDefinition {
             }],
             edges: Vec::new(),
         },
+        subscriptions: Vec::new(),
     }
 }
 
