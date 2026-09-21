@@ -21,6 +21,7 @@ Never passes --no-verify: the hooks are the point.
 """
 
 import argparse
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -112,14 +113,36 @@ def main() -> int:
         ("stage", ["git", "add", "-A"], lane),
         ("commit", ["git", "commit", "-q", "-m", args.message], lane),
         ("merge", ["git", "merge", "--no-ff", branch, "-m", f"merge: {args.message}"], REPO),
-        ("reap worktree", ["git", "worktree", "remove", "--force", str(lane)], REPO),
-        ("reap branch", ["git", "branch", "-d", branch], REPO),
     ):
         done = run(cmd, cwd)
         if done.returncode != 0:
             print(f"FAILED at {step}: {done.stderr.strip() or done.stdout.strip()}", file=sys.stderr)
             return 1
         print(f"ok {step}")
+
+    # The commit hook regenerates graphify-out inside the lane and it is
+    # gitignored, so `worktree remove` DEREGISTERS the lane and THEN fails with
+    # "Directory not empty" — leaving a folder that git no longer knows about
+    # and that the next `worktree add` on the same name refuses.
+    generated = lane / "graphify-out"
+    if generated.is_dir():
+        shutil.rmtree(generated, ignore_errors=True)
+        print("ok clear generated output")
+
+    for step, cmd in (
+        ("reap worktree", ["git", "worktree", "remove", "--force", str(lane)]),
+        ("reap branch", ["git", "branch", "-d", branch]),
+    ):
+        done = run(cmd, REPO)
+        if done.returncode != 0:
+            print(f"FAILED at {step}: {done.stderr.strip() or done.stdout.strip()}", file=sys.stderr)
+            return 1
+        print(f"ok {step}")
+
+    if lane.exists():
+        shutil.rmtree(lane, ignore_errors=True)
+        run(["git", "worktree", "prune"], REPO)
+        print("ok prune leftover")
     print(run(["git", "log", "--oneline", "-1"], REPO).stdout.strip())
     return 0
 
