@@ -11,6 +11,12 @@
 //!
 //! Runnable is proven by spawning, never by the declaration existing or by
 //! parsing `PATH`: only the OS knows whether a bare name resolves and executes.
+//!
+//! This is the STRONGER of two bars the same registry feeds, and the gap is
+//! deliberate. Ingest needs a RUNNING server because the cross-file edges come
+//! out of it. The GDD write gate (`lsp_gate`, hylla-mcp) needs only the ROW,
+//! because a GDD edit consumes no server — bage's structural parse does the
+//! edit. So a declared-but-uninstalled server passes there and refuses here.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;

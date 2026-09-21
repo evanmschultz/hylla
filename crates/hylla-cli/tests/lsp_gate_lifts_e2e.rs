@@ -1,7 +1,11 @@
 //! Integration test: the L2 LSP gate over `hylla_graph_edit` is REFUSING a
 //! Java write only because the registry declares no Java server, and `hylla
-//! lsp add` — the shipped operator door — is what LIFTS it. Java because every
-//! startup seeds the shipped servers, and no shipped server declares Java.
+//! lsp add` — the shipped operator door — is what LIFTS it. Java ships a seeded
+//! declaration, so the test REMOVES that row first to reach the undeclared half.
+//!
+//! IT ALSO LOCKS THE BAR: the server it declares is `jdtls`, which need not be
+//! installed for this test to pass. The gate reads the registry ROW, never a
+//! spawn — unlike ingest's detect, which proves runnability by spawning.
 //!
 //! In-process assertion is impossible: the GDD tool surface is `pub(crate)` to
 //! `hylla-mcp`, and rmcp's `RequestContext`/`Peer<RoleServer>` cannot be
