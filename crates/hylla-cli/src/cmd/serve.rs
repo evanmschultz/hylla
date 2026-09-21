@@ -166,6 +166,12 @@ pub struct ServeArgs {
     /// `--card-id`.
     #[arg(long)]
     pub agent_id: Option<String>,
+    /// Prompt profile every `hylla_enrichment_context` answer carries the body
+    /// of (DL-253). Pinned here rather than asked of the agent: a summarizing
+    /// agent names no profile, so this is what makes an edited template reach
+    /// the run. Omitted serves no prompt at all — never a guessed profile.
+    #[arg(long)]
+    pub prompt_profile: Option<String>,
 }
 
 /// Converts the two loose CLI identity axes into the exact domain identity.
@@ -352,6 +358,13 @@ async fn build_server(
         Some(pin) => server.with_card_pin(pin),
         None => server,
     };
+    let server = match &args.prompt_profile {
+        Some(declared) => server.with_prompt_profile(
+            hylla_settings::ProfileName::parse(declared)
+                .context("bind the per-spawn prompt profile")?,
+        ),
+        None => server,
+    };
     // Startup crash-recovery: converge any edit-session intent a prior
     // process left dangling BEFORE serving (SPEC §6.7.6 step 5). Fail loud —
     // a WAL that cannot be recovered must not be silently served over.
@@ -443,6 +456,7 @@ mod tests {
             shadow_id: None,
             card_id: None,
             agent_id: None,
+            prompt_profile: None,
         };
         let err = run(None, &args).await.expect_err("partial tuple rejected");
         let mcp = err
@@ -539,6 +553,7 @@ mod tests {
             shadow_id: None,
             card_id: None,
             agent_id: None,
+            prompt_profile: None,
         }
     }
 
@@ -552,6 +567,7 @@ mod tests {
             shadow_id: shadow_id.map(str::to_owned),
             card_id: None,
             agent_id: None,
+            prompt_profile: None,
         }
     }
 

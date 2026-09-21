@@ -107,6 +107,18 @@ pub enum ProfileResolveError {
         /// Every coordinate that missed.
         missing: MissingBodies,
     },
+    /// A node's RAW kind reaches no declared taxonomy entry and no namespace
+    /// fallback. Distinct from a missing body: nothing is known about what this
+    /// node should be asked, so there is no coordinate to report as absent.
+    #[error("node kind {raw_kind:?} is not declared in the prompt taxonomy: {source}")]
+    UndeclaredKind {
+        /// The kind ingest minted.
+        raw_kind: String,
+        /// The declaration reader's own cause. Boxed because an unboxed
+        /// `ConfigError` here widens this enum, and it is returned by value on
+        /// a path taken once per node.
+        source: Box<ConfigError>,
+    },
     /// The node-type taxonomy itself could not be read.
     #[error("the prompt node-type taxonomy could not be read: {0}")]
     Taxonomy(#[from] ConfigError),
@@ -144,6 +156,37 @@ impl ResolvedProfile {
             .map(String::as_str)
     }
 
+    /// The body this profile holds for a node of RAW kind `raw_kind`.
+    ///
+    /// PER NODE, not per run: the kind in hand picks the coordinate, so two
+    /// nodes of different kinds in one run get the two bodies someone wrote for
+    /// them. A run-wide selection would run one kind's prompt over every node
+    /// and make editing the others pointless.
+    ///
+    /// `Ok(None)` means the taxonomy asks nothing of this kind for `action` —
+    /// a graph-only node, which is never summarized.
+    ///
+    /// # Errors
+    /// [`ProfileResolveError::UndeclaredKind`] for a kind no layer declares;
+    /// [`ProfileResolveError::MissingTemplate`] naming the profile and the
+    /// coordinate when the kind requires one this profile holds no body at.
+    /// Never another kind's body, and never a generic one.
+    pub fn body_for_kind(
+        &self,
+        raw_kind: &str,
+        action: &str,
+    ) -> Result<Option<&str>, ProfileResolveError> {
+        let Some((node_type, action)) = required_coordinate_for_kind(raw_kind, action)? else {
+            return Ok(None);
+        };
+        self.body(&node_type, &action)
+            .ok_or_else(|| ProfileResolveError::MissingTemplate {
+                group: self.group.clone(),
+                missing: MissingBodies(vec![MissingBody { node_type, action }]),
+            })
+            .map(Some)
+    }
+
     /// How many coordinates resolved.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -157,9 +200,15 @@ impl ResolvedProfile {
     }
 }
 
-/// Every `(semantic node type, action)` the declared taxonomy requires a body
-/// for, deduplicated: two raw kinds may declare one semantic kind, and that is
-/// ONE coordinate, not two.
+/// Every `(registry key, action)` the declared taxonomy requires a body for,
+/// deduplicated: many raw kinds may require one key, and that is ONE
+/// coordinate, not many.
+///
+/// The key comes from the taxonomy's own `required[].key`, never from the
+/// `semantic` name beside it: the declaration carries the key column precisely
+/// so no consumer derives a rival spelling. `semantic` reads `function` where
+/// every shipped body is filed under `code.function`, so deriving from it
+/// refuses every coordinate on a fresh install.
 ///
 /// Public because it is the question an editing surface asks — what must a
 /// profile cover before an ingest may declare it — and a second enumeration
@@ -173,10 +222,44 @@ pub fn required_coordinates() -> Result<BTreeSet<(String, String)>, ProfileResol
     let mut coordinates = BTreeSet::new();
     for node_type in declared.into_values() {
         for required in node_type.required {
-            coordinates.insert((node_type.semantic.clone(), required.action));
+            coordinates.insert((required.key, required.action));
         }
     }
     Ok(coordinates)
+}
+
+/// The `(registry key, action)` coordinate one RAW ingest kind requires, or the
+/// reason it requires none.
+///
+/// The whole per-NODE half of DL-253 turns on this: a body is selected by the
+/// kind of the node in hand, so the raw kind is carried all the way to the
+/// registry key rather than being decided once per run.
+///
+/// `Ok(None)` means the declared taxonomy classes the kind as owing no body for
+/// `action` — a graph-only node absorbed by a namespace fallback, which is
+/// never summarized and so is never offered a prompt.
+///
+/// # Errors
+/// [`ProfileResolveError::UndeclaredKind`] when no layer declares the kind and
+/// its namespace declares no fallback; [`ProfileResolveError::Taxonomy`] when
+/// the declaration does not read.
+pub fn required_coordinate_for_kind(
+    raw_kind: &str,
+    action: &str,
+) -> Result<Option<(String, String)>, ProfileResolveError> {
+    let cascade = Cascade::standard(PROMPT_TAXONOMY_DEFAULTS_TOML, None)?;
+    let settings = BTreeMap::new();
+    let resolved = hylla_config::prompts::resolve_node_type(raw_kind, &cascade, &settings)
+        .map_err(|source| ProfileResolveError::UndeclaredKind {
+            raw_kind: raw_kind.to_owned(),
+            source: Box::new(source),
+        })?;
+    Ok(resolved
+        .value
+        .required
+        .into_iter()
+        .find(|r| r.action == action)
+        .map(|r| (r.key, r.action)))
 }
 
 /// Resolves the profile an ingest declared to the bodies it holds.
