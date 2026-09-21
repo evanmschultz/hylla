@@ -772,10 +772,25 @@ impl FeApi for LiveFeApi {
             ..Default::default()
         });
         let mut nodes = Vec::new();
+        // Counted AT the drop, never re-derived by a second scan: a separate
+        // pass could disagree with the filter and the viewer would have no way
+        // to tell which number lied.
+        let mut excluded = crate::dto::GraphExclusions::default();
+        let mut filtered_ids: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
         while let Some(node) = node_stream.next().await {
             let node = node?;
             if passes_decl_level_filter(node.core.kind.as_str(), &q.kinds) {
                 nodes.push(node);
+            } else {
+                excluded.nodes += 1;
+                *excluded
+                    .nodes_by_kind
+                    .entry(node.core.kind.to_string())
+                    .or_insert(0) += 1;
+                // Kept so an undrawable edge can name WHICH cause cost it an
+                // endpoint; a bare count cannot distinguish "widen `kinds`"
+                // from "this endpoint is not in scope at all".
+                filtered_ids.insert(node.core.id);
             }
         }
 
@@ -796,6 +811,32 @@ impl FeApi for LiveFeApi {
 
         let node_total = nodes.len() as u64;
         let edge_total = edges.len() as u64;
+        let drawn: std::collections::HashSet<&NodeId> = nodes.iter().map(|n| &n.core.id).collect();
+        for edge in &edges {
+            // ONE edge can miss a filtered endpoint AND an unresolved one, so
+            // the arms below are a precedence, not a partition: unresolved
+            // wins because it is the cause widening `kinds` cannot fix, and
+            // reporting the actionable cause would tell the viewer the edge
+            // comes back when it would not. The buckets stay disjoint so their
+            // sum is the true undrawable total.
+            let mut filtered = false;
+            let mut unresolved = false;
+            for endpoint in [&edge.from, &edge.to] {
+                if drawn.contains(endpoint) {
+                    continue;
+                }
+                if filtered_ids.contains(endpoint) {
+                    filtered = true;
+                } else {
+                    unresolved = true;
+                }
+            }
+            if unresolved {
+                excluded.edges_dangling_unresolved += 1;
+            } else if filtered {
+                excluded.edges_dangling_filtered += 1;
+            }
+        }
         // SLIM projection (FE2A fork A): drop each node's heavy body — only
         // identity + kind glyph + fold/enrich flags reach the graph wire; the
         // full body lives on `node_detail`. `enriched` is a boolean presence
@@ -835,6 +876,7 @@ impl FeApi for LiveFeApi {
             node_total,
             edge_total,
             truncated: false,
+            excluded,
             concept_groups,
         })
     }
@@ -1428,6 +1470,224 @@ mod tests {
         assert_eq!(view.nodes.len(), 1);
         assert_eq!(view.nodes[0].id, visible.core.id);
         assert!(!view.truncated, "graph_view never silently truncates");
+    }
+
+    /// The kind filter's own accounting must close against the node count the
+    /// same scan sees — a viewer that cannot reconcile `node_total` with what
+    /// the scope holds is being silently capped.
+    ///
+    /// Both sides carry no temporal predicate, so both are HEAD: closed
+    /// windows are in neither, and this proves nothing about them.
+    #[tokio::test]
+    async fn graph_view_excluded_count_closes_against_the_head_node_count() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let visible = node(&artifact, "a.rs", "code.Function", "a");
+        let anchor = node(&artifact, "anchor-1", "registry.SlotAnchor", "a");
+        let import = node(&artifact, "import-1", "code.ImportTarget", "serde");
+        // No node ever carries this id, so an edge touching it is undrawable
+        // for a reason widening `kinds` cannot fix.
+        let ghost = NodeIdBuilder::new(&artifact).segment("ghost").build();
+        let depends = |from: NodeId, to: NodeId| hylla_model::Edge {
+            from,
+            to,
+            edge_family: hylla_model::EdgeFamily::DependsOn,
+            relation_kind: Some("imports".into()),
+            scope: scope.clone(),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 1.0,
+            confidence_tier: hylla_model::ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(Snapshot::new(1)),
+        };
+        // Both filter directions are present ON PURPOSE: with only the `to`
+        // case the `from` half of the dangling check is unfalsifiable and can
+        // be deleted with the suite still green.
+        let dangling_to = depends(visible.core.id.clone(), import.core.id.clone());
+        let dangling_from = depends(import.core.id.clone(), visible.core.id.clone());
+        let dangling_unresolved = depends(visible.core.id.clone(), ghost);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![visible, anchor, import],
+                edges: vec![dangling_to, dangling_from, dangling_unresolved],
+            })
+            .await
+            .expect("apply");
+
+        // No snapshot/version/git predicate, so this is the OPEN-window count.
+        let mut head_rows = 0u64;
+        let mut stream = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(n) = stream.next().await {
+            n.expect("node row");
+            head_rows += 1;
+        }
+        drop(stream);
+
+        let view = api
+            .graph_view(GraphViewQuery {
+                scope,
+                kinds: Vec::new(),
+                include_concept_groups: false,
+            })
+            .await
+            .expect("graph_view");
+
+        assert_eq!(
+            head_rows, 3,
+            "fixture holds one drawn node and two excluded"
+        );
+        assert_eq!(
+            view.node_total + view.excluded.nodes,
+            head_rows,
+            "excluded count must close against the open-window node count"
+        );
+        assert_eq!(
+            view.excluded.nodes_by_kind.get("registry.SlotAnchor"),
+            Some(&1)
+        );
+        assert_eq!(
+            view.excluded.nodes_by_kind.get("code.ImportTarget"),
+            Some(&1)
+        );
+        assert_eq!(
+            view.excluded.edges_dangling_filtered, 2,
+            "both the `to`-side and the `from`-side filtered endpoint count"
+        );
+        assert_eq!(
+            view.excluded.edges_dangling_unresolved, 1,
+            "the edge into an id no node carries is not a filter effect"
+        );
+        assert_eq!(
+            view.edge_total, 3,
+            "an undrawable edge is still returned and still counted"
+        );
+    }
+
+    /// RANGES over the classifier's whole input space instead of adding a
+    /// fixture per cause. Each endpoint is in one of three states — drawn,
+    /// dropped by this call's kind filter, or carried by no node the call
+    /// scanned — so `from` × `to` is nine cells and there is no tenth.
+    ///
+    /// The common case is the one a per-cause fixture keeps missing: with
+    /// every fixture dangling, `} else if filtered {` could be widened to a
+    /// bare `} else {` and an edge joining two drawn nodes would be counted
+    /// as undrawable with the suite still green. The both-drawn cell is what
+    /// makes that mutation fatal.
+    #[tokio::test]
+    async fn graph_view_buckets_every_endpoint_state_combination() {
+        /// What the classifier can see about one endpoint.
+        #[derive(Clone, Copy, Debug)]
+        enum End {
+            Drawn,
+            Filtered,
+            Unresolved,
+        }
+        /// Which counter the edge must land in — `None` meaning neither.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Bucket {
+            None,
+            Filtered,
+            Unresolved,
+        }
+        use Bucket as B;
+        use End as E;
+
+        let table = [
+            (E::Drawn, E::Drawn, B::None),
+            (E::Drawn, E::Filtered, B::Filtered),
+            (E::Drawn, E::Unresolved, B::Unresolved),
+            (E::Filtered, E::Drawn, B::Filtered),
+            (E::Filtered, E::Filtered, B::Filtered),
+            (E::Filtered, E::Unresolved, B::Unresolved),
+            (E::Unresolved, E::Drawn, B::Unresolved),
+            (E::Unresolved, E::Filtered, B::Unresolved),
+            (E::Unresolved, E::Unresolved, B::Unresolved),
+        ];
+
+        for (from_state, to_state, expected) in table {
+            let cell = format!("from {from_state:?} / to {to_state:?}");
+            let storage = store().await;
+            let api = LiveFeApi::new(storage.clone());
+            let artifact = artifact();
+            let scope = Scope::Artifact(artifact.clone());
+
+            // `code.Function` passes the decl-level default and
+            // `code.ImportTarget` is dropped by it, so the node's KIND is what
+            // puts an endpoint in the filtered state. An unresolved endpoint
+            // mints no node at all — the id is well formed and nothing carries
+            // it.
+            let mut nodes = Vec::new();
+            let mut endpoint = |state: End, segment: &str| {
+                match state {
+                    E::Drawn => nodes.push(node(&artifact, segment, "code.Function", segment)),
+                    E::Filtered => {
+                        nodes.push(node(&artifact, segment, "code.ImportTarget", segment))
+                    }
+                    E::Unresolved => {}
+                }
+                NodeIdBuilder::new(&artifact).segment(segment).build()
+            };
+            let from = endpoint(from_state, "from");
+            let to = endpoint(to_state, "to");
+
+            storage
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes,
+                    edges: vec![hylla_model::Edge {
+                        from,
+                        to,
+                        edge_family: hylla_model::EdgeFamily::DependsOn,
+                        relation_kind: Some("imports".into()),
+                        scope: scope.clone(),
+                        algo_provenance: "tree-sitter@0.1.0".into(),
+                        confidence: 1.0,
+                        confidence_tier: hylla_model::ConfidenceTier::Extracted,
+                        veracity: None,
+                        span: None,
+                        version: SnapshotWindow::open(Snapshot::new(1)),
+                    }],
+                })
+                .await
+                .expect("apply");
+
+            let view = api
+                .graph_view(GraphViewQuery {
+                    scope,
+                    kinds: Vec::new(),
+                    include_concept_groups: false,
+                })
+                .await
+                .expect("graph_view");
+
+            // Precondition before verdict: a cell whose edge never came back
+            // would report `B::None` and read as a pass.
+            assert_eq!(view.edge_total, 1, "{cell}: the one edge must be returned");
+
+            let counted = (
+                view.excluded.edges_dangling_filtered,
+                view.excluded.edges_dangling_unresolved,
+            );
+            // The match is exhaustive over PAIRS, so double-counting one edge
+            // into both buckets is a panic rather than a silent reclassify.
+            let got = match counted {
+                (0, 0) => B::None,
+                (1, 0) => B::Filtered,
+                (0, 1) => B::Unresolved,
+                other => panic!("{cell}: one edge produced counts {other:?}"),
+            };
+            assert_eq!(got, expected, "{cell}");
+        }
     }
 
     #[tokio::test]
