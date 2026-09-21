@@ -14,5 +14,5 @@ fn main() {
         }
     }
 
-    terax_lib::run()
+    hylla_app_lib::run()
 }

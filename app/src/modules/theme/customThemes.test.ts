@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Theme } from "./types";
+import { DEFAULT_THEME_ID, type Theme } from "./types";
 import { validateTheme } from "./validateTheme";
 
 type ChangedHandler = (event: { payload: unknown }) => void;
@@ -1116,7 +1116,7 @@ describe("theme authority custom-theme client", () => {
       selectedBefore: "target",
       beforeRecords: [theme("target")],
       resultRecords: [],
-      selectedObserved: "terax-default",
+      selectedObserved: DEFAULT_THEME_ID,
     },
   ])("receipts authority selection and $label", async ({
     selectedBefore,

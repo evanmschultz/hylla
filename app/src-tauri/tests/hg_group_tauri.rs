@@ -1,10 +1,10 @@
 use std::collections::BTreeSet;
 
-use hylla_settings::{ProfileName, SettingsDb};
-use terax_lib::settings_groups::{
+use hylla_app_lib::settings_groups::{
     group_create_impl, group_delete_impl, group_get_impl, group_list_impl, GroupCommandError,
     ReferencingTemplateWire,
 };
+use hylla_settings::{ProfileName, SettingsDb};
 
 /// The complete group-command sequence uses one real settings database.  Its
 /// final listing is compared with an independently declared set, while the

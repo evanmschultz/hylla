@@ -3698,11 +3698,75 @@ dependencies = [
 
 [[package]]
 name = "hylla-agent-skill"
-version = "0.1.0"
+version = "0.0.1"
+
+[[package]]
+name = "hylla-app"
+version = "0.0.1"
+dependencies = [
+ "axum",
+ "bytes",
+ "camino",
+ "dirs 6.0.0",
+ "fs2",
+ "futures-util",
+ "getrandom 0.4.3",
+ "globset",
+ "grep-matcher",
+ "grep-regex",
+ "grep-searcher",
+ "hylla-config",
+ "hylla-fe-api",
+ "hylla-model",
+ "hylla-remote-link",
+ "hylla-search",
+ "hylla-settings",
+ "hylla-storage",
+ "hylla-storage-libsql",
+ "hylla-test-support",
+ "hylla-workflow",
+ "ignore",
+ "keyring",
+ "libc",
+ "libsql",
+ "log",
+ "notify",
+ "nucleo-matcher",
+ "objc2",
+ "objc2-foundation",
+ "portable-pty",
+ "proptest",
+ "qrcode",
+ "reqwest 0.12.28",
+ "rqrr",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "shared_child",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-clipboard-manager",
+ "tauri-plugin-dialog",
+ "tauri-plugin-log",
+ "tauri-plugin-notification",
+ "tauri-plugin-opener",
+ "tauri-plugin-os",
+ "tauri-plugin-process",
+ "tauri-plugin-store",
+ "tauri-plugin-wdio-webdriver",
+ "tauri-plugin-window-state",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+ "which 8.0.4",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "hylla-audit"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "camino",
  "libsql",
@@ -3712,7 +3776,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-blob-fs"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "async-trait",
  "camino",
@@ -3725,7 +3789,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-concept"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures",
@@ -3745,7 +3809,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-config"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "camino",
  "dirs 6.0.0",
@@ -3760,7 +3824,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-deps"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "async-trait",
  "camino",
@@ -3778,7 +3842,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-doc"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "async-trait",
  "camino",
@@ -3797,7 +3861,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-enrich"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "async-trait",
  "camino",
@@ -3816,7 +3880,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-fe-api"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -3846,7 +3910,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-findings"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "camino",
  "hylla-model",
@@ -3858,7 +3922,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-harness"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "camino",
  "hylla-audit",
@@ -3878,7 +3942,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-ingest"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "async-trait",
  "bage",
@@ -3909,7 +3973,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-llm"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "async-trait",
  "reqwest 0.13.4",
@@ -3923,7 +3987,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-log"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "hylla-config",
  "thiserror 2.0.20",
@@ -3933,7 +3997,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-model"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "camino",
  "serde",
@@ -3946,7 +4010,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-remote-link"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "futures",
  "snow",
@@ -3957,7 +4021,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-runtime"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "futures",
  "hylla-agent-skill",
@@ -3981,7 +4045,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-search"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "futures",
  "hylla-model",
@@ -3995,7 +4059,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-settings"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "camino",
  "focaccia",
@@ -4012,7 +4076,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-storage"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures",
@@ -4026,7 +4090,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-storage-libsql"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures",
@@ -4041,7 +4105,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-test-support"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -4057,7 +4121,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-work"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "camino",
  "futures",
@@ -4073,7 +4137,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-workflow"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "hylla-settings",
  "rquickjs",
@@ -8403,70 +8467,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5fed54709c5b3a53d09bb1c113ea4f5ceafd1e772ddcb0030a82e1d56c087b08"
 dependencies = [
  "new_debug_unreachable",
-]
-
-[[package]]
-name = "terax"
-version = "0.8.5"
-dependencies = [
- "axum",
- "bytes",
- "camino",
- "dirs 6.0.0",
- "fs2",
- "futures-util",
- "getrandom 0.4.3",
- "globset",
- "grep-matcher",
- "grep-regex",
- "grep-searcher",
- "hylla-config",
- "hylla-fe-api",
- "hylla-model",
- "hylla-remote-link",
- "hylla-search",
- "hylla-settings",
- "hylla-storage",
- "hylla-storage-libsql",
- "hylla-test-support",
- "hylla-workflow",
- "ignore",
- "keyring",
- "libc",
- "libsql",
- "log",
- "notify",
- "nucleo-matcher",
- "objc2",
- "objc2-foundation",
- "portable-pty",
- "proptest",
- "qrcode",
- "reqwest 0.12.28",
- "rqrr",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "shared_child",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-clipboard-manager",
- "tauri-plugin-dialog",
- "tauri-plugin-log",
- "tauri-plugin-notification",
- "tauri-plugin-opener",
- "tauri-plugin-os",
- "tauri-plugin-process",
- "tauri-plugin-store",
- "tauri-plugin-wdio-webdriver",
- "tauri-plugin-window-state",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
- "uuid",
- "which 8.0.4",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

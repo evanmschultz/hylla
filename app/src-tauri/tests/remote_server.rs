@@ -7,13 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
+use hylla_app_lib::modules::remote::{start_if_declared, LinkStore, LinkTtls};
 use hylla_config::{Cascade, Layer};
 use hylla_remote_link::client::SealedClient;
 use hylla_remote_link::handshake::{Initiator, StaticKeypair};
 use hylla_remote_link::link::PairingLink;
 use hylla_remote_link::pacing::KeystrokePolicy;
 use hylla_remote_link::record::{Inbound, LinkBounds, RecordBuckets};
-use terax_lib::modules::remote::{start_if_declared, LinkStore, LinkTtls};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 

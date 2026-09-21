@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { paintStoredTheme, readFastMode, readFastThemeId } from "./fastPath";
+import { getDefaultTheme } from "./themes";
 
 const MODE_KEY = "terax-ui-theme-shadow";
 const THEME_ID_KEY = "terax-ui-theme-id-shadow";
@@ -75,13 +76,16 @@ describe("paintStoredTheme", () => {
     window.localStorage.setItem(MODE_KEY, "dark");
     window.localStorage.setItem(THEME_ID_KEY, "kanagawa");
     paintStoredTheme(root());
-    expect(root().style.getPropertyValue("--background")).not.toBe("");
+    const kanagawa = root().style.getPropertyValue("--background");
+    expect(kanagawa).not.toBe("");
 
     window.localStorage.setItem(THEME_ID_KEY, "a-custom-theme-id");
     expect(() => paintStoredTheme(root())).not.toThrow();
-    // The default IS the stylesheet, so falling back means writing NO override
-    // — the previous theme's variables must be gone, not left behind.
-    expect(root().style.getPropertyValue("--background")).toBe("");
+    // Falling back paints the DEFAULT's own variables — the previous theme's
+    // must be gone, not left behind.
+    const fallback = root().style.getPropertyValue("--background");
+    expect(fallback).not.toBe(kanagawa);
+    expect(fallback).toBe(getDefaultTheme().variants.dark?.colors?.background);
     expect(root().classList.contains("dark")).toBe(true);
   });
 

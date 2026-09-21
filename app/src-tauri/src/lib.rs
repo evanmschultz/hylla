@@ -2100,7 +2100,10 @@ keystroke_record_bytes = 256
         load(dir.path()).expect("a fresh dir is seeded");
         let seeded = std::fs::read_to_string(file(dir.path())).expect("the seeded file");
         let line = "failed_auths_before_revoke = 3";
-        assert!(seeded.contains(line), "the fixture needs the line to delete");
+        assert!(
+            seeded.contains(line),
+            "the fixture needs the line to delete"
+        );
         std::fs::write(file(dir.path()), seeded.replace(line, "")).expect("the edited file");
 
         let desktop = load(dir.path()).expect("an edited file still parses");

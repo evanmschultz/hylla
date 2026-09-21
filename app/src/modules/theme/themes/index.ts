@@ -15,13 +15,15 @@ import { teraxDefault } from "./terax-default";
 import { tide } from "./tide";
 import { tokyoNight } from "./tokyo-night";
 
+// Head of the list is the shipped default (DEFAULT_THEME_ID), and is also the
+// last-resort fallback below when that id resolves to nothing.
 const BUILTIN: Theme[] = [
+  catppuccin,
   teraxDefault,
   claude,
   kanagawa,
   kanagawaDragon,
   tokyoNight,
-  catppuccin,
   rosePine,
   everforest,
   nord,

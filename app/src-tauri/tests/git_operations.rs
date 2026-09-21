@@ -1,12 +1,12 @@
 mod common;
 
 use common::{git_available, GitRepoFixture};
+use hylla_app_lib::modules::fs::to_canon;
+use hylla_app_lib::modules::git::errors::GitError;
+use hylla_app_lib::modules::git::operations;
+use hylla_app_lib::modules::git::types::DiscardEntry;
+use hylla_app_lib::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 use tempfile::TempDir;
-use terax_lib::modules::fs::to_canon;
-use terax_lib::modules::git::errors::GitError;
-use terax_lib::modules::git::operations;
-use terax_lib::modules::git::types::DiscardEntry;
-use terax_lib::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
 fn skip_if_no_git() -> bool {
     if !git_available() {

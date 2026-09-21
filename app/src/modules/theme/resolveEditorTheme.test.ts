@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolveEditorThemeId } from "./resolveEditorTheme";
+import { getDefaultTheme } from "./themes";
 import type { Theme } from "./types";
 
 const custom: Theme = {
@@ -42,7 +43,7 @@ describe("resolveEditorThemeId", () => {
 
   it("auto with an unknown app theme uses the default theme pairing", () => {
     expect(resolveEditorThemeId("auto", "does-not-exist", [], "dark")).toBe(
-      "atomone",
+      getDefaultTheme().editorTheme?.dark,
     );
   });
 

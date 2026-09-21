@@ -18,7 +18,7 @@ fn a_setup_refusal_exits_one_with_the_dialog_shown_the_refusal() {
     let record = tempfile::tempdir().expect("a temp record dir");
     let record_file = record.path().join("dialog.txt");
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_terax"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla-app"))
         .env_remove("RUST_LOG")
         .env("HYLLA_DATA_DIR", data_root.path())
         .env("HYLLA_REMOTE_TERMINAL__BIND", "127.0.0.1:0")

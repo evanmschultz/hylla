@@ -1,11 +1,11 @@
 //! The commands read a process-wide declaration, so this binary holds exactly
 //! one test: its install cannot race another test's.
 
-use terax_lib::modules::fs::grep::{fs_glob, fs_grep};
-use terax_lib::modules::fs::protected::{install, ProtectedSet};
-use terax_lib::modules::fs::search::{fs_list_files, fs_search};
-use terax_lib::modules::fs::to_canon;
-use terax_lib::modules::fs::tree::fs_read_dir;
+use hylla_app_lib::modules::fs::grep::{fs_glob, fs_grep};
+use hylla_app_lib::modules::fs::protected::{install, ProtectedSet};
+use hylla_app_lib::modules::fs::search::{fs_list_files, fs_search};
+use hylla_app_lib::modules::fs::to_canon;
+use hylla_app_lib::modules::fs::tree::fs_read_dir;
 
 #[test]
 fn commands_refuse_undeclared_then_honour_the_installed_declaration() {
