@@ -13705,3 +13705,36 @@ developer's words are quoted.
 *Falsifiable: a container whose level is not 1 + the maximum below it; a ready node held back because another
 node at a lower level is unfinished; a summary generated through an OpenAI-compatible chat endpoint; a file that
 does not reproduce byte for byte from its pieces; a byte stored in two content-bearing nodes.*
+
+## DL-352 · THE REAL-APP TEST TIER TAKES ONE DEPENDENCY (orchestrator-ruled 2026-09-20)
+
+The developer asked why agents test the graph in Chromium instead of the desktop app. The answer was
+that no instrument existed: `@wdio/tauri-service` was never installed, `app/src-tauri/tests/*.rs` are
+in-process tests that open no webview, and §9 already states that a devserver test proves nothing
+about the desktop app. The whole in-webview IPC surface was untested.
+
+**The macOS blocker is real but no longer binding.** Apple ships no WKWebView WebDriver, so
+`tauri-driver` driven directly covers Windows and Linux only. Tauri v2 now routes macOS through a
+WebDriver server embedded in the app itself.
+
+**RULED: take `tauri-plugin-wdio-webdriver`, behind an off-by-default `wdio` feature.** Verified
+against crates.io and OSV on 2026-09-20: `1.4.0`, MIT, not yanked, published 2026-09-06 (14 days, so
+clear of the 72h rule), 131,984 downloads, repository `webdriverio/desktop-mobile` — the WebdriverIO
+organisation, not a personal fork. OSV returns no advisory.
+
+Rejected alternatives, each measured: Playwright over CDP (`connectOverCDP` is Chromium-only, so it
+cannot attach to WKWebView), Appium mac2 (an XCUIElement accessibility tree, no DOM), and
+`tauri::test` MockRuntime (its `Webview` carries no fields and `eval_script` only stores the string).
+Also rejected on the developer's explicit denial: every macOS screen-capture and accessibility route.
+The driver's own `/screenshot` route needs no OS permission, which is why this path is the one that
+respects that denial rather than working around it.
+
+**The residual risk, stated rather than argued away:** the plugin embeds an HTTP automation server.
+Its own README says never to include it in a production build. The `wdio` feature is the gate, it
+carries zero commands and an empty permission set, and no release build links it.
+
+Re-evaluation trigger: a Tauri release shipping a first-party macOS WebDriver, or the plugin going
+unmaintained under the WebdriverIO organisation.
+
+*Falsifiable: the plugin reachable in a build without the `wdio` feature; a release artifact linking
+it; a real-app assertion that passes against an empty or fixture corpus.*
