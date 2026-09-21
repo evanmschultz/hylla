@@ -193,6 +193,28 @@ export interface GraphViewQuery {
 }
 
 /**
+ * What a `graph_view` call did NOT return — `hylla_fe_api::GraphExclusions`.
+ * The kind filter is a REDUCTION, so a view that reported only what it drew
+ * would understate the corpus by exactly this much (SPEC §1.1.22 NO SILENT
+ * CAPS). Every count here is HEAD-only: a closed-window node is in neither
+ * {@link GraphView.node_total} nor {@link nodes}.
+ */
+export interface GraphExclusions {
+  /** Nodes dropped by the kind filter. `node_total + nodes` equals the
+   * open-window node count of the requested scope. */
+  nodes: number;
+  /** The same total split by node kind — the filter's own accounting. */
+  nodes_by_kind: Record<string, number>;
+  /** Undrawable edges whose every missing endpoint this call's kind filter
+   * dropped — widening `kinds` would restore them. */
+  edges_dangling_filtered: number;
+  /** Undrawable edges with an endpoint this call never scanned: out of scope,
+   * on a closed window, or an id no node carries. Widening `kinds` would NOT
+   * restore these, which is why they are a separate bucket. */
+  edges_dangling_unresolved: number;
+}
+
+/**
  * `graph_view` result — `hylla_fe_api::GraphView`. `node_total`/`edge_total`
  * are TRUE drained counts (`truncated` always `false`; this call never bounds
  * its own read, SPEC §1.1.22 NO SILENT CAPS).
@@ -203,6 +225,8 @@ export interface GraphView {
   node_total: number;
   edge_total: number;
   truncated: boolean;
+  /** What the kind filter left out — see {@link GraphExclusions}. */
+  excluded: GraphExclusions;
   concept_groups: ConceptGroup[];
 }
 
