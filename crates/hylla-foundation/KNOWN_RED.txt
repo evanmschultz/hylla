@@ -5,5 +5,4 @@
 branch::ingest_reads_declared_branch_objects_not_worktree | U6 | ingest refuses the checkout because a tracked file differs from declared branch `main`, so the branch's committed objects are never ingested; Q3 ruling pending
 gdd::ni_gdd_root_relative | U4g (Q8) | the GDD edit result path and every node id/locator after the edit carry the absolute checkout root
 gdd::gdd_edit_to_callee_marks_callers_stale | U14g | the GDD edit of `area_sum` is refused before the stale-marking is reached: the trust check canonicalizes the root-relative path against the wrong directory
-lsp::no_cross_file_edge_has_static_provenance | U9 | 10 cross-file edges come from static xfile_imports / xfile_references resolution
 lsp::implements_edge_from_server_rust | U9c | no `implements` edges are built
