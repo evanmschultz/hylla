@@ -6,8 +6,9 @@ it does not create and skip by name — see below.
 
 1. A loopback openai-compat embeddings fixture on `127.0.0.1:4953` — arity only, so the
    tier needs no key and no network.
-2. The Rust devserver on `127.0.0.1:4952`, run with `--seed-fixture` and a
-   `--settings-db` and `--work-db` under Playwright's output dir. Readiness is
+2. The Rust devserver on `127.0.0.1:4952`, run with `--seed-fixture`,
+   `--seed-concepts fixtures/e2e-seed-concepts.json`, and a `--settings-db` and
+   `--work-db` under Playwright's output dir. Readiness is
    `GET /graph_stats`, so ready means the seeding ingest LANDED rather than merely bound.
 3. Vite on `localhost:1420` (`strictPort`, `vite.config.ts`), which the specs dial
    through `baseURL`.
@@ -89,7 +90,9 @@ including unset and the `0` that `test:e2e:graph-scale` pins, refuses reuse.
 
 ## The harness supplies a backend, not the dogfood corpus
 
-`--seed-fixture` ingests `fixtures/e2e-seed` as `hylla-fixture/e2e-seed@main`. Specs
+`--seed-fixture` ingests `fixtures/e2e-seed` as `hylla-fixture/e2e-seed@main`, and
+`--seed-concepts` writes the concept groups `fixtures/e2e-seed-concepts.json` declares over it
+(`concept-groups.spec.ts`). Specs
 that deep-link `/graph.html` with no scope take the largest artifact and run against that.
 
 That fixture is a committed, dependency-free crate carrying its own `[workspace]`, and it has

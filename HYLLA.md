@@ -268,11 +268,12 @@ Decided, load-bearing every wave:
   mutation (`GddToolError::UnmappedGitHead`), subject to documented orphan/external-HEAD residuals;
   PROACTIVE external-commit detection is roadmap RM16. **Contained-arm ambiguity MUST return a
   typed fail-loud error, never a silent close** (SPEC INV-179).
-  **REQUIRED, and NOT what ships: ingest MUST REFUSE on any GDD working rows** — fail-loud report,
+  **REQUIRED: ingest MUST REFUSE on any GDD working rows** — fail-loud report,
   zero mutation, NO auto-clean (DL-234, reaffirmed by DL-322 until the copy ships); cleanup only
   under an explicit recorded override, committing inside the candidate-apply transaction (SPEC
-  INV-077). **The shipped pipeline still DELETES working rows before candidate work — never use
-  ingest as cleanup, and never re-ingest an artifact with an open GDD session.**
+  INV-077). **A read failure REFUSES too**: an unreadable band read as "no session" restores the
+  destructive sweep through the back door. **Never use ingest as cleanup.** Conformance is state —
+  derive it from `docs/HANDOFF.md` and the code, never from this file.
 - **Workflows**: declarative **USER-DECLARED**-typed DAG skeleton (serde JSON, settings.db,
   FE-renderable, auto-triggers user-declared agent types) + rquickjs-sandboxed JS hooks
   (capability-scoped: injected hylla ops only; ops/memory/timeout caps). **Node PRIMITIVES**:
@@ -678,17 +679,23 @@ steps before it is called green.**
 **`step e2e` SUPPLIES ITS OWN BACKEND — NOT ITS OWN CORPUS.** `test:e2e` is `playwright test`, and
 `playwright.config.ts`'s `webServer` starts THREE processes — an embeddings fixture, the Rust
 devserver on `:4952`, and Vite on `:1420` — so the tier RUNS with no operator setup
-(`app/playwright.config.ts:107-109`). **What it seeds is `crates/hylla-model/src` as
-`hylla-fixture/hylla-model@main` (`--seed-fixture`, no `--db`), NOT the dogfood `hylla@main`
-corpus.** `search.spec.ts` and `graph-scale.spec.ts` measure against `hylla@main` and therefore
-SKIP, naming the absent scope, unless the devserver is run with `--db` on the DL-104 fixture
+(`app/playwright.config.ts`, `webServer`). **What it seeds is the committed standalone crate
+`fixtures/e2e-seed` as `hylla-fixture/e2e-seed@main` (`--seed-fixture`, no `--db`), plus the concept
+groups `fixtures/e2e-seed-concepts.json` declares (`--seed-concepts`) — NOT the dogfood `hylla@main`
+corpus.** Standalone is the requirement: ingest is language-server-first and the server reads a COPY
+of the ingest root alone, so a workspace member would seed a copy whose manifest inherits keys no
+workspace supplies (`seed_fixture_repo`, `crates/hylla-fe-api/src/bin/devserver.rs`).
+`search.spec.ts` and `graph-scale.spec.ts` measure against `hylla@main` and therefore
+SKIP, naming the absent scope and what is served (`skipUnlessDogfoodCorpus`,
+`app/tests/e2e/corpus-scope.ts`), unless the devserver is run with `--db` on the DL-104 fixture
 (`docs/fixtures/FE3B_E4C0_FIXTURE.json`) and reused. **Those two specs guard nothing in a default
-run; a green `step e2e` is not evidence for FE2 search or FE3b scale.**
+run; a green `step e2e` is not evidence for FE2 search or FE3b scale.** An unreachable or erroring
+backend THROWS there rather than skipping — a dead backend must never launder into a pass.
 **THE SEED IS ONE ARTIFACT, AND THE CORPUS IS SHARED AND MUTABLE — a spec that needs a second
-artifact MUST PROVISION ITS OWN.** `devserver.rs` mints exactly `hylla-fixture/hylla-model@main`;
-every further artifact is a SIDE EFFECT of a spec POSTing `/ingest`. Four do:
-`graph-data.spec.ts`, `graph.spec.ts`, `trust.spec.ts`, `trust-gate.spec.ts` — the last two through
-the product's own ingest launcher. Under `fullyParallel` an assertion about ANOTHER spec's artifact
+artifact MUST PROVISION ITS OWN.** `devserver.rs` mints exactly `hylla-fixture/e2e-seed@main`;
+every further artifact is a SIDE EFFECT of a spec POSTing `/ingest`. Five do:
+`graph-data.spec.ts`, `graph.spec.ts`, `artifacts.spec.ts`, `trust.spec.ts`, `trust-gate.spec.ts` —
+the last two through the product's own ingest launcher. Under `fullyParallel` an assertion about ANOTHER spec's artifact
 is decided by scheduling, which is intermittent and viewport-independent, and it failed a gate that
 otherwise passed every step. **Three rules follow, all measured.** A spec needing a second artifact
 POSTs its own with a LITERAL id, so "no other spec reads it" is searchable. It PINS its starting
@@ -696,7 +703,7 @@ scope with `?artifact_id=&branch=`, because `useGraphData` otherwise picks the L
 `node_count` and the default moves as the corpus grows. And it ingests a target measurably SMALLER
 than the fixture, so it cannot capture that default — **and the version must be genuinely unique:
 `Date.now() % 100_000` REPEATS EVERY 100 SECONDS and a re-mapped snapshot fails
-`crates/hylla-fe-api/src/api.rs:217`.** The devserver seeds through the real ingest path BEFORE it
+`select_release_candidate` → `mapping_conflict` (`crates/hylla-fe-api/src/api.rs`).** The devserver seeds through the real ingest path BEFORE it
 binds, so the fixture must already answer and Vite must not be waited on first, or a devserver build
 stall reads as a Vite timeout. §9's "never a binding-less standalone Vite" is the hazard this
 ordering exists to prevent.

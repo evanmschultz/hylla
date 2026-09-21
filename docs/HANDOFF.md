@@ -13,7 +13,7 @@
 
 ## 0-START — READ FIRST
 
-Derived at `4fc8d3ef` (adds `cargo xtask install-hooks` that keeps existing hooks, `doctor`, `setup`). Re-derive before acting: commits with `git show`, foundation state with
+Derived at `0bd3ee1a`. Re-derive before acting: commits with `git show`, foundation state with
 `cargo xtask foundation`, rulings by DL number. Rulings governing this section: DL-348 (founding ingest
 model, phone is Hylla, work moves onto Hylla's kanban), DL-349 (phone is the full app, encrypted link,
 harness-based AI), DL-350 (scratch reclaims itself, link hardening, Face ID, QR pairing, no phone chrome
@@ -44,10 +44,9 @@ on the desktop). Model policy: HYLLA §5 only.
   (`cargo xtask ci-job <job|all|changed>`, pre-push hook): HYLLA §2.1, `CONTRIBUTING.md`.
 - **Foundation verdict** = final line `foundation: N test(s), K known red, G green — matches
   KNOWN_RED.txt` + exit 0; the nextest `error: test run failed` above it is expected. Needs the declared
-  language servers on PATH. At `b8c5a592`: **41 tests, 26 known red, 15 green, matches, exit 0.**
-  Green since `03affbfd`: U7 never-ready refusal `58e9bbe9`, U20 pairing `8cb8757d`, U16
-  statement-node-has-no-vector `fce2c947`. `crates/hylla-foundation/KNOWN_RED.txt` only shrinks
-  (DL-348 item 10).
+  language servers on PATH. **Run `cargo xtask foundation` for the numbers — a count written here
+  rots.** The red list itself is `crates/hylla-foundation/KNOWN_RED.txt`, which carries one line per
+  test with its owning unit and why it is red, and only ever shrinks (DL-348 item 10).
 
 ### 2. Landed since `03affbfd` (commit = where the proof lives; `merge(<scope>)` = its lane)
 
@@ -79,6 +78,35 @@ on the desktop). Model policy: HYLLA §5 only.
   `prepare_type_hierarchy`); rustls 0.23.45 for RUSTSEC-2026-0285 `ef6e8829`.
 - **Cleanup tooling:** `reap.py sweep` `6b439cc7`; `worktrees.py stale` local + remote `0b1b3759`
   `c5c7cc6e`; declared scratch root `3887df14`.
+- **Ingest foundation, the founding model.** U7b/U8/U10/U11 together: language servers run on a copy
+  and enrichment ships a definition `d756fe8c`; `calls` edges, container nodes, the artifact node and
+  dependency levels `6b753745` (`0460bf91`). U18a ordered span edges so every byte sits in one leaf
+  piece `be78ae41`. Re-ingest keeps summaries nothing changed under `8524e680` (`carryover.rs`). Every
+  language declares its unit kinds and its server `d4fcaa44`; a container embeds its summary and not
+  its bytes `75184e7f`; the ingest report names each language's embedding rule `cdf7449c`;
+  `file.Source` holds the bytes and vector search refuses it `a5720798`; MCP ingest fixtures match the
+  container rule `c7227d91`. Ingest refuses an open GDD edit session instead of deleting it
+  `794c3562` (detail in §1, GDD).
+- **Concept.** A multi-scope write lands whole or not at all `ec68db1a`; refine lowering lands whole
+  or not at all `319dd0ba` (`hylla_concept::lower` + `Storage::apply_concept_refine`, libsql
+  override). Concept MCP tools driven through the real binary `8ef8dc0e`; the seeded e2e corpus
+  carries declared concept groups `e63072ef`.
+- **Prompts.** Declared rows replace the compiled registry `f497abc3` (`Template.body` is now `Cow`,
+  so a settings.db body is expressible); a run uses the template edited for that node kind `9780a1b6`;
+  the editor saves to the profile you were editing `e4c5e951`.
+- **Enrichment.** Declared claim leases so concurrent summarizers never share `f25e08e4`; a high-level
+  unit is offered while an unrelated low level pends `f8bdc3b7`.
+- **CLI + MCP.** `hylla routes` and `hylla search` `ae5f94bd`, a snapshot search ranking from the pin
+  it names `6413f495`; admin tool families wired and search hits show where they live `d919d76d`;
+  import grounding, declarable template bodies and required authority `38317a27`.
+- **FE.** The graph view reports what it does not draw `822a8bc7` and the HUD says how many nodes are
+  not drawn `f8026aa5`; labels keep the name that identifies the node `777327a3`; the devserver search
+  route reaches the HTTP leg `8483432a`; an embedding route is declarable from the app
+  `6f6bae2c` (`EmbeddingRoutePanel.tsx`); the first screen says what Hylla is `9d2b314c`.
+- **Test tiers.** A tier that drives the REAL desktop app over real IPC `d599cbb1` — WebDriver served
+  inside the app behind the `wdio` Cargo feature, off by default, because macOS ships no WKWebView
+  driver (`app/tests/real-app/README.md`); it ADDS to Playwright and is not in `step e2e`. The e2e
+  tier seeds a standalone fixture it can actually ingest `0c797003`.
 
 ### 3. Landed before `03affbfd` (proof anchors)
 
@@ -117,27 +145,25 @@ on the desktop). Model policy: HYLLA §5 only.
 
 ### 4. In flight (lanes: `git worktree list`)
 
-- **U7b per-branch LSP sessions → U8 `calls` edges** — lane `fd-u7b` (`98abe051`, wip): sessions keyed
-  by (artifact, branch, checkout root, language), server against a checkout of the declared branch
-  (plan file, per-branch ruling).
-- **U18a ordered span edges** — lane `fd-u18a` (DL-351 item 4).
-- **Enrichment frontier claim/lease and the concept verdict moved onto a harness agent** — lanes
-  `enr-claim`, `g9-verdict`.
-- **B2 benchmark rerun** after the U8 fix lands (lane `fd-b2run`).
-- Concept/model-client timeouts merged `b8c5a592`; lagom's `golang.org/x/text` advisory fix merged
-  upstream.
+**A lane list written here is stale the moment a lane merges. Read `git worktree list`, then
+`git rev-list --count main..cas/<job>` per lane** — a lane at zero carries nothing yet.
+
+- **B2 benchmark rerun** — lane `fd-b2run`, the one lane carrying unmerged work at `0bd3ee1a`
+  (`84d8567a`, retained graphify head-to-head run artifacts).
+- lagom's `golang.org/x/text` advisory fix merged upstream.
 
 ### 5. Blocked or owed
 
-- **Ingest chain after U8:** U9 → U10 → U11 / U14 / U16 / U17 (then U12, U14g, U9c, U18b per the plan
-  table). U9b's upstream half (bage `implementation`, type hierarchy) ships in bage `v0.9.1`.
-- **U6 oracle** (`branch::ingest_reads_declared_branch_objects_not_worktree`) goes green after U7b: the
-  Q3 ruling in `INGEST_FOUNDATION_PLAN_2026-09-18.md` replaces U5's tracked-file-divergence refusal with
-  reading the declared branch's objects.
-- **U15 oracle** stays red until U17 writes summary vectors. **U11b** follows DL-351 item 1 once U10
-  and U11 land.
-  **U4g** takes the Q8 ruling (explicit `repo_path` per leg); its test also dies at a precondition (GDD
-  trust check cannot canonicalize the root-relative `rust/src/shapes.rs`).
+- **The ingest chain owed is exactly the owning units in `crates/hylla-foundation/KNOWN_RED.txt`,
+  and that file is the authority — read it, not a chain drawn here.** At `0bd3ee1a` those units are
+  U6, U18b, U4g, U14g, U8p, U9 and U9c. U9b's upstream half (bage `implementation`, type hierarchy)
+  ships in bage `v0.9.1`.
+- **U8p is a SERVER gap, not a Hylla one:** go, javascript, rust and typescript build `calls` edges;
+  `pyright-langserver` returns none, so python has no `calls` edge and its caller/callee share level 0.
+- **U14g never reaches its behaviour:** the GDD trust check canonicalizes the root-relative path
+  against the wrong directory, so the edit of `area_sum` is refused before stale-marking runs.
+  **U4g** is a different failure — the edit result path and every node id/locator after the edit carry
+  the absolute checkout root — and it takes the Q8 ruling (explicit `repo_path` per leg).
 - **Phone device checks** — QR scan and Face ID on a real iPhone need the developer's phone; phone HV
   and link HV+ (packet capture: no canary, secret or key) and the device probes in
   `PHONE_TERMINAL_INPUT_RESEARCH_2026-09-18.md` likewise.
@@ -173,7 +199,8 @@ detection (HYLLA §7's graphify exit condition), because graphify has communitie
   in the FE and through orch MCP, persisted in settings.db (HYLLA §1 *Prompts fully customizable*,
   DL-253). Workflow prompts, including `workflow/judge/score` and `workflow/fusion/compose`, ship as
   seeded editable definitions (`07310c6d`); derive seeding of every other node-type × action × profile
-  from the code.
+  from the code. `Template.body` is a `Cow`, so a settings.db body is expressible rather than blocked
+  on `&'static str` (`38317a27`, `f497abc3`; DL-297).
 - **Ingestion, and PARALLELISM within it** — bounded parallelism at EVERY phase with a single-writer
   apply, and **every concurrency bound DECLARED rather than compiled** (HYLLA §10 `hylla-ingest`).
   Independent per-file work and independent network requests fan out; only the WRITE is serial;
@@ -188,14 +215,23 @@ detection (HYLLA §7's graphify exit condition), because graphify has communitie
   summaries, exact-sense identity, atomic multi-scope refine lowering with partial per-scope lowering
   FORBIDDEN. Unit sequencing is in `docs/MVP_EXECUTION_PLAN.md` under DL-113/DL-117/DL-119, and
   cross-artifact polysemous correctness may NOT be claimed until E8 lands.
+  **The atomic lowering SUBSTRATE has landed and is UNWIRED:** `hylla_concept::lower` +
+  `Storage::apply_concept_refine` with a libsql override and real-libsql tests (`319dd0ba`), but the
+  only callers in the tree are the crate's own re-export and its test. The refine handler
+  (`crates/hylla-concept/src/handlers/submit.rs`) still writes through `apply_cas`. A mechanism with
+  no production call path is not a shipped feature.
 - **GDD** — edits on a PAIRED COPY only, never live state; user-declared grouping; files-first merge
   then ingest of the merged commit; declared copy-history retention (DL-322 — the normative home is
   SPEC DES-160, INV-177, INV-181). DL-323 item 4 RULED the band lifecycle out of the copy and the
   edit-safety primitives in (KEEP-PART, on the investigation at
-  `docs/evidence/GDD_WORKING_BAND_KEEP_OR_REPLACE_2026-09-11.md`). **Until the copy ships, ingest MUST refuse on
-  working rows (DL-234); the shipped pipeline still DELETES them** (`reconcile_working_band`, called from
-  `crates/hylla-ingest/src/pipeline.rs`) — never re-ingest an artifact with an open GDD session. Derive
-  current conformance from the code. **GDD is for developing ANYTHING, not code that tolerates
+  `docs/evidence/GDD_WORKING_BAND_KEEP_OR_REPLACE_2026-09-11.md`). **DL-234 conformance LANDED**
+  (`794c3562`): `Pipeline` reads `working_band_state` above every write, the walk and the
+  language-server spawn, and returns `IngestError::EditSessionOpen` with band and row count; a read
+  failure refuses too, so an unreadable band cannot be taken for "no session". No live-vs-stranded
+  discrimination is attempted — nothing in the band records process presence — so recovering an
+  abandoned band stays an explicit user act. `reconcile_working_band` still runs, but only BELOW that
+  gate, on residue the gate does not report as a session. **The copy itself (DL-322) has not shipped:
+  edits still land in place on live state.** **GDD is for developing ANYTHING, not code that tolerates
   documents** (DL-258): prose, papers and books are in scope on the same terms, with a DIRECTORY of
   Markdown a first-class case.
 - **Embeddings, chunking and ingest modes** — three ingest modes with FULL the default (DL-296);
