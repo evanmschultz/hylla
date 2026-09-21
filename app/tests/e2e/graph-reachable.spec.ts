@@ -149,9 +149,9 @@ test.describe("the graph is reachable from the app's first screen", () => {
       await testInfo.attach(name, { path: file, contentType: "image/png" });
     };
 
-    // No console-error assertion here, unlike the sibling below: the browser
-    // harness cannot reach the keychain, so every load raises a "Saved API keys
-    // could not be read" error that has nothing to do with this surface.
+    // No console-error assertion here, unlike the sibling below: this test owns
+    // the graph button, and `keyring-toast.spec.ts` owns a quiet first-screen
+    // console. Asserting it twice would put the same failure on two tests.
     await page.goto(FIRST_SCREEN);
 
     // The identity and the next action, both on the first screen.

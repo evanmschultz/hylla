@@ -313,10 +313,11 @@ test.describe("accessibility floor", () => {
     // viewports and not others, and a gate that reports a different answer per
     // run teaches the next person to re-run until green.
     //
-    // The toast on this screen ("Saved API keys could not be read") is the
-    // harness's own: the browser cannot reach the keychain. The CONTRAST is
-    // still real and is owed a fix at the Toaster component, where it will be
-    // deterministic to assert.
+    // This screen no longer raises one: `openHome` installs the shell bridge,
+    // whose `secrets_get_all` arm answers every slot absent, so the keyring
+    // read succeeds. The exclusion is DEFENSIVE against a toast another surface
+    // raises. The CONTRAST debt is still real and is owed a fix at the Toaster
+    // component, where it will be deterministic to assert.
     const { violations } = await new AxeBuilder({ page })
       .withRules(["color-contrast"])
       .exclude("[data-sonner-toaster]")

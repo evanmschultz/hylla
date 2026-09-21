@@ -34,6 +34,16 @@ const vault = vi.hoisted(() => {
 
 const toast = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn() }));
 
+/**
+ * `isTauriRuntime()` reads this global, and the keyring now asks it before
+ * reaching for a keychain. jsdom has none, so a suite that wants the keychain
+ * paths has to say it is running in a Tauri host.
+ */
+function inTauriHost(yes: boolean): void {
+  if (yes) vi.stubGlobal("__TAURI_INTERNALS__", { invoke: async () => null });
+  else vi.unstubAllGlobals();
+}
+
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (cmd: string, args: Record<string, unknown>) =>
     vault.handle(cmd, args),
@@ -48,8 +58,11 @@ import {
   getAllKeys,
   getCustomEndpointKey,
   getKey,
+  KeychainUnavailable,
+  KeyringContractError,
   KeyringReadError,
   reportKeyringError,
+  reportKeyringWriteError,
   setCustomEndpointKey,
   setKey,
 } from "./keyring";
@@ -60,6 +73,7 @@ const endpoint = (id: string) =>
   ({ id }) as Parameters<typeof getAllCustomEndpointKeys>[0][number];
 
 beforeEach(() => {
+  inTauriHost(true);
   vault.entries.clear();
   vault.failures.clear();
   vault.calls.length = 0;
@@ -121,13 +135,149 @@ describe("keyring service", () => {
     ).rejects.toBeInstanceOf(KeyringReadError);
   });
 
-  it("reports a read failure to the user with its cause", () => {
-    reportKeyringError(new KeyringReadError("a", new Error("locked")));
+  it("reports a read failure short, with the cause behind Details", () => {
+    reportKeyringError(new KeyringReadError(10, new Error("locked")));
+
     expect(toast.error.mock.calls.map((c) => c[0])).toEqual([
       "Saved API keys could not be read",
     ]);
-    expect(String(toast.error.mock.calls[0]?.[1]?.description)).toContain(
-      "locked",
+    const opts = toast.error.mock.calls[0]?.[1];
+
+    // RULE ZERO: the visible body is one short line, and it names the action.
+    const description = String(opts?.description);
+    expect(description).toBe("Open Settings to re-enter a key.");
+    expect(description).not.toContain("locked");
+    expect(description).not.toContain("keychain service");
+
+    // The detail is not lost — it is one click away.
+    expect(opts?.action?.label).toBe("Details");
+    opts?.action?.onClick?.();
+    expect(String(toast.error.mock.calls[1]?.[0])).toContain("locked");
+  });
+
+  it("never enumerates the accounts it asked for", async () => {
+    vault.failures.set(
+      `secrets_get_all:${SERVICE}`,
+      new Error("keychain locked"),
     );
+    const error = await getAllKeys().catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(KeyringReadError);
+    expect(String(error)).not.toContain(openai);
+    expect(String(error)).toContain("keychain locked");
+  });
+
+  it("collapses a repeated report into one toast", () => {
+    reportKeyringError(new Error("locked"));
+    reportKeyringError(new Error("locked"));
+    expect(new Set(toast.error.mock.calls.map((c) => c[1]?.id))).toEqual(
+      new Set(["keyring-read"]),
+    );
+  });
+
+  it("does not blame the user's keychain for a defect of ours", () => {
+    reportKeyringError(new KeyringContractError(13, [null]));
+    reportKeyringError(new KeyringReadError(13, new Error("locked")));
+
+    const [ours, theirs] = toast.error.mock.calls;
+    expect(ours?.[0]).not.toBe(theirs?.[0]);
+    expect(String(ours?.[1]?.id)).not.toBe(String(theirs?.[1]?.id));
+    // Sending someone to re-enter a key they never lost is the misreport.
+    expect(String(ours?.[1]?.description)).not.toContain("re-enter");
+    expect(String(theirs?.[1]?.description)).toContain("re-enter");
+  });
+
+  it("rejects a failed DELETE instead of calling it already absent", async () => {
+    vault.entries.set(vault.slot(SERVICE, openai), "sk-stored");
+    vault.failures.set(
+      `secrets_delete:${SERVICE}`,
+      new Error("User interaction is not allowed."),
+    );
+
+    await expect(clearKey("openai")).rejects.toThrow(
+      "User interaction is not allowed.",
+    );
+    // The secret is still there, which is why the caller may not repaint.
+    expect(vault.entries.get(vault.slot(SERVICE, openai))).toBe("sk-stored");
+  });
+
+  it("reports a write failure without telling anyone to re-enter a key", () => {
+    reportKeyringWriteError(new Error("User interaction is not allowed."));
+
+    const opts = toast.error.mock.calls[0]?.[1];
+    expect(toast.error.mock.calls[0]?.[0]).toBe(
+      "Saved API key could not be changed",
+    );
+    expect(String(opts?.description)).not.toContain("re-enter");
+    opts?.action?.onClick?.();
+    expect(String(toast.error.mock.calls[1]?.[0])).toContain(
+      "User interaction is not allowed.",
+    );
+  });
+
+  it("reads absent, never failed, where there is no keychain host", async () => {
+    inTauriHost(false);
+    expect(await getKey("openai")).toBeNull();
+    expect((await getAllKeys()).openai).toBeNull();
+    expect(await getCustomEndpointKey("e1")).toBeNull();
+    expect(vault.calls).toEqual([]);
+  });
+
+  it("refuses a WRITE where there is no keychain host", async () => {
+    inTauriHost(false);
+    await expect(setKey("openai", "sk-a")).rejects.toBeInstanceOf(
+      KeychainUnavailable,
+    );
+    // A DELETE is a write. Returning normally here would report a removal that
+    // never reached the keychain.
+    await expect(clearKey("openai")).rejects.toBeInstanceOf(
+      KeychainUnavailable,
+    );
+    await expect(clearCustomEndpointKey("e1")).rejects.toBeInstanceOf(
+      KeychainUnavailable,
+    );
+    expect(vault.calls).toEqual([]);
+  });
+
+  it("refuses a DELETE on a build without chat, never reports it done", async () => {
+    vi.stubEnv("MODE", "mobile");
+    vi.resetModules();
+    const fresh = await import("./keyring");
+
+    await expect(fresh.clearKey("openai")).rejects.toThrow(
+      "the AI chat is not part of the phone build: refusing `secrets_delete`",
+    );
+    await expect(fresh.setKey("openai", "sk-a")).rejects.toThrow(
+      "the AI chat is not part of the phone build: refusing `secrets_set`",
+    );
+    expect(vault.calls).toEqual([]);
+
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it("calls a malformed batch answer ours, not the keychain's", async () => {
+    const short = vi.spyOn(vault, "handle").mockResolvedValue(null);
+    await expect(getAllKeys()).rejects.toBeInstanceOf(KeyringContractError);
+    short.mockRestore();
+  });
+
+  it("refuses a batch answer with the wrong number of slots", async () => {
+    // A SHORT array is the dangerous shape: `accounts.map((_, i) => answer[i])`
+    // fills every missing slot with null, so a stored key reads as "no key".
+    vault.entries.set(vault.slot(SERVICE, openai), "sk-stored");
+    const wrongLength = vi
+      .spyOn(vault, "handle")
+      .mockResolvedValue(["sk-stored"]);
+
+    const error = await getAllKeys().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(KeyringContractError);
+    expect(String(error)).toContain("1 slots");
+
+    // And a LONG one, so the guard is a range and not a one-sided bound.
+    wrongLength.mockResolvedValue(new Array(64).fill(null));
+    await expect(getAllKeys()).rejects.toBeInstanceOf(KeyringContractError);
+
+    wrongLength.mockRestore();
   });
 });
