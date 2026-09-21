@@ -10,6 +10,9 @@ authors.workspace = true
 
 [dependencies]
 hylla-model = { path = "../hylla-model" }
+# The agent-protocol skill BODY. It sits BELOW this crate because hylla-runtime renders the same
+# body from a probed tools/list when it seeds a RunDir, and DL-286 bars it an hylla-mcp edge.
+hylla-agent-skill = { path = "../hylla-agent-skill" }
 hylla-storage = { path = "../hylla-storage" }
 hylla-search = { path = "../hylla-search" }
 hylla-skill = { path = "../hylla-skill" }

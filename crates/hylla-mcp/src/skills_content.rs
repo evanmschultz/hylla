@@ -1,57 +1,25 @@
 //! GENERATED usage-skill content (units Hs1 + Hs2, SPEC §6.14 / HYLLA.md §1
 //! "Hylla ships harness usage skills").
 //!
-//! Two renderers, one shared input ([`crate::view::visible_tools`] over the
-//! [`crate::registry::REGISTRY`]) so the skills can NEVER name a tool that is
-//! not in a spawn's `tools/list` view:
-//! - [`render_agent_protocol_skill`] — Hs1: the per-spawn agent skill teaching
-//!   the Hylla protocol. Its tool list is a PROTECTED GENERATED BLOCK
-//!   (delimited by [`GEN_OPEN`]/[`GEN_CLOSE`]) rendered SPAWN-FILTERED from the
-//!   lagom-gated visible registry — byte-parity CI-locked by the
-//!   `agent_skill_generated_block_is_byte_parity_with_visible_registry` test,
-//!   so hand-editing the tool table (a §1.1.26 GENERATED-TOOL-DOCS violation)
-//!   drifts the build. The surrounding prose is the editable half, but it too
-//!   is SPAWN-FILTERED: every protocol SECTION is gated on `visible_tools`
-//!   containing ALL the tools it names (fail-closed — a section that would
-//!   reference an uncallable tool drops entirely), so the editable half can
-//!   never leak a deniable wire name a lagom-gated spawn lacks either.
+//! Two renderers over the [`crate::registry::REGISTRY`]:
+//! - [`render_agent_protocol_skill`] — Hs1: this crate's REGISTRY-facing projection. It filters
+//!   the registry through [`crate::view::visible_tools`] and hands the result to
+//!   [`hylla_agent_skill`], which owns the body. Byte-parity CI-locked here by
+//!   `agent_skill_generated_block_is_byte_parity_with_visible_registry`, so hand-editing the
+//!   tool table (a §1.1.26 GENERATED-TOOL-DOCS violation) drifts the build.
+//!   The body lives BELOW this crate because `hylla-runtime` renders the same skill from a
+//!   spawn's PROBED `tools/list` when it seeds a RunDir, and DL-286 bars it an `hylla-mcp` edge.
 //! - [`render_onboarding_skill`] — Hs2: the human onboarding skill (workflow +
 //!   customization surfaces); registry-independent, static default content.
 //!
-//! Both return the DEFAULT content only. The canonical editable store is
-//! settings.db and the per-harness RunDir seeding (the [`SkillHarness`]
-//! destination matrix wiring, §14.1) are follow-up units — these functions are
-//! the generated-content source they project from, kept here because that is
-//! where the registry (the byte-parity anchor) lives.
+//! Both return the DEFAULT content only; the canonical editable store is settings.db.
 
-use std::fmt::Write as _;
+use hylla_agent_skill::SkillTool;
 
 use crate::scope::ScopeBinding;
 use crate::view::visible_tools;
 
-/// Open marker of the protected GENERATED tool block inside the agent skill.
-/// The bytes between this and [`GEN_CLOSE`] are machine-rendered from the
-/// visible registry and must never be hand-edited (CI byte-parity test).
-pub const GEN_OPEN: &str = "<!-- HYLLA:GENERATED:tools -->";
-/// Close marker of the protected GENERATED tool block (see [`GEN_OPEN`]).
-pub const GEN_CLOSE: &str = "<!-- HYLLA:/GENERATED:tools -->";
-
-/// Which harness a rendered skill is destined for — DES-151's per-harness
-/// destination matrix selector. Kept local to avoid a
-/// `hylla-harness` dependency (this crate is BELOW the harness layer); the
-/// seeding wiring maps its `HarnessKind` onto this. The only behavioral
-/// difference today is codex's lazy MCP loading (DL-83 gate 2): codex agents
-/// MUST be told to `tool_search` because tools are NOT auto-injected, whereas
-/// claude/omp receive the full `tools/list` up front.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SkillHarness {
-    /// Claude Code (`claude -p`) — tools auto-injected.
-    Claude,
-    /// OpenAI Codex CLI (`codex exec`) — lazy MCP loading, needs `tool_search`.
-    Codex,
-    /// omp / oh-my-pi — tools auto-injected.
-    Omp,
-}
+pub use hylla_agent_skill::{GEN_CLOSE, GEN_OPEN, SkillHarness};
 
 /// Render the Hs1 agent-protocol skill for `scope` + `harness`.
 ///
@@ -65,86 +33,14 @@ pub enum SkillHarness {
 /// auto-injecting them.
 pub fn render_agent_protocol_skill(scope: &ScopeBinding, harness: SkillHarness) -> String {
     let visible = visible_tools(scope);
-    // A prose section that names tools is gated on ALL of them being visible;
-    // otherwise it would leak a wire name the spawn's `tools/list` excludes.
-    let has = |name: &str| visible.iter().any(|t| t.wire_name == name);
-
-    // Header + provider-not-decider: names no tool → always present.
-    let mut out = String::from(
-        "# Hylla agent protocol (generated)\n\n\
-         You are working through Hylla, a grounded knowledge-graph workbench. Follow this\n\
-         protocol; it is the contract, not advice.\n\n\
-         ## Provider, not decider\n\
-         Hylla returns grounded graph context, findings, `suggested_next`, and UNKNOWNS —\n\
-         never verdicts. YOU decide; cite the graph nodes you relied on.\n\n",
-    );
-
-    if has("hylla_search") {
-        out.push_str(
-            "## Search-first\n\
-             Never guess file layout. Start with `hylla_search`, then drill: scoped query first,\n\
-             widen only as needed. Reads are snapshot-pinned to your spawn — you cannot see other\n\
-             branches or future snapshots.\n\n",
-        );
-    }
-
-    if has("hylla_enrichment_context")
-        && has("hylla_submit_summary")
-        && has("hylla_enrichment_ready")
-    {
-        out.push_str(
-            "## Enrichment trio + ready feed\n\
-             Summaries flow bottom-up: pull `hylla_enrichment_context`, submit via\n\
-             `hylla_submit_summary`, and take work from `hylla_enrichment_ready` (a ready-NOW\n\
-             per-node feed, never level batches). A node is gated until its containment children\n\
-             are complete. When other agents share the feed, pass `claim` with your own\n\
-             `caller_id` so each unit goes to one agent, and submit with that same `caller_id`.\n\n",
-        );
-    }
-
-    // Temporal predicates: `as_of` is a query keyword, not a `hylla_*` tool →
-    // always present.
-    out.push_str(
-        "## Temporal predicates\n\
-         Query by snapshot/version/ordinal comparisons (`as_of` = sugar). Ingest is\n\
-         forward-only; identity triples upsert.\n\n",
-    );
-
-    if has("hylla_graph_edit") && has("hylla_gdd_commit") {
-        out.push_str(
-            "## Editing = GDD only\n\
-             NEVER use built-in file tools or raw git. Edit through `hylla_graph_edit`; commit\n\
-             through `hylla_gdd_commit` — the only file surface and the only commit surface.\n\n",
-        );
-    }
-
-    if has("hylla_skill_run") && has("hylla_skill_list") {
-        out.push_str(
-            "## Skills\n\
-             Use `hylla_skill_run` / `hylla_skill_list` for graph-nav primitives that surface\n\
-             state and prevent-before-it-happens findings.\n\n",
-        );
-    }
-
-    if harness == SkillHarness::Codex {
-        out.push_str(
-            "## Tool discovery (codex)\n\
-             Your harness lazy-loads MCP tools: they are NOT auto-injected. Call `tool_search`\n\
-             to discover the Hylla tools below BEFORE using them (DL-83).\n\n",
-        );
-    }
-
-    out.push_str("## Tools available to you\n\n");
-    out.push_str(GEN_OPEN);
-    out.push('\n');
-    for tool in &visible {
-        // PROTECTED GENERATED LINE — byte-parity with the visible registry;
-        // do not hand-edit (CI-locked).
-        let _ = writeln!(out, "- `{}` — {}", tool.wire_name, tool.summary);
-    }
-    out.push_str(GEN_CLOSE);
-    out.push('\n');
-    out
+    let tools: Vec<SkillTool<'_>> = visible
+        .iter()
+        .map(|t| SkillTool {
+            wire_name: t.wire_name,
+            summary: t.summary,
+        })
+        .collect();
+    hylla_agent_skill::render_agent_protocol_skill(&tools, harness)
 }
 
 /// Render the Hs2 user onboarding skill: the human workflow + the customization

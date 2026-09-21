@@ -15,9 +15,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::time::Duration;
 
+use hylla_agent_skill::{SkillHarness, SkillTool, render_agent_protocol_skill};
 use hylla_config::providers::{EnvVarName, resolve_secret_from_env};
 use hylla_harness::{
-    AuthMode, HarnessProfile, SpawnCredentials, WorkflowAgentSpawner, WorkflowSpawnError,
+    AuthMode, ExtraSeedFile, HarnessKind, HarnessProfile, SpawnCredentials, ToolDef,
+    WorkflowAgentSpawner, WorkflowSpawnError,
 };
 use hylla_settings::{AgentRouteRow, ProfileName, ProfileNameError, SettingsDb};
 use hylla_workflow::{
@@ -261,6 +263,37 @@ pub async fn probe_route_inputs(
     Ok(inputs)
 }
 
+/// The agent-protocol skill THIS spawn gets, as a RunDir-relative seed file (DL-41: the skill is
+/// seeded into every spawned RunDir).
+///
+/// Rendered from `pin_tools` — the same live `tools/list` inventory the authority compiler pins —
+/// rather than from any list written here, so the skill names exactly the tools the spawn can
+/// call and no name in it can rot when the registry changes (§1.1.26). That is also why this
+/// crate needs no `hylla-mcp` edge to render it (DL-286): the inventory arrives as an argument,
+/// and the body lives in `hylla-agent-skill`, below both.
+///
+/// A tool advertising no description contributes an empty summary rather than a synthesized one:
+/// inventing agent-facing text for an upstream's tool would be exactly the compiled-in content
+/// the first rule forbids.
+fn agent_protocol_seed(kind: HarnessKind, pin_tools: &[ToolDef]) -> ExtraSeedFile {
+    let harness = match kind {
+        HarnessKind::Claude => SkillHarness::Claude,
+        HarnessKind::Codex => SkillHarness::Codex,
+        HarnessKind::Omp => SkillHarness::Omp,
+    };
+    let tools: Vec<SkillTool<'_>> = pin_tools
+        .iter()
+        .map(|t| SkillTool {
+            wire_name: t.name.as_str(),
+            summary: t.description.as_deref().unwrap_or_default(),
+        })
+        .collect();
+    ExtraSeedFile {
+        dest: harness.rundir_dest().into(),
+        bytes: render_agent_protocol_skill(&tools, harness).into_bytes(),
+    }
+}
+
 /// The run's [`AgentSpawner`]: every declared route resolved once, every step prompt rendered
 /// once, and the per-instance half joined at each spawn.
 ///
@@ -305,13 +338,18 @@ impl StepSpawner {
         })?;
         let (profile, credentials) =
             resolve_step_credentials(declared.profile()).map_err(|err| err.to_string())?;
+        let mut extra_seed_files = route_inputs.extra_seed_files.clone();
+        extra_seed_files.push(agent_protocol_seed(
+            declared.kind(),
+            &route_inputs.pin_tools,
+        ));
         let mut route = declared.clone().with_spawn(SpawnInputs {
             task_text,
             agent_id: uuid::Uuid::new_v4().to_string(),
             pin_tools: route_inputs.pin_tools.clone(),
             bind_gdd_identity: route_inputs.bind_gdd_identity,
             credentials,
-            extra_seed_files: route_inputs.extra_seed_files.clone(),
+            extra_seed_files,
         });
         route.profile = profile;
         route.card_id = Some(card_key(&req.run_id, &req.step_key));

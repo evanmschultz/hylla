@@ -2432,6 +2432,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "hylla-agent-skill"
+version = "0.1.0"
+
+[[package]]
 name = "hylla-audit"
 version = "0.1.0"
 dependencies = [
@@ -2849,6 +2853,7 @@ dependencies = [
  "camino",
  "futures",
  "gix",
+ "hylla-agent-skill",
  "hylla-audit",
  "hylla-blob-fs",
  "hylla-checks",
@@ -2917,6 +2922,7 @@ name = "hylla-runtime"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "hylla-agent-skill",
  "hylla-audit",
  "hylla-config",
  "hylla-harness",

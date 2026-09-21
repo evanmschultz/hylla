@@ -18,6 +18,9 @@ thiserror = { workspace = true }
 hylla-workflow = { path = "../hylla-workflow" }
 # the production AgentSpawner impl (WorkflowAgentSpawner) + RunDir/profile spawn surface.
 hylla-harness = { path = "../hylla-harness" }
+# the agent-protocol skill body, rendered over THIS spawn's probed tools/list. A leaf that
+# depends on nothing, so seeding the skill costs this crate no hylla-mcp edge (DL-286).
+hylla-agent-skill = { path = "../hylla-agent-skill" }
 # sole reader of the persisted DECLARATIONS (workflow defs, harness tuples, prompts).
 hylla-settings = { path = "../hylla-settings" }
 # audit.db run/tool-call lifecycle — a composed run must be durably recorded (§14.5).

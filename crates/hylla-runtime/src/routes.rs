@@ -211,6 +211,12 @@ impl DeclaredRoute {
         &self.profile
     }
 
+    /// The adapter this route's declared `kind` resolved to — read by the spawner to pick the
+    /// file each harness auto-reads from its cwd when seeding the agent-protocol skill.
+    pub fn kind(&self) -> HarnessKind {
+        self.kind
+    }
+
     /// Joins the row-derived half with one spawn's caller half.
     pub fn with_spawn(self, spawn: SpawnInputs) -> AgentRoute {
         AgentRoute {
