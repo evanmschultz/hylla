@@ -73,7 +73,7 @@ builds NO LLM infrastructure.
 > never a repeal. **NEVER cite this section as evidence that something is SHIPPED.**
 > Per DL-203, a fact lives in exactly ONE file: ratified intent = `docs/MVP_DECISIONS_LOG.md`
 > (resolve by DL NUMBER) · current state = `docs/HANDOFF.md` · normative detail = `SPEC.md` ·
-> process = `docs/CASCADE_METHODOLOGY.md`. This section STOPS SUMMARIZING RULINGS: it states the
+> process = THIS FILE (`docs/CASCADE_METHODOLOGY.md` is RETIRED, DL-355). This section STOPS SUMMARIZING RULINGS: it states the
 > invariant and cites the DL. When a summary here and its DL entry disagree, **the DL entry wins
 > and this file is the defect.**
 
@@ -932,12 +932,14 @@ banned[1]{never,why}:
   "pass" is not authoritative: parent verifies real bytes, diffs, named test/probe output;
   missing required edits/tests = did not happen → re-dispatch. Zero graphify-first calls =
   process violation. Builders return plain text; do NOT give them output schemas (K5).
-- **BOTH QA LENSES RUN FALSIFIER MUTATIONS, IN ANY FAMILY, AND NEVER ON THE LIVE TREE (DL-329,
-  superseding DL-291's no-mutation clause; `docs/CASCADE_METHODOLOGY.md` §6.3 OWNS the mechanics).**
-  Each lens is issued its own isolated copy — a filesystem clone without `.git`, resynced from the
-  live tree before each job and deleted when the run ends (DL-331) — and breaks, runs and restores
-  there. A lens never edits the live repository. With no copy issued, a mutation is reported OWED, never
-  reasoned and called verified.
+- **A REVIEWER MUTATES PRODUCTION CODE AND WATCHES A TEST GO RED — NEVER ON A TREE ANYONE ELSE IS
+  USING (DL-329, superseding DL-291's no-mutation clause).** Breaking the code the work depends on,
+  and seeing the guard fire, is what separates a review from a reading; a guard nobody has watched
+  fail is not a proven guard. So the reviewer works in its OWN worktree lane, breaks, runs, and
+  restores BYTE-EXACT there — and proves the restore. **Never the live tree and never a lane another
+  agent holds:** a mutation poisons every suite run against that tree for its duration, so a
+  concurrent sibling reads a failure that has nothing to do with its own work. With no isolated tree
+  of its own, a mutation is reported OWED — never reasoned about and called verified.
 - **ORCHESTRATOR DOC OUTPUT GETS THE SAME ADVERSARIAL QA AS A BUILDER DIFF (HARD, 2026-08-03).**
   Orchestrator's own writing to `docs/HANDOFF.md` §0-START, `HYLLA.md`, `CLAUDE.md`,
   `docs/MVP_DECISIONS_LOG.md` is NOT self-certifying. Before a handoff or governance edit is
@@ -1042,10 +1044,10 @@ LSP + `rg`/Read; external semantics via primary pinned-version docs; bage node c
 contract at the tag we build against, never at `main`. Prefer `rg` (add `--no-ignore` for ignored targets).
 
 **Freshness:** orch runs `graphify update .` (a) after EVERY commit, (b) **before dispatching any
-DROP — unconditionally, not only when tracked files look newer and not only per wave.** A droplet
-that CHANGES code STALES the graph for every dependent sibling, and our cascade has NO automatic
-refresh for uncommitted drops (`docs/CASCADE_METHODOLOGY.md` §11.1). The graph is file-backed and
-consumers re-read it after update.
+unit — unconditionally, not only when tracked files look newer and not only per wave.** A unit that
+CHANGES code STALES the graph for every sibling that depends on it, and NOTHING refreshes the graph
+for UNCOMMITTED work — the hook runs at commit time, so a lane's edits are invisible to it until
+they land. The graph is file-backed and consumers re-read it after update.
 Hylla = the PRODUCT — never the agents' code-understanding tool.
 
 > **⏳ TEMPORARY — DELETE THIS BLOCK WHEN GRAPHIFY IS REMOVED.**
@@ -1226,7 +1228,8 @@ crates[33]{crate,role,invariants}:
 is finished: `graphify query` then read the bytes (§7) · cascade records under `docs/cascades/` ·
 `git log`. Unbuilt work that has not yet been decomposed: `docs/HANDOFF.md`. Unit specs and tracks:
 `docs/MVP_EXECUTION_PLAN.md`. Ratified intent, resolved by DL NUMBER: `docs/MVP_DECISIONS_LOG.md`.
-Normative detail: `SPEC.md`. Process: `docs/CASCADE_METHODOLOGY.md`.
+Normative detail: `SPEC.md`. Process: THIS FILE — `docs/CASCADE_METHODOLOGY.md` is RETIRED (DL-355)
+and describes a process nobody runs.
 
 ## 11. Known gotchas
 
@@ -1423,7 +1426,14 @@ Normative detail: `SPEC.md`. Process: `docs/CASCADE_METHODOLOGY.md`.
   byte size, SHA-256 against `docs/fixtures/G12_LEGACY_DOGFOOD_DELETE.json`). Pre-authorized means
   "do not ask permission", not "skip verification".
 - **Capability-ABSENCE claims are BLOCKED** from any doc until an accept-vs-control probe plus a
-  second independent lens have attempted refutation (`docs/CASCADE_METHODOLOGY.md` §11.2).
+  second independent agent have attempted refutation. **WHY absence and not presence:** a presence
+  claim is cheap to verify and self-correcting; an absence claim is neither, and it is the shape that
+  keeps shipping wrong — "no filesystem confinement" (false, an OS-enforced sandbox ships), "no
+  arbitrary-filename memory route" (false), and two flags called absent by grepping a `--help` that
+  deliberately hides real flags. The control probe is what separates *rejected* from *unknown to me*.
+  **"ZERO CALLERS" IS BANNED UNQUALIFIED (DL-200):** write "zero PRODUCTION callers" and name the
+  test sites that exist — three documents asserted it about symbols that all had test callers, and
+  each time the interesting claim was true and was made unfalsifiable by overstating it.
   **`--help` is NOT a sufficient oracle** — real flags are hidden from it.
 - **Line numbers from ANY source — graph, handoff, dispatch brief — are hints to RE-DERIVE, never
   facts.**
