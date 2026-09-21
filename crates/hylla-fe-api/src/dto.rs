@@ -513,6 +513,45 @@ pub struct GraphViewEdge {
     pub relation_kind: Option<String>,
 }
 
+/// What a [`GraphView`] did NOT draw, counted where the drop happens.
+///
+/// NO SILENT CAPS: the kind filter removes real nodes, so a viewer told only
+/// `node_total` is told a number it cannot reconcile against what the same
+/// scan saw. The per-kind breakdown is what lets a surface say WHICH
+/// declarations are absent rather than only how many.
+///
+/// Every count here is HEAD. `graph_view` sends no snapshot, version or
+/// git predicate, so its scan returns open windows only and a closed-window
+/// node is in neither `node_total` nor `nodes`.
+///
+/// The two edge counts are SEPARATE because they answer different questions
+/// and have different fixes: one is the viewer's own filter talking back, the
+/// other is an endpoint this call never saw at all. A single merged figure
+/// cannot tell a reader whether widening `kinds` would bring the edge back.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct GraphExclusions {
+    /// Nodes dropped by the kind filter. `node_total + nodes` equals the
+    /// open-window node count of `scope`.
+    pub nodes: u64,
+    /// The same total split by node kind — the filter's own accounting, never
+    /// a re-scan.
+    pub nodes_by_kind: std::collections::BTreeMap<String, u64>,
+    /// Undrawable edges whose every missing endpoint WAS dropped by this
+    /// call's kind filter — so widening `kinds` would restore them. These
+    /// edges ARE still in `edges` and DO count toward `edge_total`; nothing is
+    /// filtered twice.
+    pub edges_dangling_filtered: u64,
+    /// Undrawable edges with at least one endpoint this call never scanned at
+    /// all: outside `scope`, on a closed window, or an id no node carries.
+    /// Widening `kinds` would NOT restore these, which is exactly why they are
+    /// not pooled with the filtered count.
+    ///
+    /// An edge missing endpoints of both classes lands HERE: the unresolved
+    /// endpoint is the cause the viewer cannot act on, and the buckets stay
+    /// disjoint so their sum is the true undrawable total.
+    pub edges_dangling_unresolved: u64,
+}
+
 /// A [`crate::api::FeApi::graph_view`] result.
 ///
 /// `node_total`/`edge_total` are the TRUE counts of what this call's
@@ -542,6 +581,10 @@ pub struct GraphView {
     pub edge_total: u64,
     /// Always `false` — see the struct doc.
     pub truncated: bool,
+    /// What this call could not draw, so a viewer can reconcile `node_total`
+    /// against the open-window node count of `scope` and can tell a
+    /// filtered-out endpoint from one that was never scanned.
+    pub excluded: GraphExclusions,
     /// Populated only when the request set `include_concept_groups: true`.
     pub concept_groups: Vec<ConceptGroup>,
 }
@@ -913,6 +956,7 @@ mod tests {
             node_total: 0,
             edge_total: 0,
             truncated: false,
+            excluded: GraphExclusions::default(),
             concept_groups: Vec::new(),
         })
         .expect("to_value");
@@ -931,6 +975,7 @@ mod tests {
                 "node_total",
                 "edge_total",
                 "truncated",
+                "excluded",
                 "concept_groups",
             ]
         );
