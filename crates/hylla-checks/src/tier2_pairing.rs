@@ -7,10 +7,13 @@
 //! falsifiable, located, reason-carrying [`Finding`] to REVIEW, never a verdict
 //! (provider-not-decider, §1.1.20).
 //!
-//! A site's scope is its nearest containment ancestor the declared unit rules
-//! class `unit` ([`DeclaredUnits`]): statements between the site and that unit
-//! are graph-only structure, never a scope of their own, and which kinds are
-//! units is the user's declaration, never a kind list compiled here.
+//! A site's scope is the nearest ancestor the declared unit rules class `unit`
+//! ([`DeclaredUnits`]): statements between the site and that unit are
+//! graph-only structure, never a scope of their own, and which kinds are units
+//! is the user's declaration, never a kind list compiled here. The site
+//! reaches that ancestry over its own [`ANNOTATES_VERB`] edge — a marker is
+//! not a piece of the text and so is not a `contains` child (DL-348 item 7) —
+//! and every step above it is containment.
 //!
 //! Pairing is CONTAINMENT-PRESENCE only, by deliberate design: a scope with ≥1
 //! acquisition and ZERO matching releases flags each acquisition. Per-function
@@ -31,6 +34,7 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use futures::StreamExt;
 use hylla_findings::{Finding, Severity, SourceLocation};
+use hylla_model::edge::ANNOTATES_VERB;
 use hylla_model::{ArtifactRef, EdgeFamily, EdgeQuery, Node, NodeId, NodeQuery, Scope};
 use hylla_storage::Storage;
 
@@ -59,7 +63,8 @@ const SPAWN: &str = "code.Spawn";
 struct Scopes {
     /// `id -> node` for every node in the artifact.
     nodes: BTreeMap<NodeId, Node>,
-    /// `child id -> containment parent id` (from `Contains` edges).
+    /// `child id -> the node above it`: its containment parent, or for a
+    /// marker the node it annotates.
     parents: BTreeMap<NodeId, NodeId>,
 }
 
@@ -88,21 +93,27 @@ impl Scopes {
         });
         while let Some(edge) = edge_stream.next().await {
             let edge = edge?;
-            if edge.edge_family != EdgeFamily::Contains {
-                continue;
-            }
-            match parents.get(&edge.to) {
-                Some(first) if *first != edge.from => {
+            // A marker's own step up is `annotates` (it is no node's piece);
+            // every step above it is containment.
+            let (child, above) = match edge.edge_family {
+                EdgeFamily::Contains => (edge.to, edge.from),
+                EdgeFamily::DependsOn if edge.relation_kind.as_deref() == Some(ANNOTATES_VERB) => {
+                    (edge.from, edge.to)
+                }
+                _ => continue,
+            };
+            match parents.get(&child) {
+                Some(first) if *first != above => {
                     return Err(UnitScopeError::AmbiguousParent {
-                        node: edge.to,
+                        node: child,
                         first: first.clone(),
-                        second: edge.from,
+                        second: above,
                     }
                     .into());
                 }
                 Some(_) => {}
                 None => {
-                    parents.insert(edge.to, edge.from);
+                    parents.insert(child, above);
                 }
             }
         }

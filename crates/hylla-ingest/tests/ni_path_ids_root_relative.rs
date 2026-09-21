@@ -311,7 +311,7 @@ const PAIRS: &[(&str, Option<&str>)] = &[
         "github.com/me/rootrel@main/docs/notes.md/notes",
         Some("docs/notes.md"),
     ),
-    ("github.com/me/rootrel@main/src/lib.rs", None),
+    ("github.com/me/rootrel@main/src/lib.rs", Some("src/lib.rs")),
     (
         "github.com/me/rootrel@main/src/lib.rs/#function_item-0",
         None,
@@ -361,7 +361,10 @@ const PAIRS: &[(&str, Option<&str>)] = &[
         "github.com/me/rootrel@main/src/lib.rs/util",
         Some("src/lib.rs"),
     ),
-    ("github.com/me/rootrel@main/src/util.rs", None),
+    (
+        "github.com/me/rootrel@main/src/util.rs",
+        Some("src/util.rs"),
+    ),
     (
         "github.com/me/rootrel@main/src/util.rs/#function_item-0",
         None,

@@ -1,7 +1,9 @@
 //! `hylla ingest --mode embeddings` over plain text embeds exactly the units the
 //! per-language declaration in settings.db names: the shipped `text` rules make
-//! `line` graph-only, so the file node alone carries a content vector, and a
-//! user who redeclares `line` as a unit gets line vectors on the next ingest.
+//! `line` graph-only, so the file node alone carries a content vector — resolved
+//! from its whole-file region, because the bytes themselves are stored once, in
+//! the line pieces (DL-348 item 7) — and a user who redeclares `line` as a unit
+//! gets line vectors on the next ingest.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -114,21 +116,26 @@ async fn embedded_kinds(conn: &libsql::Connection, artifact: &str) -> BTreeMap<S
     out
 }
 
-/// Content of every open node of `artifact` holding a content vector.
-async fn embedded_contents(conn: &libsql::Connection, artifact: &str) -> Vec<String> {
+/// The stored content of every open node of `artifact`, in offset order:
+/// `None` for a node whose bytes live in its pieces (DL-348 item 7).
+async fn stored_contents(
+    conn: &libsql::Connection,
+    artifact: &str,
+) -> Vec<(String, Option<String>)> {
     let mut rows = conn
         .query(
-            "SELECT n.content FROM node_embeddings e \
-             JOIN nodes n ON n.scope_kind = e.scope_kind AND n.artifact_id = e.artifact_id \
-               AND n.branch = e.branch AND n.node_id = e.node_id AND n.version_end IS NULL \
-             WHERE e.artifact_id = ?1 AND e.version_end IS NULL AND e.facet = 'content'",
+            "SELECT kind, content FROM nodes WHERE artifact_id = ?1 AND version_end IS NULL \
+             ORDER BY json_extract(locator_json, '$.start_byte')",
             [artifact],
         )
         .await
-        .expect("embedded contents");
+        .expect("stored contents");
     let mut out = Vec::new();
     while let Some(row) = rows.next().await.expect("row") {
-        out.push(row.get::<String>(0).expect("content"));
+        out.push((
+            row.get::<String>(0).expect("kind"),
+            row.get::<Option<String>>(1).expect("content"),
+        ));
     }
     out
 }
@@ -170,10 +177,28 @@ async fn text_lines_are_graph_only_and_the_file_carries_every_byte() {
         "the declared text rules make `line` graph-only: only the file node may hold a \
          content vector"
     );
-    let contents = embedded_contents(&conn, artifact).await;
-    assert!(
-        contents.iter().any(|c| c == TEXT),
-        "no embedded node carries the file's bytes; embedded contents = {contents:?}"
+    // Every byte is stored once: the holder keeps none of them and its pieces —
+    // the lines plus the separators between them — read in offset order are the
+    // file (DL-348 item 7). The vector above is the holder's, resolved from its
+    // whole-file region.
+    let stored = stored_contents(&conn, artifact).await;
+    let holder: Vec<&Option<String>> = stored
+        .iter()
+        .filter(|(kind, _)| kind == "file.Source")
+        .map(|(_, content)| content)
+        .collect();
+    assert_eq!(
+        holder,
+        vec![&None],
+        "the text holder keeps a second copy of its lines' bytes; stored = {stored:?}"
+    );
+    let rebuilt: String = stored
+        .iter()
+        .filter_map(|(_, content)| content.as_deref())
+        .collect();
+    assert_eq!(
+        rebuilt, TEXT,
+        "the pieces do not rebuild the file; stored = {stored:?}"
     );
 }
 

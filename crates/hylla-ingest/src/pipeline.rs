@@ -1482,6 +1482,11 @@ where
             }
         }
 
+        // Content is stored ONCE, and this is the first point every piece of
+        // every file exists — including the pieces the split just minted, which
+        // turn the unit above them into a container (DL-348 item 7).
+        crate::builder::code::strip_container_content(&mut nodes, &edges);
+
         let mut cs = ChangeSet {
             scope,
             evict_file_paths,

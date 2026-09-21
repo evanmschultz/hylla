@@ -362,6 +362,20 @@ impl TryFrom<EdgeWire> for Edge {
 /// ingest carry-over gate cannot disagree about what a dependency is.
 pub const DEPENDENCY_VERBS: [&str; 3] = ["imports", "calls", "references"];
 
+/// The verb binding a MARKER to the node whose bytes it annotates: a tier-2
+/// analysis site (an early return, a lock acquire) points at the unit it sits
+/// in, from marker to target.
+///
+/// Deliberately NOT [`EdgeFamily::Contains`]: containment is how a node's
+/// bytes are tiled into pieces, so every `contains` child holds a disjoint
+/// span of its parent (DL-351 item 4) and the parent's bytes rebuild by
+/// concatenating them (DL-348 item 7). A marker holds no span of its own, and
+/// markers overlap; making one a `contains` child would put a hole in that
+/// reconstruction. It is not a [`DEPENDENCY_VERBS`] verb either — a summary
+/// accumulates through what a node USES, and a marker on it is neither used
+/// by it nor a user of it.
+pub const ANNOTATES_VERB: &str = "annotates";
+
 impl Edge {
     /// The semantic relation name for display/grouping: the `relation_kind`
     /// verb when present, else the family token. Lets callers that only need

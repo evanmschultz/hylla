@@ -201,11 +201,17 @@ pub struct ParsedFile {
     /// language or the grammar-free text fallback — a valid absence, never an
     /// error, per bage's tier-2 contract §8b).
     pub sites: Vec<ParsedSite>,
-    /// The whole-file source text (byte-for-byte the bytes read from disk)
-    /// — grounds the `file.Source` node's `NodeCore.content` per SPEC §6.2
-    /// content-duplication (DL-45: file node content == full file text).
+    /// The whole-file source text (byte-for-byte the bytes read from disk).
     /// `None` iff the file is not valid UTF-8 (see [`ParsedBlock::content`]).
     pub content: Option<String>,
+    /// The file's own `[0, len)` region. The holder node is a LOCATED region
+    /// like any piece, which is what lets a reader address its bytes without
+    /// a second copy of them (DL-348 item 7) and what lets a data file whose
+    /// unit IS the file resolve its embedding input from the range.
+    /// `None` iff the file is not valid UTF-8: there is then no text region
+    /// to address, and the holder keeps the locator-less shape that marks it
+    /// unembeddable.
+    pub locator: Option<Locator>,
     /// Runs between blocks, per container, in source order; empty when the
     /// file has no blocks (the file is then its own single piece).
     pub gaps: Vec<ParsedGap>,
@@ -450,6 +456,20 @@ impl FileParser {
             &file_norm_hash,
         )?;
 
+        let locator = text.map(|_| Locator {
+            file_path: file_path.to_owned(),
+            start_byte: 0,
+            end_byte: src.len() as u64,
+            start_line: 1,
+            start_col: 0,
+            end_line: line_count(src),
+            end_col: byte_col(src, src.len()),
+            region_hash: HashHex::parse(hash_region(src, 0, src.len()))
+                .expect("bage region_hash is always a well-formed 16-char hex digest"),
+            file_raw_hash: file_raw_hash.clone(),
+            file_norm_hash: file_norm_hash.clone(),
+        });
+
         Ok(ParsedFile {
             file_path: file_path.to_owned(),
             lang,
@@ -458,6 +478,7 @@ impl FileParser {
             blocks,
             sites,
             content: text.map(str::to_owned),
+            locator,
             gaps,
         })
     }
@@ -715,6 +736,12 @@ fn byte_col(src: &[u8], byte_offset: usize) -> u32 {
         .map(|i| i + 1)
         .unwrap_or(0);
     (bound - line_start) as u32
+}
+
+/// 1-based line number of the position one past the last byte of `src` —
+/// the `end_line` of a locator covering the whole file.
+fn line_count(src: &[u8]) -> u32 {
+    (1 + src.iter().filter(|b| **b == b'\n').count()) as u32
 }
 
 #[cfg(test)]
