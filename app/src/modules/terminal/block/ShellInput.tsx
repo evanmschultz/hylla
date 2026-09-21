@@ -2,6 +2,7 @@ import { resolveFontFamily } from "@/lib/fonts";
 import { fmtShortcut, MOD_KEY } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { terminalBaseFontSize } from "@/modules/settings/store";
 import { useEffect, useRef } from "react";
 import {
   clearLeafBlockSelection,
@@ -63,7 +64,7 @@ export default function ShellInput({
   }, []);
 
   const fontFamilyPref = usePreferencesStore((p) => p.terminalFontFamily);
-  const fontSize = usePreferencesStore((p) => p.terminalFontSize);
+  const fontSize = usePreferencesStore(terminalBaseFontSize);
   const fontFamily = resolveFontFamily(fontFamilyPref);
   const fontRef = useRef({ fontFamily, fontSize });
   fontRef.current = { fontFamily, fontSize };

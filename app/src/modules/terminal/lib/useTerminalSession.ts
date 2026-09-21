@@ -2,6 +2,7 @@ import { ensureMonoFontsLoaded } from "@/lib/fonts";
 import type { ConnectionError } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { terminalBaseFontSize } from "@/modules/settings/store";
 import { invoke } from "@tauri-apps/api/core";
 import type { SearchAddon } from "@xterm/addon-search";
 import type { Terminal } from "@xterm/xterm";
@@ -1053,7 +1054,7 @@ export function useTerminalSession({
     };
   }, [leafId, blocks]);
 
-  const fontSize = usePreferencesStore((p) => p.terminalFontSize);
+  const fontSize = usePreferencesStore(terminalBaseFontSize);
   const zoomLevel = usePreferencesStore((p) => p.zoomLevel);
   useEffect(() => {
     applyFontSize(Math.max(4, Math.round(fontSize * zoomLevel)));

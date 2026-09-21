@@ -14,6 +14,7 @@ import {
   type SttProvider,
   WHISPERCPP_DEFAULT_BASE_URL,
 } from "@/modules/ai/config";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import type { KeyBinding, ShortcutId } from "@/modules/shortcuts/shortcuts";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { LazyStore } from "@tauri-apps/plugin-store";
@@ -155,6 +156,12 @@ export type Preferences = {
   terminalShell: string;
   terminalLetterSpacing: number;
   terminalFontSize: number;
+  /**
+   * The phone's own terminal size. It rides the same store as every other
+   * pref, so both builds load it; what no desktop path does is RENDER from it
+   * — `terminalBaseFontSize` is its only reader and it branches on the build.
+   */
+  phoneTerminalFontSize: number;
   terminalScrollback: number;
   lastWslDistro: string | null;
   zoomLevel: number;
@@ -244,6 +251,7 @@ const KEY_TERMINAL_FONT_WEIGHT = "terminalFontWeight";
 const KEY_TERMINAL_SHELL = "terminalShell";
 const KEY_TERMINAL_LETTER_SPACING = "terminalLetterSpacing";
 const KEY_TERMINAL_FONT_SIZE = "terminalFontSize";
+const KEY_PHONE_TERMINAL_FONT_SIZE = "phoneTerminalFontSize";
 const KEY_TERMINAL_SCROLLBACK = "terminalScrollback";
 const KEY_LAST_WSL_DISTRO = "lastWslDistro";
 const KEY_ZOOM_LEVEL = "zoomLevel";
@@ -260,6 +268,8 @@ const KEY_LSP_ACTIVATION = "lspActivation";
 const KEY_LSP_CUSTOM_SERVERS = "lspCustomServers";
 
 export const TERMINAL_FONT_SIZE_DEFAULT = 14;
+/** A phone screen reads smaller text than a desktop at arm's length. */
+export const PHONE_TERMINAL_FONT_SIZE_DEFAULT = 12;
 export const TERMINAL_FONT_SIZE_MIN = 8;
 export const TERMINAL_FONT_SIZE_MAX = 32;
 
@@ -325,6 +335,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   terminalShell: "",
   terminalLetterSpacing: 0,
   terminalFontSize: TERMINAL_FONT_SIZE_DEFAULT,
+  phoneTerminalFontSize: PHONE_TERMINAL_FONT_SIZE_DEFAULT,
   terminalScrollback: TERMINAL_SCROLLBACK_DEFAULT,
   lastWslDistro: null,
   zoomLevel: 1.0,
@@ -485,6 +496,9 @@ export async function loadPreferences(): Promise<Preferences> {
     terminalFontSize:
       get<number>(KEY_TERMINAL_FONT_SIZE) ??
       DEFAULT_PREFERENCES.terminalFontSize,
+    phoneTerminalFontSize:
+      get<number>(KEY_PHONE_TERMINAL_FONT_SIZE) ??
+      DEFAULT_PREFERENCES.phoneTerminalFontSize,
     terminalScrollback: clampScrollback(
       get<number>(KEY_TERMINAL_SCROLLBACK) ??
         DEFAULT_PREFERENCES.terminalScrollback,
@@ -761,14 +775,37 @@ export async function setTerminalLetterSpacing(value: number): Promise<void> {
   await writePref(KEY_TERMINAL_LETTER_SPACING, clamped);
 }
 
+export function clampTerminalFontSize(value: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(
+    TERMINAL_FONT_SIZE_MAX,
+    Math.max(TERMINAL_FONT_SIZE_MIN, Math.round(value)),
+  );
+}
+
 export async function setTerminalFontSize(value: number): Promise<void> {
-  const clamped = Number.isFinite(value)
-    ? Math.min(
-        TERMINAL_FONT_SIZE_MAX,
-        Math.max(TERMINAL_FONT_SIZE_MIN, Math.round(value)),
-      )
-    : TERMINAL_FONT_SIZE_DEFAULT;
-  await writePref(KEY_TERMINAL_FONT_SIZE, clamped);
+  await writePref(
+    KEY_TERMINAL_FONT_SIZE,
+    clampTerminalFontSize(value, TERMINAL_FONT_SIZE_DEFAULT),
+  );
+}
+
+export async function setPhoneTerminalFontSize(value: number): Promise<void> {
+  await writePref(
+    KEY_PHONE_TERMINAL_FONT_SIZE,
+    clampTerminalFontSize(value, PHONE_TERMINAL_FONT_SIZE_DEFAULT),
+  );
+}
+
+/**
+ * Terminal size for THIS build. The phone keeps its own, so a size chosen at
+ * arm's length on a 6-inch screen never reaches the desktop's setting.
+ */
+export function terminalBaseFontSize(prefs: {
+  terminalFontSize: number;
+  phoneTerminalFontSize: number;
+}): number {
+  return isPhoneBuild() ? prefs.phoneTerminalFontSize : prefs.terminalFontSize;
 }
 
 function clampScrollback(value: number): number {
@@ -900,6 +937,7 @@ export async function onPreferencesChange(
     [KEY_TERMINAL_SHELL]: "terminalShell",
     [KEY_TERMINAL_LETTER_SPACING]: "terminalLetterSpacing",
     [KEY_TERMINAL_FONT_SIZE]: "terminalFontSize",
+    [KEY_PHONE_TERMINAL_FONT_SIZE]: "phoneTerminalFontSize",
     [KEY_TERMINAL_SCROLLBACK]: "terminalScrollback",
     [KEY_LAST_WSL_DISTRO]: "lastWslDistro",
     [KEY_ZOOM_LEVEL]: "zoomLevel",

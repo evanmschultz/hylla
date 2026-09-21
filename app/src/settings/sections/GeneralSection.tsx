@@ -22,6 +22,7 @@ import {
   setAutostart,
   setDefaultWorkspaceEnv,
   setExplorerGitDecorations,
+  setPhoneTerminalFontSize,
   setRestoreWindowState,
   setShowHidden,
   setTerminalCursorBlink,
@@ -33,6 +34,7 @@ import {
   setTerminalShell,
   setTerminalWebglEnabled,
   setZoomLevel,
+  terminalBaseFontSize,
   TERMINAL_FONT_SIZES,
   TERMINAL_SCROLLBACK_PRESETS,
 } from "@/modules/settings/store";
@@ -97,7 +99,7 @@ export function GeneralSection() {
   const terminalLetterSpacing = usePreferencesStore(
     (s) => s.terminalLetterSpacing,
   );
-  const terminalFontSize = usePreferencesStore((s) => s.terminalFontSize);
+  const terminalFontSize = usePreferencesStore(terminalBaseFontSize);
   const terminalScrollback = usePreferencesStore((s) => s.terminalScrollback);
   const zoomLevel = usePreferencesStore((s) => s.zoomLevel);
   const agentNotifications = usePreferencesStore((s) => s.agentNotifications);
@@ -387,10 +389,21 @@ export function GeneralSection() {
             </SelectContent>
           </Select>
         </SettingRow>
-        <SettingRow title="Font size" description="Terminal text size.">
+        <SettingRow
+          title="Font size"
+          description={
+            phone
+              ? "Terminal text size on this phone. Your desktop keeps its own."
+              : "Terminal text size."
+          }
+        >
           <Select
             value={String(terminalFontSize)}
-            onValueChange={(v) => void setTerminalFontSize(Number(v))}
+            onValueChange={(v) =>
+              void (phone
+                ? setPhoneTerminalFontSize(Number(v))
+                : setTerminalFontSize(Number(v)))
+            }
           >
             <SelectTrigger size="sm" className="h-8 w-28 text-[12px]">
               <SelectValue />

@@ -108,8 +108,14 @@ vi.mock("@/modules/settings/preferences", () => {
   );
   return { usePreferencesStore };
 });
+const saved = vi.hoisted(() => ({
+  setTerminalFontSize: vi.fn(async () => {}),
+  setPhoneTerminalFontSize: vi.fn(async () => {}),
+}));
 vi.mock("@/modules/settings/store", () => ({
-  setTerminalFontSize: async () => {},
+  setTerminalFontSize: saved.setTerminalFontSize,
+  setPhoneTerminalFontSize: saved.setPhoneTerminalFontSize,
+  terminalBaseFontSize: (p: { terminalFontSize: number }) => p.terminalFontSize,
   TERMINAL_FONT_SIZE_MIN: 8,
   TERMINAL_FONT_SIZE_MAX: 32,
 }));
@@ -123,6 +129,8 @@ beforeEach(() => {
     value: { ready: Promise.resolve() },
   });
   writes = [];
+  saved.setTerminalFontSize.mockClear();
+  saved.setPhoneTerminalFontSize.mockClear();
   mockIPC((cmd, args) => {
     if (cmd.startsWith("plugin:event|")) return null;
     if (cmd === "pty_write") writes.push(decoder.decode(args as Uint8Array));
@@ -234,6 +242,79 @@ describe("key bar with the soft keyboard up", { timeout: 60_000 }, () => {
     const leafId = await liveLeaf();
     await barFor(leafId);
     expect(barRow()?.className).toMatch(/\bfixed\b/);
+  });
+});
+
+describe("pinch zoom on the terminal surface", () => {
+  const two = (gap: number) => [
+    { clientX: 0, clientY: 0 },
+    { clientX: gap, clientY: 0 },
+  ];
+
+  // The stack puts the surface and the key bar in one column; the pinch scales
+  // the surface, so the column is what has to clip it.
+  async function surfaceFor(leafId: number) {
+    const { ActiveTerminalKeyBar } = await import("./TerminalKeyBar");
+    const column = document.createElement("div");
+    const el = document.createElement("div");
+    column.append(el);
+    document.body.append(column);
+    const surface = { current: el };
+    render(
+      <ActiveTerminalKeyBar
+        tabs={tabsFor(leafId)}
+        activeId={1}
+        compact
+        surface={surface}
+      />,
+    );
+    return el;
+  }
+
+  it("magnifies pixels while pinching and lets go on release", async () => {
+    const el = await surfaceFor(await liveLeaf());
+    fireEvent.touchStart(el, { touches: two(100) });
+    fireEvent.touchMove(el, { touches: two(200) });
+    expect(el.style.transform).toBe("scale(2)");
+    fireEvent.touchEnd(el, { touches: [] });
+    expect(el.style.transform).toBe("");
+  });
+
+  it("never writes a saved terminal font size, this build's or the other's", async () => {
+    const { usePreferencesStore } = await import(
+      "@/modules/settings/preferences"
+    );
+    const el = await surfaceFor(await liveLeaf());
+    const before = usePreferencesStore.getState().terminalFontSize;
+    fireEvent.touchStart(el, { touches: two(100) });
+    fireEvent.touchMove(el, { touches: two(260) });
+    fireEvent.touchEnd(el, { touches: [] });
+    expect(saved.setTerminalFontSize).not.toHaveBeenCalled();
+    expect(saved.setPhoneTerminalFontSize).not.toHaveBeenCalled();
+    expect(usePreferencesStore.getState().terminalFontSize).toBe(before);
+  });
+
+  // scale(4) on an unclipped surface paints the terminal over the key bar.
+  it("clips the column it grows inside, and only while pinching", async () => {
+    const el = await surfaceFor(await liveLeaf());
+    const column = el.parentElement as HTMLElement;
+    expect(column.style.overflow).toBe("");
+    fireEvent.touchStart(el, { touches: two(100) });
+    fireEvent.touchMove(el, { touches: two(400) });
+    expect(el.style.transform).toBe("scale(4)");
+    expect(column.style.overflow).toBe("hidden");
+    fireEvent.touchEnd(el, { touches: [] });
+    expect(column.style.overflow).toBe("");
+  });
+
+  it("leaves a mirrored pane to fit itself", async () => {
+    const el = await surfaceFor(await liveLeaf());
+    const mirror = document.createElement("div");
+    mirror.dataset.mirrorScroll = "";
+    el.append(mirror);
+    fireEvent.touchStart(mirror, { touches: two(100) });
+    fireEvent.touchMove(mirror, { touches: two(200) });
+    expect(el.style.transform).toBe("");
   });
 });
 
