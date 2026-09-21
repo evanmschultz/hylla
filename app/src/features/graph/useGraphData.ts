@@ -113,10 +113,14 @@ export function useGraphData(client?: HyllaClient): void {
 
     async function refetchView(): Promise<void> {
       if (scope === null) return;
+      // Concepts ride THIS call rather than a surface of their own: `graph_view`
+      // is already in the remote RPC relay table, so ConceptPane works on the
+      // phone by construction. A bespoke command would have to be relayed too,
+      // and the last one that was not left the phone silently concept-less.
       const view = await api.graphView({
         scope,
         kinds: [],
-        include_concept_groups: false,
+        include_concept_groups: true,
       });
       if (ac.signal.aborted) return;
       useGraphStore.getState().setView(view);

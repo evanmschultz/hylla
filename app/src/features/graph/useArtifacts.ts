@@ -200,7 +200,9 @@ export function useArtifacts(client?: HyllaClient): {
     store.setLoading();
     try {
       const [view, head] = await Promise.all([
-        api.graphView({ scope, kinds: [], include_concept_groups: false }),
+        // Concepts on every view the store holds, so switching scope never
+        // empties the pane (this writes the SAME store `useGraphData` does).
+        api.graphView({ scope, kinds: [], include_concept_groups: true }),
         api.graphHead(scope),
       ]);
       store.setScope(scope);

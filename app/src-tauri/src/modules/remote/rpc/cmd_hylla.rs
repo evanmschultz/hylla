@@ -448,7 +448,11 @@ mod tests {
         let d = seen(hylla::hylla_list_artifacts(st()).await);
         pairs.push(("hylla_list_artifacts", r, d));
 
-        let view = json!({"scope": scope_a, "kinds": [], "include_concept_groups": false});
+        // `true`, because this is the field the CONCEPT PANE rides and the phone
+        // is the surface that silently lost it last time. The relay carries the
+        // whole `query` opaquely, so a `false` here would leave the one flag the
+        // pane depends on unexercised on the phone leg.
+        let view = json!({"scope": scope_a, "kinds": [], "include_concept_groups": true});
         let r = p.call("hylla_graph_view", json!({"query": view})).await;
         let d = seen(hylla::hylla_graph_view(st(), from(&view)).await);
         let node_id = r.as_ref().expect("a graph view")["nodes"][0]["id"].clone();
