@@ -247,8 +247,10 @@ impl LspSessions {
             match Client::new_stdio(&argv) {
                 Ok(mut client) => {
                     // `Client::configure` consumes the config and each session
-                    // owns its own, so the borrow cannot reach the call.
-                    client.configure(bounds.clone());
+                    // owns its own, so the borrow cannot reach the call. The
+                    // handshake members come from the CANDIDATE, so two servers
+                    // of one language each get the options declared for it.
+                    client.configure(server.handshake(bounds));
                     started.sessions.push(Session {
                         language: language.clone(),
                         server: server.clone(),
@@ -436,11 +438,7 @@ mod tests {
     fn detected(language: &str, command: &str, args: &[&str]) -> DetectedServer {
         DetectedServer {
             language: language.to_owned(),
-            server: ServerCandidate {
-                command: command.to_owned(),
-                args: args.iter().map(|a| (*a).to_owned()).collect(),
-                install_hint: None,
-            },
+            server: ServerCandidate::new(command, args.iter().map(|a| (*a).to_owned()).collect()),
         }
     }
 

@@ -28,8 +28,13 @@ use thiserror::Error;
 use crate::lsp::pool::SessionPoolPolicy;
 use crate::lsp::session::{LanguageServerSessionError, SessionBounds};
 
-/// One declared way to launch a language server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One declared way to launch a language server, and the two `initialize`
+/// members that belong to that server rather than to a timing bound.
+///
+/// Both ride on the CANDIDATE because both describe the executable: two servers
+/// for one language take different options, and only one of them might run in a
+/// container.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ServerCandidate {
     /// Executable, bare name or path, exactly as declared.
     pub command: String,
@@ -37,6 +42,37 @@ pub struct ServerCandidate {
     pub args: Vec<String>,
     /// What the user runs to install `command`; `None` when none was declared.
     pub install_hint: Option<String>,
+    /// The declared `initializationOptions`, handed to the server VERBATIM;
+    /// `None` omits the member. The shape is the server's, so nothing here
+    /// inspects it — a TypeScript server's type acquisition is switched off
+    /// through this and nowhere else.
+    pub initialization_options: Option<serde_json::Value>,
+    /// Whether `initialize` carries this process's id; `false` sends `null`,
+    /// which a server in another pid namespace needs to avoid exiting at once.
+    pub send_process_id: bool,
+}
+
+impl ServerCandidate {
+    /// A candidate declaring the handshake members Hylla has always sent.
+    pub fn new(command: impl Into<String>, args: Vec<String>) -> Self {
+        Self {
+            command: command.into(),
+            args,
+            install_hint: None,
+            initialization_options: None,
+            send_process_id: true,
+        }
+    }
+
+    /// `bounds` with this candidate's declared handshake members applied, which
+    /// is the config its own session is configured with.
+    pub(crate) fn handshake(&self, bounds: &SessionBounds) -> SessionBounds {
+        SessionBounds {
+            process_id: self.send_process_id.then(std::process::id),
+            initialization_options: self.initialization_options.clone(),
+            ..bounds.clone()
+        }
+    }
 }
 
 /// Every declared server, keyed by parser language name, candidates in try
@@ -163,7 +199,7 @@ impl LanguageServers {
 }
 
 /// The first runnable candidate of one language.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DetectedServer {
     /// Parser language name.
     pub language: String,
@@ -368,9 +404,8 @@ mod tests {
 
     fn candidate(command: &str, args: &[&str], hint: Option<&str>) -> ServerCandidate {
         ServerCandidate {
-            command: command.into(),
-            args: args.iter().map(|a| (*a).to_owned()).collect(),
             install_hint: hint.map(Into::into),
+            ..ServerCandidate::new(command, args.iter().map(|a| (*a).to_owned()).collect())
         }
     }
 

@@ -44,7 +44,9 @@
 //! `.container_scope`, the per-language declaration of the container above the
 //! file, v28 fills the still-unspecified `lsp_servers.root_markers` of the
 //! shipped C, C++ and Go rows with the project files those servers actually
-//! load a project from). Each
+//! load a project from, v29 `lsp_servers.initialization_options` and
+//! `.send_process_id`, the two `initialize` handshake members that belong to
+//! the server rather than to a timing bound). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -59,7 +61,7 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 28;
+pub const SCHEMA_VERSION: i64 = 29;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -973,6 +975,31 @@ UPDATE lsp_servers
    AND fallbacks = '[]'
 "#;
 
+/// The first v29 column: `lsp_servers.initialization_options`, the
+/// `initializationOptions` member of the `initialize` handshake, held for the
+/// PRIMARY candidate (a fallback carries its own inside `fallbacks`).
+///
+/// NULLABLE, and NULL omits the member — which is the wire Hylla sent before
+/// this column existed, so an unmigrated file and a silent declaration behave
+/// alike. `json_valid` only, never a shape: the shape belongs to the server, so
+/// validating one here would compile a policy in.
+const DDL_V29_INIT_OPTIONS: &str = r#"
+ALTER TABLE lsp_servers ADD COLUMN initialization_options TEXT CHECK (initialization_options IS NULL OR json_valid(initialization_options));
+"#;
+
+/// The second v29 column: `lsp_servers.send_process_id`, whether `initialize`
+/// carries this process's id or `null`.
+///
+/// DEFAULT 1, because a server given a live pid is what every release so far
+/// sent; a server in another pid namespace reads the host's pid as already
+/// dead and needs 0.
+///
+/// `ALTER ADD COLUMN` is not self-idempotent, so [`migrate`] guards each v29
+/// column with a [`column_exists`] probe. FROZEN once shipped.
+const DDL_V29_SEND_PROCESS_ID: &str = r#"
+ALTER TABLE lsp_servers ADD COLUMN send_process_id INTEGER NOT NULL DEFAULT 1 CHECK (send_process_id IN (0, 1));
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -1635,7 +1662,19 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                     .seal()?;
             }
         }
-        // Unreachable while SCHEMA_VERSION == 28: every gap has a step above.
+        28 => {
+            // TABLE guard as on the `21` arm, then a per-column probe so a file
+            // left with one of the two applied re-runs only the missing half.
+            if table_exists(tx, "lsp_servers").await? {
+                if !column_exists(tx, "lsp_servers", "initialization_options").await? {
+                    tx.execute_batch(DDL_V29_INIT_OPTIONS).await.seal()?;
+                }
+                if !column_exists(tx, "lsp_servers", "send_process_id").await? {
+                    tx.execute_batch(DDL_V29_SEND_PROCESS_ID).await.seal()?;
+                }
+            }
+        }
+        // Unreachable while SCHEMA_VERSION == 29: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
@@ -4252,11 +4291,7 @@ mod tests {
         let decl = db.lsp_declaration("rust").await.expect("decl");
         assert_eq!(
             decl.candidates(),
-            [crate::LspCandidate {
-                command: "ra-fork".into(),
-                args: vec!["-v".into()],
-                install_hint: None,
-            }]
+            [crate::LspCandidate::new("ra-fork", vec!["-v".into()])]
         );
 
         let tx = begin_migration_tx(db.conn())
@@ -4295,18 +4330,16 @@ mod tests {
         migrate(db.conn()).await.expect("migrate 24 -> 25");
         assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
         let tsc = [crate::LspCandidate {
-            command: "tsc".into(),
-            args: vec!["--lsp".into(), "--stdio".into()],
             install_hint: Some("npm install -g typescript@7".into()),
+            ..crate::LspCandidate::new("tsc", vec!["--lsp".into(), "--stdio".into()])
         }];
         for language in ["typescript", "javascript"] {
             let decl = db.lsp_declaration(language).await.expect("decl");
             assert_eq!(decl.candidates(), tsc, "{language}");
         }
         let edited = [crate::LspCandidate {
-            command: "typescript-language-server".into(),
-            args: vec!["--stdio".into()],
             install_hint: Some("pnpm add -g typescript-language-server".into()),
+            ..crate::LspCandidate::new("typescript-language-server", vec!["--stdio".into()])
         }];
         assert_eq!(
             db.lsp_declaration("tsx").await.expect("tsx").candidates(),

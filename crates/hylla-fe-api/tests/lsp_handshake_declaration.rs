@@ -1,0 +1,190 @@
+//! The two `initialize` handshake members a user declares per language server
+//! reach the wire, read back through the PRODUCTION settings translator.
+//!
+//! Accept-vs-control, because either member alone proves little: one arm
+//! declares options and a null `processId`, the other declares neither, and the
+//! same stub server records what each actually received. An inert change
+//! satisfies neither arm — the recorded `initialize` params are the oracle, not
+//! the declaration that produced them.
+//!
+//! The stub is a script, not a real server: the question here is whether a
+//! declaration survives the settings row, the translator and the session
+//! spawner, and a real server would answer that no better while making the
+//! suite depend on one being installed.
+#![cfg(feature = "work-board")]
+
+use std::time::Duration;
+
+use camino::{Utf8Path, Utf8PathBuf};
+use hylla_fe_api::LanguageServerSource;
+use hylla_ingest::{DetectedServer, LspSessions, ServerCandidate, SessionBounds, SourceTree};
+use hylla_settings::{LspCandidate, LspDeclaration, SettingsDb};
+use serde_json::{Value, json};
+
+/// Records the `initialize` params it is sent, answers the handshake, and
+/// leaves on `exit`. Written per test run so the suite carries no fixture that
+/// could drift from what the spawner does.
+const STUB: &str = r#"
+import json, sys
+
+dump = sys.argv[1]
+
+
+def read():
+    length = 0
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        line = line.strip()
+        if not line:
+            break
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":")[1])
+    return json.loads(sys.stdin.buffer.read(length))
+
+
+def write(msg):
+    body = json.dumps(msg).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+
+
+while True:
+    msg = read()
+    if msg is None:
+        break
+    method = msg.get("method")
+    if method == "initialize":
+        with open(dump, "w") as fh:
+            json.dump(msg.get("params"), fh)
+        write({"jsonrpc": "2.0", "id": msg["id"],
+               "result": {"capabilities": {}}})
+    elif method == "shutdown":
+        write({"jsonrpc": "2.0", "id": msg["id"], "result": None})
+    elif method == "exit":
+        break
+"#;
+
+fn utf8(path: &std::path::Path) -> Utf8PathBuf {
+    Utf8Path::from_path(path).expect("utf8 tempdir").to_owned()
+}
+
+/// Short everywhere: the stub answers at once, so a real bound would only slow
+/// a failure down.
+fn bounds() -> SessionBounds {
+    SessionBounds {
+        initialize_timeout: Duration::from_secs(10),
+        call_timeout: Duration::from_secs(10),
+        rename_deadline: Duration::from_secs(5),
+        rename_retry: Duration::from_millis(50),
+        query_deadline: Duration::from_secs(5),
+        query_retry: Duration::from_millis(50),
+        ready_deadline: Duration::from_secs(5),
+        ready_retry: Duration::from_millis(50),
+        shutdown_timeout: Duration::from_secs(2),
+        exit_deadline: Duration::from_secs(2),
+        exit_poll: Duration::from_millis(20),
+        // What the translator emits; the candidate's declaration replaces both.
+        process_id: None,
+        initialization_options: None,
+    }
+}
+
+/// Declares one `rust` candidate carrying `options`/`send_process_id`, reads it
+/// back through [`LanguageServerSource::language_servers`], opens a session and
+/// returns the `initialize` params the server was actually sent.
+async fn handshake_params(options: Option<Value>, send_process_id: bool) -> Value {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let stub = dir.path().join("stub_lsp.py");
+    std::fs::write(&stub, STUB).expect("write stub");
+    let dump = dir.path().join("initialize.json");
+
+    let db = SettingsDb::open_in_memory().await.expect("open settings");
+    db.seed_default_lsp_session_bounds().await.expect("bounds");
+    db.seed_default_lsp_session_pool().await.expect("pool");
+    db.lsp_declare(
+        &LspDeclaration::new(
+            "rust",
+            vec![LspCandidate {
+                initialization_options: options,
+                send_process_id,
+                ..LspCandidate::new(
+                    "python3",
+                    vec![
+                        "-B".to_owned(),
+                        stub.to_string_lossy().into_owned(),
+                        dump.to_string_lossy().into_owned(),
+                    ],
+                )
+            }],
+            None,
+        )
+        .expect("declaration"),
+    )
+    .await
+    .expect("declare");
+
+    // The production translator: settings row -> ingest declaration.
+    let servers = db.language_servers().await.expect("translate");
+    let candidate: ServerCandidate = servers
+        .candidates("rust")
+        .expect("rust declared")
+        .first()
+        .expect("one candidate")
+        .clone();
+
+    let source_dir = tempfile::TempDir::new().expect("tempdir");
+    let base_dir = tempfile::TempDir::new().expect("tempdir");
+    let source = SourceTree::dir(utf8(source_dir.path()));
+    let detected = [DetectedServer {
+        language: "rust".to_owned(),
+        server: candidate,
+    }];
+    let mut sessions = LspSessions::start(&source, &utf8(base_dir.path()), &detected, &bounds())
+        .await
+        .expect("start");
+    sessions.initialize().await.expect("handshake");
+    sessions.close().await;
+
+    serde_json::from_str(&std::fs::read_to_string(&dump).expect("stub recorded initialize"))
+        .expect("params parse")
+}
+
+/// ACCEPT: a declared options blob arrives verbatim, and a declaration of no
+/// pid sends `null` rather than this process's id.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declared_handshake_reaches_the_server() {
+    let declared = json!({"preferences": {"disableAutomaticTypingAcquisition": true}});
+    let params = handshake_params(Some(declared.clone()), false).await;
+
+    assert_eq!(
+        params.get("initializationOptions"),
+        Some(&declared),
+        "declared initializationOptions did not reach the server: {params}"
+    );
+    assert_eq!(
+        params.get("processId"),
+        Some(&Value::Null),
+        "`send_process_id: false` still sent a pid: {params}"
+    );
+}
+
+/// CONTROL: the same path with nothing declared keeps the wire every release so
+/// far has sent, so the two columns are behaviour-neutral by default.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undeclared_handshake_keeps_the_previous_wire() {
+    let params = handshake_params(None, true).await;
+
+    assert!(
+        params
+            .get("initializationOptions")
+            .is_none_or(Value::is_null),
+        "an undeclared options blob still sent a member: {params}"
+    );
+    assert_eq!(
+        params.get("processId").and_then(Value::as_u64),
+        Some(u64::from(std::process::id())),
+        "the default stopped sending this process's id: {params}"
+    );
+}

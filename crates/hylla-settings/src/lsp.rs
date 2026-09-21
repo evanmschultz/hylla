@@ -55,8 +55,15 @@ pub struct LspServer {
     pub install_hint: Option<String>,
 }
 
-/// One way to launch a language server, and how to install it when absent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One way to launch a language server, how to install it when absent, and the
+/// two `initialize` members that are the server's own rather than a timing
+/// bound.
+///
+/// Per CANDIDATE, not per language: a language's candidates are DIFFERENT
+/// executables — `tsc --lsp` and `typescript-language-server` both serve
+/// TypeScript and take different options — so one blob per language could only
+/// be right for one of them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LspCandidate {
     /// Executable, looked up on `PATH` or absolute; stored verbatim.
@@ -68,6 +75,43 @@ pub struct LspCandidate {
     /// gave none, so an error can say only that the server is missing.
     #[serde(default)]
     pub install_hint: Option<String>,
+    /// The `initializationOptions` member of `initialize`, handed to the server
+    /// VERBATIM; `None` omits the member.
+    ///
+    /// The shape belongs to the SERVER, so Hylla defines none of it and encodes
+    /// no policy. Server behaviour reachable no other way is declared here: a
+    /// TypeScript server's automatic type acquisition, which runs a package
+    /// manager and reaches the network, is switched off through this member and
+    /// nowhere else.
+    #[serde(default)]
+    pub initialization_options: Option<serde_json::Value>,
+    /// Whether `initialize` carries this process's id; `false` sends `null`.
+    ///
+    /// A server exits when the pid it was given stops being alive, and a server
+    /// in another pid namespace — a container — sees the host's pid as dead
+    /// from the start, so such a server needs `false`.
+    #[serde(default = "send_process_id_default")]
+    pub send_process_id: bool,
+}
+
+/// A declaration silent about the pid keeps the wire behaviour every Hylla
+/// release so far has had.
+const fn send_process_id_default() -> bool {
+    true
+}
+
+impl LspCandidate {
+    /// A candidate launched by `command` with `args`, declaring the handshake
+    /// members Hylla has always sent.
+    pub fn new(command: impl Into<String>, args: Vec<String>) -> Self {
+        Self {
+            command: command.into(),
+            args,
+            install_hint: None,
+            initialization_options: None,
+            send_process_id: send_process_id_default(),
+        }
+    }
 }
 
 /// A validated [`LspDeclaration`] could not be built.
@@ -90,7 +134,7 @@ pub enum InvalidLspDeclaration {
 
 /// A language's full server declaration: ordered candidates, tried first to
 /// last, plus optional workspace-root sentinels.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LspDeclaration {
     language: String,
     candidates: Vec<LspCandidate>,
@@ -174,7 +218,12 @@ fn seed_declarations() -> Result<Vec<LspDeclaration>, SettingsError> {
 }
 
 /// Binds a declaration's columns in `(language, command, args, root_markers,
-/// install_hint, fallbacks, updated_at)` order.
+/// install_hint, fallbacks, initialization_options, send_process_id,
+/// updated_at)` order.
+///
+/// Only the PRIMARY candidate's handshake members take columns; every fallback
+/// carries its own inside the `fallbacks` JSON, so a fallback is declared on
+/// exactly the same terms as the primary.
 fn declaration_params(decl: &LspDeclaration, now: String) -> Result<Vec<Value>, SettingsError> {
     let (primary, rest) = decl
         .candidates
@@ -182,6 +231,10 @@ fn declaration_params(decl: &LspDeclaration, now: String) -> Result<Vec<Value>, 
         .expect("LspDeclaration::new refuses an empty candidate list");
     let root_markers = match &decl.root_markers {
         Some(m) => Value::Text(serde_json::to_string(m)?),
+        None => Value::Null,
+    };
+    let initialization_options = match &primary.initialization_options {
+        Some(v) => Value::Text(serde_json::to_string(v)?),
         None => Value::Null,
     };
     Ok(vec![
@@ -194,12 +247,18 @@ fn declaration_params(decl: &LspDeclaration, now: String) -> Result<Vec<Value>, 
             .clone()
             .map_or(Value::Null, Value::Text),
         Value::Text(serde_json::to_string(rest)?),
+        initialization_options,
+        Value::Integer(i64::from(primary.send_process_id)),
         Value::Text(now),
     ])
 }
 
-const DECLARATION_COLUMNS: &str =
-    "language, command, args, root_markers, install_hint, fallbacks, updated_at";
+const DECLARATION_COLUMNS: &str = "language, command, args, root_markers, install_hint, fallbacks, \
+     initialization_options, send_process_id, updated_at";
+
+/// The columns a full declaration reads back, in [`row_to_declaration`] order.
+const DECLARATION_SELECT: &str = "language, command, args, root_markers, install_hint, fallbacks, \
+     initialization_options, send_process_id";
 
 impl SettingsDb {
     /// Registers (upsert on `language`) a full declaration: primary plus
@@ -210,11 +269,14 @@ impl SettingsDb {
     pub async fn lsp_declare(&self, decl: &LspDeclaration) -> Result<(), SettingsError> {
         let params = declaration_params(decl, util::now_rfc3339()?)?;
         let sql = format!(
-            "INSERT INTO lsp_servers ({DECLARATION_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO lsp_servers ({DECLARATION_COLUMNS})
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(language) DO UPDATE SET
                 command = excluded.command, args = excluded.args,
                 root_markers = excluded.root_markers,
                 install_hint = excluded.install_hint, fallbacks = excluded.fallbacks,
+                initialization_options = excluded.initialization_options,
+                send_process_id = excluded.send_process_id,
                 updated_at = excluded.updated_at"
         );
         execute_with_lock_retry(
@@ -242,7 +304,8 @@ impl SettingsDb {
     ) -> Result<usize, SettingsError> {
         let now = util::now_rfc3339()?;
         let sql = format!(
-            "INSERT INTO lsp_servers ({DECLARATION_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO lsp_servers ({DECLARATION_COLUMNS})
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(language) DO NOTHING"
         );
         let rows = seed
@@ -268,8 +331,7 @@ impl SettingsDb {
         let mut rows = self
             .conn()
             .query(
-                "SELECT language, command, args, root_markers, install_hint, fallbacks \
-                 FROM lsp_servers WHERE language = ?1",
+                &format!("SELECT {DECLARATION_SELECT} FROM lsp_servers WHERE language = ?1"),
                 [Value::Text(key.clone())],
             )
             .await
@@ -291,8 +353,7 @@ impl SettingsDb {
     ) -> Result<Listing<LspDeclaration>, SettingsError> {
         util::list_drained(
             self.conn(),
-            "SELECT language, command, args, root_markers, install_hint, fallbacks \
-             FROM lsp_servers ORDER BY language",
+            &format!("SELECT {DECLARATION_SELECT} FROM lsp_servers ORDER BY language"),
             limit,
             row_to_declaration,
         )
@@ -304,8 +365,12 @@ impl SettingsDb {
     ///
     /// REPLACES the whole declaration with this single server and its own
     /// `install_hint`: stored fallbacks are cleared, because they described a
-    /// different server and would point a user at the wrong install. Use
-    /// [`SettingsDb::lsp_declare`] to keep candidates and hints.
+    /// different server and would point a user at the wrong install. The
+    /// handshake members reset with them — `initializationOptions` is shaped by
+    /// the server it was written for, so carrying it onto a different
+    /// executable would hand that server a blob nobody declared for it. Use
+    /// [`SettingsDb::lsp_declare`] to keep candidates, hints and handshake
+    /// declarations.
     ///
     /// ARRAY-SHAPE INVARIANT: the `Vec<String>` typed boundary IS the
     /// parse-boundary validation — `serde_json::to_string(&Vec<String>)`
@@ -350,6 +415,7 @@ impl SettingsDb {
                     command = excluded.command, args = excluded.args,
                     root_markers = excluded.root_markers,
                     install_hint = excluded.install_hint, fallbacks = '[]',
+                    initialization_options = NULL, send_process_id = 1,
                     updated_at = excluded.updated_at",
                     params.clone(),
                 )
@@ -446,20 +512,25 @@ fn row_to_lsp(row: &Row) -> Result<LspServer, SettingsError> {
     })
 }
 
-/// Reconstructs an [`LspDeclaration`] from a `(language, command, args,
-/// root_markers, install_hint, fallbacks)` row. A row no declaration admits —
-/// e.g. an empty command written by a raw insert — is [`SettingsError::CorruptRow`],
-/// never a launchable value.
+/// Reconstructs an [`LspDeclaration`] from a [`DECLARATION_SELECT`] row. A row
+/// no declaration admits — e.g. an empty command written by a raw insert — is
+/// [`SettingsError::CorruptRow`], never a launchable value.
 fn row_to_declaration(row: &Row) -> Result<LspDeclaration, SettingsError> {
     let server = row_to_lsp(row)?;
     let install_hint = server.install_hint;
     let fallbacks_json: String = row.get(5).seal()?;
     let fallbacks: Vec<LspCandidate> = serde_json::from_str(&fallbacks_json)?;
+    let initialization_options: Option<String> = row.get(6).seal()?;
+    let send_process_id: i64 = row.get(7).seal()?;
     let mut candidates = Vec::with_capacity(1 + fallbacks.len());
     candidates.push(LspCandidate {
         command: server.command,
         args: server.args,
         install_hint,
+        initialization_options: initialization_options
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?,
+        send_process_id: send_process_id != 0,
     });
     candidates.extend(fallbacks);
     LspDeclaration::new(&server.language, candidates, server.root_markers)
@@ -530,9 +601,8 @@ mod tests {
             assert_eq!(
                 decl.candidates(),
                 [LspCandidate {
-                    command: "tsc".into(),
-                    args: vec!["--lsp".into(), "--stdio".into()],
                     install_hint: Some("npm install -g typescript@7".into()),
+                    ..LspCandidate::new("tsc", vec!["--lsp".into(), "--stdio".into()])
                 }],
                 "{language}"
             );
@@ -580,9 +650,8 @@ mod tests {
         let edited = LspDeclaration::new(
             "rust",
             vec![LspCandidate {
-                command: "/opt/ra-fork".into(),
-                args: vec!["--log".into()],
                 install_hint: Some("build ra-fork".into()),
+                ..LspCandidate::new("/opt/ra-fork", vec!["--log".into()])
             }],
             Some(vec!["Cargo.toml".into()]),
         )
@@ -668,23 +737,15 @@ mod tests {
         .await
         .expect("set");
         let decl = db.lsp_declaration("python").await.expect("decl");
-        assert_eq!(
-            decl.candidates(),
-            [LspCandidate {
-                command: "pylsp".into(),
-                args: vec![],
-                install_hint: None,
-            }]
-        );
+        assert_eq!(decl.candidates(), [LspCandidate::new("pylsp", vec![])]);
     }
 
     /// A declaration no server could launch from is refused at construction.
     #[test]
     fn invalid_declarations_are_refused() {
         let c = |cmd: &str, hint: Option<&str>| LspCandidate {
-            command: cmd.into(),
-            args: vec![],
             install_hint: hint.map(Into::into),
+            ..LspCandidate::new(cmd, vec![])
         };
         assert_eq!(
             LspDeclaration::new("", vec![c("x", None)], None),
