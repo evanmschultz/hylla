@@ -1521,6 +1521,7 @@ fn concept_mutation_expectation(
         intent: CasIntent::ConceptMutation {
             anchors,
             retirements: retire.then(|| id.clone()).into_iter().collect(),
+            mint: None,
         },
     }
 }
@@ -1552,6 +1553,7 @@ fn concept_mutation_multi_expectation(
         intent: CasIntent::ConceptMutation {
             anchors,
             retirements,
+            mint: None,
         },
     }
 }

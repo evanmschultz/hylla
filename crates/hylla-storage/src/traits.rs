@@ -265,9 +265,17 @@ pub struct Activation {
 /// on the adapter write lock. Wiring plain submission callers into this
 /// substrate is separate caller work.
 ///
+/// An artifact-scoped batch MAY additionally carry a [`ConceptMint`]: the
+/// corpus-scope `concept.Concept` row the membership edges point at, written in
+/// the SAME transaction. Two `apply_cas` calls cannot express that — a
+/// [`hylla_model::ChangeSet`] is single-scope — so without it a failed membership
+/// write leaves the sense minted and unreferenced, which is the partial
+/// per-scope lowering the concept substrate forbids.
+///
 /// NOT `Default`/`Copy`: `Structural` carries a `HashHex` anchor (the GDD caller
 /// always has the pre-edit `region_hash`) and `VeracityWrite` a `BTreeMap`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// NOT `Eq`: a [`ConceptMint`] carries a [`Node`], whose `confidence` is a float.
+#[derive(Debug, Clone, PartialEq)]
 pub enum CasIntent {
     /// Atomically initialize one node's first non-blank content, accepting only
     /// the explicitly expected missing/blank state.
@@ -310,6 +318,10 @@ pub enum CasIntent {
         /// Anchored canonical concepts this call retires. Each must have zero
         /// live `expresses` membership globally when the transaction runs.
         retirements: BTreeSet<NodeId>,
+        /// Corpus-scope sense initialization this artifact-scoped membership
+        /// write performs in its own transaction. Boxed because a [`Node`]
+        /// payload would otherwise set the size of every `CasIntent`.
+        mint: Option<Box<ConceptMint>>,
     },
     /// Atomic bottom-up enrichment submit for ONE artifact-scoped target
     /// (E4C-1B1E unit A). Unlike every other intent this writes IN PLACE at the
@@ -358,6 +370,23 @@ pub struct EnrichmentChildAnchor {
     pub expected_content_hash: HashHex,
     /// The EXACT enrichment that open row must still carry (`None` = unenriched).
     pub expected_prior_enrichment: Option<Enrichment>,
+}
+
+/// The corpus-scope sense an artifact-scoped [`CasIntent::ConceptMutation`]
+/// initializes inside its own transaction.
+///
+/// `expected` carries the same meaning it carries for
+/// [`CasIntent::InitializeContent`], so a caller that read the identity as
+/// absent cannot heal a row that appeared after its read. Under `Missing` no
+/// live row exists to anchor, so the minted id's [`ConceptMutationAnchor`]
+/// states the lineage the mint itself opens and an empty alias inventory.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConceptMint {
+    /// The open, committed, trim-nonblank corpus `concept.Concept` row to
+    /// write. Its id is the gated `expect.node_id` and appears in `anchors`.
+    pub node: Node,
+    /// Pre-write state the caller observed for that corpus identity.
+    pub expected: InitializeContentExpected,
 }
 
 /// One exact canonical concept's transactional pre-write state for
@@ -434,7 +463,7 @@ pub struct VeracityAnchor {
 ///   `Structural{expected_region_hash}` for a byte-addressable code node,
 ///   `VeracityWrite{anchors}` for the locator-less paper-root path, and
 ///   `EnrichmentSubmit{expected_content_fingerprint}` for the target summary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CasExpectation {
     /// Identity of the primary node the CAS gates. Under `VeracityWrite` and
     /// `ConceptMutation` this MUST appear in the intent's `anchors` map.

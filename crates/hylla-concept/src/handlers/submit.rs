@@ -15,7 +15,7 @@ use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, NodeId, NodeIdBuilder,
     Scope, Snapshot, SnapshotWindow,
 };
-use hylla_storage::traits::{ConceptMutationAnchor, InitializeContentExpected};
+use hylla_storage::traits::{ConceptMint, ConceptMutationAnchor, InitializeContentExpected};
 use hylla_storage::{CasExpectation, CasIntent, Storage, StorageError};
 use smol_str::SmolStr;
 use thiserror::Error;
@@ -507,42 +507,10 @@ async fn execute_plan(
         .map_or(CONCEPT_VERSION, |existing| existing.version_start);
     let concept = Concept {
         slug: plan.node_slug.clone(),
-        summary: plan.summary,
-        domain: plan.domain,
+        summary: plan.summary.clone(),
+        domain: plan.domain.clone(),
     };
-    let mut created = false;
-    if let Some(expected) = initialize_expected {
-        let write = store
-            .apply_cas(
-                ChangeSet {
-                    scope: Scope::Corpus,
-                    evict_file_paths: Vec::new(),
-                    nodes: vec![concept_sense_node(
-                        &plan.sense_id,
-                        &concept,
-                        expected_version_start,
-                    )],
-                    edges: Vec::new(),
-                },
-                CasExpectation {
-                    node_id: plan.sense_id.as_node_id().clone(),
-                    expected_version_start,
-                    intent: CasIntent::InitializeContent { expected },
-                },
-            )
-            .await;
-        match write {
-            Ok(_) => {
-                created = expected == InitializeContentExpected::Missing;
-            }
-            Err(err @ StorageError::CasDrift { .. }) => {
-                if !converged_after_drift(store, &plan.sense_id, &plan.node_slug).await? {
-                    return Err(err.into());
-                }
-            }
-            Err(error) => return Err(error.into()),
-        }
-    }
+    let mint_node = concept_sense_node(&plan.sense_id, &concept, expected_version_start);
 
     let edges: Vec<Edge> = plan
         .node_ids
@@ -562,33 +530,27 @@ async fn execute_plan(
         })
         .collect();
     let expresses_written = edges.len() as u64;
-    if !edges.is_empty() {
-        // Re-observe exact canonical state after initialization/convergence and
-        // immediately before the membership CAS. `plan.before` predates the
-        // possible corpus write and cannot authorize a later artifact write.
-        let anchor =
-            observe_concept_mutation_anchor(store, &plan.sense_id, &plan.node_slug).await?;
-        let expected_version_start = anchor.expected_version_start;
-        let anchors = BTreeMap::from([(plan.sense_id.as_node_id().clone(), anchor)]);
-        store
-            .apply_cas(
-                ChangeSet {
-                    scope: Scope::Artifact(artifact.clone()),
-                    evict_file_paths: Vec::new(),
-                    nodes: Vec::new(),
-                    edges,
-                },
-                CasExpectation {
-                    node_id: plan.sense_id.as_node_id().clone(),
-                    expected_version_start,
-                    intent: CasIntent::ConceptMutation {
-                        anchors,
-                        retirements: BTreeSet::new(),
-                    },
-                },
-            )
-            .await?;
-    }
+
+    let created = if edges.is_empty() {
+        write_sense_alone(
+            store,
+            &plan,
+            initialize_expected,
+            expected_version_start,
+            mint_node,
+        )
+        .await?
+    } else {
+        write_sense_with_membership(
+            store,
+            artifact,
+            &plan,
+            initialize_expected,
+            mint_node,
+            edges,
+        )
+        .await?
+    };
 
     Ok(SubmitConceptOutcome {
         slug: plan.outcome_slug,
@@ -596,6 +558,140 @@ async fn execute_plan(
         created,
         expresses_written,
     })
+}
+
+/// Initializes the corpus sense when the submission expresses no membership.
+///
+/// Returns whether this call physically created the row.
+async fn write_sense_alone(
+    store: &dyn Storage,
+    plan: &SubmissionPlan,
+    initialize_expected: Option<InitializeContentExpected>,
+    expected_version_start: Snapshot,
+    mint_node: hylla_model::Node,
+) -> Result<bool, SubmitConceptsError> {
+    let Some(expected) = initialize_expected else {
+        return Ok(false);
+    };
+    let write = store
+        .apply_cas(
+            ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![mint_node],
+                edges: Vec::new(),
+            },
+            CasExpectation {
+                node_id: plan.sense_id.as_node_id().clone(),
+                expected_version_start,
+                intent: CasIntent::InitializeContent { expected },
+            },
+        )
+        .await;
+    match write {
+        Ok(_) => Ok(expected == InitializeContentExpected::Missing),
+        Err(err @ StorageError::CasDrift { .. }) => {
+            if converged_after_drift(store, &plan.sense_id, &plan.node_slug).await? {
+                Ok(false)
+            } else {
+                Err(err.into())
+            }
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Writes the corpus sense and the artifact-scoped `expresses` membership as
+/// ONE multi-scope concept transaction.
+///
+/// Two `apply_cas` calls cannot express this: a [`ChangeSet`] is single-scope,
+/// so a membership failure after a separate mint would strand the sense — the
+/// partial per-scope lowering the concept substrate forbids. The mint therefore
+/// rides the [`CasIntent::ConceptMutation`] intent.
+///
+/// Returns whether this call physically created the row.
+async fn write_sense_with_membership(
+    store: &dyn Storage,
+    artifact: &ArtifactRef,
+    plan: &SubmissionPlan,
+    initialize_expected: Option<InitializeContentExpected>,
+    mint_node: hylla_model::Node,
+    edges: Vec<Edge>,
+) -> Result<bool, SubmitConceptsError> {
+    let membership = |anchor: ConceptMutationAnchor, mint: Option<Box<ConceptMint>>| {
+        let expected_version_start = anchor.expected_version_start;
+        CasExpectation {
+            node_id: plan.sense_id.as_node_id().clone(),
+            expected_version_start,
+            intent: CasIntent::ConceptMutation {
+                anchors: BTreeMap::from([(plan.sense_id.as_node_id().clone(), anchor)]),
+                retirements: BTreeSet::new(),
+                mint,
+            },
+        }
+    };
+    let batch = |edges: Vec<Edge>| ChangeSet {
+        scope: Scope::Artifact(artifact.clone()),
+        evict_file_paths: Vec::new(),
+        nodes: Vec::new(),
+        edges,
+    };
+
+    let (expect, created) = match initialize_expected {
+        // Nothing live to anchor — this transaction opens the lineage, so the
+        // anchor states exactly what the mint writes.
+        Some(InitializeContentExpected::Missing) => (
+            membership(
+                ConceptMutationAnchor {
+                    expected_version_start: mint_node.version.version_start,
+                    expected_aliases: BTreeSet::new(),
+                },
+                Some(Box::new(ConceptMint {
+                    node: mint_node.clone(),
+                    expected: InitializeContentExpected::Missing,
+                })),
+            ),
+            true,
+        ),
+        // A blank row is live, so its real lineage and alias inventory anchor
+        // the heal.
+        Some(InitializeContentExpected::Blank) => (
+            membership(
+                observe_concept_mutation_anchor(store, &plan.sense_id, &plan.node_slug).await?,
+                Some(Box::new(ConceptMint {
+                    node: mint_node.clone(),
+                    expected: InitializeContentExpected::Blank,
+                })),
+            ),
+            false,
+        ),
+        None => (
+            membership(
+                observe_concept_mutation_anchor(store, &plan.sense_id, &plan.node_slug).await?,
+                None,
+            ),
+            false,
+        ),
+    };
+
+    match store.apply_cas(batch(edges.clone()), expect).await {
+        Ok(_) => Ok(created),
+        Err(err @ StorageError::CasDrift { .. }) if initialize_expected.is_some() => {
+            // A rival landed the same sense between planning and this write. Its
+            // row is authoritative, so re-anchor on what is live and write the
+            // membership alone; anything else is real drift.
+            if !converged_after_drift(store, &plan.sense_id, &plan.node_slug).await? {
+                return Err(err.into());
+            }
+            let anchor =
+                observe_concept_mutation_anchor(store, &plan.sense_id, &plan.node_slug).await?;
+            store
+                .apply_cas(batch(edges), membership(anchor, None))
+                .await?;
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Re-reads one exact live canonical sense and its complete live alias-source
