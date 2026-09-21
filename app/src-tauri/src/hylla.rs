@@ -432,6 +432,38 @@ async fn settings_model_layer(db: &SettingsDb) -> Result<Layer, Box<dyn std::err
     Ok(Layer::from_settings_rows(projected.into_iter()))
 }
 
+/// Projects every `providers.<provider_id>` row onto the keypaths
+/// `hylla_config::resolve_provider` reads.
+///
+/// Separate from [`settings_model_layer`] only in which prefix it keeps. A model
+/// row names a provider, so without this layer a route declared in the app
+/// resolves to a provider table that exists nowhere, and the endpoint stays
+/// reachable only by hand-editing `desktop-settings.toml`.
+async fn settings_provider_layer(db: &SettingsDb) -> Result<Layer, Box<dyn std::error::Error>> {
+    let rows = db.setting_list(None).await?;
+    let mut projected = Vec::new();
+    for entry in rows.items {
+        let Some(provider_id) = hylla_settings::strip_provider_setting_prefix(&entry.key) else {
+            continue;
+        };
+        let setting: hylla_config::ProviderSetting =
+            serde_json::from_value(entry.value).map_err(|err| {
+                format!(
+                    "settings.db provider row {} is unreadable: {err}",
+                    entry.key
+                )
+            })?;
+        let pairs = setting.to_layer_pairs(provider_id).map_err(|err| {
+            format!(
+                "settings.db provider row {} does not project onto its config keypaths: {err}",
+                entry.key
+            )
+        })?;
+        projected.push((entry.key, pairs));
+    }
+    Ok(Layer::from_settings_rows(projected.into_iter()))
+}
+
 /// The GOVERNING startup cascade: shipped defaults < settings.db `models.*`
 /// rows < the desktop settings file < the process environment.
 ///
@@ -458,17 +490,21 @@ async fn build_cascade_with_settings(
     let dirs = resolve_data_dirs(&bootstrap, app_data_dir)?;
     let path = &dirs.settings_db.path;
 
-    let settings_layer = if path.is_file() {
+    let (settings_layer, provider_layer) = if path.is_file() {
         // Bootstrap budget: settings rows cannot declare the budget that reads them.
         let db = open_settings(&bootstrap, path).await?;
-        settings_model_layer(&db).await?
+        (
+            settings_model_layer(&db).await?,
+            settings_provider_layer(&db).await?,
+        )
     } else {
-        Layer::default()
+        (Layer::default(), Layer::default())
     };
 
     let mut cascade = Cascade::new();
     push_shipped_defaults(&mut cascade);
     cascade.push(settings_layer);
+    cascade.push(provider_layer);
     desktop.push_with_env(&mut cascade, Layer::from_env());
     Ok(cascade)
 }

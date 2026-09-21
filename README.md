@@ -160,7 +160,12 @@ The `model` value is `provider/model_id`: the part before the first `/` picks th
 and the rest is sent to that provider as the model id. The content-ingest and vector-query route
 reads `models.embed_content`.
 
-An example — these values are illustrations, not defaults:
+In the app: **Settings → Models → Embedding route**. It writes both halves —
+the endpoint and the model — and takes the NAME of the environment variable
+holding your key, never the key.
+
+Or declare the same two tables by hand. These values are illustrations, not
+defaults:
 
 ```toml
 [models.embed_content]

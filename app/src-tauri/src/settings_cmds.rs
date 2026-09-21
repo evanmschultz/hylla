@@ -34,12 +34,13 @@
 use std::collections::BTreeMap;
 
 use camino::Utf8PathBuf;
-use hylla_config::AlgoModelSetting;
+use hylla_config::{AlgoModelSetting, ProviderSetting};
 use hylla_fe_api::work_board::kanban_board;
 use hylla_fe_api::{KanbanBoard, WorkflowEvent, WorkflowEventPage};
 use hylla_settings::{
-    model_setting_key, strip_model_setting_prefix, AgentRouteRow, ApiAuthMode, EventRow,
-    HarnessProfile, OutputMode, SettingsDb,
+    model_setting_key, provider_setting_key, strip_model_setting_prefix,
+    strip_provider_setting_prefix, AgentRouteRow, ApiAuthMode, EventRow, HarnessProfile,
+    OutputMode, SettingsDb,
 };
 use hylla_workflow::{WorkflowDefinition, WorkflowPersistError};
 use tauri::State;
@@ -587,6 +588,131 @@ pub async fn hylla_model_settings_delete(
     algo_id: String,
 ) -> Result<bool, String> {
     model_settings_delete_impl(state.settings(), &algo_id).await
+}
+
+// --- provider endpoints -----------------------------------------------------
+
+/// One provider endpoint on the wire: routing `provider_id` + its validated
+/// [`hylla_config::ProviderSetting`]. Keying goes through the SHARED
+/// [`hylla_settings::provider_setting_key`] so the Tauri and devserver surfaces
+/// name ONE canonical `providers.<provider_id>` row — the same pair of words the
+/// config cascade reads.
+///
+/// SECRETS: `setting.key_env_var` is a variable NAME. `validate` screens it with
+/// `EnvVarName::parse` before serialization, so a pasted VALUE is refused with
+/// nothing persisted, and `deny_unknown_fields` refuses any field a caller
+/// invents to carry one.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderSettingWire {
+    /// Canonical provider id — the `providers.<provider_id>` keypath segment.
+    pub provider_id: String,
+    /// The validated endpoint payload (base url, auth mode, key NAME, bounds).
+    pub setting: ProviderSetting,
+    /// Last-write time (Unix seconds), OUTPUT-only.
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+/// Off-Tauri core of [`hylla_provider_settings_list`]. A row that fails to
+/// deserialize is a LOUD corrupt-row error naming the key, never skipped.
+async fn provider_settings_list_impl(
+    settings: &SettingsDb,
+) -> Result<Vec<ProviderSettingWire>, String> {
+    let listing = settings
+        .setting_list(None)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for entry in listing.items {
+        let Some(provider_id) = strip_provider_setting_prefix(&entry.key) else {
+            continue;
+        };
+        let setting: ProviderSetting = serde_json::from_value(entry.value)
+            .map_err(|e| format!("corrupt provider setting {:?}: {e}", entry.key))?;
+        out.push(ProviderSettingWire {
+            provider_id: provider_id.to_owned(),
+            setting,
+            updated_at: entry.updated_at.unix_timestamp(),
+        });
+    }
+    Ok(out)
+}
+
+/// Lists every declared provider endpoint (fully drained).
+#[tauri::command]
+pub async fn hylla_provider_settings_list(
+    state: State<'_, HyllaState>,
+) -> Result<Vec<ProviderSettingWire>, String> {
+    provider_settings_list_impl(state.settings()).await
+}
+
+/// Off-Tauri core of [`hylla_provider_settings_upsert`]: validates BEFORE any
+/// write, so a pasted key VALUE, a bad endpoint, an unsupported auth mode or a
+/// non-positive bound persists nothing.
+async fn provider_settings_upsert_impl(
+    settings: &SettingsDb,
+    wire: ProviderSettingWire,
+    create_only: bool,
+) -> Result<(), String> {
+    wire.setting
+        .validate(&wire.provider_id)
+        .map_err(|e| e.to_string())?;
+    let value = serde_json::to_value(&wire.setting).map_err(|e| e.to_string())?;
+    let key = provider_setting_key(&wire.provider_id);
+    if create_only {
+        if settings
+            .setting_create(&key, &value)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "provider setting for provider_id {:?} already exists",
+                wire.provider_id
+            ))
+        }
+    } else {
+        settings
+            .setting_set(&key, &value)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Declares a provider endpoint (upsert on `provider_id`).
+///
+/// `create_only = Some(true)` requests an atomic create and fails loud on a
+/// duplicate. A declared env VALUE is REFUSED, never stored: the refusal names
+/// the provider and the rule that fired, never the offending text.
+#[tauri::command]
+pub async fn hylla_provider_settings_upsert(
+    state: State<'_, HyllaState>,
+    setting: ProviderSettingWire,
+    create_only: Option<bool>,
+) -> Result<(), String> {
+    provider_settings_upsert_impl(state.settings(), setting, create_only.unwrap_or(false)).await
+}
+
+/// Off-Tauri core of [`hylla_provider_settings_delete`]; `true` iff removed.
+async fn provider_settings_delete_impl(
+    settings: &SettingsDb,
+    provider_id: &str,
+) -> Result<bool, String> {
+    settings
+        .setting_delete(&provider_setting_key(provider_id))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Deletes the provider endpoint for `provider_id`; `true` if one was removed.
+#[tauri::command]
+pub async fn hylla_provider_settings_delete(
+    state: State<'_, HyllaState>,
+    provider_id: String,
+) -> Result<bool, String> {
+    provider_settings_delete_impl(state.settings(), &provider_id).await
 }
 
 // --- workflow definitions ---------------------------------------------------

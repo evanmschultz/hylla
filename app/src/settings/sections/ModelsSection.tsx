@@ -75,6 +75,7 @@ import {
 } from "@/modules/settings/store";
 import { getBindingTokens, SHORTCUTS } from "@/modules/shortcuts/shortcuts";
 import { AlgoModelsPanel } from "@/settings/sections/AlgoModelsPanel";
+import { EmbeddingRoutePanel } from "@/settings/sections/EmbeddingRoutePanel";
 import {
   Add01Icon,
   ArrowDown01Icon,
@@ -436,6 +437,8 @@ export function ModelsSection() {
           </div>
         )}
       </div>
+
+      <EmbeddingRoutePanel />
 
       <AlgoModelsPanel />
     </div>

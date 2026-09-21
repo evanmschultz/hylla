@@ -57,7 +57,7 @@ pub use prompts::{
 pub use provenance::{Provenance, Resolved};
 pub use providers::{
     EnvVarName, ProviderAuthMode, ProviderBaseUrl, ProviderConfig, ProviderModelRoute, ProviderRef,
-    ResolvedProviderModel, WireModel, resolve_provider, resolve_provider_model,
+    ProviderSetting, ResolvedProviderModel, WireModel, resolve_provider, resolve_provider_model,
     resolve_secret_from_env, split_provider_model,
 };
 // Keys stay module-scoped: `workflow_run`'s backoff keys already own the

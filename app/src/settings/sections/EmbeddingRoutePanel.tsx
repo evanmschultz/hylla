@@ -1,0 +1,579 @@
+/**
+ * The embedding route: the one declaration ingest cannot run without.
+ *
+ * Writes BOTH halves of that declaration in one save — the
+ * `providers.<provider_id>` endpoint row and the `models.embed_content` row —
+ * because they are useless apart: a model names a provider, and a provider with
+ * no model routes nothing. Split across two forms, a person has to know that to
+ * get a working install.
+ *
+ * `provider_id` is READ OFF the model id rather than typed twice: the model is
+ * already `<provider>/<rest>`, so a second field could disagree with it.
+ *
+ * THE SECRET RULE (HYLLA.md §1): the key field takes a variable NAME. There is
+ * no field here a key VALUE belongs in, and the backend screens the name before
+ * serialization — a pasted credential is refused, nothing persists, and the
+ * refusal names the rule, never the paste.
+ *
+ * Hylla declares no endpoint, model or width of its own. Every placeholder
+ * below is an EXAMPLE shown to make one reachable; none of them is submitted.
+ */
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import type {
+  AlgoModelSetting,
+  ModelSettingWire,
+  ProviderSettingWire,
+} from "@/lib/hylla";
+import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
+import { useEffect, useMemo, useState } from "react";
+
+/** The algo id ingest and vector query read (`models.embed_content`). */
+const ALGO_ID = "embed_content";
+
+/** Draft fields are raw strings so an entry survives to the backend verbatim. */
+interface Draft {
+  model: string;
+  base_url: string;
+  auth_mode: string;
+  key_env_var: string;
+  embedding_dim: string;
+  max_input_tokens: string;
+  tokenizer: string;
+  fallback_policy: string;
+  timeout_ms: string;
+  connect_timeout_ms: string;
+}
+
+const BLANK: Draft = {
+  model: "",
+  base_url: "",
+  auth_mode: "api_key",
+  key_env_var: "",
+  embedding_dim: "",
+  max_input_tokens: "",
+  tokenizer: "",
+  fallback_policy: "",
+  timeout_ms: "",
+  connect_timeout_ms: "",
+};
+
+/** The part of `<provider>/<rest>` before the first slash; `""` when absent. */
+function providerIdOf(model: string): string {
+  const trimmed = model.trim();
+  const slash = trimmed.indexOf("/");
+  return slash > 0 ? trimmed.slice(0, slash) : "";
+}
+
+/** Numeric fields, each with the label its refusal names. */
+const NUMERIC: readonly (readonly [keyof Draft, string])[] = [
+  ["embedding_dim", "Vector size"],
+  ["max_input_tokens", "Token limit"],
+  ["timeout_ms", "Request timeout"],
+  ["connect_timeout_ms", "Connect timeout"],
+];
+
+/** Required fields, each with the label its refusal names. */
+const REQUIRED: readonly (readonly [keyof Draft, string])[] = [
+  ["model", "Model"],
+  ["base_url", "Endpoint"],
+  ["embedding_dim", "Vector size"],
+  ["max_input_tokens", "Token limit"],
+  ["tokenizer", "Tokenizer"],
+  ["fallback_policy", "Over the limit"],
+  ["timeout_ms", "Request timeout"],
+  ["connect_timeout_ms", "Connect timeout"],
+];
+
+/** The declaration as it reads back, or `null` when nothing is declared. */
+interface Declared {
+  model: ModelSettingWire | null;
+  provider: ProviderSettingWire | null;
+}
+
+function toDraft(d: Declared): Draft {
+  const m = d.model?.setting;
+  const p = d.provider?.setting;
+  return {
+    model: m?.model ?? "",
+    base_url: p?.base_url ?? "",
+    auth_mode: p?.auth_mode ?? "api_key",
+    key_env_var: p?.key_env_var ?? "",
+    embedding_dim: m?.embedding_dim?.toString() ?? "",
+    max_input_tokens: m?.max_input_tokens?.toString() ?? "",
+    tokenizer: m?.tokenizer ?? "",
+    fallback_policy: m?.fallback_policy ?? "",
+    timeout_ms: p?.timeout_ms?.toString() ?? "",
+    connect_timeout_ms: p?.connect_timeout_ms?.toString() ?? "",
+  };
+}
+
+/**
+ * Reads both halves and pairs them: the `embed_content` model row, and the
+ * provider row the model's own prefix names. A model whose provider is missing
+ * reads back as an INCOMPLETE route rather than a declared one, because that is
+ * exactly the state ingest refuses on.
+ */
+async function readDeclaration(
+  client: ReturnType<typeof createHyllaClient>,
+): Promise<Declared> {
+  const [models, providers] = await Promise.all([
+    client.modelSettingsList(),
+    client.providerSettingsList(),
+  ]);
+  const model = models.find((m) => m.algo_id === ALGO_ID) ?? null;
+  const wanted = providerIdOf(model?.setting.model ?? "");
+  return {
+    model,
+    provider: providers.find((p) => p.provider_id === wanted) ?? null,
+  };
+}
+
+/** Declare the endpoint and model ingest embeds with. */
+export function EmbeddingRoutePanel() {
+  const client = useMemo(() => createHyllaClient(), []);
+  const [declared, setDeclared] = useState<Declared | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function reload(): Promise<void> {
+    try {
+      setDeclared(await readDeclaration(client));
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(e instanceof HyllaClientError ? e.message : String(e));
+    }
+  }
+
+  // Idempotent load; `cancelled` guards the React-19 strict-mode double-mount.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const next = await readDeclaration(client);
+        if (!cancelled) {
+          setDeclared(next);
+          setLoadError(null);
+        }
+      } catch (e) {
+        if (!cancelled)
+          setLoadError(e instanceof HyllaClientError ? e.message : String(e));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
+
+  function set<K extends keyof Draft>(key: K, value: Draft[K]): void {
+    setDraft((d) => (d ? { ...d, [key]: value } : d));
+  }
+
+  async function save(): Promise<void> {
+    if (!draft) return;
+    for (const [key, label] of REQUIRED) {
+      if (!draft[key].trim()) return setFormError(`${label} is required.`);
+    }
+    // Read RAW: only an EMPTY field is a cleared one. `Number` trims
+    // internally, so a whitespace-only field would otherwise pass as `0`.
+    for (const [key, label] of NUMERIC) {
+      const raw = draft[key];
+      const parsed = Number(raw);
+      if (!(Number.isSafeInteger(parsed) && parsed > 0)) {
+        return setFormError(
+          `${label} must be a whole number above zero — got “${raw}”.`,
+        );
+      }
+    }
+    const providerId = providerIdOf(draft.model);
+    if (!providerId) {
+      return setFormError(
+        `Model must start with the provider and a slash — got “${draft.model.trim()}”.`,
+      );
+    }
+    // A key NAME belongs to `api_key` only; the backend refuses the other
+    // pairing, and saying so here points at the field rather than the row.
+    const keyName = draft.key_env_var.trim();
+    if (draft.auth_mode === "api_key" && !keyName) {
+      return setFormError("Key variable name is required for an API key.");
+    }
+    if (draft.auth_mode === "none" && keyName) {
+      return setFormError("Remove the key variable name, or switch to API key.");
+    }
+    // A client guard that can only say NO. The backend holds the domain and
+    // refuses this too, so nothing widens here; what this buys is WORDS. The
+    // backend's refusal is a character class, and a character class is the
+    // least readable way to tell someone they pasted their key.
+    if (keyName && !/^[A-Z_][A-Z0-9_]*$/.test(keyName)) {
+      return setFormError(
+        "That looks like a key, not a variable name. This field takes a name like OPENROUTER_API_KEY. Your key stays in your environment.",
+      );
+    }
+
+    setBusy(true);
+    try {
+      // The provider FIRST: a model row naming a provider table that does not
+      // exist is the state this panel exists to prevent.
+      const provider: ProviderSettingWire = {
+        provider_id: providerId,
+        setting: {
+          base_url: draft.base_url.trim(),
+          auth_mode: draft.auth_mode,
+          ...(keyName ? { key_env_var: keyName } : {}),
+          timeout_ms: Number(draft.timeout_ms),
+          connect_timeout_ms: Number(draft.connect_timeout_ms),
+        },
+        updated_at: 0,
+      };
+      await client.providerSettingsUpsert(provider);
+
+      const setting: AlgoModelSetting = {
+        model: draft.model.trim(),
+        embedding_dim: Number(draft.embedding_dim),
+        max_input_tokens: Number(draft.max_input_tokens),
+        tokenizer: draft.tokenizer.trim(),
+        fallback_policy: draft.fallback_policy,
+      };
+      await client.modelSettingsUpsert({
+        algo_id: ALGO_ID,
+        setting,
+        updated_at: 0,
+      });
+
+      setDraft(null);
+      setFormError(null);
+      await reload();
+    } catch (e) {
+      setFormError(e instanceof HyllaClientError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const model = declared?.model ?? null;
+  const provider = declared?.provider ?? null;
+  const complete = model !== null && provider !== null;
+
+  return (
+    <div className="flex flex-col gap-3" data-testid="embed-route-panel">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <Label>Embedding route</Label>
+          <span className="text-xs text-muted-foreground">
+            Ingest will not run until this is declared.
+          </span>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          data-testid="embed-route-edit"
+          onClick={() => {
+            setDraft(declared ? toDraft(declared) : { ...BLANK });
+            setFormError(null);
+          }}
+        >
+          {complete ? "Edit route" : "Declare route"}
+        </Button>
+      </div>
+
+      {loadError ? (
+        <Alert
+          variant="destructive"
+          data-tone="error"
+          data-testid="embed-route-load-error"
+        >
+          <AlertTitle>Could not read the embedding route</AlertTitle>
+          <AlertDescription>{loadError}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {declared === null && !loadError ? (
+        <p className="text-xs text-muted-foreground">Loading…</p>
+      ) : null}
+
+      {declared !== null && !complete ? (
+        <div
+          className="rounded-2xl border border-dashed border-border/60 bg-card/40 px-4 py-4"
+          data-testid="embed-route-empty"
+        >
+          <p className="text-sm">No embedding route declared.</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {model && !provider
+              ? `The model names “${providerIdOf(model.setting.model)}”, which has no endpoint yet.`
+              : "Declare an endpoint and a model to ingest anything."}
+          </p>
+        </div>
+      ) : null}
+
+      {complete ? (
+        <dl
+          className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 rounded-2xl border border-border/60 bg-card/40 px-4 py-3 text-xs"
+          data-testid="embed-route-summary"
+        >
+          <dt className="text-muted-foreground">Model</dt>
+          <dd className="truncate">{model.setting.model}</dd>
+          <dt className="text-muted-foreground">Endpoint</dt>
+          <dd className="truncate">{provider.setting.base_url}</dd>
+          <dt className="text-muted-foreground">Key from</dt>
+          <dd className="truncate">
+            {provider.setting.key_env_var ?? "no key — open endpoint"}
+          </dd>
+          <dt className="text-muted-foreground">Vector size</dt>
+          <dd>{model.setting.embedding_dim}</dd>
+        </dl>
+      ) : null}
+
+      {draft ? (
+        <form
+          data-testid="embed-route-form"
+          className="flex flex-col gap-4 rounded-2xl border border-border/60 bg-card/40 p-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+        >
+          {formError ? (
+            <Alert
+              variant="destructive"
+              data-tone="error"
+              data-testid="embed-route-error"
+            >
+              <AlertDescription>{formError}</AlertDescription>
+            </Alert>
+          ) : null}
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field
+              label="Model"
+              id="embed-field-model"
+              hint="Provider, then the model. Example: openrouter/openai/text-embedding-3-small"
+            >
+              <Input
+                id="embed-field-model"
+                aria-describedby="embed-field-model-hint"
+                value={draft.model}
+                placeholder="openrouter/openai/text-embedding-3-small"
+                onChange={(e) => set("model", e.target.value)}
+              />
+            </Field>
+            <Field
+              label="Endpoint"
+              id="embed-field-base_url"
+              hint="Any OpenAI-compatible URL. Example: https://openrouter.ai/api/v1"
+            >
+              <Input
+                id="embed-field-base_url"
+                aria-describedby="embed-field-base_url-hint"
+                value={draft.base_url}
+                placeholder="https://openrouter.ai/api/v1"
+                onChange={(e) => set("base_url", e.target.value)}
+              />
+            </Field>
+            <Field label="Sign in with" id="embed-field-auth_mode">
+              <Select
+                value={draft.auth_mode}
+                onValueChange={(v) => set("auth_mode", v)}
+              >
+                <SelectTrigger id="embed-field-auth_mode">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="api_key">An API key</SelectItem>
+                  <SelectItem value="none">Nothing — open endpoint</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+            {draft.auth_mode === "api_key" ? (
+              <Field
+                label="Key variable name"
+                id="embed-field-key_env_var"
+                hint="The NAME of an environment variable, never the key. Hylla reads its value when it runs. Example: OPENROUTER_API_KEY"
+              >
+                <Input
+                  id="embed-field-key_env_var"
+                  aria-describedby="embed-field-key_env_var-hint"
+                  value={draft.key_env_var}
+                  placeholder="OPENROUTER_API_KEY"
+                  onChange={(e) => set("key_env_var", e.target.value)}
+                />
+              </Field>
+            ) : null}
+            <Field
+              label="Vector size"
+              id="embed-field-embedding_dim"
+              hint="What your model returns. Example: 1536"
+            >
+              <Input
+                id="embed-field-embedding_dim"
+                aria-describedby="embed-field-embedding_dim-hint"
+                inputMode="numeric"
+                value={draft.embedding_dim}
+                placeholder="1536"
+                onChange={(e) => set("embedding_dim", e.target.value)}
+              />
+            </Field>
+          </div>
+
+          <details className="rounded-xl border border-border/50 px-3 py-2">
+            <summary className="cursor-pointer text-xs font-medium">
+              Limits and timeouts
+            </summary>
+            <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field
+                label="Token limit"
+                id="embed-field-max_input_tokens"
+                hint="Most tokens in one input. Example: 8191"
+              >
+                <Input
+                  id="embed-field-max_input_tokens"
+                  aria-describedby="embed-field-max_input_tokens-hint"
+                  inputMode="numeric"
+                  value={draft.max_input_tokens}
+                  placeholder="8191"
+                  onChange={(e) => set("max_input_tokens", e.target.value)}
+                />
+              </Field>
+              <Field
+                label="Tokenizer"
+                id="embed-field-tokenizer"
+                hint="Counts against that limit. Only cl100k_base works today."
+              >
+                <Input
+                  id="embed-field-tokenizer"
+                  aria-describedby="embed-field-tokenizer-hint"
+                  value={draft.tokenizer}
+                  placeholder="cl100k_base"
+                  onChange={(e) => set("tokenizer", e.target.value)}
+                />
+              </Field>
+              <Field
+                label="Over the limit"
+                id="embed-field-fallback_policy"
+                hint="Skipping is the only one that runs today."
+              >
+                <Select
+                  value={draft.fallback_policy || undefined}
+                  onValueChange={(v) => set("fallback_policy", v)}
+                >
+                  <SelectTrigger
+                    id="embed-field-fallback_policy"
+                    aria-describedby="embed-field-fallback_policy-hint"
+                  >
+                    <SelectValue placeholder="Choose" />
+                  </SelectTrigger>
+                  {/*
+                   * The other two policies are OFFERED AND DISABLED rather than
+                   * hidden: `split` and `resummarize` are real declarations the
+                   * config cascade accepts, so hiding them would misdescribe
+                   * the domain, while leaving them pickable hands a person a
+                   * route that fails the moment content ingest runs
+                   * (`validate_content_fallback`). Each says why it is off.
+                   */}
+                  <SelectContent>
+                    <SelectItem value="reject">Skip it and say so</SelectItem>
+                    <SelectItem value="split" disabled>
+                      Split it up — not built yet
+                    </SelectItem>
+                    <SelectItem value="resummarize" disabled>
+                      Summarise it — never for content
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field
+                label="Request timeout"
+                id="embed-field-timeout_ms"
+                hint="Milliseconds. Example: 30000"
+              >
+                <Input
+                  id="embed-field-timeout_ms"
+                  aria-describedby="embed-field-timeout_ms-hint"
+                  inputMode="numeric"
+                  value={draft.timeout_ms}
+                  placeholder="30000"
+                  onChange={(e) => set("timeout_ms", e.target.value)}
+                />
+              </Field>
+              <Field
+                label="Connect timeout"
+                id="embed-field-connect_timeout_ms"
+                hint="Milliseconds. Example: 5000"
+              >
+                <Input
+                  id="embed-field-connect_timeout_ms"
+                  aria-describedby="embed-field-connect_timeout_ms-hint"
+                  inputMode="numeric"
+                  value={draft.connect_timeout_ms}
+                  placeholder="5000"
+                  onChange={(e) => set("connect_timeout_ms", e.target.value)}
+                />
+              </Field>
+            </div>
+          </details>
+
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-testid="embed-route-cancel"
+              onClick={() => {
+                setDraft(null);
+                setFormError(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={busy}
+              data-testid="embed-route-save"
+            >
+              {busy ? "Saving…" : "Save route"}
+            </Button>
+          </div>
+        </form>
+      ) : null}
+    </div>
+  );
+}
+
+/** Labelled field; the hint is wired as the control's description. */
+function Field({
+  label,
+  id,
+  hint,
+  children,
+}: {
+  label: string;
+  id: string;
+  hint?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor={id} className="text-xs">
+        {label}
+      </Label>
+      {children}
+      {hint ? (
+        <p id={`${id}-hint`} className="text-[11px] text-muted-foreground">
+          {hint}
+        </p>
+      ) : null}
+    </div>
+  );
+}

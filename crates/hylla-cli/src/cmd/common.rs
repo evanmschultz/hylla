@@ -214,6 +214,38 @@ async fn settings_model_layer(db: &SettingsDb) -> anyhow::Result<Layer> {
     Ok(Layer::from_settings_rows(projected.into_iter()))
 }
 
+/// Projects every `providers.<provider_id>` row of an open `settings.db` onto
+/// the keypaths [`hylla_config::resolve_provider`] reads.
+///
+/// Separate from [`settings_model_layer`] only in which prefix it keeps: a model
+/// row names a provider, so without this layer a model declared through a
+/// settings surface resolves to a provider table that exists nowhere and the
+/// endpoint is reachable only by hand-editing a TOML file.
+///
+/// Fails LOUD per row, for the same reason the model layer does.
+async fn settings_provider_layer(db: &SettingsDb) -> anyhow::Result<Layer> {
+    let rows = db
+        .setting_list(None)
+        .await
+        .context("list settings.db rows for the provider config layer")?;
+    let mut projected = Vec::new();
+    for entry in rows.items {
+        let Some(provider_id) = hylla_settings::strip_provider_setting_prefix(&entry.key) else {
+            continue;
+        };
+        let setting: hylla_config::ProviderSetting = serde_json::from_value(entry.value)
+            .with_context(|| format!("deserialize settings.db provider row {}", entry.key))?;
+        let pairs = setting.to_layer_pairs(provider_id).with_context(|| {
+            format!(
+                "project settings.db provider row {} onto its config keypaths",
+                entry.key
+            )
+        })?;
+        projected.push((entry.key, pairs));
+    }
+    Ok(Layer::from_settings_rows(projected.into_iter()))
+}
+
 /// [`build_cascade`] plus a `settings.db` model layer:
 /// shipped defaults < settings.db `models.*` rows < `--config` TOML < environment.
 ///
@@ -255,16 +287,20 @@ async fn compose_with_settings(
     let dirs = resolve_data_dirs(&bootstrap, None).context("resolve hylla data directories")?;
     let path = &dirs.settings_db.path;
 
-    let settings_layer = if path.is_file() {
+    let (settings_layer, provider_layer) = if path.is_file() {
         let db = open_settings_at(&bootstrap, path).await?;
-        settings_model_layer(&db).await?
+        (
+            settings_model_layer(&db).await?,
+            settings_provider_layer(&db).await?,
+        )
     } else {
-        Layer::default()
+        (Layer::default(), Layer::default())
     };
 
     let mut cascade = Cascade::new();
     push_shipped_defaults(&mut cascade)?;
     cascade.push(settings_layer);
+    cascade.push(provider_layer);
     push_operator_overrides(&mut cascade, config_path, env)?;
     Ok(cascade)
 }
@@ -1043,6 +1079,69 @@ mod tests {
             .expect("declared");
         assert_eq!(dim.value, NonZeroU32::new(32).unwrap());
         assert_eq!(dim.provenance, Provenance::File(config));
+    }
+
+    /// THE OTHER HALF OF THE ACCEPTANCE: a PROVIDER row written through the
+    /// settings write path is reachable by `resolve_provider` at startup, with
+    /// no `[providers.*]` table in any TOML file and no provider env var set.
+    ///
+    /// Without [`settings_provider_layer`] and its `cascade.push`, a model row
+    /// declared in the app names a provider table that exists nowhere — which
+    /// is the whole failure this wiring removes, and it is invisible to every
+    /// model-layer test above.
+    #[tokio::test]
+    async fn a_settings_db_provider_row_resolves_through_the_startup_cascade() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let db_path = dir.path().join("nested").join("db.sqlite3");
+        let config = write_pinned_config(dir.path(), &db_path, "");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(root.join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open(&path)
+            .await
+            .expect("open real settings.db");
+        db.setting_set(
+            &hylla_settings::provider_setting_key("openrouter"),
+            &serde_json::json!({
+                "base_url": "https://openrouter.ai/api/v1",
+                "auth_mode": "api_key",
+                "key_env_var": "OPENROUTER_API_KEY",
+                "timeout_ms": 30_000,
+                "connect_timeout_ms": 5_000,
+            }),
+        )
+        .await
+        .expect("write the provider declaration");
+
+        let cascade = compose_with_settings(Some(&config), Layer::default())
+            .await
+            .expect("the cascade composes over the provider row");
+        let provider = hylla_config::resolve_provider(
+            &cascade,
+            &hylla_config::ProviderRef::parse("openrouter").unwrap(),
+        )
+        .expect("the stored row resolves as a provider table");
+
+        assert_eq!(
+            provider.base_url.value.as_str(),
+            "https://openrouter.ai/api/v1"
+        );
+        assert_eq!(
+            provider.base_url.provenance,
+            Provenance::Settings("providers.openrouter".to_owned()),
+            "the endpoint came from the settings.db row, not a file or env layer"
+        );
+        assert_eq!(
+            provider
+                .key_env_var
+                .expect("a NAME is declared")
+                .value
+                .as_str(),
+            "OPENROUTER_API_KEY"
+        );
+        assert_eq!(provider.timeout_ms.value.get(), 30_000);
+        assert_eq!(provider.connect_timeout_ms.value.get(), 5_000);
     }
 
     /// A stored row that cannot be read back FAILS LOUD naming the row —
