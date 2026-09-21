@@ -1,12 +1,18 @@
-import type {
-  HyllaClient,
-  Page,
-  Scope,
-  SearchHit,
-  SearchQuery,
+import {
+  type HyllaClient,
+  HyllaClientError,
+  type Page,
+  type Scope,
+  type SearchHit,
+  type SearchQuery,
 } from "@/lib/hylla";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { IDLE_SEARCH_STATE, SearchRunner, type SearchState } from "./useSearch";
+import {
+  explainSearchFailure,
+  IDLE_SEARCH_STATE,
+  SearchRunner,
+  type SearchState,
+} from "./useSearch";
 
 /**
  * Locks the framework-free {@link SearchRunner} core (node env; no DOM) — the
@@ -171,7 +177,63 @@ describe("SearchRunner error surfacing", () => {
     await Promise.resolve();
     await flush();
     expect(last.status).toBe("error");
-    expect(last.error).toBe("backend exploded");
+    expect(last.error?.title).toBe("Search failed");
+    expect(last.error?.detail).toBe("backend exploded");
+  });
+});
+
+/**
+ * Locks the user-facing copy: a reader must be told what happened and what to
+ * do, and must never be shown transport jargon FIRST. The measured symptom the
+ * old copy produced — `invoke hylla_search failed` as the whole message — is
+ * asserted absent from every acted-on line.
+ */
+describe("explainSearchFailure copy (RULE ZERO)", () => {
+  it("a Tauri invoke rejection names an action, not the command", () => {
+    const f = explainSearchFailure(
+      new HyllaClientError("tauri", "invoke hylla_search failed"),
+    );
+    expect(f.title).toBe("Search did not run");
+    expect(f.what).not.toContain("invoke");
+    expect(f.next).toMatch(/Restart Hylla/);
+    // Jargon survives, but only behind the disclosure.
+    expect(f.detail).toBe("invoke hylla_search failed");
+  });
+
+  it("an unreachable backend says so and tells the reader to check it", () => {
+    const f = explainSearchFailure(
+      new HyllaClientError(
+        "network",
+        "request to /search timed out after 10000ms",
+      ),
+    );
+    expect(f.title).toBe("Can't reach Hylla");
+    expect(f.what).not.toMatch(/\/search/);
+    expect(f.next).toMatch(/running/);
+  });
+
+  it("an http refusal carries the status in the acted-on line", () => {
+    const f = explainSearchFailure(
+      new HyllaClientError("http", "500 /search: boom", { status: 500 }),
+    );
+    expect(f.title).toBe("Search was refused");
+    expect(f.what).toContain("500");
+  });
+
+  it("a malformed body is named a bug, not a user mistake", () => {
+    const f = explainSearchFailure(
+      new HyllaClientError("decode", "malformed JSON from /search"),
+    );
+    expect(f.title).toBe("Unreadable answer");
+    expect(f.next).toMatch(/bug/i);
+  });
+
+  it("a non-client throw still yields all four fields", () => {
+    const f = explainSearchFailure("kaboom");
+    expect(f.title).toBe("Search failed");
+    expect(f.what.length).toBeGreaterThan(0);
+    expect(f.next.length).toBeGreaterThan(0);
+    expect(f.detail).toBe("kaboom");
   });
 });
 
