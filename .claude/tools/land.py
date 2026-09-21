@@ -22,6 +22,7 @@ Never passes --no-verify: the hooks are the point.
 """
 
 import argparse
+import re
 import shutil
 import subprocess
 import sys
@@ -63,6 +64,37 @@ def subject_problem(subject: str) -> str | None:
     return None
 
 
+# Anchored to a COMMENT, so this file naming the markers does not trip its own
+# guard and no path needs carving out of the scan — a carve-out could only make
+# the guard refuse less.
+SCRATCH_MARKER = re.compile(
+    r"^\s*(?://|#|/\*|\*)\s*.{0,24}?"
+    r"(TEMPORARY REVIEW PROBE|delete after reading|MUTANT-\d)",
+    re.MULTILINE,
+)
+
+
+def self_declared_scratch(lane: Path, paths: set[str]) -> set[str]:
+    """Paths whose own comments say they are not meant to be kept.
+
+    A reviewer's throwaway probe reached main through `git add -A` and turned
+    the ingest suite red; a falsifier mutation reached it the same way and
+    shipped a silent clamp against NO-SILENT-CAPS. Both announce themselves in
+    a comment, so the commit is the place to read them.
+    """
+    found = set()
+    for rel in paths:
+        target = lane / rel
+        if not target.is_file():
+            continue
+        try:
+            if SCRATCH_MARKER.search(target.read_text(errors="replace")):
+                found.add(rel)
+        except OSError:
+            continue
+    return found
+
+
 def readiness(lane_name: str) -> tuple[list[str], set[str]]:
     lane = LANES / f"cas-wt-{lane_name}"
     problems: list[str] = []
@@ -76,6 +108,12 @@ def readiness(lane_name: str) -> tuple[list[str], set[str]]:
     fmt = run(["cargo", "fmt", "--all", "--", "--check"], lane)
     if fmt.returncode != 0:
         problems.append("lane is rustfmt-dirty; the commit hook will deny it")
+
+    if scratch := self_declared_scratch(lane, lane_paths):
+        problems.append(
+            "lane holds files that declare themselves temporary; `git add -A` "
+            "cannot tell them from work: " + ", ".join(sorted(scratch))
+        )
 
     overlap = changed_paths(REPO) & lane_paths
     if overlap:

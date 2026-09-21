@@ -86,6 +86,34 @@ ALLOWED = [
 ]
 
 
+def scratch_guard_failures() -> list[str]:
+    """The two shapes that actually reached main, plus what must stay allowed."""
+    bad = []
+    caught = {
+        "probe.rs": "//! TEMPORARY REVIEW PROBE — delete after reading.\nfn x() {}\n",
+        "clamp.rs": "fn f() {\n    // MUTANT-5: quietly fit it to the cap\n    g()\n}\n",
+        "note.py": "# delete after reading\nprint(1)\n",
+    }
+    allowed = {
+        # A marker inside a STRING is data, not a comment — this tool's own
+        # source is the case that proves the anchor discriminates.
+        "tool.py": 'MARKERS = ("MUTANT-1", "delete after reading")\n',
+        "real.rs": "/// A mutant-resistant guard on the declared cap.\nfn f() {}\n",
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name, body in {**caught, **allowed}.items():
+            (root / name).write_text(body)
+        got = land.self_declared_scratch(root, set(caught) | set(allowed))
+    for name in caught:
+        if name not in got:
+            bad.append(f"scratch guard MISSED {name}")
+    for name in allowed:
+        if name in got:
+            bad.append(f"scratch guard falsely flagged {name}")
+    return bad
+
+
 def main() -> int:
     failures = []
     for subject, expect in REFUSED:
@@ -107,6 +135,7 @@ def main() -> int:
         failures.append("land.py passes --no-verify as an argument")
 
     failures.extend(reap_guard_failures())
+    failures.extend(scratch_guard_failures())
 
     for line in failures:
         print(line)
