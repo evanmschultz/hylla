@@ -290,17 +290,19 @@ mod tests {
             .expect("config.yml seed present");
         assert_eq!(
             cfg.contents,
-            "tools:\n  approval:\n    bash: deny\n    edit: deny\n    write: deny\n    \
-             ast_edit: deny\n    memory_edit: deny\n    eval: deny\n    browser: deny\n    \
-             task: deny\n    generate_image: deny\n    github: deny\n    debug: deny\n    \
-             checkpoint: deny\n"
+            "tools:\n  approval:\n    \"bash\": deny\n    \"edit\": deny\n    \"write\": deny\n    \
+             \"ast_edit\": deny\n    \"memory_edit\": deny\n    \"eval\": deny\n    \
+             \"browser\": deny\n    \"task\": deny\n    \"generate_image\": deny\n    \
+             \"github\": deny\n    \"debug\": deny\n    \"checkpoint\": deny\n"
         );
         // Read tier + MCP are DELIBERATELY untouched (gated MCP is the point).
+        // QUOTED, matching what the renderer emits: an unquoted needle here can
+        // never match, so it would pass while denying the whole read tier.
         for keep in [
-            "read: deny",
-            "grep: deny",
-            "glob: deny",
-            "lsp: deny",
+            "\"read\": deny",
+            "\"grep\": deny",
+            "\"glob\": deny",
+            "\"lsp\": deny",
             "mcp__",
         ] {
             assert!(
