@@ -1,3 +1,4 @@
+import { HomePane } from "@/features/home/HomePane";
 import { cn } from "@/lib/utils";
 import { AiDiffStack, EditorStack, GitDiffStack } from "@/modules/editor";
 import { GitHistoryStack } from "@/modules/git-history";
@@ -36,6 +37,8 @@ type Props = {
   onOpenCommitFile: GitHistoryStackProps["onOpenCommitFile"];
   onGitHistorySearchHandle: GitHistoryStackProps["onSearchHandle"];
   onSetMarkdownView: EditorStackProps["onSetMarkdownView"];
+  onOpenGraph: () => void;
+  onOpenTerminal: () => void;
 };
 
 /**
@@ -62,10 +65,13 @@ export function WorkspaceSurface({
   onOpenCommitFile,
   onGitHistorySearchHandle,
   onSetMarkdownView,
+  onOpenGraph,
+  onOpenTerminal,
 }: Props) {
   const compact = useCompactLayout();
   const kind = activeTab?.kind;
   const isTerminalTab = kind === "terminal";
+  const isHomeTab = kind === "home";
   const isEditorTab = kind === "editor";
   const isPreviewTab = kind === "preview";
   const isMarkdownTab = kind === "markdown";
@@ -173,6 +179,17 @@ export function WorkspaceSurface({
           onSearchHandle={onGitHistorySearchHandle}
         />
       </div>
+      {tabs.some((t) => t.kind === "home") ? (
+        <div
+          className={cn(
+            "absolute inset-0",
+            !isHomeTab && "invisible pointer-events-none",
+          )}
+          aria-hidden={!isHomeTab}
+        >
+          <HomePane onOpenGraph={onOpenGraph} onOpenTerminal={onOpenTerminal} />
+        </div>
+      ) : null}
       {FEATURE_KINDS.map((feature) => {
         // Mounted only while its tab exists, so a closed tab stops its polling.
         if (!tabs.some((t) => t.kind === feature)) return null;

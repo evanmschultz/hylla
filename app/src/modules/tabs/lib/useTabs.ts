@@ -1,4 +1,5 @@
 import { isMarkdownPath } from "@/lib/utils";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   findLeafCwd,
   hasLeaf,
@@ -38,6 +39,17 @@ export type TerminalTab = TabBase & {
   customTitle?: string;
   /** A desktop session this tab mirrors; the desktop owns its shell and size. */
   remote?: RemoteTarget;
+};
+
+/**
+ * The first screen. Not a {@link FeatureKind}: those open as their own desktop
+ * window via `${kind}.html`, and a welcome surface belongs in the workspace the
+ * person is already looking at.
+ */
+export type HomeTab = TabBase & {
+  id: number;
+  kind: "home";
+  title: string;
 };
 
 /** In-app graph and kanban: the phone cannot show a second window. */
@@ -132,7 +144,8 @@ export type Tab =
   | GitDiffTab
   | GitHistoryTab
   | GitCommitFileDiffTab
-  | FeatureTab;
+  | FeatureTab
+  | HomeTab;
 
 const FEATURE_TITLE: Record<FeatureKind, string> = {
   graph: "Graph",
@@ -263,26 +276,40 @@ export function planSpaceRemoval(
 }
 
 export function useTabs(initial?: Partial<TerminalTab>) {
+  // Desktop only, keyed to the BUILD: the phone opens straight into its shell,
+  // and a width test would let this reach the mobile surface.
+  const startsHome = !isPhoneBuild();
+  // Home first so a fresh desktop profile lands on a surface that says what this
+  // is and offers the next action; `useSpacesBoot` replaces the whole list once a
+  // saved workspace exists, so a returning user is never sent back here.
   const [tabs, setTabs] = useState<Tab[]>(() => {
-    const tabId = 1;
-    const leafId = 2;
+    const tabId = startsHome ? 2 : 1;
+    const leafId = tabId + 1;
+    const terminal: TerminalTab = {
+      id: tabId,
+      kind: "terminal",
+      spaceId: DEFAULT_SPACE_ID,
+      cold: true,
+      title: initial?.title ?? "shell",
+      cwd: initial?.cwd,
+      paneTree: { kind: "leaf", id: leafId, cwd: initial?.cwd },
+      activeLeafId: leafId,
+    };
+    if (!startsHome) return [terminal];
     return [
       {
-        id: tabId,
-        kind: "terminal",
+        id: 1,
+        kind: "home",
         spaceId: DEFAULT_SPACE_ID,
-        cold: true,
-        title: initial?.title ?? "shell",
-        cwd: initial?.cwd,
-        paneTree: { kind: "leaf", id: leafId, cwd: initial?.cwd },
-        activeLeafId: leafId,
+        title: "Welcome",
       },
+      terminal,
     ];
   });
   const [activeId, setActiveId] = useState(1);
   // Gates warming until boot resolves the restore, so no shell spawns before it.
   const [booted, setBooted] = useState(false);
-  const nextIdRef = useRef(3);
+  const nextIdRef = useRef(startsHome ? 4 : 3);
   const activeSpaceIdRef = useRef(DEFAULT_SPACE_ID);
   const tabsRef = useRef(tabs);
   const activeIdRef = useRef(activeId);

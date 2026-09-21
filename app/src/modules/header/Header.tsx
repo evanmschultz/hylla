@@ -6,6 +6,7 @@ import type { Tab } from "@/modules/tabs";
 import { TabBar } from "@/modules/tabs";
 import {
   CommandIcon,
+  HierarchyCircle01Icon,
   Settings01Icon,
   SidebarLeftIcon,
 } from "@hugeicons/core-free-icons";
@@ -44,6 +45,9 @@ type Props = {
   onOverrideLanguage?: (id: number, lang: string | null) => void;
   onToggleSidebar: () => void;
   onOpenCommandPalette: () => void;
+  /** The graph's one always-visible route: the sidebar rail disappears with a
+   * collapsed sidebar, and a palette entry is not an affordance anyone can see. */
+  onOpenGraph: () => void;
   onActivateAgent: (tabId: number, leafId: number) => void;
   onActivateLocalAgent: () => void;
   onOpenSettings: () => void;
@@ -73,6 +77,7 @@ export function Header({
   onOverrideLanguage,
   onToggleSidebar,
   onOpenCommandPalette,
+  onOpenGraph,
   onActivateAgent,
   onActivateLocalAgent,
   onOpenSettings,
@@ -138,6 +143,22 @@ export function Header({
           className="shrink-0 gap-1.5 rounded-md px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           <HugeiconsIcon icon={CommandIcon} size={14} strokeWidth={1.75} />
+        </Button>
+
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          onClick={onOpenGraph}
+          title="Graph"
+          aria-label="Graph"
+          data-testid="open-graph"
+          className="shrink-0 gap-1.5 rounded-md px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          <HugeiconsIcon
+            icon={HierarchyCircle01Icon}
+            size={14}
+            strokeWidth={1.75}
+          />
         </Button>
 
         {!IS_MAC && (
