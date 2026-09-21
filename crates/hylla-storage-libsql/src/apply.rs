@@ -427,9 +427,16 @@ impl LibsqlStorage {
         if let CasIntent::ConceptMutation {
             anchors,
             retirements,
+            mint,
         } = &expect.intent
         {
-            validate_concept_mutation_batch(&cs, &expect.node_id, anchors, retirements)?;
+            validate_concept_mutation_batch(
+                &cs,
+                &expect.node_id,
+                anchors,
+                retirements,
+                mint.as_deref(),
+            )?;
         }
 
         if let CasIntent::EnrichmentSubmit {
@@ -573,6 +580,37 @@ impl LibsqlStorage {
             expect,
         )
         .await?;
+
+        // The corpus leg of the concept substrate. It rides THIS transaction, so
+        // a membership write that fails after it cannot leave the sense behind:
+        // the whole multi-scope lowering lands or none of it does.
+        if let CasIntent::ConceptMutation {
+            mint: Some(mint), ..
+        } = &expect.intent
+        {
+            let mut corpus_cs = ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![mint.node.clone()],
+                edges: Vec::new(),
+            };
+            // A blank heal writes over a row that may already carry enrichment
+            // and veracity the caller never read.
+            graft_open_carryforward(&tx, "corpus", "", "", &mut corpus_cs.nodes, expect).await?;
+            let mint_outcome = write_batch(
+                &tx,
+                &corpus_cs,
+                "corpus",
+                "",
+                "",
+                Some(mint.node.version.version_start),
+                true,
+            )
+            .await?;
+            if !mint_outcome.committed_node_closes.is_empty() {
+                crate::vector::sweep_orphan_embedding_windows(&tx, "corpus", "", "").await?;
+            }
+        }
 
         let write_outcome = write_batch(
             &tx,
@@ -1319,6 +1357,104 @@ fn validate_enrichment_submit_batch(
     Ok(())
 }
 
+/// Validates the corpus-scope sense an artifact-scoped membership batch mints
+/// in its own transaction. The mint rides the INTENT rather than the batch
+/// because a [`ChangeSet`] is single-scope, so this guard is what keeps the
+/// second scope as narrow as the first: one open, committed, trim-nonblank
+/// `concept.Concept` row, at the gated identity, carrying nothing else.
+fn validate_concept_mint(
+    cs: &ChangeSet,
+    gated_id: &NodeId,
+    anchors: &BTreeMap<NodeId, hylla_storage::traits::ConceptMutationAnchor>,
+    retirements: &BTreeSet<NodeId>,
+    mint: &hylla_storage::traits::ConceptMint,
+) -> Result<(), LibsqlError> {
+    let malformed = |id: NodeId, detail: &str| LibsqlError::CasDrift {
+        id,
+        cause: CasDriftCause::MalformedIntent,
+        detail: detail.to_string(),
+    };
+    let node = &mint.node;
+    if !matches!(cs.scope, Scope::Artifact(_)) {
+        return Err(malformed(
+            gated_id.clone(),
+            "only an artifact-scoped ConceptMutation may carry a corpus mint",
+        ));
+    }
+    if node.core.scope != Scope::Corpus {
+        return Err(malformed(
+            node.core.id.clone(),
+            "ConceptMutation mint must be corpus-scoped",
+        ));
+    }
+    if node.core.id != *gated_id {
+        return Err(malformed(
+            node.core.id.clone(),
+            "ConceptMutation mint must be the gated node_id",
+        ));
+    }
+    if !anchors.contains_key(&node.core.id) {
+        return Err(malformed(
+            node.core.id.clone(),
+            "ConceptMutation mint is not an anchored exact concept",
+        ));
+    }
+    if retirements.contains(&node.core.id) {
+        return Err(malformed(
+            node.core.id.clone(),
+            "ConceptMutation cannot mint and retire one exact concept",
+        ));
+    }
+    if node.core.kind.as_str() != "concept.Concept" {
+        return Err(malformed(
+            node.core.id.clone(),
+            "ConceptMutation mint must carry concept.Concept",
+        ));
+    }
+    if node.version.version_end.is_some() {
+        return Err(malformed(
+            node.core.id.clone(),
+            "ConceptMutation mint payload must be open",
+        ));
+    }
+    if is_gdd_working_band(node.version.version_start) {
+        return Err(malformed(
+            node.core.id.clone(),
+            "ConceptMutation mint payload must use a committed version_start",
+        ));
+    }
+    if node
+        .core
+        .content
+        .as_deref()
+        .is_none_or(|content| content.trim().is_empty())
+    {
+        return Err(malformed(
+            node.core.id.clone(),
+            "ConceptMutation mint content must be non-blank",
+        ));
+    }
+    let anchor = anchors
+        .get(&node.core.id)
+        .expect("mint anchor presence was checked");
+    if anchor.expected_version_start != node.version.version_start {
+        return Err(malformed(
+            node.core.id.clone(),
+            "ConceptMutation mint anchor lineage must equal the minted version_start",
+        ));
+    }
+    // Under `Missing` the in-transaction gate proves physical absence, so no
+    // live alias can exist; a non-empty inventory would be an assertion the
+    // skipped liveness check is the only thing that could have refuted.
+    if mint.expected == InitializeContentExpected::Missing && !anchor.expected_aliases.is_empty() {
+        return Err(malformed(
+            node.core.id.clone(),
+            "a Missing ConceptMutation mint cannot anchor live aliases",
+        ));
+    }
+    Ok(())
+}
+
 /// Validates the closed concept-mutation batch vocabulary before opening a
 /// transaction. The in-transaction state predicates live in [`cas_gate`]; this
 /// guard prevents an otherwise-valid anchor from authorizing unrelated graph
@@ -1328,6 +1464,7 @@ fn validate_concept_mutation_batch(
     gated_id: &NodeId,
     anchors: &BTreeMap<NodeId, hylla_storage::traits::ConceptMutationAnchor>,
     retirements: &BTreeSet<NodeId>,
+    mint: Option<&hylla_storage::traits::ConceptMint>,
 ) -> Result<(), LibsqlError> {
     let malformed = |id: NodeId, detail: &str| LibsqlError::CasDrift {
         id,
@@ -1380,6 +1517,9 @@ fn validate_concept_mutation_batch(
             gated_id.clone(),
             "ConceptMutation batch is empty",
         ));
+    }
+    if let Some(mint) = mint {
+        validate_concept_mint(cs, gated_id, anchors, retirements, mint)?;
     }
 
     match &cs.scope {
@@ -2397,7 +2537,7 @@ async fn graft_open_carryforward(
 }
 
 /// Drifts when ANY edge row — open or closed, of any identity — is sourced at
-/// `expect.node_id` in this scope.
+/// `node_id` in this scope.
 ///
 /// # Errors
 /// [`LibsqlError::CasDrift`] naming the first such row's identity;
@@ -2407,7 +2547,7 @@ async fn reject_existing_edges_from(
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
-    expect: &CasExpectation,
+    node_id: &NodeId,
 ) -> Result<(), LibsqlError> {
     let mut rows = tx
         .query(
@@ -2416,7 +2556,7 @@ async fn reject_existing_edges_from(
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND from_id = ?4
              ORDER BY version_start
              LIMIT 1",
-            (scope_kind, artifact_id, branch, expect.node_id.as_str()),
+            (scope_kind, artifact_id, branch, node_id.as_str()),
         )
         .await?;
     let Some(row) = rows.next().await? else {
@@ -2428,11 +2568,11 @@ async fn reject_existing_edges_from(
     let version_start: i64 = row.get(3)?;
     let version_end: Option<i64> = row.get(4)?;
     Err(LibsqlError::CasDrift {
-        id: expect.node_id.clone(),
+        id: node_id.clone(),
         cause: CasDriftCause::AnchorDrift,
         detail: format!(
             "InitializeContent expected no edge sourced at the created node but found {} -> {to_id} family={edge_family} relation={} window=[{version_start}, {})",
-            expect.node_id.as_str(),
+            node_id.as_str(),
             if relation_kind.is_empty() {
                 "<none>"
             } else {
@@ -2441,6 +2581,112 @@ async fn reject_existing_edges_from(
             version_end.map_or_else(|| "open".to_string(), |end| end.to_string()),
         ),
     })
+}
+
+/// The create-or-heal state gate, taken by identity + scope columns rather than
+/// by the [`CasExpectation`], so the concept substrate can run it against the
+/// CORPUS row it mints inside an ARTIFACT-scoped membership transaction.
+///
+/// # Errors
+/// [`LibsqlError::CasDrift`] when the observed state is not the expected one;
+/// [`LibsqlError::Backend`]/[`LibsqlError::Json`] on a libsql or decode failure.
+#[allow(clippy::too_many_arguments)]
+async fn gate_initialize_content(
+    tx: &Transaction,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    node_id: &NodeId,
+    expected: InitializeContentExpected,
+    expected_version_start: Snapshot,
+    batch_edges: &[Edge],
+) -> Result<(), LibsqlError> {
+    let mut rows = tx
+        .query(
+            // `content` casts to BLOB so the blankness gate below sees the
+            // whole stored value: content may legally begin with U+0000,
+            // where the text path stops (`crate::text`), and a populated
+            // row would then read blank and be healed over.
+            "SELECT version_start, version_end, CAST(content AS BLOB) AS content
+             FROM nodes
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+             ORDER BY version_start",
+            (scope_kind, artifact_id, branch, node_id.as_str()),
+        )
+        .await?;
+    let mut physical_rows = 0_u64;
+    let mut open_row: Option<(i64, Option<String>)> = None;
+    while let Some(row) = rows.next().await? {
+        physical_rows += 1;
+        let version_end: Option<i64> = row.get(1)?;
+        if version_end.is_none() {
+            if open_row.is_some() {
+                return Err(LibsqlError::CasDrift {
+                    id: node_id.clone(),
+                    cause: CasDriftCause::CorruptHistory,
+                    detail: "multiple open rows for identity (corrupt version lineage)".to_string(),
+                });
+            }
+            open_row = Some((row.get(0)?, crate::text::blob_text(&row, 2, "content")?));
+        }
+    }
+
+    if expected == InitializeContentExpected::Missing {
+        if physical_rows != 0 {
+            return Err(LibsqlError::CasDrift {
+                id: node_id.clone(),
+                cause: CasDriftCause::AnchorDrift,
+                detail: format!(
+                    "InitializeContent expected physical absence but found {physical_rows} physical row(s), including closed history"
+                ),
+            });
+        }
+        // Edges upsert on their identity key, so a row a rival already
+        // sourced at this not-yet-existing id would be rewritten in
+        // place. Absence of the node proves nothing about its edges.
+        if !batch_edges.is_empty() {
+            reject_existing_edges_from(tx, scope_kind, artifact_id, branch, node_id).await?;
+        }
+        return Ok(());
+    }
+
+    let Some((version_start, content)) = open_row else {
+        return Err(LibsqlError::CasDrift {
+            id: node_id.clone(),
+            cause: CasDriftCause::TargetAbsent,
+            detail: "InitializeContent expected a blank open row but found only closed history or physical absence"
+                .to_string(),
+        });
+    };
+    reject_working_clobber(
+        node_id.as_str(),
+        version_start,
+        WindowBound::Start,
+        "concept content submit",
+        ClobberRemedy::ConceptSubmit,
+    )?;
+    if version_start != expected_version_start.value() {
+        return Err(LibsqlError::CasDrift {
+            id: node_id.clone(),
+            cause: CasDriftCause::AnchorDrift,
+            detail: format!(
+                "blank open row version_start expected {} but is {} (lineage drift / ABA)",
+                expected_version_start.value(),
+                version_start
+            ),
+        });
+    }
+    if content
+        .as_deref()
+        .is_some_and(|content| !content.trim().is_empty())
+    {
+        return Err(LibsqlError::CasDrift {
+            id: node_id.clone(),
+            cause: CasDriftCause::AnchorDrift,
+            detail: "open row already has non-blank content".to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// The compare-and-set predicate (SPEC §6.7.6.2), run inside the same
@@ -2496,93 +2742,17 @@ async fn cas_gate(
 ) -> Result<(), LibsqlError> {
     match &expect.intent {
         CasIntent::InitializeContent { expected } => {
-            let mut rows = tx
-                .query(
-                    // `content` casts to BLOB so the blankness gate below sees the
-                    // whole stored value: content may legally begin with U+0000,
-                    // where the text path stops (`crate::text`), and a populated
-                    // row would then read blank and be healed over.
-                    "SELECT version_start, version_end, CAST(content AS BLOB) AS content
-                     FROM nodes
-                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                     ORDER BY version_start",
-                    (scope_kind, artifact_id, branch, expect.node_id.as_str()),
-                )
-                .await?;
-            let mut physical_rows = 0_u64;
-            let mut open_row: Option<(i64, Option<String>)> = None;
-            while let Some(row) = rows.next().await? {
-                physical_rows += 1;
-                let version_end: Option<i64> = row.get(1)?;
-                if version_end.is_none() {
-                    if open_row.is_some() {
-                        return Err(LibsqlError::CasDrift {
-                            id: expect.node_id.clone(),
-                            cause: CasDriftCause::CorruptHistory,
-                            detail: "multiple open rows for identity (corrupt version lineage)"
-                                .to_string(),
-                        });
-                    }
-                    open_row = Some((row.get(0)?, crate::text::blob_text(&row, 2, "content")?));
-                }
-            }
-
-            if *expected == InitializeContentExpected::Missing {
-                if physical_rows != 0 {
-                    return Err(LibsqlError::CasDrift {
-                        id: expect.node_id.clone(),
-                        cause: CasDriftCause::AnchorDrift,
-                        detail: format!(
-                            "InitializeContent expected physical absence but found {physical_rows} physical row(s), including closed history"
-                        ),
-                    });
-                }
-                // Edges upsert on their identity key, so a row a rival already
-                // sourced at this not-yet-existing id would be rewritten in
-                // place. Absence of the node proves nothing about its edges.
-                if !batch_edges.is_empty() {
-                    reject_existing_edges_from(tx, scope_kind, artifact_id, branch, expect).await?;
-                }
-                return Ok(());
-            }
-
-            let Some((version_start, content)) = open_row else {
-                return Err(LibsqlError::CasDrift {
-                    id: expect.node_id.clone(),
-                    cause: CasDriftCause::TargetAbsent,
-                    detail: "InitializeContent expected a blank open row but found only closed history or physical absence"
-                        .to_string(),
-                });
-            };
-            reject_working_clobber(
-                expect.node_id.as_str(),
-                version_start,
-                WindowBound::Start,
-                "concept content submit",
-                ClobberRemedy::ConceptSubmit,
-            )?;
-            if version_start != expect.expected_version_start.value() {
-                return Err(LibsqlError::CasDrift {
-                    id: expect.node_id.clone(),
-                    cause: CasDriftCause::AnchorDrift,
-                    detail: format!(
-                        "blank open row version_start expected {} but is {} (lineage drift / ABA)",
-                        expect.expected_version_start.value(),
-                        version_start
-                    ),
-                });
-            }
-            if content
-                .as_deref()
-                .is_some_and(|content| !content.trim().is_empty())
-            {
-                return Err(LibsqlError::CasDrift {
-                    id: expect.node_id.clone(),
-                    cause: CasDriftCause::AnchorDrift,
-                    detail: "open row already has non-blank content".to_string(),
-                });
-            }
-            Ok(())
+            gate_initialize_content(
+                tx,
+                scope_kind,
+                artifact_id,
+                branch,
+                &expect.node_id,
+                *expected,
+                expect.expected_version_start,
+                batch_edges,
+            )
+            .await
         }
         CasIntent::Structural {
             expected_region_hash,
@@ -2727,8 +2897,34 @@ async fn cas_gate(
         CasIntent::ConceptMutation {
             anchors,
             retirements,
+            mint,
         } => {
+            // A mint under `Missing` has no live corpus row to anchor — this
+            // transaction is what creates it — so the create-or-heal gate stands
+            // in for the liveness check on exactly that id.
+            let minted_missing = mint.as_deref().and_then(|mint| {
+                (mint.expected == InitializeContentExpected::Missing).then_some(&mint.node.core.id)
+            });
+            if let Some(mint) = mint.as_deref() {
+                let anchor = anchors
+                    .get(&mint.node.core.id)
+                    .expect("mint id was validated as an anchor key");
+                gate_initialize_content(
+                    tx,
+                    "corpus",
+                    "",
+                    "",
+                    &mint.node.core.id,
+                    mint.expected,
+                    anchor.expected_version_start,
+                    &[],
+                )
+                .await?;
+            }
             for (id, anchor) in anchors {
+                if minted_missing == Some(id) {
+                    continue;
+                }
                 let row = open_cas_row(tx, "corpus", "", "", id).await?;
                 if row.kind != "concept.Concept" {
                     return Err(LibsqlError::CasDrift {
@@ -4994,6 +5190,7 @@ mod tests {
             intent: CasIntent::ConceptMutation {
                 anchors,
                 retirements: retire.then(|| id.clone()).into_iter().collect(),
+                mint: None,
             },
         }
     }
@@ -5080,6 +5277,7 @@ mod tests {
             intent: CasIntent::ConceptMutation {
                 anchors,
                 retirements,
+                mint: None,
             },
         }
     }

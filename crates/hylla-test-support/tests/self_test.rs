@@ -51,7 +51,7 @@ struct StoredEdge {
 /// Everything the in-memory backend owns, behind one lock. Every trait
 /// method below locks, does purely synchronous work, and drops the guard
 /// before returning — there is no `.await` inside a held lock.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Inner {
     artifacts: HashMap<ArtifactRef, ArtifactMeta>,
     rows: Vec<StoredRow>,
@@ -184,6 +184,7 @@ fn validate_concept_mutation_batch(
     gated_id: &NodeId,
     anchors: &BTreeMap<NodeId, hylla_storage::traits::ConceptMutationAnchor>,
     retirements: &BTreeSet<NodeId>,
+    mint: Option<&hylla_storage::traits::ConceptMint>,
 ) -> Result<(), StorageError> {
     let drift = |id: NodeId, detail: &str| StorageError::CasDrift {
         id,
@@ -235,6 +236,86 @@ fn validate_concept_mutation_batch(
     }
     if cs.nodes.is_empty() && cs.edges.is_empty() {
         return Err(drift(gated_id.clone(), "ConceptMutation batch is empty"));
+    }
+    if let Some(mint) = mint {
+        let node = &mint.node;
+        if !matches!(cs.scope, Scope::Artifact(_)) {
+            return Err(drift(
+                gated_id.clone(),
+                "only an artifact-scoped ConceptMutation may carry a corpus mint",
+            ));
+        }
+        if node.core.scope != Scope::Corpus {
+            return Err(drift(
+                node.core.id.clone(),
+                "ConceptMutation mint must be corpus-scoped",
+            ));
+        }
+        if node.core.id != *gated_id {
+            return Err(drift(
+                node.core.id.clone(),
+                "ConceptMutation mint must be the gated node_id",
+            ));
+        }
+        if !anchors.contains_key(&node.core.id) {
+            return Err(drift(
+                node.core.id.clone(),
+                "ConceptMutation mint is not an anchored exact concept",
+            ));
+        }
+        if retirements.contains(&node.core.id) {
+            return Err(drift(
+                node.core.id.clone(),
+                "ConceptMutation cannot mint and retire one exact concept",
+            ));
+        }
+        if node.core.kind.as_str() != "concept.Concept" {
+            return Err(drift(
+                node.core.id.clone(),
+                "ConceptMutation mint must carry concept.Concept",
+            ));
+        }
+        if node.version.version_end.is_some() {
+            return Err(drift(
+                node.core.id.clone(),
+                "ConceptMutation mint payload must be open",
+            ));
+        }
+        let start = node.version.version_start.value();
+        if start >= Snapshot::SCALE && start % Snapshot::SCALE != 0 {
+            return Err(drift(
+                node.core.id.clone(),
+                "ConceptMutation mint payload must use a committed version_start",
+            ));
+        }
+        if node
+            .core
+            .content
+            .as_deref()
+            .is_none_or(|content| content.trim().is_empty())
+        {
+            return Err(drift(
+                node.core.id.clone(),
+                "ConceptMutation mint content must be non-blank",
+            ));
+        }
+        let anchor = anchors
+            .get(&node.core.id)
+            .expect("mint anchor presence was checked");
+        if anchor.expected_version_start != node.version.version_start {
+            return Err(drift(
+                node.core.id.clone(),
+                "ConceptMutation mint anchor lineage must equal the minted version_start",
+            ));
+        }
+        if mint.expected == hylla_storage::traits::InitializeContentExpected::Missing
+            && !anchor.expected_aliases.is_empty()
+        {
+            return Err(drift(
+                node.core.id.clone(),
+                "a Missing ConceptMutation mint cannot anchor live aliases",
+            ));
+        }
     }
 
     match &cs.scope {
@@ -1594,9 +1675,16 @@ impl Storage for InMemoryStorage {
         if let CasIntent::ConceptMutation {
             anchors,
             retirements,
+            mint,
         } = &expect.intent
         {
-            validate_concept_mutation_batch(&cs, &expect.node_id, anchors, retirements)?;
+            validate_concept_mutation_batch(
+                &cs,
+                &expect.node_id,
+                anchors,
+                retirements,
+                mint.as_deref(),
+            )?;
         }
         // EnrichmentSubmit pre-transaction vocabulary + payload guards, mirroring
         // the adapter's `validate_enrichment_submit_batch` (E4C-1B1E unit A):
@@ -1970,8 +2058,60 @@ impl Storage for InMemoryStorage {
             CasIntent::ConceptMutation {
                 anchors,
                 retirements,
+                mint,
             } => {
+                // A `Missing` mint has no live corpus row to anchor — this call
+                // is what creates it — so the create-or-heal gate stands in for
+                // the liveness check on exactly that id.
+                let minted_missing = mint.as_deref().and_then(|mint| {
+                    (mint.expected == InitializeContentExpected::Missing)
+                        .then(|| mint.node.core.id.clone())
+                });
+                if let Some(mint) = mint.as_deref() {
+                    let id = &mint.node.core.id;
+                    let physical = inner
+                        .rows
+                        .iter()
+                        .filter(|stored| {
+                            stored.node.core.scope == Scope::Corpus && stored.node.core.id == *id
+                        })
+                        .count();
+                    if mint.expected == InitializeContentExpected::Missing {
+                        if physical != 0 {
+                            return Err(StorageError::CasDrift {
+                                id: id.clone(),
+                                cause: CasDriftCause::AnchorDrift,
+                                detail: format!(
+                                    "InitializeContent expected physical absence but found {physical} physical row(s), including closed history"
+                                ),
+                            });
+                        }
+                    } else {
+                        let Some(row) = open_row_in(&inner, &Scope::Corpus, id)? else {
+                            return Err(StorageError::CasDrift {
+                                id: id.clone(),
+                                cause: CasDriftCause::TargetAbsent,
+                                detail: "InitializeContent expected a blank open row but found only closed history or physical absence".to_string(),
+                            });
+                        };
+                        if row
+                            .core
+                            .content
+                            .as_deref()
+                            .is_some_and(|content| !content.trim().is_empty())
+                        {
+                            return Err(StorageError::CasDrift {
+                                id: id.clone(),
+                                cause: CasDriftCause::AnchorDrift,
+                                detail: "open row already has non-blank content".to_string(),
+                            });
+                        }
+                    }
+                }
                 for (id, anchor) in anchors {
+                    if minted_missing.as_ref() == Some(id) {
+                        continue;
+                    }
                     let Some(row) = open_row_in(&inner, &Scope::Corpus, id)? else {
                         return Err(StorageError::CasDrift {
                             id: id.clone(),
@@ -2222,6 +2362,37 @@ impl Storage for InMemoryStorage {
                     node.core.veracity = open.core.veracity;
                 }
             }
+        }
+
+        // The corpus leg of the concept substrate. Staged against a copy so the
+        // membership edges and the sense they point at land together or not at
+        // all: a half-applied multi-scope lowering is what the intent exists to
+        // make unrepresentable.
+        if let CasIntent::ConceptMutation {
+            mint: Some(mint), ..
+        } = &expect.intent
+        {
+            let mut minted = mint.node.clone();
+            // A blank heal writes over a row that may already carry enrichment
+            // and veracity the caller never read.
+            if let Some(open) = open_row_in(&inner, &Scope::Corpus, &minted.core.id)? {
+                minted.enrichment = open.enrichment.clone();
+                minted.core.embedding_rejected = open.core.embedding_rejected;
+                minted.core.veracity = open.core.veracity;
+            }
+            let mut staged = inner.clone();
+            apply_locked(
+                &mut staged,
+                &ChangeSet {
+                    scope: Scope::Corpus,
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![minted],
+                    edges: Vec::new(),
+                },
+            )?;
+            let report = apply_locked(&mut staged, &cs)?;
+            *inner = staged;
+            return Ok(report);
         }
 
         apply_locked(&mut inner, &cs)

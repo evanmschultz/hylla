@@ -14,8 +14,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroUsize};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use futures::TryStreamExt;
@@ -53,6 +53,10 @@ struct LibsqlAdapter {
     first_get_seen: AtomicBool,
     first_concept_cas_barrier: Option<Arc<Barrier>>,
     first_concept_cas_seen: AtomicBool,
+    /// Fails the artifact-scope membership CAS so the corpus-scope mint that
+    /// already landed is observable on its own — the only way to see whether a
+    /// multi-scope submission can leave half of itself behind.
+    fail_concept_mutation_cas: bool,
     injected_nodes: Vec<Node>,
     injected_edges: Vec<Edge>,
 }
@@ -452,6 +456,7 @@ impl LibsqlAdapter {
             first_get_seen: AtomicBool::new(false),
             first_concept_cas_barrier: None,
             first_concept_cas_seen: AtomicBool::new(false),
+            fail_concept_mutation_cas: false,
             injected_nodes: Vec::new(),
             injected_edges: Vec::new(),
         }
@@ -466,6 +471,7 @@ impl LibsqlAdapter {
             first_get_seen: AtomicBool::new(false),
             first_concept_cas_barrier: None,
             first_concept_cas_seen: AtomicBool::new(false),
+            fail_concept_mutation_cas: false,
             injected_nodes: Vec::new(),
             injected_edges: Vec::new(),
         }
@@ -480,9 +486,18 @@ impl LibsqlAdapter {
             first_get_seen: AtomicBool::new(false),
             first_concept_cas_barrier: Some(barrier),
             first_concept_cas_seen: AtomicBool::new(false),
+            fail_concept_mutation_cas: false,
             injected_nodes: Vec::new(),
             injected_edges: Vec::new(),
         }
+    }
+
+    /// Test-only seam: refuse every exact concept mutation, leaving whatever
+    /// the corpus-scope leg already wrote visible to the assertion.
+    fn with_failing_concept_mutation_cas(storage: LibsqlStorage) -> Self {
+        let mut adapter = Self::new(storage);
+        adapter.fail_concept_mutation_cas = true;
+        adapter
     }
 
     fn with_injected_node(mut self, node: Node) -> Self {
@@ -545,6 +560,13 @@ impl Storage for LibsqlAdapter {
         cs: ChangeSet,
         expect: hylla_storage::CasExpectation,
     ) -> Result<hylla_model::ApplyReport, StorageError> {
+        if self.fail_concept_mutation_cas
+            && matches!(&expect.intent, CasIntent::ConceptMutation { .. })
+        {
+            return Err(StorageError::Backend(Box::new(std::io::Error::other(
+                "injected membership-CAS failure",
+            ))));
+        }
         if matches!(&expect.intent, CasIntent::ConceptMutation { .. })
             && let Some(barrier) = &self.first_concept_cas_barrier
             && !self.first_concept_cas_seen.swap(true, Ordering::AcqRel)
@@ -722,6 +744,281 @@ async fn submit_auto_retains_the_legacy_identity_for_an_unambiguous_slug() {
     let slug = ConceptSlug::derive("Binary Search");
     assert_eq!(outcome[0].sense_id.as_node_id(), &concept_node_id(&slug));
     assert!(outcome[0].created);
+}
+
+/// ORACLE: a submission spanning the corpus and artifact scopes lands whole or
+/// leaves nothing. Partial per-scope lowering is forbidden, so the corpus-scope
+/// mint may not survive a failed artifact-scope membership write.
+#[tokio::test]
+async fn a_failed_membership_cas_leaves_no_corpus_concept_behind() {
+    let raw = LibsqlStorage::open_in_memory()
+        .await
+        .expect("open in-memory");
+    raw.ensure_schema().await.expect("ensure_schema");
+    let store = LibsqlAdapter::with_failing_concept_mutation_cas(raw);
+    let artifact = artifact("github.com/me/partial-lowering");
+    let source = node_id_in(&artifact, "source.rs");
+    seed_sources(&store, &artifact, std::slice::from_ref(&source)).await;
+
+    let error = submit_concepts(
+        &store,
+        &artifact,
+        Snapshot::new(Snapshot::SCALE),
+        vec![request(
+            "Ring Buffer",
+            "A fixed-size queue whose write head wraps to the front.",
+            "rust-source",
+            vec![source],
+        )],
+    )
+    .await
+    .expect_err("the injected membership CAS failure must surface");
+    assert!(
+        matches!(error, SubmitConceptsError::Storage(_)),
+        "the real storage error reaches the caller: {error:?}"
+    );
+
+    let concept_id = concept_node_id(&ConceptSlug::derive("Ring Buffer"));
+    let found = store.get_node(&Scope::Corpus, &concept_id).await;
+    assert!(
+        matches!(found, Err(StorageError::NodeNotFound { .. })),
+        "the corpus-scope mint must not outlive the failed membership write: {found:?}"
+    );
+}
+
+/// A corpus `concept.Concept` payload shaped exactly as the submit handler
+/// mints one, so a boundary probe drives the real intent rather than a
+/// look-alike.
+fn corpus_concept_payload(id: &NodeId, slug: &str, summary: &str, version: Snapshot) -> Node {
+    Node {
+        core: NodeCore {
+            id: id.clone(),
+            scope: Scope::Corpus,
+            kind: SmolStr::from("concept.Concept"),
+            name: SmolStr::from(slug),
+            locator: None,
+            content: Some(summary.to_string()),
+            veracity: None,
+            embedding_rejected: false,
+            external_calls: Vec::new(),
+        },
+        version: SnapshotWindow::open(version),
+        enrichment: None,
+    }
+}
+
+fn expresses_edge(from: &NodeId, to: &NodeId, artifact: &ArtifactRef, version: Snapshot) -> Edge {
+    Edge {
+        from: from.clone(),
+        to: to.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some(SmolStr::from("expresses")),
+        scope: Scope::Artifact(artifact.clone()),
+        algo_provenance: SmolStr::from("human-curated"),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        span: None,
+        version: SnapshotWindow::open(version),
+    }
+}
+
+async fn live_corpus_concept_rows(store: &LibsqlAdapter, id: &NodeId) -> usize {
+    futures::StreamExt::collect::<Vec<_>>(store.nodes(NodeQuery {
+        scope: Some(Scope::Corpus),
+        ..Default::default()
+    }))
+    .await
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()
+    .expect("read corpus nodes")
+    .iter()
+    .filter(|node| node.core.id == *id)
+    .count()
+}
+
+async fn expresses_edges_to(store: &LibsqlAdapter, id: &NodeId) -> Vec<Edge> {
+    futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
+        to: Some(id.clone()),
+        kinds: vec![SmolStr::from("expresses")],
+        ..Default::default()
+    }))
+    .await
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()
+    .expect("read expresses edges")
+}
+
+/// BOUNDARY 1 — the corpus leg itself refuses. A `Missing` mint over an
+/// identity that already has a physical row must write NOTHING, membership
+/// edges included: the failing scope is the FIRST one, so a store that ordered
+/// its writes the other way round would leave the edges behind.
+#[tokio::test]
+async fn a_refused_mint_writes_no_membership_edge() {
+    let store = store().await;
+    let artifact = artifact("github.com/me/mint-boundary");
+    let first = node_id_in(&artifact, "first.rs");
+    let second = node_id_in(&artifact, "second.rs");
+    seed_sources(&store, &artifact, &[first.clone(), second.clone()]).await;
+    submit_concepts(
+        &store,
+        &artifact,
+        Snapshot::new(Snapshot::SCALE),
+        vec![request(
+            "Ring Buffer",
+            "A fixed-size queue whose write head wraps to the front.",
+            "rust-source",
+            vec![first],
+        )],
+    )
+    .await
+    .expect("the first submission lands");
+
+    let concept_id = concept_node_id(&ConceptSlug::derive("Ring Buffer"));
+    let before = expresses_edges_to(&store, &concept_id).await;
+    assert_eq!(before.len(), 1, "exactly the first submission's membership");
+
+    let version = Snapshot::new(Snapshot::SCALE);
+    let error = store
+        .apply_cas(
+            ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: vec![expresses_edge(
+                    &second,
+                    &concept_id,
+                    &artifact,
+                    Snapshot::new(2 * Snapshot::SCALE),
+                )],
+            },
+            CasExpectation {
+                node_id: concept_id.clone(),
+                expected_version_start: version,
+                intent: CasIntent::ConceptMutation {
+                    anchors: BTreeMap::from([(
+                        concept_id.clone(),
+                        hylla_storage::traits::ConceptMutationAnchor {
+                            expected_version_start: version,
+                            expected_aliases: BTreeSet::new(),
+                        },
+                    )]),
+                    retirements: BTreeSet::new(),
+                    mint: Some(Box::new(hylla_storage::traits::ConceptMint {
+                        node: corpus_concept_payload(
+                            &concept_id,
+                            "ring-buffer",
+                            "A rival summary that must never land.",
+                            version,
+                        ),
+                        expected: hylla_storage::traits::InitializeContentExpected::Missing,
+                    })),
+                },
+            },
+        )
+        .await
+        .expect_err("a Missing mint over an existing row must drift");
+    assert!(
+        matches!(error, StorageError::CasDrift { .. }),
+        "the refusal is drift, not a silent success: {error:?}"
+    );
+
+    assert_eq!(
+        expresses_edges_to(&store, &concept_id).await,
+        before,
+        "the refused mint left the membership exactly as it was"
+    );
+    let live = store
+        .get_node(&Scope::Corpus, &concept_id)
+        .await
+        .expect("the original concept survives");
+    assert_eq!(
+        live.core.content.as_deref(),
+        Some("A fixed-size queue whose write head wraps to the front."),
+        "the rival summary must not have overwritten the live sense"
+    );
+}
+
+/// BOUNDARY 2 — the corpus leg succeeds and the ARTIFACT leg then fails inside
+/// the same transaction. A backward-dated membership edge is refused by the
+/// forward-only window guard at WRITE time, after the mint row has already been
+/// written, so only a real transaction boundary can keep the sense from
+/// persisting. Rows are read back; the write's own error is not the evidence.
+#[tokio::test]
+async fn a_membership_write_failing_after_the_mint_persists_neither() {
+    let store = store().await;
+    let artifact = artifact("github.com/me/edge-boundary");
+    let source = node_id_in(&artifact, "source.rs");
+    seed_sources(&store, &artifact, std::slice::from_ref(&source)).await;
+
+    let concept_id = concept_node_id(&ConceptSlug::derive("Ring Buffer"));
+    let ahead = Snapshot::new(5 * Snapshot::SCALE);
+    store
+        .apply(ChangeSet {
+            scope: Scope::Artifact(artifact.clone()),
+            evict_file_paths: Vec::new(),
+            nodes: Vec::new(),
+            edges: vec![expresses_edge(&source, &concept_id, &artifact, ahead)],
+        })
+        .await
+        .expect("seed a membership edge ahead of the submission");
+
+    let version = Snapshot::new(Snapshot::SCALE);
+    let error = store
+        .apply_cas(
+            ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: vec![expresses_edge(
+                    &source,
+                    &concept_id,
+                    &artifact,
+                    Snapshot::new(2 * Snapshot::SCALE),
+                )],
+            },
+            CasExpectation {
+                node_id: concept_id.clone(),
+                expected_version_start: version,
+                intent: CasIntent::ConceptMutation {
+                    anchors: BTreeMap::from([(
+                        concept_id.clone(),
+                        hylla_storage::traits::ConceptMutationAnchor {
+                            expected_version_start: version,
+                            expected_aliases: BTreeSet::new(),
+                        },
+                    )]),
+                    retirements: BTreeSet::new(),
+                    mint: Some(Box::new(hylla_storage::traits::ConceptMint {
+                        node: corpus_concept_payload(
+                            &concept_id,
+                            "ring-buffer",
+                            "A fixed-size queue whose write head wraps to the front.",
+                            version,
+                        ),
+                        expected: hylla_storage::traits::InitializeContentExpected::Missing,
+                    })),
+                },
+            },
+        )
+        .await
+        .expect_err("a backward-dated membership edge must be refused");
+    let rendered = format!("{error:?}");
+    assert!(
+        !matches!(error, StorageError::CasDrift { .. }) && rendered.contains("NonForwardVersion"),
+        "this failure must be the forward-only WRITE guard, not the pre-write gate — \
+         a gate refusal would never have reached the mint, so the probe would prove \
+         nothing about rollback: {rendered}"
+    );
+
+    assert_eq!(
+        live_corpus_concept_rows(&store, &concept_id).await,
+        0,
+        "the mint written earlier in the transaction must roll back with it"
+    );
+    let edges = expresses_edges_to(&store, &concept_id).await;
+    assert_eq!(edges.len(), 1, "only the seeded edge survives");
+    assert_eq!(edges[0].version.version_start, ahead);
 }
 
 #[tokio::test]
@@ -1193,6 +1490,7 @@ async fn production_submit_vs_zero_member_prune_has_one_consistent_winner() {
         intent: CasIntent::ConceptMutation {
             anchors: BTreeMap::from([(sense.as_node_id().clone(), anchor)]),
             retirements: BTreeSet::from([sense.as_node_id().clone()]),
+            mint: None,
         },
     };
 
@@ -2381,6 +2679,92 @@ async fn link_corpus_writes_no_edge_when_the_judge_rejects_the_pair() {
     assert!(
         edges.is_empty(),
         "a rejected pair must write no edge at all"
+    );
+}
+
+/// An [`AnalogyJudge`] that RECORDS every pair it was asked about and always
+/// says no. The recording half is what makes a "nothing was written" assertion
+/// non-vacuous: without it, a `link_corpus` that never consulted the judge at
+/// all would produce the same empty store.
+struct RecordingRejectJudge {
+    seen: Mutex<Vec<(String, String)>>,
+}
+
+#[async_trait]
+impl AnalogyJudge for RecordingRejectJudge {
+    async fn judge(&self, a: &ConceptCard<'_>, b: &ConceptCard<'_>) -> Result<Verdict, LlmError> {
+        self.seen
+            .lock()
+            .expect("judge recorder is uncontended")
+            .push((a.slug.to_string(), b.slug.to_string()));
+        Ok(Verdict {
+            analogous: false,
+            confidence: 0.0,
+            rationale: "recorded reject".to_string(),
+        })
+    }
+
+    fn model_id(&self) -> &str {
+        "test-judge"
+    }
+
+    fn prompt_version(&self) -> &str {
+        "v1-test"
+    }
+}
+
+/// SPEC §4.3.2: a concept group is embeddings PREFILTER **plus** LLM pairwise
+/// VERDICT — never surface similarity alone. Two concepts sharing byte-identical
+/// summary text across domains are the strongest surface match the pipeline can
+/// see, and they still mint nothing unless the judge says yes; the recorder
+/// proves the judge was the thing that decided, not a skipped stage.
+#[tokio::test]
+async fn identical_summaries_still_need_the_judge_and_its_no_mints_nothing() {
+    let store = store().await;
+    const SHARED: &str = "Repeatedly halves the space it is searching.";
+    let concepts = vec![
+        concept("Binary Search", SHARED, "rust-source"),
+        concept("Bisection Method", SHARED, "paper-pdf"),
+    ];
+    let embedder = identical_vector_embedder(&[SHARED]);
+    let judge = RecordingRejectJudge {
+        seen: Mutex::new(Vec::new()),
+    };
+
+    let outcome = link_corpus(
+        &store,
+        &embedder,
+        &judge,
+        &concepts,
+        &link_thresholds(),
+        10,
+        &permissive_guard(),
+    )
+    .await
+    .expect("link_corpus succeeds against a real store");
+
+    let seen = judge.seen.lock().expect("recorder readable").clone();
+    assert_eq!(
+        seen.len(),
+        1,
+        "the prefiltered pair must reach the judge exactly once, not be decided by similarity"
+    );
+    let (a, b) = &seen[0];
+    let mut slugs = [a.as_str(), b.as_str()];
+    slugs.sort_unstable();
+    assert_eq!(slugs, ["binary-search", "bisection-method"]);
+
+    assert_eq!(outcome.accepted, 0);
+    assert_eq!(outcome.rejected, 1);
+
+    let edges: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
+        scope: Some(Scope::Corpus),
+        ..Default::default()
+    }))
+    .await;
+    assert!(
+        edges.is_empty(),
+        "surface-identical summaries must mint no edge when the judge says no"
     );
 }
 
