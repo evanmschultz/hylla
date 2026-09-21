@@ -45,6 +45,35 @@ export function useCompactLayout(): boolean {
 }
 
 /**
+ * Two docked sidebars plus a usable workspace need this much window. Below it
+ * the second one starts FOLDED to its edge — still declared, still one click
+ * away, just not taking space the workspace needs.
+ *
+ * NOT phone chrome: a narrow desktop window keeps the desktop layout, and this
+ * changes only which sidebar holds the space it has.
+ */
+export const BOTH_SIDEBARS_QUERY = "(min-width: 1024px)";
+
+function fitQuery(): MediaQueryList | null {
+  return typeof window.matchMedia === "function"
+    ? window.matchMedia(BOTH_SIDEBARS_QUERY)
+    : null;
+}
+
+export function useBothSidebarsFit(): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      const mq = fitQuery();
+      if (!mq) return () => {};
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    },
+    () => fitQuery()?.matches ?? true,
+    () => true,
+  );
+}
+
+/**
  * One sidebar toggle for both layouts: the docked panel on desktop, the
  * drawer when compact. `closeDrawerAfter` wraps an open-file/diff action so
  * the drawer gets out of the way of what was just opened.
@@ -73,60 +102,85 @@ export function useSidebarDrawer(compact: boolean, toggleDocked: () => void) {
   };
 }
 
-type DockedSidebar = {
+export type DockedSidebar = {
+  /** Stable panel id — NOT the side, which the declaration may swap. */
+  id: string;
   panelRef: RefObject<PanelImperativeHandle | null>;
   defaultSize: string;
   minSize: string;
   maxSize: string;
+  /** Folded width. A thin edge stays clickable; 0 needs another way back. */
+  collapsedSize: number;
   onResize: (size: PanelSize) => void;
+  content: ReactNode;
 };
 
 type Props = {
   compact: boolean;
   drawerOpen: boolean;
   onDrawerOpenChange: (open: boolean) => void;
-  docked: DockedSidebar;
-  sidebar: ReactNode;
+  /** In screen order, left to right. The declaration decides that order. */
+  docked: readonly [DockedSidebar, DockedSidebar];
+  /** The one drawer the phone gets — never one per sidebar. */
+  drawer: ReactNode;
   workspace: ReactNode;
 };
 
 /**
  * The group stays mounted in both layouts and the workspace panel keeps its
  * slot, so rotating across the breakpoint never remounts terminals or editors.
+ * Both sidebars keep their panel ids whichever side they are on, so swapping
+ * sides reorders the group without remounting either one's contents.
  */
 export function WorkspaceLayout({
   compact,
   drawerOpen,
   onDrawerOpenChange,
   docked,
-  sidebar,
+  drawer,
   workspace,
 }: Props) {
+  const [leading, trailing] = docked;
   return (
     <>
       <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
         {compact ? null : (
           <ResizablePanel
-            id="sidebar"
-            panelRef={docked.panelRef}
-            defaultSize={docked.defaultSize}
-            minSize={docked.minSize}
-            maxSize={docked.maxSize}
+            id={leading.id}
+            panelRef={leading.panelRef}
+            defaultSize={leading.defaultSize}
+            minSize={leading.minSize}
+            maxSize={leading.maxSize}
             collapsible
-            collapsedSize={0}
-            onResize={docked.onResize}
+            collapsedSize={leading.collapsedSize}
+            onResize={leading.onResize}
           >
-            {sidebar}
+            {leading.content}
           </ResizablePanel>
         )}
         {compact ? null : <ResizableHandle withHandle />}
         <ResizablePanel
           id="workspace"
-          defaultSize={compact ? "100%" : "78%"}
+          defaultSize={compact ? "100%" : "60%"}
           minSize="30%"
         >
           {workspace}
         </ResizablePanel>
+        {compact ? null : <ResizableHandle withHandle />}
+        {compact ? null : (
+          <ResizablePanel
+            id={trailing.id}
+            panelRef={trailing.panelRef}
+            defaultSize={trailing.defaultSize}
+            minSize={trailing.minSize}
+            maxSize={trailing.maxSize}
+            collapsible
+            collapsedSize={trailing.collapsedSize}
+            onResize={trailing.onResize}
+          >
+            {trailing.content}
+          </ResizablePanel>
+        )}
       </ResizablePanelGroup>
       {compact ? (
         <Sheet open={drawerOpen} onOpenChange={onDrawerOpenChange}>
@@ -137,7 +191,7 @@ export function WorkspaceLayout({
             className="w-[85%] max-w-sm gap-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]"
           >
             <SheetTitle className="sr-only">Sidebar</SheetTitle>
-            <div className="min-h-0 flex-1">{sidebar}</div>
+            <div className="min-h-0 flex-1">{drawer}</div>
           </SheetContent>
         </Sheet>
       ) : null}

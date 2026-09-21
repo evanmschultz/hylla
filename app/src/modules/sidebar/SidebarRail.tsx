@@ -1,40 +1,35 @@
 import { cn } from "@/lib/utils";
-import { FolderGitTwoIcon, FolderTreeIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { SidebarViewId } from "./types";
+import type { SidebarRailItem, SidebarViewId } from "./types";
 
 export const SIDEBAR_RAIL_HEIGHT = 36;
 
-type RailItem = {
-  id: SidebarViewId;
-  label: string;
-  icon: Parameters<typeof HugeiconsIcon>[0]["icon"];
-  badge?: number;
-};
-
 type Props = {
-  activeView: SidebarViewId;
+  /** The declaration's panels for THIS sidebar, in its order. */
+  panels: readonly SidebarRailItem[];
+  activeView: SidebarViewId | null;
   onSelectView: (view: SidebarViewId) => void;
-  changedCount: number;
+  /** Names the sidebar the rail belongs to, so two rails are distinguishable. */
+  label: string;
 };
 
-export function SidebarRail({ activeView, onSelectView, changedCount }: Props) {
-  const items: RailItem[] = [
-    { id: "explorer", label: "Files", icon: FolderTreeIcon },
-    {
-      id: "source-control",
-      label: "Source Control",
-      icon: FolderGitTwoIcon,
-      badge: changedCount,
-    },
-  ];
-
+export function SidebarRail({
+  panels,
+  activeView,
+  onSelectView,
+  label,
+}: Props) {
+  if (panels.length === 0) return null;
   return (
     <div
       style={{ height: SIDEBAR_RAIL_HEIGHT }}
+      // Toolbar, not tablist: these are toggles carrying aria-pressed. A real
+      // tablist with roving tabindex is owed and is its own unit.
+      role="toolbar"
+      aria-label={label}
       className="flex shrink-0 items-stretch gap-1 border-t border-border/60 bg-card/85 px-1.5 py-1 backdrop-blur"
     >
-      {items.map((item) => {
+      {panels.map((item) => {
         const isActive = item.id === activeView;
         const badge = item.badge;
         const showBadge = badge !== undefined && badge > 0;
@@ -42,6 +37,7 @@ export function SidebarRail({ activeView, onSelectView, changedCount }: Props) {
           <button
             key={item.id}
             type="button"
+            data-panel-id={item.id}
             aria-label={item.label}
             aria-pressed={isActive}
             onClick={() => onSelectView(item.id)}
