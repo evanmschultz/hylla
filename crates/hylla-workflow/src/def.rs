@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use xxhash_rust::xxh64::xxh64;
 
+use crate::hooks::HookKindDecl;
 use crate::selector::Selector;
 
 /// Definition-format schema version stamped into `settings.db` alongside the
@@ -142,6 +143,12 @@ pub struct WorkflowDefinition {
     /// keeps its [`Self::content_hash`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subscriptions: Vec<Subscription>,
+    /// Definition-supplied hook kinds, each with the JSON shapes its result may
+    /// take. Empty = the shipped seeds alone; a declaration reusing a seeded name
+    /// replaces it. Serialized only when non-empty so a definition that declares
+    /// none keeps its [`Self::content_hash`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hook_kinds: Vec<HookKindDecl>,
 }
 
 /// A definition-supplied subscriber: when one of `on`'s DECLARED event names is
@@ -192,16 +199,26 @@ pub struct Edge {
 /// `predicate == None` = the default/else arm (validator-required to be LAST).
 ///
 /// DF-2 (ratified): `predicate` is an INLINE JS EXPRESSION (not a hook name) —
-/// evaluated under [`HookKind::Predicate`](crate::hooks::HookKind::Predicate) in
-/// the capability-scoped sandbox over the owning [`Node::Conditional`]'s resolved
-/// `inputs` (exposed as `hylla.input`); it MUST return a JSON boolean. The
+/// evaluated in the capability-scoped sandbox over the owning
+/// [`Node::Conditional`]'s resolved `inputs` (exposed as `hylla.input`). The
 /// engine picks the FIRST arm whose predicate is `true`, else the default arm.
+///
+/// `hook_kind` names the DECLARED hook kind the expression runs under
+/// ([`crate::hooks::HookKindRegistry`]); absent = the shipped
+/// [`SHIPPED_PREDICATE_KIND`](crate::hooks::SHIPPED_PREDICATE_KIND). An arm
+/// branches on `true`/`false`, so the run door refuses a kind admitting any
+/// other shape rather than reading a non-boolean as "no match".
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Arm {
     /// Inline JS boolean predicate gating this arm; `None` = default arm.
     #[serde(default)]
     pub predicate: Option<String>,
+    /// Declared hook kind the predicate runs under; `None` = the shipped
+    /// `predicate` kind. Omitted from the wire when absent so an arm that names
+    /// none keeps its content hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook_kind: Option<String>,
     /// The sub-graph executed when this arm is taken.
     pub body: Graph,
 }
@@ -804,6 +821,7 @@ mod tests {
             name: "Golden".into(),
             schema_version: DEFINITION_SCHEMA_VERSION,
             subscriptions: Vec::new(),
+            hook_kinds: Vec::new(),
             graph: Graph {
                 nodes: vec![
                     Node::Agent {
@@ -1018,6 +1036,7 @@ mod tests {
             name: "c".into(),
             schema_version: DEFINITION_SCHEMA_VERSION,
             subscriptions: Vec::new(),
+            hook_kinds: Vec::new(),
             graph: Graph {
                 nodes: vec![Node::Conditional {
                     id: "c".into(),
@@ -1031,6 +1050,7 @@ mod tests {
                     arms: vec![
                         Arm {
                             predicate: Some("hylla.input.flag === true".into()),
+                            hook_kind: None,
                             body: Graph {
                                 nodes: vec![],
                                 edges: vec![],
@@ -1038,6 +1058,7 @@ mod tests {
                         },
                         Arm {
                             predicate: None,
+                            hook_kind: None,
                             body: Graph {
                                 nodes: vec![],
                                 edges: vec![],

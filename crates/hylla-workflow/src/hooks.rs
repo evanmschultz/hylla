@@ -1,8 +1,11 @@
 //! Sandboxed rquickjs hook runtime — the §1.1.28 security invariant.
 //!
-//! Workflow DAGs embed small JS hooks at three seams: conditional-arm
-//! predicates, dynamic fan-out producers, and custom fusion/judge reducers
-//! ([`HookKind`]). Hooks are UNTRUSTED workflow-author code, so every
+//! Workflow DAGs embed small JS hooks at seams the DECLARATION names. Hook kinds
+//! are an OPEN registry ([`HookKindRegistry`]): a kind exists because a
+//! [`HookKindDecl`] declares it and the JSON shapes its result may take, and an
+//! undeclared name is refused loudly. The three Hylla itself uses — `predicate`
+//! (boolean), `fan_out` (array), `reduce` (any) — ship as seeded defaults
+//! ([`SHIPPED_HOOK_KINDS`]). Hooks are UNTRUSTED workflow-author code, so every
 //! invocation runs in a rquickjs/quickjs-ng sandbox pinned by FOUR guardrails
 //! that the *only* constructor ([`configured_runtime`]) always installs
 //! together — a runtime missing any guardrail is structurally unrepresentable:
@@ -57,34 +60,273 @@
 //! text sentinel stays best-effort + documented ([`HookRuntime::classify_exception`]).
 
 use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use rquickjs::allocator::{Allocator, RustAllocator};
 use rquickjs::{CaughtError, Context, Ctx, Error as QjsError, Function, Runtime};
+use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use thiserror::Error;
 
-/// The three workflow seams a hook fills. Determines the enforced result shape
-/// ([`HookRuntime::invoke`] schema-validates against it — no silent coercion).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HookKind {
-    /// Conditional-arm predicate — MUST evaluate to a JSON boolean.
-    Predicate,
-    /// Dynamic fan-out producer — MUST evaluate to a JSON array.
-    FanOut,
-    /// Fusion/judge reducer — any JSON value (object result composed downstream).
-    Reduce,
+/// One JSON value shape, spelled as JSON itself spells it.
+///
+/// The JSON data model, not a Hylla policy: a [`HookKindDecl`] names the shapes
+/// its kind's result may take, and a spelling outside the model is refused
+/// ([`HookKindError::UnknownShape`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum JsonShape {
+    /// `null`.
+    Null,
+    /// `true`/`false`.
+    Boolean,
+    /// Any JSON number.
+    Number,
+    /// A JSON string.
+    String,
+    /// A JSON array.
+    Array,
+    /// A JSON object.
+    Object,
+}
+
+impl JsonShape {
+    /// Every shape — the vocabulary a refusal lists.
+    pub const ALL: [JsonShape; 6] = [
+        JsonShape::Null,
+        JsonShape::Boolean,
+        JsonShape::Number,
+        JsonShape::String,
+        JsonShape::Array,
+        JsonShape::Object,
+    ];
+
+    /// The declared spelling.
+    pub fn wire(self) -> &'static str {
+        match self {
+            JsonShape::Null => "null",
+            JsonShape::Boolean => "boolean",
+            JsonShape::Number => "number",
+            JsonShape::String => "string",
+            JsonShape::Array => "array",
+            JsonShape::Object => "object",
+        }
+    }
+
+    /// Resolve a declared spelling; `None` = outside the JSON data model.
+    pub fn parse(s: &str) -> Option<JsonShape> {
+        JsonShape::ALL.into_iter().find(|c| c.wire() == s)
+    }
+
+    /// `|`-joined vocabulary for a refusal message.
+    fn vocabulary() -> String {
+        JsonShape::ALL
+            .iter()
+            .map(|s| s.wire())
+            .collect::<Vec<_>>()
+            .join("|")
+    }
+
+    /// The shape a concrete value has.
+    fn of(v: &JsonValue) -> JsonShape {
+        match v {
+            JsonValue::Null => JsonShape::Null,
+            JsonValue::Bool(_) => JsonShape::Boolean,
+            JsonValue::Number(_) => JsonShape::Number,
+            JsonValue::String(_) => JsonShape::String,
+            JsonValue::Array(_) => JsonShape::Array,
+            JsonValue::Object(_) => JsonShape::Object,
+        }
+    }
+}
+
+/// A hook kind AS DECLARED: the name a definition writes at a hook site, plus
+/// the JSON shapes that kind's result may take.
+///
+/// `result` is neither optional nor inferred. A kind whose result shape went
+/// undeclared would trade a compiled enum for an unchecked one, so an empty list
+/// is refused ([`HookKindError::EmptyResult`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HookKindDecl {
+    /// The wire name a hook site uses.
+    pub name: String,
+    /// JSON shape names the result may take ([`JsonShape`]); non-empty.
+    pub result: Vec<String>,
+}
+
+impl HookKindDecl {
+    /// A declaration in the shipped-seed shape.
+    pub fn new(name: &str, shapes: &[JsonShape]) -> Self {
+        Self {
+            name: name.to_string(),
+            result: shapes.iter().map(|s| s.wire().to_string()).collect(),
+        }
+    }
+}
+
+/// A RESOLVED hook kind — a declaration that passed [`HookKindRegistry::declare`].
+///
+/// Only the registry constructs one, so a kind no declaration carried is
+/// unrepresentable at a hook site rather than merely rejected there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookKind {
+    name: String,
+    allows: BTreeSet<JsonShape>,
 }
 
 impl HookKind {
-    /// Stable snake_case tag used in [`HookError`] messages + telemetry.
-    fn tag(self) -> &'static str {
-        match self {
-            HookKind::Predicate => "predicate",
-            HookKind::FanOut => "fan_out",
-            HookKind::Reduce => "reduce",
+    /// The declared name — the tag in [`HookError`] messages and telemetry.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Does the declaration admit `shape`?
+    pub fn allows(&self, shape: JsonShape) -> bool {
+        self.allows.contains(&shape)
+    }
+
+    /// Admits `shape` and nothing else — what a seam that can only consume ONE
+    /// shape (a conditional arm branches on a boolean) asks before running.
+    pub fn allows_only(&self, shape: JsonShape) -> bool {
+        self.allows.len() == 1 && self.allows(shape)
+    }
+
+    /// The declared shapes, `|`-joined, for a refusal message.
+    pub fn expected(&self) -> String {
+        self.allows
+            .iter()
+            .map(|s| s.wire())
+            .collect::<Vec<_>>()
+            .join("|")
+    }
+}
+
+/// The shipped default hook-kind definitions seeding every registry, so a
+/// definition declaring nothing keeps the kinds Hylla itself uses. Seeds are
+/// DEFAULTS: a declaration reusing a name replaces the seed.
+pub const SHIPPED_HOOK_KINDS: [(&str, &[JsonShape]); 3] = [
+    ("predicate", &[JsonShape::Boolean]),
+    ("fan_out", &[JsonShape::Array]),
+    ("reduce", &JsonShape::ALL),
+];
+
+/// The shipped kind a conditional arm evaluates under when its declaration names
+/// none; a declaration overrides it by naming its own kind at the arm.
+pub const SHIPPED_PREDICATE_KIND: &str = "predicate";
+
+/// Declaration-time and lookup-time hook-kind refusals. Each names the offending
+/// name, so what was refused never has to be inferred.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum HookKindError {
+    /// A hook site named a kind no declaration carries.
+    #[error("hook kind {name:?} is not declared; declared kinds are {declared}")]
+    Unknown {
+        /// The refused name.
+        name: String,
+        /// The declared vocabulary, `|`-joined.
+        declared: String,
+    },
+    /// A blank or padded declared name — the name IS the lookup key.
+    #[error("hook kind name {0:?} is blank or padded")]
+    BlankName(String),
+    /// Two declarations claim one name; which result contract wins is undecidable.
+    #[error("hook kind {0:?} is declared twice")]
+    Duplicate(String),
+    /// A declaration named no result shape, which would check nothing.
+    #[error("hook kind {0:?} declares no result shape")]
+    EmptyResult(String),
+    /// A declared result shape is outside the JSON data model.
+    #[error("hook kind {name:?} declares result shape {shape:?}; known shapes are {known}")]
+    UnknownShape {
+        /// The kind whose declaration is refused.
+        name: String,
+        /// The unrecognised spelling.
+        shape: String,
+        /// The JSON data model, `|`-joined.
+        known: String,
+    },
+}
+
+/// The OPEN hook-kind registry: a kind exists because a declaration says so.
+///
+/// Names come from the DECLARATION and an undeclared one is refused loudly by
+/// name, which also refuses what no compiled list anticipated. The kinds Hylla
+/// itself uses ship as seeded defaults ([`SHIPPED_HOOK_KINDS`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookKindRegistry {
+    kinds: BTreeMap<String, HookKind>,
+}
+
+impl HookKindRegistry {
+    /// The shipped default definitions alone.
+    pub fn shipped() -> Self {
+        Self::declare(
+            &SHIPPED_HOOK_KINDS
+                .iter()
+                .map(|(n, s)| HookKindDecl::new(n, s))
+                .collect::<Vec<_>>(),
+        )
+        .expect("shipped hook-kind seeds must resolve")
+    }
+
+    /// Resolve `decls` alone, refusing a blank name, a repeat, an empty result
+    /// list, or a shape outside the JSON data model.
+    pub fn declare(decls: &[HookKindDecl]) -> Result<Self, HookKindError> {
+        let mut kinds: BTreeMap<String, HookKind> = BTreeMap::new();
+        for decl in decls {
+            if decl.name.trim().is_empty() || decl.name.trim() != decl.name {
+                return Err(HookKindError::BlankName(decl.name.clone()));
+            }
+            if kinds.contains_key(&decl.name) {
+                return Err(HookKindError::Duplicate(decl.name.clone()));
+            }
+            if decl.result.is_empty() {
+                return Err(HookKindError::EmptyResult(decl.name.clone()));
+            }
+            let mut allows = BTreeSet::new();
+            for shape in &decl.result {
+                allows.insert(JsonShape::parse(shape).ok_or_else(|| {
+                    HookKindError::UnknownShape {
+                        name: decl.name.clone(),
+                        shape: shape.clone(),
+                        known: JsonShape::vocabulary(),
+                    }
+                })?);
+            }
+            kinds.insert(
+                decl.name.clone(),
+                HookKind {
+                    name: decl.name.clone(),
+                    allows,
+                },
+            );
         }
+        Ok(Self { kinds })
+    }
+
+    /// Resolve `decls` ON TOP OF the shipped seeds — what a workflow definition
+    /// gets, so declaring nothing keeps the shipped kinds and declaring a seeded
+    /// name replaces it.
+    pub fn with_shipped(decls: &[HookKindDecl]) -> Result<Self, HookKindError> {
+        let declared = Self::declare(decls)?;
+        let mut kinds = Self::shipped().kinds;
+        kinds.extend(declared.kinds);
+        Ok(Self { kinds })
+    }
+
+    /// Resolve a hook site's name; an undeclared one is refused BY NAME.
+    pub fn resolve(&self, name: &str) -> Result<&HookKind, HookKindError> {
+        self.kinds.get(name).ok_or_else(|| HookKindError::Unknown {
+            name: name.to_string(),
+            declared: self.names().join("|"),
+        })
+    }
+
+    /// The declared vocabulary, sorted.
+    pub fn names(&self) -> Vec<&str> {
+        self.kinds.keys().map(String::as_str).collect()
     }
 }
 
@@ -181,15 +423,19 @@ pub enum HookError {
         /// The thrown exception's message/stringification.
         message: String,
     },
-    /// Result violated the [`HookKind`] result contract.
+    /// The hook site named a kind the declaration does not carry, or the
+    /// declaration itself was refused.
+    #[error(transparent)]
+    Kind(#[from] HookKindError),
+    /// Result violated the DECLARED [`HookKind`] result contract.
     #[error("hook {kind} result schema violated: expected {expected}, got {got}")]
     ResultSchema {
         /// The hook kind whose contract was violated.
-        kind: &'static str,
-        /// The JSON shape the kind requires.
-        expected: &'static str,
+        kind: String,
+        /// The JSON shapes the declaration admits.
+        expected: String,
         /// The offending shape actually produced.
-        got: String,
+        got: &'static str,
     },
     /// The sandbox runtime/context or op-table injection failed to construct.
     #[error("hook runtime construction failed: {0}")]
@@ -222,13 +468,22 @@ pub struct HookRuntime {
     seed: u64,
     /// Sorted names exposed on the injected `hylla` ops table (golden surface).
     ops: Vec<String>,
+    /// The hook kinds this runtime will run — the declaration, seeded defaults
+    /// included.
+    kinds: HookKindRegistry,
 }
 
 impl HookRuntime {
     /// Build a hook runtime factory with the given guardrail `limits` and replay
-    /// `seed`. The seed pins the deterministic clock/rng so identical
-    /// (script, input) pairs produce byte-identical output across runs (W9 replay).
+    /// `seed`, running the SHIPPED default hook kinds. The seed pins the
+    /// deterministic clock/rng so identical (script, input) pairs produce
+    /// byte-identical output across runs (W9 replay).
     pub fn new(limits: HookLimits, seed: u64) -> Self {
+        Self::with_kinds(limits, seed, HookKindRegistry::shipped())
+    }
+
+    /// Same, over a caller-supplied registry — the declaration's kinds.
+    pub fn with_kinds(limits: HookLimits, seed: u64, kinds: HookKindRegistry) -> Self {
         // The injected surface: exactly these two ops + the `input` datum. Kept
         // minimal (YAGNI) — observation (`log`) + the resolved step data
         // (`input`); no ambient authority.
@@ -236,7 +491,13 @@ impl HookRuntime {
             limits,
             seed,
             ops: vec!["input".to_string(), "log".to_string()],
+            kinds,
         }
+    }
+
+    /// The hook kinds this runtime resolves a site's name against.
+    pub fn kinds(&self) -> &HookKindRegistry {
+        &self.kinds
     }
 
     /// The replay seed pinning this runtime's deterministic clock/rng.
@@ -257,20 +518,25 @@ impl HookRuntime {
     /// Run `script` (a single JS expression) as a `kind` hook over `input`,
     /// returning the schema-validated JSON result.
     ///
-    /// Builds a fresh sandboxed runtime+context (all four guardrails), injects
-    /// the deterministic clock/rng + `hylla` ops table, evaluates the expression,
-    /// then validates the result against `kind`'s contract.
+    /// `kind` is resolved against the DECLARED registry FIRST — an undeclared
+    /// name is refused by name before a runtime is built, so no script runs under
+    /// a contract nobody declared.
+    ///
+    /// Then builds a fresh sandboxed runtime+context (all four guardrails),
+    /// injects the deterministic clock/rng + `hylla` ops table, evaluates the
+    /// expression, and validates the result against the declared shapes.
     ///
     /// # Errors
-    /// [`HookError`] — one variant per guardrail trip, plus script/schema/JSON
-    /// failures. Guardrail trips leave the HOST process unaffected (the cap is
-    /// enforced inside quickjs).
+    /// [`HookError`] — one variant per guardrail trip, plus the undeclared-kind,
+    /// script, schema and JSON failures. Guardrail trips leave the HOST process
+    /// unaffected (the cap is enforced inside quickjs).
     pub fn invoke(
         &self,
-        kind: HookKind,
+        kind: &str,
         script: &str,
         input: &JsonValue,
     ) -> Result<JsonValue, HookError> {
+        let kind = self.kinds.resolve(kind)?;
         let (rt, halt, oom) = configured_runtime(&self.limits)?;
         let ctx =
             Context::full(&rt).map_err(|e| HookError::Construction(format!("context: {e}")))?;
@@ -471,39 +737,19 @@ fn is_recovered_author_throw(caught: &CaughtError<'_>) -> bool {
     }
 }
 
-/// Enforce the [`HookKind`] result contract on the parsed JSON, failing loud on
-/// mismatch rather than coercing.
-fn validate_result(kind: HookKind, value: JsonValue) -> Result<JsonValue, HookError> {
-    let ok = match kind {
-        HookKind::Predicate => value.is_boolean(),
-        HookKind::FanOut => value.is_array(),
-        HookKind::Reduce => true,
-    };
-    if ok {
+/// Enforce the DECLARED result contract on the parsed JSON, failing loud on
+/// mismatch rather than coercing. The contract travels with the kind, so an open
+/// registry checks exactly as hard as the closed enum did.
+fn validate_result(kind: &HookKind, value: JsonValue) -> Result<JsonValue, HookError> {
+    let got = JsonShape::of(&value);
+    if kind.allows(got) {
         Ok(value)
     } else {
-        let expected = match kind {
-            HookKind::Predicate => "boolean",
-            HookKind::FanOut => "array",
-            HookKind::Reduce => "any",
-        };
         Err(HookError::ResultSchema {
-            kind: kind.tag(),
-            expected,
-            got: shape_of(&value).to_string(),
+            kind: kind.name().to_string(),
+            expected: kind.expected(),
+            got: got.wire(),
         })
-    }
-}
-
-/// Human tag for a JSON value's shape (for schema-violation reporting).
-fn shape_of(v: &JsonValue) -> &'static str {
-    match v {
-        JsonValue::Null => "null",
-        JsonValue::Bool(_) => "boolean",
-        JsonValue::Number(_) => "number",
-        JsonValue::String(_) => "string",
-        JsonValue::Array(_) => "array",
-        JsonValue::Object(_) => "object",
     }
 }
 
@@ -855,7 +1101,7 @@ mod tests {
         // `Error` object and degrades to a bare `null` throw.
         let err = hr
             .invoke(
-                HookKind::Reduce,
+                "reduce",
                 "(() => { const a = []; for (let i = 0; i < 100000; i++) { a.push('x'.repeat(200000)); } return a.length; })()",
                 &json!({}),
             )
@@ -866,8 +1112,7 @@ mod tests {
         );
         // Host unaffected: a subsequent tiny hook still runs green.
         assert_eq!(
-            rt().invoke(HookKind::Predicate, "1 === 1", &json!({}))
-                .unwrap(),
+            rt().invoke("predicate", "1 === 1", &json!({})).unwrap(),
             json!(true)
         );
     }
@@ -881,7 +1126,7 @@ mod tests {
         let hr = rt();
         let err = hr
             .invoke(
-                HookKind::Reduce,
+                "reduce",
                 "(() => { throw new Error('out of memory'); })()",
                 &json!({}),
             )
@@ -913,7 +1158,7 @@ mod tests {
                 ..HookLimits::default()
             };
             let err = HookRuntime::new(l, 1)
-                .invoke(HookKind::Reduce, script, &json!({}))
+                .invoke("reduce", script, &json!({}))
                 .expect_err("must trip memory cap");
             assert!(
                 matches!(err, HookError::MemoryExceeded { limit } if limit == cap),
@@ -943,7 +1188,7 @@ mod tests {
                 ..HookLimits::default()
             };
             let err = HookRuntime::new(l, 1)
-                .invoke(HookKind::Reduce, script, &json!({}))
+                .invoke("reduce", script, &json!({}))
                 .expect_err("must trip memory cap");
             assert!(
                 matches!(err, HookError::MemoryExceeded { limit } if limit == cap),
@@ -973,7 +1218,7 @@ mod tests {
             "(() => { throw undefined; })()",
         ] {
             let err = hr
-                .invoke(HookKind::Reduce, script, &json!({}))
+                .invoke("reduce", script, &json!({}))
                 .expect_err("throw must fail");
             assert!(
                 matches!(err, HookError::Script { .. }),
@@ -1006,7 +1251,7 @@ mod tests {
             ("(() => { throw {}; })()", "[object]"),
         ] {
             let err = hr
-                .invoke(HookKind::Reduce, script, &json!({}))
+                .invoke("reduce", script, &json!({}))
                 .expect_err("throw must fail");
             match err {
                 HookError::Script { message } => assert_eq!(
@@ -1034,7 +1279,7 @@ mod tests {
                 1,
             );
             let err = hr
-                .invoke(HookKind::Predicate, "1 === 1", &json!({}))
+                .invoke("predicate", "1 === 1", &json!({}))
                 .expect_err("sub-floor cap must be rejected");
             assert!(
                 matches!(err, HookError::Construction(ref m) if m.contains("below floor")),
@@ -1050,7 +1295,7 @@ mod tests {
                 },
                 1
             )
-            .invoke(HookKind::Predicate, "1 === 1", &json!({}))
+            .invoke("predicate", "1 === 1", &json!({}))
             .unwrap(),
             json!(true)
         );
@@ -1074,7 +1319,7 @@ mod tests {
                 },
                 1,
             )
-            .invoke(HookKind::Predicate, "1 === 1", &json!({}))
+            .invoke("predicate", "1 === 1", &json!({}))
             .expect_err("unsafe cap must be rejected before runtime construction");
             assert!(
                 matches!(
@@ -1103,7 +1348,7 @@ mod tests {
                     },
                     1,
                 )
-                .invoke(HookKind::Predicate, "1 === 1", &json!({}))
+                .invoke("predicate", "1 === 1", &json!({}))
                 .unwrap(),
                 json!(true),
                 "neighbor cap={cap} must remain accepted"
@@ -1111,8 +1356,7 @@ mod tests {
         }
 
         assert_eq!(
-            rt().invoke(HookKind::Predicate, "1 === 1", &json!({}))
-                .unwrap(),
+            rt().invoke("predicate", "1 === 1", &json!({})).unwrap(),
             json!(true),
             "default runtime must survive all exact safety probes"
         );
@@ -1141,7 +1385,7 @@ mod tests {
         for tail in ["throw 42;", "throw 'real bug';", "throw true;"] {
             let script = format!("(() => {{ {grow} {tail} }})()");
             let err = hr
-                .invoke(HookKind::Reduce, &script, &json!({}))
+                .invoke("reduce", &script, &json!({}))
                 .expect_err("author throw after recovered OOM must fail");
             assert!(
                 matches!(err, HookError::Script { .. }),
@@ -1164,7 +1408,7 @@ mod tests {
         let hr = HookRuntime::new(l, 1);
         let err = hr
             .invoke(
-                HookKind::Reduce,
+                "reduce",
                 "(() => { function f(n) { return f(n + 1); } return f(0); })()",
                 &json!({}),
             )
@@ -1186,11 +1430,7 @@ mod tests {
         };
         let hr = HookRuntime::new(l, 1);
         let err = hr
-            .invoke(
-                HookKind::Reduce,
-                "(() => { while (true) {} })()",
-                &json!({}),
-            )
+            .invoke("reduce", "(() => { while (true) {} })()", &json!({}))
             .expect_err("must interrupt infinite loop");
         match err {
             HookError::Interrupted { ops } => assert!(ops > 10_000, "ops={ops}"),
@@ -1214,7 +1454,7 @@ mod tests {
         // Churns >> gc_threshold of transient objects but retains none.
         let out = hr
             .invoke(
-                HookKind::Reduce,
+                "reduce",
                 "(() => { let s = 0; for (let i = 0; i < 200000; i++) { const o = { a: i, b: 'y'.repeat(64) }; s += o.a; } return s; })()",
                 &json!({}),
             )
@@ -1234,11 +1474,7 @@ mod tests {
         let hr = HookRuntime::new(l, 1);
         let start = Instant::now();
         let err = hr
-            .invoke(
-                HookKind::Reduce,
-                "(() => { while (true) {} })()",
-                &json!({}),
-            )
+            .invoke("reduce", "(() => { while (true) {} })()", &json!({}))
             .expect_err("must trip deadline");
         assert!(
             matches!(err, HookError::DeadlineExceeded { timeout_ms } if timeout_ms == 50),
@@ -1257,7 +1493,7 @@ mod tests {
         // require/fetch/process undefined.
         let probe = hr
             .invoke(
-                HookKind::FanOut,
+                "fan_out",
                 "[typeof require, typeof fetch, typeof process, typeof globalThis.hylla]",
                 &json!({}),
             )
@@ -1270,7 +1506,7 @@ mod tests {
         // Golden: injected own-props delta vs a raw Context::full == {hylla}.
         let injected: Vec<String> = serde_json::from_value(
             hr.invoke(
-                HookKind::FanOut,
+                "fan_out",
                 "Object.getOwnPropertyNames(globalThis).sort()",
                 &json!({}),
             )
@@ -1300,14 +1536,14 @@ mod tests {
     fn unregistered_name_errors_and_ops_golden() {
         let hr = rt();
         let err = hr
-            .invoke(HookKind::Reduce, "totallyNotAThing()", &json!({}))
+            .invoke("reduce", "totallyNotAThing()", &json!({}))
             .expect_err("unregistered name must error");
         assert!(matches!(err, HookError::Script { .. }), "got {err:?}");
 
         // Golden injected-ops list (the `hylla` table keys).
         assert_eq!(hr.injected_ops(), ["input", "log"]);
         let keys = hr
-            .invoke(HookKind::FanOut, "Object.keys(hylla).sort()", &json!({}))
+            .invoke("fan_out", "Object.keys(hylla).sort()", &json!({}))
             .unwrap();
         assert_eq!(keys, json!(["input", "log"]));
     }
@@ -1318,15 +1554,11 @@ mod tests {
     fn fresh_context_no_state_leak() {
         let hr = rt();
         let a = hr
-            .invoke(
-                HookKind::Reduce,
-                "(globalThis.leaked = 42, leaked)",
-                &json!({}),
-            )
+            .invoke("reduce", "(globalThis.leaked = 42, leaked)", &json!({}))
             .unwrap();
         assert_eq!(a, json!(42));
         let b = hr
-            .invoke(HookKind::Reduce, "typeof globalThis.leaked", &json!({}))
+            .invoke("reduce", "typeof globalThis.leaked", &json!({}))
             .unwrap();
         assert_eq!(b, json!("undefined"));
     }
@@ -1349,7 +1581,7 @@ mod tests {
             },
             1,
         );
-        let mem_err = mem.invoke(HookKind::Reduce, "(()=>{const a=[];for(let i=0;i<200000;i++)a.push('z'.repeat(200000));return a.length;})()", &json!({})).unwrap_err();
+        let mem_err = mem.invoke("reduce", "(()=>{const a=[];for(let i=0;i<200000;i++)a.push('z'.repeat(200000));return a.length;})()", &json!({})).unwrap_err();
         assert!(
             matches!(mem_err, HookError::MemoryExceeded { .. }),
             "got {mem_err:?}"
@@ -1366,7 +1598,7 @@ mod tests {
         );
         assert!(matches!(
             stk.invoke(
-                HookKind::Reduce,
+                "reduce",
                 "(()=>{function f(){return f();}return f();})()",
                 &json!({})
             )
@@ -1383,7 +1615,7 @@ mod tests {
             1,
         );
         assert!(matches!(
-            ops.invoke(HookKind::Reduce, "(()=>{while(true){}})()", &json!({}))
+            ops.invoke("reduce", "(()=>{while(true){}})()", &json!({}))
                 .unwrap_err(),
             HookError::Interrupted { .. }
         ));
@@ -1399,7 +1631,7 @@ mod tests {
         );
         assert_eq!(
             gc.invoke(
-                HookKind::Reduce,
+                "reduce",
                 "(()=>{for(let i=0;i<50000;i++){const o={x:'q'.repeat(32)};}return 7;})()",
                 &json!({})
             )
@@ -1415,10 +1647,10 @@ mod tests {
     fn determinism_replay_byte_identical() {
         let script = "[Date.now(), Date.now(), Math.random(), Math.random()]";
         let a = HookRuntime::new(limits(), 0x1234_5678)
-            .invoke(HookKind::FanOut, script, &json!({}))
+            .invoke("fan_out", script, &json!({}))
             .unwrap();
         let b = HookRuntime::new(limits(), 0x1234_5678)
-            .invoke(HookKind::FanOut, script, &json!({}))
+            .invoke("fan_out", script, &json!({}))
             .unwrap();
         assert_eq!(a, b, "same seed must replay identically");
         // Bytes, not just structural equality.
@@ -1428,7 +1660,7 @@ mod tests {
         );
         // A different seed changes the rng stream (clock is fixed-base so equal).
         let c = HookRuntime::new(limits(), 0x9999_0000)
-            .invoke(HookKind::FanOut, script, &json!({}))
+            .invoke("fan_out", script, &json!({}))
             .unwrap();
         assert_ne!(a[2], c[2], "distinct seeds must diverge rng");
         // Seed recorded for the step result.
@@ -1454,7 +1686,7 @@ mod tests {
         ]";
         let run = |seed: u64| {
             HookRuntime::new(limits(), seed)
-                .invoke(HookKind::FanOut, script, &json!({}))
+                .invoke("fan_out", script, &json!({}))
                 .unwrap()
         };
         let a = run(7);
@@ -1501,7 +1733,7 @@ mod tests {
         ]";
         let run = |seed: u64| {
             HookRuntime::new(limits(), seed)
-                .invoke(HookKind::FanOut, script, &json!({}))
+                .invoke("fan_out", script, &json!({}))
                 .unwrap()
         };
         let a = run(3);
@@ -1537,40 +1769,32 @@ mod tests {
         let hr = rt();
         // Predicate must be boolean.
         assert_eq!(
-            hr.invoke(HookKind::Predicate, "hylla.input.n > 3", &json!({"n": 5}))
+            hr.invoke("predicate", "hylla.input.n > 3", &json!({"n": 5}))
                 .unwrap(),
             json!(true)
         );
         assert!(matches!(
-            hr.invoke(HookKind::Predicate, "42", &json!({}))
+            hr.invoke("predicate", "42", &json!({}))
                 .unwrap_err(),
-            HookError::ResultSchema {
-                expected: "boolean",
-                ..
-            }
+            HookError::ResultSchema { ref expected, got, .. }
+                if expected == "boolean" && got == "number"
         ));
         // FanOut must be array.
         assert_eq!(
-            hr.invoke(
-                HookKind::FanOut,
-                "hylla.input.items",
-                &json!({"items":[1,2]})
-            )
-            .unwrap(),
+            hr.invoke("fan_out", "hylla.input.items", &json!({"items":[1,2]}))
+                .unwrap(),
             json!([1, 2])
         );
         assert!(matches!(
-            hr.invoke(HookKind::FanOut, "{a:1}", &json!({}))
+            hr.invoke("fan_out", "{a:1}", &json!({}))
                 .unwrap_err(),
-            HookError::ResultSchema {
-                expected: "array",
-                ..
-            }
+            HookError::ResultSchema { ref expected, got, .. }
+                if expected == "array" && got == "object"
         ));
         // Reduce accepts any.
         assert_eq!(
             hr.invoke(
-                HookKind::Reduce,
+                "reduce",
                 "({merged: hylla.input.a + hylla.input.b})",
                 &json!({"a":1,"b":2})
             )
@@ -1585,12 +1809,132 @@ mod tests {
         let hr = rt();
         let out = hr
             .invoke(
-                HookKind::Reduce,
+                "reduce",
                 "hylla.input.nested.value",
                 &json!({"nested": {"value": "deep"}}),
             )
             .unwrap();
         assert_eq!(out, json!("deep"));
+    }
+
+    /// A kind NO compiled list anticipated runs, because a declaration carried
+    /// it — and its DECLARED result shape is enforced exactly as a seeded kind's
+    /// is (the contract travels with the kind, not with a match arm).
+    #[test]
+    fn declared_kind_runs_and_its_shape_is_enforced() {
+        let kinds = HookKindRegistry::with_shipped(&[HookKindDecl::new(
+            "route_label",
+            &[JsonShape::String],
+        )])
+        .expect("declaration resolves");
+        let hr = HookRuntime::with_kinds(limits(), 1, kinds);
+
+        assert_eq!(
+            hr.invoke("route_label", "'fast'", &json!({})).unwrap(),
+            json!("fast")
+        );
+        let err = hr
+            .invoke("route_label", "42", &json!({}))
+            .expect_err("declared shape must be enforced");
+        assert!(
+            matches!(err, HookError::ResultSchema { ref kind, ref expected, got }
+                if kind == "route_label" && expected == "string" && got == "number"),
+            "got {err:?}"
+        );
+        // Declaring a kind keeps the shipped seeds usable.
+        assert_eq!(
+            hr.invoke("predicate", "1 === 1", &json!({})).unwrap(),
+            json!(true)
+        );
+    }
+
+    /// An UNDECLARED kind is refused loudly, NAMING the name and the declared
+    /// vocabulary — and refused BEFORE any script runs.
+    ///
+    /// The script is the ORACLE for the ordering half: evaluating it throws, so
+    /// resolution happening after eval would surface `HookError::Script`
+    /// instead of `Kind`.
+    #[test]
+    fn undeclared_kind_refused_by_name() {
+        let hr = rt();
+        let err = hr
+            .invoke(
+                "route_label",
+                "(() => { throw new Error('script ran'); })()",
+                &json!({}),
+            )
+            .expect_err("undeclared kind must be refused");
+        match err {
+            HookError::Kind(HookKindError::Unknown { name, declared }) => {
+                assert_eq!(name, "route_label");
+                assert_eq!(declared, "fan_out|predicate|reduce");
+            }
+            other => panic!("expected Unknown, got {other:?}"),
+        }
+    }
+
+    /// A declaration may REPLACE a seeded kind's contract — the seeds are
+    /// defaults, not a floor the user cannot move.
+    #[test]
+    fn declaration_replaces_a_seeded_kind() {
+        let kinds =
+            HookKindRegistry::with_shipped(&[HookKindDecl::new("reduce", &[JsonShape::Array])])
+                .expect("declaration resolves");
+        let hr = HookRuntime::with_kinds(limits(), 1, kinds);
+        assert_eq!(hr.invoke("reduce", "[1]", &json!({})).unwrap(), json!([1]));
+        assert!(matches!(
+            hr.invoke("reduce", "({a:1})", &json!({})).unwrap_err(),
+            HookError::ResultSchema { .. }
+        ));
+    }
+
+    /// Each shipped seed keeps the contract the compiled enum enforced.
+    #[test]
+    fn shipped_seeds_carry_the_original_contracts() {
+        let reg = HookKindRegistry::shipped();
+        assert_eq!(reg.names(), ["fan_out", "predicate", "reduce"]);
+        assert!(
+            reg.resolve("predicate")
+                .unwrap()
+                .allows_only(JsonShape::Boolean)
+        );
+        assert!(
+            reg.resolve("fan_out")
+                .unwrap()
+                .allows_only(JsonShape::Array)
+        );
+        let reduce = reg.resolve("reduce").unwrap();
+        for shape in JsonShape::ALL {
+            assert!(reduce.allows(shape), "reduce must admit {shape:?}");
+        }
+    }
+
+    /// A malformed declaration is refused at declaration time, by name.
+    #[test]
+    fn malformed_declarations_refused() {
+        assert!(matches!(
+            HookKindRegistry::declare(&[HookKindDecl::new(" pad", &[JsonShape::Null])]),
+            Err(HookKindError::BlankName(n)) if n == " pad"
+        ));
+        assert!(matches!(
+            HookKindRegistry::declare(&[
+                HookKindDecl::new("dup", &[JsonShape::Null]),
+                HookKindDecl::new("dup", &[JsonShape::Array]),
+            ]),
+            Err(HookKindError::Duplicate(n)) if n == "dup"
+        ));
+        assert!(matches!(
+            HookKindRegistry::declare(&[HookKindDecl::new("empty", &[])]),
+            Err(HookKindError::EmptyResult(n)) if n == "empty"
+        ));
+        assert!(matches!(
+            HookKindRegistry::declare(&[HookKindDecl {
+                name: "bad".to_string(),
+                result: vec!["bool".to_string()],
+            }]),
+            Err(HookKindError::UnknownShape { name, shape, .. })
+                if name == "bad" && shape == "bool"
+        ));
     }
 
     /// `HookRuntime` is `Send + Sync` (holds only config) so the engine can hold
