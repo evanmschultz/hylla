@@ -3697,6 +3697,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "hylla-agent-skill"
+version = "0.1.0"
+
+[[package]]
 name = "hylla-audit"
 version = "0.1.0"
 dependencies = [
@@ -3956,6 +3960,7 @@ name = "hylla-runtime"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "hylla-agent-skill",
  "hylla-audit",
  "hylla-config",
  "hylla-harness",
@@ -3969,6 +3974,7 @@ dependencies = [
  "sha2 0.11.0",
  "thiserror 2.0.20",
  "tokio",
+ "toml 1.1.2+spec-1.1.0",
  "url",
  "uuid",
 ]
