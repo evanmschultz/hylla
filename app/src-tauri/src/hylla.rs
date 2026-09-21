@@ -1517,9 +1517,11 @@ mod tests {
             .expect("graph_head_impl before");
         assert_eq!(before, GraphHead::default(), "empty store = zero marker");
 
-        // Eligible content nodes are a property of the fixture bytes: one file
-        // node per file plus one node per declaration in it. Deriving the
-        // expectation here keeps it moving with the fixture.
+        // Content-embedded nodes are a property of the fixture bytes and the
+        // language's declared unit rule: one node per declaration, and NOT the
+        // file holding them — rust declares its file a container, whose bytes
+        // already live in those declarations. Deriving the expectation here
+        // keeps it moving with the fixture.
         let dir = tempfile::tempdir().expect("tempdir");
         let fixture: [(&str, &[&str]); 1] = [("lib.rs", &["alpha", "beta", "gamma"])];
         let mut expected_embedded: u64 = 0;
@@ -1529,7 +1531,7 @@ mod tests {
                 .map(|d| format!("fn {d}() -> i32 {{ 1 }}\n"))
                 .collect();
             std::fs::write(dir.path().join(file), source).expect("write");
-            expected_embedded += u64::try_from(decls.len() + 1).expect("fixture count fits u64");
+            expected_embedded += u64::try_from(decls.len()).expect("fixture count fits u64");
         }
         let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
         let summary = ingest_start_impl(

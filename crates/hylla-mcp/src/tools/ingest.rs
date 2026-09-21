@@ -1277,6 +1277,10 @@ mod tests {
     /// vector-less publish, which is precisely the falsifier. `k` exceeds the
     /// node count the ingest wrote, so a full result set cannot be a truncation
     /// artifact, and every hit is cross-checked against a real graph node.
+    ///
+    /// What embeds is the language's DECLARED unit rule: the fixture's function
+    /// carries a content vector, while the file that holds it is declared a
+    /// container and carries none, its bytes already held by that function.
     #[tokio::test]
     async fn mcp_ingest_of_eligible_content_persists_queryable_embedding_rows() {
         let (server, storage, blob_dir) = server_with_storage().await;
@@ -1304,7 +1308,7 @@ mod tests {
             .expect("ingest eligible content through the MCP surface");
         assert!(out.nodes_written > 0, "fixture must be eligible: {out:?}");
 
-        let scope = hylla_model::Scope::Artifact(artifact);
+        let scope = hylla_model::Scope::Artifact(artifact.clone());
         let k = u32::try_from(out.nodes_written)
             .expect("fixture node count fits u32")
             .checked_add(1)
@@ -1322,34 +1326,59 @@ mod tests {
 
         // EXACT IDENTITIES, not a count: a regression that embeds some other
         // content-bearing node while omitting the intended one keeps the count
-        // and would pass. The expected set comes from PRODUCTION's own
-        // eligibility oracle, so the test can never be looser than the rule the
-        // pass is judged against (`content.is_some()` accepts blank content and
-        // contentful bookkeeping rows; the oracle rejects both).
+        // and would pass. Identity is built from the ingest inputs, never read
+        // back out of the result under test.
+        let node_id = |segments: &[&str]| {
+            segments
+                .iter()
+                .fold(NodeIdBuilder::new(&artifact), |b, s| {
+                    b.segment((*s).to_string())
+                })
+                .build()
+        };
+        let file = node_id(&["lib.rs"]);
+        let unit = node_id(&["lib.rs", "greet"]);
+        let got: std::collections::BTreeSet<_> = hits.iter().map(|hit| hit.id.clone()).collect();
+        assert_eq!(
+            got,
+            std::collections::BTreeSet::from([unit.clone()]),
+            "only the declared content-unit carries a content vector"
+        );
+
+        // The file is EXCLUDED BY DECLARATION, not by accident: it is in the
+        // graph and structurally eligible (its bytes are right there), and the
+        // shipped rust rule still classes it a container whose bytes already
+        // live in the units it holds. A structural regression that blanked its
+        // content would otherwise reproduce this same empty result.
         let written: Vec<_> = futures::StreamExt::collect::<Vec<_>>(storage.nodes(NodeQuery {
             scope: Some(scope.clone()),
             ..Default::default()
         }))
         .await;
-        let mut expected = std::collections::BTreeSet::new();
-        let mut saw_file_node = false;
-        for node in &written {
-            let node = node.as_ref().expect("node row");
-            if node.core.embedding_eligibility() == EmbeddingEligibility::Eligible {
-                saw_file_node |= node.core.kind == hylla_model::node::SOURCE_FILE_KIND;
-                expected.insert(node.core.id.clone());
-            }
-        }
-        assert!(
-            saw_file_node,
-            "fixture must make the whole-file node eligible: {written:?}"
-        );
-        let got: std::collections::BTreeSet<_> = hits.iter().map(|hit| hit.id.clone()).collect();
+        let file_node = written
+            .iter()
+            .map(|n| n.as_ref().expect("node row"))
+            .find(|n| n.core.id == file)
+            .expect("the fixture's whole-file node");
+        assert_eq!(file_node.core.kind, hylla_model::node::SOURCE_FILE_KIND);
         assert_eq!(
-            got, expected,
-            "the embedded set must be EXACTLY the eligible set"
+            file_node.core.embedding_eligibility(),
+            EmbeddingEligibility::Eligible,
+            "the container holds bytes, so its omission is the declaration's doing: {file_node:?}"
         );
-        assert_eq!(expected.len(), 2, "fixture shape: one file, one function");
+
+        // And the omission is REPORTED, with the reason naming the declaration.
+        // An unembedded node the caller cannot see is the silence the invariant
+        // forbids.
+        let ineligible = out
+            .content_ineligible
+            .as_ref()
+            .expect("the configured arm reports its omissions");
+        let file_omission = ineligible
+            .iter()
+            .find(|o| o.node == file.to_string())
+            .unwrap_or_else(|| panic!("the container must be reported: {ineligible:?}"));
+        assert_eq!(file_omission.reason, "declared_not_unit");
 
         // The persisted rows and the REPORTED receipt must agree: a rejection
         // that the caller cannot observe does not satisfy EMBEDDINGS REQUIRED.
@@ -1493,7 +1522,8 @@ mod tests {
     ///
     /// Identity is built from the ingest inputs rather than the output under
     /// test: one file yields SEVERAL nodes, so a record naming only the
-    /// containing FILE leaves the real over-cap node unaccounted.
+    /// containing FILE leaves the real over-cap node unaccounted — and that
+    /// file, being a declared container, is never an embed candidate at all.
     #[tokio::test]
     async fn mcp_ingest_refusal_names_which_node_was_over_cap_and_why() {
         let (server, _storage, blob_dir) = server_with_storage().await;
@@ -1549,12 +1579,18 @@ mod tests {
             }
             .to_string()
         };
-        // The over-cap file's whole-file node AND its oversized const; its
-        // under-cap sibling's two nodes embed instead.
-        let expected: std::collections::BTreeSet<String> =
-            [node_id(huge, None), node_id(huge, Some("CORPUS"))].into();
-        let siblings: std::collections::BTreeSet<String> =
-            [node_id(small, None), node_id(small, Some("greet"))].into();
+        // Only the oversized const: a whole-file node is a declared CONTAINER,
+        // so its bytes never reach the guard and it can never be the offender.
+        // Its under-cap sibling's own unit embeds instead.
+        let expected: std::collections::BTreeSet<String> = [node_id(huge, Some("CORPUS"))].into();
+        // Nodes that must never be named: the two containers, whose bytes the
+        // guard never sees, and the under-cap unit that embeds fine.
+        let innocent: std::collections::BTreeSet<String> = [
+            node_id(huge, None),
+            node_id(small, None),
+            node_id(small, Some("greet")),
+        ]
+        .into();
 
         let reported: std::collections::BTreeSet<String> =
             events.iter().map(|event| event.node.clone()).collect();
@@ -1568,8 +1604,8 @@ mod tests {
             "the refused nodes are exactly the over-cap ones: {events:?}"
         );
         assert!(
-            reported.is_disjoint(&siblings),
-            "under-cap siblings are never named offenders: {events:?}"
+            reported.is_disjoint(&innocent),
+            "containers and under-cap units are never named offenders: {events:?}"
         );
 
         for event in &events {
@@ -2148,13 +2184,29 @@ mod tests {
             "file node and decl node must be distinct identities: {json}"
         );
 
-        // Exact count, not "> 0": small.rs contributes its whole-file node and
-        // its decl, and nothing from broken.rs may embed. A regression that
-        // embeds or omits a different set would survive a loose bound.
+        // Exact count, not "> 0": small.rs contributes only its DECL, its own
+        // whole-file node being a declared container, and nothing from
+        // broken.rs may embed. A regression that embeds or omits a different
+        // set would survive a loose bound.
         assert_eq!(
             out.content_embedded,
-            Some(2),
-            "the UTF-8 sibling's two nodes embed alongside the omissions: {out:?}"
+            Some(1),
+            "the UTF-8 sibling's declared unit embeds alongside the omissions: {out:?}"
+        );
+
+        // The two files are omitted for DIFFERENT, separately reported reasons,
+        // and collapsing them would hide a real decode failure behind a routine
+        // container omission: broken.rs has bytes that will not decode, while
+        // small.rs decodes fine and is simply not a content-embedding unit.
+        let small_file_node = NodeIdBuilder::new(&artifact).segment("small.rs").build();
+        let small_omission = ineligible
+            .iter()
+            .find(|record| record["node"].as_str() == Some(small_file_node.as_str()))
+            .unwrap_or_else(|| panic!("the sibling's container must be reported: {json}"));
+        assert_eq!(
+            small_omission["reason"].as_str(),
+            Some("declared_not_unit"),
+            "a decodable file is omitted by declaration, never as a decode failure: {json}"
         );
     }
 
