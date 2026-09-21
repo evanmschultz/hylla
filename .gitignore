@@ -73,8 +73,10 @@ Thumbs.db
 !.claude/settings.json
 !.claude/hooks/
 !.claude/skills/
+!.claude/tools/
 .claude/hooks/*.log
 .claude/hooks/__pycache__/
+.claude/tools/__pycache__/
 .claude/hooks/*.pyc
 .claude/skills/cascade/__pycache__/
 .claude/agent-runs/

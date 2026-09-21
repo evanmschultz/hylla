@@ -1,0 +1,128 @@
+"""Land a finished lane: commit it, merge it, reap it.
+
+His standing rule is one sequence per finished unit — checks, merge, delete the
+branch AND its worktree, push — run the moment the unit is done rather than
+batched. Doing that by hand eight times in a day produced a real failure: main
+still held uncommitted copies of the files being landed, so the merge aborted
+with "would be overwritten". This refuses that case up front instead.
+
+    python3 -B land.py <lane> -m "type(scope): subject"
+    python3 -B land.py <lane> --check      # report readiness, change nothing
+
+REFUSES rather than guesses:
+  · a lane with nothing to commit
+  · a lane whose formatting is dirty — the commit hook denies it anyway, and
+    failing here names the cause instead of leaving it to the hook
+  · main holding uncommitted changes to any path the lane also touches, which
+    is the merge-abort case
+  · a commit subject that is not a conventional one-liner under 72 chars
+
+Never passes --no-verify: the hooks are the point.
+"""
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path("/Users/evanschultz/Developer/hylla/hylla/main")
+LANES = REPO.parent / "lanes"
+SUBJECT_MAX = 72
+TYPES = ("feat", "fix", "refactor", "chore", "docs", "test", "ci", "style", "perf")
+
+
+def run(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+
+
+def changed_paths(cwd: Path) -> set[str]:
+    out = run(["git", "status", "--porcelain"], cwd).stdout
+    paths = set()
+    for line in out.splitlines():
+        if len(line) > 3:
+            paths.add(line[3:].strip().split(" -> ")[-1])
+    return paths
+
+
+def subject_problem(subject: str) -> str | None:
+    if len(subject) > SUBJECT_MAX:
+        return f"subject is {len(subject)} chars, over {SUBJECT_MAX}"
+    if "\n" in subject:
+        return "subject must be one line"
+    head = subject.split(":", 1)[0]
+    kind = head.split("(", 1)[0]
+    if kind not in TYPES:
+        return f"'{kind}' is not a conventional type {TYPES}"
+    body = subject.split(":", 1)[1].strip() if ":" in subject else ""
+    if not body:
+        return "subject has no message after the colon"
+    if body.endswith("."):
+        return "subject ends with a period"
+    return None
+
+
+def readiness(lane_name: str) -> tuple[list[str], set[str]]:
+    lane = LANES / f"cas-wt-{lane_name}"
+    problems: list[str] = []
+    if not (lane / ".git").exists():
+        return [f"no worktree at {lane}"], set()
+
+    lane_paths = changed_paths(lane)
+    if not lane_paths:
+        problems.append("lane has nothing to commit")
+
+    fmt = run(["cargo", "fmt", "--all", "--", "--check"], lane)
+    if fmt.returncode != 0:
+        problems.append("lane is rustfmt-dirty; the commit hook will deny it")
+
+    overlap = changed_paths(REPO) & lane_paths
+    if overlap:
+        problems.append(
+            "main holds uncommitted changes to paths this lane also touches, so "
+            "the merge would abort: " + ", ".join(sorted(overlap)[:4])
+        )
+    return problems, lane_paths
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("lane")
+    ap.add_argument("-m", "--message")
+    ap.add_argument("--check", action="store_true")
+    args = ap.parse_args()
+
+    problems, _ = readiness(args.lane)
+    if args.check:
+        print("\n".join(f"REFUSE: {p}" for p in problems) or "READY")
+        return 1 if problems else 0
+
+    if not args.message:
+        print("REFUSE: -m is required unless --check", file=sys.stderr)
+        return 2
+    if bad := subject_problem(args.message):
+        problems.append(bad)
+    if problems:
+        for p in problems:
+            print(f"REFUSE: {p}", file=sys.stderr)
+        return 1
+
+    lane = LANES / f"cas-wt-{args.lane}"
+    branch = f"cas/{args.lane}"
+    for step, cmd, cwd in (
+        ("stage", ["git", "add", "-A"], lane),
+        ("commit", ["git", "commit", "-q", "-m", args.message], lane),
+        ("merge", ["git", "merge", "--no-ff", branch, "-m", f"merge: {args.message}"], REPO),
+        ("reap worktree", ["git", "worktree", "remove", "--force", str(lane)], REPO),
+        ("reap branch", ["git", "branch", "-d", branch], REPO),
+    ):
+        done = run(cmd, cwd)
+        if done.returncode != 0:
+            print(f"FAILED at {step}: {done.stderr.strip() or done.stdout.strip()}", file=sys.stderr)
+            return 1
+        print(f"ok {step}")
+    print(run(["git", "log", "--oneline", "-1"], REPO).stdout.strip())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
