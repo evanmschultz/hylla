@@ -13839,3 +13839,37 @@ different model whenever the orchestrator judges it worth doing.
 *Falsifiable: a role table or compiled routing reintroduced into HYLLA without a dated ruling; a
 `cas_*` persona recreated; a brief carrying lens/verdict/BLOCKING vocabulary; an agent dispatched on
 haiku or luna.*
+
+## DL-356 · NO GUESSED EDGES ANYWHERE, AND THE GAP IS STATED (dev-ruled 2026-09-21)
+
+**Not a conflict resolution.** DL-348 item 1 already superseded DL-337 item 5's "unlisted resolve
+statically". This rules the IMPLEMENTATION question that survived it, asked as options A/B/C.
+
+**ITEM 1 — THE STATIC CROSS-FILE RESOLVER IS DELETED, NOT DEMOTED.** DL-348 barred it as a FALLBACK
+for a served language. He ruled it out for EVERY language: a code language with no language server
+gets its nodes, gets NO cross-file edges, and `code.ImportTarget` goes with the resolver that minted
+it. There is no mode, flag or declaration that turns guessing back on.
+
+**ITEM 2 — THE ABSENCE MUST BE STATED, and this is what makes item 1 honest rather than merely
+smaller.** An ingest containing a language with no server SAYS so — which language, how many files,
+and that it carries no cross-file edges. **Trading a wrong edge for an invisible gap fails this
+ruling exactly as badly as keeping the resolver.**
+
+**WHY, in the shape that decided it:** a wrong edge is INDISTINGUISHABLE from a right one once it is
+in the graph. Summaries accumulate along dependency edges (DL-348 item 3), so one fabricated edge
+silently poisons every summary above it and nothing ever flags it. An absent edge is honest — a
+reader sees the gap and can act on it. Correctness here is not a ranking question, so a
+lower-confidence guess is not a weaker right answer; it is a wrong answer that outranks silence.
+
+**ITEM 3 — `tsconfig.json` VALIDATION: OPTION C, FALLING BACK TO A.** When every language in a repo
+is served, `build_cross_file` no longer runs, and it was the only code reading `tsconfig.json` — so a
+malformed one, which used to abort ingest loudly, now passes in silence. tsserver genuinely depends
+on that file, so ITS complaint is the real one and Hylla surfaces it. **If the server's error does
+not reach the user cleanly, take A: accept the change and DOCUMENT that Hylla no longer validates
+`tsconfig.json` itself.** A probe decides which, not an argument.
+**Explicitly REJECTED: keeping the old parser alive to emit errors about a file nothing reads.**
+Dead machinery whose only product is a complaint rots, and then it misleads.
+
+*Falsifiable: any path that mints a cross-file edge without a language server; `code.ImportTarget`
+surviving in a producer; an ingest whose unserved languages carry no edges and say nothing; a
+`tsconfig.json` parser retained solely to produce errors.*
