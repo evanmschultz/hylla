@@ -97,6 +97,13 @@ pub enum ValidationCode {
     /// `on_expiry` names a step that cannot be a dormant handler: the gated
     /// step itself, a gated step, a step with inputs, or a step an edge touches.
     GateExpiryTargetInvalid,
+    /// A subscription declares a blank id, no event names, a blank event name,
+    /// or repeats an id another subscription already uses.
+    SubscriptionInvalid,
+    /// A subscription's `activate` names a step that cannot be a dormant
+    /// handler: not a root-graph agent step, or one that gates, declares inputs,
+    /// or is touched by an edge.
+    SubscriptionTargetInvalid,
 }
 
 /// True iff `id` is unusable as a node id: empty, or containing a
@@ -166,7 +173,96 @@ pub fn validate(def: &WorkflowDefinition) -> Result<(), Vec<ValidationError>> {
         &mut ids,
         &mut errs,
     );
+    check_subscriptions(def, &mut errs);
     if errs.is_empty() { Ok(()) } else { Err(errs) }
+}
+
+/// Refuses a subscription whose identity/event list is unusable, or whose
+/// `activate` target cannot serve as a dormant handler. The dormancy rule is the
+/// gate-expiry one: a handler the scheduler must never reach on its own, so the
+/// only thing that can start it is a matched event.
+///
+/// Event NAMES are not checked here — the declared vocabulary lives in
+/// `settings.db`, not in the definition, so the engine resolves them against it
+/// at run start and refuses an undeclared one there.
+fn check_subscriptions(def: &WorkflowDefinition, errs: &mut Vec<ValidationError>) {
+    let mut seen: HashSet<&str> = HashSet::new();
+    for (i, sub) in def.subscriptions.iter().enumerate() {
+        let path = format!("subscriptions/{i}");
+        let mut refuse = |code, message: String| {
+            errs.push(ValidationError {
+                code,
+                path: path.clone(),
+                message,
+            })
+        };
+        if sub.id.trim().is_empty() {
+            refuse(
+                ValidationCode::SubscriptionInvalid,
+                "subscription declares a blank id".to_string(),
+            );
+        } else if !seen.insert(sub.id.as_str()) {
+            refuse(
+                ValidationCode::SubscriptionInvalid,
+                format!("subscription id {:?} is declared twice", sub.id),
+            );
+        }
+        if sub.on.is_empty() {
+            refuse(
+                ValidationCode::SubscriptionInvalid,
+                format!("subscription {:?} names no event", sub.id),
+            );
+        }
+        if sub.on.iter().any(|n| n.trim().is_empty()) {
+            refuse(
+                ValidationCode::SubscriptionInvalid,
+                format!("subscription {:?} names a blank event", sub.id),
+            );
+        }
+        let Some(node) = def.graph.nodes.iter().find(|n| n.id() == sub.activate) else {
+            refuse(
+                ValidationCode::SubscriptionTargetInvalid,
+                format!(
+                    "subscription {:?} activates {:?}, which is not declared in the root graph",
+                    sub.id, sub.activate
+                ),
+            );
+            continue;
+        };
+        let Node::Agent { gate, inputs, .. } = node else {
+            refuse(
+                ValidationCode::SubscriptionTargetInvalid,
+                format!(
+                    "subscription {:?} activates {:?}, which is not an agent step",
+                    sub.id, sub.activate
+                ),
+            );
+            continue;
+        };
+        let reason = if gate.is_some() {
+            Some("it declares a gate")
+        } else if !inputs.is_empty() {
+            Some("it declares inputs")
+        } else if def
+            .graph
+            .edges
+            .iter()
+            .any(|e| e.from == sub.activate || e.to == sub.activate)
+        {
+            Some("an edge touches it")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            refuse(
+                ValidationCode::SubscriptionTargetInvalid,
+                format!(
+                    "subscription {:?} activates {:?}, which cannot be a dormant handler: {reason}",
+                    sub.id, sub.activate
+                ),
+            );
+        }
+    }
 }
 
 /// Recursively validates one graph scope. `in_loop_body` suppresses the cycle
@@ -824,6 +920,7 @@ mod tests {
             name: "n".into(),
             schema_version: DEFINITION_SCHEMA_VERSION,
             graph,
+            subscriptions: Vec::new(),
         }
     }
 
@@ -1518,6 +1615,82 @@ mod tests {
                 to: "c".into(),
             }],
         });
+        assert!(validate(&d).is_ok(), "{:?}", validate(&d));
+    }
+
+    /// A subscription whose handler the scheduler can already reach is refused:
+    /// an edge-touched target would run on its own, so the activation could not
+    /// be attributed to a matched event.
+    #[test]
+    fn rejects_a_subscription_target_the_scheduler_reaches() {
+        let mut d = def(Graph {
+            nodes: vec![agent("a"), agent("h")],
+            edges: vec![Edge {
+                from: "a".into(),
+                to: "h".into(),
+            }],
+        });
+        d.subscriptions = vec![crate::def::Subscription {
+            id: "s".into(),
+            on: vec!["run_started".into()],
+            activate: "h".into(),
+        }];
+        let errs = validate(&d).expect_err("must refuse");
+        assert_eq!(
+            codes(&errs),
+            vec![ValidationCode::SubscriptionTargetInvalid]
+        );
+    }
+
+    /// An undeclared target, a blank id, a repeated id and an empty event list
+    /// are each refused by their own code.
+    #[test]
+    fn rejects_unusable_subscriptions() {
+        let mut d = def(Graph {
+            nodes: vec![agent("a"), agent("h")],
+            edges: vec![],
+        });
+        d.subscriptions = vec![
+            crate::def::Subscription {
+                id: "dup".into(),
+                on: vec!["run_started".into()],
+                activate: "ghost".into(),
+            },
+            crate::def::Subscription {
+                id: "dup".into(),
+                on: vec![],
+                activate: "h".into(),
+            },
+            crate::def::Subscription {
+                id: " ".into(),
+                on: vec!["run_started".into()],
+                activate: "h".into(),
+            },
+        ];
+        let errs = validate(&d).expect_err("must refuse");
+        assert_eq!(
+            codes(&errs),
+            vec![
+                ValidationCode::SubscriptionTargetInvalid,
+                ValidationCode::SubscriptionInvalid,
+                ValidationCode::SubscriptionInvalid,
+                ValidationCode::SubscriptionInvalid,
+            ]
+        );
+    }
+
+    /// A dormant, edge-free, input-free agent target passes.
+    #[test]
+    fn accepts_a_dormant_subscription_target() {
+        let mut d = def(Graph {
+            nodes: vec![agent("a"), agent("h")],
+            edges: vec![],
+        });
+        d.subscriptions = vec![crate::def::Subscription {
+            id: "s".into(),
+            on: vec!["run_started".into()],
+            activate: "h".into(),
+        }];
         assert!(validate(&d).is_ok(), "{:?}", validate(&d));
     }
 }

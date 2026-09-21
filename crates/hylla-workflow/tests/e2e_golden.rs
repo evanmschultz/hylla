@@ -281,6 +281,7 @@ fn golden_prefix() -> WorkflowDefinition {
         id: "wf-golden".into(),
         name: "golden".into(),
         schema_version: DEFINITION_SCHEMA_VERSION,
+        subscriptions: Vec::new(),
         graph: Graph { nodes, edges },
     }
 }
@@ -766,6 +767,7 @@ fn seeded_cond_def() -> WorkflowDefinition {
         id: "wf-seed".into(),
         name: "seed".into(),
         schema_version: DEFINITION_SCHEMA_VERSION,
+        subscriptions: Vec::new(),
         graph: Graph {
             nodes: vec![Node::Conditional {
                 id: "c".into(),
@@ -883,6 +885,7 @@ async fn different_upstream_output_misses_leaf_cache() {
         id: "wf-up".into(),
         name: "up".into(),
         schema_version: DEFINITION_SCHEMA_VERSION,
+        subscriptions: Vec::new(),
         graph: Graph {
             nodes: vec![
                 agent("up", "enrichment", Inputs::new()),
@@ -950,6 +953,7 @@ async fn concurrent_completion_order_stable() {
         id: "wf-conc".into(),
         name: "conc".into(),
         schema_version: DEFINITION_SCHEMA_VERSION,
+        subscriptions: Vec::new(),
         graph: Graph {
             nodes: vec![
                 agent("a0", "enrichment", Inputs::new()),
@@ -1021,6 +1025,7 @@ fn crash_chain() -> WorkflowDefinition {
         id: "wf-crash".into(),
         name: "crash".into(),
         schema_version: DEFINITION_SCHEMA_VERSION,
+        subscriptions: Vec::new(),
         graph: Graph { nodes, edges },
     }
 }

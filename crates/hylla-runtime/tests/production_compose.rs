@@ -150,6 +150,7 @@ fn definition_for(agent_type: &str) -> WorkflowDefinition {
         id: WORKFLOW_ID.to_string(),
         name: "production compose".to_string(),
         schema_version: DEFINITION_SCHEMA_VERSION,
+        subscriptions: Vec::new(),
         graph: Graph {
             nodes: vec![Node::Agent {
                 id: NODE_ID.to_string(),

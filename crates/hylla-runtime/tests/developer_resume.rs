@@ -113,6 +113,7 @@ fn definition(id: &str, name: &str, gate_timeout_ms: u64) -> WorkflowDefinition 
         id: id.to_owned(),
         name: name.to_owned(),
         schema_version: DEFINITION_SCHEMA_VERSION,
+        subscriptions: Vec::new(),
         graph: Graph {
             nodes: vec![
                 step(

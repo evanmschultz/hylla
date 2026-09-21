@@ -137,6 +137,31 @@ pub struct WorkflowDefinition {
     pub schema_version: i64,
     /// The root DAG.
     pub graph: Graph,
+    /// Definition-supplied subscribers. Empty = the definition reacts to no
+    /// event. Serialized only when non-empty so a definition that declares none
+    /// keeps its [`Self::content_hash`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subscriptions: Vec<Subscription>,
+}
+
+/// A definition-supplied subscriber: when one of `on`'s DECLARED event names is
+/// logged for the run, the engine activates `activate` and records the MATCHED
+/// EVENT as that activation's cause.
+///
+/// Both halves come from here, which is the whole point: the engine holds no
+/// event→action table and recognises no process concept. It resolves each `on`
+/// name against the declared vocabulary — an undeclared one is refused loudly
+/// before the run starts — matches, and activates. What the name MEANS is the
+/// declaration's business.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Subscription {
+    /// Identifies this subscription in refusals and in the activation payload.
+    pub id: String,
+    /// Declared event names that activate `activate`.
+    pub on: Vec<String>,
+    /// The dormant root-graph agent step to activate on a match.
+    pub activate: String,
 }
 
 /// One DAG scope: its `nodes` plus intra-scope `edges`. Edges connect node ids
@@ -778,6 +803,7 @@ mod tests {
             id: "wf".into(),
             name: "Golden".into(),
             schema_version: DEFINITION_SCHEMA_VERSION,
+            subscriptions: Vec::new(),
             graph: Graph {
                 nodes: vec![
                     Node::Agent {
@@ -826,6 +852,32 @@ mod tests {
         let bytes2 = serde_json::to_string(&back).expect("ser2");
         assert_eq!(bytes, bytes2, "round-trip must be byte-identical");
         assert_eq!(def, back);
+    }
+
+    /// A declared-no-subscriptions def serializes the key away, so its
+    /// content hash is unchanged; declaring one round-trips and MOVES the hash,
+    /// because a subscription is part of what the run does.
+    #[test]
+    fn subscriptions_round_trip_and_move_the_hash() {
+        let base = golden();
+        assert!(
+            !serde_json::to_string(&base)
+                .expect("ser")
+                .contains("subscriptions"),
+            "an empty list must not reach the wire"
+        );
+
+        let mut with = base.clone();
+        with.subscriptions = vec![Subscription {
+            id: "s".into(),
+            on: vec!["run_started".into()],
+            activate: "h".into(),
+        }];
+        assert_ne!(base.content_hash(), with.content_hash());
+        let back: WorkflowDefinition =
+            serde_json::from_str(&serde_json::to_string(&with).expect("ser")).expect("de");
+        assert_eq!(with, back);
+        assert_eq!(with.content_hash(), back.content_hash());
     }
 
     /// AC5: canonical hashing is invariant to object-key order.
@@ -965,6 +1017,7 @@ mod tests {
             id: "wf".into(),
             name: "c".into(),
             schema_version: DEFINITION_SCHEMA_VERSION,
+            subscriptions: Vec::new(),
             graph: Graph {
                 nodes: vec![Node::Conditional {
                     id: "c".into(),

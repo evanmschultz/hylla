@@ -168,6 +168,7 @@ fn chain(id: &str, n: usize) -> WorkflowDefinition {
         name: id.into(),
         schema_version: DEFINITION_SCHEMA_VERSION,
         graph: Graph { nodes, edges },
+        subscriptions: Vec::new(),
     }
 }
 
@@ -199,6 +200,7 @@ fn failing_chain(id: &str) -> WorkflowDefinition {
         name: id.into(),
         schema_version: DEFINITION_SCHEMA_VERSION,
         graph,
+        subscriptions: Vec::new(),
     }
 }
 

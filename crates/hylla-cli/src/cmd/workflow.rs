@@ -658,6 +658,7 @@ mod tests {
             id: id.to_owned(),
             name: name.to_owned(),
             schema_version: DEFINITION_SCHEMA_VERSION,
+            subscriptions: Vec::new(),
             graph: Graph {
                 nodes: vec![Node::Agent {
                     id: "a".into(),

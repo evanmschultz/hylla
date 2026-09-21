@@ -191,6 +191,7 @@ fn definition_of(nodes: Vec<Node>) -> WorkflowDefinition {
         id: WF_ID.to_owned(),
         name: "Run Executes".to_owned(),
         schema_version: DEFINITION_SCHEMA_VERSION,
+        subscriptions: Vec::new(),
         graph: Graph {
             nodes,
             edges: vec![],
