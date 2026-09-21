@@ -159,28 +159,33 @@ on the desktop). Model policy: HYLLA §5 only.
 ### 4. In flight (lanes: `git worktree list`)
 
 **A lane list written here is stale the moment a lane merges. Read `git worktree list`, then
-`git rev-list --count main..cas/<job>` per lane** — a lane at zero carries nothing yet.
+`git rev-list --count main..work/<job>` per lane** — a lane at zero carries nothing yet.
+Lanes are `lanes/wt-<job>` on branch `work/<job>`; `.claude/tools/land.py` merges and reaps one.
 
-- **B2 benchmark rerun** — lane `fd-b2run`, the one lane carrying unmerged work at `0bd3ee1a`
-  (`84d8567a`, retained graphify head-to-head run artifacts).
+- **B2 benchmark rerun** — lane `cas-wt-fd-b2run` (locked, kept from before the rename),
+  retained graphify head-to-head run artifacts.
 - lagom's `golang.org/x/text` advisory fix merged upstream.
 
 ### 5. Blocked or owed
 
 - **The ingest chain owed is exactly the owning units in `crates/hylla-foundation/KNOWN_RED.txt`,
-  and that file is the authority — read it, not a chain drawn here.** At `0bd3ee1a` those units are
-  U6, U18b, U4g, U14g, U9 and U9c. U9b's upstream half (bage `implementation`, type hierarchy)
-  ships in bage `v0.9.1`.
+  and that file is the authority — read it, not a chain drawn here.** The list has shrunk to U6 and
+  U14g; U18b, U4g, U9 and U9c are struck. U9b's upstream half (bage `implementation`, type
+  hierarchy) ships in bage `v0.9.1`.
 - **U8p IS CLOSED.** `lsp::calls_edge_cross_file_python` and `levels::caller_level_exceeds_callee_level`
   both PASS; their lines are struck from `KNOWN_RED.txt`. The ratchet caught it — it fails in BOTH
   directions, so a listed test that passes is as red as an unlisted one that fails.
-- **U14g never reaches its behaviour:** the GDD trust check canonicalizes the root-relative path
-  against the wrong directory, so the edit of `area_sum` is refused before stale-marking runs.
-  **U4g** is a different failure — the edit result path and every node id/locator after the edit carry
-  the absolute checkout root — and it takes the Q8 ruling (explicit `repo_path` per leg).
-- **Phone device checks** — QR scan and Face ID on a real iPhone need the developer's phone; phone HV
-  and link HV+ (packet capture: no canary, secret or key) and the device probes in
-  `PHONE_TERMINAL_INPUT_RESEARCH_2026-09-18.md` likewise.
+- **U14g now reaches its behaviour and stops there:** the edit lands and its own file's rows advance,
+  but no production writer sets `Enrichment.review_due`, so the caller, its containers and the
+  artifact node keep the summaries they had. That is the refutation-propagation gap HYLLA §1 already
+  marks as design-not-shipped, surfacing as a foundation test.
+- **Phone work is now self-verifiable ON A SIMULATOR and only there.** An agent pairs its own
+  desktop build to its own simulator with no developer involvement — own ports, own `HYLLA_DATA_DIR`,
+  own device — per `app/tests/self-pair/README.md` and `self-pair.sh`. **Pin the 26.4 runtime: the
+  app does not launch on iOS 27 at all** (`UIScene life cycle is required for apps built with this
+  SDK`), which is a product break, not a rig detail. Still the developer's alone: QR scan and Face ID
+  on a REAL iPhone, phone HV and link HV+ (packet capture: no canary, secret or key), and the device
+  probes in `PHONE_TERMINAL_INPUT_RESEARCH_2026-09-18.md`.
 - **B4** (speed/size at matched recall).
 - **TOPOLOGICAL community detection** (HYLLA §7 parity gate) — no owner.
 - **A history cleanup is owed before any public release.**
@@ -193,9 +198,10 @@ on the desktop). Model policy: HYLLA §5 only.
 - **TYPESCRIPT FORMATTING IS GATED NOWHERE** while Rust formatting is gated three times (§2.1,
   hosted CI, and a commit hook). `app/package.json` already declares `format:check`; nothing calls
   it, so an unformatted TS file lands silently.
-- **TWO COMPILED POLICIES WHERE §1 REQUIRES A DECLARED REGISTRY:** `HookKind` (a 3-variant enum) and
-  `FailureMode` (a closed 14-mode MAST enum whose docstring cites DL-10, which **DL-312 superseded on
-  exactly that point**). Events and kanban columns are correctly open and seeded; these two are not.
+- ~~Two compiled policies where §1 requires a declared registry~~ — **CLOSED.** `HookKind` and
+  `FailureMode` are now declaration-supplied registries, and MAST ships as the replaceable
+  `crates/hylla-workflow/definitions/taxonomies/mast.json`. Events and kanban columns were already
+  open; all four now are.
 
 ### 6. Open developer questions
 
