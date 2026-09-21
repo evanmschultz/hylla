@@ -18,6 +18,7 @@ from pathlib import Path
 
 REPO = Path("/Users/evanschultz/Developer/hylla/hylla/main")
 LANES = REPO.parent / "lanes"
+BUILD_ROOT = Path("/Volumes/HyllaBuild")
 JUNK_SUFFIX = (".png", ".jpeg", ".jpg", ".gif", ".webp")
 # A lane an agent holds keeps getting touched. Below this, assume it is live.
 IDLE_SECONDS = 45 * 60
@@ -85,27 +86,27 @@ def spent_lanes_still_present() -> list[str]:
 
 
 def _touched_within(lane: Path, seconds: float) -> bool:
-    """A lane an agent is working in keeps getting touched; a finished one stops.
+    """A lane someone is working in keeps getting touched; a finished one stops.
 
-    This is the only signal available here — git cannot say which lane is
-    assigned — so recent activity is what keeps a live lane off the list.
+    Git cannot say which lane is assigned, so recent activity is the only
+    signal available.
+
+    THE BUILD DIRECTORY COUNTS TOO, and leaving it out was wrong: a reviewer
+    re-runs the builder's commands, which writes to the lane's target dir and
+    not to the worktree. So a lane under active review looks abandoned by its
+    worktree alone, and three were reported stranded while their reviews ran.
     """
     newest = 0.0
-    for path in (lane, lane / ".git"):
+    candidates = [lane, lane / ".git", BUILD_ROOT / f"hylla-gate-lane-{lane.name.removeprefix('cas-wt-')}"]
+    try:
+        candidates.extend(c for c in lane.iterdir() if c.name != ".git")
+    except OSError:
+        pass
+    for path in candidates:
         try:
             newest = max(newest, path.stat().st_mtime)
         except OSError:
             continue
-    try:
-        for child in lane.iterdir():
-            if child.name == ".git":
-                continue
-            try:
-                newest = max(newest, child.stat().st_mtime)
-            except OSError:
-                continue
-    except OSError:
-        pass
     return (time.time() - newest) < seconds
 
 
