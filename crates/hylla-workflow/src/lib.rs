@@ -15,8 +15,9 @@
 //! Sandboxed JS hooks (SPEC INV-210 — capability-scoped, guardrails set at
 //! construction):
 //! - [`hooks`] — the rquickjs/quickjs-ng [`HookRuntime`] with all four guardrails
-//!   (memory/stack/interrupt-ops+deadline/gc) + injected `hylla` ops-only surface
-//!   + seeded deterministic clock/rng, backing conditional/fan-out/reducer hooks.
+//!   (memory/stack/interrupt-ops+deadline/gc), an injected `hylla` ops-only
+//!   surface and a seeded deterministic clock/rng, over the OPEN
+//!   [`HookKindRegistry`] whose names and result shapes come from the declaration.
 //!
 //! Execution:
 //! - [`engine`] — the [`Engine`] driving a pinned def by readiness with bounded
@@ -89,7 +90,10 @@ pub use fusion::{
     BlindEval, Contribution, EvalRecord, FusionConfig, FusionCtx, FusionError, FusionOutcome,
     JudgeVerdict, PanelResponse, Segment, attribute, ensure_eval_gate, fuse, fuse_naive,
 };
-pub use hooks::{HookError, HookKind, HookLimits, HookRuntime};
+pub use hooks::{
+    HookError, HookKind, HookKindDecl, HookKindError, HookKindRegistry, HookLimits, HookRuntime,
+    JsonShape, SHIPPED_HOOK_KINDS, SHIPPED_PREDICATE_KIND,
+};
 pub use lineage::SpawnLineage;
 pub use selector::{Selector, StepKey, StepSeg, resolves};
 pub use validate::{MAX_NESTING, ValidationCode, ValidationError, validate};
@@ -320,6 +324,7 @@ mod tests {
             name: "Round".into(),
             schema_version: DEFINITION_SCHEMA_VERSION,
             subscriptions: Vec::new(),
+            hook_kinds: Vec::new(),
             graph: Graph {
                 nodes: vec![Node::Agent {
                     id: "a".into(),
@@ -359,6 +364,7 @@ mod tests {
             name: "n".into(),
             schema_version: DEFINITION_SCHEMA_VERSION,
             subscriptions: Vec::new(),
+            hook_kinds: Vec::new(),
             graph: Graph {
                 nodes: vec![Node::Agent {
                     id: "a".into(),

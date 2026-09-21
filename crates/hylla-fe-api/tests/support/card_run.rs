@@ -113,6 +113,7 @@ fn definition(gate_timeout_ms: u64) -> WorkflowDefinition {
         name: "Card Answer".to_owned(),
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
+        hook_kinds: Vec::new(),
         graph: Graph {
             nodes: vec![
                 step(

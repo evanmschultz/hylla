@@ -235,6 +235,7 @@ fn golden_prefix() -> WorkflowDefinition {
         arms: vec![
             Arm {
                 predicate: Some("hylla.input.p.step === \"prep\"".into()),
+                hook_kind: None,
                 body: Graph {
                     nodes: vec![agent("hit", "enrichment", Inputs::new())],
                     edges: vec![],
@@ -242,6 +243,7 @@ fn golden_prefix() -> WorkflowDefinition {
             },
             Arm {
                 predicate: None,
+                hook_kind: None,
                 body: Graph {
                     nodes: vec![agent("miss", "enrichment", Inputs::new())],
                     edges: vec![],
@@ -282,6 +284,7 @@ fn golden_prefix() -> WorkflowDefinition {
         name: "golden".into(),
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
+        hook_kinds: Vec::new(),
         graph: Graph { nodes, edges },
     }
 }
@@ -768,6 +771,7 @@ fn seeded_cond_def() -> WorkflowDefinition {
         name: "seed".into(),
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
+        hook_kinds: Vec::new(),
         graph: Graph {
             nodes: vec![Node::Conditional {
                 id: "c".into(),
@@ -775,6 +779,7 @@ fn seeded_cond_def() -> WorkflowDefinition {
                 arms: vec![
                     Arm {
                         predicate: Some("Math.random() < 2".into()), // seeded rng, always true
+                        hook_kind: None,
                         body: Graph {
                             nodes: vec![agent("t", "enrichment", Inputs::new())],
                             edges: vec![],
@@ -782,6 +787,7 @@ fn seeded_cond_def() -> WorkflowDefinition {
                     },
                     Arm {
                         predicate: None,
+                        hook_kind: None,
                         body: Graph {
                             nodes: vec![agent("d", "enrichment", Inputs::new())],
                             edges: vec![],
@@ -886,6 +892,7 @@ async fn different_upstream_output_misses_leaf_cache() {
         name: "up".into(),
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
+        hook_kinds: Vec::new(),
         graph: Graph {
             nodes: vec![
                 agent("up", "enrichment", Inputs::new()),
@@ -954,6 +961,7 @@ async fn concurrent_completion_order_stable() {
         name: "conc".into(),
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
+        hook_kinds: Vec::new(),
         graph: Graph {
             nodes: vec![
                 agent("a0", "enrichment", Inputs::new()),
@@ -1026,6 +1034,7 @@ fn crash_chain() -> WorkflowDefinition {
         name: "crash".into(),
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
+        hook_kinds: Vec::new(),
         graph: Graph { nodes, edges },
     }
 }

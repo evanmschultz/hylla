@@ -921,6 +921,7 @@ mod tests {
             schema_version: DEFINITION_SCHEMA_VERSION,
             graph,
             subscriptions: Vec::new(),
+            hook_kinds: Vec::new(),
         }
     }
 
@@ -1439,6 +1440,7 @@ mod tests {
                 inputs: Default::default(),
                 arms: vec![Arm {
                     predicate: None,
+                    hook_kind: None,
                     body: Graph {
                         nodes: vec![Node::Pipeline {
                             id: "p".into(),
@@ -1490,6 +1492,7 @@ mod tests {
     fn conditional_missing_default_rejected() {
         let arms = vec![Arm {
             predicate: Some("true".into()),
+            hook_kind: None,
             body: empty_body(),
         }];
         let errs = validate(&cond(Default::default(), arms)).unwrap_err();
@@ -1505,10 +1508,12 @@ mod tests {
         let arms = vec![
             Arm {
                 predicate: None,
+                hook_kind: None,
                 body: empty_body(),
             },
             Arm {
                 predicate: Some("true".into()),
+                hook_kind: None,
                 body: empty_body(),
             },
         ];
@@ -1525,10 +1530,12 @@ mod tests {
         let arms = vec![
             Arm {
                 predicate: None,
+                hook_kind: None,
                 body: empty_body(),
             },
             Arm {
                 predicate: None,
+                hook_kind: None,
                 body: empty_body(),
             },
         ];
@@ -1545,10 +1552,12 @@ mod tests {
         let arms = vec![
             Arm {
                 predicate: Some("hylla.input.x === 1".into()),
+                hook_kind: None,
                 body: empty_body(),
             },
             Arm {
                 predicate: None,
+                hook_kind: None,
                 body: empty_body(),
             },
         ];
@@ -1575,6 +1584,7 @@ mod tests {
                     )]),
                     arms: vec![Arm {
                         predicate: None,
+                        hook_kind: None,
                         body: empty_body(),
                     }],
                 },
@@ -1606,6 +1616,7 @@ mod tests {
                     )]),
                     arms: vec![Arm {
                         predicate: None,
+                        hook_kind: None,
                         body: empty_body(),
                     }],
                 },

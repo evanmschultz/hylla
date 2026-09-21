@@ -143,6 +143,7 @@ fn two_step_definition() -> WorkflowDefinition {
         name: "work projection".to_string(),
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
+        hook_kinds: Vec::new(),
         graph: Graph {
             nodes: STEPS
                 .iter()

@@ -171,6 +171,7 @@ fn definition() -> WorkflowDefinition {
             edges: Vec::new(),
         },
         subscriptions: Vec::new(),
+        hook_kinds: Vec::new(),
     }
 }
 

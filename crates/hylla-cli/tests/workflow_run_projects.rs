@@ -101,6 +101,7 @@ async fn declare(dir: &Path, dirs: &DataDirs) {
         name: "Run Projects".to_owned(),
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
+        hook_kinds: Vec::new(),
         graph: Graph {
             nodes: STEPS
                 .iter()

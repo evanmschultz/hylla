@@ -59,7 +59,10 @@ use crate::def::{
     conditional_input_hash, expiry_targets, input_hash,
 };
 use crate::event::{Event, EventEmitter, EventError, EventId, EventName};
-use crate::hooks::{HookError, HookKind, HookLimits, HookRuntime};
+use crate::hooks::{
+    HookError, HookKindError, HookKindRegistry, HookLimits, HookRuntime, JsonShape,
+    SHIPPED_PREDICATE_KIND,
+};
 use crate::selector::{Selector, StepKey, StepSeg};
 use crate::validate::{ValidationError, validate};
 
@@ -701,6 +704,27 @@ pub enum EngineError {
         #[source]
         source: HookError,
     },
+    /// The definition's hook-kind declaration was refused, or a hook site named
+    /// a kind no declaration carries. Refused at the run door with zero steps run.
+    #[error("hook kind declaration refused: {0}")]
+    HookKinds(#[from] HookKindError),
+    /// A conditional arm named a declared kind admitting a shape other than
+    /// boolean. The arm branches on `true`/`false`, so any other shape would be
+    /// read as "no match" — refused loudly instead, naming the arm's kind.
+    #[error(
+        "conditional {node_id:?} arm {arm_index} names hook kind {kind:?}, which admits \
+         {expected}; an arm branches on boolean only"
+    )]
+    ArmHookKindNotBoolean {
+        /// The conditional node's declared id.
+        node_id: String,
+        /// The 0-based index of the offending arm.
+        arm_index: usize,
+        /// The kind the arm named.
+        kind: String,
+        /// The shapes that kind's declaration admits.
+        expected: String,
+    },
     /// A spawned step task panicked.
     #[error("step task panicked: {0}")]
     Task(String),
@@ -876,6 +900,9 @@ struct RunCtx<S> {
     branch: String,
     snapshot: i64,
     hook_seed: u64,
+    /// The run's hook-kind vocabulary: shipped seeds plus what the definition
+    /// declared, resolved once at the run door.
+    hook_kinds: Arc<HookKindRegistry>,
     spawner: Arc<S>,
     cache: StepCache,
     emitter: Arc<EventEmitter>,
@@ -978,6 +1005,10 @@ impl<S: AgentSpawner + 'static> Engine<S> {
         // undeclared event name refuses the run outright rather than leaving a
         // started run whose subscriber can never match.
         let subscriber = Subscriber::resolve(&spec.definition.subscriptions, &self.emitter).await?;
+        // Same door, same reason: a hook site naming an undeclared kind refuses
+        // the run outright rather than failing mid-run at the arm that names it.
+        let hook_kinds = Arc::new(HookKindRegistry::with_shipped(&spec.definition.hook_kinds)?);
+        check_arm_hook_kinds(&spec.definition.graph, &hook_kinds)?;
         let content_hash = format!("{:016x}", spec.definition.content_hash());
         let resumed_by = spec.caused_by.clone();
 
@@ -988,6 +1019,7 @@ impl<S: AgentSpawner + 'static> Engine<S> {
             branch: spec.branch,
             snapshot: spec.snapshot,
             hook_seed: spec.hook_seed,
+            hook_kinds,
             spawner: self.spawner.clone(),
             cache: self.cache.clone(),
             emitter: self.emitter.clone(),
@@ -1576,6 +1608,42 @@ async fn run_node<S: AgentSpawner + 'static>(
     }
 }
 
+/// Resolve every conditional arm's hook kind against the run's declared registry
+/// before the run starts: an undeclared name, or one admitting a non-boolean
+/// result the arm could not branch on, refuses the run with zero steps executed.
+///
+/// An arm branches on `true`/`false`, so this SITE pins the result shape: what a
+/// declaration supplies here is the kind's NAME. A site with wider result
+/// freedom carries its own door.
+fn check_arm_hook_kinds(graph: &Graph, kinds: &HookKindRegistry) -> Result<(), EngineError> {
+    for node in &graph.nodes {
+        match node {
+            Node::Conditional { id, arms, .. } => {
+                for (arm_index, arm) in arms.iter().enumerate() {
+                    if arm.predicate.is_some() {
+                        let name = arm.hook_kind.as_deref().unwrap_or(SHIPPED_PREDICATE_KIND);
+                        let kind = kinds.resolve(name)?;
+                        if !kind.allows_only(JsonShape::Boolean) {
+                            return Err(EngineError::ArmHookKindNotBoolean {
+                                node_id: id.clone(),
+                                arm_index,
+                                kind: name.to_string(),
+                                expected: kind.expected(),
+                            });
+                        }
+                    }
+                    check_arm_hook_kinds(&arm.body, kinds)?;
+                }
+            }
+            Node::Parallel { body, .. } | Node::Pipeline { body, .. } | Node::Loop { body, .. } => {
+                check_arm_hook_kinds(body, kinds)?;
+            }
+            Node::Agent { .. } => {}
+        }
+    }
+    Ok(())
+}
+
 /// Evaluate a conditional's predicate arms in declaration order (W9-D AC3): the
 /// FIRST arm whose inline-JS predicate returns `true` wins; a `None` (default)
 /// arm matches unconditionally. Runs a FRESH sandboxed [`HookRuntime`] invoke per
@@ -1594,11 +1662,11 @@ fn select_conditional_arm(
         match &arm.predicate {
             None => return Ok(Some(i)),
             Some(expr) => {
-                let verdict = rt
-                    .invoke(HookKind::Predicate, expr, input)
-                    .map_err(|e| (i, e))?;
-                // `HookKind::Predicate` already schema-enforced a JSON boolean, so
-                // any non-boolean surfaced as `Err` above; here it is `true`/`false`.
+                let kind = arm.hook_kind.as_deref().unwrap_or(SHIPPED_PREDICATE_KIND);
+                let verdict = rt.invoke(kind, expr, input).map_err(|e| (i, e))?;
+                // The declared kind admits boolean ONLY (enforced at the run door),
+                // and `invoke` schema-checked the result, so any non-boolean
+                // surfaced as `Err` above; here it is `true`/`false`.
                 if verdict == Value::Bool(true) {
                     return Ok(Some(i));
                 }
@@ -1648,7 +1716,7 @@ async fn run_conditional<S: AgentSpawner + 'static>(
 
     // Predicate evaluation on a blocking thread, raced against cancel. Owned
     // clones move in (the runtime is `Send`); the handle is JOINED on both legs.
-    let rt = HookRuntime::new(HookLimits::default(), seed);
+    let rt = HookRuntime::with_kinds(HookLimits::default(), seed, (*ctx.hook_kinds).clone());
     let arms_eval = arms.clone();
     let input_eval = resolved.clone();
     let mut handle =
@@ -2233,6 +2301,7 @@ mod tests {
     use crate::board::{Board, Column};
     use crate::def::{DEFINITION_SCHEMA_VERSION, Edge};
     use crate::event::EventScope;
+    use crate::hooks::HookKindDecl;
     use hylla_settings::SettingsDb;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2408,6 +2477,7 @@ mod tests {
             schema_version: DEFINITION_SCHEMA_VERSION,
             graph,
             subscriptions: Vec::new(),
+            hook_kinds: Vec::new(),
         }
     }
 
@@ -3156,6 +3226,7 @@ mod tests {
     fn arm(pred: Option<&str>, body_id: &str) -> Arm {
         Arm {
             predicate: pred.map(String::from),
+            hook_kind: None,
             body: Graph {
                 nodes: vec![agent(body_id, "enrichment", Inputs::new())],
                 edges: vec![],
@@ -3203,6 +3274,196 @@ mod tests {
             .await
             .expect("run");
         assert_eq!(r.status, RunStatus::Completed);
+    }
+
+    /// A hook kind NO compiled list carries steers a real run, because the
+    /// DEFINITION declared it — the production path, not a unit probe.
+    #[tokio::test]
+    async fn declared_hook_kind_steers_a_real_run() {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let keys_src = fake.received.clone();
+        let mut d = cond_def(
+            Inputs::new(),
+            vec![
+                Arm {
+                    predicate: Some("false".into()),
+                    hook_kind: Some("gate_check".into()),
+                    ..arm(None, "t")
+                },
+                arm(None, "d"),
+            ],
+        );
+        d.hook_kinds = vec![HookKindDecl::new("gate_check", &[JsonShape::Boolean])];
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+        let r = engine
+            .run(seeded_spec("r", d, 1), CancelToken::new())
+            .await
+            .expect("run");
+        assert_eq!(r.status, RunStatus::Completed);
+        let keys: Vec<String> = keys_src
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.step_key.clone())
+            .collect();
+        assert_eq!(keys, vec!["c/d"], "the declared kind evaluated to false");
+    }
+
+    /// An arm naming an UNDECLARED kind refuses the run at the door, naming the
+    /// kind — zero steps spawned.
+    #[tokio::test]
+    async fn undeclared_arm_hook_kind_refuses_the_run() {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let keys_src = fake.received.clone();
+        let d = cond_def(
+            Inputs::new(),
+            vec![
+                Arm {
+                    predicate: Some("true".into()),
+                    hook_kind: Some("gate_check".into()),
+                    ..arm(None, "t")
+                },
+                arm(None, "d"),
+            ],
+        );
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+        let err = engine
+            .run(seeded_spec("r", d, 1), CancelToken::new())
+            .await
+            .expect_err("undeclared kind must refuse the run");
+        assert!(
+            matches!(err, EngineError::HookKinds(HookKindError::Unknown { ref name, .. })
+                if name == "gate_check"),
+            "got {err:?}"
+        );
+        assert!(keys_src.lock().unwrap().is_empty(), "no step may spawn");
+    }
+
+    /// A declared kind admitting a non-boolean cannot gate an arm: refused at the
+    /// door rather than read as "no match".
+    #[tokio::test]
+    async fn non_boolean_arm_hook_kind_refused() {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let mut d = cond_def(
+            Inputs::new(),
+            vec![
+                Arm {
+                    predicate: Some("1".into()),
+                    hook_kind: Some("truthy".into()),
+                    ..arm(None, "t")
+                },
+                arm(None, "d"),
+            ],
+        );
+        d.hook_kinds = vec![HookKindDecl::new(
+            "truthy",
+            &[JsonShape::Boolean, JsonShape::Number],
+        )];
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+        let err = engine
+            .run(seeded_spec("r", d, 1), CancelToken::new())
+            .await
+            .expect_err("non-boolean arm kind must refuse the run");
+        assert!(
+            matches!(err, EngineError::ArmHookKindNotBoolean { ref kind, arm_index, .. }
+                if kind == "truthy" && arm_index == 0),
+            "got {err:?}"
+        );
+    }
+
+    /// The door descends into COMPOSITE BODIES: a conditional buried in a
+    /// `parallel` body is checked exactly like a top-level one.
+    #[tokio::test]
+    async fn nested_in_parallel_arm_hook_kind_refused() {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let keys_src = fake.received.clone();
+        let inner = Node::Conditional {
+            id: "c".into(),
+            inputs: Inputs::new(),
+            arms: vec![
+                Arm {
+                    predicate: Some("1".into()),
+                    hook_kind: Some("truthy".into()),
+                    ..arm(None, "t")
+                },
+                arm(None, "d"),
+            ],
+        };
+        let mut d = def(
+            "wf-nested-par",
+            Graph {
+                nodes: vec![Node::Parallel {
+                    id: "p".into(),
+                    body: Graph {
+                        nodes: vec![inner],
+                        edges: vec![],
+                    },
+                }],
+                edges: vec![],
+            },
+        );
+        d.hook_kinds = vec![HookKindDecl::new(
+            "truthy",
+            &[JsonShape::Boolean, JsonShape::Number],
+        )];
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+        let err = engine
+            .run(seeded_spec("r", d, 1), CancelToken::new())
+            .await
+            .expect_err("a nested non-boolean arm kind must refuse the run");
+        assert!(
+            matches!(err, EngineError::ArmHookKindNotBoolean { ref node_id, ref kind, .. }
+                if node_id == "c" && kind == "truthy"),
+            "got {err:?}"
+        );
+        assert!(keys_src.lock().unwrap().is_empty(), "no step may spawn");
+    }
+
+    /// The door descends into ARM BODIES: a conditional inside another
+    /// conditional's arm is checked, undeclared name included.
+    #[tokio::test]
+    async fn nested_in_arm_body_hook_kind_refused() {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let keys_src = fake.received.clone();
+        let inner = Node::Conditional {
+            id: "inner".into(),
+            inputs: Inputs::new(),
+            arms: vec![
+                Arm {
+                    predicate: Some("true".into()),
+                    hook_kind: Some("gate_check".into()),
+                    ..arm(None, "t")
+                },
+                arm(None, "d"),
+            ],
+        };
+        let d = cond_def(
+            Inputs::new(),
+            vec![Arm {
+                predicate: None,
+                hook_kind: None,
+                body: Graph {
+                    nodes: vec![inner],
+                    edges: vec![],
+                },
+            }],
+        );
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+        let err = engine
+            .run(seeded_spec("r", d, 1), CancelToken::new())
+            .await
+            .expect_err("a nested undeclared kind must refuse the run");
+        assert!(
+            matches!(err, EngineError::HookKinds(HookKindError::Unknown { ref name, .. })
+                if name == "gate_check"),
+            "got {err:?}"
+        );
+        assert!(keys_src.lock().unwrap().is_empty(), "no step may spawn");
     }
 
     /// AC3: a `false` predicate falls through; the FINAL default arm runs.
@@ -3610,6 +3871,7 @@ mod tests {
                     arms: vec![
                         crate::def::Arm {
                             predicate: Some("42".into()),
+                            hook_kind: None,
                             body: Graph {
                                 nodes: vec![agent("x", "enrichment", Inputs::new())],
                                 edges: vec![],
@@ -3617,6 +3879,7 @@ mod tests {
                         },
                         crate::def::Arm {
                             predicate: None,
+                            hook_kind: None,
                             body: Graph {
                                 nodes: vec![],
                                 edges: vec![],
@@ -4157,10 +4420,12 @@ mod tests {
                     arms: vec![
                         Arm {
                             predicate: Some("true".into()),
+                            hook_kind: None,
                             body,
                         },
                         Arm {
                             predicate: None,
+                            hook_kind: None,
                             body: Graph {
                                 nodes: vec![],
                                 edges: vec![],
