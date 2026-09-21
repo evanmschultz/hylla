@@ -1092,6 +1092,41 @@ impl EmbeddingUnits {
         Ok(self.class_of(node)? == Some(UnitClass::Unit))
     }
 
+    /// Whether `node` is a declaration a language server can name: one the
+    /// language classes a `unit` or a `container`, excluding the per-file
+    /// holder, which is a file rather than a symbol. What a server's answer
+    /// can resolve back to.
+    ///
+    /// # Errors
+    /// The refusals of [`Self::class_of`].
+    pub(crate) fn is_named_declaration(&self, node: &NodeCore) -> Result<bool, EmbeddingPlanError> {
+        if node.kind.as_str() == SOURCE_FILE_KIND {
+            return Ok(false);
+        }
+        Ok(matches!(
+            self.class_of(node)?,
+            Some(UnitClass::Unit | UnitClass::Container)
+        ))
+    }
+
+    /// Whether `node` is a declaration something can IMPLEMENT: one the
+    /// language classes a `container`, excluding the per-file holder.
+    ///
+    /// A container declares members an implementor must supply — a trait, an
+    /// interface, a class — which is what makes it askable. A function-level
+    /// `unit` is not implemented by anything, and asking a server about one
+    /// draws a per-symbol refusal (measured: gopls on a plain function), so
+    /// `is_unit` cannot serve this pass and neither can its union.
+    ///
+    /// # Errors
+    /// The refusals of [`Self::class_of`].
+    pub(crate) fn is_implementable(&self, node: &NodeCore) -> Result<bool, EmbeddingPlanError> {
+        if node.kind.as_str() == SOURCE_FILE_KIND {
+            return Ok(false);
+        }
+        Ok(self.class_of(node)? == Some(UnitClass::Container))
+    }
+
     /// The declared class of a node the declaration can speak for; `None` for
     /// kinds no language declares, whose embedding follows structure alone.
     ///

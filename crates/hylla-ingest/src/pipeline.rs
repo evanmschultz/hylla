@@ -57,9 +57,11 @@ use crate::embedding::{
 use crate::lsp::calls::LSP_CALLS_PROVENANCE;
 use crate::lsp::calls::{self as lsp_calls, CallEdgeError};
 use crate::lsp::detect::{self as lsp_detect, LanguageServerMissing, LanguageServers};
+use crate::lsp::implements::{self as lsp_implements, ImplementsEdgeError};
 use crate::lsp::imports::{self as lsp_imports, ImportEdgeError};
 use crate::lsp::pool::{LspSessionPool, SessionKey, SessionLease, warn_close_failures};
 use crate::lsp::session::LanguageServerSessionError;
+use crate::lsp::symbols::first_import_uses;
 use crate::parser::{FileFacts, FileLinkage, FileParser};
 use crate::report::{
     EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError, IngestReport,
@@ -448,6 +450,10 @@ where
     /// the graph's `imports` edges cannot be built.
     #[error("build `imports` edges from the language servers: {0}")]
     ImportEdges(#[from] ImportEdgeError),
+    /// A ready server could not answer what implements the declared nodes, so
+    /// the graph's `implements` edges cannot be built.
+    #[error("build `implements` edges from the language servers: {0}")]
+    ImplementsEdges(#[from] ImplementsEdgeError),
     /// A walked project-config file (`tsconfig.json`) that the XH2 cross-file
     /// resolver needs did not parse. Fail-loud (never a silent no-alias
     /// fallback): a silently-skipped alias map would fabricate `External`
@@ -1602,13 +1608,14 @@ where
         if let Some(lease) = lease.as_mut() {
             let root = lease.checkout_root().to_owned();
             let parallelism = lease.policy().query_parallelism;
+            let import_uses = first_import_uses(per_file_facts.iter().flatten());
             let calls = lsp_calls::build(
                 lease.sessions(),
                 &root,
                 parallelism,
                 &self.embedding_units,
                 &source,
-                &lsp_calls::first_import_uses(per_file_facts.iter().flatten()),
+                &import_uses,
                 &artifact,
                 version,
                 &cs.nodes,
@@ -1654,6 +1661,45 @@ where
                 );
             }
             cs.edges.extend(imports.edges);
+
+            let implements = lsp_implements::build(
+                lease.sessions(),
+                &root,
+                parallelism,
+                &self.embedding_units,
+                &source,
+                &import_uses,
+                &artifact,
+                version,
+                &cs.nodes,
+            )
+            .await?;
+            if !implements.unsupported_languages.is_empty() {
+                tracing::info!(
+                    artifact = %artifact,
+                    languages = ?implements.unsupported_languages,
+                    "implementation: servers advertising no `implementationProvider` were not \
+                     asked, so no `implements` edge of theirs is an absence of evidence"
+                );
+            }
+            if !implements.unqueried_languages.is_empty() {
+                tracing::info!(
+                    artifact = %artifact,
+                    languages = ?implements.unqueried_languages,
+                    "implementation: served languages whose declared rules class no declaration \
+                     implementable were asked nothing, so zero `implements` edges of theirs is \
+                     evidence about the declaration, never about the code"
+                );
+            }
+            if !implements.unnamed_declarations.is_empty() {
+                tracing::info!(
+                    artifact = %artifact,
+                    unnamed_declarations = ?implements.unnamed_declarations,
+                    "implementation: declarations whose name is absent from their span were not \
+                     queried"
+                );
+            }
+            cs.edges.extend(implements.edges);
         }
 
         // After the last edge lands, so the dependency graph the carry-over
