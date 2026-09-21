@@ -24,6 +24,8 @@ pub mod data;
 pub mod ingest;
 pub mod lsp;
 pub mod retraction;
+pub mod routes;
+pub mod search;
 pub mod serve;
 pub mod skill;
 pub mod trust;
@@ -85,6 +87,10 @@ pub enum Commands {
     Trust(trust::TrustArgs),
     /// BYO language-server registry the code-language GDD write gate reads.
     Lsp(lsp::LspArgs),
+    /// Agent-route declarations `workflow run` resolves a spawn through.
+    Routes(routes::RoutesArgs),
+    /// Keyword search over the corpus; omit a pin for open windows only.
+    Search(search::SearchArgs),
     /// Workflow surface: run a DECLARED workflow definition by id.
     Workflow {
         /// Which workflow action to run.
@@ -165,6 +171,8 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
         Commands::Data { action } => Ok(Some(Report::Migrate(data::run(config_path, action)?))),
         Commands::Trust(args) => Ok(Some(Report::Trust(trust::run(config_path, args).await?))),
         Commands::Lsp(args) => Ok(Some(Report::Lsp(lsp::run(config_path, args).await?))),
+        Commands::Routes(args) => Ok(Some(Report::Routes(routes::run(config_path, args).await?))),
+        Commands::Search(args) => Ok(Some(Report::Search(search::run(config_path, args).await?))),
         Commands::Workflow { action } => match action {
             // The handler drives the run and returns what it did; the report
             // carries the resolved identity plus the run id and disposition, and
