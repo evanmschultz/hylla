@@ -96,7 +96,7 @@ export function CwdBreadcrumb({
 
   if (!cwd) {
     return (
-      <span className="truncate text-xs text-muted-foreground/70">
+      <span className="truncate text-xs text-muted-foreground">
         {fallbackLabel || "no directory"}
       </span>
     );

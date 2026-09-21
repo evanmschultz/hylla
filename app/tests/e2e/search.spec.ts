@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { BACKEND_ADDR, backendRoute } from "./backend";
 import {
   collectBrowserErrors,
   collectConsoleErrors,
@@ -36,7 +37,7 @@ import { skipUnlessDogfoodCorpus } from "./corpus-scope";
  */
 
 const GRAPH_URL = "/graph.html?artifact_id=hylla&branch=main";
-const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
+const BACKEND = BACKEND_ADDR;
 const SEARCH_ARTIFACT = {
   artifact_id: "hylla",
   branch: "main",
@@ -473,7 +474,7 @@ test.describe("FE2 search pane vs live corpus", () => {
     await bootGraph(page);
     // Force the NEXT /search to fail (still live for every other route). Registered
     // BEFORE typing so the debounced request lands on the 500.
-    await page.route(/127\.0\.0\.1:4952\/search/, async (route) => {
+    await page.route(backendRoute("\\/search"), async (route) => {
       await route.fulfill({
         status: 500,
         headers: { "access-control-allow-origin": "*" },

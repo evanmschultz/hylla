@@ -40,26 +40,51 @@ project only: `kanban_demo`'s event ids carry no entropy, so two seeders on one
 
 ## The accessibility scan, and why it carries its own control
 
-`a11y.spec.ts` runs axe over `/graph.html` at all three breakpoints, pinned to the seeded
-fixture scope.
+`a11y.spec.ts` runs over both real windows — `/` and `/graph.html` — at all three
+breakpoints, pinned to the seeded fixture scope.
 
-It ships with a **firing control**: a second test strips one real button's accessible name,
-watches the same assertion go red naming `button-name`, restores it, and watches it go green.
-A scanner nobody has watched fail might be checking nothing.
+**Every test states its scope, and the scope is the claim.** Two kinds, and the difference
+is the whole design:
+
+- **Region scope** narrows the SURFACE — the welcome pane, asserted clean on the full
+  WCAG A/AA tag set.
+- **Rule scope** narrows the PROPERTY and then holds for the WHOLE window — every control
+  has an accessible name and a valid role; no contrast violation anywhere.
+
+A whole-window scan on every rule at once is what a previous attempt asserted, never ran,
+and left red on violations it did not own. Shrink the claim, not the surface.
+
+It ships with a **firing control**: a test strips one real button's accessible name, watches
+the same assertion go red naming `button-name`, restores it, and watches it go green. A
+scanner nobody has watched fail might be checking nothing.
 
 What axe can and cannot see:
 
 - **Sees** — contrast, missing names and roles, broken markup. Roughly a quarter of WCAG.
-- **Cannot see** — whether a name is meaningful, whether a flow completes by keyboard,
-  anything inside the Cosmos canvas (one opaque node), or any dyslexia metric:
-  line length, line height, font weight, progressive disclosure.
+- **Cannot see** — whether a name is meaningful, anything inside the Cosmos canvas (one
+  opaque node), or any dyslexia metric: line length, line height, font weight,
+  progressive disclosure.
 
-A green run means "no broken markup". It is never acceptance for a surface (RULE ZERO §3).
+**Covered here by real key presses, because axe cannot see them:** Tab reachability from the
+top of the document, focus ORDER against DOM order, and a rendered focus indicator at every
+stop. Focus arrives by `Tab`, never `.focus()` — `:focus-visible` keys on HOW focus was
+given, so a programmatic focus can leave the indicator unrendered and the check green on a
+broken default. `target-size` is WCAG 2.2, invisible to the 2.1 tag set, so it is named as a
+rule.
 
-One violation is known and annotated `test.fail` at tablet and desktop: the artifact row's
-muted text reads 4.13:1 over its own active background, against a 4.5:1 floor. The row is not
-laid out at 375px, so mobile is genuinely clean. Fixing the token turns the run **red for
-passing** — delete the annotation then.
+A green run is never acceptance for a surface (RULE ZERO §3). The main-window screenshot
+each run writes to `main-window.png` is there to be opened.
+
+**Contrast debt is a ratchet, not an allowlist.** `KNOWN_CONTRAST_DEBT` is empty at every
+breakpoint, so the test currently asserts zero. It stays a list so that the honest move —
+pin a violation WITH its measured ratio — is available to someone who cannot fix one, rather
+than the dishonest one: deleting the test or shrinking its scope until it passes. Entries
+only ever leave.
+
+One node is **excluded and that exclusion is a finding**: sonner's toast body is #929293 on
+#ffffff = 3.1:1. It is out because it RACES — the toast auto-dismisses, so it lands in the
+scan at some viewports and not others. Owed a fix at the Toaster component, where it will be
+deterministic to assert.
 
 ## A failure leaves a trace, and the next run does not eat it
 
@@ -87,6 +112,33 @@ same false-PASS as a binding-less Vite, one layer out.
 the ports it will adopt. That is the inner loop for re-running one spec against a warm
 devserver, and the only way to run the two fixture-pinned specs below. Any other spelling,
 including unset and the `0` that `test:e2e:graph-scale` pins, refuses reuse.
+
+## Two worktrees can run this tier at once: `HYLLA_E2E_PORT_OFFSET`
+
+The three ports are pinned, so a second lane running the suite aborts on a bound port. One
+integer shifts all three together, against a backend built from that lane's OWN branch:
+
+```sh
+HYLLA_E2E_PORT_OFFSET=20 pnpm test:e2e     # devserver 4972, embeddings 4973, Vite 1440
+```
+
+**One knob for all three, because they are not independent.** The devserver dials
+embeddings and the browser dials the devserver, so a per-port override would let a run bind
+its own frontend against somebody ELSE'S corpus — the wrong-backend false-PASS above, with
+no socket conflict to reveal it. A single offset cannot express that state. Unset means the
+pinned defaults, so the declared tier is unchanged.
+
+Two things move with it and are easy to miss:
+
+- The devserver's undeclared CORS allowlist is the pinned `:1420` pair, and it refuses only
+  **mutating** methods. An offset run without `--allow-origin` therefore serves every GET
+  and fails every POST — which presents as a broken FEATURE (the graph's `/graph_view`
+  returning "Graph unavailable"), not as a CORS refusal. The config passes the flag.
+- The browser's backend URL is baked at Vite start, so `VITE_HYLLA_FE_API_URL` is declared
+  for the dev server rather than left to the compiled default.
+
+Specs that hardcode `127.0.0.1:4952` in a `page.route` pattern are NOT offset-aware and will
+not match under an offset. `a11y.spec.ts` reads `HYLLA_FE_API_ADDR`, which the config sets.
 
 ## The harness supplies a backend, not the dogfood corpus
 

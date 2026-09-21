@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 import { makeStandaloneRepo } from "./standalone-repo";
 
@@ -14,12 +15,12 @@ import { makeStandaloneRepo } from "./standalone-repo";
  * CORS: same passthrough as graph-data.spec — real backend bytes + added ACAO.
  */
 
-const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
+const BACKEND = BACKEND_ADDR;
 const GRAPH_URL = "/graph.html";
 
 /** Installs a CORS passthrough for the devserver — real request, +ACAO header. */
 async function allowCors(page: Page): Promise<void> {
-  await page.route(/127\.0\.0\.1:4952/, async (route) => {
+  await page.route(backendRoute(), async (route) => {
     const cors = {
       "access-control-allow-origin": "*",
       "access-control-allow-methods": "GET,POST,OPTIONS",

@@ -1,4 +1,5 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
@@ -40,7 +41,7 @@ import { collectBrowserErrors } from "./console-collectors";
  * deletes every created key so no row leaks.
  */
 
-const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
+const BACKEND = BACKEND_ADDR;
 const SETTINGS_URL = "/settings.html?tab=prompts";
 const ACTION = "summarize";
 /**
@@ -52,7 +53,7 @@ const DEFAULT_GROUP = "default";
 
 /** Installs a CORS passthrough (+ DELETE/OPTIONS) for the devserver. */
 async function allowCors(page: Page): Promise<void> {
-  await page.route(/127\.0\.0\.1:4952/, async (route) => {
+  await page.route(backendRoute(), async (route) => {
     const cors = {
       "access-control-allow-origin": "*",
       "access-control-allow-methods": "GET,POST,DELETE,OPTIONS",
@@ -756,7 +757,7 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
     page,
   }, testInfo) => {
     const consoleErrors = collectBrowserErrors(page);
-    await page.route(/127\.0\.0\.1:4952\/prompt(\?|$)/, async (route) => {
+    await page.route(backendRoute("\\/prompt(\\?|$)"), async (route) => {
       if (route.request().method() !== "GET") {
         await route.fallback();
         return;

@@ -213,7 +213,10 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
   },
   clearScreen: false,
   server: {
-    port: 1420,
+    // Declared so a worktree lane can serve its own branch beside the pinned
+    // one; `strictPort` keeps a taken port a loud failure rather than a silent
+    // hop onto a port the test config is not pointing at.
+    port: Number(process.env.HYLLA_VITE_PORT ?? 1420),
     strictPort: true,
     host: host || false,
     hmr: host
