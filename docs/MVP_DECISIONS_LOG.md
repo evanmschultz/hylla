@@ -14128,3 +14128,23 @@ whose phone-vs-host ownership is decided by a runtime guess.*
 — a child app receives only the settings declared for it, never the full set. Least privilege is the
 default; a child reading a setting it was not given is refused. *Falsifiable: a child app able to read
 or write a setting outside its declared set.*
+
+## DL-363 · STOCK SQLITE ONLY — THE LIBSQL CONVERSION IS COMPLETE BEFORE MVP (dev-ruled 2026-09-22)
+
+**Supersedes HYLLA §1's "ONE adapter: embedded libsql" and the 2026-09-20 working position to ship the
+beta on libsql.** Asked through his other session (hylla-deps) and confirmed directly: "Convert fully,
+before MVP". His requirement, as that session relayed it: the conversion must be COMPLETE — no fragments
+of libsql or Turso anywhere, ONLY SQLite.
+
+- Every Hylla database (corpus, settings, audit, work) runs on stock SQLite.
+- No libsql or Turso crate, type, name, SQL function or index kind remains in any manifest, lockfile,
+  source file or doc, other than this log's history.
+- Everything the libsql adapter does today must survive the move, with the same port contract suite
+  green: FTS5, exact and approximate vector search (DL-348 item 8), temporal windows, CAS, the
+  validate-all-before-any-write apply, and crash recovery.
+- Vector search needs a replacement for `libsql_vector_idx` / `vector_top_k` / `F32_BLOB`. Which one is
+  a planning decision, recorded with its licence (§2: no strong copyleft), pin and evidence.
+- State at ruling: not started. No lane or branch; libsql appears in 191 source files and 20 manifests.
+
+*Falsifiable: `rg -i 'libsql|turso'` over manifests, lockfiles, crates/, app/src-tauri, mobile/src-tauri
+returning any hit at MVP; a storage behaviour the libsql adapter had that the SQLite adapter lacks.*
