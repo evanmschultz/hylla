@@ -14060,3 +14060,42 @@ working, must be TESTED AND PROVEN**, not asserted.
 declaration; a component or pointer settable on one surface and not another; a concept pass that
 crosses databases or runs on a schedule nobody declared; a connection weighted to zero; a real model
 called from CI; a lagom limit claimed without an executed proof.*
+
+## DL-361 · TERMINAL OWNERSHIP, PHONE-LINK SETTINGS, AND NO TOML (dev-ruled 2026-09-22)
+
+**Supersedes DL-337 item 1's clause that PROCESS configuration stays in `hylla-config`'s TOML cascade,
+and SPEC INV-010's TOML layer.** Context: "we NEED the mobile connection finished.... that is how
+dogfood starts!"
+
+**1. OWNERSHIP OF A TERMINAL SWITCHES BY INTERACTING IN IT, AND THE TUI RESIZES TO THE OWNER.** His
+words: "the 'owner' of the 'terminal' is supposed to switch, and then whatever is running in the
+terminal resizes and the other gets blurred with a prompt if focused on the same terminal, if not
+focused on it nothing happens... the shit running in either app resizes on 'ownership' beteween mobile
+or desktop (yet it all runs from the desktop)... and it takes interaction in the terminal, NOT other
+parts of the respective apps that redoes focus and and makes the cli/tui app resize and adjust!"
+- Everything runs on the desktop; one PTY, one size.
+- Ownership moves only on interaction inside that terminal, never on focus elsewhere in either app.
+- The PTY resizes to the new owner and the program in it reflows.
+- The side that lost ownership is blurred with a prompt only if it is showing that terminal.
+
+**2. EVERY SETTING LIVES IN settings.db; TOML IS REMOVED.** His words: "everything should be settings.db.
+and NO toml" and "toml was meant to be removed long ago... settings ONLY through the app!" The phone has
+its own smaller settings.db. For MVP the desktop holds settings and a change on either side changes the
+other, theme included: "let's keep it simple, computer holds it overrides the phone". The surfaces that
+set a value are those DL-360 item 2 names.
+- Open (orchestrator): the bootstrap — where settings.db itself lives — cannot be read from settings.db;
+  the data-dir resolution and secret VALUES from the environment stay as they are until he rules.
+- Open (developer): whether child surfaces (applets, graph/kanban windows, the phone) may carry
+  settings that differ from full desktop Hylla.
+
+**3. AN EMPTY PHONE COMMAND LIST MEANS NO SHELL.** The phone may view and type into terminals the
+desktop opened; it starts nothing the desktop did not declare.
+
+**4. A 0.0.0.0 LISTEN ADDRESS IS REFUSED.** The link listens only on specific declared addresses.
+
+**5. TURNING THE LINK ON TAKES EFFECT WITHOUT A RELAUNCH** (orchestrator-ruled; he did not need to
+answer it).
+
+*Falsifiable: ownership moving on a click outside the terminal; a TUI not resized to the new owner; a
+blur shown on a side not showing that terminal; any setting read from a TOML file; a phone setting that
+does not reach the desktop; an empty command list that yields a shell; a 0.0.0.0 bind accepted.*
