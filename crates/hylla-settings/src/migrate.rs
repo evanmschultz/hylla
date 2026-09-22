@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! TWENTY-EIGHT versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! THIRTY-ONE versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -48,7 +48,8 @@
 //! `.send_process_id`, the two `initialize` handshake members that belong to
 //! the server rather than to a timing bound, v30 `artifact_roots`, the checkout
 //! an artifact was last ingested from — the machine-local anchor a root-relative
-//! path id resolves against). Each
+//! path id resolves against, v31 a `uuid` on every row of every table created
+//! before `uuid` was part of each new table's shape). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -63,7 +64,7 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 30;
+pub const SCHEMA_VERSION: i64 = 31;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -1027,6 +1028,55 @@ CREATE TABLE IF NOT EXISTS artifact_roots (
 );
 "#;
 
+/// An RFC 4122 v4 uuid minted in SQL — the expression every `uuid DEFAULT`
+/// from v18 on spells inline, so a row gets one on every write path, raw
+/// inserts included, without a dependency this crate does not have.
+const UUID_V4_SQL: &str = "(lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))))";
+
+/// The v31 tables: every settings.db table created before `uuid` became part
+/// of each new table's shape. Every row in every Hylla database carries a uuid.
+const V31_UUID_TABLES: [&str; 14] = [
+    "settings",
+    "harness_profiles",
+    "prompt_templates",
+    "workflow_defs",
+    "trusted_paths",
+    "workflow_events",
+    "lsp_servers",
+    "gdd_sessions",
+    "usage_skills",
+    "agent_routes",
+    "summary_granularity",
+    "prompt_groups",
+    "workflow_composites",
+    "artifact_roots",
+];
+
+/// The v31 step for ONE table of [`V31_UUID_TABLES`]: backfill, uniqueness, and
+/// the two triggers that keep a uuid on every row.
+///
+/// Triggers rather than a table rebuild: `ALTER TABLE ADD COLUMN` refuses a
+/// `UNIQUE` column and a non-constant `DEFAULT`, and rebuilding fourteen shipped
+/// tables would have to restate every `CHECK`, key and index they carry — a
+/// dropped constraint is invisible to a column count. The mint trigger fills a
+/// row inserted without a uuid on EVERY write path, so no insert site can
+/// forget one; the guard refuses an update back to NULL, standing in for the
+/// `NOT NULL` the ALTER cannot declare; the unique index refuses a duplicate.
+///
+/// Self-idempotent apart from the ALTER, which [`apply_step`] guards with
+/// [`column_exists`]. Each trigger sits on ONE line with its `CREATE TRIGGER`
+/// so the transaction-opener scan can tell its body keyword from an opener.
+/// FROZEN once shipped.
+fn v31_uuid_ddl(table: &str) -> String {
+    format!(
+        "UPDATE {table} SET uuid = {UUID_V4_SQL} WHERE uuid IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_{table}_uuid ON {table} (uuid);
+CREATE TRIGGER IF NOT EXISTS {table}_uuid_mint AFTER INSERT ON {table} FOR EACH ROW WHEN NEW.uuid IS NULL BEGIN UPDATE {table} SET uuid = {UUID_V4_SQL} WHERE rowid = NEW.rowid; END;
+CREATE TRIGGER IF NOT EXISTS {table}_uuid_required BEFORE UPDATE OF uuid ON {table} FOR EACH ROW WHEN NEW.uuid IS NULL BEGIN SELECT RAISE(ABORT, '{table}.uuid may not be NULL'); END;
+"
+    )
+}
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -1705,7 +1755,23 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(DDL_V30_ARTIFACT_ROOTS).await.seal()?;
         }
-        // Unreachable while SCHEMA_VERSION == 30: every gap has a step above.
+        30 => {
+            // TABLE guard as on the `15` arm: a table a file never had carries
+            // no row to give a uuid. The ALTER is not self-idempotent, so it
+            // probes the column, as on the `4` arm.
+            for table in V31_UUID_TABLES {
+                if !table_exists(tx, table).await? {
+                    continue;
+                }
+                if !column_exists(tx, table, "uuid").await? {
+                    tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN uuid TEXT"))
+                        .await
+                        .seal()?;
+                }
+                tx.execute_batch(&v31_uuid_ddl(table)).await.seal()?;
+            }
+        }
+        // Unreachable while SCHEMA_VERSION == 31: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
@@ -2759,8 +2825,8 @@ mod tests {
         assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
         assert_eq!(
             profile_columns(&conn).await.len(),
-            11,
-            "v11 shape unchanged"
+            12,
+            "current shape unchanged"
         );
         assert_eq!(
             read_marker(&conn).await.as_deref(),
@@ -3217,8 +3283,9 @@ mod tests {
             .map(|r| r.get::<String>(0).expect("argv"))
     }
 
-    const V11_COLUMNS: &str = "name,argv,cwd,config_dir,mcp_seed,output_mode,timeout_ms,\
-                               api_auth_mode,api_key_env_var,api_base_url,updated_at";
+    /// The v11 shape plus the v31 `uuid`: what a migrated file carries today.
+    const CURRENT_PROFILE_COLUMNS: &str = "name,argv,cwd,config_dir,mcp_seed,output_mode,\
+                               timeout_ms,api_auth_mode,api_key_env_var,api_base_url,updated_at,uuid";
     const V10_COLUMNS: &str = "prefix,cmd,headless_cmd,args,cwd,config_dir,mcp_seed,output_mode,\
                                timeout_ms,api_auth_mode,api_key_env_var,api_base_url,updated_at";
 
@@ -3235,7 +3302,7 @@ mod tests {
         migrate(&conn).await.expect("migrate 10 -> current");
 
         assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
-        assert_eq!(profile_column_list(&conn).await, V11_COLUMNS);
+        assert_eq!(profile_column_list(&conn).await, CURRENT_PROFILE_COLUMNS);
         assert!(
             profile_columns(&conn)
                 .await
@@ -3325,7 +3392,7 @@ mod tests {
             "F3: harness_profiles PERMANENTLY LOST"
         );
         assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
-        assert_eq!(profile_column_list(&conn).await, V11_COLUMNS);
+        assert_eq!(profile_column_list(&conn).await, CURRENT_PROFILE_COLUMNS);
         assert_eq!(
             read_argv(&conn, "claude").await.as_deref(),
             Some(r#"["claude","-p"]"#)
@@ -3344,7 +3411,7 @@ mod tests {
         migrate(&conn).await.expect("second migrate is a no-op");
 
         assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
-        assert_eq!(profile_column_list(&conn).await, V11_COLUMNS);
+        assert_eq!(profile_column_list(&conn).await, CURRENT_PROFILE_COLUMNS);
         assert!(!table_present(&conn, "harness_profiles_v11").await);
         assert_eq!(
             read_argv(&conn, "codex").await.as_deref(),
@@ -3374,7 +3441,7 @@ mod tests {
     /// rules PER ROUTE.
     const ROUTE_COLUMNS: &str = "agent_type,kind,profile_name,model,base_policy_ref,\
                                  upstream_command,upstream_args,upstream_env_names,updated_at,\
-                                 deny_set_ref";
+                                 deny_set_ref,uuid";
 
     /// Comma-joined column names of `table`, in `PRAGMA table_info` order.
     async fn table_column_list(conn: &Connection, table: &str) -> String {
@@ -3869,6 +3936,7 @@ mod tests {
                 ("action".to_owned(), 3),
                 ("template".to_owned(), 0),
                 ("updated_at".to_owned(), 0),
+                ("uuid".to_owned(), 0),
             ],
             "the live table's PK must be the full triple, in key order"
         );
@@ -4089,7 +4157,11 @@ mod tests {
         );
         assert_eq!(
             table_key_ordinals(db.conn(), "prompt_groups").await,
-            vec![("name".to_owned(), 1), ("updated_at".to_owned(), 0)],
+            vec![
+                ("name".to_owned(), 1),
+                ("updated_at".to_owned(), 0),
+                ("uuid".to_owned(), 0)
+            ],
             "the live table must key on the group NAME alone"
         );
     }
@@ -4718,7 +4790,11 @@ mod tests {
         let word = |c: char| c.is_alphanumeric() || c == '_';
         // Whole-word and case-insensitive: the SQL keyword in any casing is a
         // hit, while `begin_migration_tx` and friends are identifiers, not
-        // openers. `//` lines are prose about the keyword, never SQL.
+        // openers. `//` lines are prose about the keyword, never SQL. A trigger
+        // body opens with the same keyword and cannot hold a transaction
+        // statement, so the FIRST whole-word hit after a `CREATE TRIGGER` on the
+        // same line is its body; any further hit on that line still counts.
+        let trigger = concat!("create ", "trigger");
         let keyword_lines = |from: usize, to: usize| -> Vec<usize> {
             let mut found = Vec::new();
             for (index, line) in lines[from..to].iter().enumerate() {
@@ -4726,6 +4802,7 @@ mod tests {
                     continue;
                 }
                 let lower = line.to_lowercase();
+                let mut trigger_at = lower.find(trigger);
                 let mut at = 0;
                 while let Some(found_at) = lower[at..].find(keyword) {
                     let start = at + found_at;
@@ -4733,6 +4810,11 @@ mod tests {
                     if !lower[..start].chars().next_back().is_some_and(word)
                         && !lower[end..].chars().next().is_some_and(word)
                     {
+                        if trigger_at.is_some_and(|t| t < start) {
+                            trigger_at = None;
+                            at = end;
+                            continue;
+                        }
                         found.push(from + index + 1);
                         break;
                     }
@@ -4773,5 +4855,220 @@ mod tests {
             "the keyword scan no longer matches its own control at line {}",
             control + 1
         );
+    }
+
+    /// Every row of every table carries a well-formed v4 uuid, unique across
+    /// the whole file. Ranges over `sqlite_master` rather than a list, so a
+    /// table added later without a uuid fails here by name. Returns the rows
+    /// checked so a caller can refuse a vacuous pass.
+    async fn assert_every_row_has_a_unique_uuid(conn: &Connection) -> usize {
+        let mut tables = Vec::new();
+        let mut rows = conn
+            .query(
+                r"SELECT name FROM sqlite_master
+                  WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'
+                  ORDER BY name",
+                (),
+            )
+            .await
+            .expect("table inventory");
+        while let Some(row) = rows.next().await.expect("next table") {
+            tables.push(row.get::<String>(0).expect("table name"));
+        }
+        drop(rows);
+        for expected in V31_UUID_TABLES {
+            assert!(
+                tables.iter().any(|t| t == expected),
+                "{expected} missing from the inventory: {tables:?}"
+            );
+        }
+        let mut seen = BTreeSet::new();
+        for table in &tables {
+            assert!(
+                column_exists(conn, table, "uuid").await.expect("probe"),
+                "{table} has no uuid column"
+            );
+            let mut rows = conn
+                .query(&format!("SELECT uuid FROM {table}"), ())
+                .await
+                .expect("read uuids");
+            while let Some(row) = rows.next().await.expect("next uuid") {
+                let uuid = row
+                    .get::<Option<String>>(0)
+                    .expect("uuid cell")
+                    .unwrap_or_else(|| panic!("{table} holds a row with no uuid"));
+                let b = uuid.as_bytes();
+                assert!(
+                    b.len() == 36
+                        && [8, 13, 18, 23].iter().all(|&i| b[i] == b'-')
+                        && b[14] == b'4'
+                        && matches!(b[19], b'8' | b'9' | b'a' | b'b'),
+                    "{table}: malformed uuid {uuid}"
+                );
+                assert!(seen.insert(uuid.clone()), "{table}: duplicate uuid {uuid}");
+            }
+        }
+        seen.len()
+    }
+
+    /// One row's uuid, by a key predicate the caller spells.
+    async fn uuid_where(conn: &Connection, table: &str, predicate: &str) -> Option<String> {
+        let mut rows = conn
+            .query(&format!("SELECT uuid FROM {table} WHERE {predicate}"), ())
+            .await
+            .expect("read uuid");
+        rows.next()
+            .await
+            .expect("next")
+            .and_then(|row| row.get::<Option<String>>(0).expect("uuid cell"))
+    }
+
+    /// THE ORACLE for the v31 step on an OLD file: a real v9 file holding a
+    /// row in every table it has migrates to a uuid on every row, and a
+    /// replayed step leaves those uuids exactly as they were.
+    #[tokio::test]
+    async fn v31_gives_every_pre_existing_row_a_unique_uuid() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        seed_v9_file_with_env(&path).await.expect("seed v9 file");
+        {
+            let raw = Builder::new_local(path.as_std_path())
+                .build()
+                .await
+                .expect("reopen v9 file");
+            let conn = raw.connect().expect("connect");
+            conn.execute_batch(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('legacy.key', '1', 't');
+                 INSERT INTO prompt_templates (node_type, action, template, updated_at)
+                     VALUES ('fn', 'summarize', 'body', 't');
+                 INSERT INTO workflow_defs (id, name, schema_version, definition, created_at,
+                     updated_at) VALUES ('wf', 'wf', 1, '{}', 't', 't');
+                 INSERT INTO trusted_paths (path, kind, decision, decided_at)
+                     VALUES ('/legacy', 'dir', 'trusted', 't');
+                 INSERT INTO workflow_events (id, ts_ms, scope, name, payload)
+                     VALUES ('e1', 1, 'run', 'run_started', '{}');
+                 INSERT INTO lsp_servers (language, command, args, updated_at)
+                     VALUES ('legacylang', 'srv', '[]', 't');
+                 INSERT INTO gdd_sessions (artifact_id, branch, band, bound_at)
+                     VALUES ('a', 'main', 1, 't');
+                 INSERT INTO usage_skills (name, content, updated_at) VALUES ('s', 'c', 't');",
+            )
+            .await
+            .expect("a row in every v9 table");
+        }
+
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("migrate 9 -> current");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let legacy = [
+            ("settings", "key = 'legacy.key'"),
+            ("harness_profiles", "name = 'a'"),
+            ("prompt_templates", "node_type = 'fn'"),
+            ("workflow_defs", "id = 'wf'"),
+            ("trusted_paths", "path = '/legacy'"),
+            ("workflow_events", "id = 'e1'"),
+            ("lsp_servers", "language = 'legacylang'"),
+            ("gdd_sessions", "artifact_id = 'a'"),
+            ("usage_skills", "name = 's'"),
+        ];
+        let mut before = Vec::new();
+        for (table, predicate) in legacy {
+            let uuid = uuid_where(db.conn(), table, predicate).await;
+            assert!(uuid.is_some(), "legacy {table} row carries no uuid");
+            before.push(uuid);
+        }
+        assert!(assert_every_row_has_a_unique_uuid(db.conn()).await >= legacy.len());
+
+        let tx = begin_migration_tx(db.conn())
+            .await
+            .expect("step transaction");
+        apply_step(&tx, 30).await.expect("replayed v31 step");
+        tx.commit().await.expect("commit");
+        for ((table, predicate), uuid) in legacy.iter().zip(before) {
+            assert_eq!(
+                uuid_where(db.conn(), table, predicate).await,
+                uuid,
+                "a replay re-minted {table}'s uuid"
+            );
+        }
+    }
+
+    /// THE ORACLE for the v31 step on FRESH writes: rows the typed write paths
+    /// and a raw insert add after migration each carry a uuid; an upsert keeps
+    /// the row's uuid; a NULL or duplicate uuid is refused.
+    #[tokio::test]
+    async fn v31_mints_a_uuid_on_every_fresh_insert() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = camino::Utf8PathBuf::from_path_buf(
+            dir.path().canonicalize().expect("canonical tempdir"),
+        )
+        .expect("utf8 path");
+        let db = crate::SettingsDb::open_in_memory().await.expect("open");
+        db.setting_set("probe.key", &serde_json::json!(1))
+            .await
+            .expect("setting");
+        let first = uuid_where(db.conn(), "settings", "key = 'probe.key'")
+            .await
+            .expect("typed setting insert carries a uuid");
+        db.setting_set("probe.key", &serde_json::json!(2))
+            .await
+            .expect("setting upsert");
+        assert_eq!(
+            uuid_where(db.conn(), "settings", "key = 'probe.key'").await,
+            Some(first.clone()),
+            "an upsert re-minted the row's uuid"
+        );
+        db.lsp_set(&crate::LspServer {
+            language: "probelang".into(),
+            command: "srv".into(),
+            args: vec![],
+            root_markers: None,
+            install_hint: None,
+        })
+        .await
+        .expect("lsp");
+        db.trust_set(&root, crate::TrustKind::Dir, crate::TrustDecision::Trusted)
+            .await
+            .expect("trust");
+        db.artifact_root_set("art", "main", &root)
+            .await
+            .expect("artifact root");
+        db.conn()
+            .execute(
+                "INSERT INTO usage_skills (name, content, updated_at, uuid) \
+                 VALUES ('raw', 'c', 't', NULL)",
+                (),
+            )
+            .await
+            .expect("raw insert naming a NULL uuid");
+        for (table, predicate) in [
+            ("lsp_servers", "language = 'probelang'"),
+            ("trusted_paths", "decision = 'trusted'"),
+            ("artifact_roots", "artifact_id = 'art'"),
+            ("usage_skills", "name = 'raw'"),
+        ] {
+            assert!(
+                uuid_where(db.conn(), table, predicate).await.is_some(),
+                "fresh {table} row carries no uuid"
+            );
+        }
+        assert!(assert_every_row_has_a_unique_uuid(db.conn()).await >= 5);
+
+        db.conn()
+            .execute(
+                "UPDATE settings SET uuid = NULL WHERE key = 'probe.key'",
+                (),
+            )
+            .await
+            .expect_err("a uuid cleared to NULL must be refused");
+        db.conn()
+            .execute(
+                "INSERT INTO settings (key, value, updated_at, uuid) VALUES ('dup', '1', 't', ?1)",
+                [Value::Text(first)],
+            )
+            .await
+            .expect_err("a duplicate uuid must be refused");
     }
 }
