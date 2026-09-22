@@ -76,12 +76,17 @@ impl ServerCandidate {
 }
 
 /// Every declared server, keyed by parser language name, candidates in try
-/// order, plus the languages declared as requiring one. Built by the caller
+/// order, plus each language's declared `requires_server`. Built by the caller
 /// from its registry and unit-rule declarations.
+///
+/// The requirement is carried WHOLE rather than filtered down to the languages
+/// that need a server: "declared to need none" and "not declared at all" are
+/// different states, and a caller that keeps only the first set cannot tell them
+/// apart afterwards.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LanguageServers {
     by_language: BTreeMap<String, Vec<ServerCandidate>>,
-    requires_server: BTreeSet<String>,
+    requirements: BTreeMap<String, bool>,
     root_markers: BTreeMap<String, Vec<String>>,
     session_bounds: Option<SessionBounds>,
     workspace_root: Option<camino::Utf8PathBuf>,
@@ -98,7 +103,7 @@ impl LanguageServers {
                 .into_iter()
                 .map(|(language, candidates)| (language.to_ascii_lowercase(), candidates))
                 .collect(),
-            requires_server: BTreeSet::new(),
+            requirements: BTreeMap::new(),
             root_markers: BTreeMap::new(),
             session_bounds: None,
             workspace_root: None,
@@ -173,21 +178,37 @@ impl LanguageServers {
         self.workspace_root.as_deref()
     }
 
-    /// The languages whose code is ingested only with a runnable server, keys
-    /// ASCII-lowercased as in [`Self::new`].
+    /// Each language's declared `requires_server`, keys ASCII-lowercased as in
+    /// [`Self::new`]. A language absent from the map is undeclared.
     #[must_use]
-    pub fn requiring_server(mut self, languages: impl IntoIterator<Item = String>) -> Self {
-        self.requires_server = languages
+    pub fn with_language_requirements(
+        mut self,
+        declarations: impl IntoIterator<Item = (String, bool)>,
+    ) -> Self {
+        self.requirements = declarations
             .into_iter()
-            .map(|language| language.to_ascii_lowercase())
+            .map(|(language, requires)| (language.to_ascii_lowercase(), requires))
             .collect();
         self
     }
 
     /// Whether `language` is declared as requiring a server.
     pub fn requires_server(&self, language: &str) -> bool {
-        self.requires_server
-            .contains(&language.to_ascii_lowercase())
+        self.requirements
+            .get(&language.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Whether `language`'s own declaration says its code ingests without a
+    /// server — a language with nothing for a server to resolve across files.
+    ///
+    /// Distinct from `!requires_server`: an UNDECLARED language answers false
+    /// here and false there, because nobody has said either way.
+    pub fn declares_no_server(&self, language: &str) -> bool {
+        self.requirements
+            .get(&language.to_ascii_lowercase())
+            .is_some_and(|requires| !requires)
     }
 
     /// The candidates declared for `language`, if any.
@@ -465,7 +486,10 @@ mod tests {
 
     #[test]
     fn required_language_with_no_declared_server_refuses_naming_lsp_add() {
-        let servers = LanguageServers::new([]).requiring_server(["Rust".to_owned()]);
+        let servers = LanguageServers::new([]).with_language_requirements([
+            ("Rust".to_owned(), true),
+            ("markdown".to_owned(), false),
+        ]);
         let err = detect(["rust", "markdown"], &servers).expect_err("rust requires a server");
         assert_eq!(
             err,
@@ -639,7 +663,29 @@ mod tests {
 
     #[test]
     fn language_not_requiring_a_server_needs_none() {
-        let servers = LanguageServers::new([]).requiring_server(["rust".to_owned()]);
+        let servers = LanguageServers::new([]).with_language_requirements([
+            ("rust".to_owned(), true),
+            ("markdown".to_owned(), false),
+        ]);
         assert_eq!(detect(["markdown"], &servers), Ok(vec![]));
+    }
+
+    /// Declared-to-need-none and undeclared answer the same question
+    /// differently, which is the whole reason the requirement is carried whole.
+    #[test]
+    fn declares_no_server_separates_a_declared_false_from_an_undeclared_language() {
+        let servers = LanguageServers::new([]).with_language_requirements([
+            ("Markdown".to_owned(), false),
+            ("rust".to_owned(), true),
+        ]);
+        assert!(servers.declares_no_server("markdown"));
+        assert!(!servers.requires_server("markdown"));
+        assert!(
+            !servers.declares_no_server("zig"),
+            "undeclared says nothing"
+        );
+        assert!(!servers.requires_server("zig"));
+        assert!(servers.requires_server("Rust"));
+        assert!(!servers.declares_no_server("rust"));
     }
 }

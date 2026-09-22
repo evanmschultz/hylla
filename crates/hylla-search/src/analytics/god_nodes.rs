@@ -34,10 +34,10 @@ use serde::{Deserialize, Serialize};
 use crate::{SearchError, analytics::endpoint::open_node_labels};
 
 /// Non-decl container/registry kinds excluded from the default ranking
-/// regardless of language — these are structural bookkeeping nodes
-/// (`hylla-ingest`'s file/import-target/slot-anchor/doc-container shapes),
-/// never a named unit of behavior a caller investigating "what's central
-/// here" is actually after.
+/// regardless of language — structural bookkeeping shapes, never a named unit
+/// of behavior a caller investigating "what's central here" is after.
+/// `code.ImportTarget` has no producer but is unevictable, so a corpus may
+/// still hold one.
 const EXCLUDED_EXACT_KINDS: &[&str] = &[
     hylla_model::node::SOURCE_FILE_KIND,
     "code.ImportTarget",

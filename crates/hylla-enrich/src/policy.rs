@@ -159,6 +159,10 @@ fn builder_kind(kind: &str) -> Option<Eligibility> {
     }
     match kind {
         SLOT_ANCHOR_KIND => Some(Eligibility::Ineligible(IneligibleReason::Bookkeeping)),
+        // No builder mints this any more, and a corpus that holds one cannot
+        // evict it: the eviction predicate keys on `file_path` and the stub has
+        // none. So the row outlives its producer and the class must too, or a
+        // contentless stub becomes summarizable.
         "code.ImportTarget" => Some(Eligibility::Ineligible(IneligibleReason::ExternalStub)),
         hylla_model::node::SOURCE_FILE_KIND
         | "doc.Doc"

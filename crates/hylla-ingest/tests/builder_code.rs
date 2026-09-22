@@ -283,10 +283,9 @@ async fn builder_code_stable_reingest_of_an_unrenamed_decl_keeps_the_same_id_and
 }
 
 /// Containment acceptance: a nested `impl` method is `contains`-linked from the
-/// `impl` block (not the file). Since XH2, `build_file` NO LONGER mints
-/// `imports` edges — a single file cannot decide its own cross-file targets, so
-/// import edges are minted corpus-wide by `link_imports` after the whole build
-/// fan-out. This locks that a per-file build emits ZERO `imports` edges.
+/// `impl` block (not the file). `build_file` mints no `imports` edge: a single
+/// file cannot decide its own cross-file targets, and cross-file edges come from
+/// a language server. This locks that a per-file build emits ZERO `imports` edges.
 #[tokio::test]
 async fn builder_code_containment_edges_are_built_and_no_per_file_import_edge_is_minted() {
     let storage = store().await;

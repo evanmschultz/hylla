@@ -231,8 +231,11 @@ code.rs:1486; residuals AF10-AF12) · XH3 LANDED (14ca8f5, decl→decl reference
 resolve_decl_target target-binding uniqueness chokepoint code.rs:1284; residuals AF15) ·
 XD1 LANDED (this unit — SPEC §1.1.11 + §6.7.8 amendment: static-resolution fallback tier
 done properly, paper posture, AMBIGUOUS classes = golden known_gaps + AF10-AF15). DL-348 item 1
-rules static resolution is NEVER a fallback for a code language: Track F unit U9 removes it from
-code ingest, and the static resolver survives only where a DECLARED non-server rule sources edges.
+rules static resolution is NEVER a fallback for a code language, and Track F unit U9 DELETED it:
+`resolve/mod.rs`, `link_imports` and `resolve_decl_target` are gone, a cross-file code edge comes
+only from `crates/hylla-ingest/src/lsp/`, and the AF10/AF11/AF15 residuals refining that resolver
+are VOID — no unit is owed against them. A walked language with no server and no declaration saying
+it needs none is NAMED in `IngestReport::unserved_languages`.
 
 ### Track Sk — skill rename (RATIFIED 2026-07-13 DL-45; back to standard language) — LANDED
 

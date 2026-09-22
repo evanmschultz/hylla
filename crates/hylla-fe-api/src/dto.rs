@@ -307,10 +307,10 @@ pub struct ArtifactSummary {
 
 /// Structural kinds excluded from the DEFAULT decl-level [`GraphView`] when
 /// a caller passes no explicit `kinds` allow-list: `registry.SlotAnchor` is
-/// pure rename-tracking bookkeeping and `code.ImportTarget` is a
-/// synthetic placeholder for an unresolved import target — neither is a
-/// declaration a human/agent viewing the graph wants to see by default (see
-/// `hylla-ingest/src/builder/code.rs` for where both kinds are minted).
+/// pure rename-tracking bookkeeping and `code.ImportTarget` is a contentless
+/// stub no builder mints and no eviction predicate can reach, so a corpus may
+/// still hold one — neither is a declaration a human or agent viewing the graph
+/// wants to see by default.
 pub const DECL_LEVEL_EXCLUDED_KINDS: &[&str] = &["registry.SlotAnchor", "code.ImportTarget"];
 
 /// Returns whether `kind` should appear in a [`GraphView`] under `allow`
@@ -656,6 +656,24 @@ pub struct IngestSummary {
     ///   rows; the invariant is ELIGIBLE content, never a raw row count.
     /// - `Some(n > 0)` — `n` eligible content nodes embedded.
     pub embedded: Option<u64>,
+    /// Languages this ingest walked whose nodes carry NO cross-file edges: no
+    /// language server served them, and nothing guessed one. Empty means every
+    /// walked code language was served.
+    ///
+    /// On the wire because a missing edge is invisible in the rendered graph —
+    /// a viewer who cannot see the gap reads a partial dependency picture as a
+    /// complete one.
+    pub unserved_languages: Vec<UnservedLanguage>,
+}
+
+/// One walked code language no language server served, and how many files of it
+/// the walk yielded — the serde projection of `hylla_ingest::UnservedLanguage`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnservedLanguage {
+    /// Parser language name, lowercase.
+    pub language: String,
+    /// Files of this language the walk yielded.
+    pub files: u64,
 }
 
 /// Enrichment (bottom-up summary) coverage for one artifact.

@@ -187,11 +187,7 @@ pub async fn declared_language_servers(
     workspace_root: Option<&camino::Utf8Path>,
 ) -> Result<LanguageServers, hylla_settings::SettingsError> {
     let declarations = settings.lsp_declarations(None).await?;
-    let requiring = settings
-        .unit_language_requirements()
-        .await?
-        .into_iter()
-        .filter_map(|(language, requires)| requires.then_some(language));
+    let requirements = settings.unit_language_requirements().await?;
     let root_markers: Vec<(String, Vec<String>)> = declarations
         .items
         .iter()
@@ -211,7 +207,7 @@ pub async fn declared_language_servers(
             .collect();
         (decl.language().to_owned(), candidates)
     }))
-    .requiring_server(requiring)
+    .with_language_requirements(requirements)
     .with_root_markers(root_markers);
     let servers = match workspace_root {
         Some(root) => servers.in_workspace_root(root.to_owned()),
@@ -759,9 +755,37 @@ impl From<&hylla_ingest::report::EmbeddingOmission> for IneligibleOmissionDto {
     }
 }
 
+/// One walked code language this ingest built nodes for and no language server
+/// served, wire-shaped — mirrors [`hylla_ingest::UnservedLanguage`].
+///
+/// Its files carry NO cross-file edges and none were guessed. An absent edge is
+/// invisible in the graph, so an agent that cannot read the gap here reads a
+/// partial dependency picture as a complete one.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UnservedLanguageDto {
+    /// Parser language name, lowercase.
+    pub language: String,
+    /// Files of this language the walk yielded.
+    pub files: u64,
+}
+
+impl From<hylla_ingest::UnservedLanguage> for UnservedLanguageDto {
+    fn from(u: hylla_ingest::UnservedLanguage) -> Self {
+        Self {
+            language: u.language,
+            files: u.files,
+        }
+    }
+}
+
 /// `hylla_ingest` output — real, non-zero counts of what this ingest call
-/// actually did — NO SILENT CAPS — mirroring
-/// [`hylla_ingest::IngestReport`] field-for-field.
+/// actually did — NO SILENT CAPS.
+///
+/// A PROJECTION of [`hylla_ingest::IngestReport`], not a copy of it: the
+/// report's per-lockfile dependency results and per-language embedding-rule
+/// provenance have no MCP consumer and are not carried here. Every field that
+/// IS here is a field an agent acts on, and dropping one of those is a silent
+/// cap however small it looks.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct IngestOutput {
     /// Total files the repo walk yielded, before routing/skip decisions.
@@ -815,6 +839,12 @@ pub struct IngestOutput {
     /// every content node was admitted; a non-empty list = the reported
     /// omissions themselves.
     pub content_ineligible: Option<Vec<IneligibleOmissionDto>>,
+    /// Languages this ingest walked whose nodes carry NO cross-file edges,
+    /// because no language server served them and nothing guessed. Empty means
+    /// every walked code language was served. A language that needs no server
+    /// by declaration is absent: it lost nothing, and naming it would bury the
+    /// language that did.
+    pub unserved_languages: Vec<UnservedLanguageDto>,
     /// The prompt profile this ingest declared, normalized to the key the
     /// registry compares on. `None` means none was declared — never a profile
     /// this surface picked.
@@ -852,6 +882,11 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             content_rejections,
             content_invalid_utf8,
             content_ineligible,
+            unserved_languages: r
+                .unserved_languages
+                .into_iter()
+                .map(UnservedLanguageDto::from)
+                .collect(),
             // A report knows nothing about profiles; the tool sets this from
             // what the caller declared and this crate resolved.
             prompt_profile: None,
@@ -867,12 +902,16 @@ impl HyllaServer {
     ///
     /// The untrusted-code warning rides in the wire `description` because it is
     /// the only control on this path: nothing here gates trust, so the caller
-    /// must carry the assumption.
+    /// must carry the assumption. The project-config limit rides there for the
+    /// same reason — an agent reads the tool description and nothing else.
     #[tool(
         name = "hylla_ingest",
         description = "Privileged: ingests an artifact into the graph (full tier only). \
                        WARNING: ingestion runs language servers, which EXECUTE code from the \
-                       ingested source. Ingest only trusted code."
+                       ingested source. Ingest only trusted code. \
+                       Hylla does not check language project-config files such as tsconfig.json: \
+                       a malformed one neither fails this call nor appears in its result, and the \
+                       language server's own complaint about it is not relayed."
     )]
     async fn hylla_ingest_tool(
         &self,
@@ -1284,6 +1323,34 @@ mod tests {
             json["reconcile"]["reopen_anomalies"][0],
             "node:conflicting-later-truth"
         );
+    }
+
+    /// An agent ingests through MCP, so the stated cross-file gap has to be
+    /// HERE: a language that lost its edges and says nothing on this wire is
+    /// exactly the invisible gap that trades a wrong edge for a silent one.
+    #[test]
+    fn ingest_output_names_every_unserved_language_on_the_wire() {
+        let report = hylla_ingest::IngestReport {
+            files_walked: 4,
+            files_ingested: 4,
+            unserved_languages: vec![
+                hylla_ingest::UnservedLanguage {
+                    language: "ruby".to_owned(),
+                    files: 3,
+                },
+                hylla_ingest::UnservedLanguage {
+                    language: "zig".to_owned(),
+                    files: 1,
+                },
+            ],
+            ..Default::default()
+        };
+        let out: IngestOutput = report.into();
+        let json = serde_json::to_value(&out).expect("serialize");
+        assert_eq!(json["unserved_languages"][0]["language"], "ruby");
+        assert_eq!(json["unserved_languages"][0]["files"], 3);
+        assert_eq!(json["unserved_languages"][1]["language"], "zig");
+        assert_eq!(json["unserved_languages"][1]["files"], 1);
     }
 
     /// The load-bearing acceptance behavior: ingesting a real fixture

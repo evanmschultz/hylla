@@ -123,10 +123,9 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
         // The frontier gates on structural containment AND the language-server
         // dependency verbs. Both orientations are already `(depender,
         // dependency)` — containment's `(parent, child)`, a verb edge's
-        // `(user, used)` — so both feed the plan's dep list directly. An
-        // import target that resolves to a synthetic `code.ImportTarget` stub
-        // is policy-ineligible ⇒ pre-satisfied above, so it never deadlocks
-        // the frontier. Mutual recursion is a cycle the plan's SCC
+        // `(user, used)` — so both feed the plan's dep list directly. A
+        // policy-ineligible dependency is pre-satisfied above, so it never
+        // deadlocks the frontier. Mutual recursion is a cycle the plan's SCC
         // condensation collapses into one co-dispatched unit, which is also
         // the one level its members share.
         if is_containment_edge(&edge) || is_dependency_edge(&edge) {

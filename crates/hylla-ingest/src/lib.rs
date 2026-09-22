@@ -26,7 +26,6 @@ pub mod parser;
 pub mod pipeline;
 pub mod refutation;
 pub mod report;
-pub mod resolve;
 pub mod retraction;
 pub mod router;
 pub mod runner;
@@ -80,7 +79,7 @@ pub use refutation::{
     RefutationError, RefutationMarkReport, RefutationPolicy, SEED_CREDIBILITY_FACTOR,
     dependants_of, mark_refuted, review_due_nodes,
 };
-pub use report::{IngestReport, SkipReason, SkippedFile};
+pub use report::{IngestReport, SkipReason, SkippedFile, UnservedLanguage};
 pub use retraction::{
     RetractionError, RetractionEvent, RetractionKind, RetractionSource, normalize_doi,
 };

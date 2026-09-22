@@ -58,6 +58,9 @@ pub enum IngestAction {
     /// Ingest a repo/artifact/doc into the graph (`hylla ingest repo <repo>`).
     /// WARNING: ingestion runs language servers, which EXECUTE code from the
     /// ingested source. Ingest only trusted code.
+    /// Hylla does not check language project-config files such as
+    /// `tsconfig.json`. A malformed one neither stops nor warns this command,
+    /// and the language server's own complaint about it is not relayed.
     Repo(IngestArgs),
     /// Reconcile retraction-source facts into paper `veracity`
     /// (`hylla ingest retractions`) — see [`crate::cmd::retraction`].
