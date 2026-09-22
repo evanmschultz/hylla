@@ -64,8 +64,26 @@ Thumbs.db
 # --- Test fixture repos (cloned from GitHub, not tracked) ---
 .test-fixtures/
 
+# --- Images: ignored everywhere, persistent homes re-included ---
+# A development screenshot is worth nothing to a reader and ships forever. Naming the
+# bad files cannot work: the rule this replaced matched one filename at the root and
+# missed fourteen siblings sitting beside it. Images are refused by default and a
+# location earns them.
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.avif
+!docs/**
+!app/docs/**
+!app/public/**
+!app/src/assets/**
+!app/src-tauri/**
+!mobile/src-tauri/**
+!app/terax-icon.png
+
 # --- Transient inspection artifacts ---
-/hylla-*.png
 *.log
 
 # --- Claude Code agent state (personas/hooks/settings tracked selectively) ---
