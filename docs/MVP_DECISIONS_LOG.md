@@ -13927,3 +13927,29 @@ engine already exists in `hylla-search` (batched BFS); the defect is the surface
 
 *Falsifiable: an MCP or app graph-read surface that cannot return a multi-hop subgraph with its edges
 in a single call; an incoming-edge or edge-kind question that needs a second call to answer.*
+
+## DL-359 · ONE COMPOSABLE QUERY: KEYWORD, VECTOR AND GRAPH TOGETHER (dev-ruled 2026-09-21)
+
+**Widens DL-358; supersedes nothing in it.** His words: "a query could include keyword, vector, and
+graph nav at once. and all things are configurable or callable in the query. and the return is based on
+the query ... let them 'weight' so they could filter on our end, but we return all by default. but have
+sensible defaults for querying all so it doesn't overload client! but we are FLEXIBLE!"
+
+**THE RULE.**
+- ONE query can combine keyword, vector and graph traversal. Each part is optional and declared in the
+  query; nothing about which parts run is compiled in.
+- The result is shaped by the query. By DEFAULT every part the query asked for is returned.
+- The caller may WEIGHT the parts to rank and filter the result. Weights are declared per query, with
+  sensible defaults — never a fixed compiled constant.
+- Defaults are bounded so an unconstrained query cannot flood the client, and every bound that cuts a
+  result is REPORTED with what was cut (NO SILENT CAPS). A caller can widen any bound explicitly.
+- Every part honours the version pin, and an absent pin means latest (HYLLA §1).
+
+**WHY.** An agent should get the answer to its question in one round trip, however the question mixes
+text, meaning and structure. Separate search and traverse calls force the agent to stitch results
+itself, spending context on bookkeeping. Flexibility is the requirement: the query language serves
+the caller's question, not a fixed shape.
+
+*Falsifiable: a question mixing keyword, vector and graph that needs more than one call; a query part
+whose behaviour cannot be declared in the query; a default bound that truncates without reporting it; a
+weight a caller cannot set.*
