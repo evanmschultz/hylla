@@ -121,11 +121,7 @@ describe("the desktop's phone-link indicator", () => {
       screen.getByRole("dialog").textContent,
       fake.held(),
       screen.queryByRole("button", { name: "Phones paused" }),
-    ]).toEqual([
-      expect.stringContaining("no link to hold"),
-      false,
-      null,
-    ]);
+    ]).toEqual([expect.stringContaining("no link to hold"), false, null]);
   });
 
   // Two dots on one desktop: the status bar's and the pairing panel's. A dot
@@ -200,7 +196,9 @@ describe("the desktop's phone-link indicator", () => {
     const fake = client([IPHONE]);
     const revoked: string[] = [];
     await act(async () => {
-      render(<PhoneLinkDot client={fake} onRevoke={(id) => revoked.push(id)} />);
+      render(
+        <PhoneLinkDot client={fake} onRevoke={(id) => revoked.push(id)} />,
+      );
     });
 
     await click("iphone connected");

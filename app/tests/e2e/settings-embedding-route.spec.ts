@@ -55,7 +55,8 @@ async function installTauriBridge(page: Page): Promise<void> {
       __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
     };
     w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__ = w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
+    w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
+      w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
     w.__TAURI_INTERNALS__.metadata = {
       currentWindow: { label: "settings" },
       currentWebview: { windowLabel: "settings", label: "settings" },
@@ -95,15 +96,21 @@ async function installTauriBridge(page: Page): Promise<void> {
           return null;
         case "hylla_provider_settings_delete": {
           const id = encodeURIComponent(String(payload?.providerId));
-          const response = await fetch(`${origin}/provider_settings?provider_id=${id}`, {
-            method: "DELETE",
-          });
+          const response = await fetch(
+            `${origin}/provider_settings?provider_id=${id}`,
+            {
+              method: "DELETE",
+            },
+          );
           if (response.status === 404) return false;
-          if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
+          if (!response.ok)
+            throw new Error(`${response.status} ${await response.text()}`);
           return true;
         }
         case "secrets_get_all":
-          return Array.isArray(payload?.accounts) ? payload.accounts.map(() => null) : [];
+          return Array.isArray(payload?.accounts)
+            ? payload.accounts.map(() => null)
+            : [];
         case "secrets_get":
           return null;
         case "plugin:store|entries":
@@ -131,7 +138,8 @@ async function installTauriBridge(page: Page): Promise<void> {
       });
       return id;
     };
-    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) => callbacks.delete(id);
+    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
+      callbacks.delete(id);
     w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
       callbacks.get(id)?.(data);
     w.__TAURI_INTERNALS__.callbacks = callbacks;
@@ -154,7 +162,9 @@ async function providerRows(page: Page): Promise<ProviderSettingWire[]> {
   return (await response.json()) as ProviderSettingWire[];
 }
 
-async function embedModelRow(page: Page): Promise<ModelSettingWire | undefined> {
+async function embedModelRow(
+  page: Page,
+): Promise<ModelSettingWire | undefined> {
   const response = await page.request.get(`${ORIGIN}/model_settings`);
   expect(response.ok(), await response.text()).toBe(true);
   const rows = (await response.json()) as ModelSettingWire[];
@@ -164,10 +174,15 @@ async function embedModelRow(page: Page): Promise<ModelSettingWire | undefined> 
 /** Opens the models tab and waits for the panel's first load to settle. */
 async function openPanel(page: Page): Promise<void> {
   await page.goto(SETTINGS_URL);
-  await expect(page.getByTestId("embed-route-panel")).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByTestId("embed-route-panel")).not.toContainText("Loading", {
-    timeout: 10_000,
+  await expect(page.getByTestId("embed-route-panel")).toBeVisible({
+    timeout: 30_000,
   });
+  await expect(page.getByTestId("embed-route-panel")).not.toContainText(
+    "Loading",
+    {
+      timeout: 10_000,
+    },
+  );
 }
 
 /** Fills every field of the form, leaving the key field to the caller. */

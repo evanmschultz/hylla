@@ -64,7 +64,10 @@ async function allowCors(page: Page): Promise<void> {
       return;
     }
     const res = await route.fetch();
-    await route.fulfill({ response: res, headers: { ...res.headers(), ...cors } });
+    await route.fulfill({
+      response: res,
+      headers: { ...res.headers(), ...cors },
+    });
   });
 }
 
@@ -80,14 +83,18 @@ async function installTauriMock(page: Page): Promise<void> {
       __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
     };
     w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__ = w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
+    w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
+      w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
     w.__TAURI_INTERNALS__.metadata = {
       currentWindow: { label: "settings" },
       currentWebview: { windowLabel: "settings", label: "settings" },
     };
     const base = `http://${backend}`;
     const callbacks = new Map<number, (data: unknown) => unknown>();
-    w.__TAURI_INTERNALS__.invoke = async (cmd: string, payload?: Record<string, unknown>) => {
+    w.__TAURI_INTERNALS__.invoke = async (
+      cmd: string,
+      payload?: Record<string, unknown>,
+    ) => {
       switch (cmd) {
         // Bridge the three prompt commands to the real D2 routes (live backend).
         case "hylla_prompt_list":
@@ -165,8 +172,10 @@ async function installTauriMock(page: Page): Promise<void> {
       });
       return id;
     };
-    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) => callbacks.delete(id);
-    w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) => callbacks.get(id)?.(data);
+    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
+      callbacks.delete(id);
+    w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
+      callbacks.get(id)?.(data);
     w.__TAURI_INTERNALS__.callbacks = callbacks;
     w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
   }, BACKEND);
@@ -212,7 +221,9 @@ async function backendTemplate(
 /** Opens the prompts settings tab and waits for the section to mount. */
 async function openPrompts(page: Page): Promise<void> {
   await page.goto(SETTINGS_URL);
-  await expect(page.getByTestId("prompts-section")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("prompts-section")).toBeVisible({
+    timeout: 30_000,
+  });
 }
 
 /**
@@ -276,37 +287,55 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
     await page.getByTestId("prompt-save").click();
 
     // Row appears with the Settings source badge (DL-10 M0 loud-shadow).
-    await expect(page.getByTestId(`prompt-row-${rowKey}`)).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByTestId(`prompt-source-${rowKey}`)).toHaveText("Settings");
+    await expect(page.getByTestId(`prompt-row-${rowKey}`)).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(page.getByTestId(`prompt-source-${rowKey}`)).toHaveText(
+      "Settings",
+    );
     // The profile is VISIBLE on the row, not merely carried on the wire.
     await expect(page.getByTestId(`prompt-group-${rowKey}`)).toHaveText(
       DEFAULT_GROUP,
     );
     // Byte-exact through the live backend.
-    expect(await backendTemplate(page, DEFAULT_GROUP, nodeType, ACTION)).toBe(v1);
+    expect(await backendTemplate(page, DEFAULT_GROUP, nodeType, ACTION)).toBe(
+      v1,
+    );
 
     // DURABILITY: a full reload re-reads the backend — survives only if persisted.
     await page.reload();
-    await expect(page.getByTestId("prompts-section")).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId(`prompt-row-${rowKey}`)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("prompts-section")).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(page.getByTestId(`prompt-row-${rowKey}`)).toBeVisible({
+      timeout: 10_000,
+    });
 
     // Edit round-trip: reopen shows the EXACT stored bytes, change, save.
     await page.getByTestId(`prompt-edit-${rowKey}`).click();
     await expect(page.getByTestId("prompt-form")).toBeVisible();
-    await expect(page.getByTestId("prompt-field-template").locator(".cm-content")).toHaveText(v1);
+    await expect(
+      page.getByTestId("prompt-field-template").locator(".cm-content"),
+    ).toHaveText(v1);
     // Key axes immutable on edit (upsert-on-key) — the profile included.
     await expect(page.getByTestId("prompt-field-prompt_group")).toBeDisabled();
     await expect(page.getByTestId("prompt-field-node_type")).toBeDisabled();
-    const cm2 = page.getByTestId("prompt-field-template").locator(".cm-content");
+    const cm2 = page
+      .getByTestId("prompt-field-template")
+      .locator(".cm-content");
     await cm2.click();
     await cm2.fill(v2);
     await page.getByTestId("prompt-save").click();
     await expect(page.getByTestId("prompt-form")).toHaveCount(0);
-    expect(await backendTemplate(page, DEFAULT_GROUP, nodeType, ACTION)).toBe(v2);
+    expect(await backendTemplate(page, DEFAULT_GROUP, nodeType, ACTION)).toBe(
+      v2,
+    );
 
     // Delete removes it.
     await page.getByTestId(`prompt-delete-${rowKey}`).click();
-    await expect(page.getByTestId(`prompt-row-${rowKey}`)).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.getByTestId(`prompt-row-${rowKey}`)).toHaveCount(0, {
+      timeout: 10_000,
+    });
     createdKeys.delete(createdKey(DEFAULT_GROUP, nodeType));
     expect(
       await backendTemplate(page, DEFAULT_GROUP, nodeType, ACTION),
@@ -334,14 +363,20 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
     ).toHaveAttribute("aria-labelledby", "prompt-template-label");
 
     // No button/link offers a default/fallback template resolution.
-    const fallbackCtl = page.getByRole("button", { name: /fallback|use default|default template/i });
+    const fallbackCtl = page.getByRole("button", {
+      name: /fallback|use default|default template/i,
+    });
     await expect(fallbackCtl).toHaveCount(0);
-    const fallbackLink = page.getByRole("link", { name: /fallback|use default|default template/i });
+    const fallbackLink = page.getByRole("link", {
+      name: /fallback|use default|default template/i,
+    });
     await expect(fallbackLink).toHaveCount(0);
 
     // Frame the FORM, not the list above it: the profile field is the surface
     // under test and a top-of-page capture never reaches it.
-    await page.getByTestId("prompt-field-prompt_group").scrollIntoViewIfNeeded();
+    await page
+      .getByTestId("prompt-field-prompt_group")
+      .scrollIntoViewIfNeeded();
     await page.screenshot({
       path: `.playwright-mcp/fe4c-no-fallback-${testInfo.project.name}.png`,
       fullPage: true,
@@ -357,11 +392,14 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
   // trips the node-type branch and the profile branch is never executed — it is
   // cleared here first, and the axes are then filled back one at a time so each
   // refusal is the one under test.
-  test("invalid form surfaces an alert and fires no request", async ({ page }, testInfo) => {
+  test("invalid form surfaces an alert and fires no request", async ({
+    page,
+  }, testInfo) => {
     const consoleErrors = collectBrowserErrors(page);
     let upsertPosts = 0;
     page.on("request", (r) => {
-      if (r.method() === "POST" && r.url().includes("/prompt")) upsertPosts += 1;
+      if (r.method() === "POST" && r.url().includes("/prompt"))
+        upsertPosts += 1;
     });
 
     await openPrompts(page);
@@ -427,8 +465,12 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
         // The URL is browser-resolved, so it is held in a variable the compiler
         // cannot resolve on disk and typed from the source module instead.
         const clientUrl: string = "/src/lib/hylla/client.ts";
-        const mod = (await import(clientUrl)) as typeof import("@/lib/hylla/client");
-        const c = mod.createHyllaClient({ transport: { kind: "http", baseUrl: base } });
+        const mod = (await import(
+          clientUrl
+        )) as typeof import("@/lib/hylla/client");
+        const c = mod.createHyllaClient({
+          transport: { kind: "http", baseUrl: base },
+        });
         await c.promptUpsert(grp, nt, action, template);
         const list = (await c.promptList()) as {
           prompt_group: string;
@@ -437,7 +479,8 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
           template: string;
         }[];
         const after = list.find(
-          (r) => r.prompt_group === grp && r.node_type === nt && r.action === action,
+          (r) =>
+            r.prompt_group === grp && r.node_type === nt && r.action === action,
         );
         await c.promptDelete(grp, nt, action);
         const list2 = (await c.promptList()) as {
@@ -446,7 +489,8 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
           action: string;
         }[];
         const gone = !list2.some(
-          (r) => r.prompt_group === grp && r.node_type === nt && r.action === action,
+          (r) =>
+            r.prompt_group === grp && r.node_type === nt && r.action === action,
         );
         return { stored: after?.template, gone };
       },
@@ -474,7 +518,8 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
     const consoleErrors = collectBrowserErrors(page);
     let upsertPosts = 0;
     page.on("request", (r) => {
-      if (r.method() === "POST" && r.url().includes("/prompt")) upsertPosts += 1;
+      if (r.method() === "POST" && r.url().includes("/prompt"))
+        upsertPosts += 1;
     });
 
     const nodeType = freshNodeType(testInfo);
@@ -492,7 +537,9 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
       },
     });
     await openPrompts(page);
-    await expect(page.getByTestId(`prompt-row-${rowKey}`)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId(`prompt-row-${rowKey}`)).toBeVisible({
+      timeout: 10_000,
+    });
 
     // New form, same key → save must be rejected before any POST.
     await page.getByTestId("prompt-new").click();
@@ -557,12 +604,16 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
       timeout: 10_000,
     });
     await expect(page.getByTestId(`prompt-row-${defaultRowKey}`)).toBeVisible();
-    await expect(page.getByTestId(`prompt-group-${groupRowKey}`)).toHaveText(group);
+    await expect(page.getByTestId(`prompt-group-${groupRowKey}`)).toHaveText(
+      group,
+    );
 
     // Edit the NON-DEFAULT row and save.
     await page.getByTestId(`prompt-edit-${groupRowKey}`).click();
     await expect(page.getByTestId("prompt-form")).toBeVisible();
-    await expect(page.getByTestId("prompt-field-prompt_group")).toHaveValue(group);
+    await expect(page.getByTestId("prompt-field-prompt_group")).toHaveValue(
+      group,
+    );
     const cm = page.getByTestId("prompt-field-template").locator(".cm-content");
     await expect(cm).toHaveText(groupBody);
     await cm.click();
@@ -596,7 +647,8 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
     const consoleErrors = collectBrowserErrors(page);
     let upsertPosts = 0;
     page.on("request", (r) => {
-      if (r.method() === "POST" && r.url().includes("/prompt")) upsertPosts += 1;
+      if (r.method() === "POST" && r.url().includes("/prompt"))
+        upsertPosts += 1;
     });
 
     const nodeType = freshNodeType(testInfo);
@@ -673,7 +725,11 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
     await page.request.fetch(`http://${BACKEND}/prompt`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      data: { node_type: nodeType, action: ACTION, template: "unnamed-profile" },
+      data: {
+        node_type: nodeType,
+        action: ACTION,
+        template: "unnamed-profile",
+      },
     });
     const rows = (await (
       await page.request.fetch(`http://${BACKEND}/prompt`)

@@ -68,7 +68,11 @@ test.describe("concept groups in the seeded corpus", () => {
     expect(
       [...bySlug.keys()].sort(),
       "fixtures/e2e-seed-concepts.json declares exactly these three",
-    ).toEqual(["money-in-minor-units", "proportional-reduction", "stock-shortfall"]);
+    ).toEqual([
+      "money-in-minor-units",
+      "proportional-reduction",
+      "stock-shortfall",
+    ]);
 
     // Membership spans files — the cross-file property a concept group exists for.
     const money = bySlug.get("money-in-minor-units") as ConceptGroupWire;

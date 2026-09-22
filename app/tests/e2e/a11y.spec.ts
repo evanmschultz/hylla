@@ -64,14 +64,18 @@ async function awaitGraphReady(page: Page): Promise<void> {
     undefined,
     { timeout: 60_000 },
   );
-  await expect(page.locator('[role="alert"], [data-tone="error"]')).toHaveCount(0);
+  await expect(page.locator('[role="alert"], [data-tone="error"]')).toHaveCount(
+    0,
+  );
 }
 
 /** The main window on its first screen, with the shell bridge installed. */
 async function openHome(page: Page): Promise<void> {
   await installTauriShellBridge(page, BACKEND, {});
   await page.goto("/", { waitUntil: "load" });
-  await expect(page.getByRole("heading", { name: "Hylla", level: 1 })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Hylla", level: 1 }),
+  ).toBeVisible();
 }
 
 async function scan(page: Page, include?: string): Promise<Result[]> {
@@ -89,8 +93,13 @@ async function scan(page: Page, include?: string): Promise<Result[]> {
  * window. Names and roles are clean app-wide where contrast is not, so the
  * broad statement is available here and nowhere else in this file.
  */
-async function scanRules(page: Page, rules: readonly string[]): Promise<Result[]> {
-  const { violations } = await new AxeBuilder({ page }).withRules([...rules]).analyze();
+async function scanRules(
+  page: Page,
+  rules: readonly string[],
+): Promise<Result[]> {
+  const { violations } = await new AxeBuilder({ page })
+    .withRules([...rules])
+    .analyze();
   return violations;
 }
 
@@ -197,7 +206,9 @@ async function focusState(page: Page): Promise<FocusState | null> {
     return {
       order: el.getAttribute("data-a11y-order"),
       tag: el.tagName.toLowerCase(),
-      name: (el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 60),
+      name: (el.getAttribute("aria-label") ?? el.textContent ?? "")
+        .trim()
+        .slice(0, 60),
       focusVisible: el.matches(":focus-visible"),
       outlineWidth: s.outlineWidth,
       outlineStyle: s.outlineStyle,
@@ -220,7 +231,10 @@ function hasVisibleIndicator(state: FocusState): boolean {
 /** One line per violating node — the readable form of the verdict. */
 function render(violations: Result[]): string[] {
   return violations.flatMap((v) =>
-    v.nodes.map((n: NodeResult) => `${v.impact ?? "unknown"} ${v.id} ${n.target.join(" ")}`),
+    v.nodes.map(
+      (n: NodeResult) =>
+        `${v.impact ?? "unknown"} ${v.id} ${n.target.join(" ")}`,
+    ),
   );
 }
 
@@ -230,7 +244,10 @@ function render(violations: Result[]): string[] {
  * exercised a different code path would prove nothing about it.
  */
 function assertClean(violations: Result[], label: string): void {
-  expect(render(violations), `${label}\n${JSON.stringify(violations, null, 2)}`).toEqual([]);
+  expect(
+    render(violations),
+    `${label}\n${JSON.stringify(violations, null, 2)}`,
+  ).toEqual([]);
 }
 
 test.describe("accessibility floor", () => {
@@ -290,7 +307,10 @@ test.describe("accessibility floor", () => {
       body: JSON.stringify(violations, null, 2),
       contentType: "application/json",
     });
-    assertClean(violations, `axe ${NAME_AND_ROLE_RULES.join(",")} on the main window`);
+    assertClean(
+      violations,
+      `axe ${NAME_AND_ROLE_RULES.join(",")} on the main window`,
+    );
   });
 
   /**
@@ -336,9 +356,13 @@ test.describe("accessibility floor", () => {
       body: JSON.stringify({ found, violations }, null, 2),
       contentType: "application/json",
     });
-    console.log(`[a11y contrast ${testInfo.project.name}] ${found.length}:\n${found.join("\n")}`);
+    console.log(
+      `[a11y contrast ${testInfo.project.name}] ${found.length}:\n${found.join("\n")}`,
+    );
 
-    const pinned = [...(KNOWN_CONTRAST_DEBT[testInfo.project.name] ?? [])].sort();
+    const pinned = [
+      ...(KNOWN_CONTRAST_DEBT[testInfo.project.name] ?? []),
+    ].sort();
     expect(
       found,
       `contrast debt changed — shrink the pinned list, or fix the new one:\n${JSON.stringify(violations, null, 2)}`,
@@ -383,13 +407,19 @@ test.describe("accessibility floor", () => {
     await openHome(page);
 
     const expected = await stampFocusOrder(page);
-    expect(expected, "welcome pane exposes no focusable control").toBeGreaterThan(0);
+    expect(
+      expected,
+      "welcome pane exposes no focusable control",
+    ).toBeGreaterThan(0);
 
     const reached = await tabIntoPane(page);
     expect(reached, `Tab never reached ${HOME_PANE}`).toBe(true);
 
     const first = await focusState(page);
-    expect(first?.order, "the pane's first Tab stop is not its first control").toBe("0");
+    expect(
+      first?.order,
+      "the pane's first Tab stop is not its first control",
+    ).toBe("0");
 
     const seen = [first];
     for (let i = 1; i < expected; i += 1) {
@@ -419,7 +449,9 @@ test.describe("accessibility floor", () => {
 
     const total = await stampFocusOrder(page);
     expect(total).toBeGreaterThan(0);
-    expect(await tabIntoPane(page), `Tab never reached ${HOME_PANE}`).toBe(true);
+    expect(await tabIntoPane(page), `Tab never reached ${HOME_PANE}`).toBe(
+      true,
+    );
 
     const states: FocusState[] = [];
     for (let i = 0; i < total; i += 1) {
@@ -434,14 +466,18 @@ test.describe("accessibility floor", () => {
       contentType: "application/json",
     });
 
-    const unindicated = states.filter((s) => !s.focusVisible || !hasVisibleIndicator(s));
+    const unindicated = states.filter(
+      (s) => !s.focusVisible || !hasVisibleIndicator(s),
+    );
     expect(
       unindicated,
       `controls with no visible focus indicator:\n${JSON.stringify(unindicated, null, 2)}`,
     ).toEqual([]);
   });
 
-  test("graph window has zero WCAG A/AA violations", async ({ page }, testInfo) => {
+  test("graph window has zero WCAG A/AA violations", async ({
+    page,
+  }, testInfo) => {
     await awaitGraphReady(page);
     const violations = await scan(page);
 
@@ -525,6 +561,8 @@ test.describe("accessibility floor", () => {
       restored.map((v) => v.id),
       `button-name survived the restore:\n${render(restored).join("\n")}`,
     ).not.toContain("button-name");
-    console.log(`[a11y control] RESTORED → button-name absent from ${render(restored).length} node(s)`);
+    console.log(
+      `[a11y control] RESTORED → button-name absent from ${render(restored).length} node(s)`,
+    );
   });
 });

@@ -17,7 +17,9 @@ import {
 describe("splitHitId", () => {
   it("cuts at the first slash after the artifact's @branch", () => {
     expect(
-      splitHitId("hylla@main/./crates/hylla-mcp/src/authority.rs/VersionPin/Snapshot"),
+      splitHitId(
+        "hylla@main/./crates/hylla-mcp/src/authority.rs/VersionPin/Snapshot",
+      ),
     ).toEqual({
       artifact: "hylla@main",
       path: "crates/hylla-mcp/src/authority.rs/VersionPin/Snapshot",
@@ -32,7 +34,10 @@ describe("splitHitId", () => {
   });
 
   it("reports an artifact-root id as having no path", () => {
-    expect(splitHitId("hylla@main")).toEqual({ artifact: "hylla@main", path: "" });
+    expect(splitHitId("hylla@main")).toEqual({
+      artifact: "hylla@main",
+      path: "",
+    });
   });
 });
 
@@ -73,14 +78,18 @@ describe("hitLocation", () => {
   });
 
   it("keeps the artifact key when the hits span artifacts", () => {
-    expect(
-      hitLocation("other@main/./src/lib.rs/parse", "parse", false),
-    ).toBe("other@main/src/lib.rs");
+    expect(hitLocation("other@main/./src/lib.rs/parse", "parse", false)).toBe(
+      "other@main/src/lib.rs",
+    );
   });
 
   it("keeps a trailing segment that does not merely repeat the name", () => {
     expect(
-      hitLocation("hylla@main/./crates/hylla-model/src/lib.rs/snapshot-2", "snapshot", true),
+      hitLocation(
+        "hylla@main/./crates/hylla-model/src/lib.rs/snapshot-2",
+        "snapshot",
+        true,
+      ),
     ).toBe("crates/hylla-model/src/lib.rs/snapshot-2");
   });
 

@@ -196,10 +196,7 @@ export function PhoneDesktop({
         <LinkDot
           tone={tone}
           label={linkState}
-          detail={[
-            `Encrypted link to ${desktop.host}`,
-            desktop.fingerprint,
-          ]}
+          detail={[`Encrypted link to ${desktop.host}`, desktop.fingerprint]}
           actions={actions}
         />
       </div>

@@ -171,24 +171,25 @@ describe("workflowEvents client seam (offline)", () => {
     expect(page.items[0].name).toBe("my_own_event");
   });
 
-  it.each([null, 7, ""])(
-    "throws a typed decode error on an unusable name (%p)",
-    async (name) => {
-      vi.spyOn(globalThis, "fetch").mockResolvedValue(
-        new Response(
-          JSON.stringify({ items: [{ ...WIRE_EVENT, name }], truncated: false }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        ),
-      );
-      const client = createHyllaClient({
-        transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
-      });
-      await expect(client.workflowEvents()).rejects.toMatchObject({
-        name: "HyllaClientError",
-        kind: "decode",
-      });
-    },
-  );
+  it.each([
+    null,
+    7,
+    "",
+  ])("throws a typed decode error on an unusable name (%p)", async (name) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({ items: [{ ...WIRE_EVENT, name }], truncated: false }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+    await expect(client.workflowEvents()).rejects.toMatchObject({
+      name: "HyllaClientError",
+      kind: "decode",
+    });
+  });
 
   it("http arm targets GET /workflow_events with snake_case run_id + stringified limit", async () => {
     let captured: URL | undefined;

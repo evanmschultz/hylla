@@ -8,9 +8,9 @@ function session(id: number): DesktopSessionInfo {
 
 describe("mirroring the desktop on launch", () => {
   it("picks the newest session, never the first listed", () => {
-    expect(newestDesktopSession([session(4), session(11), session(7)])?.id).toBe(
-      11,
-    );
+    expect(
+      newestDesktopSession([session(4), session(11), session(7)])?.id,
+    ).toBe(11);
     expect(newestDesktopSession([])).toBe(null);
   });
 
@@ -27,7 +27,11 @@ describe("mirroring the desktop on launch", () => {
   it("leaves a phone that already mirrors a session alone", async () => {
     const attach = vi.fn();
     const list = vi.fn(() => Promise.resolve([session(5)]));
-    const id = await mirrorDesktopSession({ list, mirrors: () => true, attach });
+    const id = await mirrorDesktopSession({
+      list,
+      mirrors: () => true,
+      attach,
+    });
     expect([id, attach.mock.calls.length, list.mock.calls.length]).toEqual([
       null,
       0,

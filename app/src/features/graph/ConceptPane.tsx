@@ -84,7 +84,9 @@ export interface ConceptPaneProps {
  * renderer to fly to it; a member the current view does not hold still selects,
  * and the row says so rather than appearing to do nothing.
  */
-export function ConceptPane({ focusNode }: ConceptPaneProps): React.ReactElement {
+export function ConceptPane({
+  focusNode,
+}: ConceptPaneProps): React.ReactElement {
   const view = useGraphStore((s) => s.view);
   const select = useGraphStore((s) => s.select);
   const selection = useGraphStore((s) => s.selection);
@@ -138,14 +140,15 @@ export function ConceptPane({ focusNode }: ConceptPaneProps): React.ReactElement
                   aria-expanded={expanded}
                   aria-controls={listId}
                   title={group.slug}
-                  onClick={() =>
-                    setOpen(expanded ? null : group.concept_id)
-                  }
+                  onClick={() => setOpen(expanded ? null : group.concept_id)}
                   className="flex w-full items-center gap-2 rounded-sm px-1 py-1 text-left hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                   data-testid="concept-row"
                   data-slug={group.slug}
                 >
-                  <span aria-hidden="true" className="shrink-0 text-muted-foreground">
+                  <span
+                    aria-hidden="true"
+                    className="shrink-0 text-muted-foreground"
+                  >
                     {expanded ? "▾" : "▸"}
                   </span>
                   <span className="min-w-0 flex-1 truncate font-medium">
@@ -177,7 +180,9 @@ export function ConceptPane({ focusNode }: ConceptPaneProps): React.ReactElement
                             focusNode(member);
                           }}
                           title={member}
-                          aria-current={selection === member ? "true" : undefined}
+                          aria-current={
+                            selection === member ? "true" : undefined
+                          }
                           className="flex w-full flex-col items-start rounded-sm px-1 py-1 text-left hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-[current]:bg-accent"
                           data-testid="concept-member"
                           data-node-id={member}

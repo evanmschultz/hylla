@@ -34,7 +34,11 @@ describe("CwdBreadcrumb without a cwd", () => {
 
   it("prefers a real cwd over the fallback", () => {
     render(
-      <CwdBreadcrumb {...base} cwd="/w/api" fallbackLabel="Desktop session 3" />,
+      <CwdBreadcrumb
+        {...base}
+        cwd="/w/api"
+        fallbackLabel="Desktop session 3"
+      />,
     );
     expect(screen.queryByText("Desktop session 3")).toBeNull();
     expect(screen.getByText("api")).toBeTruthy();

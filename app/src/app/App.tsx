@@ -1247,7 +1247,8 @@ export default function App() {
         if (size.inPixels > collapsedSize) group.persistWidth(size.inPixels);
         // A fold the WINDOW forced is not a fold the user declared, so it is
         // never written back over their choice.
-        if (!startFolded) group.persistCollapsed(size.inPixels <= collapsedSize);
+        if (!startFolded)
+          group.persistCollapsed(size.inPixels <= collapsedSize);
       },
       content: (
         <SidebarDock
@@ -1336,9 +1337,7 @@ export default function App() {
                     sidebarGroups.secondary.activeView
                   }
                   onSelectView={cycleSidebarView}
-                  footer={
-                    <PhoneDrawerSection desktop={desktopSessions} />
-                  }
+                  footer={<PhoneDrawerSection desktop={desktopSessions} />}
                 />
               }
               workspace={

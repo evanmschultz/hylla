@@ -640,8 +640,8 @@ export const EditorPane = memo(
           >
             <span className="min-w-0 flex-1">
               Unsaved changes to this file from{" "}
-              {new Date(draft.offer.savedAt).toLocaleString()} were kept on
-              this phone.
+              {new Date(draft.offer.savedAt).toLocaleString()} were kept on this
+              phone.
             </span>
             <button
               type="button"

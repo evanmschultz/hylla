@@ -101,21 +101,27 @@ test.describe("FE2 search pane vs live corpus", () => {
     const errors = collectBrowserErrors(page);
     await bootGraph(page);
     if (testInfo.project.name === "mobile-375x667") {
-      await expect(page.getByTestId("artifact-pane-mobile-toggle")).toBeVisible();
+      await expect(
+        page.getByTestId("artifact-pane-mobile-toggle"),
+      ).toBeVisible();
       await expect(page.getByTestId("artifact-pane")).toBeHidden();
     }
 
     await typeQuery(page, "Snapshot");
-    await expect(page.getByTestId("search-results")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("search-results")).toBeVisible({
+      timeout: 30_000,
+    });
     const hitCount = await page.getByTestId("search-hit").count();
     expect(hitCount).toBeGreaterThan(0);
 
     // Search spans the whole scope while the canvas renders a decl-level subset.
     // Prove membership from the live product graph_view response, never from a
     // renderer object or a test-only coordinate API.
-    const hitIds = await page.getByTestId("search-hit").evaluateAll((els) =>
-      els.map((e) => e.getAttribute("data-node-id") ?? ""),
-    );
+    const hitIds = await page
+      .getByTestId("search-hit")
+      .evaluateAll((els) =>
+        els.map((e) => e.getAttribute("data-node-id") ?? ""),
+      );
     const viewResponse = await request.post(`http://${BACKEND}/graph_view`, {
       data: {
         scope: { Artifact: SEARCH_ARTIFACT },
@@ -277,8 +283,8 @@ test.describe("FE2 search pane vs live corpus", () => {
         () =>
           page.evaluate(
             () =>
-              (window as unknown as CosmosWindow).__hyllaCosmos?.getCamera().k ??
-              -1,
+              (window as unknown as CosmosWindow).__hyllaCosmos?.getCamera()
+                .k ?? -1,
           ),
         { timeout: 3000 },
       )
@@ -320,7 +326,8 @@ test.describe("FE2 search pane vs live corpus", () => {
       targetId,
     );
     expect(targetPosition).not.toBeNull();
-    if (!targetPosition) throw new Error("focused point position is unavailable");
+    if (!targetPosition)
+      throw new Error("focused point position is unavailable");
     expect(Math.abs(targetPosition.x - center.x)).toBeLessThanOrEqual(2);
     expect(Math.abs(targetPosition.y - center.y)).toBeLessThanOrEqual(2);
     await expect(page.getByTestId("graph-selection")).toHaveText(
@@ -356,7 +363,9 @@ test.describe("FE2 search pane vs live corpus", () => {
       path: `.playwright-mcp/fe2-focus-${testInfo.project.name}.png`,
       fullPage: true,
     });
-    const alerts = await page.locator('[role="alert"],[data-tone="error"]').count();
+    const alerts = await page
+      .locator('[role="alert"],[data-tone="error"]')
+      .count();
     expect(alerts).toBe(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
@@ -369,9 +378,12 @@ test.describe("FE2 search pane vs live corpus", () => {
 
     // Truncated: a broad query hits the 20-row page cap → load-more + honest count.
     await typeQuery(page, "Snapshot");
-    await expect(page.getByTestId("search-count")).toContainText("more available", {
-      timeout: 10_000,
-    });
+    await expect(page.getByTestId("search-count")).toContainText(
+      "more available",
+      {
+        timeout: 10_000,
+      },
+    );
     const firstCount = await page.getByTestId("search-hit").count();
     expect(firstCount).toBe(20);
     const loadMore = page.getByTestId("search-load-more");
@@ -400,7 +412,9 @@ test.describe("FE2 search pane vs live corpus", () => {
     expect(drainedCount).toBeLessThan(20);
     await expect(page.getByTestId("search-load-more")).toHaveCount(0);
 
-    const alerts = await page.locator('[role="alert"],[data-tone="error"]').count();
+    const alerts = await page
+      .locator('[role="alert"],[data-tone="error"]')
+      .count();
     expect(alerts).toBe(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
@@ -440,8 +454,10 @@ test.describe("FE2 search pane vs live corpus", () => {
     const duplicates = rendered.filter(
       (text, i) => rendered.indexOf(text) !== i,
     );
-    expect(duplicates, `rows that read identically: ${duplicates.join(" | ")}`)
-      .toHaveLength(0);
+    expect(
+      duplicates,
+      `rows that read identically: ${duplicates.join(" | ")}`,
+    ).toHaveLength(0);
 
     await page.screenshot({
       path: `.playwright-mcp/fe2-distinguishable-${testInfo.project.name}.png`,
@@ -450,14 +466,18 @@ test.describe("FE2 search pane vs live corpus", () => {
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
-  test("empty result set shows an explicit empty state, never blank", async ({ page }, testInfo) => {
+  test("empty result set shows an explicit empty state, never blank", async ({
+    page,
+  }, testInfo) => {
     const errors = collectBrowserErrors(page);
     await bootGraph(page);
 
     // Compose at runtime so the exact token is absent from this self-ingested source.
     const emptyQuery = ["zz9qx", "runtime", "never", "token"].join("");
     await typeQuery(page, emptyQuery);
-    await expect(page.getByTestId("search-empty")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("search-empty")).toBeVisible({
+      timeout: 30_000,
+    });
     await expect(page.getByTestId("search-results")).toHaveCount(0);
     await expect(page.getByTestId("search-load-more")).toHaveCount(0);
 
@@ -468,7 +488,9 @@ test.describe("FE2 search pane vs live corpus", () => {
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
-  test("backend search error surfaces a role=alert / data-tone=error node", async ({ page }) => {
+  test("backend search error surfaces a role=alert / data-tone=error node", async ({
+    page,
+  }) => {
     const consoleErrors = collectConsoleErrors(page);
     const pageErrors = collectPageErrors(page);
     await bootGraph(page);

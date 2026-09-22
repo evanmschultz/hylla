@@ -69,14 +69,18 @@ async function installTauriMock(page: Page): Promise<void> {
       __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
     };
     w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__ = w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
+    w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
+      w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
     w.__TAURI_INTERNALS__.metadata = {
       currentWindow: { label: "settings" },
       currentWebview: { windowLabel: "settings", label: "settings" },
     };
     const base = `http://${backend}`;
     const callbacks = new Map<number, (data: unknown) => unknown>();
-    w.__TAURI_INTERNALS__.invoke = async (cmd: string, payload?: Record<string, unknown>) => {
+    w.__TAURI_INTERNALS__.invoke = async (
+      cmd: string,
+      payload?: Record<string, unknown>,
+    ) => {
       switch (cmd) {
         // Bridge the three harness commands to the real D2 routes (live backend).
         case "hylla_harness_list": {
@@ -146,8 +150,10 @@ async function installTauriMock(page: Page): Promise<void> {
       });
       return id;
     };
-    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) => callbacks.delete(id);
-    w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) => callbacks.get(id)?.(data);
+    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
+      callbacks.delete(id);
+    w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
+      callbacks.get(id)?.(data);
     w.__TAURI_INTERNALS__.callbacks = callbacks;
     w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
   }, BACKEND);
@@ -181,7 +187,9 @@ function harnessAlerts(page: Page) {
 /** Opens the harness settings tab and waits for the section to mount. */
 async function openHarness(page: Page): Promise<void> {
   await page.goto(SETTINGS_URL);
-  await expect(page.getByTestId("harness-section")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("harness-section")).toBeVisible({
+    timeout: 30_000,
+  });
 }
 
 /** Profile names this run created — deleted in teardown so no row leaks. */
@@ -204,12 +212,16 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
   });
 
   // Acceptance (1a): the default-seeded profiles render.
-  test("lists the default-seeded harness profiles", async ({ page }, testInfo) => {
+  test("lists the default-seeded harness profiles", async ({
+    page,
+  }, testInfo) => {
     const consoleErrors = collectBrowserErrors(page);
     await openHarness(page);
 
     for (const name of ["claude", "codex", "omp"]) {
-      await expect(page.getByTestId(`harness-row-${name}`)).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByTestId(`harness-row-${name}`)).toBeVisible({
+        timeout: 10_000,
+      });
     }
     // Error SURFACE, not console alone: a healthy load renders no alert.
     await expect(harnessAlerts(page)).toHaveCount(0);
@@ -224,7 +236,9 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
   // Acceptance (1b) + (4): an upsert PERSISTS across a full page reload with an
   // argv element containing a SPACE intact as ONE element; then delete removes
   // the row.
-  test("upsert persists across reload and delete removes", async ({ page }, testInfo) => {
+  test("upsert persists across reload and delete removes", async ({
+    page,
+  }, testInfo) => {
     const consoleErrors = collectBrowserErrors(page);
     await openHarness(page);
 
@@ -248,8 +262,12 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
     // DURABILITY: a full reload re-reads the backend — the row can only survive
     // if the POST actually persisted to settings.db.
     await page.reload();
-    await expect(page.getByTestId("harness-section")).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId(`harness-row-${name}`)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("harness-section")).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(page.getByTestId(`harness-row-${name}`)).toBeVisible({
+      timeout: 10_000,
+    });
 
     // EMBEDDED SPACE (acceptance 4) — at the BACKEND: exactly 3 elements, never
     // 4. A 4th ("two"/"words") would mean something shell-split the argument.
@@ -288,7 +306,9 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
     await expect
       .poll(
         async () => {
-          const alerts = (await harnessAlerts(page).allInnerTexts()).join(" | ");
+          const alerts = (await harnessAlerts(page).allInnerTexts()).join(
+            " | ",
+          );
           if (alerts !== "") throw new Error(`harness alert raised: ${alerts}`);
           return await page.getByTestId(`harness-row-${name}`).count();
         },
@@ -307,11 +327,14 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
 
   // Acceptance (2): an invalid form (empty required name) → inline
   // [role="alert"] AND [data-tone="error"], with ZERO /harness POST fired.
-  test("invalid form surfaces an alert and fires no request", async ({ page }, testInfo) => {
+  test("invalid form surfaces an alert and fires no request", async ({
+    page,
+  }, testInfo) => {
     const consoleErrors = collectBrowserErrors(page);
     let upsertPosts = 0;
     page.on("request", (r) => {
-      if (r.method() === "POST" && r.url().includes("/harness")) upsertPosts += 1;
+      if (r.method() === "POST" && r.url().includes("/harness"))
+        upsertPosts += 1;
     });
 
     await openHarness(page);
@@ -345,7 +368,8 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
     const consoleErrors = collectBrowserErrors(page);
     let upsertPosts = 0;
     page.on("request", (r) => {
-      if (r.method() === "POST" && r.url().includes("/harness")) upsertPosts += 1;
+      if (r.method() === "POST" && r.url().includes("/harness"))
+        upsertPosts += 1;
     });
 
     await openHarness(page);
@@ -385,7 +409,9 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
   // A non-2xx list read reaches the alert as the STATUS AND BODY the backend
   // sent. A resolving arm hands that body to `harnessList` as rows instead, and
   // the real cause is replaced by a downstream type error.
-  test("a failed list read surfaces the backend status and body", async ({ page }) => {
+  test("a failed list read surfaces the backend status and body", async ({
+    page,
+  }) => {
     const MARKER = "ecr57-routed-list-failure";
     let routeHits = 0;
     await page.route(

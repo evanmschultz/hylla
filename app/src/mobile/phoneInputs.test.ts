@@ -42,7 +42,10 @@ describe("phone: every focusable text field renders >= 16px", () => {
   });
 
   const cases: [string, string][] = [
-    ["search/command input", '<input data-probe type="text" style="font-size:12px">'],
+    [
+      "search/command input",
+      '<input data-probe type="text" style="font-size:12px">',
+    ],
     ["search input type", '<input data-probe type="search" class="text-xs">'],
     ["settings number input", '<input data-probe type="number">'],
     ["untyped input", "<input data-probe>"],
@@ -79,7 +82,9 @@ describe("phone: every focusable text field renders >= 16px", () => {
 
   it("control: without the phone sheet the same input computes under 16px", () => {
     style.remove();
-    const el = mountCase('<input data-probe type="text" style="font-size:12px">');
+    const el = mountCase(
+      '<input data-probe type="text" style="font-size:12px">',
+    );
     expect(px(el)).toBeLessThan(IOS_NO_ZOOM_PX);
   });
 

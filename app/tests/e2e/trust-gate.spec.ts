@@ -31,7 +31,10 @@ async function allowCors(page: Page): Promise<void> {
       return;
     }
     const res = await route.fetch();
-    await route.fulfill({ response: res, headers: { ...res.headers(), ...cors } });
+    await route.fulfill({
+      response: res,
+      headers: { ...res.headers(), ...cors },
+    });
   });
 }
 
@@ -95,11 +98,14 @@ test.describe("trust pre-gate (live devserver)", () => {
     // Acceptance (2): deny must issue ZERO /ingest POSTs.
     let ingestCalls = 0;
     page.on("request", (r) => {
-      if (r.method() === "POST" && r.url().includes("/ingest")) ingestCalls += 1;
+      if (r.method() === "POST" && r.url().includes("/ingest"))
+        ingestCalls += 1;
     });
 
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("ingest-repo-input")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("ingest-repo-input")).toBeVisible({
+      timeout: 30_000,
+    });
 
     const path = freshPath("deny");
     await driveIngest(page, path);
@@ -130,55 +136,82 @@ test.describe("trust pre-gate (live devserver)", () => {
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });
 
-  test("trust-once is not persisted (reload re-asks)", async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name !== "tablet-768x1024", "mutation test — runs once");
+  test("trust-once is not persisted (reload re-asks)", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "tablet-768x1024",
+      "mutation test — runs once",
+    );
     await allowCors(page);
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("ingest-repo-input")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("ingest-repo-input")).toBeVisible({
+      timeout: 30_000,
+    });
 
     const path = freshPath("once");
     await driveIngest(page, path);
-    await expect(page.getByTestId("trust-dialog")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("trust-dialog")).toBeVisible({
+      timeout: 10_000,
+    });
     await page.getByTestId("trust-once").click();
     await expect(page.getByTestId("trust-dialog")).toHaveCount(0);
 
     // Not persisted: the live trust_list must NOT carry the path.
-    const rows = (await (await page.request.get(`http://${BACKEND}/trust_list`)).json()) as {
+    const rows = (await (
+      await page.request.get(`http://${BACKEND}/trust_list`)
+    ).json()) as {
       path: string;
     }[];
     expect(rows.some((r) => r.path === path)).toBe(false);
 
     // Reload clears the session once-map → the SAME path is asked again.
     await page.reload();
-    await expect(page.getByTestId("ingest-repo-input")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("ingest-repo-input")).toBeVisible({
+      timeout: 30_000,
+    });
     await driveIngest(page, path);
-    await expect(page.getByTestId("trust-dialog")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("trust-dialog")).toBeVisible({
+      timeout: 10_000,
+    });
   });
 
   test("trust-folder persists via /trust_set; second attempt is silent", async ({
     page,
   }, testInfo) => {
-    test.skip(testInfo.project.name !== "tablet-768x1024", "mutation test — runs once");
+    test.skip(
+      testInfo.project.name !== "tablet-768x1024",
+      "mutation test — runs once",
+    );
     await allowCors(page);
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("ingest-repo-input")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("ingest-repo-input")).toBeVisible({
+      timeout: 30_000,
+    });
 
     const path = freshPath("folder");
     dirtiedPaths.add(path);
     await driveIngest(page, path);
-    await expect(page.getByTestId("trust-dialog")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("trust-dialog")).toBeVisible({
+      timeout: 10_000,
+    });
     await page.getByTestId("trust-folder").click();
     await expect(page.getByTestId("trust-dialog")).toHaveCount(0);
 
     // Persisted: trust_list now carries the path as trusted (real /trust_set).
     await expect
-      .poll(async () => {
-        const rows = (await (await page.request.get(`http://${BACKEND}/trust_list`)).json()) as {
-          path: string;
-          decision: string;
-        }[];
-        return rows.find((r) => r.path === path)?.decision ?? null;
-      }, { timeout: 10_000 })
+      .poll(
+        async () => {
+          const rows = (await (
+            await page.request.get(`http://${BACKEND}/trust_list`)
+          ).json()) as {
+            path: string;
+            decision: string;
+          }[];
+          return rows.find((r) => r.path === path)?.decision ?? null;
+        },
+        { timeout: 10_000 },
+      )
       .toBe("trusted");
 
     // Second attempt on the same (now-trusted) path is SILENT — no dialog.
@@ -187,8 +220,13 @@ test.describe("trust pre-gate (live devserver)", () => {
     await expect(page.getByTestId("trust-dialog")).toHaveCount(0);
   });
 
-  test("pre-trusted path proceeds silently and the ingest runs", async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name !== "tablet-768x1024", "mutation test — runs once");
+  test("pre-trusted path proceeds silently and the ingest runs", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "tablet-768x1024",
+      "mutation test — runs once",
+    );
     await allowCors(page);
     // Seed a DISPOSABLE tmp repo as trusted directly, so the gate must PROCEED
     // (no dialog) and the guarded action (ingest) actually runs to completion.
@@ -201,12 +239,16 @@ test.describe("trust pre-gate (live devserver)", () => {
     expect(seed.ok(), `seed trust failed: ${seed.status()}`).toBe(true);
 
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("ingest-repo-input")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("ingest-repo-input")).toBeVisible({
+      timeout: 30_000,
+    });
     await driveIngest(page, repo);
 
     // No dialog (trusted) → the guarded ingest runs → status surfaces.
     await expect(page.getByTestId("trust-dialog")).toHaveCount(0);
-    await expect(page.getByTestId("ingest-status")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("ingest-status")).toBeVisible({
+      timeout: 30_000,
+    });
     await expect(page.getByTestId("ingest-status")).toContainText("Ingested");
   });
 });

@@ -1,7 +1,7 @@
-import * as React from "react"
-import { Slider as SliderPrimitive } from "radix-ui"
+import * as React from "react";
+import { Slider as SliderPrimitive } from "radix-ui";
 
-import { cn } from "@/lib/utils"
+import { cn } from "@/lib/utils";
 
 type SliderProps = React.ComponentProps<typeof SliderPrimitive.Root> & {
   /**
@@ -10,24 +10,24 @@ type SliderProps = React.ComponentProps<typeof SliderPrimitive.Root> & {
    * A root `aria-label` does not name Radix's focusable thumbs. Callers that
    * supply names must supply exactly one nonblank name per thumb.
    */
-  thumbAriaLabels?: readonly string[]
+  thumbAriaLabels?: readonly string[];
   /** Human-readable current values mapped positionally to the rendered thumbs. */
-  thumbAriaValueTexts?: readonly string[]
-}
+  thumbAriaValueTexts?: readonly string[];
+};
 
 function assertThumbTextContract(
   propName: "thumbAriaLabels" | "thumbAriaValueTexts",
   values: readonly string[] | undefined,
-  thumbCount: number
+  thumbCount: number,
 ) {
-  if (values === undefined) return
+  if (values === undefined) return;
   if (values.length !== thumbCount) {
     throw new Error(
-      `Slider ${propName} must contain exactly ${thumbCount} value(s); received ${values.length}.`
-    )
+      `Slider ${propName} must contain exactly ${thumbCount} value(s); received ${values.length}.`,
+    );
   }
   if (values.some((value) => value.trim().length === 0)) {
-    throw new Error(`Slider ${propName} must contain only nonblank values.`)
+    throw new Error(`Slider ${propName} must contain only nonblank values.`);
   }
 }
 
@@ -48,20 +48,20 @@ function Slider({
         : Array.isArray(defaultValue)
           ? defaultValue
           : [min],
-    [value, defaultValue, min]
-  )
+    [value, defaultValue, min],
+  );
 
   if (_values.length === 0) {
     throw new Error(
-      "Slider value/defaultValue must contain at least one thumb value."
-    )
+      "Slider value/defaultValue must contain at least one thumb value.",
+    );
   }
-  assertThumbTextContract("thumbAriaLabels", thumbAriaLabels, _values.length)
+  assertThumbTextContract("thumbAriaLabels", thumbAriaLabels, _values.length);
   assertThumbTextContract(
     "thumbAriaValueTexts",
     thumbAriaValueTexts,
-    _values.length
-  )
+    _values.length,
+  );
 
   return (
     <SliderPrimitive.Root
@@ -72,7 +72,7 @@ function Slider({
       max={max}
       className={cn(
         "relative flex w-full touch-none items-center select-none data-disabled:opacity-50 data-vertical:h-full data-vertical:min-h-40 data-vertical:w-auto data-vertical:flex-col",
-        className
+        className,
       )}
       {...props}
     >
@@ -95,7 +95,7 @@ function Slider({
         />
       ))}
     </SliderPrimitive.Root>
-  )
+  );
 }
 
-export { Slider }
+export { Slider };

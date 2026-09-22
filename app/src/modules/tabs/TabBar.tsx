@@ -329,11 +329,7 @@ export function TabBar({
           </span>
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => onNewEditor()}>
-          <HugeiconsIcon
-            icon={PencilEdit02Icon}
-            size={14}
-            strokeWidth={1.75}
-          />
+          <HugeiconsIcon icon={PencilEdit02Icon} size={14} strokeWidth={1.75} />
           <span className="flex-1">Editor</span>
           <span className="text-xs text-muted-foreground">
             {fmtShortcut(MOD_KEY, "E")}

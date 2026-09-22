@@ -37,7 +37,15 @@ export function runSeeder(
 ): void {
   runCargo(
     `${label} (kanban_demo)`,
-    ["run", "-p", "hylla-workflow", "--example", "kanban_demo", "--", settingsDb],
+    [
+      "run",
+      "-p",
+      "hylla-workflow",
+      "--example",
+      "kanban_demo",
+      "--",
+      settingsDb,
+    ],
     cwd,
   );
   // Same package, features and bin as the webServer entry, so the running
@@ -91,7 +99,8 @@ function runCargo(label: string, argv: string[], cwd: string): void {
       stdout?: Buffer | null;
       stderr?: Buffer | null;
     };
-    const said = `${failed.stderr?.toString() ?? ""}${failed.stdout?.toString() ?? ""}`.trim();
+    const said =
+      `${failed.stderr?.toString() ?? ""}${failed.stdout?.toString() ?? ""}`.trim();
     // ENOBUFS is the ONLY overflow signal; every other failure keeps the message
     // byte-identical, so a short cargo error gains no notice it has not earned.
     const truncated =
@@ -130,5 +139,10 @@ export default function globalSetup(_config: FullConfig): void {
   const settingsDb = process.env.HYLLA_SETTINGS_DB;
   const workDb = process.env.HYLLA_WORK_DB;
   if (!settingsDb || !workDb) return;
-  runSeeder("kanban seed", settingsDb, workDb, path.resolve(process.cwd(), ".."));
+  runSeeder(
+    "kanban seed",
+    settingsDb,
+    workDb,
+    path.resolve(process.cwd(), ".."),
+  );
 }

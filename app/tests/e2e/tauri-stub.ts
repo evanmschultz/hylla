@@ -24,7 +24,8 @@ export async function installTauriStub(page: Page): Promise<void> {
       __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
     };
     w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__ = w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
+    w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
+      w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
     w.__TAURI_INTERNALS__.metadata = {
       currentWindow: { label: "main" },
       currentWebview: { windowLabel: "main", label: "main" },
@@ -59,7 +60,8 @@ export async function installTauriStub(page: Page): Promise<void> {
       });
       return id;
     };
-    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) => callbacks.delete(id);
+    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
+      callbacks.delete(id);
     w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
       callbacks.get(id)?.(data);
     w.__TAURI_INTERNALS__.callbacks = callbacks;

@@ -395,10 +395,7 @@ export function GraphCanvas({
           index: site.index,
           text: site.text,
           x: site.x,
-          y:
-            site.y -
-            (Number.isFinite(radius) ? radius : 0) -
-            LABEL_OFFSET_PX,
+          y: site.y - (Number.isFinite(radius) ? radius : 0) - LABEL_OFFSET_PX,
           pinned: site.pinned,
         };
       }),

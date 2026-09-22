@@ -117,7 +117,10 @@ export function movePanel(
     groups[group] = layout.groups[group].filter((p) => p !== id);
   }
   const target = groups[to];
-  const at = index === undefined ? target.length : Math.max(0, Math.min(index, target.length));
+  const at =
+    index === undefined
+      ? target.length
+      : Math.max(0, Math.min(index, target.length));
   target.splice(at, 0, id);
 
   const active = { ...layout.active };

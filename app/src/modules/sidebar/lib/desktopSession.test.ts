@@ -570,9 +570,7 @@ describe("desktop session over the phone's link", () => {
     connection.sendInput("x");
     await settle();
 
-    expect(painted.join("")).toContain(
-      "remote_terminal.typing_wait_limit_ms",
-    );
+    expect(painted.join("")).toContain("remote_terminal.typing_wait_limit_ms");
     expect(errors).toHaveLength(1);
   });
 
@@ -584,7 +582,9 @@ describe("desktop session over the phone's link", () => {
       if (cmd !== "remote_pty_attach") return Promise.resolve(null);
       return attachable
         ? Promise.resolve(mine())
-        : Promise.reject("remote_pty_attach: pty 7 is not a shared live desktop session");
+        : Promise.reject(
+            "remote_pty_attach: pty 7 is not a shared live desktop session",
+          );
     });
     const { connection } = session();
     const painted: string[] = [];

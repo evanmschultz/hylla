@@ -46,7 +46,12 @@ const MUTATING: readonly Probe[] = [
   { name: "POST /trust_set", method: "POST", path: "/trust_set", body: "{" },
   { name: "POST /harness", method: "POST", path: "/harness", body: "{" },
   { name: "POST /prompt", method: "POST", path: "/prompt", body: "{" },
-  { name: "POST /model_settings", method: "POST", path: "/model_settings", body: "{" },
+  {
+    name: "POST /model_settings",
+    method: "POST",
+    path: "/model_settings",
+    body: "{",
+  },
   { name: "DELETE /harness", method: "DELETE", path: "/harness" },
   { name: "DELETE /prompt", method: "DELETE", path: "/prompt" },
   { name: "DELETE /model_settings", method: "DELETE", path: "/model_settings" },
@@ -82,9 +87,17 @@ for (const probe of MUTATING) {
     const allowed = await send(request, probe, ALLOWED);
     const absent = await send(request, probe);
 
-    expect(allowed.status(), `${probe.name} allowed vs no-Origin`).toBe(absent.status());
-    expect(allowed.status(), `${probe.name} allowed must not be refused`).not.toBe(403);
-    expect(allowed.status(), `${probe.name} allowed must not break the handler`).toBeLessThan(500);
+    expect(allowed.status(), `${probe.name} allowed vs no-Origin`).toBe(
+      absent.status(),
+    );
+    expect(
+      allowed.status(),
+      `${probe.name} allowed must not be refused`,
+    ).not.toBe(403);
+    expect(
+      allowed.status(),
+      `${probe.name} allowed must not break the handler`,
+    ).toBeLessThan(500);
   });
 }
 
@@ -128,8 +141,15 @@ test("cors: a safe method with a foreign Origin still answers 200 with ACAO", as
  * browser cannot omit `Origin` on a cross-origin mutation, so absence is not a
  * bypass a page can mint. Absent and unparseable are DIFFERENT inputs.
  */
-test("cors: POST /trust_set with NO Origin header is not refused", async ({ request }) => {
-  const res = await send(request, { name: "trust_set", method: "POST", path: "/trust_set", body: "{" });
+test("cors: POST /trust_set with NO Origin header is not refused", async ({
+  request,
+}) => {
+  const res = await send(request, {
+    name: "trust_set",
+    method: "POST",
+    path: "/trust_set",
+    body: "{",
+  });
   expect(res.status()).not.toBe(403);
 });
 
@@ -141,7 +161,9 @@ test("cors: POST /trust_set with NO Origin header is not refused", async ({ requ
  * loopback. An implementation treating a parse failure as absent-therefore-
  * allowed passes every other assertion here and admits exactly that attack.
  */
-test("cors: POST /trust_set carrying the literal Origin: null is refused", async ({ request }) => {
+test("cors: POST /trust_set carrying the literal Origin: null is refused", async ({
+  request,
+}) => {
   const res = await request.fetch(`${BASE}/trust_set`, {
     method: "POST",
     headers: { origin: "null", "content-type": "application/json" },

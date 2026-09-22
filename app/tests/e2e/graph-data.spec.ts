@@ -60,7 +60,10 @@ function parseMaxSnapshot(text: string): number {
  * same tree upserts, so it stays tiny across runs and never wins the
  * largest-artifact pick. It DOES add its own row to the shared artifact LIST
  * that every scope-listing spec reads. */
-const GROWTH_ARTIFACT = { artifact_id: "graph-data-e2e-growth", branch: "main" };
+const GROWTH_ARTIFACT = {
+  artifact_id: "graph-data-e2e-growth",
+  branch: "main",
+};
 
 /** Synthesised: see `standalone-repo.ts` for why no in-repo crate can be an
  * ingest root, and why this tree is smaller than the seeded fixture. */
@@ -71,7 +74,10 @@ const growthRepo = makeStandaloneRepo("graph-data-growth");
  * re-ingests that one mid-run, which would move these counts under the poll.
  * Smaller than the seeded fixture, so it never wins the largest-artifact pick
  * and never becomes another spec's default scope. */
-const EXCLUSION_ARTIFACT = { artifact_id: "graph-data-e2e-exclusions", branch: "main" };
+const EXCLUSION_ARTIFACT = {
+  artifact_id: "graph-data-e2e-exclusions",
+  branch: "main",
+};
 
 const exclusionRepo = makeStandaloneRepo("graph-data-exclusions");
 
@@ -116,22 +122,30 @@ test.describe("graph data wiring (live devserver)", () => {
     // tiny fixture that sorts first): the VIEWED scope's head.node_count must
     // equal the max head.node_count across every tracked artifact. Non-brittle
     // (computed live, no magic number); verifies the selection logic, not a size.
-    const artifacts = (await (await request.get(`http://${BACKEND}/artifacts`)).json()) as {
+    const artifacts = (await (
+      await request.get(`http://${BACKEND}/artifacts`)
+    ).json()) as {
       artifact: { artifact_id: string; branch: string };
     }[];
     let maxNodeCount = 0;
     for (const a of artifacts) {
       const q = `artifact_id=${a.artifact.artifact_id}&branch=${a.artifact.branch}`;
-      const head = (await (await request.get(`http://${BACKEND}/graph_head?${q}`)).json()) as {
+      const head = (await (
+        await request.get(`http://${BACKEND}/graph_head?${q}`)
+      ).json()) as {
         node_count: number;
       };
       maxNodeCount = Math.max(maxNodeCount, head.node_count);
     }
-    const viewedNodeCount = parseHeadNodeCount((await headSummary.textContent()) ?? "");
+    const viewedNodeCount = parseHeadNodeCount(
+      (await headSummary.textContent()) ?? "",
+    );
     expect(viewedNodeCount).toBe(maxNodeCount);
 
     // No error surface on the happy path, console clean.
-    await expect(page.locator('[role="alert"], [data-tone="error"]')).toHaveCount(0);
+    await expect(
+      page.locator('[role="alert"], [data-tone="error"]'),
+    ).toHaveCount(0);
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });
 
@@ -161,16 +175,19 @@ test.describe("graph data wiring (live devserver)", () => {
         version: `0.1.${(Date.now() % 100_000) + (process.pid % 1000)}`,
       },
     });
-    expect(ingest.ok(), `ingest failed: ${ingest.status()} ${await ingest.text()}`).toBe(
-      true,
-    );
+    expect(
+      ingest.ok(),
+      `ingest failed: ${ingest.status()} ${await ingest.text()}`,
+    ).toBe(true);
 
     const scopeQuery = `artifact_id=${EXCLUSION_ARTIFACT.artifact_id}&branch=${EXCLUSION_ARTIFACT.branch}`;
     await page.goto(`${GRAPH_URL}?${scopeQuery}`);
     const summary = page.getByTestId("graph-data-summary");
     await expect(summary).toBeVisible({ timeout: 30_000 });
     await expect(summary).toContainText(SETTLED_SUMMARY, { timeout: 30_000 });
-    await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("graph-hud")).toBeVisible({
+      timeout: 30_000,
+    });
 
     /** `raw − rendered − notDrawn`; 0 = the HUD accounts for every raw node. */
     async function residual(): Promise<number> {
@@ -199,7 +216,9 @@ test.describe("graph data wiring (live devserver)", () => {
     // (b) the subtraction DISCRIMINATES: a HUD under-reporting not-drawn by a
     //     single node must not still land on zero.
     const rawNodes = (
-      (await (await request.get(`http://${BACKEND}/graph_stats?${scopeQuery}`)).json()) as {
+      (await (
+        await request.get(`http://${BACKEND}/graph_stats?${scopeQuery}`)
+      ).json()) as {
         node_count: number;
       }
     ).node_count;
@@ -253,7 +272,10 @@ test.describe("graph data wiring (live devserver)", () => {
           version: `0.1.${Date.now() % 100_000}`,
         },
       });
-      expect(res.ok(), `ingest failed: ${res.status()} ${await res.text()}`).toBe(true);
+      expect(
+        res.ok(),
+        `ingest failed: ${res.status()} ${await res.text()}`,
+      ).toBe(true);
       return ((await res.json()) as { nodes_written: number }).nodes_written;
     }
 
@@ -268,7 +290,9 @@ test.describe("graph data wiring (live devserver)", () => {
     const headSummary = page.getByTestId("graph-head-summary");
     await expect(summary).toBeVisible({ timeout: 30_000 });
     const before = parseSummary((await summary.textContent()) ?? "").nodes;
-    const beforeSnap = parseMaxSnapshot((await headSummary.textContent()) ?? "");
+    const beforeSnap = parseMaxSnapshot(
+      (await headSummary.textContent()) ?? "",
+    );
     expect(before).toBeGreaterThan(0);
 
     // Forward ingest INTO THE PINNED artifact: a new ingest advances its
@@ -279,10 +303,13 @@ test.describe("graph data wiring (live devserver)", () => {
     // Poll cadence ~2s: the head's max_snapshot must advance within ~2 ticks,
     // proving the poll observed growth and drove a `graph_view` refetch.
     await expect
-      .poll(async () => parseMaxSnapshot((await headSummary.textContent()) ?? ""), {
-        timeout: 15_000,
-        intervals: [500, 1000, 1000, 2000],
-      })
+      .poll(
+        async () => parseMaxSnapshot((await headSummary.textContent()) ?? ""),
+        {
+          timeout: 15_000,
+          intervals: [500, 1000, 1000, 2000],
+        },
+      )
       .toBeGreaterThan(beforeSnap);
     // The refetched view stayed self-consistent and did not shrink.
     const after = parseSummary((await summary.textContent()) ?? "").nodes;
@@ -297,7 +324,9 @@ test.describe("graph data wiring (live devserver)", () => {
       "poll-cadence check is viewport-agnostic — runs once",
     );
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-data-summary")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("graph-data-summary")).toBeVisible({
+      timeout: 30_000,
+    });
 
     // Count STEADY-STATE polls only (listener attached AFTER bootstrap): the
     // single-chain invariant is about the poll loop, not bootstrap's one-shot
@@ -323,10 +352,15 @@ test.describe("graph data wiring (live devserver)", () => {
     ).toBeLessThanOrEqual(3);
     expect(headCount).toBeGreaterThanOrEqual(1);
     // ≤1 refetch = no storm (double-chain would refetch ≥2 on any delta).
-    expect(viewCount, `graph_view refetched ${viewCount}x (storm ≥2)`).toBeLessThanOrEqual(1);
+    expect(
+      viewCount,
+      `graph_view refetched ${viewCount}x (storm ≥2)`,
+    ).toBeLessThanOrEqual(1);
   });
 
-  test("surfaces a fetch failure as an error alert", async ({ page }, testInfo) => {
+  test("surfaces a fetch failure as an error alert", async ({
+    page,
+  }, testInfo) => {
     test.skip(
       testInfo.project.name !== "desktop-1280x800",
       "error-surface check is viewport-agnostic — runs once",
@@ -358,7 +392,9 @@ test.describe("graph data wiring (live devserver)", () => {
     // masquerade as "ingest first" on a populated corpus — graph_head returns a
     // zero-marker for a missing artifact, so bootstrap MUST validate existence
     // against list_artifacts and surface an error (never-false-empty).
-    await page.goto(`${GRAPH_URL}?artifact_id=does-not-exist-${Date.now()}&branch=main`);
+    await page.goto(
+      `${GRAPH_URL}?artifact_id=does-not-exist-${Date.now()}&branch=main`,
+    );
 
     const alert = page.locator('[role="alert"], [data-tone="error"]');
     await expect(alert.first()).toBeVisible({ timeout: 15_000 });
@@ -366,7 +402,9 @@ test.describe("graph data wiring (live devserver)", () => {
     await expect(page.getByTestId("graph-empty")).toHaveCount(0);
   });
 
-  test("fails loud on a half-specified scope deep-link", async ({ page }, testInfo) => {
+  test("fails loud on a half-specified scope deep-link", async ({
+    page,
+  }, testInfo) => {
     test.skip(
       testInfo.project.name !== "desktop-1280x800",
       "deep-link validation is viewport-agnostic — runs once",

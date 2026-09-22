@@ -89,8 +89,12 @@ test.describe("concept pane (live devserver, seeded concepts)", () => {
   }) => {
     const rows = page.getByTestId("concept-row");
     await expect(rows).toHaveCount(3);
-    await expect(rows.filter({ hasText: "Money in minor units" })).toHaveCount(1);
-    await expect(rows.filter({ hasText: "Proportional reduction" })).toHaveCount(1);
+    await expect(rows.filter({ hasText: "Money in minor units" })).toHaveCount(
+      1,
+    );
+    await expect(
+      rows.filter({ hasText: "Proportional reduction" }),
+    ).toHaveCount(1);
     await expect(rows.filter({ hasText: "Stock shortfall" })).toHaveCount(1);
 
     // "community" denotes topological detection, which does not ship. It must
@@ -107,10 +111,14 @@ test.describe("concept pane (live devserver, seeded concepts)", () => {
         .map((el) => el.getAttribute("aria-controls") ?? "")
         .filter((id) => document.getElementById(id) === null),
     );
-    expect(dangling, "aria-controls values with no target in the DOM").toEqual([]);
+    expect(dangling, "aria-controls values with no target in the DOM").toEqual(
+      [],
+    );
   });
 
-  test("expands a group and navigates from it to a member", async ({ page }) => {
+  test("expands a group and navigates from it to a member", async ({
+    page,
+  }) => {
     const row = page.getByTestId("concept-row").filter({
       hasText: "Money in minor units",
     });

@@ -383,10 +383,7 @@ export function HarnessSection() {
                 onChange={(e) => set("config_dir", e.target.value)}
               />
             </Field>
-            <Field
-              label="argv (one argument per line)"
-              htmlFor="harness-argv"
-            >
+            <Field label="argv (one argument per line)" htmlFor="harness-argv">
               <Textarea
                 id="harness-argv"
                 rows={4}

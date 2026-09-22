@@ -108,7 +108,9 @@ async function hudCount(page: Page, testid: string): Promise<number> {
 test.describe.configure({ mode: "serial" });
 
 test.describe("graph durable e2e (live devserver, native CORS)", () => {
-  test("loads the corpus at scale with zero console errors", async ({ page }, testInfo) => {
+  test("loads the corpus at scale with zero console errors", async ({
+    page,
+  }, testInfo) => {
     const consoleErrors = collectBrowserErrors(page);
 
     await page.goto(GRAPH_URL);
@@ -138,18 +140,29 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
       expect(box.height).toBeGreaterThanOrEqual(vp.height - 1);
     }
     // Head marker is live (the poll target); happy path = clean surface.
-    expect(parseMaxSnapshot((await page.getByTestId("graph-head-summary").textContent()) ?? "")).toBeGreaterThan(0);
-    await expect(page.locator('[role="alert"], [data-tone="error"]')).toHaveCount(0);
+    expect(
+      parseMaxSnapshot(
+        (await page.getByTestId("graph-head-summary").textContent()) ?? "",
+      ),
+    ).toBeGreaterThan(0);
+    await expect(
+      page.locator('[role="alert"], [data-tone="error"]'),
+    ).toHaveCount(0);
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });
 
   test("opens the node-detail panel on select + navigates via edge rows", async ({
     page,
   }, testInfo) => {
-    test.skip(testInfo.project.name !== "desktop-1280x800", "nav runs once (viewport-agnostic)");
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "nav runs once (viewport-agnostic)",
+    );
     const consoleErrors = collectBrowserErrors(page);
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("graph-hud")).toBeVisible({
+      timeout: 30_000,
+    });
     await awaitCosmosReady(page);
 
     const root = page.getByTestId("graph-canvas-root");
@@ -159,7 +172,10 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     // A container node (hasChildren) guarantees `contains` outgoing edges → the
     // edge-row nav sub-assertion has rows to click.
     const pick = await sweepForNode(page, rootBox, grantSweepBudget(), true);
-    expect(pick, "corpus must expose a hoverable container node").not.toBeNull();
+    expect(
+      pick,
+      "corpus must expose a hoverable container node",
+    ).not.toBeNull();
     if (!pick) return;
 
     await page.mouse.click(pick.sx, pick.sy);
@@ -176,8 +192,13 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     const firstId = (await idNode.textContent())?.trim() ?? "";
     expect(firstId).toBe(pick.id);
     // Panel identity matches the store selection (no cross-wire).
-    expect((await page.getByTestId("graph-selection").textContent()) ?? "").toContain(firstId);
-    expect(((await page.getByTestId("node-detail-kind").textContent()) ?? "").trim().length).toBeGreaterThan(0);
+    expect(
+      (await page.getByTestId("graph-selection").textContent()) ?? "",
+    ).toContain(firstId);
+    expect(
+      ((await page.getByTestId("node-detail-kind").textContent()) ?? "").trim()
+        .length,
+    ).toBeGreaterThan(0);
 
     await page.screenshot({
       path: `.playwright-mcp/fe1e-detail-${testInfo.project.name}.png`,
@@ -209,27 +230,47 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     // Esc closes the inspector (selection cleared).
     await page.keyboard.press("Escape");
     await expect(panel).toHaveCount(0, { timeout: 8_000 });
-    await expect(page.getByTestId("graph-selection")).toHaveText("selected: none", { timeout: 8_000 });
-    await expect(page.locator('[role="alert"], [data-tone="error"]')).toHaveCount(0);
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      "selected: none",
+      { timeout: 8_000 },
+    );
+    await expect(
+      page.locator('[role="alert"], [data-tone="error"]'),
+    ).toHaveCount(0);
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });
 
   // Historical DL-29 FC2: the former docked inspector resized the canvas between
   // select and double-click. The current overlay keeps Cosmos's viewport stable;
   // this locks the real-user single-node fold/expand path through HUD counts.
-  test("folds a subtree and expands it back (counts asserted)", async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name !== "tablet-768x1024", "fold runs once (viewport-agnostic)");
+  test("folds a subtree and expands it back (counts asserted)", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "tablet-768x1024",
+      "fold runs once (viewport-agnostic)",
+    );
     const consoleErrors = collectBrowserErrors(page);
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("graph-hud")).toBeVisible({
+      timeout: 30_000,
+    });
     await awaitCosmosReady(page);
 
     const root = page.getByTestId("graph-canvas-root");
     const rootBox = await root.boundingBox();
     expect(rootBox).not.toBeNull();
     if (!rootBox) return;
-    const foldable = await sweepForNode(page, rootBox, grantSweepBudget(), true);
-    expect(foldable, "corpus must contain a foldable (hasChildren) node").not.toBeNull();
+    const foldable = await sweepForNode(
+      page,
+      rootBox,
+      grantSweepBudget(),
+      true,
+    );
+    expect(
+      foldable,
+      "corpus must contain a foldable (hasChildren) node",
+    ).not.toBeNull();
     if (!foldable) return;
 
     expect(await hudCount(page, "graph-folded-count")).toBe(0);
@@ -242,7 +283,9 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     await page.mouse.dblclick(foldable.sx, foldable.sy);
     await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(0);
     await expect.poll(async () => hudCount(page, "graph-hidden-count")).toBe(0);
-    await expect(page.locator('[role="alert"], [data-tone="error"]')).toHaveCount(0);
+    await expect(
+      page.locator('[role="alert"], [data-tone="error"]'),
+    ).toHaveCount(0);
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });
 
@@ -259,7 +302,10 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     page,
     request,
   }, testInfo) => {
-    test.skip(testInfo.project.name !== "mobile-375x667", "live-growth runs once (viewport-agnostic)");
+    test.skip(
+      testInfo.project.name !== "mobile-375x667",
+      "live-growth runs once (viewport-agnostic)",
+    );
 
     // Console must stay clean through the Cosmos destroy/recreate cycle; this
     // prevents a refetch crash from passing as mere poll staleness.
@@ -274,18 +320,25 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
           version: `0.1.${Date.now() % 100_000}`,
         },
       });
-      expect(res.ok(), `ingest failed: ${res.status()} ${await res.text()}`).toBe(true);
+      expect(
+        res.ok(),
+        `ingest failed: ${res.status()} ${await res.text()}`,
+      ).toBe(true);
       return ((await res.json()) as { nodes_written: number }).nodes_written;
     }
 
     // Seed + pin the ISOLATED scope so growth is observed without touching the
     // shared corpus. `?artifact_id=&branch=` deep-link overrides the default pick.
     expect(await ingestGrowth()).toBeGreaterThan(0);
-    await page.goto(`${GRAPH_URL}?artifact_id=${GROWTH_ARTIFACT.artifact_id}&branch=${GROWTH_ARTIFACT.branch}`);
+    await page.goto(
+      `${GRAPH_URL}?artifact_id=${GROWTH_ARTIFACT.artifact_id}&branch=${GROWTH_ARTIFACT.branch}`,
+    );
     const summary = page.getByTestId("graph-data-summary");
     const headSummary = page.getByTestId("graph-head-summary");
     await expect(summary).toBeVisible({ timeout: 30_000 });
-    const beforeSnap = parseMaxSnapshot((await headSummary.textContent()) ?? "");
+    const beforeSnap = parseMaxSnapshot(
+      (await headSummary.textContent()) ?? "",
+    );
     const beforeNodes = parseSummary((await summary.textContent()) ?? "").nodes;
     expect(beforeSnap).toBeGreaterThan(0);
     expect(beforeNodes).toBeGreaterThan(0);
@@ -303,16 +356,21 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     // a graph_view refetch within ~2 ticks — the exact poll→refetch mechanism.
     expect(await ingestGrowth()).toBeGreaterThan(0);
     await expect
-      .poll(async () => parseMaxSnapshot((await headSummary.textContent()) ?? ""), {
-        timeout: 15_000,
-        intervals: [500, 1000, 1000, 2000],
-      })
+      .poll(
+        async () => parseMaxSnapshot((await headSummary.textContent()) ?? ""),
+        {
+          timeout: 15_000,
+          intervals: [500, 1000, 1000, 2000],
+        },
+      )
       .toBeGreaterThan(beforeSnap);
 
     // REFETCH leg: a fresh graph_view fired (poll→refetch, not just poll→detect),
     // and the re-rendered surface stayed live + self-consistent + non-shrinking —
     // i.e. the refetch re-render did NOT crash/unmount into the error boundary.
-    await expect.poll(() => viewRefetches, { timeout: 8_000 }).toBeGreaterThanOrEqual(1);
+    await expect
+      .poll(() => viewRefetches, { timeout: 8_000 })
+      .toBeGreaterThanOrEqual(1);
     await expect(summary).toBeVisible();
     await expect(summary).toContainText(SETTLED_SUMMARY, { timeout: 30_000 });
     // NON-SHRINK is the one property the settled match cannot carry: it relates
@@ -320,9 +378,13 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     // this artifact has a SINGLE ingesting writer — concurrent same-artifact
     // ingest (`--repeat-each` above one worker) interleaves snapshots and this
     // read has been observed at 411 against a `before` of 413.
-    const { nodes: afterNodes } = parseSummary((await summary.textContent()) ?? "");
+    const { nodes: afterNodes } = parseSummary(
+      (await summary.textContent()) ?? "",
+    );
     expect(afterNodes).toBeGreaterThanOrEqual(beforeNodes);
-    await expect(page.locator('[role="alert"], [data-tone="error"]')).toHaveCount(0);
+    await expect(
+      page.locator('[role="alert"], [data-tone="error"]'),
+    ).toHaveCount(0);
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });
 
@@ -330,7 +392,10 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     page,
     request,
   }, testInfo) => {
-    test.skip(testInfo.project.name !== "desktop-1280x800", "error surface runs once (viewport-agnostic)");
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "error surface runs once (viewport-agnostic)",
+    );
 
     // The live backend's bad-scope 4xx contract: a scope missing its (mandatory
     // non-empty) branch is `InvalidInput` → 400 (FeError→BAD_REQUEST,
@@ -339,7 +404,10 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     const res = await request.get(
       `http://${BACKEND}/node?artifact_id=${GROWTH_ARTIFACT.artifact_id}&id=1`,
     );
-    expect(res.status(), "bad scope (no branch) must be a 4xx").toBeGreaterThanOrEqual(400);
+    expect(
+      res.status(),
+      "bad scope (no branch) must be a 4xx",
+    ).toBeGreaterThanOrEqual(400);
     expect(res.status()).toBeLessThan(500);
 
     // Same bad scope through the UI: a partial deep-link (artifact_id, no branch)
@@ -347,10 +415,16 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     // (SPEC §1.1.22 no-silent / never-false-empty). The FE fail-loud-guards it
     // and surfaces the destructive Alert (shadcn `role="alert"` + `data-tone`).
     await page.goto(`${GRAPH_URL}?artifact_id=${GROWTH_ARTIFACT.artifact_id}`);
-    await expect(page.locator('[role="alert"]').first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('[role="alert"]').first()).toBeVisible({
+      timeout: 15_000,
+    });
     // BOTH markers present (§9 error-surface contract).
-    expect(await page.locator('[role="alert"]').count()).toBeGreaterThanOrEqual(1);
-    expect(await page.locator('[data-tone="error"]').count()).toBeGreaterThanOrEqual(1);
+    expect(await page.locator('[role="alert"]').count()).toBeGreaterThanOrEqual(
+      1,
+    );
+    expect(
+      await page.locator('[data-tone="error"]').count(),
+    ).toBeGreaterThanOrEqual(1);
     // The lying-empty + happy surfaces must NOT appear.
     await expect(page.getByTestId("graph-empty")).toHaveCount(0);
     await expect(page.getByTestId("graph-data-summary")).toHaveCount(0);

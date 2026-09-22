@@ -388,7 +388,10 @@ describe("toCosmos deterministic seed layout", () => {
     const { pointPositions } = toCosmos(graph);
     const centre = SPACE_SIZE / 2;
     const angle = (i: number): number =>
-      Math.atan2(pointPositions[i * 2 + 1] - centre, pointPositions[i * 2] - centre);
+      Math.atan2(
+        pointPositions[i * 2 + 1] - centre,
+        pointPositions[i * 2] - centre,
+      );
 
     let minGap = Number.POSITIVE_INFINITY;
     for (let i = 1; i < 600; i += 1) {

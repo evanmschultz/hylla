@@ -167,10 +167,7 @@ describe("PairingPanel", () => {
     await click("Phones paused");
     await click("Resume");
 
-    expect([paused, fake.held()]).toEqual([
-      [true, "Phones paused"],
-      false,
-    ]);
+    expect([paused, fake.held()]).toEqual([[true, "Phones paused"], false]);
   });
 
   it("renders the v2 link as selectable text beside the desktop fingerprint", async () => {

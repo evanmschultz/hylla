@@ -70,9 +70,7 @@ async function welcomeIsQuiet(
   expect(noisy).toEqual([]);
 }
 
-function collectConsoleErrors(
-  page: import("@playwright/test").Page,
-): string[] {
+function collectConsoleErrors(page: import("@playwright/test").Page): string[] {
   const errors: string[] = [];
   page.on("console", (m) => {
     if (m.type() === "error") errors.push(m.text());

@@ -23,7 +23,9 @@ export interface LiveConnection {
 
 export interface PhoneLinkClient {
   connections(): Promise<LiveConnection[]>;
-  onConnections(listener: (live: LiveConnection[]) => void): Promise<() => void>;
+  onConnections(
+    listener: (live: LiveConnection[]) => void,
+  ): Promise<() => void>;
   /** Whether the desktop is holding every phone off right now. */
   paused(): Promise<boolean>;
   /**

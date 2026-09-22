@@ -368,7 +368,12 @@ function initialBackendEvidence(): BackendEvidence {
 /** Reads one SQLite sidecar without converting an unexpected I/O error to absence. */
 async function readSidecar(path: string): Promise<SidecarEvidence> {
   try {
-    return { path, exists: true, byteSize: (await stat(path)).size, error: null };
+    return {
+      path,
+      exists: true,
+      byteSize: (await stat(path)).size,
+      error: null,
+    };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return { path, exists: false, byteSize: 0, error: null };
@@ -438,8 +443,7 @@ function databasePath(): string {
     ? process.cwd()
     : resolve(process.cwd(), "app");
   const worktree = resolve(appRoot, "..");
-  const configured =
-    process.env.HYLLA_STORAGE__DB_PATH ?? DEFAULT_FIXTURE_PATH;
+  const configured = process.env.HYLLA_STORAGE__DB_PATH ?? DEFAULT_FIXTURE_PATH;
   return isAbsolute(configured) ? configured : resolve(worktree, configured);
 }
 
@@ -714,8 +718,9 @@ async function fixtureManifestEvidence(): Promise<FixtureManifestEvidence> {
 
 /** Extracts the simple path-valued `--db` argument used by the devserver. */
 function extractDbArgument(command: string): string | null {
-  const match =
-    /(?:^|\s)--db(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s]+))/.exec(command);
+  const match = /(?:^|\s)--db(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s]+))/.exec(
+    command,
+  );
   return match?.[1] ?? match?.[2] ?? match?.[3] ?? null;
 }
 
@@ -729,9 +734,7 @@ function parseOpenDatabaseFiles(
   const finish = (): void => {
     if (current === null) return;
     const device =
-      current.rawDevice === null
-        ? null
-        : BigInt(current.rawDevice).toString();
+      current.rawDevice === null ? null : BigInt(current.rawDevice).toString();
     files.push({
       ...current,
       device,
@@ -796,7 +799,9 @@ async function backendProcessEvidence(
   };
   try {
     if (platform() !== "darwin") {
-      throw new Error(`listener provenance supports macOS only, got ${platform()}`);
+      throw new Error(
+        `listener provenance supports macOS only, got ${platform()}`,
+      );
     }
     if (
       backend.normalizationError !== null ||
@@ -921,7 +926,10 @@ async function cosmosRuntimeEvidence(): Promise<CosmosRuntimeEvidence> {
     appRoot,
     "node_modules/@cosmos.gl/graph/package.json",
   );
-  const distPath = resolve(appRoot, "node_modules/@cosmos.gl/graph/dist/index.js");
+  const distPath = resolve(
+    appRoot,
+    "node_modules/@cosmos.gl/graph/dist/index.js",
+  );
   const evidence: CosmosRuntimeEvidence = {
     manifestPin: null,
     manifestReadError: null,
@@ -1298,10 +1306,8 @@ async function initialEvidence(
       hyllaFeApiAddrEnv: process.env.HYLLA_FE_API_ADDR ?? null,
       viteHyllaFeApiUrlEnv: process.env.VITE_HYLLA_FE_API_URL ?? null,
       hyllaStorageDbPathEnv: process.env.HYLLA_STORAGE__DB_PATH ?? null,
-      hyllaE2eReuseServerEnv:
-        process.env.HYLLA_E2E_REUSE_SERVER ?? null,
-      hyllaFe3bCanonicalRunEnv:
-        process.env.HYLLA_FE3B_CANONICAL_RUN ?? null,
+      hyllaE2eReuseServerEnv: process.env.HYLLA_E2E_REUSE_SERVER ?? null,
+      hyllaFe3bCanonicalRunEnv: process.env.HYLLA_FE3B_CANONICAL_RUN ?? null,
     },
     runner: {
       retryAttempt: testInfo.retry,
@@ -1415,15 +1421,9 @@ async function measureCamera(
       runner.project === "desktop-1280x800"
         ? null
         : `project=${runner.project}`,
-      runner.configWorkers === 1
-        ? null
-        : `workers=${runner.configWorkers}`,
-      runner.configRetries === 0
-        ? null
-        : `retries=${runner.configRetries}`,
-      runner.retryAttempt === 0
-        ? null
-        : `retryAttempt=${runner.retryAttempt}`,
+      runner.configWorkers === 1 ? null : `workers=${runner.configWorkers}`,
+      runner.configRetries === 0 ? null : `retries=${runner.configRetries}`,
+      runner.retryAttempt === 0 ? null : `retryAttempt=${runner.retryAttempt}`,
       runner.configRepeatEach === 3
         ? null
         : `repeatEach=${runner.configRepeatEach}`,
@@ -1437,8 +1437,7 @@ async function measureCamera(
       runner.configuredViewport.height === 800
         ? null
         : `configuredViewport=${JSON.stringify(runner.configuredViewport)}`,
-      runner.pageViewport?.width === 1280 &&
-      runner.pageViewport.height === 800
+      runner.pageViewport?.width === 1280 && runner.pageViewport.height === 800
         ? null
         : `pageViewport=${JSON.stringify(runner.pageViewport)}`,
       runner.headless === false ? null : `headless=${runner.headless}`,
@@ -1448,9 +1447,7 @@ async function measureCamera(
         : `userAgent=${runner.userAgent}`,
     ].filter((violation): violation is string => violation !== null);
     if (runnerViolations.length > 0) {
-      throw finding(
-        `non-canonical runner: ${runnerViolations.join(", ")}`,
-      );
+      throw finding(`non-canonical runner: ${runnerViolations.join(", ")}`);
     }
 
     evidence.phase = "source-precondition";
@@ -1465,8 +1462,7 @@ async function measureCamera(
     }
 
     evidence.phase = "database-precondition";
-    const fixtureManifest =
-      evidence.fixtureManifest as FixtureManifestEvidence;
+    const fixtureManifest = evidence.fixtureManifest as FixtureManifestEvidence;
     if (!fixtureManifest.matchesExpected) {
       throw finding(
         `fixture manifest mismatch: ${fixtureManifest.error ?? "unknown"}`,
@@ -1495,8 +1491,7 @@ async function measureCamera(
     }
 
     evidence.phase = "backend-process-precondition";
-    const backendProcess =
-      evidence.backendProcess as BackendProcessEvidence;
+    const backendProcess = evidence.backendProcess as BackendProcessEvidence;
     if (
       backendProcess.error !== null ||
       backendProcess.matchesConfiguredDb !== true
@@ -1750,12 +1745,7 @@ test.describe("graph @ exact 65,275 declarations (live devserver)", () => {
     const dragContext = await browser.newContext({ baseURL, viewport });
     try {
       const dragPage = await dragContext.newPage();
-      await measureCamera(
-        dragPage,
-        dragContext.request,
-        testInfo,
-        "drag",
-      );
+      await measureCamera(dragPage, dragContext.request, testInfo, "drag");
     } finally {
       await dragContext.close();
     }

@@ -1,4 +1,10 @@
-import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type APIRequestContext,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
@@ -59,11 +65,20 @@ function uniqueVersion(): string {
 }
 
 /** Ingests {@link SCOPE_REPO} into {@link SCOPE_ARTIFACT}; returns nodes_written. */
-async function provisionScopeArtifact(request: APIRequestContext): Promise<number> {
+async function provisionScopeArtifact(
+  request: APIRequestContext,
+): Promise<number> {
   const res = await request.post(`http://${BACKEND}/ingest`, {
-    data: { repo: SCOPE_REPO, artifact: SCOPE_ARTIFACT, version: uniqueVersion() },
+    data: {
+      repo: SCOPE_REPO,
+      artifact: SCOPE_ARTIFACT,
+      version: uniqueVersion(),
+    },
   });
-  expect(res.ok(), `scope-artifact ingest failed: ${res.status()} ${await res.text()}`).toBe(true);
+  expect(
+    res.ok(),
+    `scope-artifact ingest failed: ${res.status()} ${await res.text()}`,
+  ).toBe(true);
   return ((await res.json()) as { nodes_written: number }).nodes_written;
 }
 
@@ -80,7 +95,10 @@ async function allowCors(page: Page): Promise<void> {
       return;
     }
     const res = await route.fetch();
-    await route.fulfill({ response: res, headers: { ...res.headers(), ...cors } });
+    await route.fulfill({
+      response: res,
+      headers: { ...res.headers(), ...cors },
+    });
   });
 }
 
@@ -91,18 +109,27 @@ const ROW_TESTID_PREFIX = "artifact-row-";
  * testid carries no branch, so a per-branch expectation could never be
  * discharged against the DOM.
  */
-async function trackedArtifactIds(request: APIRequestContext): Promise<string[]> {
+async function trackedArtifactIds(
+  request: APIRequestContext,
+): Promise<string[]> {
   const res = await request.get(`http://${BACKEND}/artifacts`);
-  expect(res.ok(), `GET http://${BACKEND}/artifacts → ${res.status()}`).toBe(true);
+  expect(res.ok(), `GET http://${BACKEND}/artifacts → ${res.status()}`).toBe(
+    true,
+  );
   const wire = (await res.json()) as { artifact: { artifact_id: string } }[];
   return [...new Set(wire.map((a) => a.artifact.artifact_id))];
 }
 
 /** `artifact_id` per rendered picker row, read off each row button's testid. */
 async function renderedArtifactIds(list: Locator): Promise<string[]> {
-  const buttons = list.locator(`li button[data-testid^="${ROW_TESTID_PREFIX}"]`);
+  const buttons = list.locator(
+    `li button[data-testid^="${ROW_TESTID_PREFIX}"]`,
+  );
   return buttons.evaluateAll(
-    (els, prefix) => els.map((el) => (el.getAttribute("data-testid") ?? "").slice(prefix.length)),
+    (els, prefix) =>
+      els.map((el) =>
+        (el.getAttribute("data-testid") ?? "").slice(prefix.length),
+      ),
     ROW_TESTID_PREFIX,
   );
 }
@@ -117,7 +144,10 @@ test.describe("artifact pane (live devserver)", () => {
     await page.unrouteAll({ behavior: "ignoreErrors" });
   });
 
-  test("lists every ingested artifact + switches scope", async ({ page, request }, testInfo) => {
+  test("lists every ingested artifact + switches scope", async ({
+    page,
+    request,
+  }, testInfo) => {
     await allowCors(page);
     const consoleErrors = collectBrowserErrors(page);
 
@@ -148,7 +178,9 @@ test.describe("artifact pane (live devserver)", () => {
       await toggle.click();
       await expect(toggle).toHaveAttribute("aria-expanded", "true");
     } else {
-      await expect(page.getByTestId("artifact-pane-mobile-toggle")).toBeHidden();
+      await expect(
+        page.getByTestId("artifact-pane-mobile-toggle"),
+      ).toBeHidden();
       await expect(page.getByTestId("artifact-pane")).toBeVisible();
     }
     const list = page.getByTestId("artifact-pane-list");
@@ -189,19 +221,22 @@ test.describe("artifact pane (live devserver)", () => {
     // corpus), so a magnitude-based pick is a brittle coincidence, not a real
     // identity check. Any non-active artifact is a valid scope switch target —
     // no need to wait on the lazy per-row stats fetch at all.
-    const inactiveRow = rows.filter({ has: page.locator('button[data-active="false"]') }).first();
+    const inactiveRow = rows
+      .filter({ has: page.locator('button[data-active="false"]') })
+      .first();
     await expect(inactiveRow).toBeVisible({ timeout: 15_000 });
     await inactiveRow.locator("button").click();
     if (testInfo.project.name === "mobile-375x667") {
       await expect(page.getByTestId("artifact-pane")).toBeHidden();
-      await expect(page.getByTestId("artifact-pane-mobile-toggle")).toHaveAttribute(
-        "aria-expanded",
-        "false",
-      );
+      await expect(
+        page.getByTestId("artifact-pane-mobile-toggle"),
+      ).toHaveAttribute("aria-expanded", "false");
     }
 
     await expect
-      .poll(async () => parseNodeTotal((await summary.textContent()) ?? ""), { timeout: 15_000 })
+      .poll(async () => parseNodeTotal((await summary.textContent()) ?? ""), {
+        timeout: 15_000,
+      })
       .not.toBe(initialTotal);
     const switchedTotal = parseNodeTotal((await summary.textContent()) ?? "");
     expect(switchedTotal).toBeGreaterThanOrEqual(0);
@@ -210,16 +245,23 @@ test.describe("artifact pane (live devserver)", () => {
     // has resolved (a `—` placeholder is the only tolerated non-numeric state).
     for (let i = 0; i < rowCount; i += 1) {
       const coverageText =
-        (await rows.nth(i).locator('[data-testid$="-coverage"]').textContent()) ?? "";
+        (await rows
+          .nth(i)
+          .locator('[data-testid$="-coverage"]')
+          .textContent()) ?? "";
       expect(coverageText).not.toContain("NaN");
       expect(coverageText === "—" || /^\d+%$/.test(coverageText)).toBe(true);
     }
 
-    await expect(page.locator('[role="alert"], [data-tone="error"]')).toHaveCount(0);
+    await expect(
+      page.locator('[role="alert"], [data-tone="error"]'),
+    ).toHaveCount(0);
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });
 
-  test("surfaces an artifact-list failure as an error alert", async ({ page }, testInfo) => {
+  test("surfaces an artifact-list failure as an error alert", async ({
+    page,
+  }, testInfo) => {
     test.skip(
       testInfo.project.name !== "desktop-1280x800",
       "error-surface check is viewport-agnostic — runs once",
