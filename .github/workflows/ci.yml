@@ -132,6 +132,11 @@ jobs:
                   sudo mkdir -p /private/tmp
                   sudo chmod 1777 /private/tmp
 
+            # The scratch tests drive the real lsof, and an image without it fails them as
+            # "lsof unavailable". The local act image ships none; installed only when absent.
+            - name: Install lsof
+              run: command -v lsof || { sudo apt-get update -q && sudo apt-get install -y -q lsof; }
+
             - name: Checks
               run: cargo xtask ci-job lint
 

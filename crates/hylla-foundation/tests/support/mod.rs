@@ -36,15 +36,44 @@ pub const BRANCH: &str = "main";
 /// Checked-in fixture root; copied into a fresh git repo per test.
 pub const FIXTURE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/foundation");
 
-/// The four language servers the fixture needs, as `(language, probe command)`.
-/// Real servers from PATH: a missing one is a named precondition failure.
-pub const SERVERS: &[(&str, &str)] = &[
-    ("rust", "rust-analyzer"),
-    ("python", "pyright-langserver"),
-    ("typescript", "tsc"),
-    ("javascript", "tsc"),
-    ("go", "gopls"),
-];
+/// The languages the fixture needs a server for. Real servers from PATH: a
+/// language with no runnable candidate is a named precondition failure.
+pub const LANGUAGES: &[&str] = &["rust", "python", "typescript", "javascript", "go"];
+
+/// The declaration ingest resolves servers from, read rather than restated so the
+/// precondition cannot demand a server ingest would never run.
+const LSP_SEED: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../hylla-settings/seed/lsp_servers.json"
+));
+
+/// `language`'s seeded candidate commands, in declared try order.
+pub fn seeded_candidates(language: &str) -> Vec<String> {
+    let seed: serde_json::Value =
+        serde_json::from_str(LSP_SEED).expect("setup: parse the shipped lsp seed");
+    let entry = seed
+        .as_array()
+        .expect("setup: lsp seed is an array")
+        .iter()
+        .find(|e| e["language"] == language)
+        .unwrap_or_else(|| panic!("setup: lsp seed declares no `{language}` server"));
+    let candidates: Vec<String> = entry["candidates"]
+        .as_array()
+        .unwrap_or_else(|| panic!("setup: `{language}` seed entry has no candidates array"))
+        .iter()
+        .map(|c| {
+            c["command"]
+                .as_str()
+                .unwrap_or_else(|| panic!("setup: `{language}` candidate has no command: {c}"))
+                .to_owned()
+        })
+        .collect();
+    assert!(
+        !candidates.is_empty(),
+        "setup: `{language}` seed entry lists no candidates"
+    );
+    candidates
+}
 
 /// Relative path -> bytes, ordered so git trees and worktrees are deterministic.
 pub type Files = BTreeMap<String, Vec<u8>>;
@@ -86,25 +115,33 @@ pub fn fixture_files() -> Files {
     out
 }
 
-/// Fails the test, naming the server, when a required language server is not
-/// runnable. Probed by spawning it: no environment read, no PATH parsing.
-pub fn require_server(command: &str) {
-    let spawned = std::process::Command::new(command)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-    assert!(
-        spawned.is_ok(),
-        "precondition: language server `{command}` is not runnable from PATH ({spawned:?}); \
-         foundation tests use real servers and never skip"
+/// Fails the test, naming the language and every candidate, when none of its
+/// seeded servers is runnable. Probed by spawning each: no environment read, no
+/// PATH parsing.
+pub fn require_server(language: &str) {
+    let mut tried = Vec::new();
+    for command in seeded_candidates(language) {
+        let spawned = std::process::Command::new(&command)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        match spawned {
+            Ok(_) => return,
+            Err(e) => tried.push(format!("`{command}`: {e}")),
+        }
+    }
+    panic!(
+        "precondition: no `{language}` language server runnable from PATH ({}); foundation \
+         tests use real servers and never skip",
+        tried.join("; ")
     );
 }
 
 pub fn require_all_servers() {
-    for (_, command) in SERVERS {
-        require_server(command);
+    for language in LANGUAGES {
+        require_server(language);
     }
 }
 
