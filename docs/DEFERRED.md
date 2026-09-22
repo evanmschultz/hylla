@@ -1418,3 +1418,26 @@ there. **A research pass compares upstream's current tree against our fork and r
 what it fixes and whether it collides with a Hylla override** — branding, data-dir resolution, the
 Hylla graph and kanban surfaces, capability wiring. **Adoption is SELECTIVE and per-change; a blanket
 merge would silently revert our own work**, which is the entire risk this entry exists to name.
+
+## RM42 · THE TRUST-WEIGHTED CONNECTION ALGORITHM (dev-ruled 2026-09-22, DL-360 item 4)
+
+**Roadmap because it is unsolved — and it may NOT be forgotten.** Concept agents find connections
+generously, including the obvious ones, then weight them down and up, over and over, by LLMs and by
+people. **A connection that was ever found is never weighted to zero.**
+
+What the algorithm must answer:
+- **Disputed as data.** A built-in field such as "disputed", carrying a weight derived from the trust
+  of whoever disputed it.
+- **Trust of a reviewer.** How to score an accredited user, the public, a paper's reviewer from forty
+  years ago, and an LLM — by which model and which speciality — in proportion to each other.
+- **Accreditation.** How users and papers become accredited, and by whom.
+- **Reinforcement and use.** "Repeated paths need weights (like neurons)"; weight should go "down with
+  use, reevaulation, and more so with accredited humans", and up as well. Which signals raise or lower
+  weight, and on which axis, is part of the algorithm.
+- **Its axis.** Separate from `veracity` (external DOI-keyed fact only, SPEC INV-117/118) and from
+  `activation`; how it enters the rerank blend is open.
+
+Prior art to read first: Swanson's ABC model (1986); Swanson & Smalheiser 1996; Preiss & Stevenson
+2017; Calude & Longo 2017 (agent-identified as the diminishing-returns paper, not yet confirmed by the
+developer). Related entries: RM28, RM29, EG1. MVP starts the mechanism configurable and never hardcoded
+(DL-360).

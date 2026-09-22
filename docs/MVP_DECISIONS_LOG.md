@@ -13953,3 +13953,110 @@ the caller's question, not a fixed shape.
 *Falsifiable: a question mixing keyword, vector and graph that needs more than one call; a query part
 whose behaviour cannot be declared in the query; a default bound that truncates without reporting it; a
 weight a caller cannot set.*
+
+## DL-360 · AGENT DEFAULTS, SCOPED COMPONENTS, CONCEPT WEIGHTING, PRIORITY AND THE LAGOM PAPER (dev-ruled 2026-09-22)
+
+**Supersedes nothing.** The recovered dispatch path these rulings sit on is
+`docs/evidence/MVP_OWED_MAP_2026-09-21.md`; the recovered owed list and open questions are
+`docs/evidence/RECOVERY_OWED_AND_QUESTIONS_2026-09-22.md`. Quotes are his words; `[...]` marks a cut.
+
+**1. SPAWNED SUMMARY AGENTS GET NOTHING BY DEFAULT, AND THE USER CAN CHANGE THAT.** His words: "it
+isn't meant to be hard coded zero bloat settings. we just do that default". The DEFAULT is NONE: no
+tools, no inherited settings, hooks, skills, plugins or CLAUDE.md — only the lagom-limited Hylla MCP,
+the prompt template's directive, and, for code, **the summaries of the node's children and
+dependencies**. Every part of that is a declared default the user may change (HYLLA §1 first rule).
+Hylla agents run in their OWN tmp dirs with their OWN settings; that is what makes lagom work.
+
+**2. settings.db HOLDS MODULAR COMPONENTS AND THE POINTERS THAT BIND THEM.** His words: "settings db is
+supposed to hold a fuck ton of things. workflow components, workflows, all pointers, and those are
+supposed to be pointed to dbs, artifact types, etc. all configurable by user through app, or mcp, and
+all should be visibel when the user does it. but a lot of pointers. those are supposed to be "modular"
+"components" but settings db holds them, and they NEED to be reached and updated and controlled by apps
+in settings and at call and by mcp in the same way!"
+- Components, e.g. workflows, workflow parts, harness profiles, prompt groups, deny sets and routes,
+  are declarations in settings.db.
+- Pointers bind components to scopes — per database, per artifact type "and so on" (his words), and
+  per call through the call itself. Which further scopes exist (e.g. a single artifact) and their
+  precedence is open (RECOVERY Q2).
+- The desktop app, mobile, MCP and the call itself reach, change and SHOW the same components and
+  pointers with the same power. A scope one surface can set and another cannot is a defect.
+- Concept mapping is scoped the same way, "less fluid".
+
+**3. CONCEPT MAPPING COVERS A CORPUS, STARTING PER ARTIFACT.** His words: concept agents "are meant to
+go through a corpus of things, not just a single artifact". By default they start on each artifact
+alone, in parallel, and build up to the corpus. They cross databases (shards) only when configured. On
+a schedule only when configured; the default is off (SPEC INV-125 phase 3). Given the tools or APIs a
+user allows, agents decide, using a metric Hylla defines, whether to weight edges up or down — e.g.
+searching all papers for refutations, or claim-verification sources. Configurable, never hardcoded.
+
+**4. A FOUND CONNECTION IS NEVER WEIGHTED TO ZERO; THE WEIGHTING ALGORITHM IS ROADMAP AND MAY NOT BE
+FORGOTTEN.** His words: "a connection found is NEVER weighted to zero [...] we take in papers. we find
+connections, including the obvious and will just overload, then we weight down repeatedly, over and
+over and over again, or weight up at the same time. but it will happen with llm's, but also user's and
+we need to "accredit" users, and papers and so on... so we need a fuck ton of "trust" scores to make
+an algo fo this."
+- Edges are found generously, then weighted down AND up, repeatedly, by LLMs and by people.
+- What moves weight, in his words: "go down with use, reevaulation, and more so with accredited humans
+  seeing it... but also llms, but the weight proportion should be appropriate"; "repeated paths need
+  weights (like neurons)". Which signals raise or lower weight is unresolved and belongs to RM42.
+- The OPEN roadmap question: built-in metadata such as "disputed" ("probabbly a better word" than
+  refuted, "bulit into the oss"), carrying a weight derived from the TRUST of its source.
+- Unsolved, and the reason it is roadmap: how to score the trust of a reviewer — a reviewer of a paper
+  forty years ago, an LLM (which model, which speciality), the public, an accredited user.
+- His worked example: a novel proof of Pythagoras and a vector-distance formula share right triangles;
+  the edge MUST exist, and "their edge should be weighted down by a THINKING thing" — an LLM or a
+  person. His "humans only use 10% of their brain" example — a throwaway comment in a ~100-year-old
+  paper — illustrates that a connection survives while its weight falls.
+- **A DISTINCT AXIS.** This connection weight is separate from `veracity` (external DOI-keyed fact,
+  SPEC INV-117/118) and from `activation`. Veracity stays external-fact-only and RM28's retraction map
+  is unchanged; "never zero" binds this connection weight on edges. Whether and how it enters the
+  rerank blend is an open RM42 question. Refutation searches run only through user-declared tools, and
+  DL-257's no-corpus-scale-claim stands.
+- Start it now, configurable; the full algorithm lives in `docs/DEFERRED.md` RM42.
+- Prior art: the paper he asked to recall is Swanson's ABC model (1986, Literature-Based Discovery),
+  follow-up Swanson & Smalheiser 1996, *Undiscovered Public Knowledge: a Ten-Year Update*. Agent
+  research names the diminishing-returns paper as Calude & Longo 2017, *The Deluge of Spurious
+  Correlations in Big Data* (not yet confirmed by him); Preiss & Stevenson 2017 is related. Moving his
+  own paper notes into git is still his call (RECOVERY Q44).
+- Also wanted: "the non profit orgs that check the veracity of claims without concern for money" — at
+  least two, with APIs; "hylla org will want them soon". Not what he meant: ClaimReview, IFCN,
+  NewsGuard, GDELT. To be identified, never guessed.
+
+**5. REAL MODELS NEVER RUN IN CI; A REAL END-TO-END RUN STILL PROVES THE FEATURE.** His words: "we
+don't want to run real llm's for gh ci and ci period. but we do NEED to do real e2e testing with it
+running for REAL to prove it." Recommended (orchestrator, RECOVERY Q5, not yet his ruling): CI proves
+wiring with doubles; acceptance is a declared, recorded run against real models, and an undeclared run
+is a named SKIP, never a pass.
+
+**6. PRIORITY: CODE FIRST, DOCS NEVER FORGOTTEN.** His words: "we NEED to focus on code first, while
+making sure docs happen and aren't forgotten as they are where we actually make a change and do things,
+and the code gdd shit is more how to get noticed!" Docs cover editing (GDD on documents, DL-258) as
+well as ingest. Document ingest builds like code but with more nodes and less determinism: LLM agents
+decide the connections, and that is required.
+
+**7. TWO PAPERS ARE OWED: LAGOM, AND THE TMP-DIR AGENT MODEL.** His words: "please, please, anthropic,
+change this shit so each agent can have their own settings, and each agent can have their own mcp that
+is limited. WE DO also need to test and PROVE lagom is actually limiting the mcp right and the mcp
+itself is workign right!" His stated reason: Claude Code does not let an agent run with more limited
+settings or MCP than its parent's directory, which is why lagom and the tmp-dir model exist, and lagom
+should stop needing to exist once that changes. That is his position; the papers verify it against
+current Claude Code docs before publishing (HYLLA §12). **Lagom limiting the MCP, and the MCP itself
+working, must be TESTED AND PROVEN**, not asserted.
+
+**Also said 2026-09-22.**
+- The AskUserQuestion answer "One number, overwritten" (edge weight) was a MIS-SELECTION; he flagged it
+  in the next box ("this is for the last question about edge weight... roadmap is where the algo really
+  lives for this, but we can and should start it"). It is NOT a ruling.
+- Graphify: "we want all graphfy graphs up to date for all agents working"; "we need graphify to be
+  updated and right for all /workflows!"; land.py "may be wrong". The mechanism awaits his approval
+  (RECOVERY Q1).
+- Cargo guard: "use best practices for rust projects with claude code [...] explain it to me first so I
+  can approve it!" (RECOVERY Q9).
+- Framing: "hylla is trying to do something that was tried before. we are honestly doing it
+  differently, largely because scale is different now in potential and intelligent machines are
+  different".
+
+*Falsifiable: a spawned summary agent receiving anything beyond item 1's default without a user
+declaration; a component or pointer settable on one surface and not another; a concept pass that
+crosses databases or runs on a schedule nobody declared; a connection weighted to zero; a real model
+called from CI; a lagom limit claimed without an executed proof.*

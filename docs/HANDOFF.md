@@ -14,6 +14,20 @@
 
 ## 0-START — READ FIRST
 
+> **THE PATH, AND WHAT THE DEVELOPER HAS ALREADY SAID. Read these three before planning anything.**
+> 1. `docs/evidence/MVP_OWED_MAP_2026-09-21.md` — the measured MVP owed map and its parallel waves.
+>    Its track A — the near-term goal — ends at **K-f: the orchestrator and the developer exchange a
+>    question and answer over Hylla's own kanban, with every call in audit.db.** That is the dogfood
+>    proof the killed workflows were driving toward.
+> 2. `docs/evidence/RECOVERY_OWED_AND_QUESTIONS_2026-09-22.md` — everything the API-error kills left
+>    owed, stranded or lost, and every open developer question, with a recommendation each. Its Q2,
+>    Q3, Q5 and Q6 are partly answered by DL-360; read DL-360 first.
+> 3. `docs/MVP_DECISIONS_LOG.md` **DL-360** — his rulings of 2026-09-22, quoting him where marked:
+>    agent defaults, scoped settings components, concept weighting, code-first priority, the lagom
+>    paper.
+>
+> Status words in 1 and 2 are state at the SHA each names; re-derive from git before dispatch.
+
 Derived at `101a7cf0`. Re-derive before acting: commits with `git show`, foundation state with
 `cargo xtask foundation`, rulings by DL number. Rulings governing this section: DL-348 (founding ingest
 model, phone is Hylla, work moves onto Hylla's kanban), DL-349 (phone is the full app, encrypted link,
