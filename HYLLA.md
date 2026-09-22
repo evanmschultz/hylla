@@ -507,8 +507,23 @@ cargo nextest run -p <crate>     # focused tests
 artefacts, and the guard lets them through. Machine-specific paths live in `.hylla/MACHINE.md`
 (untracked), never here.
 
-**Dependency policy:** latest STABLE of every dep **that is >72h old** = default (younger =
-supply-chain/fresh-regression window → take previous stable, note pending bump).
+**EVERY DEPENDENCY IS PINNED EXACTLY, BY US, IN EVERY MANIFEST (dev-ruled 2026-09-21, DL-357).**
+`=X.Y.Z` in Cargo; the exact version, no `^` or `~` or `>`, in `package.json` and the pnpm catalog.
+**A BARE VERSION STRING IS A RANGE, NOT A PIN** — Cargo reads `"0.9.3"` as `^0.9.3`, so it silently
+accepts every later 0.9.x, and npm's `^`/`~` do the same. **WE decide when a version moves; a package
+manager never decides for us.** *Falsifiable: any manifest entry in this repository that resolves to
+more than one version.*
+**THIS RULE OUTRANKS "take the latest" WHEREVER THE TWO MEET.** The freshness rule below governs
+WHICH version we may choose and WHEN; it never licenses a manifest that lets the choice happen
+without us. A range defeats §2 silently, because it can deliver a version nobody verified, on someone
+else's machine, at resolve time — with no `WHY`, no release-date check, no yank check, no advisory
+check. **Pin to what the lockfile already resolves and nothing moves; any version that DOES move is a
+separate decision owing the full verification below.** `cargo check --locked` is the oracle that
+nothing moved.
+
+**Dependency-freshness policy:** when we DO choose to move, latest STABLE of every dep **that is >72h
+old** is the default (younger = supply-chain/fresh-regression window → take previous stable, note
+pending bump).
 
 **THE 72h RULE BINDS EVERY PINNED THING, NOT JUST CARGO DEPS (dev-ruled 2026-09-10).** It governs
 **GitHub Actions versions, the Rust toolchain, Node, pnpm, and the FE dependency tree** exactly as it

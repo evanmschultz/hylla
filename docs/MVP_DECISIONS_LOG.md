@@ -13873,3 +13873,39 @@ Dead machinery whose only product is a complaint rots, and then it misleads.
 *Falsifiable: any path that mints a cross-file edge without a language server; `code.ImportTarget`
 surviving in a producer; an ingest whose unserved languages carry no edges and say nothing; a
 `tsconfig.json` parser retained solely to produce errors.*
+
+## DL-357 · EVERY DEPENDENCY IS PINNED EXACTLY, BY US (dev-ruled 2026-09-21)
+
+**His words:** "WE NEVER NEVER do deps that aren't pinned by us. We NEVER update to latest off of
+package manager stuff. Only specific pinned versions so WE can decide when to bump and we FOLLOW our
+rules."
+
+**ITEM 1 — EXACT PINS EVERYWHERE.** `=X.Y.Z` in every Cargo manifest; the exact version, never `^`,
+`~` or `>`, in `app/package.json`, `mobile/package.json` and the pnpm catalog. A bare version string
+is a RANGE: Cargo reads `"0.9.3"` as `^0.9.3` and accepts every later 0.9.x without asking.
+
+**ITEM 2 — THIS OUTRANKS THE FRESHNESS DEFAULT WHERE THEY MEET.** `HYLLA.md` §2 previously opened
+with "latest STABLE of every dep that is >72h old = default", and that wording is what produced the
+defect this rules on. The freshness rule survives and governs WHICH version we choose and WHEN; it
+never licenses a manifest that lets the choice happen without us. §2 is corrected to lead with the
+pin rule.
+
+**WHY, in the shape that decided it:** §2 obliges a recorded `WHY`, a verified release date, a yanked
+check and a RUSTSEC check for the version we take. A range can deliver a version that had none of
+those — on a contributor's machine, at resolve time, with nothing printed. It does not weaken the
+verification apparatus, it bypasses it entirely and silently, which is worse than having none,
+because the apparatus still reads as satisfied.
+
+**ITEM 3 — PIN TO THE LOCKFILE, AND A MOVE IS A SEPARATE DECISION.** Writing the already-resolved
+versions into the manifests changes no behaviour and needs no re-verification, because nothing moves;
+`cargo check --locked` and `pnpm install --frozen-lockfile` are the oracles for that. Any version that
+DOES move is a distinct choice owing §2's verification in full. Agents never acquire dependencies —
+`cargo add`, `cargo update` and `pnpm up` stay the orchestrator's.
+
+**PROVENANCE OF THE DEFECT:** the workspace carried 53 Cargo entries with ZERO exact pins, and
+`app/package.json` carried 102 of 136 entries with `^`/`~`/`>`. The orchestrator had also "fixed"
+`pdfium-render = "0.9"` to `"0.9.3"` and called it a pin; it is a range, and the developer caught it.
+
+*Falsifiable: any manifest entry in this repository that resolves to more than one version; an agent
+running `cargo add`, `cargo update` or `pnpm up`; a version change landed without the §2 release-date,
+yank and advisory verification recorded.*
