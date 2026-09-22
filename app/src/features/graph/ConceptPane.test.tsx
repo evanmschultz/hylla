@@ -31,7 +31,13 @@ function member(path: string): string {
 function view(): GraphView {
   return {
     nodes: [
-      { id: member("src/pricing.rs/line_cents"), name: "line_cents", kind: "code.function_item", has_children: false, enriched: false },
+      {
+        id: member("src/pricing.rs/line_cents"),
+        name: "line_cents",
+        kind: "code.function_item",
+        has_children: false,
+        enriched: false,
+      },
     ],
     edges: [],
     node_total: 1,
@@ -102,15 +108,15 @@ describe("ConceptPane", () => {
     const focusNode = mount();
     const row = screen.getByTestId("concept-row");
     expect(row.getAttribute("aria-expanded")).toBe("false");
-    expect(
-      (screen.getByTestId("concept-members") as HTMLElement).hidden,
-    ).toBe(true);
+    expect((screen.getByTestId("concept-members") as HTMLElement).hidden).toBe(
+      true,
+    );
 
     fireEvent.click(row);
     expect(row.getAttribute("aria-expanded")).toBe("true");
-    expect(
-      (screen.getByTestId("concept-members") as HTMLElement).hidden,
-    ).toBe(false);
+    expect((screen.getByTestId("concept-members") as HTMLElement).hidden).toBe(
+      false,
+    );
 
     const members = screen.getAllByTestId("concept-member");
     expect(members).toHaveLength(2);

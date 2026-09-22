@@ -37,14 +37,18 @@ async function installTauriShellBridge(
       __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
     };
     w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__ = w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
+    w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
+      w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
     w.__TAURI_INTERNALS__.metadata = {
       currentWindow: { label: "main" },
       currentWebview: { windowLabel: "main", label: "main" },
     };
 
     const base = `http://${backend}`;
-    const get = async (path: string, query: Record<string, string | undefined>) => {
+    const get = async (
+      path: string,
+      query: Record<string, string | undefined>,
+    ) => {
       const url = new URL(path, base);
       for (const [k, v] of Object.entries(query))
         if (v !== undefined) url.searchParams.set(k, v);
@@ -70,7 +74,10 @@ async function installTauriShellBridge(
     };
 
     const callbacks = new Map<number, (data: unknown) => unknown>();
-    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: Record<string, unknown>) => {
+    w.__TAURI_INTERNALS__.invoke = async (
+      cmd: string,
+      args: Record<string, unknown>,
+    ) => {
       switch (cmd) {
         case "plugin:store|entries":
         case "plugin:store|keys":
@@ -119,7 +126,8 @@ async function installTauriShellBridge(
       });
       return id;
     };
-    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) => callbacks.delete(id);
+    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
+      callbacks.delete(id);
     w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
       callbacks.get(id)?.(data);
     w.__TAURI_INTERNALS__.callbacks = callbacks;
@@ -163,7 +171,9 @@ test.describe("the graph is reachable from the app's first screen", () => {
     ).toBeVisible();
 
     // Rule Zero's progressive disclosure: the detail is CLOSED until asked for.
-    const disclosure = page.getByRole("button", { name: "What can I do here?" });
+    const disclosure = page.getByRole("button", {
+      name: "What can I do here?",
+    });
     await expect(disclosure).toBeVisible();
     await expect(page.getByText("Search it by meaning")).toBeHidden();
 
@@ -177,7 +187,10 @@ test.describe("the graph is reachable from the app's first screen", () => {
     // `invoke`, which is the whole of `isTauriRuntime()`, so `openFeature` takes
     // its `WebviewWindow` branch and waits for a `tauri://created` no browser
     // fires. That is why the palette sibling below is red at HEAD too.
-    const graphButton = page.getByRole("button", { name: "Graph", exact: true });
+    const graphButton = page.getByRole("button", {
+      name: "Graph",
+      exact: true,
+    });
     await expect(graphButton).toBeVisible();
     await graphButton.focus();
     await expect(graphButton).toBeFocused();
@@ -218,7 +231,10 @@ test.describe("the graph is reachable from the app's first screen", () => {
     await expect(paletteInput).toBeVisible();
 
     await paletteInput.fill("graph");
-    const entry = page.getByRole("option", { name: GRAPH_COMMAND, exact: true });
+    const entry = page.getByRole("option", {
+      name: GRAPH_COMMAND,
+      exact: true,
+    });
     await expect(entry).toBeVisible();
     await shot("2-palette-entry");
 

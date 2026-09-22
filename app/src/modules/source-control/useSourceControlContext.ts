@@ -69,8 +69,7 @@ export function useSourceControlContext({
       ),
     [tabs],
   );
-  const sourceControlActive =
-    hasOpenGitTab || isViewShowing("source-control");
+  const sourceControlActive = hasOpenGitTab || isViewShowing("source-control");
   // Ambient path tracks the explorer root so the rail badge and explorer git
   // decorations reflect the repo you are actually looking at. cd-within-repo
   // churn is absorbed by the status TTL + reusable-root path in useSourceControl.

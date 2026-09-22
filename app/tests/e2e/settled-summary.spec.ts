@@ -143,7 +143,10 @@ interface Claimant {
   readonly unaccounted: readonly string[];
 }
 
-function claimant(matchers: number, unaccounted: readonly string[] = []): Claimant {
+function claimant(
+  matchers: number,
+  unaccounted: readonly string[] = [],
+): Claimant {
   return { matchers, unaccounted };
 }
 
@@ -252,7 +255,9 @@ interface RegexSpan {
  * as a pattern and swallows the rest of the line.
  */
 function regexMayStart(prev: string, word: string): boolean {
-  return prev === "" || REGEX_MAY_FOLLOW.has(prev) || REGEX_MAY_FOLLOW_WORD.has(word);
+  return (
+    prev === "" || REGEX_MAY_FOLLOW.has(prev) || REGEX_MAY_FOLLOW_WORD.has(word)
+  );
 }
 
 /** A `/` inside a character class is literal, and a newline ends the candidate. */
@@ -365,8 +370,10 @@ function scan(source: string, file: string): Scanned {
     if (c === '"' || c === "'") {
       const start = i;
       i += 1;
-      while (i < source.length && source[i] !== c) i += source[i] === "\\" ? 2 : 1;
-      if (i >= source.length) throw new Error(`${file}: unterminated string literal`);
+      while (i < source.length && source[i] !== c)
+        i += source[i] === "\\" ? 2 : 1;
+      if (i >= source.length)
+        throw new Error(`${file}: unterminated string literal`);
       i += 1;
       emit(source.slice(start, i));
       prev = c;
@@ -392,7 +399,10 @@ function scan(source: string, file: string): Scanned {
         try {
           pattern = new RegExp(span.body, span.flags);
         } catch (cause) {
-          throw new Error(`${file}: unreadable regex literal /${span.body}/${span.flags}`, { cause });
+          throw new Error(
+            `${file}: unreadable regex literal /${span.body}/${span.flags}`,
+            { cause },
+          );
         }
         literals.push({ start, end: offset, pattern });
         i = span.end;
@@ -452,7 +462,8 @@ function entriesUnder(dir: string, prefix = ""): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
-    if (entry.isDirectory()) out.push(...entriesUnder(path.join(dir, entry.name), rel));
+    if (entry.isDirectory())
+      out.push(...entriesUnder(path.join(dir, entry.name), rel));
     else out.push(rel);
   }
   return out.sort();
@@ -491,7 +502,9 @@ function claimants(): Array<readonly [string, Claimant]> {
  */
 function unaccountedReadiness(scanned: Scanned): string[] {
   const sweep = new RegExp(READINESS_CLAIM.source, "g");
-  const checked = scanned.literals.filter((span) => readsReadiness(span.pattern));
+  const checked = scanned.literals.filter((span) =>
+    readsReadiness(span.pattern),
+  );
   const surfaced: string[] = [];
   let from = 0;
   while (from < scanned.code.length) {
@@ -550,9 +563,14 @@ test("settled-summary ledger covers the spec directory", () => {
     "LEDGER entries naming no file; drop them",
   ).toEqual([]);
   const declaredClaimants = claimants();
-  expect(declaredClaimants.length, "no claimant declared; this check would assert nothing").toBeGreaterThan(0);
   expect(
-    declaredClaimants.filter(([, declared]) => declared.matchers < 1).map(([file]) => file),
+    declaredClaimants.length,
+    "no claimant declared; this check would assert nothing",
+  ).toBeGreaterThan(0);
+  expect(
+    declaredClaimants
+      .filter(([, declared]) => declared.matchers < 1)
+      .map(([file]) => file),
     "claimants declaring no matcher; the bound would assert nothing about them",
   ).toEqual([]);
 });
@@ -565,8 +583,13 @@ test("the fixture disposition names only the permitted files", () => {
 });
 
 test("no not-readiness file reads renderer readiness", () => {
-  const tripped = declaredAs("not-readiness").filter((file) => READINESS_CLAIM.test(sourceOf(file)));
-  expect(tripped, "declared not-readiness but reads renderer readiness").toEqual([]);
+  const tripped = declaredAs("not-readiness").filter((file) =>
+    READINESS_CLAIM.test(sourceOf(file)),
+  );
+  expect(
+    tripped,
+    "declared not-readiness but reads renderer readiness",
+  ).toEqual([]);
 });
 
 for (const [file, declared] of claimants()) {
@@ -586,17 +609,26 @@ for (const [file, declared] of claimants()) {
       `${file}: LEDGER declares ${declared.matchers} readable readiness literal(s); a deleted matcher lands here, leaving no residue for the accounting check above`,
     ).toBe(declared.matchers);
     for (const pattern of readiness) {
-      expect(violations(pattern), `${file}: /${pattern.source}/${pattern.flags}`).toEqual([]);
+      expect(
+        violations(pattern),
+        `${file}: /${pattern.source}/${pattern.flags}`,
+      ).toEqual([]);
     }
   });
 }
 
 for (const flags of STATEFUL_FLAGS) {
   test(`an unbounded body is refused with flags \`${flags}\``, () => {
-    expect(violations(new RegExp(UNBOUNDED, flags)), "unbounded body accepted").not.toEqual([]);
+    expect(
+      violations(new RegExp(UNBOUNDED, flags)),
+      "unbounded body accepted",
+    ).not.toEqual([]);
   });
 
   test(`a bounded body is accepted with flags \`${flags}\``, () => {
-    expect(violations(new RegExp(BOUNDED, flags)), "bounded body rejected").toEqual([]);
+    expect(
+      violations(new RegExp(BOUNDED, flags)),
+      "bounded body rejected",
+    ).toEqual([]);
   });
 }

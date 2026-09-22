@@ -18,7 +18,9 @@ const LAYOUT_KEY = "terax.sidebar.layout";
 async function openShell(page: Page): Promise<void> {
   await installTauriShellBridge(page, BACKEND, {});
   await page.goto("/", { waitUntil: "load" });
-  await expect(page.getByRole("complementary", { name: "Workspace" })).toBeVisible();
+  await expect(
+    page.getByRole("complementary", { name: "Workspace" }),
+  ).toBeVisible();
 }
 
 /** Declares a layout BEFORE the app boots, the way a stored preference would. */
@@ -68,12 +70,18 @@ test.describe("two sidebars", () => {
     );
     await openShell(page);
 
-    await expect(page.getByRole("complementary", { name: "Hylla" })).toBeVisible();
+    await expect(
+      page.getByRole("complementary", { name: "Hylla" }),
+    ).toBeVisible();
     expect(await sidebarOrder(page)).toEqual(["Workspace", "Hylla"]);
 
     // Each rail names its own sidebar, so two rails are not one surface.
-    await expect(page.getByRole("toolbar", { name: "Workspace panels" })).toBeVisible();
-    await expect(page.getByRole("toolbar", { name: "Hylla panels" })).toBeVisible();
+    await expect(
+      page.getByRole("toolbar", { name: "Workspace panels" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("toolbar", { name: "Hylla panels" }),
+    ).toBeVisible();
   });
 
   test("a declared right-hand Workspace swaps the sides", async ({ page }) => {
@@ -98,24 +106,37 @@ test.describe("two sidebars", () => {
     });
     await openShell(page);
 
-    const workspaceRail = page.getByRole("toolbar", { name: "Workspace panels" });
-    await expect(workspaceRail.getByRole("button", { name: "Graph" })).toBeVisible();
+    const workspaceRail = page.getByRole("toolbar", {
+      name: "Workspace panels",
+    });
     await expect(
-      page.getByRole("toolbar", { name: "Hylla panels" }).getByRole("button", { name: "Graph" }),
+      workspaceRail.getByRole("button", { name: "Graph" }),
+    ).toBeVisible();
+    await expect(
+      page
+        .getByRole("toolbar", { name: "Hylla panels" })
+        .getByRole("button", { name: "Graph" }),
     ).toHaveCount(0);
   });
 
-  test("a declared id no panel answers is dropped, not fatal", async ({ page }) => {
+  test("a declared id no panel answers is dropped, not fatal", async ({
+    page,
+  }) => {
     const warnings: string[] = [];
     page.on("console", (m) => {
       if (m.type() === "warning") warnings.push(m.text());
     });
     await declare(page, {
-      groups: { primary: ["explorer", "a-panel-that-left"], secondary: ["graph"] },
+      groups: {
+        primary: ["explorer", "a-panel-that-left"],
+        secondary: ["graph"],
+      },
     });
     await openShell(page);
 
-    await expect(page.getByRole("complementary", { name: "Hylla" })).toBeVisible();
+    await expect(
+      page.getByRole("complementary", { name: "Hylla" }),
+    ).toBeVisible();
     expect(
       warnings.filter((w) => w.includes("a-panel-that-left")),
       `expected a dropped-id warning, saw:\n${warnings.join("\n")}`,

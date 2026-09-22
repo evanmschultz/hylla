@@ -13,7 +13,9 @@ const BACKEND_ADDR = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 const GRAPH_HEAD_URL = `http://${BACKEND_ADDR}/graph_head`;
 
 test.describe("backend liveness", () => {
-  test("graph_head responds with a populated corpus", async ({ request }, testInfo) => {
+  test("graph_head responds with a populated corpus", async ({
+    request,
+  }, testInfo) => {
     // APIRequestContext is viewport-agnostic — running this HTTP-only check
     // under all 3 device projects is pure duplication with zero added
     // coverage. Run once (project order is stable within a config) so CI
@@ -49,7 +51,8 @@ test.describe("app shell", () => {
         __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
       };
       w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__ = w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
+      w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
+        w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
       w.__TAURI_INTERNALS__.metadata = {
         currentWindow: { label: "main" },
         currentWebview: { windowLabel: "main", label: "main" },
@@ -86,8 +89,10 @@ test.describe("app shell", () => {
         });
         return id;
       };
-      w.__TAURI_INTERNALS__.unregisterCallback = (id: number) => callbacks.delete(id);
-      w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) => callbacks.get(id)?.(data);
+      w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
+        callbacks.delete(id);
+      w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
+        callbacks.get(id)?.(data);
       w.__TAURI_INTERNALS__.callbacks = callbacks;
       w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
     });
@@ -107,7 +112,9 @@ test.describe("app shell", () => {
     // Error surfaces must be asserted in the DOM, not just via console: a
     // caught async/hook error rendered as an in-app alert would pass a
     // console-only check while still being a genuine failure (HYLLA.md §9).
-    await expect(page.locator('[role="alert"], [data-tone="error"]')).toHaveCount(0);
+    await expect(
+      page.locator('[role="alert"], [data-tone="error"]'),
+    ).toHaveCount(0);
 
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });

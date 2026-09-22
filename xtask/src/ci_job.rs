@@ -363,10 +363,16 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                     ),
                     app.clone(),
                 ),
-                in_dir(
-                    cmd(root, bin.join("biome"), &["lint", "./src", "./tests"]),
-                    app,
-                ),
+                // `.`, not a path list: a CLI path is INTERSECTED with
+                // `files.includes` in `app/biome.json`, never additive, so a
+                // list can only narrow — and a path the config excludes makes
+                // biome exit 1 on "No files were processed". `.` is the only
+                // spelling that means "whatever the config admits", so a file
+                // added to `includes` is checked rather than silently skipped.
+                // Match `lint` and `format:check` in `app/package.json` byte
+                // for byte.
+                in_dir(cmd(root, bin.join("biome"), &["lint", "."]), app.clone()),
+                in_dir(cmd(root, bin.join("biome"), &["format", "."]), app),
             ]
         }
         // Build and run are separate steps so a log localizes a build-phase death from a hang.
@@ -1070,6 +1076,22 @@ mod tests {
             assert!(!MODES.contains(&j.name), "job {} shadows a mode", j.name);
             assert!(!steps(j, &root()).is_empty(), "job {} runs nothing", j.name);
         }
+    }
+
+    /// A biome tier deleted or narrowed reports green forever after, so the
+    /// argument is locked, not just the step's existence.
+    #[test]
+    fn frontend_static_checks_the_whole_configured_scope() {
+        let job = JOBS.iter().find(|j| j.name == "frontend-static").unwrap();
+        let labels: Vec<String> = steps(job, &root()).into_iter().map(|s| s.label).collect();
+        assert!(
+            labels.iter().any(|l| l.ends_with("biome format .")),
+            "frontend-static no longer formats the config scope: {labels:?}"
+        );
+        assert!(
+            labels.iter().any(|l| l.ends_with("biome lint .")),
+            "frontend-static no longer lints the config scope: {labels:?}"
+        );
     }
 
     #[test]

@@ -61,9 +61,8 @@ describe("applyMobileTheme", () => {
   it("paints the adopted theme, not the default, before React runs", () => {
     window.localStorage.setItem(THEME_ID_KEY, "kanagawa");
     applyMobileTheme(document.documentElement);
-    const adopted = document.documentElement.style.getPropertyValue(
-      "--background",
-    );
+    const adopted =
+      document.documentElement.style.getPropertyValue("--background");
 
     document.documentElement.className = "";
     document.documentElement.removeAttribute("style");

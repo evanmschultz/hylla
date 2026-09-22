@@ -8,7 +8,9 @@ import embeddingsDeclarationEnv from "./tests/e2e/fixtures/embedding-declaration
 
 const isFe3bCanonicalRun = process.env.HYLLA_FE3B_CANONICAL_RUN === "1";
 
-const embeddingsBaseUrl = new URL(embeddingsDeclarationEnv.HYLLA_PROVIDERS__FIXTURE__BASE_URL);
+const embeddingsBaseUrl = new URL(
+  embeddingsDeclarationEnv.HYLLA_PROVIDERS__FIXTURE__BASE_URL,
+);
 
 /**
  * Shifts EVERY port this tier binds by one integer, so a worktree lane can run
@@ -157,7 +159,8 @@ const runsRoot = path.join(import.meta.dirname, "test-results");
  * that wrote it.
  */
 const runId =
-  process.env.HYLLA_E2E_RUN_ID ?? `run-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+  process.env.HYLLA_E2E_RUN_ID ??
+  `run-${new Date().toISOString().replace(/[:.]/g, "-")}`;
 const mintedRunId = process.env.HYLLA_E2E_RUN_ID === undefined;
 process.env.HYLLA_E2E_RUN_ID = runId;
 
@@ -313,15 +316,24 @@ export default defineConfig({
   projects: [
     {
       name: "mobile-375x667",
-      use: { ...devices["Desktop Chrome"], viewport: { width: 375, height: 667 } },
+      use: {
+        ...devices["Desktop Chrome"],
+        viewport: { width: 375, height: 667 },
+      },
     },
     {
       name: "tablet-768x1024",
-      use: { ...devices["Desktop Chrome"], viewport: { width: 768, height: 1024 } },
+      use: {
+        ...devices["Desktop Chrome"],
+        viewport: { width: 768, height: 1024 },
+      },
     },
     {
       name: "desktop-1280x800",
-      use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 800 } },
+      use: {
+        ...devices["Desktop Chrome"],
+        viewport: { width: 1280, height: 800 },
+      },
     },
   ],
 });

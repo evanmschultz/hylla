@@ -35,13 +35,23 @@ describe("the sidebar declaration decides, the registry only answers", () => {
     );
     // Declared order first, then whatever the declaration never mentioned —
     // source-control seeds to primary, so adding a registry row is enough.
-    expect(layout.groups.primary).toEqual(["graph", "explorer", "source-control"]);
+    expect(layout.groups.primary).toEqual([
+      "graph",
+      "explorer",
+      "source-control",
+    ]);
     expect(layout.groups.secondary).toEqual(["board"]);
   });
 
   it("honours a declared side and refuses a bad one instead of crashing", () => {
-    expect(resolveSidebarLayout({ primarySide: "right" }, REGISTRY).layout.primarySide).toBe("right");
-    expect(resolveSidebarLayout({ primarySide: "sideways" }, REGISTRY).layout.primarySide).toBe("left");
+    expect(
+      resolveSidebarLayout({ primarySide: "right" }, REGISTRY).layout
+        .primarySide,
+    ).toBe("right");
+    expect(
+      resolveSidebarLayout({ primarySide: "sideways" }, REGISTRY).layout
+        .primarySide,
+    ).toBe("left");
   });
 
   it("drops an id no registry row answers, and reports it", () => {
@@ -56,14 +66,20 @@ describe("the sidebar declaration decides, the registry only answers", () => {
 
   it("falls back to the first panel when the showing one was dropped", () => {
     const { layout } = resolveSidebarLayout(
-      { groups: { primary: ["explorer"], secondary: [] }, active: { primary: "gone" } },
+      {
+        groups: { primary: ["explorer"], secondary: [] },
+        active: { primary: "gone" },
+      },
       REGISTRY,
     );
     expect(layout.active.primary).toBe("explorer");
   });
 
   it("keeps a folded sidebar folded", () => {
-    const { layout } = resolveSidebarLayout({ active: { secondary: null } }, REGISTRY);
+    const { layout } = resolveSidebarLayout(
+      { active: { secondary: null } },
+      REGISTRY,
+    );
     expect(layout.active.secondary).toBeNull();
     expect(layout.groups.secondary).toEqual(["graph", "board"]);
   });
@@ -80,7 +96,11 @@ describe("the sidebar declaration decides, the registry only answers", () => {
   it("moves a panel between sidebars and shows it where it lands", () => {
     const { layout } = resolveSidebarLayout({}, REGISTRY);
     const moved = movePanel(layout, "graph", "primary", 0);
-    expect(moved.groups.primary).toEqual(["graph", "explorer", "source-control"]);
+    expect(moved.groups.primary).toEqual([
+      "graph",
+      "explorer",
+      "source-control",
+    ]);
     expect(moved.groups.secondary).toEqual(["board"]);
     expect(moved.active.primary).toBe("graph");
     expect(moved.active.secondary).toBe("board");

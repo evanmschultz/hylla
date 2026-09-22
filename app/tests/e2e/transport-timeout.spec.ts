@@ -29,7 +29,10 @@ async function allowCors(page: Page): Promise<void> {
       return;
     }
     const res = await route.fetch();
-    await route.fulfill({ response: res, headers: { ...res.headers(), ...cors } });
+    await route.fulfill({
+      response: res,
+      headers: { ...res.headers(), ...cors },
+    });
   });
 }
 

@@ -50,7 +50,8 @@ async function installTauriBridge(page: Page): Promise<void> {
       __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
     };
     w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__ = w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
+    w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
+      w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
     w.__TAURI_INTERNALS__.metadata = {
       currentWindow: { label: "settings" },
       currentWebview: { windowLabel: "settings", label: "settings" },
@@ -73,7 +74,8 @@ async function installTauriBridge(page: Page): Promise<void> {
         case "hylla_model_settings_list":
           return (await checked(`${origin}/model_settings`)).json();
         case "hylla_model_settings_upsert": {
-          const createOnly = payload?.createOnly === true ? "?create_only=true" : "";
+          const createOnly =
+            payload?.createOnly === true ? "?create_only=true" : "";
           await checked(`${origin}/model_settings${createOnly}`, {
             method: "POST",
             headers: { "content-type": "application/json" },
@@ -83,15 +85,21 @@ async function installTauriBridge(page: Page): Promise<void> {
         }
         case "hylla_model_settings_delete": {
           const algoId = encodeURIComponent(String(payload?.algoId));
-          const response = await fetch(`${origin}/model_settings?algo_id=${algoId}`, {
-            method: "DELETE",
-          });
+          const response = await fetch(
+            `${origin}/model_settings?algo_id=${algoId}`,
+            {
+              method: "DELETE",
+            },
+          );
           if (response.status === 404) return false;
-          if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
+          if (!response.ok)
+            throw new Error(`${response.status} ${await response.text()}`);
           return true;
         }
         case "secrets_get_all":
-          return Array.isArray(payload?.accounts) ? payload.accounts.map(() => null) : [];
+          return Array.isArray(payload?.accounts)
+            ? payload.accounts.map(() => null)
+            : [];
         case "secrets_get":
           return null;
         case "plugin:store|entries":
@@ -119,7 +127,8 @@ async function installTauriBridge(page: Page): Promise<void> {
       });
       return id;
     };
-    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) => callbacks.delete(id);
+    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
+      callbacks.delete(id);
     w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
       callbacks.get(id)?.(data);
     w.__TAURI_INTERNALS__.callbacks = callbacks;
@@ -144,7 +153,13 @@ async function seed(
 ): Promise<void> {
   const response = await page.request.post(
     `${ORIGIN}/model_settings?create_only=true`,
-    { data: { algo_id: algoId, setting, updated_at: 0 } satisfies ModelSettingWire },
+    {
+      data: {
+        algo_id: algoId,
+        setting,
+        updated_at: 0,
+      } satisfies ModelSettingWire,
+    },
   );
   expect(response.status(), await response.text()).toBe(204);
   liveRows.add(algoId);
@@ -164,7 +179,9 @@ async function backendSetting(
 /** Opens the models tab and waits for the panel's first load to settle. */
 async function openModels(page: Page): Promise<void> {
   await page.goto(SETTINGS_URL);
-  await expect(page.getByTestId("algo-models-panel")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("algo-models-panel")).toBeVisible({
+    timeout: 30_000,
+  });
   await expect(page.getByTestId("algo-list")).not.toContainText("Loading", {
     timeout: 10_000,
   });
@@ -180,7 +197,10 @@ async function openModels(page: Page): Promise<void> {
 function collectWrites(page: Page): string[] {
   const writes: string[] = [];
   page.on("request", (request) => {
-    if (request.method() === "POST" && request.url().includes("/model_settings")) {
+    if (
+      request.method() === "POST" &&
+      request.url().includes("/model_settings")
+    ) {
       writes.push(request.url());
     }
   });
@@ -291,9 +311,9 @@ test.describe("algo model settings carry every field the mirror declares (live d
     await expect(page.getByTestId("algo-form")).toBeVisible();
 
     // The budget is untouched by the operator; only the model changes.
-    await expect(page.getByLabel("Max batch tokens", { exact: true })).toHaveValue(
-      String(DECLARED.max_batch_tokens),
-    );
+    await expect(
+      page.getByLabel("Max batch tokens", { exact: true }),
+    ).toHaveValue(String(DECLARED.max_batch_tokens));
     const revised = "fixture/text-embedding-revised";
     await page.getByLabel("Model", { exact: true }).fill(revised);
     await page.getByTestId("algo-save").click();
@@ -345,15 +365,20 @@ test.describe("algo model settings carry every field the mirror declares (live d
 
     await openModels(page);
     await page.getByTestId(`algo-edit-${algoId}`).click();
-    await page.getByLabel("Max batch tokens", { exact: true }).fill(UNSAFE_BUDGET);
+    await page
+      .getByLabel("Max batch tokens", { exact: true })
+      .fill(UNSAFE_BUDGET);
     await page.getByTestId("algo-save").click();
 
     // Stored FIRST: a value differing from the typed one IS the defect, so the
     // failure has to show what reached storage rather than what the panel said.
     await expect
-      .poll(async () => (await backendSetting(page, algoId))?.max_batch_tokens, {
-        message: `typed “${UNSAFE_BUDGET}” into Max batch tokens — any other stored value is a silently altered declaration`,
-      })
+      .poll(
+        async () => (await backendSetting(page, algoId))?.max_batch_tokens,
+        {
+          message: `typed “${UNSAFE_BUDGET}” into Max batch tokens — any other stored value is a silently altered declaration`,
+        },
+      )
       .toBe(DECLARED.max_batch_tokens);
 
     const alert = page.getByTestId("algo-error");
@@ -380,7 +405,9 @@ test.describe("algo model settings carry every field the mirror declares (live d
 
     await openModels(page);
     await page.getByTestId(`algo-edit-${algoId}`).click();
-    await expect(page.getByLabel("Max batch tokens", { exact: true })).toHaveValue("");
+    await expect(
+      page.getByLabel("Max batch tokens", { exact: true }),
+    ).toHaveValue("");
     await page.getByLabel("Margin", { exact: true }).fill("4");
     await page.getByTestId("algo-save").click();
     await expect(page.getByTestId("algo-form")).toHaveCount(0);

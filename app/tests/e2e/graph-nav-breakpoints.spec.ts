@@ -68,9 +68,9 @@ async function pickSeamNode(
 ): Promise<{ id: string; sx: number; sy: number } | null> {
   const candidates = await page.evaluate(
     (needed) =>
-      (window as unknown as CosmosWindow).__hyllaCosmos?.getVisiblePointCandidates(
-        needed,
-      ) ?? [],
+      (
+        window as unknown as CosmosWindow
+      ).__hyllaCosmos?.getVisiblePointCandidates(needed) ?? [],
     requirement,
   );
   for (const target of candidates) {

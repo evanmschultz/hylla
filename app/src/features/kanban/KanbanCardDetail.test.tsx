@@ -96,9 +96,7 @@ describe("KanbanCardDetail", () => {
     expect(within(panel).getByText("drafted the page")).toBeTruthy();
     // Only the open question takes an answer.
     expect(within(panel).getAllByRole("textbox")).toHaveLength(1);
-    expect(
-      within(panel).getByLabelText("Answer: may I publish?"),
-    ).toBeTruthy();
+    expect(within(panel).getByLabelText("Answer: may I publish?")).toBeTruthy();
   });
 
   it("focuses the answer box when it opens", async () => {

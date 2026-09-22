@@ -46,7 +46,9 @@ test.describe("the kanban is reachable from the app's first screen", () => {
 
     // The board must be ABSENT before the user acts, or the run proves nothing
     // about the navigation that follows.
-    await expect(page.locator('[data-feature-surface="kanban"]')).toHaveCount(0);
+    await expect(page.locator('[data-feature-surface="kanban"]')).toHaveCount(
+      0,
+    );
 
     // The visible affordance a person actually clicks, not a shortcut they must
     // already know.
@@ -71,7 +73,7 @@ test.describe("the kanban is reachable from the app's first screen", () => {
     await expect(surface).toBeVisible();
     await expect(
       surface.getByRole("heading", { name: "Kanban", level: 1 }),
-    ).toBeVisible({ timeout: 60_000});
+    ).toBeVisible({ timeout: 60_000 });
 
     // Whichever end state the live work graph produces, the board resolved one
     // of them — a spinner that never settles is the failure this catches.

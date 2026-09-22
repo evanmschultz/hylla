@@ -28,7 +28,8 @@ export function useKanbanBoard(
     error: null,
   });
   const clientRef = useRef<HyllaClient | null>(null);
-  if (clientRef.current === null) clientRef.current = client ?? createHyllaClient();
+  if (clientRef.current === null)
+    clientRef.current = client ?? createHyllaClient();
   const seam = clientRef.current;
   const pollRef = useRef<(() => void) | null>(null);
 

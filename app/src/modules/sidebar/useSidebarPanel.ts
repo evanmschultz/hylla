@@ -136,14 +136,20 @@ export function useSidebarLayout<Ctx>(
     [layout],
   );
 
-  const isCollapsed = useCallback((group: SidebarGroupId): boolean => {
-    const panel = refs[group].current;
-    return panel ? panel.getSize().asPercentage <= 0 : false;
-  }, [refs]);
+  const isCollapsed = useCallback(
+    (group: SidebarGroupId): boolean => {
+      const panel = refs[group].current;
+      return panel ? panel.getSize().asPercentage <= 0 : false;
+    },
+    [refs],
+  );
 
-  const expand = useCallback((group: SidebarGroupId) => {
-    refs[group].current?.resize(`${widths[group].current}px`);
-  }, [refs, widths]);
+  const expand = useCallback(
+    (group: SidebarGroupId) => {
+      refs[group].current?.resize(`${widths[group].current}px`);
+    },
+    [refs, widths],
+  );
 
   /** Click the showing panel to fold; click another to switch to it. */
   const selectView = useCallback(
@@ -178,19 +184,22 @@ export function useSidebarLayout<Ctx>(
     [expand, isCollapsed, layout, setActive, refs],
   );
 
-  const persistWidth = useCallback((group: SidebarGroupId, next: number) => {
-    widths[group].current = next;
-    const timers = widthWriteTimers.current;
-    if (timers[group]) window.clearTimeout(timers[group]);
-    timers[group] = window.setTimeout(() => {
-      timers[group] = 0;
-      try {
-        window.localStorage.setItem(WIDTH_KEY[group], String(next));
-      } catch {
-        // storage may fail in private mode
-      }
-    }, 200);
-  }, [widths]);
+  const persistWidth = useCallback(
+    (group: SidebarGroupId, next: number) => {
+      widths[group].current = next;
+      const timers = widthWriteTimers.current;
+      if (timers[group]) window.clearTimeout(timers[group]);
+      timers[group] = window.setTimeout(() => {
+        timers[group] = 0;
+        try {
+          window.localStorage.setItem(WIDTH_KEY[group], String(next));
+        } catch {
+          // storage may fail in private mode
+        }
+      }, 200);
+    },
+    [widths],
+  );
 
   const persistCollapsed = useCallback(
     (group: SidebarGroupId, collapsed: boolean) => {
@@ -220,10 +229,7 @@ export function useSidebarLayout<Ctx>(
     };
   }, []);
 
-  const byId = useMemo(
-    () => new Map(panels.map((p) => [p.id, p])),
-    [panels],
-  );
+  const byId = useMemo(() => new Map(panels.map((p) => [p.id, p])), [panels]);
 
   const groups = useMemo(() => {
     const build = (group: SidebarGroupId): SidebarGroupHandle<Ctx> => ({
@@ -250,13 +256,15 @@ export function useSidebarLayout<Ctx>(
       secondary: build("secondary"),
     };
   }, [
-    byId, 
-    initialCollapsed, 
-    layout, 
-    persistCollapsed, 
-    persistWidth, 
-    selectView, 
-    toggleGroup, widths, refs
+    byId,
+    initialCollapsed,
+    layout,
+    persistCollapsed,
+    persistWidth,
+    selectView,
+    toggleGroup,
+    widths,
+    refs,
   ]);
 
   /** True while `view` is the showing panel of whichever sidebar holds it. */

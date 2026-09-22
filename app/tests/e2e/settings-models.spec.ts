@@ -103,21 +103,28 @@ async function spawnEmbeddingsFixture(dim: number): Promise<EmbeddingsFixture> {
       };
       if (req.method !== "POST" || req.url !== "/v1/embeddings") {
         reply(404, {
-          error: { message: `fixture serves POST /v1/embeddings only; got ${req.method} ${req.url}` },
+          error: {
+            message: `fixture serves POST /v1/embeddings only; got ${req.method} ${req.url}`,
+          },
         });
         return;
       }
       let count: number | null = null;
       try {
-        const input = (JSON.parse(Buffer.concat(chunks).toString("utf8")) as { input?: unknown })
-          .input;
+        const input = (
+          JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+            input?: unknown;
+          }
+        ).input;
         if (Array.isArray(input)) count = input.length;
         else if (typeof input === "string") count = 1;
       } catch {
         count = null;
       }
       if (count === null) {
-        reply(400, { error: { message: "request carried no decodable `input`" } });
+        reply(400, {
+          error: { message: "request carried no decodable `input`" },
+        });
         return;
       }
       reply(200, {
@@ -152,10 +159,16 @@ async function spawnEmbeddingsFixture(dim: number): Promise<EmbeddingsFixture> {
   const probe = await fetch(`${baseUrl}/embeddings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: "fixture/text-embedding-fixture", input: ["a", "b"] }),
+    body: JSON.stringify({
+      model: "fixture/text-embedding-fixture",
+      input: ["a", "b"],
+    }),
     signal: AbortSignal.timeout(2_000),
   });
-  const vectors = (probe.ok ? ((await probe.json()) as { data?: { embedding: number[] }[] }).data : undefined) ?? [];
+  const vectors =
+    (probe.ok
+      ? ((await probe.json()) as { data?: { embedding: number[] }[] }).data
+      : undefined) ?? [];
   if (vectors.length !== 2 || vectors.some((v) => v.embedding.length !== dim)) {
     await close();
     throw new Error(
@@ -178,7 +191,11 @@ async function waitForExit(
   return new Promise((resolveExit, reject) => {
     const timer = setTimeout(() => {
       child.off("exit", onExit);
-      reject(new Error(`child ${child.pid ?? "<unknown>"} did not exit within ${timeoutMs}ms`));
+      reject(
+        new Error(
+          `child ${child.pid ?? "<unknown>"} did not exit within ${timeoutMs}ms`,
+        ),
+      );
     }, timeoutMs);
     const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
       clearTimeout(timer);
@@ -195,7 +212,15 @@ async function buildDevserver(): Promise<{ executable: string; log: string }> {
   try {
     const built = await execFileAsync(
       cargo,
-      ["build", "-p", "hylla-fe-api", "--features", "devserver", "--bin", "devserver"],
+      [
+        "build",
+        "-p",
+        "hylla-fe-api",
+        "--features",
+        "devserver",
+        "--bin",
+        "devserver",
+      ],
       {
         cwd: REPO_ROOT,
         env: process.env,
@@ -214,8 +239,9 @@ async function buildDevserver(): Promise<{ executable: string; log: string }> {
         maxBuffer: 10 * 1024 * 1024,
       },
     );
-    const targetDir = (JSON.parse(metadata.stdout) as { target_directory: string })
-      .target_directory;
+    const targetDir = (
+      JSON.parse(metadata.stdout) as { target_directory: string }
+    ).target_directory;
     const executable = join(
       targetDir,
       "debug",
@@ -259,7 +285,13 @@ class RealBackend {
     const port = await freshPort();
     const runDir = await mkdtemp(join(tmpdir(), "hylla-em4f-"));
     const embeddings = await spawnEmbeddingsFixture(EMBED_DIM);
-    const backend = new RealBackend(built.executable, runDir, port, embeddings, built.log);
+    const backend = new RealBackend(
+      built.executable,
+      runDir,
+      port,
+      embeddings,
+      built.log,
+    );
     try {
       await backend.start();
       return backend;
@@ -299,7 +331,9 @@ class RealBackend {
   }
 
   private evidence(message: string): Error {
-    return new Error(`${message}\nbackend=${this.origin}\nsettings_db=${this.settingsDb}\n${this.log}`);
+    return new Error(
+      `${message}\nbackend=${this.origin}\nsettings_db=${this.settingsDb}\n${this.log}`,
+    );
   }
 
   /** Starts the exact built binary against this worker's same settings.db. */
@@ -311,33 +345,44 @@ class RealBackend {
     // which refuses MUTATING requests only. Under a port offset that yields a
     // suite where every GET works and every POST is refused.
     const viteOrigin = process.env.HYLLA_E2E_VITE_ORIGIN;
-    const originArgs = viteOrigin === undefined ? [] : ["--allow-origin", viteOrigin];
-    const child = spawn(this.executable, ["--settings-db", this.settingsDb, ...originArgs], {
-      cwd: REPO_ROOT,
-      env: {
-        ...process.env,
-        HYLLA_FE_API_ADDR: `127.0.0.1:${this.port}`,
-        // The devserver refuses to start without a COMPLETE embedding route:
-        // every leaf is declared because each absent one is its own typed
-        // reject. Same values as hylla_test_support::embed_content_declaration,
-        // so the two fixtures cannot drift apart.
-        HYLLA_MODELS__EMBED_CONTENT__MODEL: "fixture/text-embedding-fixture",
-        HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM: String(EMBED_DIM),
-        HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS: "8192",
-        HYLLA_MODELS__EMBED_CONTENT__MARGIN: "0",
-        HYLLA_MODELS__EMBED_CONTENT__TOKENIZER: "cl100k_base",
-        HYLLA_MODELS__EMBED_CONTENT__FALLBACK_POLICY: "split",
-        HYLLA_PROVIDERS__FIXTURE__BASE_URL: this.embeddings.baseUrl,
-        HYLLA_PROVIDERS__FIXTURE__AUTH_MODE: "none",
-        HYLLA_PROVIDERS__FIXTURE__TIMEOUT_MS: "30000",
-        HYLLA_PROVIDERS__FIXTURE__CONNECT_TIMEOUT_MS: "5000",
+    const originArgs =
+      viteOrigin === undefined ? [] : ["--allow-origin", viteOrigin];
+    const child = spawn(
+      this.executable,
+      ["--settings-db", this.settingsDb, ...originArgs],
+      {
+        cwd: REPO_ROOT,
+        env: {
+          ...process.env,
+          HYLLA_FE_API_ADDR: `127.0.0.1:${this.port}`,
+          // The devserver refuses to start without a COMPLETE embedding route:
+          // every leaf is declared because each absent one is its own typed
+          // reject. Same values as hylla_test_support::embed_content_declaration,
+          // so the two fixtures cannot drift apart.
+          HYLLA_MODELS__EMBED_CONTENT__MODEL: "fixture/text-embedding-fixture",
+          HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM: String(EMBED_DIM),
+          HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS: "8192",
+          HYLLA_MODELS__EMBED_CONTENT__MARGIN: "0",
+          HYLLA_MODELS__EMBED_CONTENT__TOKENIZER: "cl100k_base",
+          HYLLA_MODELS__EMBED_CONTENT__FALLBACK_POLICY: "split",
+          HYLLA_PROVIDERS__FIXTURE__BASE_URL: this.embeddings.baseUrl,
+          HYLLA_PROVIDERS__FIXTURE__AUTH_MODE: "none",
+          HYLLA_PROVIDERS__FIXTURE__TIMEOUT_MS: "30000",
+          HYLLA_PROVIDERS__FIXTURE__CONNECT_TIMEOUT_MS: "5000",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
       },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    );
     this.child = child;
-    child.stdout?.on("data", (chunk) => this.appendLog(`[stdout] ${String(chunk)}`));
-    child.stderr?.on("data", (chunk) => this.appendLog(`[stderr] ${String(chunk)}`));
-    child.once("error", (error) => this.appendLog(`[spawn error] ${error.stack ?? error.message}\n`));
+    child.stdout?.on("data", (chunk) =>
+      this.appendLog(`[stdout] ${String(chunk)}`),
+    );
+    child.stderr?.on("data", (chunk) =>
+      this.appendLog(`[stderr] ${String(chunk)}`),
+    );
+    child.once("error", (error) =>
+      this.appendLog(`[spawn error] ${error.stack ?? error.message}\n`),
+    );
 
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
@@ -357,7 +402,9 @@ class RealBackend {
       if (response?.ok) {
         const dbMetadata = await stat(this.settingsDb);
         if (!dbMetadata.isFile()) {
-          throw this.evidence(`settings DB is not a regular file: ${this.settingsDb}`);
+          throw this.evidence(
+            `settings DB is not a regular file: ${this.settingsDb}`,
+          );
         }
         return;
       }
@@ -377,14 +424,18 @@ class RealBackend {
     const child = this.child;
     if (!child) {
       if (await portIsOpen(this.port)) {
-        throw this.evidence("backend child is absent but its port still accepts connections");
+        throw this.evidence(
+          "backend child is absent but its port still accepts connections",
+        );
       }
       return;
     }
     this.child = null;
     if (child.exitCode !== null || child.signalCode !== null) {
       if (await portIsOpen(this.port)) {
-        throw this.evidence("backend exited unexpectedly but its port remains open");
+        throw this.evidence(
+          "backend exited unexpectedly but its port remains open",
+        );
       }
       if (opts?.allowAlreadyExited) return;
       throw this.evidence(
@@ -394,7 +445,9 @@ class RealBackend {
 
     let forced = false;
     if (!child.kill("SIGTERM")) {
-      throw this.evidence(`failed to signal exact backend child pid=${child.pid ?? "<unknown>"}`);
+      throw this.evidence(
+        `failed to signal exact backend child pid=${child.pid ?? "<unknown>"}`,
+      );
     }
     try {
       await waitForExit(child, 5_000);
@@ -403,14 +456,22 @@ class RealBackend {
       child.kill("SIGKILL");
       await waitForExit(child, 5_000);
     }
-    for (let attempt = 0; attempt < 20 && (await portIsOpen(this.port)); attempt += 1) {
+    for (
+      let attempt = 0;
+      attempt < 20 && (await portIsOpen(this.port));
+      attempt += 1
+    ) {
       await delay(50);
     }
     if (await portIsOpen(this.port)) {
-      throw this.evidence(`backend port ${this.port} still accepts connections after child exit`);
+      throw this.evidence(
+        `backend port ${this.port} still accepts connections after child exit`,
+      );
     }
     if (forced) {
-      throw this.evidence(`backend child pid=${child.pid ?? "<unknown>"} required SIGKILL`);
+      throw this.evidence(
+        `backend child pid=${child.pid ?? "<unknown>"} required SIGKILL`,
+      );
     }
   }
 
@@ -566,10 +627,7 @@ function collectPrefixedBrowserErrors(page: Page): string[] {
 }
 
 /** Only the named model-settings request/status is expected; all else is loud. */
-function unexpectedErrors(
-  errors: string[],
-  expected: RegExp,
-): string[] {
+function unexpectedErrors(errors: string[], expected: RegExp): string[] {
   return errors.filter(
     (message) =>
       !(message.includes("/model_settings") && expected.test(message)),
@@ -624,7 +682,10 @@ async function backendDelete(page: Page, algoId: string): Promise<void> {
     `${backend.origin}/model_settings?algo_id=${encodeURIComponent(algoId)}`,
   );
   expect([204, 404]).toContain(response.status());
-  expect(await backendRow(page, algoId), `teardown row ${algoId} must be absent`).toBeUndefined();
+  expect(
+    await backendRow(page, algoId),
+    `teardown row ${algoId} must be absent`,
+  ).toBeUndefined();
 }
 
 /** Selects one Radix token by its labelled trigger. */
@@ -872,10 +933,16 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
     await expect(alert).toHaveAttribute("role", "alert");
     await expect(alert).toHaveAttribute("data-tone", "error");
     await expect(alert).toContainText(/already exists/i);
-    expect(posts, "stale-list race must make exactly one atomic-create POST").toBe(1);
+    expect(
+      posts,
+      "stale-list race must make exactly one atomic-create POST",
+    ).toBe(1);
     expect(createOnly).toBe("true");
     expect(JSON.stringify(await backendRow(page, algoId))).toBe(originalBytes);
-    expect(unexpectedErrors(errors, /409|conflict/i), errors.join("\n")).toHaveLength(0);
+    expect(
+      unexpectedErrors(errors, /409|conflict/i),
+      errors.join("\n"),
+    ).toHaveLength(0);
   });
 
   test("backend validation failures are visible and persist zero rows", async ({

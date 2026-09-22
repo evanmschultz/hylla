@@ -92,14 +92,17 @@ export async function sweepForNode(
       await page.mouse.move(sx, sy);
       await awaitHoverPick(page);
       const id = await page.evaluate(
-        () => (window as unknown as SweepWindow).__hyllaCosmos?.hoveredNodeId ?? null,
+        () =>
+          (window as unknown as SweepWindow).__hyllaCosmos?.hoveredNodeId ??
+          null,
       );
       if (!id) continue;
       if (needChildren) {
         const has = await page.evaluate(
           (nodeId) =>
-            (window as unknown as SweepWindow).__hyllaCosmos?.hasChildren(nodeId) ??
-            false,
+            (window as unknown as SweepWindow).__hyllaCosmos?.hasChildren(
+              nodeId,
+            ) ?? false,
           id,
         );
         if (!has) continue;

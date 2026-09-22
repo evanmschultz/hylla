@@ -37,7 +37,9 @@ describe("HomePane", () => {
     const detail = "Search it by meaning, not only by text.";
     expect(screen.queryByText(detail)).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "What can I do here?" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "What can I do here?" }),
+    );
     expect(screen.getByText(detail)).toBeTruthy();
   });
 });

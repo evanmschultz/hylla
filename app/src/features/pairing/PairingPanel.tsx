@@ -202,8 +202,8 @@ export function PairingPanel({
             >
               {state.view.settingsFile}
             </code>{" "}
-            (or set <code className="font-mono">{state.view.envVar}</code> in the
-            launch environment), then relaunch Hylla.
+            (or set <code className="font-mono">{state.view.envVar}</code> in
+            the launch environment), then relaunch Hylla.
           </span>
         </div>
       )}

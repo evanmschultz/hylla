@@ -95,11 +95,7 @@ function AnswerForm({
     if (!sendable) return;
     setState({ kind: "sending" });
     try {
-      const outcome = await client.kanbanCardAnswer(
-        card.id,
-        question.id,
-        text,
-      );
+      const outcome = await client.kanbanCardAnswer(card.id, question.id, text);
       setState({ kind: "answered", outcome });
       onAnswered();
     } catch (err) {
@@ -172,7 +168,7 @@ function QuestionItem({
   onAnswered: () => void;
   boxRef?: Ref<HTMLTextAreaElement>;
 }): ReactElement {
-  const open =question.answers.length === 0;
+  const open = question.answers.length === 0;
   return (
     <li
       data-question-id={question.id}

@@ -121,11 +121,9 @@ test.describe("run a workflow from the first screen", () => {
     }
 
     // The dialog scrolls rather than clipping its own submit: Run must be reachable.
-    await page
-      .getByTestId("run-workflow-dialog")
-      .evaluate((el) => {
-        el.scrollTop = el.scrollHeight;
-      });
+    await page.getByTestId("run-workflow-dialog").evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
     const run = await page.getByTestId("run-workflow-submit").boundingBox();
     expect(run, "Run has no box at 390px").not.toBeNull();
     expect(run?.height ?? 0).toBeGreaterThan(0);

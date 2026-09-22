@@ -135,7 +135,8 @@ export function createRpcClient(
     // Before the channel ends: a stream reader tells a dropped link from a
     // session the desktop closed only by what the close listeners already did.
     for (const fn of closeListeners) fn(reason);
-    for (const [channel, index] of live) runCallback(channel, { end: true, index });
+    for (const [channel, index] of live)
+      runCallback(channel, { end: true, index });
   };
 
   const violate = (message: string) => {

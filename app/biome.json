@@ -9,12 +9,13 @@
     "includes": [
       "src/**/*.ts",
       "src/**/*.tsx",
-      "tests/**/*.ts"
+      "tests/**/*.ts",
+      "vite.config.ts",
+      "playwright.config.ts"
     ]
   },
   "formatter": {
     "enabled": true,
-    "includes": ["src/**"],
     "indentStyle": "space",
     "indentWidth": 2,
     "lineWidth": 80

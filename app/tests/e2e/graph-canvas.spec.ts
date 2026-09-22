@@ -5,11 +5,7 @@ import {
   collectConsoleErrors,
   collectPageErrors,
 } from "./console-collectors";
-import {
-  awaitHoverPick,
-  grantSweepBudget,
-  sweepForNode,
-} from "./hover-sweep";
+import { awaitHoverPick, grantSweepBudget, sweepForNode } from "./hover-sweep";
 
 /**
  * FE1c — GraphCanvas render + nav vs the LIVE devserver's exact 65,275-
@@ -112,9 +108,9 @@ async function pickSeamNode(
 ): Promise<{ id: string; sx: number; sy: number } | null> {
   const candidates = await page.evaluate(
     (needed) =>
-      (window as unknown as CosmosWindow).__hyllaCosmos?.getVisiblePointCandidates(
-        needed,
-      ) ?? [],
+      (
+        window as unknown as CosmosWindow
+      ).__hyllaCosmos?.getVisiblePointCandidates(needed) ?? [],
     requirement,
   );
   for (const target of candidates) {
@@ -256,8 +252,10 @@ test.describe("graph canvas render + nav (live devserver)", () => {
         () =>
           page.evaluate(
             (id) =>
-              (window as unknown as CosmosWindow).__hyllaCosmos
-                ?.readSelectionStyle(id)?.unrelated?.color[3] ?? -1,
+              (
+                window as unknown as CosmosWindow
+              ).__hyllaCosmos?.readSelectionStyle(id)?.unrelated?.color[3] ??
+              -1,
             pick.id,
           ),
         { timeout: 8_000 },
@@ -271,9 +269,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
       pick.id,
     );
     expect(selectedStyle).not.toBeNull();
-    expect(selectedStyle?.pointColorCount).toBe(
-      invariantBefore.nodeCount * 4,
-    );
+    expect(selectedStyle?.pointColorCount).toBe(invariantBefore.nodeCount * 4);
     expect(selectedStyle?.linkColorCount).toBe(
       (selectedStyle?.linkCount ?? 0) * 4,
     );
@@ -315,8 +311,10 @@ test.describe("graph canvas render + nav (live devserver)", () => {
         () =>
           page.evaluate(
             (id) =>
-              (window as unknown as CosmosWindow).__hyllaCosmos
-                ?.readSelectionStyle(id)?.unrelated?.color[3] ?? -1,
+              (
+                window as unknown as CosmosWindow
+              ).__hyllaCosmos?.readSelectionStyle(id)?.unrelated?.color[3] ??
+              -1,
             pick.id,
           ),
         { timeout: 8_000 },
@@ -459,9 +457,9 @@ test.describe("graph canvas render + nav (live devserver)", () => {
 
     const candidates = await page.evaluate(
       () =>
-        (window as unknown as CosmosWindow).__hyllaCosmos?.getVisiblePointCandidates(
-          "foldable",
-        ) ?? [],
+        (
+          window as unknown as CosmosWindow
+        ).__hyllaCosmos?.getVisiblePointCandidates("foldable") ?? [],
     );
     expect(candidates.length).toBeGreaterThan(0);
 
@@ -564,9 +562,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
 
     await page.keyboard.press("Enter");
     await expect(visibleAction).toHaveAttribute("aria-pressed", "true");
-    await expect(visibleAction).toHaveAccessibleName(
-      "Expand selected subtree",
-    );
+    await expect(visibleAction).toHaveAccessibleName("Expand selected subtree");
     await expect(visibleAction).toBeFocused();
     await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(1);
     expect(await hudCount(page, "graph-hidden-count")).toBeGreaterThan(0);

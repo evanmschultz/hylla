@@ -60,7 +60,10 @@ describe("compact status bar", () => {
     render(<StatusBar {...base} compact saveDirty onSave={onSave} />);
     const button = screen.getByRole("button", { name: "Save file" });
     // A button that took focus would drop the soft keyboard.
-    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    const down = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+    });
     button.dispatchEvent(down);
     expect(down.defaultPrevented).toBe(true);
     fireEvent.click(button);
@@ -111,12 +114,8 @@ describe("compact status bar", () => {
     const content = document.querySelector('[data-slot="popover-content"]');
     expect(content).not.toBeNull();
     const cls = content?.getAttribute("class") ?? "";
-    expect(cls).toContain(
-      "max-h-(--radix-popover-content-available-height)",
-    );
-    expect(cls).toContain(
-      "max-w-(--radix-popover-content-available-width)",
-    );
+    expect(cls).toContain("max-h-(--radix-popover-content-available-height)");
+    expect(cls).toContain("max-w-(--radix-popover-content-available-width)");
     expect(cls).toContain("overflow-y-auto");
   });
 

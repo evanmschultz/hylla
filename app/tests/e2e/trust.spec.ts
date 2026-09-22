@@ -47,7 +47,10 @@ async function allowCors(page: Page): Promise<void> {
       return;
     }
     const res = await route.fetch();
-    await route.fulfill({ response: res, headers: { ...res.headers(), ...cors } });
+    await route.fulfill({
+      response: res,
+      headers: { ...res.headers(), ...cors },
+    });
   });
 }
 
@@ -89,7 +92,9 @@ async function driveIngest(page: Page, path: string): Promise<void> {
 /** Opens the graph page and waits for the trust-gated launcher to mount. */
 async function openLauncher(page: Page): Promise<void> {
   await page.goto(GRAPH_URL);
-  await expect(page.getByTestId("ingest-repo-input")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("ingest-repo-input")).toBeVisible({
+    timeout: 30_000,
+  });
 }
 
 /**
@@ -161,7 +166,8 @@ test.describe("durable trust pre-gate (live devserver, 3 viewports)", () => {
     const consoleErrors = collectBrowserErrors(page);
     let ingestCalls = 0;
     page.on("request", (r) => {
-      if (r.method() === "POST" && r.url().includes("/ingest")) ingestCalls += 1;
+      if (r.method() === "POST" && r.url().includes("/ingest"))
+        ingestCalls += 1;
     });
 
     await openLauncher(page);
@@ -204,7 +210,9 @@ test.describe("durable trust pre-gate (live devserver, 3 viewports)", () => {
 
     await openLauncher(page);
     await driveIngest(page, repo);
-    await expect(page.getByTestId("trust-dialog")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("trust-dialog")).toBeVisible({
+      timeout: 10_000,
+    });
     await page.getByTestId("trust-folder").click();
     await expect(page.getByTestId("trust-dialog")).toHaveCount(0);
 
@@ -212,7 +220,9 @@ test.describe("durable trust pre-gate (live devserver, 3 viewports)", () => {
     await expect
       .poll(
         async () => {
-          const rows = (await (await page.request.get(`http://${BACKEND}/trust_list`)).json()) as {
+          const rows = (await (
+            await page.request.get(`http://${BACKEND}/trust_list`)
+          ).json()) as {
             path: string;
             decision: string;
           }[];
@@ -225,12 +235,16 @@ test.describe("durable trust pre-gate (live devserver, 3 viewports)", () => {
     // DURABILITY: a full reload drops all session/once state → the ONLY thing
     // that can keep the path silent is the persisted backend decision.
     await page.reload();
-    await expect(page.getByTestId("ingest-repo-input")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("ingest-repo-input")).toBeVisible({
+      timeout: 30_000,
+    });
     await driveIngest(page, repo);
 
     // Silent (no dialog) AND the guarded ingest ran to completion post-reload.
     await expect(page.getByTestId("trust-dialog")).toHaveCount(0);
-    await expect(page.getByTestId("ingest-status")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("ingest-status")).toBeVisible({
+      timeout: 30_000,
+    });
     await expect(page.getByTestId("ingest-status")).toContainText("Ingested");
 
     await page.screenshot({
@@ -241,7 +255,9 @@ test.describe("durable trust pre-gate (live devserver, 3 viewports)", () => {
   });
 
   // Clause (4): trust-once is session-only → NOT persisted AND reload re-asks.
-  test("trust-once is not persisted and a reload re-asks", async ({ page }, testInfo) => {
+  test("trust-once is not persisted and a reload re-asks", async ({
+    page,
+  }, testInfo) => {
     await allowCors(page);
     const consoleErrors = collectBrowserErrors(page);
 
@@ -254,21 +270,29 @@ test.describe("durable trust pre-gate (live devserver, 3 viewports)", () => {
 
     await openLauncher(page);
     await driveIngest(page, repo);
-    await expect(page.getByTestId("trust-dialog")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("trust-dialog")).toBeVisible({
+      timeout: 10_000,
+    });
     await page.getByTestId("trust-once").click();
     await expect(page.getByTestId("trust-dialog")).toHaveCount(0);
 
     // Not persisted: the live /trust_list must NOT carry the path.
-    const rows = (await (await page.request.get(`http://${BACKEND}/trust_list`)).json()) as {
+    const rows = (await (
+      await page.request.get(`http://${BACKEND}/trust_list`)
+    ).json()) as {
       path: string;
     }[];
     expect(rows.some((r) => r.path === repo)).toBe(false);
 
     // Reload clears the session once-map → the SAME path is asked again.
     await page.reload();
-    await expect(page.getByTestId("ingest-repo-input")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("ingest-repo-input")).toBeVisible({
+      timeout: 30_000,
+    });
     await driveIngest(page, repo);
-    await expect(page.getByTestId("trust-dialog")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("trust-dialog")).toBeVisible({
+      timeout: 10_000,
+    });
 
     await page.screenshot({
       path: `.playwright-mcp/t4c-once-reask-${testInfo.project.name}.png`,

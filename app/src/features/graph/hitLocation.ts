@@ -33,7 +33,10 @@ export function splitHitId(id: string): SplitHitId {
   if (slash === -1) {
     return { artifact: at === -1 ? "" : id, path: "" };
   }
-  return { artifact: id.slice(0, slash), path: stripDotSlash(id.slice(slash + 1)) };
+  return {
+    artifact: id.slice(0, slash),
+    path: stripDotSlash(id.slice(slash + 1)),
+  };
 }
 
 /** Ingest writes repo-relative paths as `./x`; the `./` carries no information. */
@@ -111,7 +114,10 @@ export function markRuns(text: string, query: string): MarkRun[] {
     if (found > cursor) {
       runs.push({ text: text.slice(cursor, found), matched: false });
     }
-    runs.push({ text: text.slice(found, found + needle.length), matched: true });
+    runs.push({
+      text: text.slice(found, found + needle.length),
+      matched: true,
+    });
     cursor = found + needle.length;
   }
   if (runs.length === 0) return [{ text, matched: false }];

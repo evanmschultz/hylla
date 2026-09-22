@@ -210,7 +210,9 @@ export function EmbeddingRoutePanel() {
       return setFormError("Key variable name is required for an API key.");
     }
     if (draft.auth_mode === "none" && keyName) {
-      return setFormError("Remove the key variable name, or switch to API key.");
+      return setFormError(
+        "Remove the key variable name, or switch to API key.",
+      );
     }
     // A client guard that can only say NO. The backend holds the domain and
     // refuses this too, so nothing widens here; what this buys is WORDS. The

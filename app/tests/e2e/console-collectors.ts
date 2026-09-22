@@ -64,7 +64,9 @@ function attachConsole(
 ): void {
   page.on("console", (message) => {
     if (!isConsoleError(message)) return;
-    const source = withSource ? `${message.location().url || "<console>"}: ` : "";
+    const source = withSource
+      ? `${message.location().url || "<console>"}: `
+      : "";
     sink.push(`${source}${message.text()}`);
   });
 }

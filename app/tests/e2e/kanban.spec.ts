@@ -64,7 +64,10 @@ async function allowCors(page: Page): Promise<void> {
       return;
     }
     const res = await route.fetch();
-    await route.fulfill({ response: res, headers: { ...res.headers(), ...cors } });
+    await route.fulfill({
+      response: res,
+      headers: { ...res.headers(), ...cors },
+    });
   });
 }
 
@@ -72,8 +75,13 @@ async function allowCors(page: Page): Promise<void> {
  * role=combobox trigger, role=option items carrying `data-run-status`). */
 async function pickRun(page: Page, status: string): Promise<void> {
   await page.getByTestId("kanban-run-select").click();
-  await page.locator(`[role="option"][data-run-status="${status}"]`).first().click();
-  await expect(page.locator(`[data-slot="badge"][data-run-status="${status}"]`)).toBeVisible();
+  await page
+    .locator(`[role="option"][data-run-status="${status}"]`)
+    .first()
+    .click();
+  await expect(
+    page.locator(`[data-slot="badge"][data-run-status="${status}"]`),
+  ).toBeVisible();
 }
 
 /** `column/card-id` for every card the strip shows, sorted. */
@@ -82,7 +90,8 @@ async function shownPlacements(page: Page): Promise<string[]> {
     .locator("[data-column] [data-card-id]")
     .evaluateAll((cards) =>
       cards.map(
-        (c) => `${c.closest("[data-column]")?.getAttribute("data-column")}/${c.getAttribute("data-card-id")}`,
+        (c) =>
+          `${c.closest("[data-column]")?.getAttribute("data-column")}/${c.getAttribute("data-card-id")}`,
       ),
     );
   return pairs.sort();
@@ -94,10 +103,14 @@ async function shownPlacements(page: Page): Promise<string[]> {
  * card, so the check follows whatever the selector picked.
  */
 async function expectStripMatchesWorkGraph(page: Page): Promise<string> {
-  const firstId = await page.locator("[data-column] [data-card-id]").first().getAttribute("data-card-id");
+  const firstId = await page
+    .locator("[data-column] [data-card-id]")
+    .first()
+    .getAttribute("data-card-id");
   const board = await fetchBoard(page);
   const runId = board.cards.find((c) => c.id === firstId)?.run_id;
-  if (runId === undefined) throw new Error(`shown card ${firstId} is not in the work graph`);
+  if (runId === undefined)
+    throw new Error(`shown card ${firstId} is not in the work graph`);
   const expected = board.cards
     .filter((c) => c.run_id === runId)
     .map((c) => `${c.column}/${c.id}`)
@@ -107,7 +120,10 @@ async function expectStripMatchesWorkGraph(page: Page): Promise<string> {
 }
 
 /** Reads a `<name>: N` counter from the footer. */
-async function footerCount(page: Page, name: "events" | "runs"): Promise<number> {
+async function footerCount(
+  page: Page,
+  name: "events" | "runs",
+): Promise<number> {
   const text = (await page.getByTestId("kanban-footer").textContent()) ?? "";
   return Number(new RegExp(`${name}:\\s*(\\d+)`).exec(text)?.[1] ?? "NaN");
 }
@@ -126,7 +142,9 @@ test.describe("kanban board (live devserver)", () => {
     const consoleErrors = collectBrowserErrors(page);
 
     await page.goto(KANBAN_URL);
-    await expect(page.getByTestId("kanban-run-select")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("kanban-run-select")).toBeVisible({
+      timeout: 30_000,
+    });
     await expect(page.getByTestId("kanban-board")).toBeVisible();
 
     // Columns are the declaration's, in declared order — the spec names none.
@@ -139,30 +157,48 @@ test.describe("kanban board (live devserver)", () => {
       .poll(() =>
         page
           .locator('[data-testid="kanban-board"] [data-column]')
-          .evaluateAll((cols) => cols.map((c) => c.getAttribute("data-column"))),
+          .evaluateAll((cols) =>
+            cols.map((c) => c.getAttribute("data-column")),
+          ),
       )
       .toEqual(declared);
 
     await page.getByTestId("kanban-run-select").click();
-    expect(await page.locator('[role="option"]').count()).toBeGreaterThanOrEqual(3);
+    expect(
+      await page.locator('[role="option"]').count(),
+    ).toBeGreaterThanOrEqual(3);
     await page.keyboard.press("Escape");
 
     await pickRun(page, "completed");
-    await expect(page.locator('[data-column="done"] [data-step-key]')).toHaveCount(4);
-    await expect(page.locator('[data-column="failed"] [data-step-key]')).toHaveCount(0);
+    await expect(
+      page.locator('[data-column="done"] [data-step-key]'),
+    ).toHaveCount(4);
+    await expect(
+      page.locator('[data-column="failed"] [data-step-key]'),
+    ).toHaveCount(0);
     await expectStripMatchesWorkGraph(page);
 
     await pickRun(page, "failed");
-    await expect(page.locator('[data-column="failed"] [data-step-key="s2"]')).toHaveCount(1);
-    await expect(page.locator('[data-column="done"] [data-step-key]')).toHaveCount(2);
+    await expect(
+      page.locator('[data-column="failed"] [data-step-key="s2"]'),
+    ).toHaveCount(1);
+    await expect(
+      page.locator('[data-column="done"] [data-step-key]'),
+    ).toHaveCount(2);
     await expectStripMatchesWorkGraph(page);
 
     await pickRun(page, "running");
-    await expect(page.locator('[data-column="running"] [data-step-key="running_step"]')).toHaveCount(1);
     await expect(
-      page.locator('[data-column="waiting_on_human"] [data-step-key="approval_step"]'),
+      page.locator('[data-column="running"] [data-step-key="running_step"]'),
     ).toHaveCount(1);
-    await expect(page.locator('[data-column="blocked"] [data-step-key="blocked_step"]')).toHaveCount(1);
+    await expect(
+      page.locator(
+        '[data-column="waiting_on_human"] [data-step-key="approval_step"]',
+      ),
+    ).toHaveCount(1);
+    await expect(
+      page.locator('[data-column="blocked"] [data-step-key="blocked_step"]'),
+    ).toHaveCount(1);
     await expectStripMatchesWorkGraph(page);
 
     await page.screenshot({
@@ -175,24 +211,34 @@ test.describe("kanban board (live devserver)", () => {
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });
 
-  test("card detail panel opens on the projected card and returns focus on close", async ({ page }) => {
+  test("card detail panel opens on the projected card and returns focus on close", async ({
+    page,
+  }) => {
     await allowCors(page);
     await page.goto(KANBAN_URL);
-    await expect(page.getByTestId("kanban-run-select")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("kanban-run-select")).toBeVisible({
+      timeout: 30_000,
+    });
     await pickRun(page, "running");
 
-    const card = page.locator('[data-column="waiting_on_human"] [data-step-key="approval_step"]');
+    const card = page.locator(
+      '[data-column="waiting_on_human"] [data-step-key="approval_step"]',
+    );
     await expect(card).toHaveCount(1);
     const cardId = await card.getAttribute("data-card-id");
     if (cardId === null) throw new Error("card button carries no data-card-id");
-    const runId = (await fetchBoard(page)).cards.find((c) => c.id === cardId)?.run_id;
+    const runId = (await fetchBoard(page)).cards.find(
+      (c) => c.id === cardId,
+    )?.run_id;
     expect(runId, `card ${cardId} is not in the work graph`).toBeDefined();
 
     await card.click();
     const detail = page.getByTestId("kanban-card-detail");
     await expect(detail).toBeVisible();
     await expect(detail).toHaveAttribute("data-card-id", cardId);
-    await expect(detail.getByRole("heading", { name: "approval_step" })).toBeVisible();
+    await expect(
+      detail.getByRole("heading", { name: "approval_step" }),
+    ).toBeVisible();
     await expect(detail).toContainText(`Run ${runId} · waiting_on_human`);
     // A projected card carries no thread: the panel says so rather than rendering blank.
     await expect(detail.getByText("No questions.")).toBeVisible();
@@ -204,30 +250,41 @@ test.describe("kanban board (live devserver)", () => {
     await expect(card).toBeFocused();
   });
 
-  test("375: columns scroll horizontally with no body overflow", async ({ page }, testInfo) => {
+  test("375: columns scroll horizontally with no body overflow", async ({
+    page,
+  }, testInfo) => {
     // Column strip is the only horizontal scroller; the page body must not grow a
     // horizontal scrollbar. Asserted at every viewport, strongest at 375.
     await allowCors(page);
     await page.goto(KANBAN_URL);
-    await expect(page.getByTestId("kanban-board")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("kanban-board")).toBeVisible({
+      timeout: 30_000,
+    });
     await expect(page.locator("[data-column]").first()).toBeVisible();
 
     const bodyOverflows = await page.evaluate(() => {
       const el = document.scrollingElement ?? document.documentElement;
       return el.scrollWidth > el.clientWidth + 1;
     });
-    expect(bodyOverflows, "page body must not overflow horizontally").toBe(false);
+    expect(bodyOverflows, "page body must not overflow horizontally").toBe(
+      false,
+    );
 
     // The strip is the columns' own parent, so an alert above it is never measured instead.
     const stripScrollable = await page.evaluate(() => {
-      const strip = document.querySelector('[data-testid="kanban-board"] [data-column]')?.parentElement;
+      const strip = document.querySelector(
+        '[data-testid="kanban-board"] [data-column]',
+      )?.parentElement;
       if (!strip) return false;
       return strip.scrollWidth > strip.clientWidth;
     });
     // Only enforced at the narrowest viewport, where a 78vw column width means
     // any two declared columns overflow.
     if (testInfo.project.name === "mobile-375x667") {
-      expect(stripScrollable, "column strip must scroll horizontally at 375").toBe(true);
+      expect(
+        stripScrollable,
+        "column strip must scroll horizontally at 375",
+      ).toBe(true);
     }
   });
 
@@ -277,15 +334,24 @@ test.describe("kanban board (live devserver)", () => {
 
     await allowCors(page);
     await page.goto(KANBAN_URL);
-    await expect(page.getByTestId("kanban-footer")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("kanban-footer")).toBeVisible({
+      timeout: 30_000,
+    });
 
     const beforeRuns = await footerCount(page, "runs");
     const beforeEvents = await footerCount(page, "events");
     expect(beforeRuns).toBeGreaterThan(0);
-    const beforeCards = new Set((await fetchBoard(page)).cards.map((c) => c.id));
+    const beforeCards = new Set(
+      (await fetchBoard(page)).cards.map((c) => c.id),
+    );
 
     // cwd = workspace root (parent of app/) so cargo resolves the crates.
-    runSeeder("kanban re-seed", settingsDb, workDb, path.resolve(process.cwd(), ".."));
+    runSeeder(
+      "kanban re-seed",
+      settingsDb,
+      workDb,
+      path.resolve(process.cwd(), ".."),
+    );
 
     // Board-level growth: new runs reach the page through the ~1s board poll.
     await expect
@@ -300,10 +366,14 @@ test.describe("kanban board (live devserver)", () => {
     await pickRun(page, "completed");
     const done = page.locator('[data-column="done"] [data-card-id]');
     await expect(done).toHaveCount(4);
-    const fresh = await done.evaluateAll((cards) => cards.map((c) => c.getAttribute("data-card-id") ?? ""));
+    const fresh = await done.evaluateAll((cards) =>
+      cards.map((c) => c.getAttribute("data-card-id") ?? ""),
+    );
     for (const id of fresh) {
       expect(id, "card button carries no data-card-id").not.toBe("");
-      expect(beforeCards.has(id), `card ${id} predates the re-seed`).toBe(false);
+      expect(beforeCards.has(id), `card ${id} predates the re-seed`).toBe(
+        false,
+      );
     }
     await expectStripMatchesWorkGraph(page);
   });
