@@ -347,6 +347,8 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             cmd(root, "python3", &["-B", ".claude/tools/land_test.py"]),
             // targetgc.py must stay report-only; its suite locks the absence of a delete path.
             cmd(root, "python3", &["-B", ".claude/tools/targetgc_test.py"]),
+            // The device sweep deletes simulators and containers; its refusals need the same lock.
+            cmd(root, "python3", &["-B", ".claude/tools/devices_test.py"]),
         ],
         // Binaries run from node_modules/.bin, never through a pnpm script: the script
         // indirection has masked an exit status. Absolute, because a relative program path is

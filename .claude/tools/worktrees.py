@@ -36,6 +36,7 @@ Report mode is read-only.
 
     python3 -B worktrees.py stale [--delete] [--delete-remote] [--repo PATH] [--base BRANCH]
                                   [--remote NAME]
+    python3 -B worktrees.py recover [--remove] [--repo PATH]
 """
 
 import contextlib
@@ -229,13 +230,21 @@ def list_lanes(repo):
             if w.get("worktree", "").rsplit("/", 1)[-1].startswith(PREFIX)]
 
 
-def recover(repo):
-    """Clean up after crashed jobs. Removes lanes whose owning PID is dead; never touches a live one.
+def recover(repo, remove=False):
+    """Clean up after crashed jobs: a lane goes only when its owner is PROVABLY gone and it is clean.
 
-    Returns a report: what was removed, what was kept because its owner lives, and every leftover
-    `BRANCH_PREFIX` branch with no worktree, reported for a human decision and never force-deleted.
+    THE KILLED-JOB CASE IS THE ONLY ONE THAT MATTERS HERE — a killed agent runs no handler, so the
+    lock reason's pid is the single piece of evidence left. THREE REFUSALS, each standing alone:
+    a live pid (pid reuse can only over-keep), a lock reason naming NO pid at all (a lane this
+    tooling did not stamp is a lane it cannot speak for), and any uncommitted change, because
+    `worktree remove --force` deletes the files and a killed job's unpushed edits are work.
+
+    `remove=False` REPORTS. Removing a worktree is not undoable, so the caller says so explicitly.
+    Leftover `BRANCH_PREFIX` branches are always report-only: an abandoned branch and an unmerged
+    finished one look identical from here.
     """
-    report = {"removed": [], "kept_live": [], "orphan_branches": []}
+    report = {"removed": [], "kept_live": [], "kept_unstamped": [], "kept_dirty": [],
+              "orphan_branches": [], "remove": remove}
     with _locked(repo):
         for lane in list_lanes(repo):
             path = lane["worktree"]
@@ -243,11 +252,37 @@ def recover(repo):
             if m and _alive(int(m.group(1))):
                 report["kept_live"].append(path)
                 continue
+            if not m:
+                report["kept_unstamped"].append(path)
+                continue
+            if os.path.isdir(path):
+                try:
+                    if _dirty(path):
+                        report["kept_dirty"].append(path)
+                        continue
+                except WorktreeError:
+                    report["kept_dirty"].append(path)
+                    continue
+            if not remove:
+                report["removed"].append(path)
+                continue
             _git(repo, "worktree", "unlock", path, check=False)
             if os.path.exists(path):
                 _git(repo, "worktree", "remove", "--force", path)
             report["removed"].append(path)
-        _git(repo, "worktree", "prune")
+            # The lane's cargo target dir is the disk; the worktree is a rounding error beside it.
+            job = os.path.basename(path)[len(PREFIX):]
+            try:
+                lane_report = reap.reap_lane(job)
+                report["removed"] += lane_report["deleted"]
+                # A refusal here is the point, not noise: the worktree is gone and something still
+                # holds the target dir. Reporting it is what stops the next reader assuming it went.
+                for held_path, why in lane_report["refused"]:
+                    report["kept_dirty"].append(f"{held_path}: target dir kept ({why})")
+            except (reap.ReapError, OSError) as e:
+                report["kept_dirty"].append(f"{path}: target dirs kept ({e})")
+        if remove:
+            _git(repo, "worktree", "prune")
         live = {lane.get("branch", "").removeprefix("refs/heads/") for lane in list_lanes(repo)}
         for ref in _git(repo, "for-each-ref", "--format=%(refname:short)",
                         f"refs/heads/{BRANCH_PREFIX}").split():
@@ -759,10 +794,34 @@ def format_stale(report):
 
 
 USAGE = ("usage: worktrees.py stale [--delete] [--delete-remote] [--repo PATH] [--base BRANCH] "
-         "[--remote NAME]")
+         "[--remote NAME]\n       worktrees.py recover [--remove] [--repo PATH]")
+
+
+def format_recover(report):
+    verb = "removed" if report["remove"] else "would remove (pass --remove)"
+    lines = [f"{verb}: {p}" for p in report["removed"]]
+    for key, why in (("kept_live", "owner still runs"),
+                     ("kept_unstamped", "lock reason names no pid: not this tooling's to remove"),
+                     ("kept_dirty", "uncommitted changes")):
+        lines += [f"keep {p}: {why}" for p in report[key]]
+    lines += [f"orphan branch (never auto-deleted): {b}" for b in report["orphan_branches"]]
+    return "\n".join(lines) or "no crashed lanes, no orphan branches"
 
 
 def main(argv):
+    if argv and argv[0] == "recover":
+        opts, kw = list(argv[1:]), {}
+        while opts:
+            flag = opts.pop(0)
+            if flag == "--remove":
+                kw["remove"] = True
+            elif flag == "--repo" and opts:
+                kw["repo"] = opts.pop(0)
+            else:
+                print(USAGE, file=sys.stderr)
+                return 2
+        print(format_recover(recover(kw.pop("repo", reap.REPO), **kw)))
+        return 0
     if not argv or argv[0] != "stale":
         print(USAGE, file=sys.stderr)
         return 2

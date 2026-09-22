@@ -546,6 +546,30 @@ pub(crate) fn run_scanning(mut cmd: Command) -> Result<(ExitStatus, Scan)> {
     ))
 }
 
+/// The one implementation of the act-container ownership rule; a second one here would drift.
+pub const SWEEP_TOOL: &str = ".claude/tools/devices.py";
+
+/// Run BOTH of `devices.py sweep`'s arms: act's containers and volumes, AND every agent simulator
+/// whose owning pid is gone. Naming only the containers would hide a real deletion from the reader.
+///
+/// act's `--reuse` defaults to false but is documented as removing containers only on a
+/// SUCCESSFULLY COMPLETED workflow, so a red job — the case a pre-push hook exists to produce —
+/// keeps its container and both of its volumes forever.
+///
+/// Never fails the run: a leak is a disk cost, a false red is a blocked push.
+fn sweep_agent_resources(root: &Path) {
+    println!("\n\x1b[1m■ act teardown: containers, volumes, orphaned simulators\x1b[0m");
+    match Command::new("python3")
+        .args(["-B", SWEEP_TOOL, "sweep"])
+        .current_dir(root)
+        .status()
+    {
+        Ok(s) if s.success() => {}
+        Ok(s) => println!("act teardown: {SWEEP_TOOL} exited {s}; resources may remain"),
+        Err(e) => println!("act teardown: cannot run {SWEEP_TOOL} ({e}); resources may remain"),
+    }
+}
+
 /// Runs each job in act, continuing past a failure so one run reports every red.
 pub fn run_jobs(root: &Path, runner: Runner, jobs: &[&Job]) -> Result<()> {
     let arch = container_arch();
@@ -570,6 +594,7 @@ pub fn run_jobs(root: &Path, runner: Runner, jobs: &[&Job]) -> Result<()> {
         };
         results.push((j.name, v));
     }
+    sweep_agent_resources(root);
 
     println!("\nact summary ({arch}):");
     let (mut failed, mut skipped) = (Vec::new(), Vec::new());
@@ -617,6 +642,16 @@ mod tests {
 
     fn files(f: &[&str]) -> Vec<String> {
         f.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// A moved or renamed sweep tool would turn teardown into a printed warning nobody reads.
+    #[test]
+    fn the_act_teardown_tool_exists_at_the_path_run_jobs_calls() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("workspace root")
+            .join(SWEEP_TOOL);
+        assert!(p.is_file(), "{} is missing", p.display());
     }
 
     #[test]
