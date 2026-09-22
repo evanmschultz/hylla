@@ -451,6 +451,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         Some("all") => run_jobs(root, &per_push_jobs(), &[]),
         Some("changed") => changed(root, &args[1..]),
         Some("pre-push") => prepush::run(root),
+        Some("act") => act_only(root, &args[1..]),
         Some("release-check") => release_check(root),
         Some("select") => select_for_workflow(root, &args[1..]),
         Some("list") => {
@@ -475,8 +476,8 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
 fn usage() -> String {
     let names: Vec<_> = JOBS.iter().map(|j| j.name).collect();
     format!(
-        "usage: cargo xtask ci-job <{}|all|changed [--base <rev>] [--with-act]|pre-push\
-         |release-check|list|select --event <e> --base <sha>>",
+        "usage: cargo xtask ci-job <{}|all|changed [--base <rev>] [--with-act]|act [<job>...]\
+         |pre-push|release-check|list|select --event <e> --base <sha>>",
         names.join("|")
     )
 }
@@ -922,6 +923,34 @@ fn both(local: Result<()>, linux: Result<()>) -> Result<()> {
     }
 }
 
+/// `ci-job act [<job>...]`: the named Linux jobs in act alone, default all of them. The Linux
+/// half of `changed --with-act` without its local half, so one job's container behaviour can be
+/// exercised on its own.
+fn act_only(root: &Path, names: &[String]) -> Result<()> {
+    let linux = act::linux_jobs();
+    let jobs: Vec<&'static Job> = if names.is_empty() {
+        linux
+    } else {
+        names
+            .iter()
+            .map(|n| {
+                linux
+                    .iter()
+                    .copied()
+                    .find(|j| j.name == *n)
+                    .with_context(|| {
+                        let have: Vec<_> = linux.iter().map(|j| j.name).collect();
+                        format!(
+                            "ci-job act: '{n}' is not a Linux job; have {}",
+                            have.join(", ")
+                        )
+                    })
+            })
+            .collect::<Result<_>>()?
+    };
+    act::run_jobs(root, act::preflight()?, &jobs)
+}
+
 /// `ci-job release-check`: every per-push job locally AND every Linux job in act. A host
 /// without act or Docker fails before anything runs: a release check that skipped Linux is not one.
 fn release_check(root: &Path) -> Result<()> {
@@ -1021,9 +1050,10 @@ mod tests {
     }
 
     /// `run`'s selection modes; a job named after one would be unreachable.
-    const MODES: [&str; 6] = [
+    const MODES: [&str; 7] = [
         "all",
         "changed",
+        "act",
         "pre-push",
         "release-check",
         "select",

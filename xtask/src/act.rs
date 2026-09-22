@@ -4,17 +4,73 @@
 //! workflow edit, a composite action, or a `target_os = "linux"` arm. Those need the job itself,
 //! in a Linux container. When act or Docker is absent the run STOPS: skipping would report a
 //! macOS pass for a change only Linux can judge.
+//!
+//! **Three outcomes, not two.** A job that could not be PROVISIONED did not fail — it did not
+//! run, and reporting it red blocks every push while proving nothing, which is a skipped
+//! measurement reported as a verdict with the sign flipped. So a container fault is a NAMED SKIP
+//! that does not block, a check of ours that reported is a FAILURE that does, and anything else
+//! is a FAILURE too: see [`Scan::verdict`], whose undecidable arm denies. Hosted CI runs these jobs
+//! for real, so a skip costs EARLINESS, never coverage.
 
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::{Mutex, PoisonError};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::ci_job::{CI_WORKFLOW, Host, JOBS, Job};
 
-/// Hosted runners are x86_64; on Apple silicon act would otherwise pick an arm64 image and test a
-/// different architecture than CI.
-pub const CONTAINER_ARCH: &str = "linux/amd64";
+/// What hosted runners are, and therefore the only architecture a local run can claim parity with.
+pub const HOSTED_ARCH: &str = "linux/amd64";
+
+/// The container architecture for a LOCAL act run: the host's own.
+///
+/// Forcing [`HOSTED_ARCH`] on Apple silicon buys no parity, because the job never reaches a
+/// check. Measured: under QEMU the runtime cannot start `node`, so every JavaScript action —
+/// `actions/setup-node`, `pnpm/action-setup`, `actions/cache` — dies with
+/// `OCI runtime exec failed … exec: "node": executable file not found`, and the tier judges
+/// nothing while still blocking the push. Native, the identical workflow provisions and runs.
+/// What is given up is stated where the run reports, not hidden here: see [`arch_note`].
+/// Forces the container architecture, for a host that wants hosted parity and can pay for it.
+pub const ARCH_ENV: &str = "HYLLA_ACT_ARCH";
+
+pub fn container_arch() -> String {
+    arch_from(std::env::var(ARCH_ENV).ok().as_deref())
+}
+
+pub fn arch_from(declared: Option<&str>) -> String {
+    match declared.map(str::trim) {
+        Some(a) if !a.is_empty() => a.to_owned(),
+        _ => native_arch().to_owned(),
+    }
+}
+
+pub fn native_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "linux/amd64",
+        "aarch64" => "linux/arm64",
+        _ => HOSTED_ARCH,
+    }
+}
+
+/// What a run on `arch` does and does not verify, for the human reading the push output.
+pub fn arch_note(arch: &str) -> String {
+    if arch == HOSTED_ARCH {
+        format!("container architecture {arch}, the same as the hosted runners.")
+    } else {
+        format!(
+            "container architecture {arch}; hosted runners are {HOSTED_ARCH}. VERIFIED: the \
+             workflow wiring, the actions, the Linux-only code paths, and every check's own \
+             result on Linux. NOT VERIFIED: anything x86_64-specific — instruction-set code \
+             paths, and an action or toolchain that ships a different binary per architecture. \
+             Hosted CI judges those. AND IT CUTS BOTH WAYS: a crate that does not COMPILE on \
+             {arch} turns this tier red for a defect hosted CI never reproduces. The log names \
+             the crate — read it, and treat the red as OURS only when the crate is ours. \
+             Override with {ARCH_ENV}=<arch>."
+        )
+    }
+}
 /// act's default `ubuntu-latest` image is a bare Node image without sudo or the runner toolset
 /// the workflows' setup steps assume; naming this one also skips act's interactive first-run
 /// image prompt, which would hang a hook.
@@ -131,48 +187,423 @@ pub fn preflight() -> Result<Runner> {
     )
 }
 
-pub fn act_args(job: &str) -> Vec<String> {
-    [
+pub fn act_args(job: &str, arch: &str, container_options: Option<&str>) -> Vec<String> {
+    let mut a: Vec<String> = [
         "push",
         "-j",
         job,
         "-W",
         CI_WORKFLOW,
         "--container-architecture",
-        CONTAINER_ARCH,
+        arch,
         "-P",
         UBUNTU_IMAGE,
+        // act discards a container only on a workflow that COMPLETED, and a tier whose job is
+        // reporting red never does. Without this each job leaks a container and both volumes,
+        // forever, on a host many agents share.
+        "--rm",
     ]
     .map(str::to_owned)
-    .to_vec()
+    .to_vec();
+    if let Some(o) = container_options {
+        a.push("--container-options".to_owned());
+        a.push(o.to_owned());
+    }
+    a
+}
+
+/// Where the real common dir is mounted inside the container.
+///
+/// A path of its own, NOT the host path: the bare repository is an ANCESTOR of every worktree it
+/// owns, so mounting it where it lives would put the container's copied checkout inside a live
+/// host directory — act's checkout would then write into the developer's real tree.
+const COMMON_MOUNT: &str = "/act-git-common";
+
+/// `gitdir: ` — how a worktree's `.git` FILE names the repository it belongs to.
+const GITDIR_PREFIX: &str = "gitdir:";
+
+/// The gitdir a `.git` FILE points at, or `None` when `.git` is an ordinary directory.
+///
+/// A directory needs nothing from us: act copies it with the rest of the tree, so the container
+/// gets a whole repository. A FILE names a path OUTSIDE the copied directory, which is the case
+/// this module has to bridge.
+pub fn linked_gitdir(root: &Path) -> Result<Option<PathBuf>> {
+    let dot = root.join(".git");
+    if dot.is_dir() {
+        return Ok(None);
+    }
+    let text =
+        std::fs::read_to_string(&dot).with_context(|| format!("reading {}", dot.display()))?;
+    let named = text
+        .trim()
+        .strip_prefix(GITDIR_PREFIX)
+        .with_context(|| format!("{} is not a worktree pointer", dot.display()))?
+        .trim();
+    let p = PathBuf::from(named);
+    let abs = if p.is_absolute() { p } else { root.join(p) };
+    Ok(Some(abs.canonicalize().with_context(|| {
+        format!(
+            "{} names a gitdir that does not exist: {named}",
+            dot.display()
+        )
+    })?))
+}
+
+/// The repository `gitdir` shares its objects and refs with. A gitdir with no `commondir` is
+/// already self-contained and is its own common dir.
+pub fn common_dir(gitdir: &Path) -> Result<PathBuf> {
+    let f = gitdir.join("commondir");
+    if !f.is_file() {
+        return Ok(gitdir.to_path_buf());
+    }
+    let text = std::fs::read_to_string(&f).with_context(|| format!("reading {}", f.display()))?;
+    let named = text.trim();
+    let p = PathBuf::from(named);
+    let abs = if p.is_absolute() { p } else { gitdir.join(p) };
+    abs.canonicalize().with_context(|| {
+        format!(
+            "{} names a common dir that does not exist: {named}",
+            f.display()
+        )
+    })
+}
+
+/// act splits `--container-options` on whitespace, so a path carrying any would silently become
+/// two arguments and mount something nobody asked for.
+fn mountable(p: &Path) -> Result<&str> {
+    let s = p.to_str().with_context(|| {
+        format!(
+            "{} is not UTF-8, so it cannot be a docker mount",
+            p.display()
+        )
+    })?;
+    if s.split_whitespace().count() != 1 {
+        bail!("{s} contains whitespace; act would split it into separate docker arguments");
+    }
+    Ok(s)
+}
+
+/// Hands the container the repository the copied tree belongs to.
+///
+/// act emulates `actions/checkout` as `docker cp` of the working directory, which copies a linked
+/// worktree's `.git` FILE verbatim — and the gitdir it names is not in the container. Our own
+/// checks then die on `fatal: not a git repository`, which is a provisioning fault wearing a
+/// check's clothes: it reaches [`CHECK_VERDICT`], so it reads as the code being red. Measured on
+/// this repo, `git ls-files` returned nothing and `case collisions` failed.
+///
+/// Every checkout here is linked — the bare root owns them all, and `pre-push` mints its clean
+/// checkout with `git worktree add` — so this is the ordinary case, not an exotic one. The bridge
+/// is a throwaway COPY of the gitdir (measured: 370 KiB) whose `commondir` names [`COMMON_MOUNT`],
+/// mounted where the copied `.git` file already points; the real common dir is mounted there
+/// READ-ONLY, so a container cannot write the developer's git state.
+pub struct GitBridge {
+    scratch: PathBuf,
+    options: String,
+}
+
+impl GitBridge {
+    /// `None` when the root is an ordinary repository, which needs no bridge.
+    pub fn create(root: &Path, parent: &Path) -> Result<Option<Self>> {
+        let Some(gitdir) = linked_gitdir(root)? else {
+            return Ok(None);
+        };
+        let common = common_dir(&gitdir)?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let scratch = parent.join(format!("act-gitdir-{}-{nanos}", std::process::id()));
+        if scratch.exists() {
+            std::fs::remove_dir_all(&scratch).ok();
+        }
+        copy_tree(&gitdir, &scratch)
+            .with_context(|| format!("copying {} to {}", gitdir.display(), scratch.display()))?;
+        // The copy is the container's gitdir, so its commondir must name a container path.
+        std::fs::write(scratch.join("commondir"), format!("{COMMON_MOUNT}\n"))
+            .context("rewriting the bridged gitdir's commondir")?;
+        let options = format!(
+            "-v {}:{} -v {}:{COMMON_MOUNT}:ro",
+            mountable(&scratch)?,
+            mountable(&gitdir)?,
+            mountable(&common)?,
+        );
+        Ok(Some(GitBridge { scratch, options }))
+    }
+
+    pub fn options(&self) -> &str {
+        &self.options
+    }
+}
+
+impl Drop for GitBridge {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.scratch)
+            && self.scratch.exists()
+        {
+            eprintln!(
+                "\x1b[31mact: could not remove {}: {e}\x1b[0m",
+                self.scratch.display()
+            );
+        }
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if e.file_type()?.is_dir() {
+            copy_tree(&src, &dst)?;
+        } else {
+            std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+/// Every hosted job's checks are one `cargo xtask ci-job <job>` step, and `ci_job::run_jobs`
+/// prints this the moment it has a verdict. Its presence in act's output is proof the job REACHED
+/// our checks, so a failure after it is ours and must block whatever else the log says.
+const CHECK_VERDICT: &str = "CI_JOB_RESULT:";
+
+/// `ci_job::run_jobs` prints this before a job's first check, so everything after it in the log is
+/// OUR output. A provisioning marker can only be genuine BEFORE it: the container runtime has
+/// stopped being the author by then, and a marker in our own output is a string a check printed,
+/// not a fault. Without this bound the markers are substring-matched against a log that contains
+/// arbitrary check output — a test name, a fixture, an error message we quote — which is the
+/// fake-oracle shape: the haystack includes text the oracle is supposed to be judging.
+const CHECKS_BEGAN: &str = "■ ci-job ";
+
+/// Lines only the container runtime or the image can emit, never a check of ours.
+///
+/// Each is a fault in PROVIDING a container, not a judgement made inside one. `OCI runtime exec
+/// failed` is the discriminating one and it cannot come from a `run:` step: act executes a
+/// `run:` through a shell, so a command the step cannot find fails INSIDE a started process,
+/// while this line means the process never started — a JavaScript action's `node`, or the shell.
+const PROVISIONING_FAULTS: &[&str] = &[
+    "OCI runtime exec failed",
+    "Cannot connect to the Docker daemon",
+    "error during connect",
+    "no matching manifest for",
+    "manifest unknown",
+    "pull access denied",
+    "toomanyrequests",
+];
+
+/// The line a skipped tier announces itself with, and the one a wrapping run scrapes so the
+/// LAST verdict a human reads still names what nobody judged. A marker, not prose to reword.
+pub const NOT_COVERED: &str = "act: NOT RUN, so NOT COVERED here: ";
+
+/// Feeds a whole log to a [`Scan`], for a caller that already has one in hand.
+#[cfg(test)]
+fn scan_of(output: &str) -> Scan {
+    let mut s = Scan::default();
+    for l in output.lines() {
+        s.line(l);
+    }
+    s
+}
+
+/// The job names an act run reported as unprovisionable, read back out of its output.
+#[cfg(test)]
+fn not_covered(output: &str) -> Vec<String> {
+    scan_of(output).into_not_covered()
+}
+
+/// What a verdict needs from a run's output, accumulated a line at a time.
+///
+/// Streaming rather than buffered because the log is unbounded: a `test` job carries a whole
+/// workspace nextest run, and `lint` a whole `--all-targets --all-features` clippy. Nothing is
+/// retained but the few facts below, so the memory cost does not grow with the run.
+#[derive(Debug, Default)]
+pub struct Scan {
+    saw_verdict: bool,
+    checks_began: bool,
+    fault: Option<&'static str>,
+    not_covered: Vec<String>,
+}
+
+impl Scan {
+    pub fn line(&mut self, line: &str) {
+        if line.contains(CHECK_VERDICT) {
+            self.saw_verdict = true;
+        }
+        // Order matters: a marker on the very line that opens our checks is still act's.
+        if self.fault.is_none() && !self.checks_began {
+            self.fault = PROVISIONING_FAULTS
+                .iter()
+                .copied()
+                .find(|m| line.contains(m));
+        }
+        if line.contains(CHECKS_BEGAN) {
+            self.checks_began = true;
+        }
+        if let Some((_, rest)) = line.split_once(NOT_COVERED)
+            && let Some((names, _)) = rest.split_once('.')
+        {
+            self.not_covered.extend(
+                names
+                    .split(", ")
+                    .map(|n| n.trim().to_owned())
+                    .filter(|n| !n.is_empty()),
+            );
+        }
+    }
+
+    pub fn into_not_covered(self) -> Vec<String> {
+        self.not_covered
+    }
+
+    /// Fail-closed by construction: a non-zero exit is a FAILURE unless the output positively
+    /// shows the container could not be provisioned, and it is a failure again the moment our
+    /// checks reported — so a real red can never present as a skip.
+    pub fn verdict(&self, succeeded: bool) -> JobVerdict {
+        if succeeded {
+            return JobVerdict::Pass;
+        }
+        if self.saw_verdict {
+            return JobVerdict::Fail(format!(
+                "the job reached our checks ({CHECK_VERDICT} is in the log) and they reported red"
+            ));
+        }
+        match self.fault {
+            Some(m) => JobVerdict::Skipped(format!(
+                "the container could not be provisioned ({m}); no check of ours ran"
+            )),
+            None => JobVerdict::Fail(
+                "the job died before our checks reported a verdict, for a reason this runner does \
+                 not recognise as a provisioning fault"
+                    .to_owned(),
+            ),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum JobVerdict {
+    Pass,
+    Fail(String),
+    /// Unprovisionable: named in the summary, and does NOT block. Hosted CI still runs the job
+    /// for real, so what a skip costs is EARLINESS, never coverage.
+    Skipped(String),
+}
+
+/// One job's verdict from its exit status and its combined output. The streaming path builds the
+/// [`Scan`] as the run speaks; this is the same judgement over a log already held whole.
+#[cfg(test)]
+fn classify(succeeded: bool, output: &str) -> JobVerdict {
+    scan_of(output).verdict(succeeded)
+}
+
+/// Reads BYTES, not text. A log carries whatever a compiler, a test fixture or a dependency put
+/// on the wire, and decoding per line would abandon the stream on the first stray byte —
+/// truncating the scan, stopping the live echo, and SIGPIPEing the child, so the runner would
+/// kill the run it exists to observe and then report a reason it invented itself.
+fn pump(stream: impl Read, sink: &Mutex<Scan>, err: bool) {
+    let mut reader = BufReader::new(stream);
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        match reader.read_until(b'\n', &mut raw) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let line = String::from_utf8_lossy(&raw);
+        if err {
+            eprint!("{line}");
+        } else {
+            print!("{line}");
+        }
+        // A poisoned lock means the sibling pump panicked; recovering the guard keeps the
+        // evidence. Dropping it would hand `verdict` an empty scan, and an empty scan is a
+        // verdict about a run nobody observed.
+        sink.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .line(line.trim_end());
+    }
+}
+
+/// Runs `cmd`, echoing both streams live and scanning them for what a verdict needs.
+///
+/// The scan is what act's exit status cannot say: act reports a container fault and a red check
+/// the same way, non-zero, so only the log tells the two apart.
+pub(crate) fn run_scanning(mut cmd: Command) -> Result<(ExitStatus, Scan)> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let (out, err) = (
+        child.stdout.take().expect("stdout piped"),
+        child.stderr.take().expect("stderr piped"),
+    );
+    let sink = Mutex::new(Scan::default());
+    std::thread::scope(|s| {
+        s.spawn(|| pump(err, &sink, true));
+        pump(out, &sink, false);
+    });
+    let status = child.wait()?;
+    Ok((
+        status,
+        sink.into_inner().unwrap_or_else(PoisonError::into_inner),
+    ))
 }
 
 /// Runs each job in act, continuing past a failure so one run reports every red.
 pub fn run_jobs(root: &Path, runner: Runner, jobs: &[&Job]) -> Result<()> {
-    let mut failed = Vec::new();
+    let arch = container_arch();
+    println!("\nact: {}", arch_note(&arch));
+    let bridge = GitBridge::create(root, &crate::prepush::scratch_parent(root))?;
+    if bridge.is_some() {
+        println!(
+            "act: {} is a linked worktree; bridging its repository into the container so our \
+             checks judge the code and not a checkout artefact.",
+            root.display()
+        );
+    }
+    let mut results: Vec<(&str, JobVerdict)> = Vec::new();
     for j in jobs {
-        let args = act_args(j.name);
+        let args = act_args(j.name, &arch, bridge.as_ref().map(GitBridge::options));
         println!("\n\x1b[1m■ {} {}\x1b[0m", runner.label(), args.join(" "));
-        let ok = runner
-            .command(&args)
-            .current_dir(root)
-            .status()
-            .is_ok_and(|s| s.success());
-        if !ok {
-            failed.push(j.name);
+        let mut c = runner.command(&args);
+        c.current_dir(root);
+        let v = match run_scanning(c) {
+            Ok((status, scan)) => scan.verdict(status.success()),
+            Err(e) => JobVerdict::Fail(format!("could not run {}: {e}", runner.label())),
+        };
+        results.push((j.name, v));
+    }
+
+    println!("\nact summary ({arch}):");
+    let (mut failed, mut skipped) = (Vec::new(), Vec::new());
+    for (name, v) in &results {
+        match v {
+            JobVerdict::Pass => println!("  PASS     {name} (Linux, act)"),
+            JobVerdict::Fail(why) => {
+                failed.push(*name);
+                println!("  FAIL     {name} (Linux, act) — {why}");
+            }
+            JobVerdict::Skipped(why) => {
+                skipped.push(*name);
+                println!("  SKIPPED  {name} (Linux, act) — {why}");
+            }
         }
     }
-    println!("\nact summary:");
-    for j in jobs {
-        let verdict = if failed.contains(&j.name) {
-            "FAIL"
-        } else {
-            "PASS"
-        };
-        println!("  {verdict:<6}{} (Linux, act)", j.name);
+    if !skipped.is_empty() {
+        println!(
+            "\n\x1b[33m{NOT_COVERED}{}. A job that could not be provisioned did not fail and did \
+             not pass. Hosted CI runs these on real runners; what is lost locally is earliness, \
+             not coverage.\x1b[0m",
+            skipped.join(", ")
+        );
     }
+    println!("act: {}", arch_note(&arch));
     if failed.is_empty() {
-        println!("ACT_RESULT: PASS");
+        if skipped.is_empty() {
+            println!("ACT_RESULT: PASS");
+        } else {
+            println!(
+                "ACT_RESULT: PASS ({} SKIPPED — named above; not a pass for those)",
+                skipped.len()
+            );
+        }
         Ok(())
     } else {
         println!("ACT_RESULT: FAIL ({} failed)", failed.len());
@@ -282,7 +713,7 @@ mod tests {
 
     #[test]
     fn both_runners_pass_act_the_identical_arguments() {
-        let args = act_args("lint");
+        let args = act_args("lint", "linux/amd64", None);
         let argv = |r: Runner| {
             let c = r.command(&args);
             let a: Vec<String> = c
@@ -300,12 +731,302 @@ mod tests {
     }
 
     #[test]
-    fn act_runs_the_named_job_as_an_amd64_ubuntu_container() {
-        let a = act_args("lint");
+    fn act_runs_the_named_job_as_a_host_architecture_ubuntu_container() {
+        let a = act_args("lint", "linux/arm64", None);
         let at = |flag: &str| a[a.iter().position(|x| x == flag).unwrap() + 1].clone();
         assert_eq!(at("-j"), "lint");
         assert_eq!(at("-W"), CI_WORKFLOW);
-        assert_eq!(at("--container-architecture"), "linux/amd64");
+        assert_eq!(at("--container-architecture"), "linux/arm64");
         assert!(at("-P").starts_with("ubuntu-latest="));
+        assert!(!a.iter().any(|x| x == "--container-options"), "{a:?}");
+    }
+
+    /// This tier exists to produce reds, and act keeps a failed workflow's container and both of
+    /// its volumes. Without this flag every distinct job leaks one of each, on a host many agents
+    /// share, and nothing in the tree reclaims them.
+    #[test]
+    fn a_failed_run_does_not_leave_its_container_behind() {
+        for opts in [None, Some("-v /a:/b")] {
+            let a = act_args("lint", "linux/arm64", opts);
+            assert!(a.iter().any(|x| x == "--rm"), "{a:?}");
+            assert!(!a.iter().any(|x| x == "-r" || x == "--reuse"), "{a:?}");
+        }
+    }
+
+    /// The bridge reaches act as ONE argument; act splits it itself.
+    #[test]
+    fn container_options_are_passed_through_as_a_single_argument() {
+        let a = act_args("lint", "linux/arm64", Some("-v /a:/b -v /c:/d:ro"));
+        let i = a.iter().position(|x| x == "--container-options").unwrap();
+        assert_eq!(a[i + 1], "-v /a:/b -v /c:/d:ro");
+    }
+
+    /// A path act would split into two docker arguments must be refused, not mounted.
+    #[test]
+    fn a_mount_path_with_whitespace_is_refused() {
+        assert!(mountable(Path::new("/tmp/plain")).is_ok());
+        let e = mountable(Path::new("/tmp/two words"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("whitespace"), "{e}");
+    }
+
+    /// An ordinary repository needs no bridge: act copies its `.git` DIRECTORY with the tree.
+    #[test]
+    fn an_ordinary_repository_needs_no_bridge() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join(".git")).unwrap();
+        assert_eq!(linked_gitdir(d.path()).unwrap(), None);
+        let parent = tempfile::tempdir().unwrap();
+        assert!(
+            GitBridge::create(d.path(), parent.path())
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// The case that broke `lint`: a `.git` FILE naming a gitdir outside the copied tree. The
+    /// bridge must copy that gitdir, repoint its `commondir` INTO the container, and mount the
+    /// real common dir read-only — never at its own path, which is an ancestor of the worktree.
+    #[test]
+    fn a_linked_worktree_is_bridged_with_a_repointed_commondir() {
+        let d = tempfile::tempdir().unwrap();
+        let (common, gitdir, tree) = (
+            d.path().join("bare"),
+            d.path().join("bare/worktrees/wt"),
+            d.path().join("bare/lanes/wt"),
+        );
+        std::fs::create_dir_all(gitdir.join("refs")).unwrap();
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::create_dir_all(common.join("objects")).unwrap();
+        std::fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+        std::fs::write(gitdir.join("index"), "idx").unwrap();
+        std::fs::write(gitdir.join("refs/x"), "r").unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+
+        assert_eq!(
+            linked_gitdir(&tree).unwrap().unwrap(),
+            gitdir.canonicalize().unwrap()
+        );
+        assert_eq!(common_dir(&gitdir).unwrap(), common.canonicalize().unwrap());
+
+        let parent = tempfile::tempdir().unwrap();
+        let b = GitBridge::create(&tree, parent.path()).unwrap().unwrap();
+        let scratch = b.scratch.clone();
+        // The gitdir's own contents are carried over, so the container has the real index.
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("index")).unwrap(),
+            "idx"
+        );
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("refs/x")).unwrap(),
+            "r"
+        );
+        // ...but pointing INTO the container, never back at a host path that does not exist there.
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("commondir"))
+                .unwrap()
+                .trim(),
+            COMMON_MOUNT
+        );
+        let o = b.options().to_owned();
+        assert!(
+            o.contains(&format!(
+                "{}:{}",
+                scratch.display(),
+                gitdir.canonicalize().unwrap().display()
+            )),
+            "{o}"
+        );
+        assert!(o.ends_with(&format!(":{COMMON_MOUNT}:ro")), "{o}");
+        // The common dir is an ANCESTOR of the tree act copies; mounting it at its own path would
+        // put the container's checkout inside the developer's live directory.
+        assert!(tree.starts_with(&common));
+        assert!(
+            !o.contains(&format!("{}:{}", common.display(), common.display())),
+            "{o}"
+        );
+        drop(b);
+        assert!(!scratch.exists(), "the bridge must remove its scratch copy");
+    }
+
+    #[test]
+    fn the_container_architecture_is_the_hosts_and_amd64_is_what_hosted_ci_is() {
+        assert_eq!(HOSTED_ARCH, "linux/amd64");
+        assert_eq!(
+            native_arch(),
+            match std::env::consts::ARCH {
+                "x86_64" => "linux/amd64",
+                "aarch64" => "linux/arm64",
+                _ => HOSTED_ARCH,
+            }
+        );
+    }
+
+    #[test]
+    fn a_declared_architecture_wins_and_a_blank_one_is_no_declaration() {
+        assert_eq!(arch_from(Some("linux/amd64")), "linux/amd64");
+        assert_eq!(arch_from(Some("  linux/arm64  ")), "linux/arm64");
+        for blank in [None, Some(""), Some("   ")] {
+            assert_eq!(arch_from(blank), native_arch(), "{blank:?}");
+        }
+    }
+
+    #[test]
+    fn a_non_hosted_architecture_says_what_it_does_not_verify() {
+        let same = arch_note(HOSTED_ARCH);
+        assert!(same.contains("the same as the hosted runners"), "{same}");
+        assert!(!same.contains("NOT VERIFIED"), "{same}");
+        let other = arch_note("linux/arm64");
+        for w in ["linux/arm64", HOSTED_ARCH, "VERIFIED", "NOT VERIFIED"] {
+            assert!(other.contains(w), "{other}");
+        }
+    }
+
+    /// Real act output, captured on this host: an amd64 image under QEMU cannot start `node`,
+    /// so `actions/setup-node` dies before the job's `cargo xtask ci-job` step exists.
+    const UNPROVISIONABLE: &str = "\
+[ci/frontend]   \u{1f433}  docker exec cmd=[node /var/run/act/actions/actions-setup-node@v4/dist/setup/index.js] user= workdir=
+[ci/frontend]   | OCI runtime exec failed: exec failed: unable to start container process: exec: \"node\": executable file not found in $PATH
+[ci/frontend]   \u{274c}  Failure - Main Install Node [1.21046575s]
+[ci/frontend] exitcode '127': command not found, please refer to https://github.com/nektos/act/issues/107 for more information
+";
+
+    /// The same job provisioned, reaching its checks, which judged it red.
+    const OUR_CHECK_FAILED: &str = "\
+[ci/frontend]   \u{2705}  Success - Main Install Node [5.5s]
+[ci/frontend]   | \u{25b6} tsc --noEmit -p tsconfig.json
+[ci/frontend]   | src/App.tsx(1,7): error TS2322: Type 'number' is not assignable to type 'string'.
+[ci/frontend]   | ci-job summary:
+[ci/frontend]   |   FAIL          frontend-static
+[ci/frontend]   | CI_JOB_RESULT: FAIL (1 failed)
+[ci/frontend]   \u{274c}  Failure - Main Checks
+[ci/frontend] exitcode '1': failure
+";
+
+    #[test]
+    fn the_unprovisionable_tiers_are_readable_back_out_of_a_run() {
+        let log = format!(
+            "act summary (linux/amd64):\n  SKIPPED  frontend-static (Linux, act) — x\n\n\
+             \x1b[33m{NOT_COVERED}frontend-static, test. A job that could not be provisioned \
+             did not fail.\x1b[0m\nACT_RESULT: PASS (2 SKIPPED)\n"
+        );
+        assert_eq!(not_covered(&log), ["frontend-static", "test"]);
+        assert!(not_covered("ACT_RESULT: PASS\n").is_empty());
+        assert!(not_covered("").is_empty());
+    }
+
+    #[test]
+    fn a_provisioning_fault_skips_and_a_real_red_fails() {
+        assert_eq!(classify(true, ""), JobVerdict::Pass);
+        let JobVerdict::Skipped(why) = classify(false, UNPROVISIONABLE) else {
+            panic!("a container that could not start node must SKIP, not fail");
+        };
+        assert!(why.contains("OCI runtime exec failed"), "{why}");
+        assert!(why.contains("no check of ours ran"), "{why}");
+        let JobVerdict::Fail(why) = classify(false, OUR_CHECK_FAILED) else {
+            panic!("a check of ours that ran and went red must FAIL");
+        };
+        assert!(why.contains(CHECK_VERDICT), "{why}");
+    }
+
+    /// The laundering case the skip exists to not create: a real red that ALSO carries a
+    /// provisioning marker. Our verdict having been printed outranks the marker.
+    #[test]
+    fn a_provisioning_marker_never_rescues_a_check_that_reported() {
+        let mixed = format!("{UNPROVISIONABLE}{OUR_CHECK_FAILED}");
+        assert!(matches!(classify(false, &mixed), JobVerdict::Fail(_)));
+        assert!(matches!(
+            classify(false, &format!("{OUR_CHECK_FAILED}{UNPROVISIONABLE}")),
+            JobVerdict::Fail(_)
+        ));
+    }
+
+    /// A provisioning marker printed by OUR OWN checks is a string, not a fault. Once
+    /// [`CHECKS_BEGAN`] has gone by the container runtime is no longer the author, so a marker
+    /// after it must not buy a skip — the log is the thing being judged, and an oracle that reads
+    /// its own subject's output cannot discriminate.
+    #[test]
+    fn a_marker_our_own_checks_printed_does_not_buy_a_skip() {
+        for m in PROVISIONING_FAULTS {
+            let ours = format!(
+                "[ci/lint] | \u{25a0} ci-job lint\n\
+                 [ci/lint] | \u{25b6} test-doubles-guard\n\
+                 [ci/lint] | thread 'x' panicked: expected {m}\n\
+                 [ci/lint] exitcode '101': failure\n"
+            );
+            let JobVerdict::Fail(why) = classify(false, &ours) else {
+                panic!("a marker inside our own output must not skip: {m}");
+            };
+            assert!(why.contains("does not recognise"), "{why}");
+        }
+    }
+
+    /// The same marker BEFORE our checks begin is act's, and still skips — the bound must
+    /// discriminate rather than simply refuse everything.
+    #[test]
+    fn a_marker_before_our_checks_begin_still_skips() {
+        for m in PROVISIONING_FAULTS {
+            let act = format!("[ci/lint] {m}\n[ci/lint] | \u{25a0} ci-job lint\n");
+            assert!(
+                matches!(classify(false, &act), JobVerdict::Skipped(_)),
+                "{m}"
+            );
+        }
+    }
+
+    /// A `run:` step whose command is missing exits 127 too — inside a started process, so no
+    /// OCI line. Unrecognised is not a pass.
+    #[test]
+    fn an_unrecognised_death_fails_rather_than_skipping() {
+        for log in [
+            "",
+            "[ci/lint] | /var/run/act/workflow/0: line 2: cargo: command not found\n\
+             [ci/lint] exitcode '127': command not found\n",
+            "[ci/lint] Error: Unable to resolve action `actions/checkout@v9`\n",
+            "[ci/lint] | yaml: line 12: did not find expected key\n",
+        ] {
+            let JobVerdict::Fail(why) = classify(false, log) else {
+                panic!("unrecognised death must FAIL: {log:?}");
+            };
+            assert!(why.contains("does not recognise"), "{why}");
+        }
+    }
+
+    #[test]
+    fn every_provisioning_marker_is_one_no_check_of_ours_can_print() {
+        for m in PROVISIONING_FAULTS {
+            assert!(matches!(classify(false, m), JobVerdict::Skipped(_)), "{m}");
+            // Paired with our verdict token it must still fail: the markers are a last resort,
+            // never an override.
+            assert!(
+                matches!(
+                    classify(false, &format!("{m}\n{CHECK_VERDICT} FAIL (1 failed)\n")),
+                    JobVerdict::Fail(_)
+                ),
+                "{m}"
+            );
+        }
+    }
+
+    /// A log is bytes, not text: a compiler quoting a source fragment, a test fixture, or a
+    /// dependency's own diagnostic can put any byte on the wire. Abandoning the stream there
+    /// would truncate the scan, stop the live echo, and SIGPIPE the child — killing the run this
+    /// code exists to observe, then reporting a reason it invented itself.
+    #[test]
+    fn a_non_utf8_byte_stops_neither_the_scan_nor_the_child() {
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(format!(
+            "printf 'before\\n'; printf '\\377\\376 bad\\n'; \
+             i=0; while [ $i -lt 4000 ]; do printf 'filler %d\\n' $i; i=$((i+1)); done; \
+             printf '{CHECK_VERDICT} FAIL (1 failed)\\n'; exit 7"
+        ));
+        let (status, scan) = run_scanning(c).expect("spawn");
+        assert_eq!(status.code(), Some(7), "child must reach its own exit");
+        let v = scan.verdict(status.success());
+        assert!(
+            matches!(&v, JobVerdict::Fail(w) if w.contains("reached our checks")),
+            "the verdict token AFTER the bad byte must still be seen: {v:?}"
+        );
     }
 }

@@ -193,7 +193,8 @@ pub fn with_clean_checkout<T>(
 }
 
 /// Setup the hosted jobs do in YAML, then the checkout's own `ci-job changed --with-act`.
-fn check_checkout(repo: &Path, checkout: &Path, base: Option<&str>) -> Result<()> {
+/// Returns the tiers that could not be provisioned, so the final verdict can name them.
+fn check_checkout(repo: &Path, checkout: &Path, base: Option<&str>) -> Result<Vec<String>> {
     let app = checkout.join("app");
     if app.join("package.json").is_file() {
         println!("pre-push: pnpm install --frozen-lockfile (app/, clean checkout)");
@@ -220,11 +221,11 @@ fn check_checkout(repo: &Path, checkout: &Path, base: Option<&str>) -> Result<()
     for v in GIT_ENV {
         c.env_remove(v);
     }
-    let s = c.status().context("failed to spawn cargo")?;
-    if !s.success() {
-        bail!("ci-job changed on the clean checkout exited with {s}");
+    let (status, scan) = crate::act::run_scanning(c).context("failed to spawn cargo")?;
+    if !status.success() {
+        bail!("ci-job changed on the clean checkout exited with {status}");
     }
-    Ok(())
+    Ok(scan.into_not_covered())
 }
 
 pub fn run(root: &Path) -> Result<()> {
@@ -239,6 +240,7 @@ pub fn run(root: &Path) -> Result<()> {
     }
     let parent = scratch_parent(root);
     let mut failed = Vec::new();
+    let mut not_covered: Vec<String> = Vec::new();
     for p in &pushes {
         let base = base_for(root, p)?;
         println!(
@@ -250,13 +252,25 @@ pub fn run(root: &Path) -> Result<()> {
         let r = with_clean_checkout(root, &p.local_sha, &parent, |dir| {
             check_checkout(root, dir, base.as_deref())
         });
-        if let Err(e) = r {
-            eprintln!("\x1b[31mpre-push: {}: {e:#}\x1b[0m", p.local_sha);
-            failed.push(p.local_sha.clone());
+        match r {
+            Ok(skipped) => not_covered.extend(skipped),
+            Err(e) => {
+                eprintln!("\x1b[31mpre-push: {}: {e:#}\x1b[0m", p.local_sha);
+                failed.push(p.local_sha.clone());
+            }
         }
     }
     if failed.is_empty() {
-        println!("PRE_PUSH_RESULT: PASS");
+        not_covered.sort();
+        not_covered.dedup();
+        if not_covered.is_empty() {
+            println!("PRE_PUSH_RESULT: PASS");
+        } else {
+            println!(
+                "PRE_PUSH_RESULT: PASS (NOT COVERED locally, hosted CI still judges them: {})",
+                not_covered.join(", ")
+            );
+        }
         Ok(())
     } else {
         println!("PRE_PUSH_RESULT: FAIL ({})", failed.join(", "));
