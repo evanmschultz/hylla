@@ -2,7 +2,7 @@
 # Install a built .app on a simulator (default: the booted one), launch it, and
 # prove it stays up.
 #
-#   sim-run.sh <path/to/App.app> <bundle-identifier> [simulator-udid]
+#   [SIM_RUNTIME=<runtime-id>] sim-run.sh <path/to/App.app> <bundle-identifier> [simulator-udid]
 #   e.g. sim-run.sh 'src-tauri/gen/apple/build/arm64-sim/Hylla.app' io.hylla.mobile
 #        sim-run.sh 'src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app' io.hylla.mobile.dev
 #
@@ -29,10 +29,60 @@ fi
 app=$1
 bundle_id=$2
 device=${3:-booted}
+# The runtime the phone app runs on. iOS 27 refuses to launch it: the Tauri iOS
+# template has not adopted the UIScene life cycle, which that SDK requires.
+# `simctl` picks the newest installed runtime when none is named, so the pin
+# has to be checked here rather than assumed.
+runtime=${SIM_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-26-4}
 
 if [[ ! -d "$app" ]]; then
   echo "sim-run: no .app bundle at $app" >&2
   exit 1
+fi
+
+refuse() {
+  {
+    echo "sim-run: refused."
+    echo "$1"
+    echo "Wanted: $runtime"
+    echo "Make one: xcrun simctl create sim-hylla 'iPhone 17' $runtime"
+    echo "Then pass its udid as the third argument."
+  } >&2
+  exit 3
+}
+
+# Prints the runtime of the one device $1 names, or a reason it cannot.
+resolve_runtime() {
+  python3 -c '
+import json, sys
+want = sys.argv[1]
+try:
+    devices = json.load(sys.stdin)["devices"]
+except Exception:
+    print("The simulator list came back unreadable."); sys.exit(1)
+hits = []
+for runtime, devs in devices.items():
+    for dev in devs:
+        if want == "booted":
+            if dev.get("state") == "Booted":
+                hits.append(runtime)
+        elif want.lower() in (str(dev.get("udid", "")).lower(), str(dev.get("name", "")).lower()):
+            hits.append(runtime)
+if len(hits) == 1:
+    print(hits[0]); sys.exit(0)
+what = "simulators are booted" if want == "booted" else "simulators match \"%s\"" % want
+print("%d %s, so there is nothing to check." % (len(hits), what)); sys.exit(1)
+' "$1"
+}
+
+if ! devices_json=$(xcrun simctl list devices -j); then
+  refuse "The simulator list could not be read."
+fi
+if ! device_runtime=$(printf '%s' "$devices_json" | resolve_runtime "$device"); then
+  refuse "$device_runtime"
+fi
+if [[ "$device_runtime" != "$runtime" ]]; then
+  refuse "Simulator \"$device\" runs $device_runtime."
 fi
 
 xcrun simctl install "$device" "$app"
