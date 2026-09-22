@@ -30,6 +30,11 @@ on the desktop). Model policy: HYLLA §5 only.
   in git (`git show <sha>:.claude/skills/cascade/<file>` still reads any of it); only the working tree
   lost it. The living tooling moved to `.claude/tools/`. `docs/cascades/` records are not the tracker.
   Target tracker = Hylla's own kanban over MCP (DL-348 item 18) — built, not yet driving the process.
+  **NEAR-TERM MVP GOAL: orchestration runs THROUGH Hylla.** Orchestrators log and communicate over
+  Hylla's kanban via Hylla MCP, isolated by lagom and git branches. Prove it first between one
+  orchestrator and the developer once kanban works right, then extend. Until then work runs as today:
+  one orchestrating session, Claude Code workflows, one lane per workflow. **No temporary tooling is
+  to be built to imitate this** — the developer scrapped a separate multi-session setup on that ground.
 - **Landing a finished lane = `.claude/tools/land.py`** (`66e1b0c0`, `fd2f457f`). One sequence:
   commit → `merge --no-ff` → delete worktree AND branch. It REFUSES rather than guesses — nothing to
   commit, a rustfmt-dirty lane, main holding uncommitted changes to a path the lane also touches (the
@@ -168,6 +173,20 @@ Lanes are `lanes/wt-<job>` on branch `work/<job>`; `.claude/tools/land.py` merge
 
 ### 5. Blocked or owed
 
+- **Owed, measured, fix as the work passes them:**
+  - `cargo_target_guard.py` is NOT on main — not the file, not in `.claude/settings.json`. HYLLA §2
+    and `.hylla/MACHINE.md` both describe it as enforced. It exists only uncommitted in `wt-portharden`.
+  - `.hylla/MACHINE.md` claims `reap.py sweep` reaps simulators and act containers. Zero code does.
+  - `app/src-tauri/Cargo.lock` still resolves pdfium-render `0.9.2`, the version that fails to compile
+    on aarch64-Linux. The workspace bump never reached the desktop app.
+  - Playwright: `HYLLA_E2E_PORT_OFFSET` (`app/playwright.config.ts`) moves all three ports, but nothing
+    sets it per lane, so every lane collides on :4952. CLAUDE.md's "one Playwright agent at a time"
+    serializer is therefore unnecessary once lanes set it. The devserver also builds through a bare
+    `cargo run` with no pinned target dir.
+  - Lanes do not set `CARGO_PROFILE_TEST_DEBUG=0` (the gate does): 1.2-3.2 GB of `.o` per lane.
+  - Suspected poisoned-artifact cause, UNMEASURED: the pre-push clean checkout builds into the standing
+    gate dir (`xtask/src/prepush.rs`), and workspace unit hashes are path-independent, so a later gate
+    may accept the pushed tree's artifacts as fresh.
 - **The ingest chain owed is exactly the owning units in `crates/hylla-foundation/KNOWN_RED.txt`,
   and that file is the authority — read it, not a chain drawn here.** The list has shrunk to U6 and
   U14g; U18b, U4g, U9 and U9c are struck. U9b's upstream half (bage `implementation`, type
