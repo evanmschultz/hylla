@@ -14099,3 +14099,27 @@ answer it).
 *Falsifiable: ownership moving on a click outside the terminal; a TUI not resized to the new owner; a
 blur shown on a side not showing that terminal; any setting read from a TOML file; a phone setting that
 does not reach the desktop; an empty command list that yields a shell; a 0.0.0.0 bind accepted.*
+
+## DL-362 · THE PHONE AND CHILD APPS KEEP THEIR OWN SETTINGS; THE CONNECTED HOST WINS FOR CORE LOGIC (dev-ruled 2026-09-22)
+
+**Supersedes DL-361 item 2's "a change on either side changes the other, theme included" and its
+falsifier "a phone setting that does not reach the desktop".** The rest of DL-361 item 2 stands:
+every setting lives in a settings.db, and TOML is removed.
+
+His words: "the phone should have its own settings... the phone needs its own settings.db... and the
+phone needs is own theme and other things. BUT the desktop, or whatever remote it connects to wins for
+the lare largic... we make what we do simple and flixible, most most of all built shit for the kids apps
+are secure and type safe... the settings are different!"
+
+1. **The phone has its own settings.db** holding its own settings — theme and other things local to it.
+2. **Core logic belongs to the host it is connected to.** The desktop, or whatever remote it connects
+   to, holds and wins for everything that runs there; the phone does not override it.
+3. **Child apps (applets and the other smaller surfaces) have settings of their own, different from
+   full Hylla's.** What we build for them must be secure and type-safe first; simple and flexible
+   second.
+4. Which settings are phone-local and which are host-owned is a declared split, never guessed at
+   runtime; a phone write to a host-owned setting goes to the host and the host's answer is final.
+
+*Falsifiable: a phone theme change that alters the desktop; a phone value overriding a host-owned
+setting; a child app reading or writing settings through an untyped or unchecked path; a setting
+whose phone-vs-host ownership is decided by a runtime guess.*
