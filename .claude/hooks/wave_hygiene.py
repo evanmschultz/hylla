@@ -1,4 +1,4 @@
-"""Report wave hygiene the orchestrator is supposed to keep, at the end of a turn.
+"""Report wave hygiene the orchestrator is supposed to keep, when the developer speaks.
 
 His standing rule is one sequence per finished unit: checks, merge, delete the dead
 branch AND its worktree, push — immediately, never batched. Everything here is a
@@ -6,8 +6,11 @@ state a human would otherwise have to notice: work stranded in a lane, a branch
 whose worktree is gone, commits that exist in one place only, development junk
 left in the tree.
 
-Reports, never blocks. A turn can legitimately end mid-wave; the point is that
-nobody has to remember to look.
+Reports, never blocks. Wired to UserPromptSubmit, NEVER Stop: context emitted on
+Stop re-prompts the model, and because it is not a `decision: block` the documented
+eight-block loop cap never engages, so the report re-invokes the session forever
+with nobody there. It speaks only when the report differs from the last one it
+gave: the same paragraph on every prompt costs tokens and tells nobody anything.
 """
 
 import json
@@ -28,6 +31,9 @@ BUILD_ROOT = Path("/Volumes/HyllaBuild")
 JUNK_SUFFIX = (".png", ".jpeg", ".jpg", ".gif", ".webp")
 # A lane an agent holds keeps getting touched. Below this, assume it is live.
 IDLE_SECONDS = 45 * 60
+# The bare root: untracked, and shared by every worktree's session, so a report already
+# given is not repeated just because the next prompt came from a different lane.
+LAST_REPORT = REPO.parent / ".wave-hygiene-last"
 
 
 def git(*args: str, cwd: Path = REPO) -> str:
@@ -149,15 +155,18 @@ def main() -> int:
     if junk:
         notes.append("development captures left in the tree: " + ", ".join(junk[:6]))
 
+    report = " · ".join(notes)
+    if not _changed_since_last(report):
+        return 0
     if not notes:
         return 0
     print(
         json.dumps(
             {
                 "hookSpecificOutput": {
-                    "hookEventName": "Stop",
+                    "hookEventName": "UserPromptSubmit",
                     "additionalContext": "WAVE HYGIENE — "
-                    + " · ".join(notes)
+                    + report
                     + ". The standing rule is checks, merge, delete the branch and its"
                     " worktree, push, the moment a unit is done.",
                 }
@@ -165,6 +174,24 @@ def main() -> int:
         )
     )
     return 0
+
+
+def _changed_since_last(report: str) -> bool:
+    """Record this report and say whether it differs from the last one.
+
+    An empty report is recorded too, so a state that clears and later recurs is
+    reported again. An unreadable or unwritable record SPEAKS: repeating a reminder
+    costs a paragraph, while swallowing a new one hides stranded work.
+    """
+    try:
+        previous = LAST_REPORT.read_text()
+    except OSError:
+        previous = None
+    try:
+        LAST_REPORT.write_text(report)
+    except OSError:
+        return True
+    return previous != report
 
 
 if __name__ == "__main__":
