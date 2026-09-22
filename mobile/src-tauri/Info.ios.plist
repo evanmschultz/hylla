@@ -15,5 +15,30 @@
 	<string>Hylla uses the camera to scan the pairing code your desktop shows.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Hylla uses Face ID to unlock the key that connects this phone to your desktop.</string>
+	<!-- The iOS 27 SDK aborts a UIKit app at launch without this ("UIScene life cycle is
+	     required for apps built with this SDK"). tao already implements the scene delegate;
+	     the names match its TaoScene configuration and TaoSceneDelegate class.
+	     SupportsMultipleScenes must be true: tao 0.35 attaches its UIWindow to the connected
+	     scene only under that key, so false leaves a scene-mode app whose window has no
+	     scene — it launches and renders nothing. tao 0.37 attaches on any connected scene and
+	     retires this coupling, but tauri-runtime-wry 2.11.4 pins tao ^0.35. Cost until then:
+	     iPad offers a second window. -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<true/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>UIWindowSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneConfigurationName</key>
+					<string>TaoScene</string>
+					<key>UISceneDelegateClassName</key>
+					<string>TaoSceneDelegate</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
 </dict>
 </plist>

@@ -61,7 +61,11 @@ bin="$target/debug/terax"
 # 2. The phone, SIGNED. An unsigned build cannot reach the Keychain
 #    (OSStatus -34018) and reads as a lock that never opens.
 say "building the phone app"
-(cd "$repo/mobile" && APPLE_DEVELOPMENT_TEAM="$team" pnpm ios:build:sim:dev:signed) || true
+#    A bundle on disk is never evidence the build ran: the signed build refuses
+#    up front on a dirty gen/apple, leaving a previous build's app in place, so
+#    swallowing its status pairs against stale bytes and calls it a pass.
+(cd "$repo/mobile" && APPLE_DEVELOPMENT_TEAM="$team" pnpm ios:build:sim:dev:signed) ||
+  { echo "self-pair: the signed phone build failed or refused; not pairing against a previous build" >&2; exit 1; }
 [[ -d "$app" ]] || { echo "self-pair: no app bundle at $app" >&2; exit 1; }
 codesign --verify --strict "$app"
 

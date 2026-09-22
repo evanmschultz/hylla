@@ -1,5 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -82,6 +92,231 @@ describe("ios-build-sim-signed.sh", () => {
     });
     expect(run.status).toBe(2);
     expect(run.stderr).toContain("APPLE_DEVELOPMENT_TEAM");
+  });
+});
+
+/**
+ * The script reads the repo it lives in, so a guard is only observable against a
+ * repo built for the case. It runs the real bytes: copied into a throwaway repo
+ * shaped like this one, it `cd`s to its own parent and resolves that toplevel.
+ */
+const TEAM = "ZZ9TESTTEAM";
+const genRel = "mobile/src-tauri/gen/apple";
+
+const pbxRel = `${genRel}/hylla-mobile.xcodeproj/project.pbxproj`;
+
+/** Stands in for the tauri build: writes the id where tauri writes it. */
+const tauriWritesTheId = `#!/bin/sh
+printf 'DEVELOPMENT_TEAM = %s;\\n' "$APPLE_DEVELOPMENT_TEAM" >> src-tauri/gen/apple/hylla-mobile.xcodeproj/project.pbxproj
+`;
+
+/** …and a concurrent actor stages it, which is where a commit reads from. */
+const tauriStagesTheId = `${tauriWritesTheId}git add -A
+`;
+
+function fixtureRepo(tauri?: string): string {
+  const root = mkdtempSync(join(tmpdir(), "ios-signed-"));
+  roots.push(root);
+  const write = (rel: string, body: string) => {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), body);
+  };
+  write("other.txt", "a tracked file the team id is not in\n");
+  write(pbxRel, "generated project\n");
+  write(`${genRel}/.gitignore`, "build/\n");
+  mkdirSync(join(root, "mobile/scripts"), { recursive: true });
+  copyFileSync(signed, join(root, "mobile/scripts/ios-build-sim-signed.sh"));
+  if (tauri !== undefined) {
+    write("mobile/scripts/ios-clear-sim-output.sh", "exit 0\n");
+    write("mobile/node_modules/.bin/tauri", tauri);
+    chmodSync(join(root, "mobile/node_modules/.bin/tauri"), 0o755);
+  }
+  git(root, "init", "-q", "-b", "main", ".");
+  git(root, "add", "-A");
+  git(root, "-c", "user.email=t@t.t", "-c", "user.name=t", "commit", "-qm", "init");
+  return root;
+}
+
+function commitAll(root: string, message: string) {
+  git(root, "add", "-A");
+  git(root, "-c", "user.email=t@t.t", "-c", "user.name=t", "commit", "-qm", message);
+}
+
+/** git grep's own answer, kept out of `git()` because no match exits 1. */
+function grepIn(root: string, ...scope: string[]): string {
+  return spawnSync("git", ["-C", root, "grep", "-l", "-F", "-e", TEAM, ...scope, "--", "."], {
+    encoding: "utf8",
+  }).stdout;
+}
+
+function git(root: string, ...args: string[]) {
+  const run = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
+  if (run.status !== 0) throw new Error(`git ${args.join(" ")}: ${run.stderr}`);
+  return run.stdout;
+}
+
+function runIn(root: string) {
+  return spawnSync("bash", [join(root, "mobile/scripts/ios-build-sim-signed.sh"), "Hylla Dev"], {
+    encoding: "utf8",
+    env: { ...process.env, APPLE_DEVELOPMENT_TEAM: TEAM },
+  });
+}
+
+describe("ios-build-sim-signed.sh guards, against a real repo", () => {
+  it("starts the build when gen/apple matches HEAD and the id is nowhere", () => {
+    const run = runIn(fixtureRepo());
+    expect(run.stderr).not.toContain("not starting");
+    expect(run.stdout).toContain("clearing previous");
+  });
+
+  it("refuses a modified tracked file under gen/apple", () => {
+    const root = fixtureRepo();
+    writeFileSync(join(root, genRel, "hylla-mobile.xcodeproj/project.pbxproj"), "edited\n");
+    const run = runIn(root);
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("not starting");
+    expect(run.stderr).toContain(`${genRel}/hylla-mobile.xcodeproj/project.pbxproj`);
+    expect(run.stdout).not.toContain("clearing");
+  });
+
+  it("offers a remedy per file, never one that rewrites the whole subtree", () => {
+    const root = fixtureRepo();
+    writeFileSync(join(root, genRel, "hylla-mobile.xcodeproj/project.pbxproj"), "edited\n");
+    const run = runIn(root);
+    expect(run.stderr).toContain(`git restore --source=HEAD --staged --worktree -- ${pbxRel}`);
+    expect(run.stderr).not.toMatch(
+      new RegExp(`restore[^\\n]*--\\s+(src-tauri/gen/apple|${genRel})\\s*$`, "m"),
+    );
+  });
+
+  it("refuses an untracked, non-ignored file under gen/apple", () => {
+    const root = fixtureRepo();
+    writeFileSync(join(root, genRel, "ExportOptions.plist"), "leftover\n");
+    const run = runIn(root);
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("not starting");
+    expect(run.stderr).toContain(`rm -- ${genRel}/ExportOptions.plist`);
+  });
+
+  it("ignores build output git ignores", () => {
+    const root = fixtureRepo();
+    mkdirSync(join(root, genRel, "build/arm64-sim"), { recursive: true });
+    writeFileSync(join(root, genRel, "build/arm64-sim/app"), "binary\n");
+    const run = runIn(root);
+    expect(run.stderr).not.toContain("not starting");
+  });
+
+  it("refuses when the id is committed at HEAD", () => {
+    const root = fixtureRepo();
+    writeFileSync(join(root, "other.txt"), `DEVELOPMENT_TEAM = ${TEAM};\n`);
+    git(root, "add", "-A");
+    git(root, "-c", "user.email=t@t.t", "-c", "user.name=t", "commit", "-qm", "leak");
+    const run = runIn(root);
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("committed at HEAD");
+  });
+
+  it("fails on exit when the id is left in an untracked file a commit could pick up", () => {
+    const root = fixtureRepo();
+    writeFileSync(join(root, "leaked.plist"), `DEVELOPMENT_TEAM = ${TEAM};\n`);
+    const run = runIn(root);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("still in the working tree, where a commit could pick it up");
+    expect(run.stderr).toContain("leaked.plist");
+  });
+
+  it("refuses when the state of gen/apple cannot be read", () => {
+    const root = fixtureRepo();
+    chmodSync(join(root, ".git/index"), 0o000);
+    const run = runIn(root);
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain(`cannot read the state of ${genRel.replace("mobile/", "")}`);
+    expect(run.stdout).not.toContain("clearing");
+  });
+
+  it("clears the id the build staged, not only the copy in the working tree", () => {
+    const root = fixtureRepo(tauriStagesTheId);
+    const run = runIn(root);
+    expect(grepIn(root, "--cached")).toBe("");
+    expect(grepIn(root, "--untracked")).toBe("");
+    expect(git(root, "status", "--porcelain", "--untracked-files=all")).toBe("");
+    expect(run.stderr).not.toContain("untracked, so git restore leaves these in place");
+  });
+
+  it("fails on exit when the id is staged in the index and nowhere on disk", () => {
+    const root = fixtureRepo();
+    writeFileSync(join(root, "leaked.plist"), `DEVELOPMENT_TEAM = ${TEAM};\n`);
+    git(root, "add", "leaked.plist");
+    unlinkSync(join(root, "leaked.plist"));
+    const run = runIn(root);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("staged in the index");
+    expect(run.stderr).toContain("leaked.plist");
+  });
+
+  it("offers a remedy for a staged rename that keeps both paths' content", () => {
+    const root = fixtureRepo();
+    writeFileSync(join(root, genRel, "renameme.plist"), "IMPORTANT UNCOMMITTED CONTENT\n");
+    commitAll(root, "add");
+    git(root, "mv", `${genRel}/renameme.plist`, `${genRel}/renamed.plist`);
+    const run = runIn(root);
+    expect(run.status).toBe(2);
+    expect(run.stderr).not.toContain("->");
+    expect(run.stderr).toContain(`git restore --source=HEAD --staged --worktree -- ${genRel}/renameme.plist`);
+    expect(run.stderr).toContain(`git rm -f -- ${genRel}/renamed.plist`);
+  });
+
+  it("never offers a restore for a staged file HEAD has no copy of", () => {
+    const root = fixtureRepo();
+    writeFileSync(join(root, genRel, "brandnew.plist"), "IMPORTANT UNCOMMITTED CONTENT\n");
+    git(root, "add", `${genRel}/brandnew.plist`);
+    const run = runIn(root);
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain(`git rm -f -- ${genRel}/brandnew.plist`);
+    expect(run.stderr).not.toContain(`--worktree -- ${genRel}/brandnew.plist`);
+  });
+
+  it("offers a remedy that runs, on a path needing shell quoting", () => {
+    const root = fixtureRepo();
+    const name = "café notes.plist";
+    writeFileSync(join(root, genRel, name), "leftover\n");
+    const run = runIn(root);
+    expect(run.status).toBe(2);
+    const remedy = run.stderr
+      .split("\n")
+      .map((line) => line.trim())
+      .find((line) => line.startsWith("rm -- "));
+    expect(remedy).toBeDefined();
+    const follow = spawnSync("bash", ["-c", remedy as string], { cwd: root, encoding: "utf8" });
+    expect(follow.stderr).toBe("");
+    expect(follow.status).toBe(0);
+    expect(existsSync(join(root, genRel, name))).toBe(false);
+    expect(runIn(root).stderr).not.toContain("not starting");
+  });
+
+  it("offers no remedy at all when git cannot say where a path lives", () => {
+    const root = mkdtempSync(join(tmpdir(), "ios-signed-"));
+    roots.push(root);
+    mkdirSync(join(root, genRel), { recursive: true });
+    mkdirSync(join(root, "mobile/scripts"), { recursive: true });
+    copyFileSync(signed, join(root, "mobile/scripts/ios-build-sim-signed.sh"));
+    writeFileSync(join(root, genRel, "ExportOptions.plist"), "leftover\n");
+    git(root, "init", "-q", "-b", "main", ".");
+    const run = runIn(root);
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("no remedy offered");
+    expect(run.stderr).not.toContain("rm -- ");
+    expect(existsSync(join(root, genRel, "ExportOptions.plist"))).toBe(true);
+  });
+
+  it("refuses when the id guard cannot read the repo", () => {
+    const root = fixtureRepo();
+    const blob = git(root, "rev-parse", "HEAD:other.txt").trim();
+    unlinkSync(join(root, ".git/objects", blob.slice(0, 2), blob.slice(2)));
+    const run = runIn(root);
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("could not read the repo");
+    expect(run.stdout).not.toContain("clearing");
   });
 });
 
