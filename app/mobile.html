@@ -7,12 +7,39 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="light dark" />
     <title>Hylla</title>
     <script>
-      // Dark before the bundle loads so the first paint is not a white flash.
-      document.documentElement.classList.add("dark");
-      document.documentElement.style.backgroundColor = "#0a0a0a";
+      // The stored mode before the bundle loads, so the first paint is not a
+      // flash of the wrong one. Same resolution as index/kanban/graph/settings:
+      // a phone that answers this differently changes mode mid-launch.
+      (function () {
+        var stored = null;
+        try {
+          stored = localStorage.getItem("terax-ui-theme-shadow");
+        } catch (e) {}
+        var resolved;
+        if (stored === "light" || stored === "dark") {
+          resolved = stored;
+        } else {
+          // A webview that refuses either query decides nothing, and painting
+          // nothing is the white flash this script exists to prevent.
+          resolved = "dark";
+          try {
+            resolved = window.matchMedia("(prefers-color-scheme: dark)").matches
+              ? "dark"
+              : "light";
+          } catch (e) {}
+        }
+        var root = document.documentElement;
+        root.classList.add(resolved);
+        // Every native control the browser paints itself ignores CSS variables
+        // and follows this alone, so a page painted against the device
+        // appearance gets the other mode's chrome punched through it.
+        root.style.colorScheme = resolved;
+        root.style.backgroundColor =
+          resolved === "dark" ? "#0a0a0a" : "#ffffff";
+      })();
     </script>
   </head>
 

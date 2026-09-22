@@ -128,6 +128,15 @@ beforeEach(() => {
     configurable: true,
     value: { ready: Promise.resolve() },
   });
+  // jsdom implements none of it; the key row observes its own width.
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
   writes = [];
   saved.setTerminalFontSize.mockClear();
   saved.setPhoneTerminalFontSize.mockClear();
@@ -315,6 +324,74 @@ describe("pinch zoom on the terminal surface", () => {
     fireEvent.touchStart(mirror, { touches: two(100) });
     fireEvent.touchMove(mirror, { touches: two(200) });
     expect(el.style.transform).toBe("");
+  });
+});
+
+describe("overflowEdges", () => {
+  // The fade is the only sign the row continues; claiming an edge that is
+  // already at its end is the same defect pointed the other way.
+  it("claims an edge only where keys are actually past it", async () => {
+    const { overflowEdges } = await import("./TerminalKeyBar");
+    expect(overflowEdges(0, 900, 390)).toBe("end");
+    expect(overflowEdges(510, 900, 390)).toBe("start");
+    expect(overflowEdges(200, 900, 390)).toBe("both");
+    expect(overflowEdges(0, 390, 390)).toBe("none");
+  });
+
+  it("calls a sub-pixel remainder an end, not more keys", async () => {
+    const { overflowEdges } = await import("./TerminalKeyBar");
+    expect(overflowEdges(0, 390.4, 390)).toBe("none");
+    expect(overflowEdges(0.4, 900, 390)).toBe("end");
+  });
+
+  // JetBrains Mono arrives at `font-display: swap`, after the first paint. It
+  // rewidths every key while the row's own box stands still, so a watcher on
+  // the row alone reads the pre-swap width forever.
+  it("re-reads when a KEY rewidths and the row's own box does not", async () => {
+    const { useOverflowEdges } = await import("./TerminalKeyBar");
+    const targets: Element[] = [];
+    let fire = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: () => void) {
+          fire = cb;
+        }
+        observe(t: Element) {
+          targets.push(t);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+
+    const row = document.createElement("div");
+    // More than one, because the swap rewidths EVERY key at once and a row
+    // with a single child cannot tell "every key" from "the first key".
+    const keys = ["ctrl", "alt", "esc", "tab"].map((name) => {
+      const key = document.createElement("button");
+      key.textContent = name;
+      row.appendChild(key);
+      return key;
+    });
+    document.body.appendChild(row);
+    // The row is parent-sized: its client box is fixed for the whole test.
+    Object.defineProperty(row, "clientWidth", { value: 390 });
+    let content = 390;
+    Object.defineProperty(row, "scrollWidth", { get: () => content });
+
+    const ref = { current: row };
+    const { result } = renderHook(() => useOverflowEdges(ref));
+    expect(result.current).toBe("none");
+    // EVERY key is watched, not only the row and not only the first — the last
+    // key is the one whose width decides where the end of the row sits.
+    for (const key of keys) expect(targets).toContain(key);
+    expect(targets).toContain(row);
+
+    content = 900;
+    act(() => fire());
+    expect(result.current).toBe("end");
+    row.remove();
   });
 });
 

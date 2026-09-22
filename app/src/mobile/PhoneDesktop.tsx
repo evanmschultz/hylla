@@ -136,16 +136,19 @@ export function PhoneDesktop({
   // A first dial is "Connecting"; every later one is a link coming back.
   const everLive = React.useRef(false);
   if (state.kind === "live") everLive.current = true;
+  // A phone pins ONE desktop, so the address answers a question nobody asked
+  // and pushes the state itself — the only thing the dot exists to say — past
+  // the truncation. It stays one tap away, in the detail below.
   const [linkState, tone]: [string, LinkTone] =
     state.kind === "live"
-      ? [`Connected to ${desktop.host}`, "live"]
+      ? ["Connected", "live"]
       : state.kind === "paused"
         ? ["Paused", "off"]
         : state.kind === "lost"
-          ? [`Disconnected from ${desktop.host}`, "off"]
+          ? ["Disconnected", "off"]
           : everLive.current
-            ? [`Reconnecting to ${desktop.host}`, "waiting"]
-            : [`Connecting to ${desktop.host}`, "waiting"];
+            ? ["Reconnecting", "waiting"]
+            : ["Connecting", "waiting"];
 
   const actions = [
     state.kind === "paused"
@@ -196,10 +199,7 @@ export function PhoneDesktop({
         <LinkDot
           tone={tone}
           label={linkState}
-          detail={[
-            `Encrypted link to ${desktop.host}`,
-            desktop.fingerprint,
-          ]}
+          detail={[`Encrypted link to ${desktop.host}`, desktop.fingerprint]}
           actions={actions}
         />
       </div>

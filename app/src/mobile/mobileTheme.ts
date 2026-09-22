@@ -4,9 +4,6 @@ import {
   resolveFastMode,
 } from "@/modules/theme/fastPath";
 
-/** Absent a phone setting and before the desktop's pick arrives. */
-const FIRST_RUN_MODE = "dark";
-
 export function resolveMobileMode(
   stored: FastThemeMode,
   systemDark: boolean,
@@ -19,7 +16,11 @@ export function resolveMobileMode(
  * tokens once, at construction, so a late switch leaves the grid wrong. The
  * phone's setting is what it settled on last session — the desktop's pick when
  * nothing else has been chosen, since the theme authority is the desktop's.
+ *
+ * The first-run fallback is deliberately NOT named here: the pair and lock
+ * screens paint from this call and the terminal paints from `ThemeProvider`,
+ * so a second answer in this file is a phone that changes mode mid-launch.
  */
 export function applyMobileTheme(root: HTMLElement): void {
-  paintStoredTheme(root, FIRST_RUN_MODE);
+  paintStoredTheme(root);
 }

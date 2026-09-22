@@ -1,5 +1,15 @@
 // @vitest-environment jsdom
 
+import { execFileSync } from "node:child_process";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import { FakeNativeLink } from "@/lib/remote/nativeLinkFake.test-support";
+import {
+  type DesktopFrame,
+  decodePhoneFrame,
+  encodeDesktopFrame,
+  type PhoneFrame,
+} from "@/lib/remote/rpcFrames";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -9,17 +19,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FakeNativeLink } from "@/lib/remote/nativeLinkFake.test-support";
-import {
-  decodePhoneFrame,
-  type DesktopFrame,
-  encodeDesktopFrame,
-  type PhoneFrame,
-} from "@/lib/remote/rpcFrames";
 
 // Every invoke any source module attempts, before the phone's routing decides
 // where it goes: a refusal further down must not hide an attempt.
@@ -337,7 +337,7 @@ describe("mobile entry", () => {
     // The dot is what shows; the fingerprint is one tap in, not chrome.
     const secure = screen.getByRole("status", { name: /encrypted link/i });
     expect(secure.querySelector("[data-testid='link-dot']")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /to 192\.168/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^connecting$/i }));
     expect(screen.getByRole("dialog").textContent).toContain(
       PINNED.fingerprint,
     );
@@ -643,6 +643,38 @@ describe("phone boot", () => {
     expect(screen.queryByText(/insecure: plaintext/i)).toBe(null);
   }, 90_000);
 
+  /**
+   * End to end only: the mode `applyMobileTheme` painted is still on the
+   * document once the desktop App and its terminal have mounted over it.
+   *
+   * The FIRST-RUN seat of that agreement is NOT observable here — the desktop's
+   * stored preference lands through `loadPreferences` within a tick and
+   * overwrites the seed long before this assertion runs. `ThemeProviderFirstRun`
+   * is what locks the seed itself.
+   */
+  it("keeps one mode from the boot paint through the mounted terminal", async () => {
+    const { applyMobileTheme } = await import("./mobileTheme");
+    applyMobileTheme(document.documentElement);
+    const booted = document.documentElement.classList.contains("dark")
+      ? "dark"
+      : "light";
+    // matchMedia is stubbed light here, so a hardcoded dark boot paint diverges.
+    expect(booted).toBe("light");
+
+    const socket = await bootPaired();
+    await waitFor(() =>
+      expect(socket.calls.map((c) => c.cmd)).toContain("pty_open"),
+    );
+    await new Promise((r) => setTimeout(r, 200));
+
+    expect(document.documentElement.classList.contains(booted)).toBe(true);
+    expect(
+      document.documentElement.classList.contains(
+        booted === "dark" ? "light" : "dark",
+      ),
+    ).toBe(false);
+  }, 90_000);
+
   it("the phone build mounts no AI chat surface and never invokes secrets_* or ai_http_*", async () => {
     const socket = await bootPaired();
     // Let the mount's effects settle before judging what they reached.
@@ -742,13 +774,15 @@ describe("phone boot", () => {
     const socket = await bootPaired();
     const link = () =>
       screen.getByLabelText("Encrypted link").textContent ?? "";
-    expect(link()).toContain(`Connected to ${PINNED.host}`);
+    expect(link()).toContain("Connected");
+    // The address belongs in the detail, not in the line the dot is for.
+    expect(link()).not.toContain(PINNED.host);
 
-    fireEvent.click(screen.getByRole("button", { name: /^connected to/i }));
-    expect(screen.getByRole("dialog").textContent).toContain(
-      PINNED.fingerprint,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /^connected to/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^connected$/i }));
+    const detail = screen.getByRole("dialog").textContent ?? "";
+    expect(detail).toContain(PINNED.fingerprint);
+    expect(detail).toContain(PINNED.host);
+    fireEvent.click(screen.getByRole("button", { name: /^connected$/i }));
 
     act(() => socket.link.end({ kind: "error", message: "desktop went away" }));
     await waitFor(() => expect(link()).toContain("Disconnected"));
@@ -757,7 +791,7 @@ describe("phone boot", () => {
   // The indicator's own controls: hold the link now, and let it back.
   it("pauses the link from the indicator and resumes it from the same place", async () => {
     const socket = await bootPaired();
-    fireEvent.click(screen.getByRole("button", { name: /^connected to/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^connected$/i }));
     fireEvent.click(screen.getByRole("button", { name: /^pause$/i }));
 
     await waitFor(() =>
