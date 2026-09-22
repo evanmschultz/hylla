@@ -50,7 +50,10 @@ petgraph = "0.8"
 # ids
 uuid = { version = "1.23", features = ["v4", "serde"] }
 # doc ingestion (pdfium runtime binding + page raster encode)
-pdfium-render = "0.9"
+# WHY 0.9.3 floor: earlier releases cast a face-name buffer to `*const i8`, which
+# only type-checks where `c_char` is signed — the aarch64-linux CI tier cannot
+# compile them at all.
+pdfium-render = "0.9.3"
 image = "0.25"
 # findings interchange (SARIF 2.1.0)
 serde-sarif = "0.8"
