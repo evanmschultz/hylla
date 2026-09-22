@@ -74,7 +74,169 @@ pub fn arch_note(arch: &str) -> String {
 /// act's default `ubuntu-latest` image is a bare Node image without sudo or the runner toolset
 /// the workflows' setup steps assume; naming this one also skips act's interactive first-run
 /// image prompt, which would hang a hook.
-pub const UBUNTU_IMAGE: &str = "ubuntu-latest=catthehacker/ubuntu:act-latest";
+///
+/// The `runner-` build, not `act-`: `act-latest` runs every step as ROOT, and root ignores file
+/// modes, so each test that injects a fault by making a path read-only goes red for a reason
+/// hosted CI never produces. `runner-latest` is the same toolset as user `runner` (uid 1001,
+/// passwordless sudo, `HOME=/home/runner`) — what a hosted runner is.
+///
+/// WHY a digest: `runner-latest` is a floating tag, so the toolset — and the user it runs as —
+/// could change under us at pull time with nobody deciding it. This is the multi-arch index digest
+/// of `runner-latest`, built 2026-08-15, past the 72h window and the newest the registry serves.
+/// Re-evaluate when the hosted `ubuntu-latest` image moves a major Ubuntu release.
+pub const RUNNER_IMAGE: &str = "catthehacker/ubuntu@sha256:\
+     27043bae70b35fd8a5af1ca3a7e3e45e33595a9b7701cd7cc9232027d9fca773";
+pub const UBUNTU_IMAGE: &str = "ubuntu-latest=catthehacker/ubuntu@sha256:\
+     27043bae70b35fd8a5af1ca3a7e3e45e33595a9b7701cd7cc9232027d9fca773";
+
+/// Asks the image who its steps run as, the same way act starts them: no `--user`, so the image's
+/// configured user.
+pub fn uid_probe_args(arch: &str) -> Vec<String> {
+    [
+        "run",
+        "--rm",
+        "--platform",
+        arch,
+        "--entrypoint",
+        "id",
+        RUNNER_IMAGE,
+        "-u",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// A root container ignores file modes, so every permission-fault test goes red for a reason
+/// hosted CI never produces; a false red must not reach the verdict looking like a real one.
+pub fn judge_uid(stdout: &str) -> Result<u32> {
+    let uid: u32 = stdout
+        .trim()
+        .parse()
+        .with_context(|| format!("act: `id -u` in {RUNNER_IMAGE} printed {stdout:?}"))?;
+    if uid == 0 {
+        bail!(
+            "act: {RUNNER_IMAGE} runs its steps as uid 0; root ignores file modes, so the \
+             permission-fault tests would go red for a reason hosted CI never has"
+        );
+    }
+    Ok(uid)
+}
+
+fn container_uid(arch: &str) -> Result<u32> {
+    let out = Command::new("docker")
+        .args(uid_probe_args(arch))
+        .output()
+        .context("act: run docker to read the container's uid")?;
+    if !out.status.success() {
+        bail!(
+            "act: `docker {}` exited {}: {}",
+            uid_probe_args(arch).join(" "),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    judge_uid(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The volume act mounts at `/opt/hostedtoolcache` in EVERY job container, shared across runs and
+/// across every act user on the host. Its name is compiled into act, so it cannot be swapped for
+/// one of our own: docker refuses a second mount at the same path.
+pub const TOOLCACHE_VOLUME: &str = "act-toolcache";
+/// `runner`'s ids in [`RUNNER_IMAGE`], which is who owns the tool cache on a hosted runner.
+pub const RUNNER_IDS: &str = "1001:1001";
+
+/// Hands the shared tool cache to `runner`.
+///
+/// Any act run as root on this host — the `act-` image, from any checkout — leaves the
+/// cached toolchains root-owned, and `runner` then cannot `npm install -g` into them: the job dies
+/// with `EACCES` in setup, before any check, for a reason a hosted runner never has. Idempotent,
+/// and root keeps full access, so no other user of the volume loses anything.
+pub fn toolcache_owner_args(arch: &str) -> Vec<String> {
+    [
+        "run",
+        "--rm",
+        "--platform",
+        arch,
+        "--user",
+        "0",
+        "-v",
+        &format!("{TOOLCACHE_VOLUME}:/t"),
+        "--entrypoint",
+        "chown",
+        RUNNER_IMAGE,
+        "-R",
+        RUNNER_IDS,
+        "/t",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// Never fails the run: a job that still meets a root-owned cache fails loudly on its own, and
+/// this line says why before it does.
+fn hand_toolcache_to_runner(arch: &str) {
+    match Command::new("docker")
+        .args(toolcache_owner_args(arch))
+        .status()
+    {
+        Ok(s) if s.success() => {}
+        Ok(s) => println!(
+            "\x1b[31mact: could not hand {TOOLCACHE_VOLUME} to {RUNNER_IDS} (docker exited {s}); \
+             a setup step writing the tool cache will fail with EACCES\x1b[0m"
+        ),
+        Err(e) => println!(
+            "\x1b[31mact: could not run docker to hand {TOOLCACHE_VOLUME} to {RUNNER_IDS} ({e})\x1b[0m"
+        ),
+    }
+}
+
+/// Declares how many jobs cargo runs inside the act container.
+pub const BUILD_JOBS_ENV: &str = "HYLLA_ACT_BUILD_JOBS";
+/// Memory budgeted per cargo job when nothing is declared.
+///
+/// Cargo defaults to one job per core the container sees, which is every host core, while the
+/// Docker VM holds a fraction of host memory. Measured: a 12-job build of the foundation test
+/// binaries in a 7.7 GiB VM — each statically linking libsql, pdfium and the grammars — had `ld`
+/// killed by signal 9, a red that says nothing about the code. A hosted runner never meets it:
+/// it has as many cores as its memory can link for.
+pub const BYTES_PER_BUILD_JOB: u64 = 2 << 30;
+
+/// The `CARGO_BUILD_JOBS` for the container: the declared value, else one per
+/// [`BYTES_PER_BUILD_JOB`] of the Docker VM's memory, else none — cargo's own default.
+pub fn build_jobs(declared: Option<&str>, docker_memory: Option<u64>) -> Result<Option<u64>> {
+    match declared.map(str::trim) {
+        Some(d) if !d.is_empty() => match d.parse::<u64>() {
+            Ok(n) if n > 0 => Ok(Some(n)),
+            _ => bail!("{BUILD_JOBS_ENV}={d:?} is not a positive integer"),
+        },
+        _ => Ok(docker_memory.map(|m| (m / BYTES_PER_BUILD_JOB).max(1))),
+    }
+}
+
+fn docker_memory() -> Option<u64> {
+    let out = Command::new("docker")
+        .args(["info", "--format", "{{.MemTotal}}"])
+        .output()
+        .ok()?;
+    out.status.success().then_some(())?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+/// Pins the pnpm store where a hosted runner has it: pnpm's Linux default under `runner`'s home.
+///
+/// act mounts the workspace as its own volume, and pnpm's default store falls back per package
+/// root when the home store is on another device: `pnpm store path` at the repo root answers
+/// `<root>/node_modules/.pnpm-store` while `pnpm install` in `app/` writes `<root>/.pnpm-store`.
+/// `actions/setup-node`'s cache step then saves a path that does not exist and fails the job
+/// after every check passed. Declared, both answer the same path.
+pub const PNPM_STORE_ENV: &str = "pnpm_config_store_dir=/home/runner/.local/share/pnpm/store";
+
+/// Always passed to the job container.
+///
+/// act's job container runs `tail -f /dev/null` as PID 1, which never calls `wait`, so every
+/// orphan becomes a zombie that `kill(pid, 0)` still finds — a test proving descendants were
+/// reaped then sees a leak. Hosted runners have a real init; `--init` gives the container one.
+pub const CONTAINER_INIT: &str = "--init";
 pub const INSTALL_HINT: &str = "either `brew install act` (standalone; other hosts: \
      https://nektos.github.io/act/installation/) or `gh extension install nektos/gh-act` \
      (GitHub CLI extension), plus a running Docker daemon";
@@ -187,7 +349,12 @@ pub fn preflight() -> Result<Runner> {
     )
 }
 
-pub fn act_args(job: &str, arch: &str, container_options: Option<&str>) -> Vec<String> {
+pub fn act_args(
+    job: &str,
+    arch: &str,
+    container_options: Option<&str>,
+    build_jobs: Option<u64>,
+) -> Vec<String> {
     let mut a: Vec<String> = [
         "push",
         "-j",
@@ -205,9 +372,16 @@ pub fn act_args(job: &str, arch: &str, container_options: Option<&str>) -> Vec<S
     ]
     .map(str::to_owned)
     .to_vec();
-    if let Some(o) = container_options {
-        a.push("--container-options".to_owned());
-        a.push(o.to_owned());
+    a.push("--container-options".to_owned());
+    a.push(match container_options {
+        Some(o) => format!("{CONTAINER_INIT} {o}"),
+        None => CONTAINER_INIT.to_owned(),
+    });
+    a.push("--env".to_owned());
+    a.push(PNPM_STORE_ENV.to_owned());
+    if let Some(n) = build_jobs {
+        a.push("--env".to_owned());
+        a.push(format!("CARGO_BUILD_JOBS={n}"));
     }
     a
 }
@@ -582,9 +756,35 @@ pub fn run_jobs(root: &Path, runner: Runner, jobs: &[&Job]) -> Result<()> {
             root.display()
         );
     }
+    match container_uid(&arch) {
+        Ok(uid) => println!("act: job steps run as uid {uid}"),
+        Err(e) => {
+            println!("\x1b[31m{e:#}\x1b[0m\nACT_RESULT: FAIL (container user)");
+            return Err(e);
+        }
+    }
+    hand_toolcache_to_runner(&arch);
+    let build_jobs = build_jobs(
+        std::env::var(BUILD_JOBS_ENV).ok().as_deref(),
+        docker_memory(),
+    )?;
+    match build_jobs {
+        Some(n) => {
+            println!("act: CARGO_BUILD_JOBS={n} in the container ({BUILD_JOBS_ENV} overrides)")
+        }
+        None => println!(
+            "act: Docker's memory is unreadable, so cargo runs one job per core; a linker killed \
+             by signal 9 is memory, not code — set {BUILD_JOBS_ENV}"
+        ),
+    }
     let mut results: Vec<(&str, JobVerdict)> = Vec::new();
     for j in jobs {
-        let args = act_args(j.name, &arch, bridge.as_ref().map(GitBridge::options));
+        let args = act_args(
+            j.name,
+            &arch,
+            bridge.as_ref().map(GitBridge::options),
+            build_jobs,
+        );
         println!("\n\x1b[1m■ {} {}\x1b[0m", runner.label(), args.join(" "));
         let mut c = runner.command(&args);
         c.current_dir(root);
@@ -748,7 +948,7 @@ mod tests {
 
     #[test]
     fn both_runners_pass_act_the_identical_arguments() {
-        let args = act_args("lint", "linux/amd64", None);
+        let args = act_args("lint", "linux/amd64", None, Some(3));
         let argv = |r: Runner| {
             let c = r.command(&args);
             let a: Vec<String> = c
@@ -767,13 +967,45 @@ mod tests {
 
     #[test]
     fn act_runs_the_named_job_as_a_host_architecture_ubuntu_container() {
-        let a = act_args("lint", "linux/arm64", None);
+        let a = act_args("lint", "linux/arm64", None, None);
         let at = |flag: &str| a[a.iter().position(|x| x == flag).unwrap() + 1].clone();
         assert_eq!(at("-j"), "lint");
         assert_eq!(at("-W"), CI_WORKFLOW);
         assert_eq!(at("--container-architecture"), "linux/arm64");
         assert!(at("-P").starts_with("ubuntu-latest="));
-        assert!(!a.iter().any(|x| x == "--container-options"), "{a:?}");
+        assert_eq!(at("--container-options"), CONTAINER_INIT);
+    }
+
+    /// Hosted runners are a non-root user under a real init. A root container with no reaper
+    /// turns every permission-based fault test and every descendant-reaping test red for a
+    /// reason hosted CI never produces.
+    #[test]
+    fn the_container_mirrors_a_hosted_runner_non_root_with_an_init() {
+        assert_eq!(UBUNTU_IMAGE, format!("ubuntu-latest={RUNNER_IMAGE}"));
+        let (repo, digest) = RUNNER_IMAGE
+            .split_once("@sha256:")
+            .expect("pinned by digest");
+        assert_eq!(repo, "catthehacker/ubuntu");
+        assert_eq!(digest.len(), 64, "{RUNNER_IMAGE}");
+        assert!(
+            digest.chars().all(|c| c.is_ascii_hexdigit()),
+            "{RUNNER_IMAGE}"
+        );
+        assert!(!UBUNTU_IMAGE.contains(":runner-latest"), "{UBUNTU_IMAGE}");
+        for opts in [None, Some("-v /a:/b")] {
+            let a = act_args("lint", "linux/arm64", opts, None);
+            let i = a.iter().position(|x| x == "--container-options").unwrap();
+            assert_eq!(
+                a[i + 1].split_whitespace().next(),
+                Some(CONTAINER_INIT),
+                "{a:?}"
+            );
+            assert_eq!(
+                a.iter().filter(|x| *x == "--container-options").count(),
+                1,
+                "act keeps only one --container-options: {a:?}"
+            );
+        }
     }
 
     /// This tier exists to produce reds, and act keeps a failed workflow's container and both of
@@ -782,18 +1014,93 @@ mod tests {
     #[test]
     fn a_failed_run_does_not_leave_its_container_behind() {
         for opts in [None, Some("-v /a:/b")] {
-            let a = act_args("lint", "linux/arm64", opts);
+            let a = act_args("lint", "linux/arm64", opts, None);
             assert!(a.iter().any(|x| x == "--rm"), "{a:?}");
             assert!(!a.iter().any(|x| x == "-r" || x == "--reuse"), "{a:?}");
         }
     }
 
+    /// Root in the job container is refused before any job runs, never reported as a job's red.
+    #[test]
+    fn a_root_container_fails_the_run_and_a_runner_one_passes() {
+        assert_eq!(judge_uid("1001\n").unwrap(), 1001);
+        let e = judge_uid("0\n").unwrap_err().to_string();
+        assert!(e.contains("uid 0"), "{e}");
+        for junk in ["", "root", "-1"] {
+            assert!(judge_uid(junk).is_err(), "{junk:?}");
+        }
+        let a = uid_probe_args("linux/arm64");
+        let at = |flag: &str| a[a.iter().position(|x| x == flag).unwrap() + 1].clone();
+        assert_eq!(at("--platform"), "linux/arm64");
+        assert_eq!(at("--entrypoint"), "id");
+        assert!(!a.iter().any(|x| x == "--user"), "{a:?}");
+        assert_eq!(a[a.len() - 2..], [RUNNER_IMAGE, "-u"]);
+        assert_eq!(a.iter().filter(|x| *x == "-u").count(), 1, "{a:?}");
+    }
+
+    /// A root-owned cache left by any earlier root run must end up `runner`'s, via the image's
+    /// own `chown` as root, on the architecture the jobs run on so no second image is pulled.
+    #[test]
+    fn the_tool_cache_is_handed_to_runner_as_root_on_the_job_architecture() {
+        let a = toolcache_owner_args("linux/arm64");
+        let at = |flag: &str| a[a.iter().position(|x| x == flag).unwrap() + 1].clone();
+        assert_eq!(a[0], "run");
+        assert!(a.iter().any(|x| x == "--rm"), "{a:?}");
+        assert_eq!(at("--platform"), "linux/arm64");
+        assert_eq!(at("--user"), "0");
+        assert_eq!(at("-v"), format!("{TOOLCACHE_VOLUME}:/t"));
+        assert_eq!(at("--entrypoint"), "chown");
+        assert_eq!(a[a.len() - 4..], [RUNNER_IMAGE, "-R", RUNNER_IDS, "/t"]);
+    }
+
     /// The bridge reaches act as ONE argument; act splits it itself.
     #[test]
     fn container_options_are_passed_through_as_a_single_argument() {
-        let a = act_args("lint", "linux/arm64", Some("-v /a:/b -v /c:/d:ro"));
+        let a = act_args("lint", "linux/arm64", Some("-v /a:/b -v /c:/d:ro"), None);
         let i = a.iter().position(|x| x == "--container-options").unwrap();
-        assert_eq!(a[i + 1], "-v /a:/b -v /c:/d:ro");
+        assert_eq!(a[i + 1], format!("{CONTAINER_INIT} -v /a:/b -v /c:/d:ro"));
+    }
+
+    /// Cargo inside the container sees every host core but only the VM's memory; the job count
+    /// must follow memory, and a declaration must win or be refused, never half-read.
+    #[test]
+    fn cargo_jobs_follow_docker_memory_and_a_declaration_wins() {
+        let gib = 1u64 << 30;
+        assert_eq!(build_jobs(None, Some(8 * gib - 1)).unwrap(), Some(3));
+        assert_eq!(build_jobs(None, Some(16 * gib)).unwrap(), Some(8));
+        assert_eq!(build_jobs(None, Some(gib)).unwrap(), Some(1));
+        assert_eq!(build_jobs(Some("  "), Some(4 * gib)).unwrap(), Some(2));
+        assert_eq!(build_jobs(None, None).unwrap(), None);
+        assert_eq!(build_jobs(Some("5"), Some(gib)).unwrap(), Some(5));
+        for bad in ["0", "-1", "four", "2.5"] {
+            let e = build_jobs(Some(bad), Some(gib)).unwrap_err().to_string();
+            assert!(e.contains(BUILD_JOBS_ENV), "{e}");
+        }
+        let envs = |a: &[String]| -> Vec<String> {
+            a.windows(2)
+                .filter(|w| w[0] == "--env")
+                .map(|w| w[1].clone())
+                .collect()
+        };
+        let with = envs(&act_args("test", "linux/arm64", None, Some(3)));
+        assert!(with.contains(&"CARGO_BUILD_JOBS=3".to_owned()), "{with:?}");
+        let without = envs(&act_args("test", "linux/arm64", None, None));
+        assert!(
+            !without.iter().any(|e| e.starts_with("CARGO_BUILD_JOBS")),
+            "{without:?}"
+        );
+    }
+
+    /// One store for every pnpm call, wherever act mounts the workspace, so setup-node's cache
+    /// step saves the path the install actually wrote.
+    #[test]
+    fn every_job_pins_the_pnpm_store_to_the_hosted_runner_default() {
+        for jobs in [None, Some(2)] {
+            let a = act_args("frontend-static", "linux/arm64", None, jobs);
+            let i = a.iter().position(|x| x == PNPM_STORE_ENV).unwrap();
+            assert_eq!(a[i - 1], "--env", "{a:?}");
+        }
+        assert!(PNPM_STORE_ENV.starts_with("pnpm_config_store_dir=/home/runner/"));
     }
 
     /// A path act would split into two docker arguments must be refused, not mounted.
