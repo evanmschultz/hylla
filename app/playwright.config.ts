@@ -1,7 +1,16 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 
 import { defineConfig, devices } from "@playwright/test";
+import {
+  assertSlotsDisjoint,
+  laneTargetDir,
+  type PortSet,
+  readCheckout,
+  resolvePortOffset,
+  scratchRootFromReap,
+} from "./tests/e2e-ports";
 import embeddingsDeclarationEnv from "./tests/e2e/fixtures/embedding-declaration.json" with {
   type: "json",
 };
@@ -11,6 +20,16 @@ const isFe3bCanonicalRun = process.env.HYLLA_FE3B_CANONICAL_RUN === "1";
 const embeddingsBaseUrl = new URL(
   embeddingsDeclarationEnv.HYLLA_PROVIDERS__FIXTURE__BASE_URL,
 );
+
+/** The pinned ports every offset shifts. */
+const BASE_PORTS: PortSet = {
+  embeddings: Number(embeddingsBaseUrl.port),
+  devserver: 4952,
+  vite: 1420,
+};
+assertSlotsDisjoint(BASE_PORTS);
+
+const checkout = readCheckout(import.meta.dirname);
 
 /**
  * Shifts EVERY port this tier binds by one integer, so a worktree lane can run
@@ -23,26 +42,42 @@ const embeddingsBaseUrl = new URL(
  * false-PASS the reuse flag below already warns about. A single offset cannot
  * express that state.
  *
- * Unset means the pinned defaults, so the declared tier is unchanged.
+ * Explicit wins. Unset, the primary checkout keeps the pinned ports and any
+ * other worktree claims a free slot (`tests/e2e-ports.ts`). Exported so the
+ * workers, which re-import this file, reuse the runner's claim instead of
+ * claiming their own.
  */
-const PORT_OFFSET = Number(process.env.HYLLA_E2E_PORT_OFFSET ?? 0);
-if (!Number.isInteger(PORT_OFFSET) || PORT_OFFSET < 0 || PORT_OFFSET > 500) {
-  throw new Error(
-    `HYLLA_E2E_PORT_OFFSET must be an integer in 0..=500, got ` +
-      `${JSON.stringify(process.env.HYLLA_E2E_PORT_OFFSET)}`,
-  );
-}
+const resolvedOffset = await resolvePortOffset(
+  process.env,
+  checkout,
+  BASE_PORTS,
+);
+const PORT_OFFSET = resolvedOffset.offset;
+process.env.HYLLA_E2E_PORT_OFFSET = String(PORT_OFFSET);
+
+/**
+ * A worktree builds into its own dir under the declared scratch root, so two
+ * lanes never queue on one target dir's build lock. Exported so every cargo
+ * child — webServer, globalSetup, specs — inherits it.
+ */
+const laneTarget = laneTargetDir(checkout, process.env, () =>
+  scratchRootFromReap(checkout.toplevel),
+);
+if (laneTarget !== undefined) process.env.CARGO_TARGET_DIR = laneTarget;
+
+/** A cold build of the devserver under lock contention; matches its old webServer bound. */
+const PREBUILD_TIMEOUT_MS = 900_000;
 
 /** Loopback address the embeddings fixture answers on. */
 const EMBEDDINGS_HOST = embeddingsBaseUrl.hostname;
-const EMBEDDINGS_PORT = Number(embeddingsBaseUrl.port) + PORT_OFFSET;
+const EMBEDDINGS_PORT = BASE_PORTS.embeddings + PORT_OFFSET;
 const EMBEDDINGS_ROUTE = `${embeddingsBaseUrl.pathname.replace(/\/$/, "")}/embeddings`;
 
 /** Loopback port the Rust devserver binds (SPEC.md DES-154). */
-const DEVSERVER_PORT = 4952 + PORT_OFFSET;
+const DEVSERVER_PORT = BASE_PORTS.devserver + PORT_OFFSET;
 
 /** Loopback port Vite binds (`strictPort`, vite.config.ts). */
-const VITE_PORT = 1420 + PORT_OFFSET;
+const VITE_PORT = BASE_PORTS.vite + PORT_OFFSET;
 
 /** The devserver address every leg must agree on: bind, browser and specs. */
 const DEVSERVER_ADDR = `127.0.0.1:${DEVSERVER_PORT}`;
@@ -175,6 +210,59 @@ if (mintedRunId) {
     .slice(0, -RETAINED_RUNS)) {
     rmSync(path.join(runsRoot, stale), { recursive: true, force: true });
   }
+  console.log(
+    `[hylla-e2e] ports: embeddings ${EMBEDDINGS_PORT}, devserver ${DEVSERVER_PORT}, ` +
+      `vite ${VITE_PORT} (offset ${PORT_OFFSET}, ${resolvedOffset.source}` +
+      `${resolvedOffset.claim ? `, sentinel ${resolvedOffset.claim.sentinel}` : ""}); ` +
+      `CARGO_TARGET_DIR=${process.env.CARGO_TARGET_DIR ?? "<cargo default>"}`,
+  );
+  prebuildCargoChildren();
+}
+
+/**
+ * Builds every cargo binary the run will start BEFORE any server waits on one.
+ * The package-cache lock is global to the machine, so a cold build here can
+ * queue behind another lane's cargo for minutes; inside a webServer that wait
+ * would surface as a readiness timeout that looks like an FE failure. Out here
+ * it is a named build step with cargo's own "Blocking waiting for file lock"
+ * lines in view. Same package, features and target as the later `cargo run`s,
+ * so those reuse the artifacts instead of rebuilding.
+ */
+function prebuildCargoChildren(): void {
+  const builds: Array<[string, string[]]> = [
+    [
+      "devserver",
+      [
+        "build",
+        "-p",
+        "hylla-fe-api",
+        "--features",
+        "devserver",
+        "--bin",
+        "devserver",
+      ],
+    ],
+    [
+      "kanban_demo",
+      ["build", "-p", "hylla-workflow", "--example", "kanban_demo"],
+    ],
+  ];
+  for (const [label, argv] of builds) {
+    console.log(`[hylla-e2e] prebuilding ${label}: cargo ${argv.join(" ")}`);
+    try {
+      execFileSync("cargo", argv, {
+        cwd: path.resolve(import.meta.dirname, ".."),
+        stdio: ["ignore", "inherit", "inherit"],
+        timeout: PREBUILD_TIMEOUT_MS,
+      });
+    } catch (cause) {
+      throw new Error(
+        `[hylla-e2e] prebuild of ${label} failed or ran past ${PREBUILD_TIMEOUT_MS}ms — ` +
+          `a BUILD failure, not an FE one; cargo's output is above.`,
+        { cause },
+      );
+    }
+  }
 }
 
 /**
@@ -295,7 +383,8 @@ export default defineConfig({
         HYLLA_FE_API_ADDR: DEVSERVER_ADDR,
         HYLLA_DATA_DIR: dataDirPath,
       },
-      // Covers a cold cargo build of the devserver binary.
+      // The prebuild above already built the binary; this covers the seeding
+      // ingest, plus a rebuild if the tree changed after the prebuild.
       timeout: 900_000,
       reuseExistingServer,
     },

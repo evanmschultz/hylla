@@ -25,8 +25,8 @@
 > normal working state, not an exceptional one. A serial chain that did not have to be serial is a
 > PLANNING DEFECT. Launch every independent agent in ONE message so they actually run at once.
 > **The only legitimate serializers**, and each must be NAMED when it is used: `blocked_by` ·
-> two droplets touching the same file · the DL-212 planning/building barrier · one Playwright agent
-> at a time (they share port 4952 and one corpus) · never co-schedule a builder MUTATING a crate with
+> two droplets touching the same file · the DL-212 planning/building barrier · never co-schedule a
+> builder MUTATING a crate with
 > an agent RUNNING that crate's suite. Cargo's build lock only SLOWS concurrent crates; it does not
 > corrupt them, so it is not a reason to serialize.
 > **If fewer than a handful of agents are in flight and unblocked work exists, the plan is too narrow

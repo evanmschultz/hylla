@@ -2,7 +2,8 @@
 
 `pnpm test:e2e` runs with no operator setup: `playwright.config.ts`'s `webServer` array
 starts THREE processes, one at a time, each ready before the next. Two specs need a corpus
-it does not create and skip by name — see below.
+it does not create and skip by name — see below. Ports below are the main checkout's; other
+worktrees shift them (see "Many worktrees").
 
 1. A loopback openai-compat embeddings fixture on `127.0.0.1:4953` — arity only, so the
    tier needs no key and no network.
@@ -114,10 +115,31 @@ the ports it will adopt. That is the inner loop for re-running one spec against 
 devserver, and the only way to run the two fixture-pinned specs below. Any other spelling,
 including unset and the `0` that `test:e2e:graph-scale` pins, refuses reuse.
 
-## Two worktrees can run this tier at once: `HYLLA_E2E_PORT_OFFSET`
+## Many worktrees can run this tier at once — nothing to set
 
-The three ports are pinned, so a second lane running the suite aborts on a bound port. One
-integer shifts all three together, against a backend built from that lane's OWN branch:
+Just run `pnpm test:e2e`. The first line says which ports and build dir it chose.
+
+- **Main checkout** (`main/`, or any ordinary clone): the pinned ports, offset 0.
+  Build dir unchanged.
+- **Any other worktree**: claims the first free slot — offset 10, 20, … 500.
+- **Its cargo builds** go to `<scratch root>/hylla-gate-lane-<lane>`
+  (`reap.py root`; a `wt-` prefix is dropped from the lane name).
+- **Explicit wins**: a set `HYLLA_E2E_PORT_OFFSET` or `CARGO_TARGET_DIR` is used as is.
+
+Why two runs cannot collide:
+
+- A slot is held by binding its sentinel port (5461-5510) for the whole run. The kernel
+  is the lock, so it frees itself when the run dies, even on SIGKILL.
+- Slots are 10 apart, so no slot's ports can land on another slot's.
+- A slot whose ports are already bound is skipped.
+- No free slot, an unreadable checkout or an undeclared scratch root: the run stops and
+  says which. It never shares a port.
+
+Cargo builds BEFORE any server starts. The package-cache lock is machine-wide, so a
+cold build can wait on another lane. That wait now shows as a build step, not as a
+webServer timeout that looks like an FE failure.
+
+To choose the offset yourself:
 
 ```sh
 HYLLA_E2E_PORT_OFFSET=20 pnpm test:e2e     # devserver 4972, embeddings 4973, Vite 1440
@@ -126,8 +148,7 @@ HYLLA_E2E_PORT_OFFSET=20 pnpm test:e2e     # devserver 4972, embeddings 4973, Vi
 **One knob for all three, because they are not independent.** The devserver dials
 embeddings and the browser dials the devserver, so a per-port override would let a run bind
 its own frontend against somebody ELSE'S corpus — the wrong-backend false-PASS above, with
-no socket conflict to reveal it. A single offset cannot express that state. Unset means the
-pinned defaults, so the declared tier is unchanged.
+no socket conflict to reveal it. A single offset cannot express that state.
 
 Two things move with it and are easy to miss:
 

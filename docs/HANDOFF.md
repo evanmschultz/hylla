@@ -180,10 +180,12 @@ Lanes are `lanes/wt-<job>` on branch `work/<job>`; `.claude/tools/land.py` merge
   - `.hylla/MACHINE.md` claims `reap.py sweep` reaps simulators and act containers. Zero code does.
   - `app/src-tauri/Cargo.lock` still resolves pdfium-render `0.9.2`, the version that fails to compile
     on aarch64-Linux. The workspace bump never reached the desktop app.
-  - Playwright: `HYLLA_E2E_PORT_OFFSET` (`app/playwright.config.ts`) moves all three ports, but nothing
-    sets it per lane, so every lane collides on :4952. CLAUDE.md's "one Playwright agent at a time"
-    serializer is therefore unnecessary once lanes set it. The devserver also builds through a bare
-    `cargo run` with no pinned target dir.
+  - **The e2e tier is RED on main: 26 failing specs, measured on unchanged ports.** Hidden because
+    neither the §2.1 gate nor hosted CI runs it. Includes a11y contrast, console errors in
+    `keyring-toast.spec.ts` and `sidebars.spec.ts`, a duplicate "Open the graph" button (strict mode),
+    the `settled-summary` ledger missing 14 files, a 400 from the embedding-route backend, and flaky
+    `graph-canvas` / `graph` / `trust` specs. Every lane now runs e2e on its own ports automatically
+    (`app/tests/e2e-ports.ts`), so the tier can run in parallel.
   - Lanes do not set `CARGO_PROFILE_TEST_DEBUG=0` (the gate does): 1.2-3.2 GB of `.o` per lane.
   - Suspected poisoned-artifact cause, UNMEASURED: the pre-push clean checkout builds into the standing
     gate dir (`xtask/src/prepush.rs`), and workspace unit hashes are path-independent, so a later gate
