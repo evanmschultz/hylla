@@ -13909,3 +13909,21 @@ DOES move is a distinct choice owing §2's verification in full. Agents never ac
 *Falsifiable: any manifest entry in this repository that resolves to more than one version; an agent
 running `cargo add`, `cargo update` or `pnpm up`; a version change landed without the §2 release-date,
 yank and advisory verification recorded.*
+
+## DL-358 · GRAPH NAVIGATION IS ONE QUERY, NOT A WALK OF CALLS (dev-ruled 2026-09-21)
+
+**His words:** "hylla graph nav is supposed to work NOT by just hopping edge to edge. it is SUPPOSED
+to work by being able to fast nav across all edges and nodes like a good graph db without repeated
+calls!"
+
+**THE RULE.** An agent asks for a neighbourhood and gets it back in ONE call: nodes AND the edges
+between them, out to a declared depth, filtered by declared direction (in, out, both) and edge kind,
+honouring the version pin. A surface that returns only node ids, only outgoing hops, or needs one call
+per hop to reach depth N fails this ruling. Truncation is always REPORTED (NO SILENT CAPS).
+
+**WHY.** Repeated round trips are the cost an agent pays for a graph store that cannot answer a graph
+question, and each round trip is context and tokens spent re-establishing where it was. The traversal
+engine already exists in `hylla-search` (batched BFS); the defect is the surface, not the engine.
+
+*Falsifiable: an MCP or app graph-read surface that cannot return a multi-hop subgraph with its edges
+in a single call; an incoming-edge or edge-kind question that needs a second call to answer.*
