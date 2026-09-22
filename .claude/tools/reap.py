@@ -11,8 +11,10 @@ disk), never a compiled path. `<root>` is CASCADE_SCRATCH_ROOT, required by ever
 creates, lists or deletes scratch; undeclared refuses naming it. CASCADE_SCRATCH_REQUIRE_MOUNT=1
 also refuses a root that is not a mounted volume, so an unmounted volume fails loud instead of
 filling the boot disk through its empty mount point. Claude's own session dirs,
-`claude-<uid>/<project>/<session>`, live where the harness puts them: CASCADE_SESSION_SCRATCH_ROOT
-(e.g. /private/tmp), swept only when declared. `reap.py where` prints the resolved paths.
+`claude-<uid>/<project>/<session>`, live where the harness puts them: CASCADE_SESSION_SCRATCH_ROOT,
+or `<root>/.hylla-session-scratch-root` written once by `reap.py set-session-root <path>` so that
+every session reads the same declaration instead of whichever shell happened to export one. Swept
+only when one of the two declares it. `reap.py where` prints the resolved paths.
 
 WHY A MARKER ON TOP OF THE DECLARATION: the sweep's general arm deletes idle `hylla-*` / `cas-*` /
 `bage-gate-*` children of the root, so a root declared one directory too high (a projects dir holding
@@ -38,16 +40,20 @@ No value is compiled in: an absent declaration refuses and names the variable.
 
 SWEEP deletes without asking, but only what is provably finished, and prints every deletion and
 every keep with its reason:
-    hylla-gate-lane-<lane>[-<any suffix>]  when no registered `WORKTREE_PREFIX*` worktree owns the name
+    hylla-gate-lane-<lane>[-<any suffix>]  when no registered `WORKTREE_PREFIX*` worktree owns the
+                                           name, re-asked at the moment of the delete — idle-free,
+                                           because ownership is DECIDABLE and a decidable question
+                                           is never answered by a timer
     hylla-gate-mut-<unit>[-<suffix>], mut<N>-<unit>[<suffix>] (and legacy mut copies under the
     session root's claude-<uid>/)          when the unit is not in the live registry AND idle
     hylla-* / cas-* / bage-gate-* dirs under the scratch root, and
     <session root>/claude-<uid>/<project>/<session-uuid>/ other than the current session
                                            when idle
 IDLE = newest mtime in the top two levels older than the declared CASCADE_REAP_IDLE_HOURS AND no
-process holds a cwd or open file inside, per ONE `lsof` snapshot. Lane dirs must be idle too: a lane
-registered after the listing is invisible to it, and only its fresh mtime can speak for it. Every
-undecidable case KEEPS: no lsof snapshot keeps everything, a failed `git worktree list` keeps every
+process holds a cwd or open file inside, per ONE `lsof` snapshot. Lane dirs are NOT held to it: a
+lane nothing owns can never be owned again, and the window a fresh mtime used to cover — a raw
+`git worktree add` landing after the listing — is closed instead by re-asking git immediately before
+each lane delete. Every undecidable case KEEPS: no lsof snapshot keeps everything, a failed `git worktree list` keeps every
 lane dir, an undeterminable current session keeps every session dir, and a path holding a byte lsof
 does not print verbatim (anything but printable ASCII, or `\\` / `^`, which its escapes produce) is
 never deleted, since lsof's listing of it cannot be matched back. Lane ownership is a PREFIX match
@@ -81,9 +87,14 @@ unit mid-review can sit untouched for hours. The registry lives in the git commo
     python3 -B reap.py where              print the resolved scratch paths for agent briefs
     python3 -B reap.py root               print the resolved, marker-verified scratch root
     python3 -B reap.py init-root <path>   write the marker that makes <path> a valid scratch root
+    python3 -B reap.py set-session-root <path>
+                                          record where Claude's session scratch lives, once, for
+                                          every session rather than one exporting shell
 
 Every sweep ends with the `worktrees.py stale` report (report only): merged branches and leftover
-worktrees are git trash, and a sweep is where someone is already looking at trash.
+worktrees are git trash, and a sweep is where someone is already looking at trash. Then `devices.py`
+sweeps the two resources this module cannot see — orphaned iOS simulators and the containers and
+volumes act leaves behind — under its own ownership rule: a name this tooling minted and nothing else.
 
 --trim-standing also deletes the standing dirs' `*/incremental`, `llvm-cov-target` and `doc`
 subtrees when nothing holds the standing dir: cargo rebuilds them, and they are most of its growth.
@@ -113,11 +124,14 @@ LANE_PREFIX = "hylla-gate-lane-"
 MUT_PREFIX = "hylla-gate-mut-"
 TAURI = "-tauri"
 WORKTREE_PREFIX = "wt-"
+# `cas-wt-` was the prefix before DL-355; a lane still checked out under it owns its target dir.
+LANE_WORKTREE_PREFIXES = (WORKTREE_PREFIX, "cas-" + WORKTREE_PREFIX)
 MIN_FREE_VAR = "CASCADE_MIN_FREE_GIB"
 IDLE_VAR = "CASCADE_REAP_IDLE_HOURS"
 SESSION_VARS = ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")
 SWEEP_PREFIXES = ("hylla-", "cas-", "bage-gate-")
 MARKER = ".hylla-scratch-root"
+SESSION_MARKER = ".hylla-session-scratch-root"
 # Written by the OS on a volume root; never deleted here, since no sweep pattern matches them.
 VOLUME_METADATA = frozenset({".DS_Store", ".Spotlight-V100", ".fseventsd", ".Trashes",
                              ".TemporaryItems", ".DocumentRevisions-V100", ".VolumeIcon.icns"})
@@ -239,7 +253,8 @@ def _at_or_above(path, other):
 
 
 def _init_recognised(name):
-    return name in STANDING or name in VOLUME_METADATA or name == MARKER or _matches(name)
+    return (name in STANDING or name in VOLUME_METADATA or name in (MARKER, SESSION_MARKER)
+            or _matches(name))
 
 
 def init_refusal(path, repo=REPO, home=None):
@@ -292,11 +307,63 @@ def init_root(path, repo=REPO, home=None):
 
 
 def session_root(env=None):
-    """The declared root holding Claude's `claude-<uid>/<project>/<session>` dirs, or None."""
+    """The declared root holding Claude's `claude-<uid>/<project>/<session>` dirs, or None.
+
+    WHY A FILE UNDER THE SCRATCH ROOT AS WELL AS A VARIABLE: an exported variable lives in one
+    shell. Every session launched from anywhere else saw no declaration, so 65 GiB of cargo target
+    dirs sat under `/private/tmp` that no sweep could see. The file is written once, beside the root
+    marker the sweep already verifies, and every session reads it. The variable still wins, so a run
+    can point a sweep elsewhere without touching the machine's declaration.
+    """
     env = os.environ if env is None else env
-    if not (env.get(SESSION_ROOT_VAR) or "").strip():
+    if (env.get(SESSION_ROOT_VAR) or "").strip():
+        return _declared_dir(SESSION_ROOT_VAR, env)
+    return _session_marker_dir(env)
+
+
+def _session_marker_dir(env=None):
+    """The session root `<scratch root>/.hylla-session-scratch-root` names, or None when absent.
+
+    An unreadable, relative or missing-target declaration REFUSES: a file that exists and cannot be
+    honoured is a machine saying something the sweep must not ignore. A marker that is a SYMLINK or
+    is not a regular file is exactly that, so it refuses too rather than reading as absent — this is
+    never followed, because a marker pointing somewhere else decides what a sweep may reach.
+    ABSENT is the one shape that returns None: nothing was declared, so nothing is ignored.
+    """
+    try:
+        path = os.path.join(scratch_root(env), SESSION_MARKER)
+    except ReapError:
         return None
-    return _declared_dir(SESSION_ROOT_VAR, env)
+    if not os.path.lexists(path):
+        return None
+    if os.path.islink(path) or not os.path.isfile(path):
+        raise ReapError(f"{path} is not a regular file; refusing")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            declared = fh.read().strip()
+    except (OSError, UnicodeDecodeError) as e:
+        raise ReapError(f"{path} is unreadable ({e}); refusing") from None
+    if not declared:
+        raise ReapError(f"{path} is empty: it must name the dir Claude's session scratch lives "
+                        "under, or be deleted; refusing")
+    return _declared_dir(SESSION_ROOT_VAR, {SESSION_ROOT_VAR: declared})
+
+
+def set_session_root(path, env=None):
+    """Record `path` as this machine's session-scratch root, beside the scratch-root marker."""
+    root = scratch_root(env)
+    real = _declared_dir(SESSION_ROOT_VAR, {SESSION_ROOT_VAR: path})
+    if _fold(real) == _fold(root):
+        raise ReapError(f"{path!r} is the scratch root itself: the session root is where the harness "
+                        "puts its own tmp dirs, a different place; refusing")
+    marker = os.path.join(root, SESSION_MARKER)
+    if os.path.islink(marker):
+        raise ReapError(f"{marker} is a symlink; delete it deliberately first; refusing")
+    _confine(marker)
+    fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(real + "\n")
+    return real
 
 
 def _inside(path, allowed):
@@ -333,7 +400,8 @@ def where(env=None):
         ("reviewer target dirs", os.path.join(root, MUT_PREFIX + "<unit>") + "[" + TAURI + "]"),
         ("reviewer copies", os.path.join(root, "mut<N>-<unit>")),
         ("session scratch", os.path.join(sess, f"claude-{os.getuid()}", "<project>", "<session>")
-         if sess else f"{SESSION_ROOT_VAR} undeclared: session scratch is not swept"),
+         if sess else f"{SESSION_ROOT_VAR} undeclared and no {SESSION_MARKER} in the scratch root: "
+                      "session scratch is not swept"),
         ("require mount", f"{REQUIRE_MOUNT_VAR}={'1' if _mount_required(env) else '0'}"),
     ]
 
@@ -366,12 +434,14 @@ def _refusal(path, container):
     return None
 
 
-def _delete(path, container, report):
+def _delete(path, container, report, root_real, held):
     if not os.path.lexists(path):
         return
     why = _refusal(path, container)
     if why:
         report["refused"].append((path, why))
+        return
+    if _in_use(path, report, root_real, held):
         return
     _confine(path)
     shutil.rmtree(path)
@@ -382,7 +452,24 @@ def _new_report():
     return {"deleted": [], "refused": []}
 
 
-def _delete_exact(container, names, report):
+def held_refusal(path, root_real, held):
+    """Why `path` cannot be PROVED free, or None. Undecidable KEEPS.
+
+    A DEAD OWNING PID DOES NOT PROVE A TARGET DIR IS FREE. `hylla-gate-lane-dev-phone-tauri` held
+    the developer's running Dev app months after its worktree was reaped, so a delete keyed on the
+    lane being gone would have killed the app he was using. THE ONLY in-use authority: `sweep` and
+    the targeted deleters both come here, so neither can drift from the other.
+    """
+    if held is None:
+        return "lsof unavailable or failed: in-use is undecidable"
+    if _lsof_undecidable(path, root_real):
+        return "path holds a character lsof prints escaped: in-use undecidable"
+    if os.path.realpath(path) in held:
+        return "a running process has its cwd or an open file inside"
+    return None
+
+
+def _delete_exact(container, names, report, root_real, held):
     # Compared against the LISTED name: on case-insensitive APFS a joined `...-u1` path opens `...-U1`.
     wanted = set(names)
     try:
@@ -391,29 +478,47 @@ def _delete_exact(container, names, report):
         return
     for name in listed:
         if name in wanted:
-            _delete(os.path.join(container, name), container, report)
+            _delete(os.path.join(container, name), container, report, root_real, held)
 
 
-def reap_lane(lane, root=None):
-    """Delete `hylla-gate-lane-<lane>` and its `-tauri` twin. The caller proves the lane is gone."""
+def _in_use(path, report, root_real, held):
+    why = ("the declared root did not resolve: in-use is undecidable" if root_real is None
+           else held_refusal(path, root_real, held))
+    if why:
+        report["refused"].append((path, why))
+        return True
+    return False
+
+
+def reap_lane(lane, root=None, lsof=None):
+    """Delete `hylla-gate-lane-<lane>` and its `-tauri` twin, unless something still holds one.
+
+    The caller proves the lane's WORKTREE is gone; that is not the same question as whether the
+    target dir is free, so the in-use refusal is taken here too, FRESH, at the delete.
+    """
     _check_id("lane", lane)
     root = _root(root)
     report = _new_report()
-    _delete_exact(root, (LANE_PREFIX + lane, LANE_PREFIX + lane + TAURI), report)
+    root_real = os.path.realpath(root)
+    held = _held_paths((lsof or lsof_snapshot)(), root_real)
+    _delete_exact(root, (LANE_PREFIX + lane, LANE_PREFIX + lane + TAURI), report, root_real, held)
     return report
 
 
-def reap_unit(unit_id, root=None):
+def reap_unit(unit_id, root=None, lsof=None):
     """Delete one finished unit's reviewer target dirs and every `<root>/mut<N>-<unit_id>` copy."""
     _check_id("unit", unit_id)
     root = _root(root)
     report = _new_report()
-    _delete_exact(root, (MUT_PREFIX + unit_id, MUT_PREFIX + unit_id + TAURI), report)
+    root_real = os.path.realpath(root)
+    held = _held_paths((lsof or lsof_snapshot)(), root_real)
+    _delete_exact(root, (MUT_PREFIX + unit_id, MUT_PREFIX + unit_id + TAURI), report,
+                  root_real, held)
     with contextlib.suppress(FileNotFoundError):
         for name in sorted(os.listdir(root)):
             m = _MUT_COPY.match(name)
             if m and m.group(2) == unit_id:
-                _delete(os.path.join(root, name), root, report)
+                _delete(os.path.join(root, name), root, report, root_real, held)
     return report
 
 
@@ -426,8 +531,19 @@ def _registered_worktrees(repo):
 
 
 def _live_lanes(worktrees):
-    return {os.path.basename(p)[len(WORKTREE_PREFIX):] for p in worktrees
-            if os.path.basename(p).startswith(WORKTREE_PREFIX)}
+    """Lane names every registered lane worktree claims, under the current prefix or a legacy one.
+
+    A prefix rename must only ever ADD owners: a lane still checked out under the old spelling owns
+    its target dir exactly as it did before, and reading it as unowned would delete a live lane's
+    build. Over-matching costs disk; under-matching costs somebody's running build.
+    """
+    lanes = set()
+    for p in worktrees:
+        name = os.path.basename(p)
+        for prefix in LANE_WORKTREE_PREFIXES:
+            if name.startswith(prefix):
+                lanes.add(name[len(prefix):])
+    return lanes
 
 
 def _owned_by(ident, owners):
@@ -435,6 +551,28 @@ def _owned_by(ident, owners):
     i = ident.lower()
     return any(i == o or i.startswith(o + "-") or i.startswith(o + ".")
                for o in (o.lower() for o in owners))
+
+
+def _still_unowned(repo, ident, report=None):
+    """Re-ask git, at the moment of the delete, whether any lane worktree claims `ident`.
+
+    WHY THIS EXISTS RATHER THAN AN IDLE WINDOW: "no registered worktree owns this dir" is DECIDABLE,
+    and a decidable question must not be answered by a timer. A lane whose worktree was removed, or
+    that was never registered at all, can never be owned again, yet an idle window KEEPS its dir for
+    hours — ten such dirs survived a sweep minutes after their worktrees went, and 36 GiB came off by
+    hand.
+
+    The one thing the listing alone cannot see is a lane registered after it: `worktrees.create`
+    takes the same lock the sweep holds, but a raw `git worktree add` does not. So the answer is
+    re-read here, collapsing that window to the width of one `git worktree list` instead of paying
+    for it in hours of kept disk. A re-read that FAILS is undecidable and therefore keeps.
+    """
+    try:
+        return not _owned_by(ident, _live_lanes(_registered_worktrees(repo)))
+    except (ReapError, OSError) as e:
+        if report is not None:
+            report["notes"].append(f"lane ownership re-check failed, keeping {ident}: {e}")
+        return False
 
 
 def _unit_live(unit, worktrees):
@@ -769,7 +907,9 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
     if sess_real is not None:
         held_by_base[sess_real] = _held_paths(snap, sess_real)
     else:
-        report["notes"].append(f"{SESSION_ROOT_VAR} undeclared: session scratch not swept")
+        report["notes"].append(f"{SESSION_ROOT_VAR} undeclared and no {SESSION_MARKER} in the "
+                               "scratch root: session scratch not swept; declare it once with "
+                               "`reap.py set-session-root <path>`")
     if held is None:
         report["notes"].append("lsof snapshot unavailable or failed: in-use is undecidable, "
                                "keeping everything")
@@ -786,13 +926,9 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
         refusal = _sweep_guard(path, container, base, marker_root)
         if refusal:
             return keep(path, refusal)
-        base_held = held_by_base[base]
-        if base_held is None:
-            return keep(path, "lsof unavailable")
-        if _lsof_undecidable(path, base):
-            return keep(path, "path holds a character lsof prints escaped: in-use undecidable")
-        if os.path.realpath(path) in base_held:
-            return keep(path, "a running process has its cwd or an open file inside")
+        held = held_refusal(path, base, held_by_base[base])
+        if held:
+            return keep(path, held)
         if needs_idle:
             try:
                 age = now - _newest_mtime(path)
@@ -837,8 +973,10 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
                 keep(path, "git worktree list failed")
             elif _owned_by(name[len(LANE_PREFIX):], lanes):
                 keep(path, f"owned by a registered {WORKTREE_PREFIX}* lane worktree")
+            elif not _still_unowned(repo, name[len(LANE_PREFIX):], report):
+                keep(path, "a lane worktree claimed it between the listing and the delete")
             else:
-                consider(path, root_real, "no registered lane worktree owns it, idle", True)
+                consider(path, root_real, "no registered lane worktree owns it", False)
 
     for name in names:
         path = os.path.join(root_real, name)
@@ -952,12 +1090,27 @@ def print_git_trash(repo=None):
     """
     import worktrees
     try:
+        print(worktrees.format_recover(worktrees.recover(repo or REPO)))
         report = worktrees.stale(repo or REPO)
         print(worktrees.format_stale(report))
         return 1 if report["remote_error"] else 0
     except (worktrees.WorktreeError, OSError) as e:
         print(f"FAILED git trash report: {e}")
         return 1
+
+
+def sweep_devices(dry_run=False):
+    """The simulator and act-container arms (`devices.py`).
+
+    Imported here so a host without it still sweeps scratch: the two are independent resources, and
+    a missing device tool must not strand a disk-pressure sweep.
+    """
+    try:
+        import devices
+    except ImportError as e:
+        print(f"NOTE devices sweep unavailable: {e}")
+        return 0
+    return devices.sweep(dry_run=dry_run)
 
 
 def main(argv):
@@ -983,7 +1136,8 @@ def main(argv):
                 print(__doc__, file=sys.stderr)
                 return 2
         code = _print_sweep(sweep(**kw))
-        return max(code, print_git_trash())
+        code = max(code, print_git_trash())
+        return max(code, sweep_devices(kw.get("dry_run", False)))
     if len(argv) == 3 and argv[:2] == ["live", "add"]:
         live_add(argv[2])
         print(f"live {argv[2]}")
@@ -1010,6 +1164,9 @@ def main(argv):
         return 0
     if argv == ["root"]:
         print(scratch_root())
+        return 0
+    if len(argv) == 2 and argv[0] == "set-session-root":
+        print(f"session scratch root recorded: {set_session_root(argv[1])}")
         return 0
     if len(argv) == 2 and argv[0] == "init-root":
         print(f"initialised scratch root {init_root(argv[1])}")

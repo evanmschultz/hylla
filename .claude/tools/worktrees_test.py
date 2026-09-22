@@ -270,6 +270,23 @@ with tempfile.TemporaryDirectory() as tmp, \
     dead = wt.create(repo, "crashed", pid=999999)
     live = wt.create(repo, "running", pid=os.getpid())
     report = wt.recover(repo)
+    check("recover REPORTS by default and removes nothing without --remove",
+          os.path.isdir(dead) and dead in report["removed"] and not report["remove"], str(report))
+
+    # A lane git locked without this tooling's `pid=` stamp: undecidable, so it must survive.
+    unstamped = wt.create(repo, "unstamped", pid=999997)
+    git(repo, "worktree", "unlock", unstamped)
+    git(repo, "worktree", "lock", "--reason", "locked by hand", unstamped)
+    # A killed job's uncommitted edits are work; `worktree remove --force` would delete them.
+    dirty = wt.create(repo, "dirtycrash", pid=999996)
+    with open(os.path.join(dirty, "unsaved.txt"), "w") as fh:
+        fh.write("work nobody committed\n")
+
+    report = wt.recover(repo, remove=True)
+    check("recover keeps a lane whose lock reason names no pid",
+          os.path.isdir(unstamped) and unstamped in report["kept_unstamped"], str(report))
+    check("recover keeps a crashed lane with uncommitted changes",
+          os.path.isdir(dirty) and dirty in report["kept_dirty"], str(report))
     check("recover removes a crashed job's lane", not os.path.exists(dead), str(report))
     check("recover never touches a live job's lane", os.path.isdir(live), str(report))
     check("recover reports the kept live lane", live in report["kept_live"], str(report))
@@ -280,10 +297,28 @@ with tempfile.TemporaryDirectory() as tmp, \
           wt.BRANCH_PREFIX + "crashed" in git(repo, "branch", "--list",
                                               wt.BRANCH_PREFIX + "crashed"), "")
 
+    # A REAPED WORKTREE DOES NOT MEAN A REAPED TARGET DIR. `hylla-gate-lane-dev-phone-tauri` held
+    # the developer's running Dev app long after its lane was gone, so recover's refusal has to
+    # reach the report: a kept dir nobody is told about is a kept dir the next reader assumes went.
+    heldjob = wt.create(repo, "heldtgt", pid=999995)
+    held_t = os.path.join(scratch, "hylla-gate-lane-heldtgt")
+    mkdirs(held_t)
+    saved_lsof = wt.reap.lsof_snapshot
+    wt.reap.lsof_snapshot = lambda: f"p1\nn{os.path.realpath(held_t)}/deps/libsql.rlib\n"
+    try:
+        report = wt.recover(repo, remove=True)
+    finally:
+        wt.reap.lsof_snapshot = saved_lsof
+    check("recover removes the crashed worktree whose target dir is held",
+          not os.path.exists(heldjob), str(report))
+    check("recover keeps a held target dir and says so",
+          os.path.isdir(held_t) and any(d.startswith(held_t + ":") for d in report["kept_dirty"]),
+          str(report))
+
     # RECOVER after the directory itself vanished (process killed mid-cleanup)
     gone = wt.create(repo, "vanished", pid=999998)
     subprocess.run(["rm", "-rf", gone], check=True)
-    report = wt.recover(repo)
+    report = wt.recover(repo, remove=True)
     check("recover prunes a lane whose directory is gone",
           all(not lane["worktree"].endswith(wt.PREFIX + "vanished") for lane in wt.list_lanes(repo)),
           str(report))

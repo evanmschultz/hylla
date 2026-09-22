@@ -36,6 +36,26 @@ reap.init_root(BOX)
 
 UID = 4242
 
+# `reap_lane` / `reap_unit` now take their OWN lsof snapshot, and the real one costs ~0.7s a call.
+# The default here is a valid listing that holds nothing under any test root; the tests that are
+# ABOUT the in-use refusal pass their own, so the stub can never hide the behaviour it speeds up.
+NOTHING_HELD = "p1\nn/dev/null\n"
+REAL_LSOF_SNAPSHOT = reap.lsof_snapshot
+reap.lsof_snapshot = lambda: NOTHING_HELD
+
+
+@contextlib.contextmanager
+def session_marker(text):
+    """`<BOX>/.hylla-session-scratch-root` holding `text` for the block, removed after."""
+    path = os.path.join(BOX, reap.SESSION_MARKER)
+    with open(path, "w") as fh:
+        fh.write(text)
+    try:
+        yield path
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+
 
 @contextlib.contextmanager
 def declared(var, value):
@@ -146,6 +166,49 @@ def run_cases(label):
             all(not os.path.exists(p) for p in lane) and sorted(rep["deleted"]) == sorted(lane))
         res["reap_lane leaves look-alike lanes"] = all(os.path.isdir(p) for p in other)
 
+    # THE WORKTREE BEING GONE IS NOT THE SAME QUESTION AS THE TARGET DIR BEING FREE.
+    # `hylla-gate-lane-dev-phone-tauri` outlived its worktree holding the developer's running Dev
+    # app; `sweep` refuses such a dir, and this path must refuse it on the same three grounds.
+    for label, snap, want_deleted in (
+            ("a process holds a path inside it", None, False),
+            ("the lsof snapshot is unusable", "", False),
+            ("nothing holds it", NOTHING_HELD, True)):
+        with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
+            lane = os.path.join(root, "hylla-gate-lane-ab")
+            twin = lane + "-tauri"
+            mk(lane, twin)
+            held_snap = (f"p1\nn{os.path.realpath(lane)}/deps/libsql.rlib\n"
+                         if snap is None else snap)
+            rep = reap.reap_lane("ab", root=root, lsof=lambda s=held_snap: s)
+            gone = not os.path.exists(lane)
+            res[f"reap_lane: {label} -> {'deletes' if want_deleted else 'refuses'}"] = (
+                gone == want_deleted
+                and (want_deleted or any(p == lane for p, _ in rep["refused"])))
+        # The twin is judged on its OWN holders, never on the lane's.
+    with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
+        lane = os.path.join(root, "hylla-gate-lane-ab")
+        twin = lane + "-tauri"
+        mk(lane, twin)
+        rep = reap.reap_lane("ab", root=root,
+                             lsof=lambda: f"p1\nn{os.path.realpath(twin)}/app/Hylla\n")
+        # THE REFUSING FUNCTION MAY NOT DEFAULT TO NOT REFUSING. A caller that supplies no in-use
+        # evidence has proved nothing about the dir, so the deleter must fail to run at all rather
+        # than treat silence as "free".
+        blind = reap._new_report()
+        blind_lane = os.path.join(root, "hylla-gate-lane-blind")
+        mk(blind_lane)
+        _, blind_err = attempt(lambda: reap._delete(blind_lane, root, blind))
+        res["a delete given no in-use evidence cannot proceed"] = (
+            os.path.isdir(blind_lane)
+            and (isinstance(blind_err, TypeError)
+                 or any(p == blind_lane for p, _ in blind["refused"])))
+        res["an unresolved root makes in-use undecidable, and undecidable refuses"] = (
+            reap._in_use(blind_lane, reap._new_report(), None, set()) is True)
+
+        res["reap_lane: a held twin is kept while the free lane goes"] = (
+            not os.path.exists(lane) and os.path.isdir(twin)
+            and rep["deleted"] == [lane] and [p for p, _ in rep["refused"]] == [twin])
+
     with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
         # A standing name handed straight to the deleter, with the pattern guard neutralised, must
         # still be refused: the standing exclusion stands on its own.
@@ -155,7 +218,7 @@ def run_cases(label):
         try:
             rep = reap._new_report()
             for n in STANDING:
-                reap._delete(os.path.join(root, n), root, rep)
+                reap._delete(os.path.join(root, n), root, rep, os.path.realpath(root), set())
         finally:
             reap._matches = saved
         res["standing dirs refused even when the pattern guard accepts everything"] = (
@@ -215,7 +278,7 @@ def prefix_unit(unit_id, root=None):
     for name in sorted(os.listdir(root)):
         m = reap._MUT_COPY.match(name)
         if name.startswith(reap.MUT_PREFIX + unit_id) or (m and m.group(2).startswith(unit_id)):
-            reap._delete(os.path.join(root, name), root, rep)
+            reap._delete(os.path.join(root, name), root, rep, os.path.realpath(root), set())
     return rep
 
 
@@ -340,11 +403,16 @@ def sweep_world(root, outside):
     repo = fresh_repo(outside)
     git(repo, "worktree", "add", "-q", "-b", BR + "qr-phone",
         os.path.join(outside, "lanes", WT + "qr-phone"))
+    # A lane checked out before the prefix rename. Its build is live; reading it as unowned deletes
+    # a running lane's target dir, so the rename must only ever ADD owners.
+    git(repo, "worktree", "add", "-q", "-b", BR + "legacy-pfx",
+        os.path.join(outside, "lanes", "cas-" + WT + "legacy-pfx"))
     c = os.path.join(session_root_of(root), f"claude-{UID}")
     proj = os.path.join(c, "-Users-x-proj")
     p = {n: os.path.join(root, n) for n in (
         "hylla-gate-lane-qr-phone-mobile", "hylla-gate-lane-qr-phone-tauri", "hylla-gate-lane-qr-phone",
         "hylla-gate-lane-gone-mobile", "hylla-gate-lane-gone-anything", "hylla-gate-lane-gone",
+        "hylla-gate-lane-legacy-pfx",
         "hylla-gate-mut-LIVE1-mobile", "hylla-gate-mut-DEAD-tauri", "hylla-gate-mut-FRESH",
         "hylla-gate-mut-HELD", "hylla-scratch-fresh", "hylla-busy", "cas-old-target",
         "bage-gate-lane-a", "other-dir", "cas-clean-esc", *UNSAFE, *STANDING,
@@ -389,11 +457,11 @@ def run_sweep(root, repo, registry, p, **kw):
         return reap.sweep(root=root, repo=repo, uid=UID, now=NOW, registry=registry, **kw)
 
 
-REAPED = ("hylla-gate-lane-gone-mobile", "hylla-gate-lane-gone",
+REAPED = ("hylla-gate-lane-gone-mobile", "hylla-gate-lane-gone", "hylla-gate-lane-gone-anything",
           "hylla-gate-mut-DEAD-tauri", "mut2-DEAD", "mut2-DEAD.clippy.log", "cas-old-target",
           "bage-gate-lane-a", "mut8-LEGACYDEAD", OLD)
 KEPT = ("hylla-gate-lane-qr-phone-mobile", "hylla-gate-lane-qr-phone-tauri", "hylla-gate-lane-qr-phone",
-        "hylla-gate-lane-gone-anything", "hylla-gate-mut-LIVE1-mobile", "mut1-LIVE1", "mut1-LIVE1.log",
+        "hylla-gate-lane-legacy-pfx", "hylla-gate-mut-LIVE1-mobile", "mut1-LIVE1", "mut1-LIVE1.log",
         "mut9-LIVE1",
         "hylla-gate-mut-FRESH", "mut3-FRESH", "hylla-scratch-fresh", "hylla-busy", "hylla-gate-mut-HELD",
         CUR, NEW, "other-dir", "hylla-file.log", "cas-clean-esc", "mut6-ESC\ty", *UNSAFE, *STANDING)
@@ -412,9 +480,21 @@ def run_sweep_cases():
             {x for x, _, _ in plan["deleted"]} == gone)
         res["idle suffixed lane dirs of an unregistered lane are reaped"] = all(
             not os.path.lexists(p[n]) for n in ("hylla-gate-lane-gone-mobile", "hylla-gate-lane-gone"))
-        res["a fresh lane dir no registered lane owns is kept (idle rule covers lanes)"] = (
-            os.path.isdir(p["hylla-gate-lane-gone-anything"])
-            and any(x == p["hylla-gate-lane-gone-anything"] and reap.IDLE_VAR in why
+        # THE MEASURED DEFECT: ten dirs whose worktrees had just gone survived a sweep because a
+        # fresh mtime outranked a settled ownership answer, and 36 GiB came off by hand.
+        res["a FRESH lane dir no registered lane owns is reaped: ownership decides, not the timer"] = (
+            not os.path.lexists(p["hylla-gate-lane-gone-anything"])
+            and any(x == p["hylla-gate-lane-gone-anything"] and reap.IDLE_VAR not in why
+                    for x, _, why in rep["deleted"]))
+        # And the direction that must never move: a lane a worktree still claims is refused, whether
+        # its dir was touched a second ago or never — including under the pre-DL-355 prefix.
+        res["a lane dir a registered worktree owns is refused however fresh"] = (
+            os.path.isdir(p["hylla-gate-lane-qr-phone"])
+            and any(x == p["hylla-gate-lane-qr-phone"] and "owned by a registered" in why
+                    for x, why in rep["kept"]))
+        res["a lane checked out under the legacy cas-wt- prefix still owns its target dir"] = (
+            os.path.isdir(p["hylla-gate-lane-legacy-pfx"])
+            and any(x == p["hylla-gate-lane-legacy-pfx"] and "owned by a registered" in why
                     for x, why in rep["kept"]))
         res["a path lsof cannot print verbatim is kept as undecidable, held or not"] = all(
             os.path.isdir(p[n]) and any(x == p[n] and "lsof" in why for x, why in rep["kept"])
@@ -495,6 +575,49 @@ def run_sweep_cases():
         res["a session scratch dir outside the declared session root is refused"] = (
             isinstance(err, reap.ReapError) and not isinstance(err, reap.ConfinementError)
             and sorted(os.listdir(root)) == before)
+        # THE DECLARATION THAT SURVIVES A NEW SHELL: the marker file, with no variable set.
+        with session_marker(session_root_of(root) + "\n"):
+            rep = run_sweep(root, repo, registry, p, session_root=None, dry_run=True)
+        planned = {x for x, _, _ in rep["deleted"]}
+        res["a session-root marker file sweeps session scratch with no variable declared"] = (
+            p[OLD] in planned and p["mut8-LEGACYDEAD"] in planned and p[CUR] not in planned
+            and p[NEW] not in planned)
+        with session_marker(session_root_of(root) + "\n"), \
+                declared(reap.SESSION_ROOT_VAR, os.path.join(root, "other-dir")):
+            res["the variable outranks the marker file"] = (
+                reap.session_root() == os.path.realpath(os.path.join(root, "other-dir")))
+        for bad, label in ((" \n", "empty"), ("relative/dir", "relative"),
+                           (os.path.join(BOX, "no-such-session-root"), "missing")):
+            with session_marker(bad):
+                _, err = attempt(lambda: run_sweep(root, repo, registry, p, session_root=None))
+            res[f"a {label} session-root marker refuses, deleting nothing"] = (
+                isinstance(err, reap.ReapError) and sorted(os.listdir(root)) == before)
+        # A marker that is a SYMLINK is a declaration that cannot be honoured, so it refuses on the
+        # same ground as an empty one. Reading it as absent would silently skip the session arm.
+        link = os.path.join(BOX, reap.SESSION_MARKER)
+        os.symlink(session_root_of(root), link)
+        try:
+            _, err = attempt(lambda: run_sweep(root, repo, registry, p, session_root=None))
+            res["a symlinked session-root marker refuses, deleting nothing"] = (
+                isinstance(err, reap.ReapError) and sorted(os.listdir(root)) == before)
+        finally:
+            os.unlink(link)
+        _, err = attempt(lambda: reap.set_session_root(BOX))
+        res["set-session-root refuses the scratch root itself"] = (
+            isinstance(err, reap.ReapError)
+            and not os.path.exists(os.path.join(BOX, reap.SESSION_MARKER)))
+        with declared(reap.SESSION_ROOT_VAR, None):
+            try:
+                written = reap.set_session_root(session_root_of(root))
+                res["set-session-root records the path and session_root reads it back"] = (
+                    written == os.path.realpath(session_root_of(root))
+                    and reap.session_root() == written)
+                res["where reports the recorded session scratch"] = (
+                    written in dict(reap.where())["session scratch"])
+            finally:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(os.path.join(BOX, reap.SESSION_MARKER))
+
         with declared(reap.SCRATCH_VAR, None):
             _, err = attempt(lambda: run_sweep(root, repo, registry, p))
         res[f"an undeclared {reap.SCRATCH_VAR} refuses, naming it, deleting nothing"] = (
@@ -616,13 +739,18 @@ def run_race_cases():
         seen = {}
         real_list, real_remove = reap._registered_worktrees, reap._remove
 
+        # A RAW `git worktree add` — the one route that does not take the lock the sweep holds, and
+        # therefore the only way a lane can appear after the listing. It runs ONCE; the re-check
+        # before the delete is what has to see it.
         def listing_then_register(r):
             out = real_list(r)
-            seen["lock free during listing"] = lock_is_free(repo)
-            git(repo, "worktree", "add", "-q", "-b", BR + "newlane",
-                os.path.join(outside, "lanes", WT + "newlane"))
-            os.makedirs(os.path.join(new_lane, "debug"))
-            return out
+            if "lock free during listing" not in seen:
+                seen["lock free during listing"] = lock_is_free(repo)
+                git(repo, "worktree", "add", "-q", "-b", BR + "newlane",
+                    os.path.join(outside, "lanes", WT + "newlane"))
+                os.makedirs(os.path.join(new_lane, "debug"))
+                return out
+            return real_list(r)
 
         def watched_remove(path):
             if os.path.basename(path).startswith(reap.LANE_PREFIX):
@@ -635,14 +763,45 @@ def run_race_cases():
                              registry=os.path.join(outside, "l.json"), lsof=listing("/nowhere"))
         finally:
             reap._registered_worktrees, reap._remove = real_list, real_remove
-        res["a lane registered mid-sweep keeps its fresh target dir"] = os.path.isdir(new_lane)
-        res["an idle unregistered lane dir is still reaped"] = (
+        res["a lane registered mid-sweep keeps its target dir: the re-check sees it"] = (
+            os.path.isdir(new_lane)
+            and any(p == new_lane and "between the listing and the delete" in w
+                    for p, w in rep["kept"]))
+        res["an unregistered lane dir is still reaped"] = (
             not os.path.lexists(old_lane) and any(x == old_lane for x, _, _ in rep["deleted"]))
         res[f"{reap.WORKTREES_LOCK} is held from the listing"] = (
             seen.get("lock free during listing") is False)
         res[f"{reap.WORKTREES_LOCK} is held through every lane deletion"] = (
             seen.get("lock free at lane deletion") and not any(seen["lock free at lane deletion"]))
         res[f"{reap.WORKTREES_LOCK} is released after the sweep"] = lock_is_free(repo)
+
+    # THE REFUSAL HALF of the re-check that REPLACED the idle window. The accept half above proves
+    # it sees a lane registered late; this proves that when it cannot ANSWER, the dir survives —
+    # undecidable keeps, and the reason reaches the report instead of a silent delete.
+    with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
+            tempfile.TemporaryDirectory() as outside:
+        repo = fresh_repo(outside)
+        orphan = os.path.join(root, "hylla-gate-lane-gone")
+        mk(orphan)
+        age(orphan, 48)
+        real_list = reap._registered_worktrees
+        calls = []
+
+        def listing_then_break(r):
+            calls.append(r)
+            if len(calls) == 1:
+                return real_list(r)
+            raise reap.ReapError("git worktree list: fatal: not a git repository")
+
+        reap._registered_worktrees = listing_then_break
+        try:
+            rep = reap.sweep(root=root, repo=repo, uid=UID, now=NOW, env={reap.IDLE_VAR: "6"},
+                             registry=os.path.join(outside, "l.json"), lsof=listing("/nowhere"))
+        finally:
+            reap._registered_worktrees = real_list
+        res["a failed ownership re-check keeps the lane dir"] = os.path.isdir(orphan)
+        res["the failed re-check is reported, not silent"] = any(
+            "ownership re-check failed" in n and "gone" in n for n in rep["notes"])
     return res
 
 
@@ -691,13 +850,14 @@ with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
     procs = [subprocess.Popen(["sleep", "120"], cwd=os.path.join(d, "debug")) for d in (busy, nl)]
     try:
         time.sleep(1)
-        snap = reap.lsof_snapshot()
+        snap = REAL_LSOF_SNAPSHOT()
         held = reap._held_paths(snap, root) if snap else None
         check("real lsof: snapshot taken and sees the busy dir's cwd", held and busy in held,
               "lsof unavailable" if snap is None else "busy not seen")
         check("real lsof: the newline dir's cwd is listed escaped, so it never matches (the hazard)",
               held is not None and nl not in held and lsof_render(nl) in snap, "")
         rep = reap.sweep(root=root, repo=repo, uid=UID, env={reap.IDLE_VAR: "6"},
+                         lsof=REAL_LSOF_SNAPSHOT,
                          registry=os.path.join(outside, "l.json"))
     finally:
         for pr in procs:
