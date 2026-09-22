@@ -627,13 +627,13 @@ Live: devserver on :4952 (real corpus, 14,985 nodes across two artifacts), Vite 
 Chromium at 1440x900. Browser leg only — the Tauri IPC is not exercised.
 Playwright slot: clean, no contention.
 
-- `/Users/evanschultz/Developer/hylla/hylla/main/sbdesign-01-desktop.png`
+- `docs/evidence/TWO_SIDEBARS/01-desktop.png`
   Desktop first screen. One sidebar, left, 478px, showing Source Control's "No repository" empty
   state. Rail along the bottom: Files | Source Control. The word Hylla appears nowhere.
-- `/Users/evanschultz/Developer/hylla/hylla/main/sbdesign-03-palette-graph.png`
+- `docs/evidence/TWO_SIDEBARS/03-palette-graph.png`
   I typed `graph`. Git's "Open git graph" is first and pre-highlighted; Hylla's "Open graph" is
   second, under "View".
-- `/Users/evanschultz/Developer/hylla/hylla/main/sbdesign-04-graph-tab.png`
+- `docs/evidence/TWO_SIDEBARS/04-graph-tab.png`
   Graph tab open. ARTIFACTS card overlapping the node search box. Six floating boxes. The graph
   itself is a small blob. The left sidebar still shows Source Control and "No repository".
 

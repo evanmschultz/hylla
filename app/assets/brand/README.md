@@ -1,15 +1,22 @@
 # Hylla brand authority
 
 This directory is the in-repository authority for the Hylla mark and app icon.
-The SVG authority files are exact byte copies of the original bare-repository
-source files; they have not been optimized, reformatted, or rewritten.
+The commissioned originals live beside them under `source/`, so a clone carries
+the whole set. The authority files are exact byte copies of those originals;
+they have not been optimized, reformatted, or rewritten.
 
 ## Sources
 
-| Authority file | Original source name | Orchestration-root-relative source | Absolute source | SHA-256 |
-| --- | --- | --- | --- | --- |
-| `hylla-mark.svg` | `carl on nothing.svg` | `hylla logos/SVG/carl on nothing.svg` | `/Users/evanschultz/Developer/hylla/hylla/hylla logos/SVG/carl on nothing.svg` | `65fe67911fbc2f5daca7356b7f571f96672d85c8d6cc26e9972efabb2ad610dc` |
-| `hylla-app-icon.svg` | `carl on graphite.svg` | `hylla logos/SVG/carl on graphite.svg` | `/Users/evanschultz/Developer/hylla/hylla/hylla logos/SVG/carl on graphite.svg` | `c9830e43dfd19ea0166b79f6ddffa9cd1a811ea71255ca772f1f6acfec06b29f` |
+Paths are repository-relative: an absolute path resolves on one machine only.
+
+| Authority file | Original | SHA-256 |
+| --- | --- | --- |
+| `hylla-mark.svg` | `app/assets/brand/source/SVG/carl on nothing.svg` | `65fe67911fbc2f5daca7356b7f571f96672d85c8d6cc26e9972efabb2ad610dc` |
+| `hylla-app-icon.svg` | `app/assets/brand/source/SVG/carl on graphite.svg` | `c9830e43dfd19ea0166b79f6ddffa9cd1a811ea71255ca772f1f6acfec06b29f` |
+
+`source/SVG/` holds the seven vector originals; `source/PNG/` the matching `@3x`
+rasters. Each is named foreground-on-background: Carl (`#DD9F57`), Graphite
+(`#171C1E`), Cloud, or nothing (transparent).
 
 ## Palette and selection
 
