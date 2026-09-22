@@ -1,3 +1,4 @@
+import { isTauriRuntime } from "@/lib/hylla";
 import {
   DEFAULT_THEME_ID,
   loadPreferences,
@@ -15,14 +16,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { isTauriRuntime } from "@/lib/hylla";
 import { applyTheme, clearTheme } from "./applyTheme";
-import {
-  readFastMode as readStoredMode,
-  readFastThemeId as readStoredThemeId,
-  writeFastMode,
-  writeFastThemeId,
-} from "./fastPath";
 import {
   type CustomThemeConflict,
   loadThemeAuthoritySnapshot,
@@ -31,6 +25,14 @@ import {
   selectAuthoritativeTheme,
   type ThemeAuthoritySnapshot,
 } from "./customThemes";
+import {
+  FIRST_RUN_MODE,
+  readFastMode as readStoredMode,
+  readFastThemeId as readStoredThemeId,
+  readSystemDark,
+  writeFastMode,
+  writeFastThemeId,
+} from "./fastPath";
 import { SurfaceLayer } from "./SurfaceLayer";
 import type { Theme } from "./types";
 
@@ -222,7 +224,7 @@ export class ThemeAuthorityFeed {
 
 export function ThemeProvider({
   children,
-  defaultMode = "system",
+  defaultMode = FIRST_RUN_MODE,
 }: ThemeProviderProps) {
   const [mode, setModeState] = useState<ThemePref>(() =>
     readStoredMode(defaultMode),
@@ -247,11 +249,7 @@ export function ThemeProvider({
   if (authorityFeedRef.current === null) {
     authorityFeedRef.current = new ThemeAuthorityFeed(themeAuthorityFeedOps);
   }
-  const [systemDark, setSystemDark] = useState<boolean>(() =>
-    typeof window === "undefined"
-      ? true
-      : window.matchMedia("(prefers-color-scheme: dark)").matches,
-  );
+  const [systemDark, setSystemDark] = useState<boolean>(readSystemDark);
 
   useEffect(() => {
     let alive = true;
@@ -309,7 +307,13 @@ export function ThemeProvider({
   }, [adoptThemeAuthorityView]);
 
   useEffect(() => {
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    let mq: MediaQueryList;
+    try {
+      mq = window.matchMedia("(prefers-color-scheme: dark)");
+    } catch {
+      /* see readSystemDark: a webview that refuses the query never changes it */
+      return;
+    }
     const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);

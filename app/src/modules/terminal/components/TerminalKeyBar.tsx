@@ -101,6 +101,51 @@ function useKeyboardBox(): ViewportBox | null {
   return box;
 }
 
+/** Which edges the row continues past, so the fade never lies about an end. */
+export function overflowEdges(
+  scrollLeft: number,
+  scrollWidth: number,
+  clientWidth: number,
+): "none" | "start" | "end" | "both" {
+  // Sub-pixel layout leaves a fraction at either end; a fade there is a lie.
+  const slack = 1;
+  const start = scrollLeft > slack;
+  const end = scrollLeft + clientWidth < scrollWidth - slack;
+  if (start && end) return "both";
+  if (start) return "start";
+  if (end) return "end";
+  return "none";
+}
+
+/**
+ * iOS paints no resting scrollbar, so a row of keys clipped at the screen edge
+ * reads as CUT OFF rather than scrollable, and the keys past the edge are never
+ * looked for. The fade is the only thing that says there are more.
+ */
+export function useOverflowEdges(row: RefObject<HTMLDivElement | null>): string {
+  const [edges, setEdges] = useState("none");
+  useEffect(() => {
+    const el = row.current;
+    if (!el) return;
+    const read = () =>
+      setEdges(overflowEdges(el.scrollLeft, el.scrollWidth, el.clientWidth));
+    read();
+    el.addEventListener("scroll", read, { passive: true });
+    const ro = new ResizeObserver(read);
+    // The row is parent-sized, so its own box never moves when the KEYS do.
+    // Every label is JetBrains Mono at `font-display: swap`, so the real font
+    // arrives after the first paint and rewidths all of them at once; watching
+    // only the row would leave the fade pointing at an end that had moved.
+    ro.observe(el);
+    for (const key of Array.from(el.children)) ro.observe(key);
+    return () => {
+      el.removeEventListener("scroll", read);
+      ro.disconnect();
+    };
+  }, [row]);
+  return edges;
+}
+
 function ModifierKey({ name, label }: { name: Modifier; label: string }) {
   const state = useSyncExternalStore(
     subscribeModifiers,
@@ -232,6 +277,8 @@ export function TerminalKeyBar({ leafId }: Props) {
   const [composing, setComposing] = useState(false);
   const [draft, setDraft] = useState("");
   const composeRef = useRef<HTMLTextAreaElement>(null);
+  const keyRow = useRef<HTMLDivElement>(null);
+  const edges = useOverflowEdges(keyRow);
 
   // An armed modifier must not outlive the bar that shows it.
   useEffect(() => resetModifiers, []);
@@ -307,11 +354,17 @@ export function TerminalKeyBar({ leafId }: Props) {
         </div>
       ) : null}
       <div
+        ref={keyRow}
         role="toolbar"
         aria-label="Terminal keys"
+        data-overflow={edges}
         className={cn(
           ROW_HEIGHT,
           "flex items-center gap-1.5 overflow-x-auto overscroll-x-contain px-1 py-1 [-webkit-touch-callout:none]",
+          "[scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+          "data-[overflow=end]:[mask-image:linear-gradient(to_right,#000_calc(100%-2rem),transparent)]",
+          "data-[overflow=start]:[mask-image:linear-gradient(to_left,#000_calc(100%-2rem),transparent)]",
+          "data-[overflow=both]:[mask-image:linear-gradient(to_right,transparent,#000_2rem,#000_calc(100%-2rem),transparent)]",
         )}
       >
         <Button

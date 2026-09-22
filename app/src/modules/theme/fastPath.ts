@@ -28,10 +28,48 @@ export type FastThemeMode = "system" | "light" | "dark";
 const FAST_PATH_MODE_KEY = "terax-ui-theme-shadow";
 const FAST_PATH_THEME_ID_KEY = "terax-ui-theme-id-shadow";
 
+/**
+ * The one answer for a webview that has stored no mode yet. The pre-React
+ * paint and `ThemeProvider` both seed from HERE: a window that seeds them
+ * separately paints its first screen in one mode and every screen after it in
+ * the other, within a single launch, with no theme change in between.
+ */
+export const FIRST_RUN_MODE: FastThemeMode = "system";
+
+/**
+ * The mode to paint when nothing can decide one. A webview may refuse the media
+ * query outright, and a seat that paints nothing shows the browser default
+ * white — the flash the fast path exists to prevent. `mobile.html` paints this
+ * same mode on its own refusal arm; the two must not part.
+ */
+const UNDECIDABLE_MODE_IS_DARK = true;
+
+/**
+ * Whether the device is asking for dark.
+ *
+ * WHY guarded: a refused media query decides nothing, it does not end the run.
+ * `main.tsx` calls `applyMobileTheme` at module scope and `ThemeProvider` seeds
+ * from this during render, so a throw here is a phone that shows a correct
+ * first frame and nothing after it.
+ */
+export function readSystemDark(): boolean {
+  if (typeof window === "undefined") return UNDECIDABLE_MODE_IS_DARK;
+  try {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  } catch {
+    return UNDECIDABLE_MODE_IS_DARK;
+  }
+}
+
 /** The mode this webview settled on last session. */
 export function readFastMode(fallback: FastThemeMode): FastThemeMode {
   if (typeof window === "undefined") return fallback;
-  const v = window.localStorage.getItem(FAST_PATH_MODE_KEY);
+  let v: string | null = null;
+  try {
+    v = window.localStorage.getItem(FAST_PATH_MODE_KEY);
+  } catch {
+    /* see writeFastMode: a denied store forgets, it does not take the app down */
+  }
   return v === "dark" || v === "light" || v === "system" ? v : fallback;
 }
 
@@ -46,7 +84,12 @@ export function writeFastMode(mode: FastThemeMode): void {
 /** The theme the authority last selected; every other window's copy of it. */
 export function readFastThemeId(fallback: string): string {
   if (typeof window === "undefined") return fallback;
-  return window.localStorage.getItem(FAST_PATH_THEME_ID_KEY) ?? fallback;
+  try {
+    return window.localStorage.getItem(FAST_PATH_THEME_ID_KEY) ?? fallback;
+  } catch {
+    /* see writeFastMode */
+    return fallback;
+  }
 }
 
 export function writeFastThemeId(id: string): void {
@@ -73,13 +116,9 @@ export function resolveFastMode(
  */
 export function paintStoredTheme(
   root: HTMLElement,
-  firstRunMode: FastThemeMode = "dark",
+  firstRunMode: FastThemeMode = FIRST_RUN_MODE,
 ): ThemeMode {
-  const mode = resolveFastMode(
-    readFastMode(firstRunMode),
-    typeof window === "undefined" ||
-      window.matchMedia("(prefers-color-scheme: dark)").matches,
-  );
+  const mode = resolveFastMode(readFastMode(firstRunMode), readSystemDark());
   root.classList.remove("light", "dark");
   root.classList.add(mode);
   root.style.colorScheme = mode;
