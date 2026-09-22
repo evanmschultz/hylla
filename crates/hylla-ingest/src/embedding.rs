@@ -1138,9 +1138,6 @@ impl EmbeddingUnits {
     /// class compiled here.
     fn class_of(&self, node: &NodeCore) -> Result<Option<UnitClass>, EmbeddingPlanError> {
         let kind = node.kind.as_str();
-        if kind == crate::builder::code::IMPORT_TARGET_KIND {
-            return Ok(None);
-        }
         let (spelling, language) = if kind == SOURCE_FILE_KIND {
             let language = file_holder_language(node).ok_or_else(|| {
                 EmbeddingPlanError::UnroutableUnitKind {

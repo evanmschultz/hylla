@@ -326,6 +326,18 @@ export interface IngestSummary {
   nodes_written: number;
   edges_written: number;
   windows_closed: number;
+  /**
+   * Walked code languages whose nodes carry NO cross-file edges — no language
+   * server served them, and nothing guessed one. Empty when every walked code
+   * language was served.
+   */
+  unserved_languages: UnservedLanguage[];
+}
+
+/** One walked code language no server reached — `hylla_fe_api::UnservedLanguage`. */
+export interface UnservedLanguage {
+  language: string;
+  files: number;
 }
 
 /** Bottom-up summary coverage for one artifact — `hylla_fe_api::EnrichmentCoverage`. */

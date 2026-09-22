@@ -322,6 +322,14 @@ fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
         edges_written: report.edges_written,
         windows_closed: report.windows_closed,
         embedded: report.embedding.embedded(),
+        unserved_languages: report
+            .unserved_languages
+            .into_iter()
+            .map(|u| crate::dto::UnservedLanguage {
+                language: u.language,
+                files: u.files,
+            })
+            .collect(),
     }
 }
 
@@ -404,12 +412,10 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
             .lsp_declarations(None)
             .await
             .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
-        let requiring = self
+        let requirements = self
             .unit_language_requirements()
             .await
-            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?
-            .into_iter()
-            .filter_map(|(language, requires)| requires.then_some(language));
+            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
         let root_markers: Vec<(String, Vec<String>)> = declarations
             .items
             .iter()
@@ -430,7 +436,7 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
                     .collect();
                 (decl.language().to_owned(), candidates)
             }))
-            .requiring_server(requiring)
+            .with_language_requirements(requirements)
             .with_root_markers(root_markers);
         // Absent bounds and policy stay absent: ingest refuses only when a
         // session is needed.
@@ -4080,7 +4086,26 @@ mod tests {
                 "edges_written",
                 "windows_closed",
                 "embedded",
+                "unserved_languages",
             ]
         );
+    }
+
+    /// The stated cross-file gap reaches the FE wire. A projection that drops
+    /// it leaves the viewer showing a complete-looking graph over a language
+    /// whose edges do not exist.
+    #[test]
+    fn ingest_summary_names_every_unserved_language() {
+        let report = hylla_ingest::IngestReport {
+            files_walked: 2,
+            unserved_languages: vec![hylla_ingest::UnservedLanguage {
+                language: "ruby".to_owned(),
+                files: 2,
+            }],
+            ..Default::default()
+        };
+        let v = serde_json::to_value(ingest_summary(report)).expect("to_value");
+        assert_eq!(v["unserved_languages"][0]["language"], "ruby");
+        assert_eq!(v["unserved_languages"][0]["files"], 2);
     }
 }

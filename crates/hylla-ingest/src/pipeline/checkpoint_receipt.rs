@@ -4,7 +4,6 @@
 //! known before the atomic candidate transaction, while structural/vector
 //! counters come only from the exact reports returned by that transaction.
 
-use camino::Utf8PathBuf;
 use hylla_model::ApplyReport;
 use hylla_storage::{EmbeddingApplyReport, INGEST_RECEIPT_PAYLOAD_VERSION, ReconcileReport};
 use serde::{Deserialize, Serialize};
@@ -12,7 +11,7 @@ use thiserror::Error;
 
 use crate::report::{
     EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError, IngestReport,
-    SkippedFile,
+    SkippedFile, UnservedLanguage,
 };
 use crate::surfaces::lockfile::LockfileDependencyReport;
 
@@ -27,7 +26,12 @@ pub(crate) struct ReceiptSeed {
     pub(crate) skipped: Vec<SkippedFile>,
     pub(crate) blobs_stored: u64,
     pub(crate) reconcile: ReconcileReport,
-    pub(crate) ignored_project_configs: Vec<Utf8PathBuf>,
+    /// Defaulted: a receipt written before this field existed carries an
+    /// interrupted run's only record of its work, and a resume that refused to
+    /// decode it would turn a recoverable crash into a lost one. Empty is what
+    /// the binary that wrote it reported.
+    #[serde(default)]
+    pub(crate) unserved_languages: Vec<UnservedLanguage>,
     pub(crate) lockfile_dependencies: Vec<LockfileDependencyReport>,
     pub(crate) embedding: EmbeddingReceiptSeed,
     #[serde(default)]
@@ -95,7 +99,7 @@ pub(crate) fn assemble_report(
         blobs_stored: seed.blobs_stored,
         windows_closed: applied.windows_closed,
         reconcile: seed.reconcile,
-        ignored_project_configs: seed.ignored_project_configs,
+        unserved_languages: seed.unserved_languages,
         lockfile_dependencies: seed.lockfile_dependencies,
         embedding: seed.embedding.finish(embedding_applied)?,
         embedding_rules: seed.embedding_rules,
@@ -144,4 +148,39 @@ fn decode<T: for<'de> Deserialize<'de>>(
         });
     }
     Ok(envelope.payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A seed written by a binary that knew nothing of `unserved_languages`
+    /// still resumes: the version gate passes it, so a decode that demanded the
+    /// field would fail a crash recovery this field has no bearing on.
+    #[test]
+    fn a_seed_written_before_the_field_existed_still_decodes() {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "version": INGEST_RECEIPT_PAYLOAD_VERSION,
+            "kind": SEED_KIND,
+            "payload": {
+                "files_walked": 3,
+                "files_ingested": 3,
+                "files_skipped": 0,
+                "skipped": [],
+                "blobs_stored": 0,
+                "reconcile": ReconcileReport::default(),
+                "ignored_project_configs": ["pkg/tsconfig.json"],
+                "lockfile_dependencies": [],
+                "embedding": EmbeddingReceiptSeed::vectorless(0),
+            }
+        }))
+        .expect("encode a prior-shape seed");
+
+        let seed = decode_seed(&bytes).expect("a prior-shape seed decodes");
+        assert_eq!(seed.files_ingested, 3);
+        assert!(
+            seed.unserved_languages.is_empty(),
+            "the binary that wrote it reported none: {seed:?}"
+        );
+    }
 }

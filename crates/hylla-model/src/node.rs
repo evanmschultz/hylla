@@ -366,7 +366,7 @@ pub struct NodeCore {
     ///   the locator's range; a reader MUST resolve those bytes (see
     ///   [`EmbeddingEligibility::Eligible`]).
     /// * **`content: None`, no locator**: bookkeeping/stub/root rows
-    ///   ([`SLOT_ANCHOR_KIND`], `code.ImportTarget`, `doc.File`, `doc.Doc`).
+    ///   ([`SLOT_ANCHOR_KIND`], `doc.File`, `doc.Doc`).
     ///
     /// [`Validate`] imposes NO presence rule on `content` — a concept node with
     /// `Some(summary)` and a `doc.Section` with `None` both validate; presence

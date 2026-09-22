@@ -645,7 +645,10 @@ pub const REGISTRY: &[ToolSpec] = &[
         wire_name: "hylla_ingest",
         summary: "Privileged: ingests an artifact into the graph (full tier only). \
                   WARNING: ingestion runs language servers, which EXECUTE code from the \
-                  ingested source. Ingest only trusted code.",
+                  ingested source. Ingest only trusted code. \
+                  Hylla does not check language project-config files such as tsconfig.json: \
+                  a malformed one neither fails this call nor appears in its result, and the \
+                  language server's own complaint about it is not relayed.",
         category: ToolCategory::Ingest,
         mutating: true,
         authority: AuthorityClass::P,

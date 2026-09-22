@@ -673,7 +673,7 @@ mod tests {
     ///
     /// GAP, stated because a guard that hides its bound is worse than none: this
     /// ranges over the file-root inventory ONLY. The minted universe is larger
-    /// and mostly unreachable from here — `code.ImportTarget`, the nine tier-2
+    /// and mostly unreachable from here — the nine tier-2
     /// `code.<Family>` kinds, `doc.Page`/`doc.Chunk`/`doc.Section`,
     /// `registry.SlotAnchor`, `ci.Workflow`, `build.*` and
     /// `external.RetractionNotice` are minted in `hylla-ingest` with no

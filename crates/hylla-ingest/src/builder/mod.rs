@@ -1,7 +1,7 @@
 //! Graph builders: turn parsed source (`crate::parser::ParsedFile`) into
 //! `hylla-model` nodes/edges ready for `Storage::apply`.
 //!
-//! `code` is the orchestrator (containment + import edges, hierarchical
+//! `code` is the orchestrator (containment, hierarchical
 //! IDs); `ids` is the pure containment/ID-composition helper it uses;
 //! `registry` is the store-backed stable-slug lookup that keeps a
 //! declaration's primary ID unchanged across a rename (SPEC §6.9); `doc` is
@@ -20,10 +20,7 @@ pub mod ids;
 pub mod registry;
 
 pub use chunk::{ChunkBuildOutput, ChunkParams, ChunkParamsError, build_page_chunks, chunk_text};
-pub use code::{
-    BuildError, BuildOutput, CodeBuilder, CrossFileOutput, ReferenceOutput, file_node_id,
-    link_imports, link_references,
-};
+pub use code::{BuildError, BuildOutput, CodeBuilder, file_node_id};
 pub use container::{ARTIFACT_KIND, CONTAINER_KIND_PREFIX, LanguageContainers, build_containers};
 pub use doc::{DocBuildError, DocBuildOutput, DocBuilder};
 pub use docload::{DocLoadBuildError, DocLoadBuilder, DocLoadOutput, PageContent};

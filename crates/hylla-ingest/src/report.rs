@@ -1201,6 +1201,16 @@ pub enum EmbeddingRuleProvenance {
     },
 }
 
+/// One walked code language that no language server served, and how many files
+/// of it the walk yielded. Those files carry nodes and NO cross-file edge.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct UnservedLanguage {
+    /// Parser language name, lowercase.
+    pub language: String,
+    /// Files of this language the walk yielded.
+    pub files: u64,
+}
+
 /// The result of one `IngestPipeline::ingest` call.
 ///
 /// Every count describes THIS call only, matching the same "no folded-in
@@ -1237,15 +1247,20 @@ pub struct IngestReport {
     /// BEFORE applying — surfaced here so the recovery is never silent
     /// (SPEC §1.1.22 NO SILENT CAPS), not folded into the write counts.
     pub reconcile: ReconcileReport,
-    /// Repo-relative paths of NESTED `go.mod`/`tsconfig.json` files the walk
-    /// yielded but the XH2 cross-file resolver did NOT consult — it builds ONE
-    /// corpus-global `Project` rooted at the repo root, so a monorepo
-    /// sub-package's config is currently out of scope (per-config Project
-    /// scoping is roadmap). Surfaced here (never silently ignored, SPEC §1.1.22
-    /// NO SILENT CAPS) so a caller sees which sub-package aliases/module roots
-    /// were not applied. Empty on the common single-project repo.
+    /// Languages this ingest walked that lost cross-file edges: no server ran
+    /// for them, and no declaration says they need none. Their nodes are built;
+    /// their CROSS-FILE edges do not exist and were not guessed (DL-348 item 1).
+    ///
+    /// Reported rather than left silent because a missing edge is invisible in
+    /// the graph: a reader who cannot see the gap reads an incomplete dependency
+    /// picture as a complete one, and every summary above it inherits that.
+    ///
+    /// A language whose declaration says it needs no server — json, markdown,
+    /// the `text` fallback — is absent: it had no cross-file reference for a
+    /// server to resolve, so it lost nothing, and naming it would bury the
+    /// language that did.
     #[serde(default)]
-    pub ignored_project_configs: Vec<Utf8PathBuf>,
+    pub unserved_languages: Vec<UnservedLanguage>,
     /// Per-lockfile within-corpus dependency-graph materialization results (S4)
     /// — one entry per discovered `Cargo.lock`/`package-lock.json` whose
     /// `deps.Package`/`depends_on` graph was folded into THIS ingest's atomic
@@ -1408,7 +1423,7 @@ mod tests {
         assert_eq!(r.blobs_stored, 0);
         assert_eq!(r.windows_closed, 0);
         assert!(r.reconcile.is_clean());
-        assert!(r.ignored_project_configs.is_empty());
+        assert!(r.unserved_languages.is_empty());
         assert_eq!(r.embedding, EmbeddingRunReport::default());
     }
 
@@ -1734,7 +1749,10 @@ mod tests {
                     graph_only_kinds: vec!["let_declaration".to_string()],
                 }],
             },
-            ignored_project_configs: vec![Utf8PathBuf::from("sub/go.mod")],
+            unserved_languages: vec![UnservedLanguage {
+                language: "ruby".to_string(),
+                files: 3,
+            }],
             lockfile_dependencies: vec![LockfileDependencyReport {
                 path: Utf8PathBuf::from("Cargo.lock"),
                 ecosystem: "cargo".to_string(),

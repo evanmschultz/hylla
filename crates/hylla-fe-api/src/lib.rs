@@ -42,9 +42,9 @@ pub use dto::{
     ArtifactSummary, CardAnswerOutcome, CardAnswerRequest, DECL_LEVEL_EXCLUDED_KINDS,
     EnrichmentCoverage, FeError, GraphExclusions, GraphNode, GraphView, GraphViewQuery,
     IngestRequest, IngestSummary, KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry,
-    KanbanQuestion, KanbanRun, NodeDetail, SearchRequest, VectorMode, VectorRefusal, WorkflowEvent,
-    WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest, parse_node_id,
-    passes_decl_level_filter,
+    KanbanQuestion, KanbanRun, NodeDetail, SearchRequest, UnservedLanguage, VectorMode,
+    VectorRefusal, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
+    parse_node_id, passes_decl_level_filter,
 };
 /// DL-163: the ONE path by which `app/src-tauri` reaches the shared
 /// content-embedding resolver.

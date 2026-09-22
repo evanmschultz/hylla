@@ -20,7 +20,7 @@
 //! (never completion order), so the emitted `ChangeSet` and [`IngestReport`]
 //! are byte-identical to a serial run regardless of how tasks interleave.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 #[cfg(test)]
@@ -41,11 +41,8 @@ use thiserror::Error;
 use tokio::task::JoinSet;
 
 use crate::Route;
-use crate::builder::code::DeclIndexRole;
 use crate::builder::registry::NodeLookup;
-use crate::builder::{
-    CrossFileOutput, LanguageContainers, build_containers, link_imports, link_references,
-};
+use crate::builder::{LanguageContainers, build_containers};
 use crate::cancel::CancelToken;
 use crate::embedding::{
     ContentEmbeddingRuntime, EmbeddingCapability, EmbeddingLowerError, EmbeddingPlan,
@@ -56,18 +53,19 @@ use crate::embedding::{
 #[cfg(test)]
 use crate::lsp::calls::LSP_CALLS_PROVENANCE;
 use crate::lsp::calls::{self as lsp_calls, CallEdgeError};
-use crate::lsp::detect::{self as lsp_detect, LanguageServerMissing, LanguageServers};
+use crate::lsp::detect::{
+    self as lsp_detect, DetectedServer, LanguageServerMissing, LanguageServers,
+};
 use crate::lsp::implements::{self as lsp_implements, ImplementsEdgeError};
 use crate::lsp::imports::{self as lsp_imports, ImportEdgeError};
 use crate::lsp::pool::{LspSessionPool, SessionKey, SessionLease, warn_close_failures};
 use crate::lsp::session::LanguageServerSessionError;
 use crate::lsp::symbols::first_import_uses;
-use crate::parser::{FileFacts, FileLinkage, FileParser};
+use crate::parser::{FileFacts, FileParser};
 use crate::report::{
     EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError, IngestReport,
-    SkippedFile,
+    SkippedFile, UnservedLanguage,
 };
-use crate::resolve::{Project, ResolveError};
 use crate::runner::{
     self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file,
 };
@@ -454,18 +452,6 @@ where
     /// the graph's `implements` edges cannot be built.
     #[error("build `implements` edges from the language servers: {0}")]
     ImplementsEdges(#[from] ImplementsEdgeError),
-    /// A walked project-config file (`tsconfig.json`) that the XH2 cross-file
-    /// resolver needs did not parse. Fail-loud (never a silent no-alias
-    /// fallback): a silently-skipped alias map would fabricate `External`
-    /// verdicts for every aliased import, so a malformed config aborts the
-    /// ingest rather than degrading resolution invisibly.
-    #[error("parse project config for {repo}: {source}")]
-    ResolveConfig {
-        /// The repo root whose project config failed to parse.
-        repo: Utf8PathBuf,
-        #[source]
-        source: ResolveError,
-    },
     /// The lockfile build-surface walk failed (unreadable lockfile, malformed
     /// dependency surface). Fail-loud: a swallowed lockfile
     /// error would silently drop the within-corpus `deps.Package`/`depends_on`
@@ -1389,45 +1375,19 @@ where
             }
         }
 
-        // XH2 imports + XH3 references — corpus-level cross-file passes. Run
-        // HERE, after every worker's output is folded and BEFORE the single
-        // `apply`, so they read the fully-assembled node set (concurrent
-        // producers, one writer) and their edges land in the SAME atomic batch.
-        // Skipped entirely when no file produced facts (a docs-only ingest).
-        // Nested-project-config report-truth is INDEPENDENT of facts: a
-        // config-only / unsupported-language tree still has unconsulted nested
-        // `go.mod`/`tsconfig.json`. Scan UNCONDITIONALLY (NO SILENT CAPS) —
-        // the cross-file pass below still gates on facts.
-        //
-        // A SERVED language's facts are withheld from it: its cross-file edges
-        // come from the server below, and static resolution is never a second
-        // source for the same language (DL-348 item 1).
-        let served_languages: BTreeSet<String> = detected
-            .iter()
-            .map(|d| d.language.to_ascii_lowercase())
-            .collect();
-        let static_facts: Vec<Option<FileFacts>> = per_file_facts
-            .iter()
-            .map(|facts| {
-                facts
-                    .as_ref()
-                    .filter(|f| {
-                        !served_languages.contains(&f.linkage.lang.name().to_ascii_lowercase())
-                    })
-                    .cloned()
-            })
-            .collect();
-        let ignored_project_configs = scan_ignored_project_configs(&nodes);
-        if static_facts.iter().any(Option::is_some) {
-            let cross =
-                build_cross_file(&artifact, version, &nodes, &static_facts).map_err(|source| {
-                    IngestError::ResolveConfig {
-                        repo: repo.to_owned(),
-                        source,
-                    }
-                })?;
-            nodes.extend(cross.nodes);
-            edges.extend(cross.edges);
+        // Cross-file edges come from a language server and from nowhere else
+        // (DL-348 item 1). A walked code language with no server therefore gets
+        // its nodes and NO cross-file edge — and the gap is NAMED here rather
+        // than left for a reader to mistake for "this file depends on nothing".
+        // INFO, not WARN: the report field is the surface a caller acts on, and
+        // an undeclared server is an ordinary declaration state, not a failure.
+        let unserved_languages = unserved_languages(&walked, &detected, &self.language_servers);
+        if !unserved_languages.is_empty() {
+            tracing::info!(
+                artifact = %artifact,
+                unserved = ?unserved_languages,
+                "no language server for these languages: their files carry no cross-file edges"
+            );
         }
 
         // Build-surface walkers (S4): the main structural walk deliberately
@@ -1838,7 +1798,7 @@ where
             skipped,
             blobs_stored,
             reconcile,
-            ignored_project_configs,
+            unserved_languages,
             lockfile_dependencies,
             embedding: embedding_seed,
         };
@@ -2027,256 +1987,45 @@ fn embedding_logical_run_id(artifact: &ArtifactRef, version: Snapshot) -> String
     )
 }
 
-/// Whether decl span `outer` STRICTLY encloses span `inner` (byte-range
-/// containment, order-independent): `outer` starts at/before and ends at/after
-/// `inner`, and the two are not the identical span. Equal spans (or the same
-/// node compared to itself) are NOT enclosure — only a genuinely nested member
-/// is filtered from the top-level import index.
-fn encloses(outer: (u64, u64), inner: (u64, u64)) -> bool {
-    outer.0 <= inner.0 && inner.1 <= outer.1 && (outer.0 < inner.0 || inner.1 < outer.1)
-}
-
-/// Builds the XH2 cross-file `imports` nodes/edges AND the XH3 decl→decl
-/// `references` edges from the fully-assembled node set + per-file facts (import
-/// linkage §8c + scope/occurrence §8d).
+/// Walked languages that lost cross-file edges to a missing server, with their
+/// walked file counts, sorted by language.
 ///
-/// Indexes every per-file holder node (repo-relative path → id) and, via the per-
-/// kind [`decl_index_role`](crate::builder::code::decl_index_role) POLICY, every
-/// IMPORTABLE tier-1 decl node (`(repo-relative path, name)` → id) straight off
-/// the assembled nodes — the file/decl ids the build fan-out already minted,
-/// never re-derived. Per role: `CandidateAndSpan` decls key the origin index and
-/// contribute an enclosing span; Rust `impl` (`SpanOnly`) contributes only its
-/// span so its methods stay off top level without becoming an origin; Python
-/// `decorated_definition` (`Transparent`) contributes NEITHER so its wrapped
-/// inner def binds; tier-2 substrate + non-decl kinds (`Excluded`) are dropped
-/// so a `use foo` can never bind a same-named substrate site (false-`Extracted`).
+/// A language whose own declaration says it needs no server (`requires_server:
+/// false`) has nothing for a server to resolve across files — json, markdown,
+/// the grammar-free `text` fallback — so it is EXEMPT: it lost nothing, and
+/// reporting it would bury the one language that did. The exemption reads the
+/// declaration, never a list of names here, so a language declared later is
+/// exempt the day its row ships and nobody has to remember this function.
 ///
-/// The resolver [`Project`] is built from those file paths plus the repo-ROOT
-/// `go.mod` / `tsconfig.json` (content read from the assembled file node, no disk
-/// re-read); a malformed `tsconfig.json` is fail-loud [`ResolveError`], never a
-/// silent no-alias fallback. Nested-config report-truth is handled separately by
-/// [`scan_ignored_project_configs`] (runs unconditionally, this fn only when
-/// linkage exists).
-fn build_cross_file(
-    artifact: &ArtifactRef,
-    version: Snapshot,
-    nodes: &[Node],
-    per_file_facts: &[Option<FileFacts>],
-) -> Result<CrossFileOutput, ResolveError> {
-    let mut files: BTreeSet<Utf8PathBuf> = BTreeSet::new();
-    let mut file_ids: HashMap<Utf8PathBuf, NodeId> = HashMap::new();
-    let mut decls: HashMap<(Utf8PathBuf, String), NodeId> = HashMap::new();
-    let mut go_mod: Option<&str> = None;
-    let mut tsconfig: Option<&str> = None;
-
-    // Decl candidates (repo-rel file, name, [start,end) byte span, id) gathered
-    // in a first pass so top-level filtering can consult every same-file range.
-    let mut decl_cands: Vec<(Utf8PathBuf, String, u64, u64, NodeId)> = Vec::new();
-    // Every decl byte span per file, for the enclosure test below.
-    let mut ranges_by_file: HashMap<Utf8PathBuf, Vec<(u64, u64)>> = HashMap::new();
-    // Every `CandidateAndSpan` decl's `(start, end, id)` per file: the XH3
-    // reference pass finds an occurrence's ENCLOSING (FROM) decl here. A SUPERSET
-    // of the top-level `decls` index (nested methods/fns included as valid FROMs)
-    // but NOT of `ranges_by_file` — `SpanOnly` `use`/`impl` blocks are excluded
-    // so an import-path identifier is never a fabricated reference FROM.
-    let mut decl_spans: HashMap<Utf8PathBuf, Vec<(u64, u64, NodeId)>> = HashMap::new();
-
-    for node in nodes {
-        let kind = node.core.kind.as_str();
-        if kind == hylla_model::node::SOURCE_FILE_KIND {
-            let r = Utf8PathBuf::from(node.core.name.as_str());
-            if r.as_str() == "go.mod" {
-                go_mod = node.core.content.as_deref();
-            } else if r.as_str() == "tsconfig.json" {
-                tsconfig = node.core.content.as_deref();
-            }
-            // NESTED configs (monorepo sub-packages) are surfaced by
-            // `scan_ignored_project_configs` (unconditional), not here.
-            files.insert(r.clone());
-            file_ids.insert(r, node.core.id.clone());
-        } else if let Some(loc) = &node.core.locator {
-            // Per-kind index POLICY (see `DeclIndexRole`): the three roles were
-            // conflated by the old boolean filter, each collapse re-opening a
-            // false-`Extracted` gate on a different axis. Classify once, then:
-            //   CandidateAndSpan → import origin AND encloses its members;
-            //   SpanOnly (Rust `impl`, TS `namespace`/`internal_module`, AND every
-            //     unlisted kind by default) → encloses members, NOT an origin (so a
-            //     method/nested export never first-wins over a top-level decl of
-            //     the same name; conservative span, never a fabricated bind);
-            //   Transparent (Python `decorated_definition`, TS `ambient_declaration`)
-            //     → neither, so the wrapped inner def stays top-level and binds (no
-            //     decorator-name false-bind, no swallowed inner-def decl edge);
-            //   Excluded (File/ImportTarget/tier-2) → neither.
-            match crate::builder::code::decl_index_role(kind) {
-                DeclIndexRole::CandidateAndSpan => {
-                    let r = loc.file_path.clone();
-                    ranges_by_file
-                        .entry(r.clone())
-                        .or_default()
-                        .push((loc.start_byte, loc.end_byte));
-                    // XH3 FROM-decl index: ONLY a `CandidateAndSpan` decl
-                    // (fn/method/const/… — a real body that can CONTAIN a use)
-                    // is a valid reference FROM. This deliberately EXCLUDES
-                    // `SpanOnly` blocks — an `impl` (its methods are their own
-                    // `CandidateAndSpan` decls, innermost-win) and, critically,
-                    // the `use`/`import` statement itself: bage's outline emits a
-                    // `use crate::a::b` block AND `extract_scopes` emits the path
-                    // identifier `b` as an `ImportedName` occurrence, so counting
-                    // the use-statement as a FROM would fabricate a self-import
-                    // "reference" from the declaration to its own origin. Nested
-                    // members (a method inside an `impl`) still bind: their own
-                    // `CandidateAndSpan` span is the innermost enclosing decl.
-                    decl_spans.entry(r.clone()).or_default().push((
-                        loc.start_byte,
-                        loc.end_byte,
-                        node.core.id.clone(),
-                    ));
-                    decl_cands.push((
-                        r,
-                        node.core.name.as_str().to_string(),
-                        loc.start_byte,
-                        loc.end_byte,
-                        node.core.id.clone(),
-                    ));
-                }
-                DeclIndexRole::SpanOnly => {
-                    let r = loc.file_path.clone();
-                    ranges_by_file
-                        .entry(r)
-                        .or_default()
-                        .push((loc.start_byte, loc.end_byte));
-                }
-                DeclIndexRole::Transparent | DeclIndexRole::Excluded => {}
-            }
-        }
-    }
-
-    // Only TOP-LEVEL decls key the (path, name) import index: a decl whose byte
-    // range is strictly enclosed by another decl in the same file is a NESTED
-    // member (a method inside an `impl`/`class`, a fn inside a fn). An import
-    // binds the file-level item, so a nested same-named decl appearing earlier in
-    // source must never win the entry — restricting to top-level removes that
-    // shadow. Order-preserving first-wins among top-level decls keeps the id
-    // stable when a top-level name legitimately repeats (a struct + its `impl`).
-    //
-    // AMBIGUOUS keys (2+ DISTINCT top-level decls of the same name — valid Rust
-    // `pub trait X` + `pub const X`, distinct namespaces, one node `X` + one
-    // `X-2`) are recorded: first-wins hides the second candidate, so a
-    // cross-file import/reference binding this key would mint a WRONG-TARGET
-    // edge. Both passes suppress the decl-level edge for an ambiguous key
-    // (never-guess), keeping only the file→file edge.
-    let mut ambiguous_decls: HashSet<(Utf8PathBuf, String)> = HashSet::new();
-    for (r, name, start, end, id) in decl_cands {
-        let enclosed = ranges_by_file
-            .get(&r)
-            .is_some_and(|spans| spans.iter().any(|&(s, e)| encloses((s, e), (start, end))));
-        if enclosed {
+/// An UNDECLARED language is reported: nobody has said whether it has
+/// cross-file edges to lose, and an unanswered question is the caller's to see.
+/// A language declared as REQUIRING a server never reaches here with none —
+/// `detect` refuses that ingest — so what remains is a declaration that made
+/// the server optional.
+fn unserved_languages(
+    walked: &[walker::WalkedFile],
+    detected: &[DetectedServer],
+    servers: &LanguageServers,
+) -> Vec<UnservedLanguage> {
+    let served: BTreeSet<String> = detected
+        .iter()
+        .map(|d| d.language.to_ascii_lowercase())
+        .collect();
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    for file in walked {
+        let Route::Bage(lang) = file.route else {
+            continue;
+        };
+        let name = lang.name().to_ascii_lowercase();
+        if served.contains(&name) || servers.declares_no_server(&name) {
             continue;
         }
-        if decls.contains_key(&(r.clone(), name.clone())) {
-            ambiguous_decls.insert((r, name));
-        } else {
-            decls.insert((r, name), id);
-        }
+        *counts.entry(name).or_default() += 1;
     }
-
-    let mut project = Project::new(files);
-    if let Some(text) = go_mod {
-        project = project.with_go_mod(text);
-    }
-    if let Some(text) = tsconfig {
-        project = project.with_tsconfig(text)?;
-    }
-
-    let mut linkages: Vec<FileLinkage> = Vec::new();
-    let mut scopes_by_file: HashMap<Utf8PathBuf, bage::inspect::ScopeTree> = HashMap::new();
-    for facts in per_file_facts.iter().flatten() {
-        let r = facts.linkage.file_path.clone();
-        if let Some(scopes) = &facts.scopes {
-            scopes_by_file.insert(r.clone(), scopes.clone());
-        }
-        linkages.push(FileLinkage {
-            file_path: r,
-            lang: facts.linkage.lang,
-            imports: facts.linkage.imports.clone(),
-            exports: facts.linkage.exports.clone(),
-        });
-    }
-
-    // XH2 imports first (owns the synthetic `ImportTarget` nodes), then XH3
-    // references (edges only) merged into the SAME output → one atomic batch.
-    let mut out = link_imports(
-        artifact,
-        version,
-        &project,
-        &linkages,
-        &file_ids,
-        &decls,
-        &ambiguous_decls,
-    );
-    let refs = link_references(
-        artifact,
-        version,
-        &project,
-        &linkages,
-        &scopes_by_file,
-        &decls,
-        &decl_spans,
-        &ambiguous_decls,
-    );
-    out.edges.extend(refs.edges);
-    Ok(out)
-}
-
-/// Scans the assembled node set for project-config files walked but NOT consulted
-/// by the one corpus-global resolver [`Project`] (rooted at the repo root).
-/// Returns the SORTED repo-relative paths for the report (NO SILENT CAPS).
-/// Runs UNCONDITIONALLY, independent of import linkage: a config-only /
-/// unsupported-language tree still has unconsulted configs the operator must see —
-/// gating this on linkage (the fix2 regression) left the report-truth field
-/// silently empty.
-///
-/// Two unconsulted classes:
-///   * NESTED `go.mod`/`tsconfig.json` (monorepo sub-packages) — the ROOT
-///     `go.mod`/`tsconfig.json` IS consulted, a nested same-basename one is not.
-///   * `jsconfig.json` and `tsconfig.*.json` VARIANTS (`tsconfig.base.json`,
-///     `tsconfig.app.json`, …) at ANY location — the resolver reads only the bare
-///     root `tsconfig.json` and does NOT follow `extends`, so an alias defined in
-///     a base/variant config is silently lost. Counted+reported here; per-config
-///     Project scoping and `extends`-chain consultation are roadmap (a routed
-///     known-gap). Until then the field is truthful, never silent.
-fn scan_ignored_project_configs(nodes: &[Node]) -> Vec<Utf8PathBuf> {
-    let mut ignored: Vec<Utf8PathBuf> = Vec::new();
-    for node in nodes {
-        if node.core.kind.as_str() != hylla_model::node::SOURCE_FILE_KIND {
-            continue;
-        }
-        let r = Utf8PathBuf::from(node.core.name.as_str());
-        // Root `go.mod`/`tsconfig.json` IS consulted — exclude only those two.
-        if r.as_str() == "go.mod" || r.as_str() == "tsconfig.json" {
-            continue;
-        }
-        if is_unconsulted_project_config(&r) {
-            ignored.push(r);
-        }
-    }
-    ignored.sort();
-    ignored
-}
-
-/// Whether repo-relative path `r`'s basename is an unconsulted project config:
-/// a nested `go.mod`/`tsconfig.json`, a `jsconfig.json`, or a `tsconfig.*.json`
-/// variant (`tsconfig.base.json`/`tsconfig.app.json` — NOT the bare
-/// `tsconfig.json`, which the caller already excluded at the root). The bare
-/// `tsconfig.json` still returns true here for a NESTED path (caller filtered the
-/// root case), so nested-vs-variant both surface.
-fn is_unconsulted_project_config(r: &Utf8Path) -> bool {
-    match r.file_name() {
-        Some("go.mod" | "tsconfig.json" | "jsconfig.json") => true,
-        // `tsconfig.<x>.json` variants — `extends`-chain bases never consulted.
-        Some(name) => name.starts_with("tsconfig.") && name.ends_with(".json"),
-        None => false,
-    }
+    counts
+        .into_iter()
+        .map(|(language, files)| UnservedLanguage { language, files })
+        .collect()
 }
 
 impl<LE> IngestError<LE>
@@ -3169,119 +2918,133 @@ mod tests {
         );
     }
 
-    /// P2: a NESTED `go.mod` (monorepo sub-package) is walked but the corpus-
-    /// global XH2 resolver does NOT consult it. The report SURFACES it (NO
-    /// SILENT CAPS) — the root `go.mod` is consulted, the nested one
-    /// is reported ignored, never silently dropped. Locks the exact report line.
+    /// A code language with no language server gets its nodes, gets NO
+    /// cross-file edge, and the report NAMES the language and its file count —
+    /// while `go.mod`, which the router routes to the grammar-free `text`
+    /// fallback, stays out of the report on its own shipped declaration.
+    ///
+    /// The fixture carries a real in-corpus Go import, which the deleted static
+    /// resolver bound to a file edge. Both halves matter: the edge count alone
+    /// would pass on an ingest that built nothing, and the report line alone
+    /// would pass beside a resolver still running.
     #[tokio::test]
-    async fn nested_project_config_is_surfaced_in_the_report_never_silently_ignored() {
+    async fn unserved_language_gets_no_cross_file_edge_and_the_report_names_it() {
         let dir = TempDir::new().expect("tempdir");
         let p = dir.path();
         std::fs::write(p.join("go.mod"), "module example.com/root\n\ngo 1.22\n")
             .expect("root go.mod");
-        std::fs::write(p.join("main.go"), "package main\n\nfunc main() {}\n").expect("main.go");
+        std::fs::write(
+            p.join("main.go"),
+            "package main\n\nimport \"example.com/root/sub\"\n\nfunc main() { sub.Lib() }\n",
+        )
+        .expect("main.go");
         std::fs::create_dir_all(p.join("sub")).expect("mkdir sub");
-        std::fs::write(p.join("sub/go.mod"), "module example.com/sub\n\ngo 1.22\n")
-            .expect("nested go.mod");
         std::fs::write(p.join("sub/lib.go"), "package sub\n\nfunc Lib() {}\n").expect("lib.go");
         let root = utf8_root(&dir);
 
+        let artifact = ArtifactRef::new("github.com/me/unserved", "main").unwrap();
         let storage = embedding_store().await;
+        let observer = storage.clone();
         let (blobs, _bd) = blob_store();
-        let pl = embedding_pipeline(storage, blobs);
+        // The shipped declarations with go's row REMOVED — a state the seed
+        // supports, since re-seeding never rewrites a row a user deleted. Go is
+        // then undeclared: nobody has said whether its missing cross-file edges
+        // matter, so the report says them. `text` keeps its shipped row and
+        // stays out, which is the whole point of reading the declaration.
+        let mut requirements =
+            hylla_settings::shipped_language_requirements().expect("shipped seed parses");
+        requirements.remove("go");
+        let pl = embedding_pipeline(storage, blobs).with_language_servers(
+            LanguageServers::default().with_language_requirements(requirements),
+        );
         let report = pl
-            .ingest(
-                &root,
-                ArtifactRef::new("github.com/me/nested", "main").unwrap(),
-                Snapshot::committed(1).unwrap(),
-            )
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
-            .expect("ingest nested-config repo");
+            .expect("ingest a tree whose language has no server");
 
         assert_eq!(
-            report.ignored_project_configs,
-            vec![Utf8PathBuf::from("sub/go.mod")],
-            "nested sub/go.mod must be surfaced ignored (root consulted): {report:?}"
+            report.unserved_languages,
+            vec![UnservedLanguage {
+                language: "go".to_string(),
+                files: 2,
+            }],
+            "the unserved language and its file count must be named: {report:?}"
+        );
+
+        // The ingest really built the files whose edges are being asserted absent.
+        assert_eq!(
+            report.files_ingested, 3,
+            "go.mod + both .go files: {report:?}"
+        );
+
+        let mut cross: Vec<String> = Vec::new();
+        let mut rows = observer.edges(hylla_model::EdgeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        });
+        while let Some(edge) = rows.next().await {
+            let edge = edge.expect("edge row");
+            if let Some(kind) = edge.relation_kind.as_deref()
+                && matches!(kind, "imports" | "references" | "calls" | "implements")
+            {
+                cross.push(format!(
+                    "{kind}: {} -> {}",
+                    edge.from.as_str(),
+                    edge.to.as_str()
+                ));
+            }
+        }
+        assert!(
+            cross.is_empty(),
+            "an unserved language may carry no cross-file edge: {cross:?}"
         );
     }
 
-    /// Q3 regression: a config-ONLY tree yields NO import linkage, so the old
-    /// `build_cross_file` gate skipped the nested-config scan entirely and the
-    /// report field lied (empty). The scan now runs UNCONDITIONALLY: a nested
-    /// `tsconfig.json` with zero linkage consumers is still surfaced.
-    #[tokio::test]
-    async fn nested_config_surfaced_even_when_no_file_produces_linkage() {
-        let dir = TempDir::new().expect("tempdir");
-        let p = dir.path();
-        std::fs::write(p.join("tsconfig.json"), "{\n  \"compilerOptions\": {}\n}\n")
-            .expect("root tsconfig");
-        std::fs::create_dir_all(p.join("pkg")).expect("mkdir pkg");
-        std::fs::write(
-            p.join("pkg/tsconfig.json"),
-            "{\n  \"compilerOptions\": {}\n}\n",
-        )
-        .expect("nested tsconfig");
-        std::fs::write(p.join("README.md"), "# config only\n").expect("readme");
-        let root = utf8_root(&dir);
+    /// Every shipped language declaring `requires_server: false` is exempt from
+    /// the absence report, and every other language is named — read off the
+    /// shipped declaration and `Lang::ALL`, never a list written here, so a
+    /// grammar added tomorrow with a serverless declaration is exempt without
+    /// anyone editing `unserved_languages`.
+    ///
+    /// The second half is the positive control: an exemption that swallowed
+    /// everything would pass the first half alone.
+    #[test]
+    fn the_absence_report_exempts_exactly_the_languages_declared_to_need_no_server() {
+        let requirements =
+            hylla_settings::shipped_language_requirements().expect("shipped seed parses");
+        let servers = LanguageServers::default().with_language_requirements(requirements.clone());
+        let walked: Vec<walker::WalkedFile> = bage::parser::Lang::ALL
+            .into_iter()
+            .map(|lang| walker::WalkedFile {
+                path: Utf8PathBuf::from(format!("f.{}", lang.name())),
+                route: Route::Bage(lang),
+            })
+            .collect();
 
-        let storage = embedding_store().await;
-        let (blobs, _bd) = blob_store();
-        let pl = embedding_pipeline(storage, blobs);
-        let report = pl
-            .ingest(
-                &root,
-                ArtifactRef::new("github.com/me/config-only", "main").unwrap(),
-                Snapshot::committed(1).unwrap(),
-            )
-            .await
-            .expect("ingest config-only repo");
+        let reported: Vec<String> = unserved_languages(&walked, &[], &servers)
+            .into_iter()
+            .map(|u| u.language)
+            .collect();
+        let (exempt, named): (Vec<&str>, Vec<&str>) = bage::parser::Lang::ALL
+            .into_iter()
+            .map(bage::parser::Lang::name)
+            .partition(|name| requirements.get(*name) == Some(&false));
 
-        assert_eq!(
-            report.ignored_project_configs,
-            vec![Utf8PathBuf::from("pkg/tsconfig.json")],
-            "nested pkg/tsconfig.json must surface even with zero linkage: {report:?}"
-        );
-    }
-
-    /// R3 NIT: the resolver reads only the bare root `tsconfig.json` and does not
-    /// follow `extends`, so `jsconfig.json` and `tsconfig.*.json` VARIANTS
-    /// (`tsconfig.base.json`) carry aliases that are silently lost. They are now
-    /// counted+reported (never silent) at ANY location — the bare root
-    /// `tsconfig.json` alone stays excluded (it IS consulted).
-    #[tokio::test]
-    async fn jsconfig_and_tsconfig_variants_are_surfaced() {
-        let dir = TempDir::new().expect("tempdir");
-        let p = dir.path();
-        let cfg = "{\n  \"compilerOptions\": {}\n}\n";
-        std::fs::write(p.join("tsconfig.json"), cfg).expect("root tsconfig (consulted)");
-        std::fs::write(p.join("tsconfig.base.json"), cfg).expect("root variant");
-        std::fs::write(p.join("jsconfig.json"), cfg).expect("root jsconfig");
-        std::fs::create_dir_all(p.join("web")).expect("mkdir web");
-        std::fs::write(p.join("web/tsconfig.app.json"), cfg).expect("nested variant");
-        std::fs::write(p.join("README.md"), "# variants\n").expect("readme");
-        let root = utf8_root(&dir);
-
-        let storage = embedding_store().await;
-        let (blobs, _bd) = blob_store();
-        let pl = embedding_pipeline(storage, blobs);
-        let report = pl
-            .ingest(
-                &root,
-                ArtifactRef::new("github.com/me/ts-variants", "main").unwrap(),
-                Snapshot::committed(1).unwrap(),
-            )
-            .await
-            .expect("ingest variant-config repo");
-
-        assert_eq!(
-            report.ignored_project_configs,
-            vec![
-                Utf8PathBuf::from("jsconfig.json"),
-                Utf8PathBuf::from("tsconfig.base.json"),
-                Utf8PathBuf::from("web/tsconfig.app.json"),
-            ],
-            "jsconfig.json + tsconfig.*.json variants surface; bare root tsconfig.json does not: {report:?}"
-        );
+        assert!(!exempt.is_empty() && !named.is_empty(), "{requirements:?}");
+        for language in exempt {
+            assert!(
+                !reported.contains(&language.to_string()),
+                "`{language}` declares it needs no server, so it lost no cross-file edge: \
+                 {reported:?}"
+            );
+        }
+        for language in named {
+            assert!(
+                reported.contains(&language.to_string()),
+                "`{language}` is not declared serverless, so its missing edges must be named: \
+                 {reported:?}"
+            );
+        }
     }
 
     async fn node_rows(

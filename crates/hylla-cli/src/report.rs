@@ -130,16 +130,19 @@ impl Report {
                 if let Some(err) = &r.doi_bind_error {
                     line.push_str(&format!("; WARNING: --doi bind failed: {err}"));
                 }
-                // Surface NESTED project configs the one corpus-global resolver did
-                // NOT consult (monorepo sub-package `go.mod`/`tsconfig.json`). The
-                // --json field always carries them; the human line must too on a
-                // monorepo (SPEC §1.1.22 NO SILENT CAPS) — else the operator never
-                // sees the unconsulted configs. Quiet when none.
-                if !r.ingest.ignored_project_configs.is_empty() {
+                // A missing cross-file edge is invisible in the graph, so the
+                // operator is told here which languages carry none. Quiet when
+                // every walked code language had a server.
+                if !r.ingest.unserved_languages.is_empty() {
+                    let missing: Vec<String> = r
+                        .ingest
+                        .unserved_languages
+                        .iter()
+                        .map(|u| format!("{} ({} file(s))", u.language, u.files))
+                        .collect();
                     line.push_str(&format!(
-                        "; {} nested project config(s) not consulted: {:?}",
-                        r.ingest.ignored_project_configs.len(),
-                        r.ingest.ignored_project_configs
+                        "; no language server, so NO cross-file edges for: {}",
+                        missing.join(", ")
                     ));
                 }
                 line
@@ -882,29 +885,31 @@ mod tests {
         );
     }
 
-    /// Q4: a monorepo with unconsulted nested project configs surfaces them on
-    /// the human line (NO SILENT CAPS) — mirrors the reconcile/doi pattern.
+    /// An unserved language reaches the human line naming the language and its
+    /// file count — the absence of cross-file edges is otherwise invisible.
     #[test]
-    fn ingest_human_line_surfaces_unconsulted_nested_configs() {
+    fn ingest_human_line_surfaces_unserved_languages() {
         let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
             ingest: hylla_ingest::IngestReport {
                 files_ingested: 2,
-                ignored_project_configs: vec![camino::Utf8PathBuf::from("pkg/tsconfig.json")],
+                unserved_languages: vec![hylla_ingest::UnservedLanguage {
+                    language: "ruby".to_string(),
+                    files: 2,
+                }],
                 ..Default::default()
             },
             doi_bind_error: None,
         });
         let line = report.human();
         assert!(
-            line.contains("1 nested project config(s) not consulted")
-                && line.contains("pkg/tsconfig.json"),
-            "nested configs surfaced on human line: {line}"
+            line.contains("NO cross-file edges for") && line.contains("ruby (2 file(s))"),
+            "unserved language surfaced on human line: {line}"
         );
     }
 
-    /// Q4 negative: no nested configs → the clause is absent (quiet common case).
+    /// Every language served → the clause is absent (quiet common case).
     #[test]
-    fn ingest_human_line_omits_nested_config_clause_when_none() {
+    fn ingest_human_line_omits_unserved_clause_when_none() {
         let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
             ingest: hylla_ingest::IngestReport {
                 files_ingested: 1,
@@ -913,7 +918,7 @@ mod tests {
             doi_bind_error: None,
         });
         assert!(
-            !report.human().contains("nested project config"),
+            !report.human().contains("cross-file edges for"),
             "no clause when empty: {}",
             report.human()
         );

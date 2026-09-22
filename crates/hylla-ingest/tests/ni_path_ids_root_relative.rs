@@ -391,9 +391,8 @@ const EDGES: &[&str] = &[
     "github.com/me/rootrel@main/src/lib.rs-[contains:-]->github.com/me/rootrel@main/src/lib.rs/b",
     "github.com/me/rootrel@main/src/lib.rs-[contains:-]->github.com/me/rootrel@main/src/lib.rs/crate::util::helper",
     "github.com/me/rootrel@main/src/lib.rs-[contains:-]->github.com/me/rootrel@main/src/lib.rs/util",
-    "github.com/me/rootrel@main/src/lib.rs-[depends_on:imports]->github.com/me/rootrel@main/src/util.rs",
-    "github.com/me/rootrel@main/src/lib.rs-[depends_on:imports]->github.com/me/rootrel@main/src/util.rs/helper",
-    "github.com/me/rootrel@main/src/lib.rs/a-[depends_on:references]->github.com/me/rootrel@main/src/util.rs/helper",
+    // `lib.rs` imports `util.rs`, and no cross-file edge appears: this run has
+    // no language server, and nothing resolves an import from source text.
     "github.com/me/rootrel@main/src/util.rs-[contains:-]->github.com/me/rootrel@main/src/util.rs/#interstitial:0",
     "github.com/me/rootrel@main/src/util.rs-[contains:-]->github.com/me/rootrel@main/src/util.rs/helper",
 ];
