@@ -55,5 +55,22 @@
 	<string>Hylla uses the camera to scan the pairing code your desktop shows.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Hylla uses Face ID to unlock the key that connects this phone to your desktop.</string>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<true/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>UIWindowSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneConfigurationName</key>
+					<string>TaoScene</string>
+					<key>UISceneDelegateClassName</key>
+					<string>TaoSceneDelegate</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
 </dict>
 </plist>

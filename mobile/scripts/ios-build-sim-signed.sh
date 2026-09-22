@@ -11,8 +11,35 @@
 #
 # The team id is read from the environment only. tauri writes it into the
 # tracked project.pbxproj and ExportOptions.plist while it builds, so the
-# tracked gen/apple files are restored to their pre-build bytes on exit and the
-# script fails if any tracked file in the repo still holds the id.
+# gen/apple files are restored from git HEAD on exit and the script fails if the
+# id is left anywhere a commit could pick it up. That scope is the working tree
+# AND the index, tracked and untracked alike: an ignored file cannot reach
+# history, an untracked one is a `git add` away from it, and a staged one is
+# already inside what the next commit writes.
+#
+# HEAD, never a snapshot of the working tree: an interrupted build leaves the id
+# on disk, so a snapshot taken at the start of the run carries it, restoring
+# that snapshot hands the guard the very bytes it exists to reject, and the
+# guard can then never pass. gen/apple is generated, so its committed bytes are
+# the only definition of clean — edit project.yml or Info.ios.plist instead, and
+# regenerate.
+#
+# Restoring from HEAD can only be discarding THIS build's writes if nothing
+# under gen/apple differed from HEAD before it started, so a dirty gen/apple is
+# refused up front rather than overwritten: a leaked team id is recoverable from
+# the environment, an overwritten uncommitted edit is not. The restore names
+# every file it rewrites, because a guard that acts in silence is one nobody can
+# audit after the fact.
+#
+# The refusal offers a remedy per FILE, never one over the subtree, which would
+# destroy the uncommitted work it just protected. Each remedy is chosen by
+# asking git where that path's content actually lives, because the command that
+# discards a file safely is the one command that does not also lose a file whose
+# only copy is right there.
+#
+# Every guard below refuses when it cannot decide. git reports an unreadable
+# object to stderr while still exiting 1, so `if git grep -q ...` reads a broken
+# repository as a clean one and lets the build start.
 set -euo pipefail
 
 if [[ -z "${APPLE_DEVELOPMENT_TEAM:-}" ]]; then
@@ -28,22 +55,151 @@ shift
 
 cd "$(dirname "$0")/.."
 repo=$(git rev-parse --show-toplevel)
-build=src-tauri/gen/apple/build
+gen=src-tauri/gen/apple
+build="$gen/build"
 app="$build/arm64-sim/$product.app"
 
-snapshot=$(mktemp -t ios-gen-apple)
+# Porcelain records for everything under gen a commit could pick up, filled into
+# GEN_LINES (one display line per path, repo-root-relative) and GEN_PATHS (the
+# paths themselves). Empty means clean.
+#
+# NUL-separated, because the default format is not a grammar a remedy can be
+# built from: it quotes a path per core.quotePath and writes a rename as
+# `old -> new`, so a remedy assembled from those bytes is a command other than
+# the one it prints. Under -z a path is its own bytes, a rename's origin is its
+# own record, and git's exit status rides back as the final record so a failed
+# read cannot read as a clean tree.
+GEN_LINES=()
+GEN_PATHS=()
+read_gen_state() {
+  local records=() rec last rc
+  while IFS= read -r -d '' rec; do
+    records+=("$rec")
+  done < <(rc=0; git status --porcelain -z --untracked-files=all -- "$gen" || rc=$?; printf '%s\0' "$rc")
+
+  last=${records[$((${#records[@]} - 1))]}
+  unset "records[$((${#records[@]} - 1))]"
+  rc=$last
+  if [[ ! $rc =~ ^[0-9]+$ ]] || ((rc != 0)); then
+    echo "ios-build-sim-signed: cannot read the state of $gen (git status exit $rc)" >&2
+    exit 2
+  fi
+
+  GEN_LINES=()
+  GEN_PATHS=()
+  local i=0 xy path origin
+  while ((i < ${#records[@]})); do
+    rec=${records[i]}
+    xy=${rec:0:2}
+    path=${rec:3}
+    i=$((i + 1))
+    if [[ $xy == *[RC]* ]]; then
+      origin=${records[i]}
+      i=$((i + 1))
+      GEN_LINES+=("$xy $path (from $origin)")
+      GEN_PATHS+=("$path" "$origin")
+    else
+      GEN_LINES+=("$xy $path")
+      GEN_PATHS+=("$path")
+    fi
+  done
+}
+
+# 0 = the id is there, 1 = it is not, and no third answer reaches a caller.
+team_id_found() { # team_id_found [git grep scope args...]
+  local errs rc=0
+  errs=$(git -C "$repo" grep -q -F -e "$APPLE_DEVELOPMENT_TEAM" "$@" -- . 2>&1 >/dev/null) || rc=$?
+  if ((rc > 1)) || [[ -n $errs ]]; then
+    echo "ios-build-sim-signed: the team-id guard could not read the repo (git grep exit $rc)" >&2
+    [[ -n $errs ]] && echo "$errs" >&2
+    exit 2
+  fi
+  return "$rc"
+}
+
+# Where this path's content lives, asked of git rather than read off a status
+# code: 0 = HEAD carries it, 1 = only the index does, 2 = only the working tree,
+# 3 = git could not say. A wrong answer here is a printed command that deletes
+# the only copy of someone's work, so the undecidable case gets no command at
+# all.
+path_home() { # path_home <path>
+  local out
+  out=$(git -C "$repo" ls-tree --name-only HEAD -- "$1") || return 3
+  if [[ -n $out ]]; then
+    return 0
+  fi
+  out=$(git -C "$repo" ls-files -- "$1") || return 3
+  if [[ -n $out ]]; then
+    return 1
+  fi
+  return 2
+}
+
+# One line per path: what discards exactly that file and nothing else.
+print_remedies() {
+  local path rc
+  for path in "$@"; do
+    rc=0
+    path_home "$path" || rc=$?
+    case $rc in
+      0) printf '  git restore --source=HEAD --staged --worktree -- %q\n' "$path" >&2 ;;
+      1) printf '  git rm -f -- %q  # HEAD has no copy of this, so discarding it loses it\n' "$path" >&2 ;;
+      2) printf '  rm -- %q  # untracked, so this is its only copy\n' "$path" >&2 ;;
+      *) printf '  %q: no remedy offered, because git could not say where this path lives\n' "$path" >&2 ;;
+    esac
+  done
+}
+
+read_gen_state
+if ((${#GEN_LINES[@]} > 0)); then
+  echo "ios-build-sim-signed: not starting. The build would overwrite these, and $gen is generated, so nothing here can tell your work from an interrupted build's leftovers:" >&2
+  printf '%s\n' "${GEN_LINES[@]}" >&2
+  echo "ios-build-sim-signed: commit what you want to keep. To discard one file from $repo:" >&2
+  print_remedies "${GEN_PATHS[@]}"
+  exit 2
+fi
+
+# Fail before the build rather than after it: a committed id is one restoring
+# from HEAD can never clear, so the guard below would be unsatisfiable.
+if team_id_found HEAD; then
+  echo "ios-build-sim-signed: APPLE_DEVELOPMENT_TEAM is committed at HEAD:" >&2
+  git -C "$repo" grep -l -F -e "$APPLE_DEVELOPMENT_TEAM" HEAD -- . >&2
+  exit 2
+fi
+
 restore() {
-  local status=$?
-  tar -xf "$snapshot"
-  rm -f -- "$snapshot"
-  if git -C "$repo" grep -q -F -e "$APPLE_DEVELOPMENT_TEAM" -- .; then
-    echo "ios-build-sim-signed: APPLE_DEVELOPMENT_TEAM is still in tracked files:" >&2
-    git -C "$repo" grep -l -F -e "$APPLE_DEVELOPMENT_TEAM" -- . >&2
+  local status=$? leaked=0
+  read_gen_state
+  if ((${#GEN_LINES[@]} > 0)); then
+    echo "ios-build-sim-signed: restoring what the build wrote under $gen:" >&2
+    printf '%s\n' "${GEN_LINES[@]}" >&2
+    if ! git restore --source=HEAD --staged --worktree -- "$gen"; then
+      echo "ios-build-sim-signed: that restore failed; the team-id guard below still runs" >&2
+    fi
+    read_gen_state
+    if ((${#GEN_LINES[@]} > 0)); then
+      echo "ios-build-sim-signed: $gen still differs from HEAD after the restore:" >&2
+      printf '%s\n' "${GEN_LINES[@]}" >&2
+    fi
+  else
+    echo "ios-build-sim-signed: $gen matches HEAD; nothing to restore" >&2
+  fi
+
+  if team_id_found --untracked; then
+    echo "ios-build-sim-signed: APPLE_DEVELOPMENT_TEAM is still in the working tree, where a commit could pick it up:" >&2
+    git -C "$repo" grep --untracked -l -F -e "$APPLE_DEVELOPMENT_TEAM" -- . >&2
+    leaked=1
+  fi
+  if team_id_found --cached; then
+    echo "ios-build-sim-signed: APPLE_DEVELOPMENT_TEAM is staged in the index, which is what the next commit writes:" >&2
+    git -C "$repo" grep --cached -l -F -e "$APPLE_DEVELOPMENT_TEAM" -- . >&2
+    leaked=1
+  fi
+  if ((leaked != 0)); then
     exit 1
   fi
   exit "$status"
 }
-git ls-files -z src-tauri/gen/apple | tar --null -T - -cf "$snapshot"
 trap restore EXIT
 
 echo "ios-build-sim-signed: clearing previous '$product' simulator output"
