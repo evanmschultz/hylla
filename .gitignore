@@ -75,10 +75,12 @@ Thumbs.db
 *.webp
 *.gif
 *.avif
-!docs/**
-!app/docs/**
+*.bmp
+*.tiff
+!**/docs/**
 !app/public/**
-!app/src/assets/**
+!app/assets/**
+!mobile/assets/**
 !app/src-tauri/**
 !mobile/src-tauri/**
 !app/terax-icon.png
