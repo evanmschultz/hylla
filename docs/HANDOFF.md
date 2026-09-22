@@ -32,9 +32,10 @@ on the desktop). Model policy: HYLLA §5 only.
   Target tracker = Hylla's own kanban over MCP (DL-348 item 18) — built, not yet driving the process.
   **NEAR-TERM MVP GOAL: orchestration runs THROUGH Hylla.** Orchestrators log and communicate over
   Hylla's kanban via Hylla MCP, isolated by lagom and git branches. Prove it first between one
-  orchestrator and the developer once kanban works right, then extend. Until then work runs as today:
-  one orchestrating session, Claude Code workflows, one lane per workflow. **No temporary tooling is
-  to be built to imitate this** — the developer scrapped a separate multi-session setup on that ground.
+  orchestrator and the developer once kanban works right, then extend. Until then work runs as one
+  orchestrating session running Claude Code workflows, one lane per workflow; agents inside a workflow
+  share its checkout and its test target, and are sequenced so they never edit the same files at once.
+  **No temporary tooling is built to imitate Hylla's orchestration** — Hylla is the tool.
 - **Landing a finished lane = `.claude/tools/land.py`** (`66e1b0c0`, `fd2f457f`). One sequence:
   commit → `merge --no-ff` → delete worktree AND branch. It REFUSES rather than guesses — nothing to
   commit, a rustfmt-dirty lane, main holding uncommitted changes to a path the lane also touches (the
