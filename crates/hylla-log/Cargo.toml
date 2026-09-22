@@ -17,7 +17,7 @@ tracing-subscriber = { workspace = true }
 [dev-dependencies]
 # The host log seam must never claim the `log` crate's global logger on the
 # Tauri host, where tauri-plugin-log owns it; the proof installs a logger first.
-log = "0.4"
+log = "=0.4.33"
 
 [lints]
 workspace = true

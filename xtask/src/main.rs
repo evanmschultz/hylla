@@ -9,7 +9,7 @@
 //! never a silent false PASS — per the project rule that a skipped tier must be visible.
 //!
 //! Subcommands:
-//!   ci         env-guard → test-doubles-guard → doc-counts → doc-foundation → fmt --check
+//!   ci         env-guard → test-doubles-guard → exact-pins → doc-counts → doc-foundation → fmt --check
 //!              → clippy -D warnings
 //!              → test+coverage (floor 70%) → doctests → size
 //!   fmt        cargo fmt --all
@@ -21,6 +21,8 @@
 //!   env-guard  deny std::env::var/vars reads outside hylla-config (INV-010)
 //!   test-doubles-guard
 //!              deny any non-[dev-dependencies] edge enabling the `test-doubles` feature
+//!   exact-pins deny a dependency requirement that admits more than one version, in the
+//!              Cargo tree AND the package.json tree
 //!   doc-counts HYLLA.md §10's crate table must match the real workspace (DL-203)
 //!   doc-foundation
 //!              HYLLA/SPEC/plan state DL-348's ingest model and its credit, minus superseded text
@@ -51,6 +53,7 @@ mod doc_counts;
 mod doc_foundation;
 mod doctor;
 mod env_guard;
+mod exact_pins;
 mod foundation;
 mod hooks;
 mod owned_pins;
@@ -83,6 +86,7 @@ fn main() -> Result<()> {
         Some("size") => size::size(&workspace_root()),
         Some("env-guard") => env_guard::check(&workspace_root()),
         Some("test-doubles-guard") => test_doubles_guard::check(&workspace_root()),
+        Some("exact-pins") => exact_pins::check(&workspace_root()),
         Some("doc-counts") => doc_counts::check(&workspace_root()),
         Some("doc-foundation") => doc_foundation::check(&workspace_root()),
         Some("owned-pins") => owned_pins::check(&workspace_root()),
@@ -116,7 +120,7 @@ fn main() -> Result<()> {
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
-                 <ci|fmt|lint|test|coverage|doctests|size|env-guard|test-doubles-guard\
+                 <ci|fmt|lint|test|coverage|doctests|size|env-guard|test-doubles-guard|exact-pins\
                  |doc-counts|doc-foundation|owned-pins|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
                  |install-hooks [--uninstall]|doctor|setup>",
@@ -133,6 +137,7 @@ fn ci() -> Result<()> {
     step("test-doubles-guard", || {
         test_doubles_guard::check(&workspace_root())
     })?;
+    step("exact-pins", || exact_pins::check(&workspace_root()))?;
     step("doc-counts", || doc_counts::check(&workspace_root()))?;
     step(
         "doc-foundation",

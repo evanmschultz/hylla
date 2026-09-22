@@ -23,7 +23,7 @@ lagom-core = { workspace = true }
 # Direct killpg(2) syscall for cross-platform process-GROUP teardown. Shelling
 # out to kill(1) misparses the negative-pgid group target on Linux util-linux
 # (needs `--`), silently leaking forked descendants → the CI hang (2026-07-14).
-libc = "0.2.186"
+libc = "=0.2.186"
 # transcript promotion to audit.db on run completion (§14.5); output sink, not a
 # config-input dep — does not breach H8 (which bars hylla-settings config reads).
 hylla-audit = { path = "../hylla-audit" }

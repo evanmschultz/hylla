@@ -18,8 +18,8 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    COVERAGE_FLOOR, act, case_guard, env_guard, foundation, prepush, test_doubles_guard,
-    workflow_drift,
+    COVERAGE_FLOOR, act, case_guard, env_guard, exact_pins, foundation, prepush,
+    test_doubles_guard, workflow_drift,
 };
 
 pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
@@ -322,6 +322,10 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             task("case collisions", case_guard::check),
             task("env-guard", env_guard::check),
             task("test-doubles-guard", test_doubles_guard::check),
+            // Here rather than only in `cargo xtask ci`: this job's filter is
+            // Always, so it is the one tier that sees a package.json-only
+            // change, and the FE half of the rule is unguarded anywhere else.
+            task("exact-pins", exact_pins::check),
             cmd(root, "cargo", &["fmt", "--all", "--", "--check"]),
             cmd(
                 root,

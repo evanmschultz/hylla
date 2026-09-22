@@ -18,68 +18,74 @@ authors = ["Evan Schultz <evan@hylla.io>"]
 # orchestrator-only action — builders surface the need, never edit this table.
 [workspace.dependencies]
 # async runtime
+# NOT EXACT — see EXEMPT in xtask/src/exact_pins.rs. An `=` pin here cannot co-exist with
+# mobile/src-tauri's lock, which resolves these higher through the same path crate.
 tokio = { version = "1.52", features = ["rt-multi-thread", "macros", "sync", "fs", "time"] }
 futures = "0.3"
-async-trait = "0.1"
+async-trait = "=0.1.89"
 # serde / data
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = { version = "1.0.150", features = ["preserve_order"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.151", features = ["preserve_order"] }
 # schemars 1.x is the line rmcp 2.x derives tool schemas with (bumped from 0.8 at wave-4 pre-step)
-schemars = "1.2"
-toml = "1.1"
+schemars = "=1.2.1"
+toml = "=1.1.2"
 # errors / logging
-thiserror = "2.0.18"
-anyhow = "1.0.103"
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+thiserror = "=2.0.20"
+anyhow = "=1.0.103"
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
 # time / hashing / ids / paths
-time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
-shlex = "2.0.1"
-sha2 = "0.11.0"
-xxhash-rust = { version = "0.8.16", features = ["xxh64", "xxh3"] }
-camino = { version = "1.2", features = ["serde1"] }
-smol_str = { version = "0.3", features = ["serde"] }
+time = { version = "=0.3.53", features = ["serde", "formatting", "parsing", "macros"] }
+shlex = "=2.0.1"
+sha2 = "=0.11.0"
+xxhash-rust = { version = "=0.8.18", features = ["xxh64", "xxh3"] }
+camino = { version = "=1.2.4", features = ["serde1"] }
+smol_str = { version = "=0.3.6", features = ["serde"] }
 # storage (embedded, in-process, no Docker) — libsql is the sole backend (dev ruling 2026-07-12)
-libsql = { version = "0.9.30", default-features = false, features = ["core"] }
+libsql = { version = "=0.9.30", default-features = false, features = ["core"] }
 # parsing + region-anchored edit (library-first Rust crate) — see docs/dep-digests/bage.md
 bage = { git = "https://github.com/hylla-io/bage", tag = "v0.9.2" }
 # parallel parse
-rayon = "1.10"
+rayon = "=1.12.0"
 # graph algorithms (enrichment dep-leveling / SCC collapse, analytics)
-petgraph = "0.8"
+petgraph = "=0.8.3"
 # ids
+# NOT EXACT — see EXEMPT in xtask/src/exact_pins.rs. Both tauri locks resolve 1.26.1.
 uuid = { version = "1.23", features = ["v4", "serde"] }
 # doc ingestion (pdfium runtime binding + page raster encode)
-# WHY 0.9.3 floor: earlier releases cast a face-name buffer to `*const i8`, which
-# only type-checks where `c_char` is signed — the aarch64-linux CI tier cannot
-# compile them at all.
+# WHY not below 0.9.3: earlier releases cast a face-name buffer to `*const i8`,
+# which only type-checks where `c_char` is signed — the aarch64-linux CI tier
+# cannot compile them at all.
+# NOT EXACT — see EXEMPT in xtask/src/exact_pins.rs. app/src-tauri's lock resolves 0.9.2,
+# BELOW the floor this comment states, so an `=` pin here fails that build's --locked.
 pdfium-render = "0.9.3"
-image = "0.25"
+image = "=0.25.10"
 # findings interchange (SARIF 2.1.0)
-serde-sarif = "0.8"
+serde-sarif = "=0.8.0"
 # fe dev server (Playwright target over the real core)
-axum = "0.8"
+axum = "=0.8.9"
 # fs walk (gitignore-aware)
+# NOT EXACT — see EXEMPT in xtask/src/exact_pins.rs. app/src-tauri's lock resolves 0.4.28.
 ignore = "0.4.27"
 # pure-Rust git (isolated, no subprocess): ingest reader + GDD commit leg
 # default-features off: the legs here need only commit_as (headless), write_blob, edit_tree and
 # index_from_tree, so the default feature set is surface we would carry without calling.
-gix = { version = "0.85.0", default-features = false }
+gix = { version = "=0.85.0", default-features = false }
 # OpenAI BPE token pre-count (Em1 embed guard). cl100k only: naming o200k would link its vocab
 # asset (~+3.6MiB) for an encoding no consumer requests.
-tiktoken-rs = { version = "0.12.0", default-features = false }
+tiktoken-rs = { version = "=0.12.0", default-features = false }
 # mcp
-rmcp = { version = "2.1", features = ["server", "transport-io"] }
+rmcp = { version = "=2.1.0", features = ["server", "transport-io"] }
 # http (embeddings / OpenAI-compat)
 # 0.13 renamed the TLS features: `rustls-tls` (0.12) → `rustls`
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "http2"] }
+reqwest = { version = "=0.13.4", default-features = false, features = ["json", "rustls", "http2"] }
 # cli
-clap = { version = "4.6", features = ["derive"] }
+clap = { version = "=4.6.7", features = ["derive"] }
 # platform data dirs (persistence lane; verified 6.0.0 / crates.io 2026-07-12)
-dirs = "6.0.0"
+dirs = "=6.0.0"
 # harness runner (lane; verified crates.io 2026-07-12)
-tokio-util = "0.7.18"
-url = { version = "2.5.8", features = ["serde"] }
+tokio-util = "=0.7.18"
+url = { version = "=2.5.8", features = ["serde"] }
 # MCP gatekeeper (own org; git-pin = allowed class, not on crates.io)
 lagom-core = { git = "https://github.com/hylla-io/lagom", tag = "v0.1.2" }
 # TAG MUST MATCH lagom-core's EXACTLY — lagom-config deps lagom-core via an intra-repo
@@ -88,11 +94,12 @@ lagom-core = { git = "https://github.com/hylla-io/lagom", tag = "v0.1.2" }
 lagom-config = { git = "https://github.com/hylla-io/lagom", tag = "v0.1.2" }
 # sandboxed workflow-hook JS runtime (vendors quickjs-ng; QJS1 must fail-loud reject the proven
 # memory_bytes host-crash band until an audited upstream fix removes it)
+# NOT EXACT — see EXEMPT in xtask/src/exact_pins.rs. app/src-tauri's lock resolves 0.12.2.
 rquickjs = "0.12.1"
 # dev / test
-insta = "1.48"
-tempfile = "3.27"
-pretty_assertions = "1.4"
+insta = "=1.48.0"
+tempfile = "=3.27.0"
+pretty_assertions = "=1.4.1"
 
 [workspace.lints.clippy]
 # -D warnings is applied in CI / xtask; these raise a few extras to warn locally.
