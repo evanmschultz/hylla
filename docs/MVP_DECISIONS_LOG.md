@@ -14123,3 +14123,8 @@ are secure and type safe... the settings are different!"
 *Falsifiable: a phone theme change that alters the desktop; a phone value overriding a host-owned
 setting; a child app reading or writing settings through an untyped or unchecked path; a setting
 whose phone-vs-host ownership is decided by a runtime guess.*
+
+**Clarified the same turn:** child apps get different settings "as they wou;nd get all the settings!"
+— a child app receives only the settings declared for it, never the full set. Least privilege is the
+default; a child reading a setting it was not given is refused. *Falsifiable: a child app able to read
+or write a setting outside its declared set.*
