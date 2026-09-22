@@ -16,39 +16,39 @@ name = "hylla_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "=2.6.3", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["protocol-asset"] }
-tauri-plugin-opener = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.11.0"
-fs2 = "0.4.3"
-portable-pty = "0.9"
-dirs = "6"
-log = "0.4"
-ignore = "0.4"
-grep-regex = "0.1"
-grep-searcher = "0.1"
-grep-matcher = "0.1"
-globset = "0.4"
-nucleo-matcher = "0.3"
-shared_child = "1"
-tauri-plugin-log = "2"
-tauri-plugin-os = "2"
-tauri-plugin-store = "2"
-tauri-plugin-process = "2"
-tauri-plugin-notification = "2"
-reqwest = { version = "0.12", default-features = false, features = [
+tauri = { version = "=2.11.5", features = ["protocol-asset"] }
+tauri-plugin-opener = "=2.5.4"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+sha2 = "=0.11.0"
+fs2 = "=0.4.3"
+portable-pty = "=0.9.0"
+dirs = "=6.0.0"
+log = "=0.4.33"
+ignore = "=0.4.28"
+grep-regex = "=0.1.14"
+grep-searcher = "=0.1.16"
+grep-matcher = "=0.1.8"
+globset = "=0.4.18"
+nucleo-matcher = "=0.3.1"
+shared_child = "=1.1.1"
+tauri-plugin-log = "=2.8.0"
+tauri-plugin-os = "=2.3.2"
+tauri-plugin-store = "=2.4.3"
+tauri-plugin-process = "=2.3.1"
+tauri-plugin-notification = "=2.3.3"
+reqwest = { version = "=0.12.28", default-features = false, features = [
 	"rustls-tls",
 	"stream",
 ] }
-bytes = "1"
-futures-util = "0.3"
+bytes = "=1.12.1"
+futures-util = "=0.3.32"
 # rt-multi-thread + sync: `block_on` a real libsql-backed FeApi at startup
 # (see src/hylla.rs), on top of the terminal shell's own `rt` use.
-tokio = { version = "1", default-features = false, features = [
+tokio = { version = "=1.52.3", default-features = false, features = [
 	"rt",
 	"rt-multi-thread",
 	"sync",
@@ -57,11 +57,11 @@ tokio = { version = "1", default-features = false, features = [
 	"time",
 	"io-util",
 ] }
-tempfile = "3"
-notify = "8.2.0"
-which = "8.0.4"
+tempfile = "=3.27.0"
+notify = "=8.2.0"
+which = "=8.0.4"
 # Utf8PathBuf for the hylla-config-resolved on-disk data dir (src/hylla.rs).
-camino = "1"
+camino = "=1.2.4"
 
 # Hylla graph backend, consumed as path deps from the workspace at ../../crates
 # (app/ is excluded from that workspace; own Cargo.lock).
@@ -77,17 +77,17 @@ hylla-storage = { path = "../../crates/hylla-storage" }
 hylla-storage-libsql = { path = "../../crates/hylla-storage-libsql" }
 hylla-search = { path = "../../crates/hylla-search" }
 hylla-config = { path = "../../crates/hylla-config" }
-axum = { version = "0.8", features = ["ws"] }
-getrandom = "0.4"
-uuid = { version = "1.26.1", features = ["v4"] }
-tauri-plugin-dialog = "2"
-hylla-remote-link = { version = "0.0.1", path = "../../crates/hylla-remote-link" }
+axum = { version = "=0.8.9", features = ["ws"] }
+getrandom = "=0.4.3"
+uuid = { version = "=1.26.1", features = ["v4"] }
+tauri-plugin-dialog = "=2.7.3"
+hylla-remote-link = { version = "=0.0.1", path = "../../crates/hylla-remote-link" }
 # WHY: the pairing link rendered as an SVG QR next to where it is minted; svg only, no image stack.
-qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
+qrcode = { version = "=0.14.1", default-features = false, features = ["svg"] }
 # WHY optional: this plugin embeds an HTTP automation server that can drive the
 # real WKWebView. Off by default so it cannot reach a shipped binary; the
 # real-app test tier turns it on explicitly.
-tauri-plugin-wdio-webdriver = { version = "1.4.0", optional = true }
+tauri-plugin-wdio-webdriver = { version = "=1.4.0", optional = true }
 
 [features]
 # The real-app test tier: a WebDriver server inside the running app, which is the
@@ -96,39 +96,39 @@ wdio = ["dep:tauri-plugin-wdio-webdriver"]
 
 [dev-dependencies]
 # WHY: decodes the rendered QR so a test proves it carries exactly the link the panel shows.
-rqrr = { version = "0.11.0", default-features = false }
+rqrr = { version = "=0.11.0", default-features = false }
 # The resolver proof drives the real fixture rather than a hand-rolled double.
 hylla-test-support = { path = "../../crates/hylla-test-support" }
 # DEV-only: pulls fe-api's `test-doubles` re-export so the test helper can
 # attach a real in-process embedding runtime. Not in the shipped dep graph.
 hylla-fe-api = { path = "../../crates/hylla-fe-api", features = ["test-doubles"] }
-proptest = "1"
-tempfile = "3"
-tokio-tungstenite = "0.29"
-tauri = { version = "2", features = ["test"] }
+proptest = "=1.11.0"
+tempfile = "=3.27.0"
+tokio-tungstenite = "=0.29.0"
+tauri = { version = "=2.11.5", features = ["test"] }
 # The phone's own client, so desktop tests drive the handshake the phone ships.
 hylla-remote-link = { path = "../../crates/hylla-remote-link", features = ["client"] }
 libsql = { version = "=0.9.30", default-features = false, features = ["core"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = "=0.2.186"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3.6", default-features = false, features = [
+keyring = { version = "=3.6.3", default-features = false, features = [
 	"apple-native",
 ] }
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSUserDefaults"] }
+objc2 = "=0.6.4"
+objc2-foundation = { version = "=0.3.2", features = ["NSString", "NSUserDefaults"] }
 
 # WebKitGTK can't read external clipboard copies; mac/win webviews can.
 [target.'cfg(target_os = "linux")'.dependencies]
-tauri-plugin-clipboard-manager = "2"
+tauri-plugin-clipboard-manager = "=2.3.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-keyring = { version = "3.6", default-features = false, features = [
+keyring = { version = "=3.6.3", default-features = false, features = [
 	"windows-native",
 ] }
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "=0.61.2", features = [
 	"Win32_Foundation",
 	"Win32_Security",
 	"Win32_Storage_FileSystem",
@@ -140,8 +140,8 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tauri-plugin-autostart = "2"
-tauri-plugin-window-state = "2"
+tauri-plugin-autostart = "=2.5.1"
+tauri-plugin-window-state = "=2.4.1"
 
 [profile.dev]
 incremental = true

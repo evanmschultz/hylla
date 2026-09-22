@@ -22,7 +22,7 @@ thiserror = { workspace = true }
 smol_str = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
-hylla-enrich = { version = "0.0.1", path = "../hylla-enrich" }
+hylla-enrich = { version = "=0.0.1", path = "../hylla-enrich" }
 
 [dev-dependencies]
 hylla-storage-libsql = { path = "../hylla-storage-libsql" }
