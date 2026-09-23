@@ -14217,3 +14217,25 @@ unit before release, not a background chore.
 desktop; a desktop change overwriting a phone setting the user did not choose to sync; any test that
 ingests the Hylla repository; a claim that the SQLite conversion is complete without the falsifier in
 DL-363 passing.*
+
+## DL-366 · THE SHORTEST PATH THAT ALREADY EXISTS, AND THE LIVENESS BAR FOR A DEPENDENCY (dev-ruled 2026-09-23)
+
+**Extends HYLLA §3's simplest-solution rule and §2's dependency policy.** Occasion: a scheduler was
+researched and hand-built as a sleep script while the harness's own scheduler sat disabled by one deny
+entry in `.claude/settings.json`. His words: "ALWAYS look for the simplest solution instead of
+building something new ... STOP inventing shit when tools exist!"
+
+1. **Before building anything, find what already does it** — in the harness, in a tool already
+   installed, in a setting already present. A disabled feature is a setting to change, not a reason to
+   write code.
+2. **The obvious shortest path wins.** Not a clever workaround, not a new abstraction.
+3. **When the existing thing does not fit, ASK** rather than inventing around it.
+4. **LIVENESS BAR for taking a dependency**, on top of §2's exact pinning and 72h freshness: it must
+   be actively maintained and widely used. **No dependency whose repository has been untouched for
+   three months.** A **four-week** gap is acceptable only for a small, stable, widely trusted package
+   with no open vulnerabilities, and only after reading its issue tracker to confirm the maintainers
+   are still answering.
+
+*Falsifiable: code written to do what an installed tool or a settings change already does; a
+dependency taken whose upstream has been silent three months; a four-week-silent dependency taken
+with no issue-tracker check recorded.*
