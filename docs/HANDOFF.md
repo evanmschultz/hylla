@@ -22,11 +22,16 @@
 > 2. `docs/evidence/RECOVERY_OWED_AND_QUESTIONS_2026-09-22.md` — everything the API-error kills left
 >    owed, stranded or lost, and every open developer question, with a recommendation each. Its Q2,
 >    Q3, Q5 and Q6 are partly answered by DL-360; read DL-360 first.
-> 3. `docs/MVP_DECISIONS_LOG.md` **DL-360** — his rulings of 2026-09-22, quoting him where marked:
->    agent defaults, scoped settings components, concept weighting, code-first priority, the lagom
->    paper.
+> 3. `docs/MVP_DECISIONS_LOG.md` **DL-360 through DL-364** — his rulings of 2026-09-22/23, quoting him
+>    where marked: agent defaults, scoped settings components, concept weighting, code-first priority,
+>    the lagom paper (360); terminal ownership, settings.db only, no TOML (361); the phone and child
+>    apps keep their own settings (362); stock SQLite only before MVP (363); model and effort per
+>    agent, read-only agents on Sonnet, premise check first, no home-grown orchestration (364).
+> 4. `docs/evidence/LANE_STATE_2026-09-23.md` — **WHAT EVERY OPEN LANE HOLDS AND OWES.** ~40 lanes
+>    carry uncommitted, mostly UNREVIEWED work, stopped mid-flight by a usage limit. Resume from
+>    there, not from a fresh plan.
 >
-> Status words in 1 and 2 are state at the SHA each names; re-derive from git before dispatch.
+> Status words in 1, 2 and 4 are state at the SHA each names; re-derive from git before dispatch.
 
 Derived at `101a7cf0`. Re-derive before acting: commits with `git show`, foundation state with
 `cargo xtask foundation`, rulings by DL number. Rulings governing this section: DL-348 (founding ingest
