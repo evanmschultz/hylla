@@ -14179,3 +14179,41 @@ full build agent had started. Cache-write spikes line up with agents reading who
 did not need it. *Falsifiable: a read-only agent on the strongest model with no stated digging reason;
 a build agent dispatched before a premise check; a third review round; a whole build log pasted into an
 agent's context; process encoded in new orchestration code instead of the dispatch.*
+
+## DL-365 · ONE WORKFLOW UNTIL THE ALLOWANCE RESETS; MOBILE SETTINGS SYNC; E2E NEVER INGESTS HYLLA (dev-ruled 2026-09-23)
+
+**1. ONE WORKFLOW AT A TIME UNTIL FRIDAY 2026-09-25 01:00 PST.** One thing at a time, so the remaining
+allowance is not spent before the reset. A timer wakes the orchestrator at 01:00 PST and hourly until
+10:00 to check whether the allowance reset; on reset the throttle lifts and wide parallelism resumes,
+still choosing models and effort per DL-364. The timer dies with the session by design — restart the
+session and a new one must be started.
+
+**2. THE PHONE HOLDS ITS OWN settings.db, AND SYNC IS THE USER'S CHOICE (extends DL-362).**
+- Mobile-only settings never sync.
+- Everything else is syncable, and the user chooses: all of it, or a selected set.
+- **Direction, for now: mobile changes propagate TO the desktop only.** Two-way is an open question to
+  settle with the developer when the work is scheduled, not by an implementer.
+- The connected host still wins for core logic (DL-362).
+
+**3. E2E RUNS ON SMALL FIXTURE CORPORA, AND NEVER INGESTS HYLLA ITSELF.** Small code and document
+fixtures, git-tracked so contributors get the same inputs — their own fixtures repository if that is
+cleaner. **Ingesting the Hylla repo in a test is forbidden**: it is large, it costs tokens every run,
+and it proves nothing a fixture cannot. Hylla's self-ingest happens from the STABLE app once the
+product is stable enough for the database to persist between runs — a dogfooding act, not a test tier.
+
+**4. A REPOSITORY CLEAN-UP IS OWED BEFORE RELEASE.** The tree has grown large; the clean-up is its own
+unit before release, not a background chore.
+
+**5. PRIORITY ORDER, until MVP is feature-complete:**
+   1. The three defects from `docs/evidence/PROMPT_AUDIT_2026-09-23.md` — the compiled audit prompt
+      nothing delivers, the closed effort enum nothing reads, and JSON asked for in prose only.
+   2. **Mobile and stable, proven working**: Hylla dev confirmed first with agents driving the
+      simulator and dev binaries on this machine, then the developer tests it himself.
+   3. Merge and clean up the lanes the usage limit killed, one at a time.
+   4. The rest of MVP feature-completeness.
+   5. The SQLite rewrite (DL-363) — not started; it is scheduled work, never assumed done.
+
+*Falsifiable: two workflows in flight before the reset; a phone-only setting propagating to the
+desktop; a desktop change overwriting a phone setting the user did not choose to sync; any test that
+ingests the Hylla repository; a claim that the SQLite conversion is complete without the falsifier in
+DL-363 passing.*
