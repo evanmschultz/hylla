@@ -14148,3 +14148,34 @@ of libsql or Turso anywhere, ONLY SQLite.
 
 *Falsifiable: `rg -i 'libsql|turso'` over manifests, lockfiles, crates/, app/src-tauri, mobile/src-tauri
 returning any hit at MVP; a storage behaviour the libsql adapter had that the SQLite adapter lacks.*
+
+## DL-364 · SPEND LESS PER AGENT WITHOUT LOSING SPEED: MODEL AND EFFORT ARE CHOSEN PER AGENT (dev-ruled 2026-09-23)
+
+**Amends DL-355's "model choice belongs to the workflow that spawns the agent" with a default rule;
+the never-haiku-or-luna floor stands.** Context: a 2026-09-21/22 wave spent ~45% of a weekly allowance
+in hours. MEASURED from this session's own agent logs: 382 agents since 09-21 14:00 UTC, 6.5M output
+tokens, 5.1B cache reads, and 37.2M of 37.2M session output tokens on the most expensive model — 0.06%
+on anything cheaper. ~28% of that wave's units stopped at "already done" or "premise wrong" AFTER a
+full build agent had started. Cache-write spikes line up with agents reading whole build logs.
+
+**THE RULE.**
+1. **Read-only agents run on Sonnet** — premise checks, doc and evidence checks, log reading, probes,
+   inventories, recovery sweeps. **UNLESS the agent must dig and reason about digging**: an open-ended
+   hunt whose next search depends on what the last one found stays on the strongest model.
+2. **Building and break-it review run on the strongest model.** Writing code, and trying to break it,
+   are where capability pays.
+3. **A cheap read-only premise check runs FIRST**, before any build agent: is this already done, is the
+   evidence still true, is a developer decision needed.
+4. **Effort matches the stage** — low or medium for mechanical work, high for building and review.
+   Lower effort is also faster.
+5. **Two review rounds, not three.**
+6. **Build output goes to a file; agents read back the verdict line**, never whole logs into context.
+7. **NO HOME-GROWN ORCHESTRATION FRAMEWORK.** Model and effort are set per agent through what the
+   harness already provides, in the dispatch itself. Cascade's Python machinery is the precedent this
+   forbids: it encoded process in code, drifted from what the developer wanted, and made everything
+   worse. If the harness cannot express something, ask — do not build a system.
+
+**WHY.** The cost was never one expensive feature; it was every agent running at maximum on work that
+did not need it. *Falsifiable: a read-only agent on the strongest model with no stated digging reason;
+a build agent dispatched before a premise check; a third review round; a whole build log pasted into an
+agent's context; process encoded in new orchestration code instead of the dispatch.*
