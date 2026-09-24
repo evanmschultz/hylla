@@ -1171,6 +1171,30 @@ scope" means POSTPONED WITH AN OWNER OWED rather than dropped.
 production caller without this row being closed; or a cascade claiming the definitions-directory
 path authority without reconciling against cascade 18's path union.
 
+## AF60 — the settings refusal names a field the operator cannot see
+
+`app/src/settings/sections/EmbeddingRoutePanel.tsx:453`. When a concurrent writer moves only a
+timeout, the refusal says the value was *"Replaced on screen"* and names `Request timeout` — but both
+timeouts live inside the collapsed `<details>` at `:717`, which the refusal branch (`:445-455`) does
+not open. The visible form is byte-identical to before, so the sentence points at a control that is
+not there. The panel's own `loadedFields` docstring (`:114-124`) already forbids exactly this shape
+for the load note; the refusal was not held to it. **Fix:** open the section when a named field lives
+inside it, or word the refusal so it does not claim visibility. Measured by the round-5 reviewer with
+an executed probe (removed, tree restored). Ranked low only because it needs a concurrent writer to
+appear at all; it is a Rule Zero defect — a surface saying something untrue.
+
+## AF61 — the effort-domain prose guard is a total, so a listed file can contribute nothing
+
+`crates/hylla-config/tests/effort_domain_is_one_domain.rs:168-173`. The anti-vacuity check asserts
+`checked >= PROSE.len()` ACROSS the set rather than per file, so a file in `PROSE` that holds no tier
+tokens is silently out of scope while the total is met by another file's lines. Today that file is
+`crates/hylla-config/src/lib.rs` (`:33` in the list; `rg -w 'low|medium|high|xhigh|max'` over it exits
+1), and `models.rs` alone supplies enough lines to keep the test green. The docstring claims the
+opposite — *"a scope that found nothing agrees with every list there is"*. **Fix:** assert at least one
+enumerating line PER file, or drop `lib.rs` from the list now that its refusal interpolates
+`ReasoningEffort::domain()`. This is the enumeration-instead-of-range failure the repository has hit
+before, in the guard written to prevent it.
+
 ## AF59 — `reasoning_effort` rides Hylla's own chat requests; the spawned-agent half is the developer's fork
 
 **WHAT IS CLOSED — THE ADAPTER AND ONE CALLER, WHICH IS NARROWER THAN "THE HTTP HALF"
