@@ -14239,3 +14239,22 @@ building something new ... STOP inventing shit when tools exist!"
 *Falsifiable: code written to do what an installed tool or a settings change already does; a
 dependency taken whose upstream has been silent three months; a four-week-silent dependency taken
 with no issue-tracker check recorded.*
+
+## DL-367 · WHICH MODEL, AND HOW MUCH EFFORT, PER AGENT (dev-ruled 2026-09-23)
+
+**Sharpens DL-364 item 1; the never-haiku-or-luna floor from DL-355 stands.**
+
+1. **Opus 5.5 is the only Opus.** `claude-opus-5-5`. No other Opus model, ever. It is also the
+   fallback whenever the right choice is unclear.
+2. **Opus for anything that builds, reviews, plans, or has to DIG AND THINK.** Builders, break-it
+   reviewers, planners, and open-ended hunts whose next step depends on what the last one found.
+3. **Sonnet for read-only work that does not need to dig** — premise checks, inventories, doc and
+   evidence checks, log reading, mechanical probes.
+4. **EFFORT IS CHOSEN PER TASK on both models**, by size, complexity and risk. A small Opus job runs
+   at low or medium effort; a hard Sonnet job runs high. Effort is not a property of the model.
+5. **These are the harness's own per-agent settings in the dispatch** — never a compiled routing
+   table, never new orchestration code (DL-364 item 7, DL-366).
+
+*Falsifiable: any Opus model other than Opus 5.5 named in a dispatch; a builder or break-it reviewer
+on Sonnet; a read-only non-digging agent on Opus with no stated reason; a wave where every agent
+carries the same effort regardless of task size.*
