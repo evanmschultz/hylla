@@ -891,6 +891,14 @@ paragraph.
   is; a type stops the bad state being CONSTRUCTED, and only an executed test shows what happens when
   the world produces it anyway. *Falsifiable: a timeout or refusal path with no test that observes it
   firing end to end; a design proposed where a test would have settled the question.*
+  **THE ORDER IS FIXED, AND THE ESCALATION IS THE DEVELOPER'S (dev-ruled 2026-09-23):**
+  **1. THE SIMPLE, OBVIOUS THING FIRST** — including a tool, flag or setting that already exists;
+  a disabled feature is a setting to change, never a reason to write code (DL-366).
+  **2. TEST IT AND PROVE IT.** Run it, watch it work or watch it fail; a claim is not a proof.
+  **3. ONLY IF IT DOES NOT WORK, BRING THE DEVELOPER THE CREATIVE OPTIONS** — state what you tried,
+  what it did, and the options with a recommendation. **Do not reach for the clever mechanism on your
+  own.** *Falsifiable: a novel mechanism built without the obvious one having been tried and its
+  failure shown; a creative redesign adopted without the developer being asked.*
 - **Architecture**: smallest concrete design; YAGNI restrains speculation, NOT the spec —
   fully-planned spec'd features get their designed structure completely; traits-as-ports ONLY at
   real seams (≥2 impls existing or SPEC-planned: storage, LLM, parser); fail-loud ALWAYS (no
