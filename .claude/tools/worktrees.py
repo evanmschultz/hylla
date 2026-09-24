@@ -283,7 +283,9 @@ def recover(repo, remove=False):
                 report["kept_dirty"].append(f"{path}: target dirs kept ({e})")
         if remove:
             _git(repo, "worktree", "prune")
-        live = {lane.get("branch", "").removeprefix("refs/heads/") for lane in list_lanes(repo)}
+        # EVERY worktree, not just prefixed lanes: a branch checked out anywhere is held, and
+        # reporting a held branch as an orphan sends the next reader to delete live work.
+        live = {w.get("branch", "").removeprefix("refs/heads/") for w in list_worktrees(repo)}
         for ref in _git(repo, "for-each-ref", "--format=%(refname:short)",
                         f"refs/heads/{BRANCH_PREFIX}").split():
             if ref not in live:

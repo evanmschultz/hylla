@@ -370,9 +370,9 @@ pub struct AgentSpawnRequest {
     /// workflow context has no way to reach a spawner.
     pub authority: SpawnAuthority,
     /// The prompt key the step DECLARED. `Some` on every request built from a
-    /// definition step; `None` for a spawn no step declares (audit, fusion
-    /// sub-agents), which a spawner rendering task text from the key must refuse
-    /// rather than fill.
+    /// definition step, and on every entry point whose caller names one; `None`
+    /// for a spawn nothing declares, which a spawner rendering task text from
+    /// the key must refuse rather than fill.
     pub prompt: Option<PromptKey>,
     /// Resolved upstream inputs (a JSON object; also the `input_hash` preimage).
     pub inputs: Value,

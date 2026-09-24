@@ -63,9 +63,9 @@
 //! reasoning-action mismatch, prompting-vs-model root cause under our shipped MAST
 //! default) AND the verification verdict on suspects are the LLM tier: the
 //! audit agent spawns THROUGH the §1.1.30 [`AgentSpawner`] seam ([`spawn_audit`],
-//! `run_kind = audit` → itself audited) using [`audit_report_prompt`]. That live path
-//! is SKIP-gated for this unit (no ungated LLM); the deterministic layer never
-//! fabricates a verdict — [`RootCause::Undetermined`] defers it fail-visibly.
+//! `run_kind = audit` → itself audited) under the prompt key its CALLER declares.
+//! The deterministic layer never fabricates a verdict —
+//! [`RootCause::Undetermined`] defers it fail-visibly.
 
 use std::borrow::Cow;
 
@@ -73,6 +73,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
+use crate::def::PromptKey;
 use crate::engine::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, SpawnAuthority,
 };
@@ -318,7 +319,7 @@ pub enum TaxonomyError {
 
 /// The audit agent's prompting-vs-model root-cause verdict. The concrete
 /// [`Self::PromptingIssue`]/[`Self::ModelIssue`] split is a JUDGMENT — produced by
-/// the SKIP-gated LLM tier ([`spawn_audit`]); the deterministic layer emits
+/// the LLM tier ([`spawn_audit`]); the deterministic layer emits
 /// [`Self::Undetermined`] rather than fabricate one (fail-visible, HYLLA.md §8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1532,32 +1533,19 @@ pub fn audit_workflow(runs: &[AgentRunView]) -> AuditReport {
     }
 }
 
-/// The registered `(audit × report)` prompt template — the LLM audit agent's task
-/// body. NO GENERIC FALLBACK (HYLLA.md §1): this is the sole audit-report template;
-/// there is no catch-all, so a missing/miscalled template cannot silently degrade.
-/// (Canonical registry home = hylla-llm E1 / a settings.db override per M0/M1;
-/// that cross-crate move is out of W8's file allowlist — flagged as follow-up.)
+/// The run's DECLARED failure modes, rendered for the audit prompt's fenced
+/// content slot.
 ///
-/// The mode list is RENDERED FROM `taxonomy`, so the agent is told the user's
-/// declared vocabulary rather than a vocabulary this function knows.
-pub fn audit_report_prompt(taxonomy: &FailureTaxonomy) -> String {
-    let declared = taxonomy
+/// The prompt BODY is a definition row, never compiled here: a compiled prompt
+/// is compiled policy (HYLLA.md §1). Only the user's own vocabulary is
+/// assembled, so the agent is told the modes this run declared and no others.
+pub fn audit_declared_modes(taxonomy: &FailureTaxonomy) -> String {
+    taxonomy
         .modes()
         .iter()
         .map(|m| format!("{} ({}, {}) = {}", m.name, m.code, m.category_code, m.label))
         .collect::<Vec<_>>()
-        .join("; ");
-    format!(
-        "You are the end-of-workflow audit agent. Given the audited per-agent tool-call \
-         streams, step results, and the static-surfaced SUSPECT candidates (each a claim + \
-         its raw command the static classifier could not confirm ran — NOT accusations, \
-         DL-36), produce a JSON AuditReport: per-agent contribution %, findings classified \
-         ONLY into a mode this run's DECLARED taxonomy lists — never a free-text category, \
-         and any other name is refused. The declared modes are: {declared}. Also report \
-         self-report-vs-stream discrepancies (YOU render the verification verdict on each \
-         suspect from full context), and a prompting_issue|model_issue root_cause verdict. \
-         Ground every finding in the fenced stream; invent nothing."
-    )
+        .join("; ")
 }
 
 /// Why [`spawn_audit`] did not yield an outcome — typed, branched never
@@ -1576,43 +1564,106 @@ pub enum SpawnAuditError {
     Spawn(#[from] AgentSpawnError),
 }
 
+/// The key under which [`AuditSpawn::new`] places the run's declared modes in
+/// the agent's fenced content. The shipped brief names this slot, so the two
+/// move together or the agent is told to classify into a vocabulary it was
+/// never handed.
+pub const DECLARED_MODES_KEY: &str = "declared_modes";
+
+/// The key under which [`AuditSpawn::new`] places the caller's own evidence —
+/// streams, step results, suspects — beside the declared modes.
+pub const EVIDENCE_KEY: &str = "evidence";
+
+/// One audit spawn, whole. Every field is the CALLER's: this entry point
+/// invents no artifact, no scope and no prompt, so there is nothing here a
+/// default could fill in.
+///
+/// The agent's fenced content is NOT a public field, because the shipped brief
+/// tells the agent to classify into the vocabulary that block names: a spawn
+/// carrying no taxonomy is a brief pointing at nothing. [`Self::new`] is the
+/// only way to build one and takes the [`FailureTaxonomy`] positionally, so the
+/// vocabulary is present BY CONSTRUCTION rather than by a caller remembering it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuditSpawn {
+    /// The run being audited.
+    pub run_id: String,
+    /// Workflow + artifact identity the caller already holds (G14-D).
+    pub authority: SpawnAuthority,
+    /// Pinned branch — lagom policy bound.
+    pub branch: String,
+    /// Pinned snapshot — lagom policy bound.
+    pub snapshot: i64,
+    /// The registry coordinate the task body renders from. The shipped default
+    /// row is `(workflow, audit, report)`; naming it here is what keeps the
+    /// prompt a definition rather than a compiled string.
+    pub prompt: PromptKey,
+    /// The declared modes joined to the caller's evidence. Private: see the
+    /// type docs.
+    input: Value,
+}
+
+impl AuditSpawn {
+    /// Builds a spawn whose fenced content carries the run's DECLARED failure
+    /// modes beside `evidence` — the serialized streams, step results and
+    /// suspects the agent classifies.
+    pub fn new(
+        run_id: impl Into<String>,
+        authority: SpawnAuthority,
+        branch: impl Into<String>,
+        snapshot: i64,
+        prompt: PromptKey,
+        taxonomy: &FailureTaxonomy,
+        evidence: Value,
+    ) -> Self {
+        Self {
+            run_id: run_id.into(),
+            authority,
+            branch: branch.into(),
+            snapshot,
+            prompt,
+            input: json!({
+                DECLARED_MODES_KEY: audit_declared_modes(taxonomy),
+                EVIDENCE_KEY: evidence,
+            }),
+        }
+    }
+
+    /// The fenced content this spawn will send.
+    #[must_use]
+    pub fn input(&self) -> &Value {
+        &self.input
+    }
+}
+
 /// Spawns the audit agent THROUGH the single §1.1.30 [`AgentSpawner`] seam under
 /// `agent_type = "audit"` ([`AUDIT_RUN_KIND`]) so hylla-harness promotes its own
 /// tool-call stream to `audit.db` with `run_kind = audit` — the auditor is itself
-/// audited (INV-213). `input` carries the serialized streams the agent classifies.
+/// audited (INV-213).
 ///
 /// Cancellation is the CALLER's (§8): the passed `cancel` is checked before dispatch
 /// (cancelled ⇒ [`SpawnAuditError::CancelledBeforeSpawn`], NO spawn) and cloned into
-/// the spawner so an in-flight run is tree-killed. The old internal `CancelToken::new()`
-/// mint made the audit spawn uncancellable — the bug this fixes.
-///
-/// `authority` is EXPLICIT and mandatory (G14-D): this entry point never INVENTS an
-/// artifact, so the caller hands down the [`SpawnAuthority`] it already holds.
+/// the spawner so an in-flight run is tree-killed.
 ///
 /// # Errors
 /// [`SpawnAuditError::CancelledBeforeSpawn`] if cancelled pre-dispatch;
 /// [`SpawnAuditError::Spawn`] if the spawn or the agent run fails.
 pub async fn spawn_audit<S: AgentSpawner>(
     spawner: &S,
-    run_id: impl Into<String>,
-    authority: SpawnAuthority,
-    branch: impl Into<String>,
-    snapshot: i64,
-    input: Value,
+    spawn: AuditSpawn,
     cancel: &CancelToken,
 ) -> Result<AgentOutcome, SpawnAuditError> {
     if cancel.is_cancelled() {
         return Err(SpawnAuditError::CancelledBeforeSpawn);
     }
     let req = AgentSpawnRequest {
-        run_id: run_id.into(),
+        run_id: spawn.run_id,
         step_key: AUDIT_RUN_KIND.to_string(),
         agent_type: AUDIT_RUN_KIND.to_string(),
-        branch: branch.into(),
-        snapshot,
-        authority,
-        prompt: None,
-        inputs: input,
+        branch: spawn.branch,
+        snapshot: spawn.snapshot,
+        authority: spawn.authority,
+        prompt: Some(spawn.prompt),
+        inputs: spawn.input,
     };
     Ok(spawner.spawn(req, cancel.clone()).await?)
 }
@@ -1685,7 +1736,7 @@ mod tests {
 
     /// The agent's brief names the DECLARED modes, not a compiled list.
     #[test]
-    fn prompt_renders_the_declared_taxonomy() {
+    fn declared_modes_render_the_declaration_and_nothing_else() {
         let taxonomy = FailureTaxonomy::declare(vec![FailureModeDecl {
             name: "clinic_protocol_breach".to_string(),
             code: "CP-1".to_string(),
@@ -1693,9 +1744,9 @@ mod tests {
             category_code: "CP".to_string(),
         }])
         .expect("declares");
-        let prompt = audit_report_prompt(&taxonomy);
-        assert!(prompt.contains("clinic_protocol_breach"), "{prompt}");
-        assert!(!prompt.contains("task_derailment"), "{prompt}");
+        let modes = audit_declared_modes(&taxonomy);
+        assert!(modes.contains("clinic_protocol_breach"), "{modes}");
+        assert!(!modes.contains("task_derailment"), "{modes}");
     }
 
     /// A taxonomy declaring one name twice is ambiguous and is refused.
@@ -2932,17 +2983,46 @@ mod tests {
         assert_eq!(report, back);
     }
 
-    /// The (audit × report) template exists in-tree and carries the declared
-    /// vocabulary the agent must classify into (NO generic fallback).
+    /// The audit brief is a SHIPPED DEFINITION ROW, not a compiled string: a
+    /// user edits the body without a recompile.
     #[test]
-    fn audit_report_prompt_is_registered_and_carries_the_declaration() {
+    fn the_audit_report_prompt_ships_as_an_editable_definition_row() {
+        let rows = crate::defaults::shipped_delivered_prompts().expect("shipped rows parse");
+        let row = rows
+            .iter()
+            .find(|p| p.group == "workflow" && p.node_type == "audit" && p.action == "report")
+            .expect("(workflow, audit, report) ships");
+        assert!(row.template.contains("root_cause"), "{}", row.template);
+        assert!(row.template.contains("HYLLA_DATA"), "{}", row.template);
+        // The brief points the agent at the slot `AuditSpawn::new` fills. Renaming
+        // one without the other would leave the agent classifying into a
+        // vocabulary it was never shown.
+        assert!(
+            row.template.contains(DECLARED_MODES_KEY),
+            "the brief must name the slot the spawn fills: {}",
+            row.template
+        );
+        assert!(row.template.contains(EVIDENCE_KEY), "{}", row.template);
+    }
+
+    /// The MAST default's full vocabulary reaches the agent through the fenced
+    /// content slot, so the brief names the run's declaration and no other.
+    #[test]
+    fn the_mast_default_renders_every_declared_mode() {
         let taxonomy = mast();
-        let p = audit_report_prompt(&taxonomy);
+        let modes = audit_declared_modes(&taxonomy);
         for decl in taxonomy.modes() {
-            assert!(p.contains(&decl.name), "{} missing from {p}", decl.name);
-            assert!(p.contains(&decl.label), "{} missing from {p}", decl.label);
+            assert!(
+                modes.contains(&decl.name),
+                "{} missing from {modes}",
+                decl.name
+            );
+            assert!(
+                modes.contains(&decl.label),
+                "{} missing from {modes}",
+                decl.label
+            );
         }
-        assert!(p.contains("root_cause"));
     }
 
     /// An observation-spy [`AgentSpawner`] (records the request; real subprocess
@@ -2968,7 +3048,9 @@ mod tests {
     }
 
     /// AC5: the audit agent spawns THROUGH the §1.1.30 seam tagged
-    /// `agent_type = "audit"` (→ `run_kind = audit`), so it is itself audited.
+    /// `agent_type = "audit"` (→ `run_kind = audit`), so it is itself audited,
+    /// and carries the CALLER's prompt key so a rendering spawner has a body to
+    /// deliver instead of a `None` it must refuse.
     #[tokio::test]
     async fn spawn_audit_tags_run_kind_audit() {
         let spy = SpyingSpawner {
@@ -2980,11 +3062,15 @@ mod tests {
         };
         spawn_audit(
             &spy,
-            "run-9",
-            authority.clone(),
-            "main",
-            42,
-            json!({"runs": []}),
+            AuditSpawn::new(
+                "run-9",
+                authority.clone(),
+                "main",
+                42,
+                PromptKey::new("workflow", "audit", "report"),
+                &mast(),
+                json!({"runs": []}),
+            ),
             &CancelToken::new(),
         )
         .await
@@ -2994,13 +3080,68 @@ mod tests {
         assert_eq!(req.agent_type, "audit");
         assert_eq!(req.branch, "main");
         assert_eq!(req.snapshot, 42);
+        assert_eq!(
+            req.prompt,
+            Some(PromptKey::new("workflow", "audit", "report"))
+        );
         // AC2: the caller's EXPLICIT authority rides through verbatim (not invented).
         assert_eq!(req.authority, authority);
+        // The shipped brief tells the agent to classify into "the declared modes
+        // named in that block", so the block must carry them. It does BY
+        // CONSTRUCTION: `AuditSpawn::new` is the only way to build the value.
+        assert_eq!(
+            req.inputs[DECLARED_MODES_KEY],
+            Value::String(audit_declared_modes(&mast())),
+        );
+        assert_eq!(req.inputs[EVIDENCE_KEY], json!({"runs": []}));
+    }
+
+    /// The caller's taxonomy — not our default — is what the agent is told, and
+    /// the evidence rides beside it untouched.
+    ///
+    /// The falsifier this survives: a spawn composed from a free-form input can
+    /// carry NO vocabulary at all while the brief promises one. Here the only
+    /// constructor takes the taxonomy positionally, so that state is
+    /// unrepresentable rather than merely discouraged.
+    #[test]
+    fn a_spawn_cannot_be_built_without_the_run_s_declared_vocabulary() {
+        let declared = FailureTaxonomy::declare(vec![FailureModeDecl {
+            name: "clinic_protocol_breach".to_string(),
+            code: "CP-1".to_string(),
+            label: "skipped a required protocol step".to_string(),
+            category_code: "CP".to_string(),
+        }])
+        .expect("declares");
+        let spawn = AuditSpawn::new(
+            "run-v",
+            SpawnAuthority {
+                workflow_id: "wf-v".into(),
+                artifact_id: "github.com/acme/vocab".into(),
+            },
+            "main",
+            3,
+            PromptKey::new("workflow", "audit", "report"),
+            &declared,
+            json!({"runs": [{"agent_id": "a"}]}),
+        );
+
+        let modes = spawn.input()[DECLARED_MODES_KEY]
+            .as_str()
+            .expect("the declared modes ride as text");
+        assert!(modes.contains("clinic_protocol_breach"), "{modes}");
+        assert!(
+            !modes.contains("task_derailment"),
+            "our default vocabulary must not leak into the caller's run: {modes}"
+        );
+        assert_eq!(
+            spawn.input()[EVIDENCE_KEY],
+            json!({"runs": [{"agent_id": "a"}]}),
+            "the caller's evidence is carried, never rewritten"
+        );
     }
 
     /// AC3: cancelling the caller-owned token BEFORE dispatch structurally prevents
     /// the spawn (no token spend) — typed `CancelledBeforeSpawn`, spy never invoked.
-    /// Locks the fix for the old internal `CancelToken::new()` mint (uncancellable).
     #[tokio::test]
     async fn cancel_before_dispatch_does_not_spawn() {
         let spy = SpyingSpawner {
@@ -3012,7 +3153,20 @@ mod tests {
             workflow_id: "wf-c".into(),
             artifact_id: "github.com/acme/cancelled".into(),
         };
-        let res = spawn_audit(&spy, "run-c", authority, "main", 7, json!({}), &cancel).await;
+        let res = spawn_audit(
+            &spy,
+            AuditSpawn::new(
+                "run-c",
+                authority,
+                "main",
+                7,
+                PromptKey::new("workflow", "audit", "report"),
+                &mast(),
+                json!({}),
+            ),
+            &cancel,
+        )
+        .await;
         assert!(matches!(res, Err(SpawnAuditError::CancelledBeforeSpawn)));
         assert!(
             spy.seen.lock().expect("lock").is_none(),

@@ -30,8 +30,15 @@ import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
 import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import { useEffect, useMemo, useState } from "react";
 
-/** Closed effort domain (mirrors `ReasoningEffort::from_normalized`); `""` = unset. */
-const EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+/**
+ * Effort domain (mirrors `ReasoningEffort::from_normalized`); `""` = unset.
+ *
+ * Held to that enum, token for token and in order, by
+ * `crates/hylla-config/tests/effort_domain_is_one_domain.rs` — no wire surface
+ * serves the domain, so a tier offered here that the backend refuses is a 400
+ * the operator meets only after picking it.
+ */
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 /** Closed over-cap policy domain (mirrors `FallbackPolicy::from_normalized`); `""` = unset. */
 const POLICIES = ["resummarize", "split", "reject"] as const;
 /** Radix `SelectItem` forbids an empty value → sentinel maps to the unset (`""`) state. */
@@ -367,12 +374,17 @@ export function AlgoModelsPanel() {
                 onChange={(e) => set("model", e.target.value)}
               />
             </Field>
-            <Field label="Reasoning effort" id="algo-field-reasoning_effort">
+            <Field
+              label="Reasoning effort"
+              id="algo-field-reasoning_effort"
+              hint="Saved on the algorithm. No request reads it yet."
+            >
               <TokenSelect
                 id="algo-field-reasoning_effort"
                 value={draft.reasoning_effort}
                 options={EFFORTS}
                 onChange={(v) => set("reasoning_effort", v)}
+                describedBy="algo-field-reasoning_effort-hint"
               />
             </Field>
             <Field label="Fallback policy" id="algo-field-fallback_policy">
@@ -456,10 +468,13 @@ export function AlgoModelsPanel() {
 function Field({
   label,
   id,
+  hint,
   children,
 }: {
   label: string;
   id: string;
+  /** One short line under the control, announced with it via `aria-describedby`. */
+  hint?: string;
   children: React.ReactNode;
 }) {
   return (
@@ -468,6 +483,11 @@ function Field({
         {label}
       </Label>
       {children}
+      {hint ? (
+        <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+          {hint}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -483,18 +503,20 @@ function TokenSelect({
   value,
   options,
   onChange,
+  describedBy,
 }: {
   id: string;
   value: string;
   options: readonly string[];
   onChange: (v: string) => void;
+  describedBy?: string;
 }) {
   return (
     <Select
       value={value || UNSET}
       onValueChange={(v) => onChange(v === UNSET ? "" : v)}
     >
-      <SelectTrigger id={id}>
+      <SelectTrigger id={id} aria-describedby={describedBy}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
