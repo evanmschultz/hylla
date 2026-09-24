@@ -14291,3 +14291,23 @@ he tests and we iterate. Simulator work comes first and proves what it can; it n
 this.
 Broken if: a device test run against a stale build; the iPad left out; a phone claim accepted from a
 simulator alone.
+
+## DL-369 · THE PHONE LANES MERGE ON TESTS; ONE REAL RUN PROVES THEM TOGETHER (dev-ruled 2026-09-23)
+
+**Narrows DL-368 item 3 on TIMING only; the device rule there stands.** Asked because none of the four
+phone lanes had ever been run against the real desktop build — they carry unit and integration tests
+only, and the orchestrator had called that "mostly finished" without saying so.
+
+1. **Each phone lane merges on its own tests plus a break-it review.** No real-app run is demanded per
+   lane. Order: `rv-phonelink`, then `phone-reconnect`, then `phone-resize`, then `phone-settings`.
+2. **ONE real run then proves all four together**: the real desktop build plus a simulator, covering
+   reconnect after screen-off and network loss, ownership switching with the TUI resizing, the
+   settings screen, and the security fixes. Screenshots are read, not merely captured.
+3. **Then the devices.** Phone and iPad wired to the machine, fresh builds installed on both, the
+   developer tests, and we iterate (DL-368 item 3).
+4. **The risk is accepted knowingly**: four lanes merge before anyone has watched them run. The
+   combined run is therefore a GATE on the phone work being called done, never a formality — a
+   failure there sends the owning lane back, it does not get written off as flake.
+
+Broken if: the phone work called done with no real desktop-build run; that run's screenshots captured
+but not read; a failure in it explained away instead of returned to its lane.
