@@ -30,8 +30,11 @@
 > 4. `docs/evidence/LANE_STATE_2026-09-23.md` — **WHAT EVERY OPEN LANE HOLDS AND OWES.** ~40 lanes
 >    carry uncommitted, mostly UNREVIEWED work, stopped mid-flight by a usage limit. Resume from
 >    there, not from a fresh plan.
+> 5. `docs/evidence/QUEUE_2026-09-23.md` — **THE ORDER OF WORK, developer-approved 2026-09-23.** One
+>    lane at a time: unblockers, then mobile and stable proven working, then the near-finished backend
+>    lanes, then the rest. Each lane resumes with a cheap read-only check of what is already in it.
 >
-> Status words in 1, 2 and 4 are state at the SHA each names; re-derive from git before dispatch.
+> Status words in 1, 2, 4 and 5 are state at the SHA each names; re-derive from git before dispatch.
 
 Derived at `101a7cf0`. Re-derive before acting: commits with `git show`, foundation state with
 `cargo xtask foundation`, rulings by DL number. Rulings governing this section: DL-348 (founding ingest
