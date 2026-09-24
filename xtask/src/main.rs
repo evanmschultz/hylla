@@ -83,39 +83,40 @@ fn main() -> Result<()> {
         }
         Some("coverage") => coverage(),
         Some("doctests") => doctests(),
-        Some("size") => size::size(&workspace_root()),
-        Some("env-guard") => env_guard::check(&workspace_root()),
-        Some("test-doubles-guard") => test_doubles_guard::check(&workspace_root()),
-        Some("exact-pins") => exact_pins::check(&workspace_root()),
-        Some("doc-counts") => doc_counts::check(&workspace_root()),
-        Some("doc-foundation") => doc_foundation::check(&workspace_root()),
-        Some("owned-pins") => owned_pins::check(&workspace_root()),
+        Some("size") => size::size(&workspace_root()?),
+        Some("env-guard") => env_guard::check(&workspace_root()?),
+        Some("test-doubles-guard") => test_doubles_guard::check(&workspace_root()?),
+        Some("exact-pins") => exact_pins::check(&workspace_root()?),
+        Some("doc-counts") => doc_counts::check(&workspace_root()?),
+        Some("doc-foundation") => doc_foundation::check(&workspace_root()?),
+        Some("owned-pins") => owned_pins::check(&workspace_root()?),
         Some("foundation") => foundation::check(
-            &workspace_root(),
+            &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         // Report-only unless `--execute`; even then it deletes nothing (see reclaim docs).
         Some("reclaim") => reclaim::reclaim(
-            &workspace_root(),
+            &workspace_root()?,
             std::env::args().any(|a| a == "--execute"),
         ),
         Some("bench") => bench::bench(
-            &workspace_root(),
+            &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         Some("ci-job") => ci_job::run(
-            &workspace_root(),
+            &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         Some("install-hooks") => hooks::run(
-            &workspace_root(),
+            &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
-        Some("doctor") => doctor::run(&workspace_root()),
+        Some("doctor") => doctor::run(&workspace_root()?),
         Some("setup") => {
-            hooks::run(&workspace_root(), &[])?;
+            let root = workspace_root()?;
+            hooks::run(&root, &[])?;
             println!();
-            doctor::run(&workspace_root())
+            doctor::run(&root)
         }
         other => {
             eprintln!(
@@ -133,16 +134,12 @@ fn main() -> Result<()> {
 
 /// The local aggregate merge gate; root hosted CI does not invoke this command.
 fn ci() -> Result<()> {
-    step("env-guard", || env_guard::check(&workspace_root()))?;
-    step("test-doubles-guard", || {
-        test_doubles_guard::check(&workspace_root())
-    })?;
-    step("exact-pins", || exact_pins::check(&workspace_root()))?;
-    step("doc-counts", || doc_counts::check(&workspace_root()))?;
-    step(
-        "doc-foundation",
-        || doc_foundation::check(&workspace_root()),
-    )?;
+    let root = workspace_root()?;
+    step("env-guard", || env_guard::check(&root))?;
+    step("test-doubles-guard", || test_doubles_guard::check(&root))?;
+    step("exact-pins", || exact_pins::check(&root))?;
+    step("doc-counts", || doc_counts::check(&root))?;
+    step("doc-foundation", || doc_foundation::check(&root))?;
     step("fmt --check", || {
         run("cargo", &["fmt", "--all", "--", "--check"])
     })?;
@@ -162,7 +159,7 @@ fn ci() -> Result<()> {
     })?;
     step("test + coverage", coverage)?;
     step("doctests", doctests)?;
-    step("size regression tripwire", || size::size(&workspace_root()))?;
+    step("size regression tripwire", || size::size(&root))?;
     println!("\n\x1b[32m✔ cargo xtask ci: all gates green\x1b[0m");
     Ok(())
 }
@@ -291,15 +288,51 @@ fn run(program: &str, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Resolves the workspace root: `xtask`'s own `CARGO_MANIFEST_DIR` is
-/// `<root>/xtask`, so its parent is the root every gate scans from —
-/// stable regardless of the caller's cwd (`cargo xtask` may run from any
-/// workspace subdirectory).
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("xtask/ has a parent workspace root")
-        .to_path_buf()
+/// The workspace the gate is STANDING IN, resolved at run time from the process's cwd.
+///
+/// WHY not `env!("CARGO_MANIFEST_DIR")`: the constant names the tree that COMPILED the binary.
+/// `cargo xtask` makes the two agree; executing the uplifted `<target-dir>/debug/xtask` does not,
+/// and one target dir holds one such slot for every tree that builds into it — the standing gate
+/// dirs are shared across worktrees, and the pre-push hook builds the pushed commit's own `xtask`
+/// from a checkout it then deletes. A gate's subject is the tree it is run in.
+fn workspace_root() -> Result<PathBuf> {
+    let cwd = std::env::current_dir().context("reading the current directory")?;
+    workspace_root_from(&cwd)
+}
+
+/// The nearest ancestor of `start` (itself included) whose `Cargo.toml` declares `[workspace]`
+/// and holds the `xtask/` this gate belongs to. `git` runs a pre-push hook from the root of the
+/// pushing working tree, and `cargo xtask` may run from any subdirectory, so the walk is what
+/// makes both land on the same root.
+///
+/// It stops at the repository, so a tree carrying no workspace of its own is never answered with
+/// an unrelated one above it. An absent manifest is an ordinary negative; one that exists and
+/// cannot be read or parsed stops the walk LOUDLY, because continuing would either scan the wrong
+/// tree or report a missing root, and neither names the real cause.
+fn workspace_root_from(start: &Path) -> Result<PathBuf> {
+    for dir in start.ancestors() {
+        let manifest = dir.join("Cargo.toml");
+        match std::fs::read_to_string(&manifest) {
+            Ok(text) => {
+                let doc = text
+                    .parse::<toml::Table>()
+                    .with_context(|| format!("parsing {}", manifest.display()))?;
+                if doc.contains_key("workspace") && dir.join("xtask/Cargo.toml").is_file() {
+                    return Ok(dir.to_path_buf());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("reading {}", manifest.display())),
+        }
+        if dir.join(".git").exists() {
+            break;
+        }
+    }
+    bail!(
+        "no workspace root at or above {} (the walk stops at the repository): no directory holds \
+         a Cargo.toml with [workspace] alongside an xtask/",
+        start.display()
+    )
 }
 
 /// Probe whether a `cargo <sub>` subcommand is available without running the suite.
@@ -312,4 +345,130 @@ fn have_cargo_subcommand(sub: &str) -> bool {
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod root_tests {
+    use super::*;
+
+    /// `<dir>/Cargo.toml` with `[workspace]`, plus the `xtask/` that marks it as ours.
+    fn workspace(dir: &Path) {
+        std::fs::create_dir_all(dir.join("xtask")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\", \"xtask\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("xtask/Cargo.toml"),
+            "[package]\nname = \"xtask\"\n",
+        )
+        .unwrap();
+    }
+
+    /// A tree that did not build this binary still resolves to itself.
+    #[test]
+    fn the_root_is_the_tree_the_gate_runs_in_never_the_one_it_was_built_in() {
+        let d = tempfile::tempdir().unwrap();
+        let elsewhere = d.path().join("some-other-checkout");
+        let deep = elsewhere.join("crates/hylla-model/src");
+        std::fs::create_dir_all(&deep).unwrap();
+        workspace(&elsewhere);
+
+        let found = workspace_root_from(&deep).unwrap();
+        assert_eq!(found, elsewhere, "the walk stopped somewhere else");
+        assert_ne!(
+            found,
+            Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(),
+            "the root came from the build, not the run"
+        );
+    }
+
+    /// A member manifest carries no `[workspace]`, so the walk passes through it.
+    #[test]
+    fn a_member_directory_is_never_mistaken_for_the_root() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("ws");
+        let member = root.join("crates/hylla-model");
+        std::fs::create_dir_all(&member).unwrap();
+        workspace(&root);
+        std::fs::write(
+            member.join("Cargo.toml"),
+            "[package]\nname = \"hylla-model\"\n",
+        )
+        .unwrap();
+        assert_eq!(workspace_root_from(&member).unwrap(), root);
+    }
+
+    /// An excluded shell declares its own `[workspace]`; without the `xtask/` marker the walk
+    /// would stop there and every gate would scan the wrong tree.
+    #[test]
+    fn an_excluded_shell_with_its_own_workspace_is_walked_past() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("ws");
+        let shell = root.join("app/src-tauri");
+        std::fs::create_dir_all(&shell).unwrap();
+        workspace(&root);
+        std::fs::write(
+            shell.join("Cargo.toml"),
+            "[workspace]\n\n[package]\nname = \"hylla-app\"\n",
+        )
+        .unwrap();
+        assert_eq!(workspace_root_from(&shell).unwrap(), root);
+    }
+
+    #[test]
+    fn a_tree_with_no_workspace_above_it_fails_loud_naming_the_directory() {
+        let d = tempfile::tempdir().unwrap();
+        let start = d.path().join("nowhere");
+        std::fs::create_dir_all(&start).unwrap();
+        std::fs::write(d.path().join(".git"), "gitdir: elsewhere\n").unwrap();
+        let err = format!("{:#}", workspace_root_from(&start).unwrap_err());
+        assert!(err.contains(&start.display().to_string()), "{err}");
+    }
+
+    /// A repository with no workspace of its own must not be answered with the workspace of
+    /// whatever happens to sit above it on disk.
+    #[test]
+    fn the_walk_stops_at_the_repository_and_never_reaches_a_workspace_above_it() {
+        let d = tempfile::tempdir().unwrap();
+        workspace(d.path());
+        let inner = d.path().join("vendored-repo");
+        std::fs::create_dir_all(inner.join("src")).unwrap();
+        std::fs::write(inner.join(".git"), "gitdir: elsewhere\n").unwrap();
+        let err = format!("{:#}", workspace_root_from(&inner.join("src")).unwrap_err());
+        assert!(
+            err.contains(&inner.join("src").display().to_string()),
+            "{err}"
+        );
+    }
+
+    /// Reporting "no workspace root" over a manifest that is merely unparseable would name a
+    /// cause that is not the real one.
+    #[test]
+    fn an_unparseable_manifest_is_reported_rather_than_walked_past() {
+        let d = tempfile::tempdir().unwrap();
+        let start = d.path().join("ws");
+        std::fs::create_dir_all(&start).unwrap();
+        std::fs::write(start.join("Cargo.toml"), "[workspace\n").unwrap();
+        let err = format!("{:#}", workspace_root_from(&start).unwrap_err());
+        assert!(err.contains("parsing"), "{err}");
+        assert!(
+            err.contains(&start.join("Cargo.toml").display().to_string()),
+            "{err}"
+        );
+        assert!(!err.contains("no workspace root"), "{err}");
+    }
+
+    /// The same applies to a manifest that cannot be READ; only its absence is an ordinary
+    /// negative.
+    #[test]
+    fn an_unreadable_manifest_is_reported_rather_than_walked_past() {
+        let d = tempfile::tempdir().unwrap();
+        let start = d.path().join("ws");
+        std::fs::create_dir_all(start.join("Cargo.toml")).unwrap();
+        let err = format!("{:#}", workspace_root_from(&start).unwrap_err());
+        assert!(err.contains("reading"), "{err}");
+        assert!(!err.contains("no workspace root"), "{err}");
+    }
 }
