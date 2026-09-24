@@ -1050,7 +1050,7 @@ mod tests {
     use super::*;
 
     fn root() -> PathBuf {
-        crate::workspace_root()
+        crate::workspace_root().expect("the test binary runs inside the workspace")
     }
 
     fn names(_root: &Path, files: &[&str]) -> Vec<&'static str> {

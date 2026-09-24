@@ -496,7 +496,7 @@ mod tests {
     use super::*;
 
     fn real(file: &str) -> String {
-        std::fs::read_to_string(crate::workspace_root().join(file)).unwrap()
+        std::fs::read_to_string(crate::workspace_root().unwrap().join(file)).unwrap()
     }
 
     fn problems_of(file: &str, src: &str) -> Vec<String> {
@@ -514,7 +514,7 @@ mod tests {
 
     #[test]
     fn the_real_workflows_conform() {
-        check(&crate::workspace_root()).unwrap();
+        check(&crate::workspace_root().unwrap()).unwrap();
     }
 
     #[test]
