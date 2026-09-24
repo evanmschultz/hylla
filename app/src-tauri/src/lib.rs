@@ -455,6 +455,26 @@ struct DeviceView {
     enrolled_at: u64,
     expires_at: u64,
     fingerprint: String,
+    /// Why this phone's last attempt did not land; absent once it connects.
+    last_fault: Option<FaultView>,
+}
+
+/// The kind travels as a name, never as prose: the wording a user reads is the
+/// panel's, where it can be written for the screen it appears on.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FaultView {
+    kind: &'static str,
+    at_unix: u64,
+}
+
+impl FaultView {
+    fn of(fault: remote::DeviceFault) -> Result<Self, String> {
+        Ok(Self {
+            kind: fault.kind.name(),
+            at_unix: unix_secs(fault.at)?,
+        })
+    }
 }
 
 /// One phone the desktop unpaired on its own, so the panel can say so rather
@@ -485,6 +505,7 @@ impl DeviceView {
             enrolled_at: unix_secs(device.enrolled_at)?,
             expires_at: unix_secs(device.expires_at)?,
             fingerprint: device.fingerprint.clone(),
+            last_fault: device.last_fault.map(FaultView::of).transpose()?,
         })
     }
 }

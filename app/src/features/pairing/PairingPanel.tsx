@@ -14,6 +14,46 @@ import { type JSX, useEffect, useState } from "react";
 /** `REMOTE_FAULT_EVENT` in `src-tauri/src/lib.rs`. */
 const REMOTE_FAULT_EVENT = "hylla:remote-terminal-fault";
 
+/** `FaultKind::name` in `src-tauri/src/modules/remote/pairing.rs`. */
+export type FaultKind = "wrongKey" | "desktopPaused";
+
+/** `FaultView` in `src-tauri/src/lib.rs`; `atUnix` is unix seconds. */
+export interface LastFault {
+  kind: FaultKind;
+  atUnix: number;
+}
+
+/** What is still true, then the one act that clears it. */
+interface Reason {
+  what: string;
+  fix: string;
+}
+
+/**
+ * Two short lines per reason. The backend sends a kind and never prose, so the
+ * wording lives here, next to the screen it is read on.
+ */
+const FAULT: Record<FaultKind, Reason> = {
+  wrongKey: {
+    what: "Couldn't prove it was this phone.",
+    fix: "Pair it again with the pairing link.",
+  },
+  desktopPaused: {
+    what: "You had phones held off.",
+    fix: "Open Hylla on the phone to reconnect.",
+  },
+};
+
+/**
+ * A hold still ON makes `desktopPaused`'s past tense false and its advice
+ * useless: the desktop goes on refusing whatever the phone does. That is the
+ * state this row is read in most often, so it gets its own wording.
+ */
+const HELD_OFF_NOW: Reason = {
+  what: "Phones are held off right now.",
+  fix: "Choose Resume to let this phone back on.",
+};
+
 /** `DeviceView` in `src-tauri/src/lib.rs`; both instants are unix seconds. */
 export interface PairedDevice {
   id: string;
@@ -22,6 +62,8 @@ export interface PairedDevice {
   expiresAt: number;
   /** The fingerprint the phone shows for its own key. */
   fingerprint: string;
+  /** Why its last attempt did not land; absent once it connects. */
+  lastFault?: LastFault | null;
 }
 
 /** `AutoRevokedView` in `src-tauri/src/lib.rs`. */
@@ -93,6 +135,33 @@ function when(unix: number): string {
   return new Date(unix * 1000).toLocaleString();
 }
 
+/** Beside the phone it belongs to, never once for the link: a reason on the
+ * wrong row answers a question nobody asked about that phone. */
+function DeviceFault({
+  fault,
+  paused,
+}: {
+  fault: LastFault;
+  paused: boolean;
+}): JSX.Element {
+  const { what, fix } =
+    paused && fault.kind === "desktopPaused" ? HELD_OFF_NOW : FAULT[fault.kind];
+  return (
+    <span
+      role="alert"
+      data-tone="error"
+      data-testid="pairing-device-fault"
+      className="mt-1 flex flex-col text-[12px] text-destructive"
+    >
+      <span>{what}</span>
+      <span>{fix}</span>
+      <span className="text-[11px] text-muted-foreground">
+        Last tried {when(fault.atUnix)}
+      </span>
+    </span>
+  );
+}
+
 export function PairingPanel({
   client = tauriPairingClient,
 }: {
@@ -105,8 +174,9 @@ export function PairingPanel({
   const [actionError, setActionError] = useState<string | null>(null);
   /** Keyed by link so a fresh offer starts hidden again: the QR is the secret, readable from across a room. */
   const [revealedLink, setRevealedLink] = useState<string | null>(null);
-  // Holding the link is the indicator's; this list only marks who is on it.
-  const { live } = usePhoneLink(client);
+  // Holding the link is the indicator's; this list only marks who is on it,
+  // and reads the hold so a stale reason cannot claim a phone may reconnect.
+  const { live, paused } = usePhoneLink(client);
 
   useEffect(() => {
     let live = true;
@@ -338,6 +408,9 @@ export function PairingPanel({
                         Paired {when(device.enrolledAt)}; expires{" "}
                         {when(device.expiresAt)}
                       </span>
+                      {device.lastFault ? (
+                        <DeviceFault fault={device.lastFault} paused={paused} />
+                      ) : null}
                     </div>
                     <Button
                       variant="outline"

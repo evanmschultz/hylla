@@ -37,6 +37,14 @@ impl Served {
     pub(crate) fn on_disk(&self) -> LinkStore {
         store_in(self.dir.path())
     }
+
+    /// Drops the server and keeps its store's directory, so a write that
+    /// races the stop is refused by the server rather than by a missing disk.
+    pub(crate) fn stop(self) -> tempfile::TempDir {
+        let Self { server, dir } = self;
+        drop(server);
+        dir
+    }
 }
 
 impl Deref for Served {

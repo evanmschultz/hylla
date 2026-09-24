@@ -211,15 +211,17 @@ export function desktopSession(device: string): {
     offlineSince = null;
   };
 
-  const dropWaiting = (why: (dropped: number) => string) => {
+  /**
+   * No count in the notice: a queued chunk is one keystroke or a whole paste,
+   * so any number would be wrong for one of them.
+   */
+  const dropWaiting = (why: string) => {
     const dropped = waiting.length;
     waiting.length = 0;
     waitedMs = 0;
     forgetWaitForLink();
-    if (dropped > 0) notice(why(dropped));
+    if (dropped > 0) notice(`${why}; your typing was not sent`);
   };
-
-  const keystrokes = (n: number) => `${n} keystroke${n === 1 ? "" : "s"}`;
 
   /**
    * The link is away, so the queue waits for it under the same declared bound
@@ -232,16 +234,14 @@ export function desktopSession(device: string): {
     if (offline !== null) return;
     if (waitLimitMs === null) {
       dropWaiting(
-        () =>
-          `the desktop declared no \`${WAIT_LIMIT_KEY}\`, so this phone will not guess how long to hold what you type`,
+        `the desktop declared no \`${WAIT_LIMIT_KEY}\`, so this phone will not guess how long to hold what you type`,
       );
       return;
     }
     const limit = waitLimitMs;
     const away = () =>
       dropWaiting(
-        (dropped) =>
-          `held for the declared ${Math.round(limit / 1000)}s with the link away; ${keystrokes(dropped)} dropped`,
+        `held for the declared ${Math.round(limit / 1000)}s with the link away`,
       );
     if (pastWaitLimit(waitedMs, limit)) {
       away();
@@ -333,8 +333,7 @@ export function desktopSession(device: string): {
         const waited = waitedMs;
         if (wait !== null) {
           dropWaiting(
-            (dropped) =>
-              `${heldBy(refusal)} has been typing for ${Math.round(waited / 1000)}s; ${keystrokes(dropped)} dropped`,
+            `${heldBy(refusal)} has been typing for ${Math.round(waited / 1000)}s`,
           );
           return;
         }

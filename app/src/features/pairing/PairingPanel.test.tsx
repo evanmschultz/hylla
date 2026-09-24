@@ -301,6 +301,86 @@ describe("PairingPanel", () => {
     });
   });
 
+  const AT = 1_800_000_500;
+  const LAST_TRIED = `Last tried ${new Date(AT * 1000).toLocaleString()}`;
+
+  /** Every fault line per row, in the panel's own row order. */
+  function faults(): (string | null)[][] {
+    return screen
+      .queryAllByTestId("pairing-device")
+      .map((row) =>
+        [
+          ...row.querySelectorAll("[data-testid=pairing-device-fault] span"),
+        ].map((s) => s.textContent),
+      );
+  }
+
+  // The reason belongs to the phone that failed; the row that did not fail
+  // says nothing, or the panel answers for the wrong phone.
+  it("says beside a phone why its last try didn't land, and only beside that phone", async () => {
+    const held: PairedDevice = {
+      ...IPAD,
+      lastFault: { kind: "desktopPaused", atUnix: AT },
+    };
+    await act(async () => {
+      render(<PairingPanel client={client(on([held, IPHONE]))} />);
+    });
+    const surface = screen.getByTestId("pairing-device-fault");
+
+    expect([
+      faults(),
+      surface.getAttribute("role"),
+      surface.getAttribute("data-tone"),
+    ]).toEqual([
+      [
+        [
+          "You had phones held off.",
+          "Open Hylla on the phone to reconnect.",
+          LAST_TRIED,
+        ],
+        [],
+      ],
+      "alert",
+      "error",
+    ]);
+  });
+
+  // Past tense while the hold is still on is false, and its advice cannot
+  // work: the desktop goes on refusing whatever the phone does.
+  it("tells a held-off phone the hold is still on, and switches once it is released", async () => {
+    const held: PairedDevice = {
+      ...IPAD,
+      lastFault: { kind: "desktopPaused", atUnix: AT },
+    };
+    const fake = client(on([held]));
+    await act(async () => {
+      render(<PairingPanel client={fake} />);
+    });
+
+    await click("No phone connected");
+    await click("Pause");
+    const during = faults();
+    await click("Phones paused");
+    await click("Resume");
+
+    expect([during, faults()]).toEqual([
+      [
+        [
+          "Phones are held off right now.",
+          "Choose Resume to let this phone back on.",
+          LAST_TRIED,
+        ],
+      ],
+      [
+        [
+          "You had phones held off.",
+          "Open Hylla on the phone to reconnect.",
+          LAST_TRIED,
+        ],
+      ],
+    ]);
+  });
+
   it("shows no unpaired-by-itself notice when nothing was", async () => {
     await act(async () => {
       render(<PairingPanel client={client()} />);
