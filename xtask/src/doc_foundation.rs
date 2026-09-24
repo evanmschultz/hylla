@@ -150,7 +150,7 @@ const REQUIRED: &[Clause] = &[
         "Persistence split — FOUR databases",
     ),
     c(HYLLA, "DL-348 item 18", "`work.db` (the WORK graph"),
-    // HYLLA §5 and §10.
+    // HYLLA §4 and §10.
     c(
         HYLLA,
         "DL-348 item 11",
