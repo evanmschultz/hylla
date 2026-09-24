@@ -14258,3 +14258,36 @@ with no issue-tracker check recorded.*
 *Falsifiable: any Opus model other than Opus 5.5 named in a dispatch; a builder or break-it reviewer
 on Sonnet; a read-only non-digging agent on Opus with no stated reason; a wave where every agent
 carries the same effort regardless of task size.*
+
+## DL-368 · LAST-FAULT IS PER DEVICE; THE DOCS RESET IS APPROVED; DEVICE TESTING IS PHONE AND iPAD, WIRED (dev-ruled 2026-09-23)
+
+**1. EVERY PAIRED DEVICE RECORDS WHY ITS LAST CONNECTION FAILED.** Not one value for the whole link —
+per device: refused, wrong key, network lost, desktop paused, and so on. It is shown in desktop
+Settings beside that device, and in the phone's own status. The question it must answer is "why will
+this device not connect", which is the one actually asked.
+Broken if: a failure reason recorded for the link as a whole rather than the device that failed; a
+device that failed to connect showing nothing in Settings or on the phone.
+
+**2. THE DOCS RESET IS APPROVED** (from `docs/evidence/CASCADE_WORDS_2026-09-23.md`):
+- `HYLLA.md` §4 is DELETED — Rule Zero already governs anything a person reads, and §8 governs
+  comments; a third copy only drifts.
+- `HYLLA.md` §5 is REPLACED by two sentences: work that can be wrong expensively gets a VERIFY stage
+  where a separate agent tries to break it and a finding stays a claim until verified; and a bounded
+  pass says what it dropped, because silent truncation reads as full coverage. These are the standard
+  workflow patterns, not a method of our own.
+- `CLAUDE.md` shrinks to model-and-effort (DL-364, DL-367) plus its pointers.
+- KEPT, because they are Hylla's rules and not agent method: git is the orchestrator's alone; every
+  mutating agent gets its own lane and build dir; never push over a red gate; secrets are never
+  stored.
+- `§8` gains one line: **length is a defect.**
+- `SPEC.md` is UNTOUCHED. Its `F:`/`G:` labels are renamed only when SPEC gets real work.
+Broken if: a doc loaded at session start still instructs how to dispatch, brief, review or audit
+agents, beyond choosing model and effort.
+
+**3. DEVICE TESTING IS BOTH DEVICES, WIRED, WITH FRESH BUILDS.** His words: "NOT current build on my
+phone. We connect my phone and connect my iPad to my computer and get the updated apps and then test
+it and iterate!" So: phone AND iPad connected to the machine, the current build installed on each, then
+he tests and we iterate. Simulator work comes first and proves what it can; it never substitutes for
+this.
+Broken if: a device test run against a stale build; the iPad left out; a phone claim accepted from a
+simulator alone.
