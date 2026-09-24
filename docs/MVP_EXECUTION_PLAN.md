@@ -1,8 +1,9 @@
 # MVP EXECUTION PLAN — unit specs + tracks
 
-> Drafted 2026-07-12. Historical wave framing is SUPERSEDED by
-> `docs/HANDOFF.md` §0-START; this document remains authoritative for unit
-> specifications/tracks S/Sk/Em/Hs/V/Q/G.
+> Drafted 2026-07-12. Its wave framing is SUPERSEDED by `docs/evidence/QUEUE_2026-09-23.md` (the
+> order of work) and `docs/evidence/MVP_OWED_MAP_2026-09-21.md` (the measured owed map); this
+> document remains authoritative for unit specifications/tracks S/Sk/Em/Hs/V/Q/G. Its own status
+> words are from July and are not state — re-derive from git before acting on any row.
 
 > Integrates `docs/PLATFORM_VISION.md` (items 1–8 = MVP scope; 9–13 roadmap-excluded); the
 > track A U1–U9 / B E1–E8 / N N1 / C GDD framing originated in a now-archived plan
