@@ -180,6 +180,25 @@ pub(crate) enum ConceptToolError {
         /// The `model` the resolved entry declares.
         entry_model: String,
     },
+    /// `judge_model` (the model the judge actually calls + the per-model
+    /// threshold key) diverged from the `model` the resolved
+    /// `models.<judge_algo_id>` entry declares. That entry supplies the
+    /// `reasoning_effort` spent on the call, so a divergent `judge_model` would
+    /// spend model-A's declared tier on model-B — the same cross-model mismatch
+    /// [`ConceptToolError::EmbedModelMismatch`] refuses on the embedding half.
+    #[error(
+        "`judge_model` (`{judge_model}`) diverges from the model declared by \
+         `models.{judge_algo_id}` (`{entry_model}`): the judge's reasoning_effort is \
+         resolved from that entry, so the judge and the entry must name the same model"
+    )]
+    JudgeModelMismatch {
+        /// The `judge_model` wire param (chat client + threshold key).
+        judge_model: String,
+        /// The `models.<algo>` key resolved for the judge.
+        judge_algo_id: String,
+        /// The `model` the resolved entry declares.
+        entry_model: String,
+    },
     /// A declared aggregate batch bound resolved to a value this platform cannot
     /// use as a request-shape bound. Names the KEYPATH, because the operator must
     /// edit the declaration in force — Hylla compiles no batch number to fall back
@@ -533,6 +552,11 @@ pub struct LinkCorpusParams {
     /// The chat model id backing the judge — also the per-model threshold
     /// lookup key.
     pub judge_model: String,
+    /// The judge algorithm id to resolve in `models_toml`. Required, with no
+    /// default: `reasoning_effort` is declared on a `models.<algo>` entry, so
+    /// without the id the judge's declared tier is unreachable and would be
+    /// silently dropped on the way to the chat request.
+    pub judge_algo_id: String,
     /// The DECLARED `prompt_templates` key whose body the pairwise judge
     /// renders. Required, with no compiled default: the body is the user's to
     /// own, and a key this tool chose for them would be exactly the compiled
@@ -954,11 +978,30 @@ impl HyllaServer {
         // derive from that one entry.
         let mut providers = hylla_config::Cascade::new();
         providers.push(hylla_config::Layer::defaults(&params.models_toml)?);
-        let embedder = declared_client(&providers, params.embed_provider, guard_model)?;
+        // No effort on the embeddings route: `/v1/embeddings` takes no such
+        // parameter, so a tier here would be a key the endpoint rejects.
+        let embedder = declared_client(&providers, params.embed_provider, guard_model, None)?;
+        // The judge's DECLARED entry, from the SAME cascade: `reasoning_effort`
+        // lives on a `models.<algo>` entry, so the tier and the model it is spent
+        // on must come from one entry — applying entry-A's tier to model B is the
+        // same cross-model mismatch the embed half refuses above.
+        let judge_entry = hylla_config::resolve_algo_model(&providers, &params.judge_algo_id)?;
+        let judge_entry_model = judge_entry.model.value.clone();
+        if params.judge_model != judge_entry_model {
+            return Err(ConceptToolError::JudgeModelMismatch {
+                judge_model: params.judge_model,
+                judge_algo_id: params.judge_algo_id,
+                entry_model: judge_entry_model,
+            });
+        }
         let chat = declared_client(
             &providers,
             params.judge_provider,
             params.judge_model.clone(),
+            judge_entry
+                .reasoning_effort
+                .as_ref()
+                .map(|effort| effort.value.as_str()),
         )?;
         // The body is resolved HERE, by the caller, not inside the judge: the
         // judge reports the version of the template it was handed, so the two
@@ -1068,10 +1111,18 @@ impl HyllaServer {
 ///
 /// The API key VALUE is read at call time from the variable the table NAMES
 /// and handed only to the client ctor.
+///
+/// A declared `response_format` rides through verbatim; an unusable one is
+/// refused here, before the first request, rather than on the wire. A declared
+/// `reasoning_effort` rides through verbatim too, but is resolved by the CALLER
+/// from a `models.<algo>` entry — this fn reads the `[providers.<key>]` table
+/// alone, and a tier read from the wrong entry would be spent on the wrong
+/// model.
 fn declared_client(
     providers: &hylla_config::Cascade,
     provider: String,
     model: String,
+    reasoning_effort: Option<&str>,
 ) -> Result<OpenAiCompat, ConceptToolError> {
     let provider = hylla_config::ProviderRef::parse(provider)?;
     let declared = hylla_config::resolve_provider(providers, &provider)?;
@@ -1080,13 +1131,21 @@ fn declared_client(
         .as_ref()
         .map(|name| hylla_config::resolve_secret_from_env(&name.value))
         .transpose()?;
-    Ok(OpenAiCompat::new(
+    let client = OpenAiCompat::new(
         declared.base_url.value.as_str(),
         model,
         api_key,
         Duration::from_millis(declared.timeout_ms.value.get()),
         Duration::from_millis(declared.connect_timeout_ms.value.get()),
-    )?)
+    )?;
+    let client = match &declared.response_format {
+        Some(raw) => client.with_response_format(&raw.value)?,
+        None => client,
+    };
+    Ok(match reasoning_effort {
+        Some(effort) => client.with_reasoning_effort(effort),
+        None => client,
+    })
 }
 
 /// `Some(connect_phase)` iff a declared provider timeout ended the call, so the
@@ -2880,6 +2939,7 @@ mod tests {
                 embed_model: "embed-model".into(),
                 judge_provider: "judge".into(),
                 judge_model: "judge-model".into(),
+                judge_algo_id: "judge_algo".into(),
                 thresholds_toml: String::new(),
                 budget: 0,
                 models_toml: String::new(),
@@ -2901,10 +2961,15 @@ mod tests {
         format!(
             "[models.embed_model]\nmodel = \"text-embedding-3-small\"\n\
              max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nfallback_policy = \"reject\"\n\
-             max_batch_tokens = 300000\nmax_batch_items = 2048\n{}",
+             max_batch_tokens = 300000\nmax_batch_items = 2048\n{JUDGE_MODEL_TABLE}{}",
             provider_tables("http://127.0.0.1:1", "http://127.0.0.1:1", 30_000)
         )
     }
+
+    /// The judge algo entry every reaching run resolves; its `model` must equal
+    /// the `judge_model` param, and it declares no effort so the default arm
+    /// carries none.
+    const JUDGE_MODEL_TABLE: &str = "[models.judge_algo]\nmodel = \"judge-model\"\n";
 
     /// `embed` + `judge` provider declarations, authless, with the declared
     /// request AND connect bound `timeout_ms`.
@@ -2972,6 +3037,108 @@ mod tests {
         );
     }
 
+    /// The ONE production route by which a declared `response_format` reaches a
+    /// model: `declared_client`, the builder `hylla_link_corpus` uses for both
+    /// its embedder and its judge.
+    ///
+    /// Asserted on POSTED BYTES against a recording endpoint, with a control arm
+    /// declaring none. A client built with the binding and one built without it
+    /// are indistinguishable until a request leaves, so an in-process assertion
+    /// on the returned value cannot see the binding at all.
+    #[tokio::test]
+    async fn a_declared_response_format_reaches_the_bytes_the_built_client_posts() {
+        use hylla_llm::ChatModel;
+
+        let fixture = br#"{"choices":[{"message":{"content":"OK"}}]}"#;
+        let (base_url, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            fixture.to_vec(),
+        );
+
+        // TOML literal strings (single quotes) carry the JSON unescaped, exactly
+        // as an operator would paste it.
+        let declaring = format!(
+            "[providers.declares]\nbase_url = \"{base_url}\"\nauth_mode = \"none\"\n\
+             timeout_ms = 30000\nconnect_timeout_ms = 5000\n\
+             response_format = '{{\"type\":\"json_object\"}}'\n\
+             [providers.silent]\nbase_url = \"{base_url}\"\nauth_mode = \"none\"\n\
+             timeout_ms = 30000\nconnect_timeout_ms = 5000\n"
+        );
+        let mut providers = hylla_config::Cascade::new();
+        providers.push(hylla_config::Layer::defaults(&declaring).expect("declaration parses"));
+
+        declared_client(&providers, "declares".to_string(), "m".to_string(), None)
+            .expect("the declaring provider builds a client")
+            .generate("Say OK")
+            .await
+            .expect("the declaring client reaches the endpoint");
+        declared_client(&providers, "silent".to_string(), "m".to_string(), None)
+            .expect("the silent provider builds a client")
+            .generate("Say OK")
+            .await
+            .expect("the silent client reaches the endpoint");
+
+        let posted = seen.lock().expect("recorder log").clone();
+        assert_eq!(posted.len(), 2, "both calls left the machine: {posted:?}");
+        assert_eq!(
+            posted[0].json()["response_format"],
+            serde_json::json!({"type": "json_object"}),
+            "the declaration must ride the wire: {}",
+            posted[0].json()
+        );
+        assert!(
+            posted[1].json().get("response_format").is_none(),
+            "an undeclared schema must not appear: {}",
+            posted[1].json()
+        );
+    }
+
+    /// An unusable declaration is refused by `declared_client` BEFORE a request,
+    /// as the two distinct typed causes — not as one stringly-told-apart error.
+    #[tokio::test]
+    async fn an_unusable_declared_response_format_is_refused_before_any_request() {
+        let (base_url, seen) =
+            hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+
+        // TOML literal strings, so the declared JSON reaches the resolver
+        // byte-for-byte as an operator pasted it.
+        let refused = |declared: &str| {
+            let toml = format!(
+                "[providers.p]\nbase_url = \"{base_url}\"\nauth_mode = \"none\"\n\
+                 timeout_ms = 30000\nconnect_timeout_ms = 5000\n\
+                 response_format = '{declared}'\n"
+            );
+            let mut providers = hylla_config::Cascade::new();
+            providers.push(hylla_config::Layer::defaults(&toml).expect("declaration parses"));
+            declared_client(&providers, "p".to_string(), "m".to_string(), None)
+                .err()
+                .expect("an unusable declaration must be refused")
+        };
+
+        let not_json = refused("{nope");
+        assert!(
+            matches!(
+                &not_json,
+                ConceptToolError::Llm(hylla_llm::LlmError::UnparseableResponseFormat { .. })
+            ),
+            "got {not_json:?}"
+        );
+        let not_object = refused("\"text\"");
+        assert!(
+            matches!(
+                &not_object,
+                ConceptToolError::Llm(hylla_llm::LlmError::NonObjectResponseFormat { found })
+                    if *found == "string"
+            ),
+            "got {not_object:?}"
+        );
+
+        assert!(
+            seen.lock().expect("recorder log").is_empty(),
+            "a refused declaration must not spend a request"
+        );
+    }
+
     #[tokio::test]
     async fn hylla_link_corpus_fails_loud_when_the_embedding_algo_has_no_cap() {
         // EM1WB acceptance (e): a `models.<algo>` with no `max_input_tokens` is
@@ -2986,6 +3153,7 @@ mod tests {
                 embed_model: "embed-model".into(),
                 judge_provider: "judge".into(),
                 judge_model: "judge-model".into(),
+                judge_algo_id: "judge_algo".into(),
                 thresholds_toml: String::new(),
                 budget: 10,
                 models_toml: "[models.embed_model]\nmodel = \"m\"\ntokenizer = \"cl100k_base\"\n"
@@ -3016,6 +3184,7 @@ mod tests {
                 embed_model: "embed-model".into(),
                 judge_provider: "judge".into(),
                 judge_model: "judge-model".into(),
+                judge_algo_id: "judge_algo".into(),
                 thresholds_toml: String::new(),
                 budget: 10,
                 models_toml:
@@ -3058,6 +3227,7 @@ mod tests {
                 embed_model: "text-embedding-3-small".into(),
                 judge_provider: "judge".into(),
                 judge_model: "judge-model".into(),
+                judge_algo_id: "judge_algo".into(),
                 // No threshold entries at all: the embed-model lookup fails
                 // loudly before any network call is attempted. The guard config
                 // is well-formed so resolution passes and the missing threshold
@@ -3091,6 +3261,7 @@ mod tests {
                 embed_model: "some-other-model".into(),
                 judge_provider: "judge".into(),
                 judge_model: "judge-model".into(),
+                judge_algo_id: "judge_algo".into(),
                 thresholds_toml: String::new(),
                 budget: 10,
                 models_toml: embed_models_toml(),
@@ -3128,6 +3299,7 @@ mod tests {
                 embed_model: "text-embedding-3-small".into(),
                 judge_provider: "judge".into(),
                 judge_model: "judge-model".into(),
+                judge_algo_id: "judge_algo".into(),
                 thresholds_toml: String::new(),
                 budget: 10,
                 models_toml: embed_models_toml(),
@@ -3174,6 +3346,7 @@ mod tests {
                 embed_model: "text-embedding-3-small".into(),
                 judge_provider: "judge".into(),
                 judge_model: "judge-model".into(),
+                judge_algo_id: "judge_algo".into(),
                 // A threshold entry for the embedder model so per-model lookup
                 // succeeds even though ranking sees an empty (all-over-cap) batch.
                 thresholds_toml: "[\"text-embedding-3-small\"]\nembed = 0.5\njudge = 0.5\n\
@@ -3185,7 +3358,7 @@ mod tests {
                     "[models.embed_model]\nmodel = \"text-embedding-3-small\"\n\
                      max_input_tokens = 1\nmargin = 1\ntokenizer = \"cl100k_base\"\n\
                      fallback_policy = \"resummarize\"\n\
-                     max_batch_tokens = 300000\nmax_batch_items = 2048\n{}",
+                     max_batch_tokens = 300000\nmax_batch_items = 2048\n{JUDGE_MODEL_TABLE}{}",
                     provider_tables("http://127.0.0.1:1", "http://127.0.0.1:1", 30_000)
                 ),
                 embed_algo_id: "embed_model".into(),
@@ -3257,6 +3430,7 @@ mod tests {
             embed_model: "text-embedding-3-small".into(),
             judge_provider: "judge".into(),
             judge_model: "judge-model".into(),
+            judge_algo_id: "judge_algo".into(),
             thresholds_toml: "[\"text-embedding-3-small\"]\nembed = 0.5\njudge = 0.5\n\
                  [\"judge-model\"]\nembed = 0.5\njudge = 0.5\n"
                 .into(),
@@ -3272,7 +3446,7 @@ mod tests {
         format!(
             "[models.embed_model]\nmodel = \"text-embedding-3-small\"\n\
              max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nfallback_policy = \"reject\"\n\
-             max_batch_tokens = 300000\nmax_batch_items = 2048\n{}",
+             max_batch_tokens = 300000\nmax_batch_items = 2048\n{JUDGE_MODEL_TABLE}{}",
             provider_tables(embed_url, judge_url, DECLARED_MS)
         )
     }
@@ -3337,6 +3511,92 @@ mod tests {
         ))
         .await;
         assert_declared_timeout(&err, elapsed);
+    }
+
+    /// The DECLARED `models.<judge_algo>.reasoning_effort` reaches the judge's
+    /// POSTED chat body, and a run whose entry declares none leaves the key off.
+    ///
+    /// End to end through `run_link_corpus`, not through `declared_client`: the
+    /// question is whether the tool RESOLVES the tier off the judge's entry and
+    /// hands it to the client, and a test that passes the token in itself cannot
+    /// see that half. Both arms share ONE recording judge, so the absent half
+    /// cannot pass by no request having been sent.
+    #[tokio::test]
+    async fn a_declared_judge_reasoning_effort_reaches_the_posted_chat_body() {
+        let embed = hylla_test_support::fixture_server::spawn_echo_embeddings_server(8);
+        let verdict = br#"{"choices":[{"message":{"content":"{\"analogous\":true,\"confidence\":0.9,\"rationale\":\"r\"}"}}]}"#;
+        let (judge, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            verdict.to_vec(),
+        );
+
+        let models_toml = |judge_entry: &str| {
+            format!(
+                "[models.embed_model]\nmodel = \"text-embedding-3-small\"\n\
+                 max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\n\
+                 fallback_policy = \"reject\"\n\
+                 max_batch_tokens = 300000\nmax_batch_items = 2048\n{judge_entry}{}",
+                provider_tables(&format!("{embed}/v1"), &judge, 30_000)
+            )
+        };
+
+        server()
+            .await
+            .run_link_corpus(linkable_params(models_toml(
+                "[models.judge_algo]\nmodel = \"judge-model\"\nreasoning_effort = \"xhigh\"\n",
+            )))
+            .await
+            .expect("the declaring run reaches the judge");
+        server()
+            .await
+            .run_link_corpus(linkable_params(models_toml(JUDGE_MODEL_TABLE)))
+            .await
+            .expect("the silent run reaches the judge");
+
+        let posted = seen.lock().expect("recorder log").clone();
+        assert_eq!(
+            posted.len(),
+            2,
+            "both judge calls left the machine: {posted:?}"
+        );
+        assert_eq!(
+            posted[0].json()["reasoning_effort"],
+            "xhigh",
+            "the declared tier must ride the wire: {}",
+            posted[0].json()
+        );
+        assert!(
+            posted[1].json().get("reasoning_effort").is_none(),
+            "an undeclared tier must not appear: {}",
+            posted[1].json()
+        );
+    }
+
+    /// A `judge_model` that is not the one its declared entry names is refused
+    /// BEFORE any request: that entry supplies the effort tier, so accepting the
+    /// divergence would spend one model's declared tier on another.
+    #[tokio::test]
+    async fn hylla_link_corpus_fails_loud_when_judge_model_diverges_from_its_entry() {
+        let mut params = linkable_params(embed_models_toml());
+        params.judge_model = "some-other-judge".into();
+        let err = server()
+            .await
+            .run_link_corpus(params)
+            .await
+            .expect_err("a divergent judge_model must fail loud");
+        assert!(
+            matches!(
+                &err,
+                ConceptToolError::JudgeModelMismatch {
+                    judge_model,
+                    judge_algo_id,
+                    entry_model,
+                } if judge_model == "some-other-judge"
+                    && judge_algo_id == "judge_algo"
+                    && entry_model == "judge-model"
+            ),
+            "got {err:?}"
+        );
     }
 
     #[tokio::test]

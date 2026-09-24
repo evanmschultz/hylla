@@ -297,6 +297,21 @@ with tempfile.TemporaryDirectory() as tmp, \
           wt.BRANCH_PREFIX + "crashed" in git(repo, "branch", "--list",
                                               wt.BRANCH_PREFIX + "crashed"), "")
 
+    # A PREFIXED BRANCH CHECKED OUT IN A NON-LANE WORKTREE IS HELD, NOT ORPHANED — reporting it
+    # sends the next reader to delete live work. Only a scan of EVERY worktree can see that; a scan
+    # of lanes alone reports it, and no other case here covers that direction.
+    plain = os.path.join(tmp, "plain-checkout")
+    git(repo, "worktree", "add", "-q", "-b", wt.BRANCH_PREFIX + "held", plain, "main")
+    report = wt.recover(repo)
+    check("a prefixed branch checked out in a NON-lane worktree is not reported orphan",
+          wt.BRANCH_PREFIX + "held" not in report["orphan_branches"], str(report))
+    # Positive control on that assertion: the same branch MUST be seen once nothing holds it, or
+    # the check above passes for a branch the scan never considered.
+    git(repo, "worktree", "remove", "--force", plain)
+    report = wt.recover(repo)
+    check("the same branch IS reported orphan once no worktree checks it out",
+          wt.BRANCH_PREFIX + "held" in report["orphan_branches"], str(report))
+
     # A REAPED WORKTREE DOES NOT MEAN A REAPED TARGET DIR. `hylla-gate-lane-dev-phone-tauri` held
     # the developer's running Dev app long after its lane was gone, so recover's refusal has to
     # reach the report: a kept dir nobody is told about is a kept dir the next reader assumes went.

@@ -2490,6 +2490,7 @@ mod tests {
             key_env_var: Some("OPENROUTER_API_KEY".into()),
             timeout_ms: 30_000,
             connect_timeout_ms: 5_000,
+            response_format: None,
         }
     }
 

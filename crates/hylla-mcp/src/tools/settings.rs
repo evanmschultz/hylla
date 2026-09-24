@@ -92,7 +92,7 @@ impl From<SettingsModelToolError> for rmcp::ErrorData {
 pub struct ModelSettingDto {
     /// Provider-prefixed model identifier (required; blank = loud on validate).
     pub model: String,
-    /// Raw reasoning-effort token (`low|medium|high|xhigh`), or absent.
+    /// Raw reasoning-effort token (`low|medium|high|xhigh|max`), or absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
     /// Embedding input-token cap; `<= 0` is a loud validate error.

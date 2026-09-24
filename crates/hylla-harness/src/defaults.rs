@@ -111,16 +111,15 @@ pub fn default_claude() -> HarnessProfile {
 
 /// Default `HarnessProfile` for Codex, subscription (ChatGPT-auth) mode.
 ///
-/// `codex exec --json --skip-git-repo-check` pairs with [`OutputMode::CodexJsonl`] (H4 applies
-/// the `#15451` `--json`+`--output-schema`+MCP workaround; `--skip-git-repo-check` lets codex
-/// launch in the isolated non-repo per-run workspace, unit W9-B). Subscription (ChatGPT) auth
-/// is materialized per run by the H4 adapter, which copies a caller-supplied `auth.json` into
-/// the isolated `CODEX_HOME` (never an ambient `$HOME` lookup). No `--model` arg: ChatGPT-authenticated
-/// Codex sessions auto-track OpenAI's current recommended model rather than needing one
-/// pinned (verified via `developers.openai.com/codex/models` + Codex CLI docs, fetched
-/// 2026-07-12) — pinning here would silently drift from what "subscription default"
-/// actually means for this harness. `--output-schema <path>` (run-specific) is appended
-/// by the H4 adapter, like claude's path-bearing flags.
+/// `codex exec --json --skip-git-repo-check` pairs with [`OutputMode::CodexJsonl`]; the adapter
+/// REFUSES a declared `--output-schema` under active MCP servers (codex `#15451`) rather than
+/// working around it, and `--skip-git-repo-check` lets codex launch in the isolated non-repo
+/// per-run workspace. Subscription (ChatGPT) auth is materialized per run by the adapter, which
+/// copies a caller-supplied `auth.json` into the isolated `CODEX_HOME` (never an ambient `$HOME`
+/// lookup). No `--model` arg: a ChatGPT-authenticated Codex session tracks OpenAI's own current
+/// recommendation, so pinning here would silently drift from what "subscription default" means
+/// for this harness. A schema flag reaches the argv only when the DECLARATION carries one; the
+/// adapter appends none.
 pub fn default_codex() -> HarnessProfile {
     HarnessProfile {
         prefix: Vec::new(),
@@ -128,10 +127,8 @@ pub fn default_codex() -> HarnessProfile {
         headless_cmd: vec![
             "exec".to_string(),
             "--json".to_string(),
-            // The isolated per-run `workspace/` is never a git repo, so `codex
-            // exec` refuses to launch without this (verified live 2026-07-12) —
-            // harness-fixed, moved from a test-only workaround to the default
-            // headless_cmd (unit W9-B).
+            // The isolated per-run `workspace/` is never a git repo, and `codex
+            // exec` refuses to launch in one without this.
             "--skip-git-repo-check".to_string(),
         ],
         args: Vec::new(),

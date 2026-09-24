@@ -445,7 +445,7 @@ export interface PromptTemplate {
 export interface AlgoModelSetting {
   /** Provider-prefixed model id (required; blank = loud backend rejection). */
   model: string;
-  /** Reasoning-effort token (`low|medium|high|xhigh`); omit when unset. */
+  /** Reasoning-effort token (`low|medium|high|xhigh|max`); omit when unset. */
   reasoning_effort?: string;
   /** Embedding input-token cap; MUST be `> 0` (backend fail-loud, no `0 = unlimited`). */
   max_input_tokens?: number;
@@ -504,6 +504,12 @@ export interface ProviderSetting {
   timeout_ms: number;
   /** Connection bound in ms; MUST be `> 0` (backend fail-loud). */
   connect_timeout_ms: number;
+  /**
+   * Structured-output constraint as the operator's own JSON TEXT. Hylla picks
+   * no schema, so absence means nothing is constrained; a value that is not a
+   * JSON object is a loud backend refusal.
+   */
+  response_format?: string;
 }
 
 /**

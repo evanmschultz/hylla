@@ -1171,6 +1171,65 @@ scope" means POSTPONED WITH AN OWNER OWED rather than dropped.
 production caller without this row being closed; or a cascade claiming the definitions-directory
 path authority without reconciling against cascade 18's path union.
 
+## AF59 — `reasoning_effort` rides Hylla's own chat requests; the spawned-agent half is the developer's fork
+
+**WHAT IS CLOSED — THE ADAPTER AND ONE CALLER, WHICH IS NARROWER THAN "THE HTTP HALF"
+(dev-ruled 2026-09-24: wire the HTTP half now, rule on the harness half separately).** An effort
+token handed to `OpenAiCompat::with_reasoning_effort` reaches the chat body as the top-level
+`reasoning_effort` — the field the API it already speaks defines, so Hylla chose no policy naming it
+(Context7 `/websites/developers_openai_api`, "Body Parameters > reasoning_effort" on
+`POST /v1/chat/completions`: optional, accepted tokens vary BY MODEL). The adapter sends the token
+VERBATIM and never filters it, because the domain is the endpoint's. ONE production caller supplies
+it: `declared_client` inside `hylla_link_corpus`'s judge leg
+(`crates/hylla-mcp/src/tools/concepts.rs`), resolving `models.<judge_algo_id>` out of the cascade it
+builds — and that cascade holds exactly ONE layer, the `models_toml` STRING the calling agent passes
+on the tool call. `response_format` reaches the wire by the identical single route.
+
+**WHAT IS STILL OPEN #1 — EVERY OPERATOR-FACING DECLARATION ROUTE IS UNWIRED, and the tool argument
+is the only one that is not.** `hylla.toml`, `settings.db`, `hylla_settings_model_set` and the
+desktop Models panel all record the token and NOTHING reads it into a chat request. The settings
+projection exists and works — `settings_model_layer` (`crates/hylla-cli/src/cmd/common.rs`,
+`app/src-tauri/src/hylla.rs`) puts the row on the cascade, `to_layer_pairs` emits the
+`reasoning_effort` leaf, and `resolve_algo_model` would resolve it — but the ONLY client built from
+that cascade is the EMBEDDING route, and `/v1/embeddings` takes neither key. So an operator who sets
+a tier in the app and expects a request to carry it is wrong today, which is why every declaring
+surface now SAYS the row goes no further rather than implying reach it does not have. Closing this
+is a design question, not a wiring chore: `hylla_link_corpus` is deliberately per-call-config with
+NO server state (its `thresholds_toml` sibling documents the pattern), so making it read settings.db
+changes that tool's contract and is the developer's to rule.
+
+**WHAT IS STILL OPEN #2 — THE SPAWNED-HARNESS HALF, a SCOPE fork only the developer rules
+(HYLLA §5).** How a declared tier reaches a SPAWNED CLI harness — `claude`, `codex` — is undecided.
+`AgentSpawnRequest` (`crates/hylla-workflow/src/engine.rs`) and `HarnessProfile`
+(`crates/hylla-harness/src/profile.rs`) carry no effort field, and no API names one: an argv
+placeholder is the OPERATOR's to declare, and §1 forbids Hylla picking a flag spelling for a harness
+that may rename it next release.
+
+**THE REGISTRY, unchanged and still owed.** `ReasoningEffort` is a COMPILED set of five, which §1
+already makes a defect, and the same Context7 page measures the cost: the API documents `none`,
+`minimal`, `low`, `medium`, `high`, `xhigh` and `max`, so two tokens an operator may legally send are
+refused by the declaration layer even though the adapter would carry them. The shape it owes is
+DL-312's open registry — names seeded by a shipped default definition, an undeclared name refused
+loudly — exactly as hook kinds and the audit failure taxonomy were opened. Widening the compiled enum
+is the move this row exists to stop repeating, and it is a move already made here: `max` was added to
+the set rather than the set being opened, which is why the falsifier below counts ANY further token
+and not a particular arity.
+
+**Every OPERATOR-FACING surface that states the boundary, so closing this row leaves no stale claim
+behind.** Each copy exists only because an operator meets it at the point of use; the claim itself is
+STATE and belongs HERE (HYLLA §8), which is why the Rust and TS DTO docstrings state the SHAPE only
+and assert no reach. Sweep both when open #1 closes: `README.md` (the note under the config-key
+table, covering `reasoning_effort` and `response_format` together) ·
+`app/src/settings/sections/AlgoModelsPanel.tsx` (the effort field's `hint`, asserted verbatim by
+`app/tests/e2e/settings-algo-models.spec.ts`, which is what makes that one go red when the reach
+changes and the copy does not).
+
+**Falsifiable:** a token handed to the adapter and absent from the posted chat body, or present when
+none was handed over; a surface claiming a stored row reaches a request while `declared_client`'s
+cascade still holds only `models_toml`; an argv spelling compiled in ahead of the ruling; ANY token
+added to the compiled enum instead of opening the registry; a surface in the list above still
+stating the boundary once open #1 closes.
+
 ## AF58 — the kanban board talks to running agents, and MCP is one-shot stdio
 
 **Owner: DL-295 (dev-ruled 2026-09-06). MVP-REQUIRED, DOGFOOD-DEFERRED — the ruling is the authority
@@ -1197,6 +1256,61 @@ expensive rather than merely later.
 **Falsifiable:** an MVP plan omitting board-to-agent communication; a dogfood droplet baking one-shot
 request/response into a persisted contract or a `pub` type; this row being cited to pull kanban work
 into the dogfood scope.
+
+## AF60 — the embedding-route save guards the PROVIDER row against a concurrent write, and not the MODEL row
+
+**What ships.** `EmbeddingRoutePanel.save` re-reads both halves at the irreversible step and REFUSES
+when the provider row it is about to write has moved since the form opened — absent then, or present
+then and rewritten since (`connectionMoved`). Proven by two e2e tests in
+`app/tests/e2e/settings-embedding-route.spec.ts`, each red when the refusal branch is narrowed back.
+
+**What is NOT guarded.** The `models.embed_content` half takes the same shape and has no such
+comparison: the save spreads `fresh.model?.setting` for the leaves this form has no field for, then
+writes `model`, `embedding_dim`, `max_input_tokens`, `tokenizer` and `fallback_policy` from a draft
+built when the form opened. A vector size or token limit written meanwhile — by another window, by
+`hylla_settings_model_set`, or by the algo-models panel, which edits this very row — is put back with
+no refusal and nothing said. The same failure, one row over.
+
+**Why it is not simply the same fix again.** The provider comparison works because the five fields
+are a slice of a row the form loads WHOLE when the route repoints. The model row has no such reload
+path, so the honest comparison and the honest next screen both need deciding: an operator who
+retyped only the model should probably not be stopped by a `margin` they never saw.
+
+**The stronger shape, and it is a BACKEND contract change rather than a panel one.**
+`crates/hylla-fe-api/src/router.rs` already exposes `create_only` on the settings upserts. A
+compare-and-set carrying the row the client last read would move this guard off every client — the
+Tauri command and the MCP tool are unguarded today and each would have to re-derive the refusal.
+Doing it in the panel is where it is cheap; doing it in storage is where it is complete.
+
+**Falsifiable:** a concurrent write to `models.embed_content` reverted by this panel with no refusal;
+a second client (Tauri, MCP) relied on for a guard that lives only in the FE.
+
+## AF61 — no surface serves the reasoning-effort domain, so the FE compiles its own copy
+
+**What ships.** The Rust side is one list: a `macro_rules!` in `crates/hylla-config/src/models.rs`
+emits the variants, `ReasoningEffort::ALL`, `as_str` and `from_normalized` together, and the typed
+refusal interpolates `ReasoningEffort::domain()` rather than spelling the tiers out. So no second
+copy exists in Rust to drift.
+`crates/hylla-config/tests/effort_domain_is_one_domain.rs` covers what Rust cannot reach: it reads
+`app/src/settings/sections/AlgoModelsPanel.tsx` and `app/tests/e2e/settings-algo-models.spec.ts` as
+bytes and fails when either list disagrees token for token and in order, and it fails any line in
+`README.md`, `models.rs`, `lib.rs`, `crates/hylla-mcp/src/tools/settings.rs` or
+`app/src/lib/hylla/types.ts` that enumerates the tiers and omits one. Measured in both directions: a
+tier added to the enum reddens the panel list, the spec range and the prose; a prose line one tier
+short reddens on its own.
+
+**What is owed.** A ratchet keeps copies honest; it does not make them one. The domain reaches the
+browser through NO wire surface — `hylla-fe-api` serves settings rows and never the domains that
+validate them — so every operator-facing list of a closed backend domain is hand-kept:
+`reasoning_effort` and `fallback_policy` in the algo-models panel, `auth_mode` and `fallback_policy`
+in the embedding-route panel. A served domain would also let a panel say WHY a tier is offered and
+disabled rather than restating the reason in copy.
+
+**Why it was not built here:** it is a new backend contract, and the unit that found the drift was
+closing a review round on three FE defects. Scope, not difficulty.
+
+**Falsifiable:** a fourth hand-kept copy of a closed backend domain appearing in the FE; this row
+cited as a reason to widen a compiled domain rather than to serve it.
 
 ## RM35 · DECLARED INGEST SCOPE, PER PROJECT AND PER ARTIFACT TYPE (dev-ruled 2026-09-07)
 

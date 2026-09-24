@@ -147,6 +147,37 @@ async fn fresh_settings_db_ships_the_default_process_as_editable_definitions() {
         assert!(!body.trim().is_empty(), "{key:?}: empty body");
     }
 
+    // The audit brief is DELIVERABLE, not merely present: the key `spawn_audit`
+    // carries resolves out of the seeded registry to a real body.
+    let audit_key = PromptKey::new("workflow", "audit", "report");
+    let audit = resolves(&db, &audit_key)
+        .await
+        .unwrap_or_else(|e| panic!("the audit brief must resolve from the registry: {e}"));
+    assert!(audit.contains("root_cause"), "{audit}");
+    assert!(audit.contains("HYLLA_DATA"), "{audit}");
+
+    // REPLACING the row changes what a spawn sends. The whole point of shipping
+    // the brief as a definition is that a user rewrites it without a recompile,
+    // and only a read-after-write through the SAME registry a run renders from
+    // can show that — a compiled string would be unmoved here.
+    let group = ProfileName::parse(&audit_key.group).expect("the shipped group is a valid name");
+    db.prompt_upsert(
+        &group,
+        &audit_key.node_type,
+        &audit_key.action,
+        "classify into the declared_modes only and reply with the evidence you used",
+    )
+    .await
+    .expect("a shipped prompt row is editable");
+    let replaced = resolves(&db, &audit_key)
+        .await
+        .expect("the replacement resolves");
+    assert_ne!(replaced, audit, "the edit must reach the render path");
+    assert!(
+        !replaced.contains("root_cause"),
+        "the shipped body must be gone, not merged: {replaced}"
+    );
+
     // Every shipped definition is one that was seeded, by id.
     let shipped = shipped_default_definitions().expect("shipped");
     let mut shipped_ids: Vec<&str> = shipped.iter().map(|d| d.id.as_str()).collect();
