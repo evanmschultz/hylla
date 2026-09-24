@@ -176,7 +176,7 @@ describe("desktop session over the phone's link", () => {
 
     expect([
       silent,
-      painted.join("").includes("1 keystroke"),
+      painted.join("").includes("your typing was not sent"),
       closes,
       connection.state,
     ]).toEqual(["", true, [], "attached"]);
@@ -248,7 +248,7 @@ describe("desktop session over the phone's link", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await settle();
 
-    expect(painted.join("")).toContain("1 keystroke");
+    expect(painted.join("")).toContain("your typing was not sent");
     vi.useRealTimers();
   });
 
@@ -284,10 +284,10 @@ describe("desktop session over the phone's link", () => {
     await vi.advanceTimersByTimeAsync(2);
     await settle();
 
-    expect([inside, painted.join("").includes("1 keystroke")]).toEqual([
-      "",
-      true,
-    ]);
+    expect([
+      inside,
+      painted.join("").includes("your typing was not sent"),
+    ]).toEqual(["", true]);
     vi.useRealTimers();
   });
 
@@ -315,7 +315,7 @@ describe("desktop session over the phone's link", () => {
     await settle();
 
     // 5 000 away + a 5 001 ms burst hold passes the declared 10 000.
-    expect(painted.join("")).toContain("1 keystroke");
+    expect(painted.join("")).toContain("your typing was not sent");
     vi.useRealTimers();
   });
 
@@ -408,7 +408,7 @@ describe("desktop session over the phone's link", () => {
     expect([beforeTyping, atLimit, painted.join("")]).toEqual([
       "",
       "",
-      expect.stringContaining("1 keystroke"),
+      expect.stringContaining("your typing was not sent"),
     ]);
     vi.useRealTimers();
   });
@@ -444,7 +444,7 @@ describe("desktop session over the phone's link", () => {
 
     expect([
       firstDropAtMs,
-      painted.join("").match(/dropped/g)?.length ?? 0,
+      painted.join("").match(/not sent/g)?.length ?? 0,
     ]).toEqual([11_000, 1]);
     vi.useRealTimers();
   });
@@ -480,7 +480,7 @@ describe("desktop session over the phone's link", () => {
     expect([atLimit[0], atLimit[1], painted.join("")]).toEqual([
       "",
       2,
-      expect.stringContaining("1 keystroke"),
+      expect.stringContaining("your typing was not sent"),
     ]);
     vi.useRealTimers();
   });

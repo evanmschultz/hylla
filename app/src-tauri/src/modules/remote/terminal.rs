@@ -20,13 +20,11 @@ const REPLAY_END: u8 = 0x02;
 
 // Post-admission closes travel sealed to a proven phone, so each refusal may
 // say what it is, unlike the uniform pre-admission 4000.
-const CLOSE_OPERATOR_BUSY: (u16, &str) = (4003, "operator_busy");
 const CLOSE_UNKNOWN_SESSION: (u16, &str) = (4004, "unknown_session");
 const CLOSE_SESSION_ENDED: (u16, &str) = (1001, "session_ended");
 const CLOSE_UNSUPPORTED: (u16, &str) = (1003, "unsupported");
-/// The viewer typed past the declared queue while held off. Ending the link is
-/// the only honest answer: `/ws` cannot paint a notice, and dropping the bytes
-/// would be the silent cap the queue exists to avoid.
+/// The viewer typed past the declared queue while held off. Ending the link
+/// names the loss; dropping here would quietly lose keystrokes still arriving.
 const CLOSE_INPUT_BACKLOG: (u16, &str) = (4007, "input_backlog");
 
 /// `/ws` carries no device label; the path itself is what a refused phone is
@@ -196,6 +194,23 @@ fn past_wait_limit(waited: std::time::Duration, limit: std::time::Duration) -> b
     waited > limit
 }
 
+/// Painted into this viewer's stream only, never the PTY. CAN first, so a
+/// control sequence the viewer's parser was part-way through ends before the
+/// text; the holder's name is stripped of controls because a phone chose it.
+/// No count: a queued frame is a keystroke or a whole paste, so any number
+/// here would be wrong for one of them.
+fn held_off_notice(held: &share::Held) -> Vec<u8> {
+    const CAN: char = '\u{18}';
+    let who: String = held
+        .holder
+        .device
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    format!("{CAN}\r\n\x1b[31m[hylla] {who} is typing. Your typing was not sent.\x1b[0m\r\n")
+        .into_bytes()
+}
+
 async fn stream(
     mut socket: SealedSocket,
     attach: crate::modules::pty::RemoteAttach,
@@ -218,9 +233,9 @@ async fn stream(
     };
     drop(replay);
     // What the other side's burst held off, oldest first. `/ws` has no
-    // read-only mode and no way to paint a notice, so the viewer's keystrokes
-    // wait here and land themselves rather than the link dying under someone
-    // who is typing. Two separate bounds, each closing what the other cannot:
+    // read-only mode, so the viewer's keystrokes wait here and land themselves
+    // rather than the link dying under someone who is typing. Two separate
+    // bounds, each closing what the other cannot:
     // the declared wait limit bounds how long one keystroke is held, and the
     // declared queue bounds how much is held — `typing_queue_max` entries of
     // at most one reassembled frame each, which `RecordCodec::new`'s
@@ -290,10 +305,17 @@ async fn stream(
                 log::debug!("remote: input held off: {held}");
                 waited += held.retry_after;
                 if past_wait_limit(waited, limits.typing_wait_limit()) {
-                    // Past the declared limit the other side has been typing
-                    // continuously for so long that holding on would be a
-                    // silent cap; the viewer is told rather than left guessing.
-                    return socket.close(CLOSE_OPERATOR_BUSY).await;
+                    // Keystrokes held this long would land long after the
+                    // viewer meant them, so they are dropped, the viewer is
+                    // told on its own screen, and the terminal stays live —
+                    // the same answer the `/rpc` phone gives.
+                    let notice = held_off_notice(&held);
+                    waiting.clear();
+                    waited = std::time::Duration::ZERO;
+                    if send_output(&mut socket, &notice).await.is_err() {
+                        return;
+                    }
+                    break;
                 }
                 retry_after = Some(held.retry_after);
                 break;
@@ -819,6 +841,51 @@ mod tests {
 
         // Not 4000 `rejected`, which is what a revoked device is told.
         assert_eq!(closed, (4006, "desktop_paused".to_owned()));
+        drop(pty);
+    }
+
+    /// Past the declared wait the held keystrokes are dropped and the viewer
+    /// is told on its own screen; the terminal is never ended under it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_viewer_held_past_the_wait_limit_is_told_and_stays_live() {
+        const ID: u32 = 5050;
+        let (pty, desktop) = cat(ID);
+        let server = server_with(&[
+            ("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", "30000"),
+            ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "1000"),
+        ])
+        .await;
+        let (mut ws, _) = authed(&server).await;
+        attach(&mut ws, ID).await.expect("the viewer attaches");
+        let (mut tx, phone, reader) = collect_output(ws);
+        // The desktop's own keystroke holds the viewer off for longer than
+        // the declared wait.
+        super::share::typed_locally(ID);
+
+        tx.send(input(b"held-x\n")).await.expect("the viewer types");
+        wait_for(
+            "the viewer is told",
+            &phone,
+            b"Your typing was not sent.",
+            1,
+        )
+        .await;
+
+        super::share::release(ID, super::super::share::DESKTOP_CONNECTION);
+        tx.send(input(b"after\n"))
+            .await
+            .expect("the viewer types again");
+        wait_for("the terminal is still live", &desktop, b"after\r\n", 2).await;
+
+        let screen = desktop.lock().unwrap().clone();
+        assert_eq!(
+            (contains(&screen, b"held-x"), reader.is_finished()),
+            (0, false),
+            "desktop {:?}",
+            String::from_utf8_lossy(&screen),
+        );
+        drop(tx);
+        reader.abort();
         drop(pty);
     }
 

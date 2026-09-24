@@ -1,7 +1,7 @@
 //! Listener, router and the pre-admission gate: the Noise handshake against
 //! the link store.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -20,7 +20,9 @@ use hylla_remote_link::gate::{HandshakeGate, HandshakeLimits, HandshakePermit};
 use hylla_remote_link::handshake::{
     fingerprint, Mode, Responder, Session, KEY_LEN, MAX_NOISE_MESSAGE, PSK_LEN,
 };
-use hylla_remote_link::link::{LinkFormatError, PairingLink, PairingSecret};
+use hylla_remote_link::link::{
+    is_unspecified_host as unspecified, LinkFormatError, PairingLink, PairingSecret,
+};
 use hylla_remote_link::pacing::{KeystrokePolicy, PolicyError};
 use hylla_remote_link::record::{BucketError, RecordBuckets};
 use tauri::{AppHandle, Runtime};
@@ -30,7 +32,7 @@ use tokio::task::JoinHandle;
 use super::auth::{OriginAllowList, AUTH_TIMEOUT, CLOSE_REJECTED, REJECTED_REASON};
 use super::link::SealedSocket;
 use super::link_store::{LinkStore, LinkStoreError, Offer};
-use super::pairing::{AutoRevoked, PairedDevice, Pairing, PairingError};
+use super::pairing::{AutoRevoked, DeviceFault, FaultKind, PairedDevice, Pairing, PairingError};
 use super::share::{positive, SessionLimits};
 use super::{pairing, rpc, terminal};
 use crate::modules::pty::fanout::{self, FanoutConfigError, FanoutLimits};
@@ -218,6 +220,7 @@ impl RemoteServer {
     pub fn rotate(&self) -> Result<(), LinkStoreError> {
         let mut store = self.shared.store();
         store.rotate()?;
+        self.shared.forget_unenrolled(&store);
         // Bumped under the store lock, which every admission checks and
         // subscribes under, so none can slip between the two.
         self.shared.epoch.send_modify(|n| *n += 1);
@@ -228,6 +231,9 @@ impl RemoteServer {
     /// new handshakes are refused until this is cleared. The desktop half of
     /// the phone's own pause, so either end can say "not now".
     pub fn set_paused(&self, paused: bool) {
+        // Under the store lock, which every admission checks and subscribes
+        // under, so no handshake sees the old flag and then enrolls after it.
+        let _store = self.shared.store();
         if self.shared.paused.swap(paused, Ordering::SeqCst) == paused {
             return;
         }
@@ -251,6 +257,7 @@ impl RemoteServer {
         let before = store.devices().len();
         store.prune_expired(now)?;
         if store.devices().len() != before {
+            self.shared.forget_unenrolled(&store);
             self.shared.epoch.send_modify(|n| *n += 1);
         }
         Ok(store
@@ -265,6 +272,8 @@ impl RemoteServer {
 impl Drop for RemoteServer {
     fn drop(&mut self) {
         self.task.abort();
+        // Under the store lock for the same reason as a pause.
+        let _store = self.shared.store();
         self.shared.stopped.store(true, Ordering::SeqCst);
         self.shared.epoch.send_modify(|n| *n += 1);
     }
@@ -301,12 +310,19 @@ pub(super) struct Shared {
     admission: Admission,
     /// Per enrolled phone, its failed authentications since it last proved
     /// itself. An entry only ever holds a count below `failed_auths`: reaching
-    /// it revokes and clears.
+    /// it revokes and clears. Bounded by the enrolled devices, through
+    /// `forget_unenrolled`.
     failures: Mutex<HashMap<[u8; KEY_LEN], usize>>,
     /// What the panel is owed about phones this desktop unpaired on its own.
     /// One entry per device and never truncated, so the count is the user's
     /// own enrolment count rather than a cap here.
     auto_revoked: Mutex<Vec<AutoRevoked>>,
+    /// Why each enrolled phone's last attempt did not land. Memory only: it
+    /// describes the link as it is running now, and a restart re-answers the
+    /// question from what phones actually do next rather than from a record of
+    /// a machine that has since changed. Bounded by the enrolled devices,
+    /// through `forget_unenrolled`.
+    faults: Mutex<HashMap<[u8; KEY_LEN], DeviceFault>>,
     buckets: RecordBuckets,
     keystrokes: KeystrokePolicy,
     pub(super) rpc: Arc<rpc::Dispatcher>,
@@ -344,6 +360,7 @@ impl Shared {
             admission,
             failures: Mutex::default(),
             auto_revoked: Mutex::default(),
+            faults: Mutex::default(),
             buckets,
             keystrokes,
             rpc,
@@ -357,9 +374,38 @@ impl Shared {
     /// The ONE way a phone loses its enrolment: the panel's Revoke button and
     /// the failed-authentication count both land here.
     fn revoke(&self, device_id: &str) -> Result<(), LinkStoreError> {
-        self.store().revoke(device_id)?;
+        {
+            let mut store = self.store();
+            store.revoke(device_id)?;
+            self.forget_unenrolled(&store);
+        }
         self.epoch.send_modify(|n| *n += 1);
         Ok(())
+    }
+
+    /// Both per-device maps are keyed by a phone's key and mean nothing once it
+    /// is not enrolled, so EVERY route that drops a device passes through here:
+    /// a revoke, a rotation and an expiry prune alike. Keyed removal at each
+    /// call site instead would leak one entry per route nobody remembered.
+    fn forget_unenrolled(&self, store: &LinkStore) {
+        let enrolled: HashSet<[u8; KEY_LEN]> = store.devices().iter().map(|d| d.public).collect();
+        self.failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|device, _| enrolled.contains(device));
+        self.faults
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|device, _| enrolled.contains(device));
+    }
+
+    /// Always the innermost lock: a caller may hold the store guard, and no
+    /// path takes the store while holding this one.
+    fn faulted(&self, device: &[u8; KEY_LEN], kind: FaultKind, at: SystemTime) {
+        self.faults
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(*device, DeviceFault { kind, at });
     }
 
     /// A CONFIRM that did not open, for a hello naming an enrolled phone.
@@ -370,6 +416,7 @@ impl Shared {
     /// exchange then did not. A phone that loses its network sends no CONFIRM
     /// at all and never reaches here, so a bad connection cannot unpair anyone.
     fn confirm_rejected(&self, device: &[u8; KEY_LEN]) {
+        self.faulted(device, FaultKind::WrongKey, SystemTime::now());
         let count = {
             let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
             let count = failures.entry(*device).or_insert(0);
@@ -426,6 +473,10 @@ impl Shared {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(device);
+        self.faults
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(device);
         let Ok(fingerprint) = fingerprint(device) else {
             return;
         };
@@ -440,7 +491,7 @@ impl Shared {
         addr: SocketAddr,
         now: SystemTime,
     ) -> Result<Pairing, PairingError> {
-        if addr.ip().is_unspecified() {
+        if unspecified(addr) {
             return Err(PairingError::UnspecifiedHost(addr));
         }
         let mut store = self.store();
@@ -458,11 +509,14 @@ impl Shared {
                 LinkFormatError::UnspecifiedHost => PairingError::UnspecifiedHost(addr),
                 other => PairingError::Link(other),
             })?;
-        let devices = store
-            .devices()
-            .iter()
-            .map(PairedDevice::of)
-            .collect::<Result<Vec<_>, _>>()?;
+        let devices = {
+            let faults = self.faults.lock().unwrap_or_else(PoisonError::into_inner);
+            store
+                .devices()
+                .iter()
+                .map(|d| PairedDevice::of(d, faults.get(&d.public).copied()))
+                .collect::<Result<Vec<_>, _>>()?
+        };
         let auto_revoked = self
             .auto_revoked
             .lock()
@@ -478,13 +532,30 @@ impl Shared {
             .any(|d| d.public == *public && now < d.expires_at)
     }
 
-    /// Subscribed under the same lock the device was checked under.
+    /// A stopped server or a pause admits nothing, and an in-flight handshake
+    /// outlives the listener: axum runs each connection on its own task. The
+    /// guard is the proof the caller holds the lock stop and pause flip under,
+    /// so a flip lands wholly before this read or wholly after the subscribe.
+    fn admit_epoch(&self, _store: &MutexGuard<'_, LinkStore>) -> Option<watch::Receiver<u64>> {
+        let closed = self.stopped.load(Ordering::SeqCst) || self.paused.load(Ordering::SeqCst);
+        (!closed).then(|| self.epoch.subscribe())
+    }
+
+    /// Subscribed under the same lock the device was checked under. A pause is
+    /// recorded against the phone it refused: the wire refusal is uniform, so
+    /// the desktop that did the holding is the one place that can say which of
+    /// its own checks refused. An expiry is not, because it takes the row with
+    /// it and leaves the reason nowhere to sit.
     fn resume(&self, public: &[u8; KEY_LEN], now: SystemTime) -> Option<watch::Receiver<u64>> {
-        if self.paused.load(Ordering::SeqCst) {
+        let store = self.store();
+        if !Self::device_live(&store, public, now) {
             return None;
         }
-        let store = self.store();
-        Self::device_live(&store, public, now).then(|| self.epoch.subscribe())
+        let epoch = self.admit_epoch(&store);
+        if epoch.is_none() && self.paused.load(Ordering::SeqCst) {
+            self.faulted(public, FaultKind::DesktopPaused, now);
+        }
+        epoch
     }
 
     /// Consumes the offer the hello was keyed with and enrolls the phone in one
@@ -495,10 +566,9 @@ impl Shared {
         session: &Session,
         now: SystemTime,
     ) -> Option<watch::Receiver<u64>> {
-        if self.paused.load(Ordering::SeqCst) {
-            return None;
-        }
         let mut store = self.store();
+        // Before the write, so a closed server never spends the offer.
+        let epoch = self.admit_epoch(&store)?;
         let label = session.device_label().unwrap_or_default();
         match store.consume_offer_and_enroll(
             &PairingSecret::from_bytes(*psk),
@@ -506,7 +576,7 @@ impl Shared {
             label,
             now,
         ) {
-            Ok(_) => Some(self.epoch.subscribe()),
+            Ok(_) => Some(epoch),
             Err(e) => {
                 log::debug!("remote terminal: a pairing did not enroll: {e}");
                 None
@@ -550,6 +620,10 @@ impl Revocation {
             // After the two above, so a device revoked during a pause is told
             // the thing it must act on.
             if self.shared.paused.load(Ordering::SeqCst) {
+                // A phone dropped by a pause may never dial again, so the row
+                // would otherwise carry no reason for a link the user ended.
+                self.shared
+                    .faulted(&self.device, FaultKind::DesktopPaused, SystemTime::now());
                 return Ended::Paused;
             }
         }
@@ -623,7 +697,7 @@ pub async fn start_if_declared<R: Runtime>(
         source,
     })?;
 
-    if addr.ip().is_unspecified() {
+    if unspecified(addr) {
         log::warn!(
             "{BIND_KEY} is unspecified ({addr}); no pairing link can be shown until an explicit address is declared"
         );
@@ -1413,6 +1487,219 @@ mod tests {
         );
     }
 
+    /// Each paired phone's fingerprint with the reason its last attempt did
+    /// not land, in the panel's own order.
+    fn faults(server: &RemoteServer) -> Vec<(String, Option<&'static str>)> {
+        server
+            .pairing(SystemTime::now())
+            .expect("a pairing to read the rows from")
+            .devices()
+            .iter()
+            .map(|d| (d.fingerprint.clone(), d.last_fault.map(|f| f.kind.name())))
+            .collect()
+    }
+
+    /// "Why will THIS phone not connect" is asked of one row, so the reason
+    /// belongs to the phone that failed and to no other.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_proof_is_recorded_against_that_phone_alone() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let addr = server.addr();
+        let a = testing::Phone::pair(&server, WS_PATH).await;
+        let b = testing::Phone::pair(&server, WS_PATH).await;
+        let desktop = a.desktop();
+        let (a_key, b_key) = (a.key.clone(), b.key.clone());
+        let print = |k: &StaticKeypair| {
+            hylla_remote_link::handshake::fingerprint(k.public()).expect("a fingerprint")
+        };
+        a.close().await;
+        b.close().await;
+
+        let clean = faults(&server);
+        testing::resume_then_bad_confirm(addr, WS_PATH, &a_key, &desktop).await;
+        let after = faults(&server);
+        // The phone gets back in, and the row stops claiming it cannot.
+        testing::Phone::try_resume(addr, &desktop, a_key.clone(), WS_PATH)
+            .await
+            .expect("the genuine phone admits")
+            .close()
+            .await;
+        let cleared = faults(&server);
+
+        assert_eq!(
+            (clean, after, cleared),
+            (
+                vec![(print(&a_key), None), (print(&b_key), None)],
+                vec![(print(&a_key), Some("wrongKey")), (print(&b_key), None)],
+                vec![(print(&a_key), None), (print(&b_key), None)],
+            )
+        );
+    }
+
+    /// The commonest pause by far: a phone is ON the link when the user holds
+    /// it off. That phone may never dial again, so the close is the ONE moment
+    /// its row can be given a reason.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pause_is_recorded_against_a_phone_that_was_on_the_link() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut phone = testing::Phone::pair(&server, WS_PATH).await;
+        let print =
+            hylla_remote_link::handshake::fingerprint(phone.key.public()).expect("a fingerprint");
+        let on_the_link = faults(&server);
+
+        server.set_paused(true);
+        // Drains SESSIONS and anything after it: the close is what carries the
+        // reason, so reading before it lands races the record.
+        let closed = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let Err(ended) = phone.recv().await {
+                    return ended;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| (0, "the pause never closed it".to_owned()));
+        let held = faults(&server);
+
+        assert_eq!(
+            (on_the_link, closed, held),
+            (
+                vec![(print.clone(), None)],
+                (4006, "desktop_paused".to_owned()),
+                vec![(print, Some("desktopPaused"))],
+            )
+        );
+    }
+
+    /// A phone that has a recorded reason and is still enrolled, plus its id.
+    async fn faulted_phone() -> (testing::Served, String) {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let addr = server.addr();
+        let phone = testing::Phone::pair(&server, WS_PATH).await;
+        let (desktop, key) = (phone.desktop(), phone.key.clone());
+        phone.close().await;
+        testing::resume_then_bad_confirm(addr, WS_PATH, &key, &desktop).await;
+        let id = server
+            .pairing(SystemTime::now())
+            .expect("a pairing to read the rows from")
+            .devices()
+            .first()
+            .expect("the phone is enrolled")
+            .id
+            .clone();
+        (server, id)
+    }
+
+    /// The map is keyed by a phone's KEY, so a route that unenrolls one without
+    /// dropping its entry strands that entry forever: the row it describes is
+    /// gone, so nothing can ever clear it by connecting.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_route_that_unenrolls_a_phone_forgets_its_reason() {
+        let recorded = |s: &testing::Served| {
+            s.shared
+                .faults
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len()
+        };
+
+        let (revoked, id) = faulted_phone().await;
+        let before_revoke = recorded(&revoked);
+        revoked.revoke(&id).expect("the revoke lands");
+
+        let (rotated, _) = faulted_phone().await;
+        rotated.rotate().expect("the rotation lands");
+
+        let (pruned, _) = faulted_phone().await;
+        let past = SystemTime::now() + testing::TTLS.device + Duration::from_secs(1);
+        pruned.prune_expired(past).expect("the prune lands");
+
+        assert_eq!(
+            (
+                before_revoke,
+                recorded(&revoked),
+                recorded(&rotated),
+                recorded(&pruned)
+            ),
+            (1, 0, 0, 0)
+        );
+    }
+
+    /// An enrolment that runs out takes its row with it: the panel prunes
+    /// before it reads, so there is no row a reason could sit on, and a fault
+    /// kind for expiry would render nowhere.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_expired_phone_leaves_no_row_for_a_reason_to_sit_on() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let phone = testing::Phone::pair(&server, WS_PATH).await;
+        let print =
+            hylla_remote_link::handshake::fingerprint(phone.key.public()).expect("a fingerprint");
+        phone.close().await;
+        let enrolled = faults(&server);
+
+        // What `PairingHost::view` does: prune, then read.
+        let past = SystemTime::now() + testing::TTLS.device + Duration::from_secs(1);
+        server.prune_expired(past).expect("the prune lands");
+        let listed = server
+            .pairing(past)
+            .expect("a pairing to read the rows from")
+            .devices()
+            .len();
+
+        assert_eq!((enrolled, listed), (vec![(print, None)], 0));
+    }
+
+    /// The wire refusal is uniform, so a held-off phone can only be told it was
+    /// rejected; the desktop that did the holding is the one place that can say
+    /// which of its own checks refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pause_is_recorded_against_the_phone_it_refused() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let addr = server.addr();
+        let phone = testing::Phone::pair(&server, WS_PATH).await;
+        let desktop = phone.desktop();
+        let key = phone.key.clone();
+        let print = hylla_remote_link::handshake::fingerprint(key.public()).expect("a fingerprint");
+        phone.close().await;
+
+        server.set_paused(true);
+        let refused = testing::Phone::try_resume(addr, &desktop, key.clone(), WS_PATH)
+            .await
+            .map(drop);
+        let held = faults(&server);
+        server.set_paused(false);
+        testing::Phone::try_resume(addr, &desktop, key, WS_PATH)
+            .await
+            .expect("the phone gets back in once the hold is released")
+            .close()
+            .await;
+        let resumed = faults(&server);
+
+        assert_eq!(
+            (refused, held, resumed),
+            (
+                rejected(),
+                vec![(print.clone(), Some("desktopPaused"))],
+                vec![(print, None)],
+            )
+        );
+    }
+
     #[tokio::test]
     async fn the_failed_authentication_limit_is_required_once_a_bind_is_declared() {
         let base = [&FANOUT[..], &FILTERS[..], &GATE[..3], &[BUCKETS]].concat();
@@ -1430,6 +1717,145 @@ mod tests {
             (true, true),
             "{absent}\n{zero}"
         );
+    }
+
+    type RawWs = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    async fn raw_answer(ws: &mut RawWs) -> Result<Vec<u8>, testing::Ended> {
+        match tokio::time::timeout(Duration::from_secs(15), futures_util::StreamExt::next(ws)).await
+        {
+            Ok(Some(Ok(WsMessage::Binary(b)))) => Ok(b.to_vec()),
+            Ok(Some(Ok(WsMessage::Close(Some(f))))) => {
+                Err((u16::from(f.code), f.reason.to_string()))
+            }
+            other => Err((0, format!("{other:?}"))),
+        }
+    }
+
+    /// A socket upgraded while the server ran, then the server stopped, then
+    /// the whole handshake. `Ok` is ADMIT. The store's directory is handed
+    /// back so what the stop left enrolled can be read.
+    async fn handshake_after_stop(
+        served: testing::Served,
+        initiator: hylla_remote_link::handshake::Initiator,
+        hello: Vec<u8>,
+    ) -> (Result<(), testing::Ended>, tempfile::TempDir) {
+        use futures_util::SinkExt;
+        let addr = served.addr();
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}{WS_PATH}"))
+            .await
+            .expect("the upgrade");
+        let dir = served.stop();
+        ws.send(WsMessage::Binary(hello.into()))
+            .await
+            .expect("the hello");
+        let reply = match raw_answer(&mut ws).await {
+            Ok(reply) => reply,
+            Err(ended) => return (Err(ended), dir),
+        };
+        let (_, confirm) = initiator.read_reply(&reply).expect("the reply opens");
+        ws.send(WsMessage::Binary(confirm.into()))
+            .await
+            .expect("the confirm");
+        (raw_answer(&mut ws).await.map(drop), dir)
+    }
+
+    /// Stopping ends what was admitted; a handshake still in flight must not
+    /// be admitted after, or it holds a link nothing will ever end.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_server_admits_no_resume_still_in_flight() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let phone = testing::Phone::pair(&server, WS_PATH).await;
+        let (key, desktop) = (phone.key.clone(), phone.desktop());
+        phone.close().await;
+        let (initiator, hello) =
+            hylla_remote_link::handshake::Initiator::resume(&key, &desktop, WS_PATH.as_bytes())
+                .expect("a hello");
+
+        let (answer, _dir) = handshake_after_stop(server, initiator, hello).await;
+
+        assert_eq!(answer, rejected());
+    }
+
+    /// Nor may a pairing spend the offer and enroll a phone into a server
+    /// that is gone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_server_enrolls_no_pairing_still_in_flight() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let link = testing::pairing_link(&server);
+        let phone = StaticKeypair::generate().expect("a phone key");
+        let (initiator, hello) = hylla_remote_link::handshake::Initiator::pair(
+            &phone,
+            link.desktop_key(),
+            link.secret().as_bytes(),
+            "late phone",
+            WS_PATH.as_bytes(),
+        )
+        .expect("a hello");
+
+        let (answer, dir) = handshake_after_stop(server, initiator, hello).await;
+        let enrolled = testing::store_in(dir.path()).devices().len();
+
+        assert_eq!((answer, enrolled), (rejected(), 0));
+    }
+
+    /// Whether `flip` landed while an admission held the store lock, and
+    /// whether it landed once the admission let go.
+    fn flip_during_admission(shared: &Shared, flip: impl FnOnce() + Send) -> (bool, bool) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let admitting = shared.store();
+            s.spawn(move || {
+                flip();
+                tx.send(()).expect("the test is listening");
+            });
+            let during = rx.recv_timeout(Duration::from_secs(2)).is_ok();
+            drop(admitting);
+            let after = rx.recv_timeout(Duration::from_secs(15)).is_ok();
+            (during, after)
+        })
+    }
+
+    /// An admission checks the flags and enrolls under one lock; a pause or a
+    /// stop landing between the two would enroll a phone it then refuses.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pause_and_stop_wait_for_an_admission_in_progress() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let shared = server.shared.clone();
+
+        let paused = flip_during_admission(&shared, || server.set_paused(true));
+        let stopped = flip_during_admission(&shared, move || drop(server));
+
+        assert_eq!((paused, stopped), ((false, true), (false, true)));
+    }
+
+    /// The IPv4 wildcard spelled as IPv6 is no more reachable than `0.0.0.0`.
+    #[tokio::test]
+    async fn a_pairing_is_refused_for_every_spelling_of_the_wildcard() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let refused = ["[::ffff:0.0.0.0]:4953", "[::]:4953", "0.0.0.0:4953"].map(|a| {
+            matches!(
+                server
+                    .shared
+                    .pairing(a.parse().expect("an address"), SystemTime::now()),
+                Err(PairingError::UnspecifiedHost(_))
+            )
+        });
+        assert_eq!(refused, [true; 3]);
     }
 
     fn hex(bytes: &[u8]) -> String {

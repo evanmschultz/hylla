@@ -73,16 +73,16 @@ describe("native link", () => {
 
     link.end({
       kind: "close",
-      code: CLOSE.OPERATOR_BUSY,
-      reason: "another device is typing",
+      code: CLOSE.UNKNOWN_SESSION,
+      reason: "unknown_session",
     });
     expect(events.filter((e) => e.type === "error")).toEqual([]);
     expect(events[events.length - 1]).toEqual({
       type: "close",
       payload: {
-        kind: "operator-busy",
-        code: CLOSE.OPERATOR_BUSY,
-        reason: "another device is typing",
+        kind: "unknown-session",
+        code: CLOSE.UNKNOWN_SESSION,
+        reason: "unknown_session",
       },
     });
     expect(conn.state).toBe("closed");

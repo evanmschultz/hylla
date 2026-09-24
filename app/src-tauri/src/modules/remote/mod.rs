@@ -16,7 +16,7 @@ mod terminal;
 pub(crate) mod testing;
 
 pub use link_store::{Device, LinkStore, LinkStoreError, LinkTtls, Offer, DEVICE_TTL_KEY};
-pub use pairing::{AutoRevoked, PairedDevice, Pairing, PairingError};
+pub use pairing::{AutoRevoked, DeviceFault, FaultKind, PairedDevice, Pairing, PairingError};
 pub use presence::{live as live_connections, on_change as on_connections_change, LiveConnection};
 pub use rpc::{COMMANDS_KEY, CONCURRENT_CALLS_KEY, OUTBOUND_FRAMES_KEY};
 pub use server::{
