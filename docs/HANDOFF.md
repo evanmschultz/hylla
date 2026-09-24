@@ -40,7 +40,7 @@ Derived at `101a7cf0`. Re-derive before acting: commits with `git show`, foundat
 `cargo xtask foundation`, rulings by DL number. Rulings governing this section: DL-348 (founding ingest
 model, phone is Hylla, work moves onto Hylla's kanban), DL-349 (phone is the full app, encrypted link,
 harness-based AI), DL-350 (scratch reclaims itself, link hardening, Face ID, QR pairing, no phone chrome
-on the desktop). Model policy: HYLLA §5 only.
+on the desktop). Model and effort: HYLLA §4, DL-364, DL-367.
 
 ### 1. How work runs
 

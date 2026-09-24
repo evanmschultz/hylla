@@ -84,7 +84,7 @@ use crate::event::{Event, EventId, EventIdGen, EventName};
 pub const AUDIT_RUN_KIND: &str = "audit";
 
 /// Placeholder tokens a stubbed `StructuredOutput` emits (known subagent failure
-/// mode, HYLLA.md §5). [`AuditReport::validate`] rejects any field whose whole
+/// mode, HYLLA.md §4). [`AuditReport::validate`] rejects any field whose whole
 /// trimmed value equals one of these — a stub report can never grade as complete.
 const STUB_TOKENS: [&str; 3] = ["test", "a", "b"];
 

@@ -23,7 +23,7 @@
 >
 > Where a rule below only half-covers this, this one supplements it; where one conflicts, this one
 > wins.
-> *Falsifiable: a shipped surface whose first screen cannot be acted on without reading a paragraph;
+> *Broken if: a shipped surface whose first screen cannot be acted on without reading a paragraph;
 > UI work accepted with no executed run and no screenshot the agent actually read; an accessibility
 > requirement asserted with no automated check behind it.*
 
@@ -139,7 +139,7 @@ Decided, load-bearing every wave:
   tests on a real sample artifact stay red until the founding behaviour exists, and no one may mark
   them done or skip them (DL-348 item 10). (11) Every agent uses Context7 as evidence (§8).
   **Only the developer defers or drops a ruled requirement, project-wide (DL-348 item 11);** an
-  orchestrator or planner deferral is void. *Falsifiable: the clauses of DL-345, DL-346 and DL-348
+  orchestrator or planner deferral is void. *Broken if: the clauses of DL-345, DL-346 and DL-348
   items 1-10.*
 - **Provider-not-decider CORE (SPEC §1.1.20, amended 2026-07-12).** Core crates supply grounded
   graph context; skills return graph-group + findings + `suggested_next` + UNKNOWNS — NEVER
@@ -413,7 +413,7 @@ Decided, load-bearing every wave:
   **WHY:** vector search IS the differentiator — graphify cannot do vector search at all, so parity
   is the FLOOR and embeddings are how we pass it; and the embeddings PREFILTER is load-bearing for
   concept mapping (SPEC §4.3.2 = prefilter AND LLM verdict, never slug-match alone).
-  *Falsifiable: an embedding-enabled ingest containing ELIGIBLE content that publishes a node with
+  *Broken if: an embedding-enabled ingest containing ELIGIBLE content that publishes a node with
   no embedding; an embedding-enabled surface accepting a missing embedding declaration; a
   structural-only graph whose nodes or artifact metadata do not state the absence of embeddings and
   summaries; Hylla selecting a provider, model, or dimension the user did not declare.*
@@ -434,7 +434,7 @@ Decided, load-bearing every wave:
   when the first is exhausted. Those are the user's choices to declare, exactly like the provider and
   model. **Failing loudly NOW is what makes that future safe to add** — a system that already stops at
   the boundary can grow a declared backoff in front of the stop, whereas one that degrades quietly has
-  nowhere to put it. *Falsifiable: an embedding failure that does not stop the process; an
+  nowhere to put it. *Broken if: an embedding failure that does not stop the process; an
   `Embedder` reachable in any build without a timeout bound.*
 - **Embeddings guard + tiering + usage skills (DL-41)**: per-model `max_input_tokens` pre-flight
   guard, typed per-item InputTooLong, batch isolates offender, reported (never silent) fallback —
@@ -511,7 +511,7 @@ artefacts, and the guard lets them through. Machine-specific paths live in `.hyl
 `=X.Y.Z` in Cargo; the exact version, no `^` or `~` or `>`, in `package.json` and the pnpm catalog.
 **A BARE VERSION STRING IS A RANGE, NOT A PIN** — Cargo reads `"0.9.3"` as `^0.9.3`, so it silently
 accepts every later 0.9.x, and npm's `^`/`~` do the same. **WE decide when a version moves; a package
-manager never decides for us.** *Falsifiable: any manifest entry in this repository that resolves to
+manager never decides for us.** *Broken if: any manifest entry in this repository that resolves to
 more than one version.*
 **THIS RULE OUTRANKS "take the latest" WHEREVER THE TWO MEET.** The freshness rule below governs
 WHICH version we may choose and WHEN; it never licenses a manifest that lets the choice happen
@@ -535,7 +535,7 @@ that nobody owns becomes a broken build on somebody else's schedule.
 **A GREEN CI DOES NOT MEAN CURRENT.** Annotations are not failures, so staleness accumulates silently
 behind a passing run — read the annotations, not just the conclusion. The developer's own machine is
 in scope too: a toolchain that drifts from CI produces failures that reproduce nowhere.
-*Falsifiable: a pinned action, toolchain or FE dependency more than one stable release behind with no
+*Broken if: a pinned action, toolchain or FE dependency more than one stable release behind with no
 `WHY` recording the reason; a bump taken inside the 72h window that is not a named security patch.*
 **WE OWN `lagom` AND `bage`, SO A DEFECT IN EITHER IS FIXED AT THE PACKAGE, NEVER WORKED AROUND IN
 HYLLA (DL-307).** No papering over, no local shim, no Hylla-side guard compensating for a bug
@@ -557,7 +557,7 @@ data-dir resolution, the Hylla graph and kanban surfaces, capability wiring), wh
 `docs/DEFERRED.md` RM41 exists. **WHERE A FIX IS THEIRS AS MUCH AS OURS, WE SEND IT UPSTREAM.** They
 open-sourced work good enough to build on; contributing back is the standing expectation, not a
 favour, and it keeps the delta we carry small. Credit and thanks live where DL-344 puts them.
-*Falsifiable: a forked-tree fix landed without checking upstream for it; a fix of general value kept
+*Broken if: a forked-tree fix landed without checking upstream for it; a fix of general value kept
 private; a blanket upstream merge that reverts a Hylla override.*
 
 **PREFER RUST, AND TWO LICENCE LIMITS ARE HARD (DL-252's sibling, DL-254):** no licence violation,
@@ -889,7 +889,7 @@ paragraph.
   watching a timeout actually TRIGGER, and watching that failure ESCALATE TO THE TOP and fail loud.
   **A guarantee nobody has watched fail is not a proven guarantee**, however good the type signature
   is; a type stops the bad state being CONSTRUCTED, and only an executed test shows what happens when
-  the world produces it anyway. *Falsifiable: a timeout or refusal path with no test that observes it
+  the world produces it anyway. *Broken if: a timeout or refusal path with no test that observes it
   firing end to end; a design proposed where a test would have settled the question.*
   **THE ORDER IS FIXED, AND THE ESCALATION IS THE DEVELOPER'S (dev-ruled 2026-09-23):**
   **1. THE SIMPLE, OBVIOUS THING FIRST** — including a tool, flag or setting that already exists;
@@ -897,122 +897,41 @@ paragraph.
   **2. TEST IT AND PROVE IT.** Run it, watch it work or watch it fail; a claim is not a proof.
   **3. ONLY IF IT DOES NOT WORK, BRING THE DEVELOPER THE CREATIVE OPTIONS** — state what you tried,
   what it did, and the options with a recommendation. **Do not reach for the clever mechanism on your
-  own.** *Falsifiable: a novel mechanism built without the obvious one having been tried and its
+  own.** *Broken if: a novel mechanism built without the obvious one having been tried and its
   failure shown; a creative redesign adopted without the developer being asked.*
 - **Architecture**: smallest concrete design; YAGNI restrains speculation, NOT the spec —
   fully-planned spec'd features get their designed structure completely; traits-as-ports ONLY at
   real seams (≥2 impls existing or SPEC-planned: storage, LLM, parser); fail-loud ALWAYS (no
   silent precedence/shadowing/default-coercion); always lean clean + consistent end-states.
 
-## 4. Comms protocol (HARD RULE — all agents, both directions)
+## 4. How work is run
 
-Extremely concise; sacrifice grammar for concision. Hyper-technical, maximum information
-density: `file:line`, symbols, exact commands, verdict tokens. Applies to every spawn prompt AND
-every report/verdict/closing comment. No filler, no restating, no hedging.
+Work runs as Claude Code workflows. **How a workflow is designed is Claude Code's own best practice,
+not a method this file restates** (DL-355, DL-368). What belongs here is only what is ours:
 
-## 5. Coordination model — common invariants
-
-- **MODEL CHOICE BELONGS TO THE WORKFLOW THAT SPAWNS THE AGENT (DL-355, dev-ruled 2026-09-21).**
-  There is no role table here and no compiled routing. The orchestrator picks a model per agent to
-  fit the task and NAMES it in the `agent()` call, exactly as it picks the prompt. A default nobody
-  chose is the thing this repeals: every dispatch is now a decision someone made on purpose.
-  **What went with the table: cascade's review MECHANISM** — proof/falsification lens pairing, family
-  routing, `codex exec` lens dispatch, verdict tokens and lens-family declarations. Work is reviewed
-  by asking a second agent to try to break it, in plain words.
-
-```toon
-banned[1]{never,why}:
-  haiku or luna,"including as the CLI's background helper model (DL-330). The one standing model rule that survives DL-355: a job worth dispatching is worth a capable model, and this is the floor no per-workflow choice may go under"
-```
-
-  **VARY THINKING LEVEL / EFFORT to match task weight rather than reaching for a weaker model
-  (DL-148).** That survives DL-355 because it is about how to spend on a task, not about who decides.
-
-  **BEFORE writing off a model, exhaust FLAGS, SETTINGS, and PROMPT STRUCTURE (dev-ruled
-  2026-08-07).** A review phase that concludes "this model can't do the job" without first
-  searching the configuration space has proven nothing — and DL-152 is the cautionary case: it
-  bundled a process fix (stop letting builders self-measure) with a model swap, and the process fix
-  alone may have sufficed. This matters most for FUSION, where writing off a model wrongly discards
-  a whole arm of a comparison. Any published claim that a model underperforms MUST show the
-  flag/setting/prompt space was searched first, or it is unfalsifiable.
-
-  **WHY A SECOND AGENT REVIEWS, now that the lens pairing is gone (DL-355):** the asymmetry was
-  always the point — *is this supported?* and *can this be false?* are different questions, and the
-  second is the one that finds things. It did not need two model families to work, and the measured
-  value came from an agent that MUTATES the code and watches a test go red, never from provenance.
-  So: **a reviewer is asked, in plain words, to try to break the work**, and its finding is a claim
-  the orchestrator verifies against real bytes like any other.
-- **Orchestrator NEVER writes production Rust/TS.** Plans, routes, dispatches, audits agent
-  output against real files/diffs/test output, transitions state, commits. Writes ONLY
-  governance/docs, config, task records.
-- **Work tracking = the active runtime's native task/plan tools.**
-- For §0-START's PENDING WORK chain, batch bounded units into coherent, materially useful product
-  waves. Each RISKY unit keeps its own single-oracle bar (DL-241), focused tests, executed probe,
-  complete delegate-call audit, a reviewer that tries to break it, bounded commit; Graphify refreshes after
-  each code commit. Run ONE full quiet-tree gate, ONE documentation refresh, ONE push, ONE
-  exact-SHA hosted CI watch at the end of the coherent code wave. Documentation-only
-  reconciliation rides with the next code wave and NEVER triggers a full Rust/hosted-CI cycle by
-  itself. Stop earlier ONLY for: design fork docs cannot resolve · hard blocker ·
-  destructive/outward action outside the approved flow · QA verdict needing human ruling. WF-4
-  G12 = mandatory stop + major handoff; NEVER auto-advance past it. **A fork the orchestrator can
-  state a recommendation on is the ORCHESTRATOR'S to rule, marked on the record; it reaches the
-  developer only when options exist and no recommendation does (DL-337 item 10). A fork touching the
-  SCOPE of a ruled requirement is NEVER the orchestrator's to rule: orchestrator and planners choose
-  the ORDER of work, never the scope, and silence is never consent (DL-348 item 11).**
-- Adversarial review = parallel pair (proof ∥ falsification) after EVERY dispatch. Self-reported
-  "pass" is not authoritative: parent verifies real bytes, diffs, named test/probe output;
-  missing required edits/tests = did not happen → re-dispatch. Zero graphify-first calls =
-  process violation. Builders return plain text; do NOT give them output schemas (K5).
-- **A REVIEWER MUTATES PRODUCTION CODE AND WATCHES A TEST GO RED — NEVER ON A TREE ANYONE ELSE IS
-  USING (DL-329, superseding DL-291's no-mutation clause).** Breaking the code the work depends on,
-  and seeing the guard fire, is what separates a review from a reading; a guard nobody has watched
-  fail is not a proven guard. So the reviewer works in its OWN worktree lane, breaks, runs, and
-  restores BYTE-EXACT there — and proves the restore. **Never the live tree and never a lane another
-  agent holds:** a mutation poisons every suite run against that tree for its duration, so a
-  concurrent sibling reads a failure that has nothing to do with its own work. With no isolated tree
-  of its own, a mutation is reported OWED — never reasoned about and called verified.
-- **ORCHESTRATOR DOC OUTPUT GETS THE SAME ADVERSARIAL QA AS A BUILDER DIFF (HARD, 2026-08-03).**
-  Orchestrator's own writing to `docs/HANDOFF.md` §0-START, `HYLLA.md`, `CLAUDE.md`,
-  `docs/MVP_DECISIONS_LOG.md` is NOT self-certifying. Before a handoff or governance edit is
-  treated as done, dispatch a read-only QA pass that byte-verifies every factual claim, every
-  cited path/symbol/line/SHA, every count, every status word against real bytes + real `git`
-  state — and separately hunts CONTRADICTIONS with older blocks still present in the same file.
-  Verdicts severity-gated per DL-139. WHY load-bearing: one such pass returned BLOCKING w/ seven
-  byte-verified errors in the orchestrator's own text — incl. a flatly false "zero callers" claim
-  about a live surface, a stale tree inventory, a paragraph describing an already-deleted file,
-  and a deliberate developer action described as unexplained. A resume doc is acted on WITHOUT
-  re-derivation, so a false claim in it is more dangerous than a missing one. The handoff is a
-  deliverable, not a memo.
-- **ORCHESTRATOR FULL TOOL-CALL AUDIT (HARD RULE):** before accepting ANY delegated result, the
-  orchestrator audits EVERY chronological tool call + result made by the delegate — built-in
-  runtime subagents, CLI/headless agents, Hylla-MCP-spawned agents, direct GDD, every other
-  Hylla workflow. Reconcile the actual stream against the dispatch's exact
-  available/allowed/denied tools, file scope, requested work, claimed edits/tests/probes, real
-  bytes/diffs, error/retry outcomes. Prove the required work happened, each claim has evidence,
-  no extra work happened, and no forbidden or unallowlisted tool was even ATTEMPTED. A denied
-  attempt outside the allowlist still FAILS the dispatch; a forbidden successful call = immediate
-  stop + security finding. Agent summaries + self-reported `Tools Used` sections = claims to
-  check, NEVER the audit source. A missing, truncated, unparseable, unobservable, or unmatched
-  call/result stream FAILS CLOSED: the verdict supplies no acceptance evidence and the workflow
-  stops or is re-dispatched through an auditable profile.
-- Audit evidence is runtime-specific; the invariant is not. Headless streams stay durable JSONL
-  outside model context, mechanically reduced; built-in runtime hooks/transcripts require a
-  proved coverage canary + exclusion of unobservable tool paths; Hylla MCP uses NCA's
-  server-boundary `audit.db` rows + WF5C inventory/denial evidence. Parent byte-verifies the
-  compact audit against real files + state before relying on it.
-- **RISKY work gets a SECOND AGENT that tries to break it, plus an EXECUTED PROBE** (DL-355 cut the
-  lens pairing and its family routing; it kept the part that actually found defects). A reviewer's
-  finding is a CLAIM — byte-verify it before acting, in BOTH directions: a review has fabricated a
-  defect no commit ever contained. Split the work when no single observable serves the whole
-  acceptance (DL-241) — never on a file or symbol count alone.
-- Research spawns at every tier include tool-call-per-claim / quote-actual / verify-existence /
-  block-not-invent / self-audit clauses.
-- MCP/profile ergonomics = acceptance telemetry: record tool count, serialized definition bytes +
-  an explicitly labeled token estimate, per-tool outliers, duplicated authority prose,
-  hidden/pinned-argument clarity, unused-tool ratio, retries/errors, result bytes, avoidable
-  round trips for researcher, GDD, workflow, orchestrator projections. Keep raw schemas/streams
-  in durable artifacts, only bounded reports in orchestrator context. Token waste or confusing
-  contracts become named findings, never silent overhead.
+- **MODEL AND EFFORT ARE CHOSEN PER AGENT, by task, complexity and risk (DL-364, DL-367).**
+  Opus 5.5 is the only Opus, and the fallback when the right choice is unclear. Opus builds, breaks,
+  plans, and digs; Sonnet reads when the reading does not need to dig. Effort is picked per task on
+  either model — a small Opus job runs low, a hard Sonnet job runs high. Never haiku or luna.
+  These are the harness's own per-agent settings, set in the dispatch. Never a compiled routing table
+  and never new orchestration code.
+- **WORK THAT CAN BE WRONG EXPENSIVELY GETS A VERIFY STAGE.** A separate agent tries to break it:
+  it mutates the code the change guards, runs the test, and confirms the guard fires. A finding is a
+  CLAIM until verified — verify in both directions, since a review can invent a defect as readily as
+  miss one. When uncertain, "not proven".
+- **A BOUNDED PASS SAYS WHAT IT DROPPED.** Top-N, no retry, sampling: name it in the result. Silent
+  truncation reads as full coverage.
+- **A mutating agent works in its own lane and build dir** — never the live tree, never a lane another
+  agent holds. A mutation on a shared tree poisons every suite run against it.
+- **The orchestrator does not write production Rust or TS.** It plans, dispatches, verifies against
+  real bytes, transitions state and commits; it writes governance, docs and config.
+- **A fork the orchestrator can recommend on is the orchestrator's to rule**, recorded. It reaches the
+  developer only when options exist and no recommendation does (DL-337 item 10). **A fork touching the
+  SCOPE of a ruled requirement is NEVER the orchestrator's to rule** — order of work is ours, scope is
+  his, and silence is never consent (DL-348 item 11).
+- **A DENIED ATTEMPT OUTSIDE THE ALLOWLIST STILL FAILS THE DISPATCH; a forbidden call that SUCCEEDED
+  is an immediate stop and a security finding.** This is a boundary, not a review step: what an agent
+  reached for is evidence even when the reach was refused.
 
 ## 6. Git — orchestrator-only (HARD RULE)
 
@@ -1035,7 +954,7 @@ third state, and "keep it, we might want a branch later" is not a reason. **WHY,
 argument:** someone starting a new cascade CANNOT KNOW what other open branches exist or what they
 were for, so kept-around branches accumulate into a mess that silently misleads the next person. A
 stale branch is not a resource, it is a question nobody can answer. Minting a fresh branch and
-worktree costs two commands; leaving trash costs every future reader. *Falsifiable: a branch surviving
+worktree costs two commands; leaving trash costs every future reader. *Broken if: a branch surviving
 its cascade's completion; a `git branch` listing an entry no live cascade claims.*
 
 **`.claude/hooks/commit_fmt_guard.py` DENIES `git commit` on a rustfmt-dirty tree**, so the miss
@@ -1046,7 +965,7 @@ unrecognised cause would hard-stop the only actor permitted to commit and would 
 not the real one. It is a convenience, NOT a capability boundary. **Neither is `subagent_gate.py`
 (DL-288): both read a command string, so a shell alias, a function wrapping git, or a glued
 metacharacter (`case x in x)git …`, executed) is invisible to them.** The boundary is two things, both
-the orchestrator's. **(1) §5's complete tool-call audit read from the `calls[]` rows** — NOT
+the orchestrator's. **(1) the delegate's ACTUAL tool calls, read from the `calls[]` rows** — NOT
 the digest's `git_mut` flag, which tokenizes on whitespace and missed both executed bypasses (DL-288;
 widening it is `CW-N29`). **⚠ THOSE ROWS ARE NOT VERBATIM.** `render_toon` builds each row's final cell through `brief_input`, which keeps at most THREE
 keys, only scalar values, and cuts any value over 80 chars to 77 plus an ellipsis
@@ -1056,7 +975,7 @@ not: **a FILE-BASENAME search misses `Edit` rows whose path was cut mid-director
 `git status --short` and `git log --oneline -1`; after EVERY delegated result it re-runs both and
 reconciles each change against that dispatch's declared write scope. An unexplained change to tracked
 state, to the index, or to `HEAD` is a forbidden successful call — immediate stop and a security
-finding (§5) — whatever the command string looked like. The two known bypasses are queued as dogfood
+finding — whatever the command string looked like. The two known bypasses are queued as dogfood
 exhibits (`CW-N26`, the `${var@P}` sibling), not patched — a grammar is not closed one spelling at a
 time. §2.1's `step fmt` remains the authority for formatting.
 **The bare orchestration root's `settings.json` lives ABOVE the worktree and is NOT version
@@ -1098,7 +1017,7 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
 > history stays reachable without polluting the answer. **Never read "graphify is fresh" as saying
 > anything about record accuracy; it indexes zero records.** Do not add records to graphify's graph
 > or to the corpus graph, and do not mint a parallel prose index of them.
-> *Falsifiable: cascade records appearing in `graphify-out/graph.json`; a work-graph node returned
+> *Broken if: cascade records appearing in `graphify-out/graph.json`; a work-graph node returned
 > by a corpus query; a claim that Hylla reaches graphify parity while no topological community
 > detection ships; graphify retained after both exit conditions are proven.*
 
@@ -1128,7 +1047,7 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   **WHY THIS IS A HARD RULE, not style:** Hylla INGESTS this repo and agents generate summaries from
   those bytes. A history-laden comment poisons the summary it feeds — the graph learns our changelog
   instead of our system. Provenance belongs in `docs/MVP_DECISIONS_LOG.md` (ratified intent) and git
-  history; state belongs in `docs/HANDOFF.md`. Never in the source. *Falsifiable: any comment
+  history; state belongs in `docs/HANDOFF.md`. Never in the source. *Broken if: any comment
   naming a date, a round, a DL number as narrative, or describing a prior version of the code.*
   **THE SAME RULE GOVERNS PROSE — every `.md`, not just code.** A doc states what is true NOW.
   Correction narrative ("corrected 2026-08-09", "the former wording said", "was X now Y", "round 2
@@ -1140,6 +1059,9 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   Sweep of the existing tree, code AND prose = roadmap RM24; new and touched material conforms NOW.
 - Docstrings where warranted are dense (rustdoc; TSDoc in app/): telegraphic, why > what.
   Verbose narrative = QA finding.
+- **LENGTH IS A DEFECT.** A comment that restates the code, a docstring that narrates, a report that
+  pads — cut it. If a reader needs more, they can ask. This governs what we WRITE: comments,
+  docstrings, reports, and anything the developer reads (Rule Zero).
 - No silent caps anywhere. Idiomatic naming/module layout/import grouping.
 - **DOCUMENTATION IS EVIDENCE, AND EVERY AGENT MUST USE CONTEXT7 FOR IT (DL-345 item 7).** Any
   library, framework, tool or API fact that drives a plan, a build, a verdict or a recommendation is
@@ -1148,7 +1070,7 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   it. This binds EVERY agent on every route — the orchestrator, workflow agents, reviewers, research
   and probes alike — and a route that cannot reach Context7 is the defect, never an excuse. An executed probe
   outranks documentation and documentation never outranks the bytes; a claim about external behaviour
-  backed by neither is memory, and memory is a finding. *Falsifiable: an agent route that cannot reach
+  backed by neither is memory, and memory is a finding. *Broken if: an agent route that cannot reach
   Context7; a library-behaviour claim in a plan, verdict or recommendation with no lookup and no
   probe behind it.*
 
@@ -1315,7 +1237,7 @@ deleted; `git show <sha>:<path>` still reads them.
   to time" — i.e. exactly what `cargo xtask reclaim` does. Cargo has NO target GC, stable or unstable:
   even `-Zgc`/`cargo clean gc` is global-cache-only (`unstable.md:1654`), and #13136 is still open.
   `cargo xtask reclaim` now REPORTS gate-dir sizes; it is report-only BY DESIGN and deletes nothing,
-  because scratch holds §5 acceptance evidence (Sol transcripts, probe stdout) until promoted into
+  because scratch holds acceptance evidence (agent transcripts, probe stdout) until promoted into
   `docs/evidence/`. **An over-broad reaper costs evidence, silently, which is worse than costing disk.**
   Reclaim deliberately: `cargo llvm-cov clean --workspace`,
   `cargo clean --doc`, `cargo clean --profile <unused>`, and delete finished ONE-OFF gate dirs.
