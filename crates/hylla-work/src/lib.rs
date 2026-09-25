@@ -41,16 +41,19 @@ pub enum WorkNodeKind {
     Answer,
     /// The recorded result of a card.
     Outcome,
+    /// A line of development a card's work happens on.
+    Branch,
 }
 
 impl WorkNodeKind {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Run,
         Self::Card,
         Self::Comment,
         Self::Question,
         Self::Answer,
         Self::Outcome,
+        Self::Branch,
     ];
 
     /// Storage `kind` token.
@@ -63,6 +66,7 @@ impl WorkNodeKind {
             Self::Question => "work.question",
             Self::Answer => "work.answer",
             Self::Outcome => "work.outcome",
+            Self::Branch => "work.branch",
         }
     }
 
@@ -88,10 +92,18 @@ pub enum WorkEdgeKind {
     Answers,
     /// any -> any.
     CausedBy,
+    /// card -> branch.
+    OnBranch,
 }
 
 impl WorkEdgeKind {
-    const ALL: [Self; 4] = [Self::StepOf, Self::On, Self::Answers, Self::CausedBy];
+    const ALL: [Self; 5] = [
+        Self::StepOf,
+        Self::On,
+        Self::Answers,
+        Self::CausedBy,
+        Self::OnBranch,
+    ];
 
     /// Storage `relation_kind` token.
     #[must_use]
@@ -101,6 +113,7 @@ impl WorkEdgeKind {
             Self::On => "on",
             Self::Answers => "answers",
             Self::CausedBy => "caused_by",
+            Self::OnBranch => "on_branch",
         }
     }
 
@@ -116,6 +129,7 @@ impl WorkEdgeKind {
             Self::On => matches!(from, K::Comment | K::Question | K::Outcome) && to == K::Card,
             Self::Answers => from == K::Answer && to == K::Question,
             Self::CausedBy => true,
+            Self::OnBranch => from == K::Card && to == K::Branch,
         }
     }
 }
@@ -168,6 +182,66 @@ pub struct WorkNode {
     pub author: Author,
     /// Free text.
     pub body: String,
+    /// A card's title; `None` on every other kind.
+    pub title: Option<String>,
+    /// A card's board column, one the caller's registry declared.
+    pub column: Option<String>,
+    /// The branch a card's work happens on.
+    pub branch: Option<String>,
+}
+
+/// The board columns a caller's registry declares. Columns are an open
+/// registry owned outside this crate, so the caller hands the declared set in
+/// and a move to any other name is refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeclaredColumns(std::collections::BTreeSet<String>);
+
+impl DeclaredColumns {
+    /// # Errors
+    /// [`WorkError::EmptyColumn`] on a blank name, [`WorkError::PaddedName`]
+    /// on a padded one.
+    pub fn new<I, S>(names: I) -> Result<Self, WorkError>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut set = std::collections::BTreeSet::new();
+        for name in names {
+            let name = name.into();
+            if name.trim().is_empty() {
+                return Err(WorkError::EmptyColumn);
+            }
+            refuse_padded(&name)?;
+            set.insert(name);
+        }
+        Ok(Self(set))
+    }
+
+    fn admit(&self, column: &str) -> Result<(), WorkError> {
+        if self.0.contains(column) {
+            Ok(())
+        } else {
+            Err(WorkError::UndeclaredColumn {
+                column: column.to_owned(),
+                declared: self.0.iter().cloned().collect(),
+            })
+        }
+    }
+}
+
+/// Input for [`WorkGraph::create_card`].
+#[derive(Debug, Clone)]
+pub struct NewCard {
+    /// Caller-stable key.
+    pub key: String,
+    /// Who wrote it.
+    pub author: Author,
+    /// Short title. Never blank.
+    pub title: String,
+    /// Starting column; must be declared.
+    pub column: String,
+    /// Free text.
+    pub body: String,
 }
 
 /// One stored version of a work node and the window it was current for.
@@ -217,6 +291,66 @@ pub enum WorkError {
         /// The version uuid the caller revised from.
         expected: Uuid,
     },
+    /// A card title was blank.
+    #[error("card title must not be empty")]
+    EmptyTitle,
+    /// A declared column name was blank.
+    #[error("a declared column name must not be empty")]
+    EmptyColumn,
+    /// A card was placed in a column the registry does not declare.
+    #[error("column {column:?} is not declared; declared: {declared:?}")]
+    UndeclaredColumn {
+        /// The refused column.
+        column: String,
+        /// What the registry declares.
+        declared: Vec<String>,
+    },
+    /// A branch name was blank.
+    #[error("branch name must not be empty")]
+    EmptyBranch,
+    /// A column or branch name had leading or trailing whitespace; stored
+    /// as given, `" x "` and `"x"` would be two lanes.
+    #[error("name {name:?} has leading or trailing whitespace")]
+    PaddedName {
+        /// The refused name.
+        name: String,
+    },
+    /// A run's card, whose column lives in its body, was handed to a board
+    /// operation: a move would leave two disagreeing columns, and a direct
+    /// answer would race its gate's.
+    #[error("card {id} carries no board column; its column lives in its body")]
+    NotABoardCard {
+        /// The card.
+        id: NodeId,
+    },
+    /// A question that already has an answer was answered again.
+    #[error("question {question} is already answered by {answer}")]
+    AlreadyAnswered {
+        /// The question.
+        question: NodeId,
+        /// Its existing answer.
+        answer: NodeId,
+    },
+    /// A card already on one branch was linked to another.
+    #[error("card {card} is already on branch {linked:?}, not {requested:?}")]
+    BranchConflict {
+        /// The card.
+        card: NodeId,
+        /// Its current branch.
+        linked: String,
+        /// The branch asked for.
+        requested: String,
+    },
+    /// An operation for one kind was handed a node of another.
+    #[error("{id} is a {found:?}, expected a {expected:?}")]
+    WrongKind {
+        /// The node.
+        id: NodeId,
+        /// Kind the operation needs.
+        expected: WorkNodeKind,
+        /// Kind it has.
+        found: WorkNodeKind,
+    },
     /// An edge's endpoint kinds are not a legal pairing for its kind.
     #[error("edge {edge:?} does not admit {from:?} -> {to:?}")]
     IllegalEdge {
@@ -248,23 +382,66 @@ pub enum WorkError {
 
 /// Author and uuid ride in the row's content because the storage row has no
 /// columns for them; the body stays in the same text so FTS reaches it.
+/// Card fields are optional so rows written before cards had them still decode.
 #[derive(Serialize, Deserialize)]
 struct Payload {
     uuid: Uuid,
     author: String,
     body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    column: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
 }
 
-fn encode(id: &NodeId, uuid: Uuid, author: &Author, body: &str) -> Result<String, WorkError> {
-    serde_json::to_string(&Payload {
-        uuid,
-        author: author.as_str().to_owned(),
-        body: body.to_owned(),
-    })
-    .map_err(|e| WorkError::Corrupt {
+impl Payload {
+    fn of(node: &WorkNode) -> Self {
+        Self {
+            uuid: node.uuid,
+            author: node.author.as_str().to_owned(),
+            body: node.body.clone(),
+            title: node.title.clone(),
+            column: node.column.clone(),
+            branch: node.branch.clone(),
+        }
+    }
+}
+
+fn encode(id: &NodeId, payload: &Payload) -> Result<String, WorkError> {
+    serde_json::to_string(payload).map_err(|e| WorkError::Corrupt {
         id: id.clone(),
         reason: e.to_string(),
     })
+}
+
+/// A branch name becomes one key segment; `/` is the path separator and `%`
+/// the escape, so both are escaped and distinct branches keep distinct ids.
+fn branch_key(branch: &str) -> String {
+    branch.replace('%', "%25").replace('/', "%2F")
+}
+
+fn refuse_padded(name: &str) -> Result<(), WorkError> {
+    if name.trim() == name {
+        Ok(())
+    } else {
+        Err(WorkError::PaddedName {
+            name: name.to_owned(),
+        })
+    }
+}
+
+fn expect_kind(node: &WorkNode, expected: WorkNodeKind) -> Result<(), WorkError> {
+    if node.kind == expected {
+        Ok(())
+    } else {
+        Err(WorkError::WrongKind {
+            id: node.id.clone(),
+            expected,
+            found: node.kind,
+        })
+    }
 }
 
 fn decode(node: &Node) -> Result<WorkNode, WorkError> {
@@ -288,6 +465,9 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         kind,
         author,
         body: payload.body,
+        title: payload.title,
+        column: payload.column,
+        branch: payload.branch,
     })
 }
 
@@ -399,7 +579,129 @@ impl WorkGraph {
         new: NewWorkNode,
         links: &[(WorkEdgeKind, NodeId)],
     ) -> Result<WorkNode, WorkError> {
-        let id = self.id_for(new.kind, &new.key)?;
+        let fresh = WorkNode {
+            id: self.id_for(new.kind, &new.key)?,
+            uuid: Uuid::new_v4(),
+            kind: new.kind,
+            author: new.author,
+            body: new.body,
+            title: None,
+            column: None,
+            branch: None,
+        };
+        self.insert(fresh, &new.key, links).await
+    }
+
+    /// Creates a card tied to no run, in a declared column.
+    ///
+    /// # Errors
+    /// [`WorkError::EmptyTitle`], [`WorkError::UndeclaredColumn`], or as
+    /// [`create`](Self::create).
+    pub async fn create_card(
+        &self,
+        new: NewCard,
+        columns: &DeclaredColumns,
+    ) -> Result<WorkNode, WorkError> {
+        if new.title.trim().is_empty() {
+            return Err(WorkError::EmptyTitle);
+        }
+        columns.admit(&new.column)?;
+        let fresh = WorkNode {
+            id: self.id_for(WorkNodeKind::Card, &new.key)?,
+            uuid: Uuid::new_v4(),
+            kind: WorkNodeKind::Card,
+            author: new.author,
+            body: new.body,
+            title: Some(new.title),
+            column: Some(new.column),
+            branch: None,
+        };
+        self.insert(fresh, &new.key, &[]).await
+    }
+
+    /// Answers `question` directly. A question takes one answer: an answered
+    /// question is refused and a stale version drifts.
+    ///
+    /// The answer's id is keyed by the QUESTION's key, not its version, so
+    /// racing answers to any versions of one question claim one id and the
+    /// storage gate lets exactly one land; the pre-checks only spare doomed
+    /// writes. A question on a run's card is refused: its gate keys its answer
+    /// by the gate, so two paths there would be two keys and two answers.
+    ///
+    /// # Errors
+    /// [`WorkError::WrongKind`] when `question` is not a question,
+    /// [`WorkError::NotABoardCard`] when it sits on a run's card,
+    /// [`WorkError::Drift`], [`WorkError::AlreadyAnswered`], or as
+    /// [`create`](Self::create).
+    pub async fn answer(
+        &self,
+        question: &WorkNode,
+        author: Author,
+        body: impl Into<String>,
+    ) -> Result<WorkNode, WorkError> {
+        expect_kind(question, WorkNodeKind::Question)?;
+        let row = self.storage.get_node(&self.scope, &question.id).await?;
+        if decode(&row)?.uuid != question.uuid {
+            return Err(WorkError::Drift {
+                id: question.id.clone(),
+                expected: question.uuid,
+            });
+        }
+        for edge in self.edges_from(&question.id).await? {
+            if edge.kind == WorkEdgeKind::On && self.read_node(&edge.to).await?.column.is_none() {
+                return Err(WorkError::NotABoardCard { id: edge.to });
+            }
+        }
+        if let Some(answer) = self.answer_of(&question.id).await? {
+            return Err(WorkError::AlreadyAnswered {
+                question: question.id.clone(),
+                answer,
+            });
+        }
+        let created = self
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Answer,
+                    key: row.core.name.to_string(),
+                    author,
+                    body: body.into(),
+                },
+                &[(WorkEdgeKind::Answers, question.id.clone())],
+            )
+            .await;
+        match created {
+            Err(WorkError::AlreadyExists { id }) => Err(WorkError::AlreadyAnswered {
+                question: question.id.clone(),
+                answer: id,
+            }),
+            other => other,
+        }
+    }
+
+    /// The answer pointing at `question` at HEAD, from any writer.
+    async fn answer_of(&self, question: &NodeId) -> Result<Option<NodeId>, WorkError> {
+        let rows: Vec<Edge> = self
+            .storage
+            .edges(EdgeQuery {
+                scope: Some(self.scope.clone()),
+                to: Some(question.clone()),
+                ..EdgeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        Ok(rows
+            .into_iter()
+            .find(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::Answers.as_str()))
+            .map(|e| e.from))
+    }
+
+    async fn insert(
+        &self,
+        fresh: WorkNode,
+        key: &str,
+        links: &[(WorkEdgeKind, NodeId)],
+    ) -> Result<WorkNode, WorkError> {
+        let id = fresh.id.clone();
         match self.storage.get_node(&self.scope, &id).await {
             Ok(_) => return Err(WorkError::AlreadyExists { id }),
             Err(StorageError::NodeNotFound { .. }) => {}
@@ -407,10 +709,10 @@ impl WorkGraph {
         }
         for (edge, target) in links {
             let to = self.read_node(target).await?.kind;
-            if !edge.admits(new.kind, to) {
+            if !edge.admits(fresh.kind, to) {
                 return Err(WorkError::IllegalEdge {
                     edge: *edge,
-                    from: new.kind,
+                    from: fresh.kind,
                     to,
                 });
             }
@@ -420,14 +722,13 @@ impl WorkGraph {
         let band = head.max_snapshot / Snapshot::SCALE + 1;
         let window = SnapshotWindow::open(Snapshot::committed(band)?);
 
-        let uuid = Uuid::new_v4();
-        let content = encode(&id, uuid, &new.author, &new.body)?;
+        let content = encode(&id, &Payload::of(&fresh))?;
         let node = Node {
             core: NodeCore {
                 id: id.clone(),
                 scope: self.scope.clone(),
-                kind: new.kind.as_str().into(),
-                name: new.key.clone().into(),
+                kind: fresh.kind.as_str().into(),
+                name: key.to_owned().into(),
                 locator: None,
                 content: Some(content),
                 veracity: None,
@@ -439,19 +740,7 @@ impl WorkGraph {
         };
         let edges = links
             .iter()
-            .map(|(kind, to)| Edge {
-                from: id.clone(),
-                to: to.clone(),
-                edge_family: EdgeFamily::DependsOn,
-                relation_kind: Some(kind.as_str().into()),
-                scope: self.scope.clone(),
-                algo_provenance: "human-curated".into(),
-                confidence: 1.0,
-                confidence_tier: ConfidenceTier::Extracted,
-                veracity: None,
-                span: None,
-                version: window,
-            })
+            .map(|(kind, to)| self.edge(&id, *kind, to, window))
             .collect();
         // Existence is decided by the storage gate inside the write transaction,
         // not by the read above: that read only spares a doomed write, and two
@@ -489,13 +778,23 @@ impl WorkGraph {
             Err(other) => return Err(other.into()),
         }
 
-        Ok(WorkNode {
-            id,
-            uuid,
-            kind: new.kind,
-            author: new.author,
-            body: new.body,
-        })
+        Ok(fresh)
+    }
+
+    fn edge(&self, from: &NodeId, kind: WorkEdgeKind, to: &NodeId, window: SnapshotWindow) -> Edge {
+        Edge {
+            from: from.clone(),
+            to: to.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some(kind.as_str().into()),
+            scope: self.scope.clone(),
+            algo_provenance: "human-curated".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: window,
+        }
     }
 
     /// Reads one node at HEAD.
@@ -526,6 +825,128 @@ impl WorkGraph {
         author: Author,
         body: impl Into<String>,
     ) -> Result<WorkNode, WorkError> {
+        let body = body.into();
+        self.advance(expected, &[], |next| {
+            next.author = author;
+            next.body = body;
+        })
+        .await
+    }
+
+    /// Moves a card to a declared column as one guarded versioned write, the
+    /// same contract as [`revise`](Self::revise). A move to the column the card
+    /// is already in writes nothing.
+    ///
+    /// # Errors
+    /// [`WorkError::WrongKind`], [`WorkError::NotABoardCard`],
+    /// [`WorkError::UndeclaredColumn`], or as [`revise`](Self::revise).
+    pub async fn move_card(
+        &self,
+        expected: &WorkNode,
+        author: Author,
+        column: impl Into<String>,
+        columns: &DeclaredColumns,
+    ) -> Result<WorkNode, WorkError> {
+        expect_kind(expected, WorkNodeKind::Card)?;
+        if expected.column.is_none() {
+            return Err(WorkError::NotABoardCard {
+                id: expected.id.clone(),
+            });
+        }
+        let column = column.into();
+        columns.admit(&column)?;
+        if expected.column.as_deref() == Some(column.as_str()) {
+            return self.current(expected).await;
+        }
+        self.advance(expected, &[], |next| {
+            next.author = author;
+            next.column = Some(column);
+        })
+        .await
+    }
+
+    /// Puts a card's work on `branch`: the branch node is created on first use
+    /// and the card's new version carries the branch and its edge together.
+    /// Linking the branch a card is already on writes nothing.
+    ///
+    /// # Errors
+    /// [`WorkError::WrongKind`], [`WorkError::EmptyBranch`],
+    /// [`WorkError::PaddedName`], [`WorkError::BranchConflict`], or as
+    /// [`revise`](Self::revise).
+    pub async fn link_branch(
+        &self,
+        expected: &WorkNode,
+        author: Author,
+        branch: impl Into<String>,
+    ) -> Result<WorkNode, WorkError> {
+        expect_kind(expected, WorkNodeKind::Card)?;
+        let branch = branch.into();
+        if branch.trim().is_empty() {
+            return Err(WorkError::EmptyBranch);
+        }
+        refuse_padded(&branch)?;
+        match expected.branch.as_deref() {
+            Some(linked) if linked == branch => return self.current(expected).await,
+            Some(linked) => {
+                return Err(WorkError::BranchConflict {
+                    card: expected.id.clone(),
+                    linked: linked.to_owned(),
+                    requested: branch,
+                });
+            }
+            None => {}
+        }
+        // A stale card must not mint a branch node on its way to drifting.
+        self.current(expected).await?;
+        let branch_id = self.branch(&branch, &author).await?;
+        self.advance(expected, &[(WorkEdgeKind::OnBranch, branch_id)], |next| {
+            next.author = author;
+            next.branch = Some(branch);
+        })
+        .await
+    }
+
+    /// The node for `branch`, created if absent; a racing creator's node is
+    /// the same node.
+    async fn branch(&self, branch: &str, author: &Author) -> Result<NodeId, WorkError> {
+        let created = self
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Branch,
+                    key: branch_key(branch),
+                    author: author.clone(),
+                    body: branch.to_owned(),
+                },
+                &[],
+            )
+            .await;
+        match created {
+            Ok(node) => Ok(node.id),
+            Err(WorkError::AlreadyExists { id }) => Ok(id),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// `expected` re-read, refused as drift if it is no longer current.
+    async fn current(&self, expected: &WorkNode) -> Result<WorkNode, WorkError> {
+        let read = self.read_node(&expected.id).await?;
+        if read.uuid != expected.uuid {
+            return Err(WorkError::Drift {
+                id: expected.id.clone(),
+                expected: expected.uuid,
+            });
+        }
+        Ok(read)
+    }
+
+    /// Closes `expected`'s window and opens the version `change` makes of it,
+    /// with `links` from it, in one compare-and-swap write.
+    async fn advance(
+        &self,
+        expected: &WorkNode,
+        links: &[(WorkEdgeKind, NodeId)],
+        change: impl FnOnce(&mut WorkNode),
+    ) -> Result<WorkNode, WorkError> {
         let id = &expected.id;
         let drift = || WorkError::Drift {
             id: id.clone(),
@@ -536,14 +957,33 @@ impl WorkGraph {
         if read.uuid != expected.uuid {
             return Err(drift());
         }
+        for (edge, target) in links {
+            let to = self.read_node(target).await?.kind;
+            if !edge.admits(read.kind, to) {
+                return Err(WorkError::IllegalEdge {
+                    edge: *edge,
+                    from: read.kind,
+                    to,
+                });
+            }
+        }
 
         let head = self.storage.graph_head(Some(self.scope.clone())).await?;
         let band = head.max_snapshot / Snapshot::SCALE + 1;
-        let body = body.into();
-        let uuid = Uuid::new_v4();
+        let window = SnapshotWindow::open(Snapshot::committed(band)?);
+        let mut updated = read;
+        change(&mut updated);
+        updated.uuid = Uuid::new_v4();
         let mut next = current.clone();
-        next.version = SnapshotWindow::open(Snapshot::committed(band)?);
-        next.core.content = Some(encode(id, uuid, &author, &body)?);
+        next.version = window;
+        next.core.content = Some(encode(id, &Payload::of(&updated))?);
+        // The storage contract asks guarded batches to carry no unguarded edge
+        // upserts; these are NEW edges owned by this node's own version, and
+        // they share its transaction, so they land exactly when the gate passes.
+        let edges = links
+            .iter()
+            .map(|(kind, to)| self.edge(id, *kind, to, window))
+            .collect();
 
         // The one guarded intent whose gate is version_start AND content
         // fingerprint with a mandatory advance: a work row has no locator for a
@@ -560,7 +1000,7 @@ impl WorkGraph {
                     scope: self.scope.clone(),
                     evict_file_paths: Vec::new(),
                     nodes: vec![next],
-                    edges: Vec::new(),
+                    edges,
                 },
                 CasExpectation {
                     node_id: id.clone(),
@@ -585,13 +1025,7 @@ impl WorkGraph {
             Err(other) => return Err(other.into()),
         }
 
-        Ok(WorkNode {
-            id: id.clone(),
-            uuid,
-            kind: read.kind,
-            author,
-            body,
-        })
+        Ok(updated)
     }
 
     /// Every node of `kind` at HEAD, cursor-drained.
@@ -693,6 +1127,60 @@ mod tests {
         assert!(!WorkEdgeKind::On.admits(K::Answer, K::Card));
         assert!(WorkEdgeKind::Answers.admits(K::Answer, K::Question));
         assert!(!WorkEdgeKind::Answers.admits(K::Answer, K::Card));
+        assert!(WorkEdgeKind::OnBranch.admits(K::Card, K::Branch));
+        assert!(!WorkEdgeKind::OnBranch.admits(K::Run, K::Branch));
+        assert!(!WorkEdgeKind::OnBranch.admits(K::Card, K::Run));
+    }
+
+    #[test]
+    fn branch_keys_escape_the_separator_and_stay_distinct() {
+        assert_eq!(branch_key("work/ka"), "work%2Fka");
+        assert_ne!(branch_key("a/b"), branch_key("a%2Fb"));
+        assert!(!branch_key("a/b/c").contains('/'));
+    }
+
+    /// No public operation hands `advance` an illegal link today, so the
+    /// check is driven directly: a future caller must meet it, not bypass it.
+    #[tokio::test]
+    async fn advance_refuses_an_illegal_link_and_writes_nothing() {
+        let storage = hylla_storage_libsql::LibsqlStorage::open_in_memory()
+            .await
+            .expect("open");
+        let work = WorkGraph::from_storage(Arc::new(storage))
+            .await
+            .expect("schema");
+        let node = |kind, key: &str| NewWorkNode {
+            kind,
+            key: key.to_owned(),
+            author: Author::new("t").expect("author"),
+            body: "b".to_owned(),
+        };
+        let card = work
+            .create(node(WorkNodeKind::Card, "c"), &[])
+            .await
+            .expect("card");
+        let run = work
+            .create(node(WorkNodeKind::Run, "r"), &[])
+            .await
+            .expect("run");
+        let refused = work
+            .advance(&card, &[(WorkEdgeKind::OnBranch, run.id.clone())], |n| {
+                n.body = "moved".to_owned();
+            })
+            .await;
+        assert!(
+            matches!(
+                refused,
+                Err(WorkError::IllegalEdge {
+                    edge: WorkEdgeKind::OnBranch,
+                    from: WorkNodeKind::Card,
+                    to: WorkNodeKind::Run,
+                })
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(work.history(&card.id).await.expect("history").len(), 1);
+        assert!(work.edges_from(&card.id).await.expect("edges").is_empty());
     }
 
     #[test]

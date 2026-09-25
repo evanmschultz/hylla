@@ -13,7 +13,9 @@ use hylla_settings::{SettingsDb, SettingsError};
 use hylla_storage::StorageError;
 use hylla_work::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
-use crate::dto::{KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry, KanbanQuestion, KanbanRun};
+use crate::dto::{
+    KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry, KanbanFreeCard, KanbanQuestion, KanbanRun,
+};
 
 /// The scope `hylla-work` writes every node under. Restated because the crate
 /// keeps it private; a mismatch reads as an empty board, which the named test
@@ -211,8 +213,9 @@ pub(crate) async fn card_run_step(
 /// HEAD. Fully drained; nothing is capped.
 ///
 /// # Errors
-/// A settings or storage failure, or a card with no run, a key the projection
-/// did not write, or a run key disagreeing with its card's key.
+/// A settings or storage failure, or a card with neither a run nor a column of
+/// its own, a key the projection did not write, or a run key disagreeing with
+/// its card's key.
 pub async fn kanban_board(
     work: &WorkGraph,
     settings: &SettingsDb,
@@ -244,16 +247,46 @@ pub async fn kanban_board(
     }
 
     let mut cards = Vec::new();
+    let mut free_cards = Vec::new();
     for row in head_rows(work, &scope, WorkNodeKind::Card).await? {
         let id = row.core.id.clone();
-        let column = work.node(&id).await?.body;
-        let run_node = work
+        let card = work.node(&id).await?;
+        let step_of = work
             .edges_from(&id)
             .await?
             .into_iter()
             .find(|e| e.kind == WorkEdgeKind::StepOf)
-            .map(|e| e.to)
-            .ok_or_else(|| corrupt(&id, "card carries no step_of edge"))?;
+            .map(|e| e.to);
+        // A run's card keeps its column in its body; a card tied to no run
+        // carries a column field, and one with neither has no place on the board.
+        let run_node = match (step_of, card.column) {
+            (Some(run_node), None) => run_node,
+            (None, Some(column)) => {
+                let title = card
+                    .title
+                    .ok_or_else(|| corrupt(&id, "card tied to no run carries no title"))?;
+                let thread = card_thread(work, &scope, &id).await?;
+                free_cards.push(KanbanFreeCard {
+                    id: id.as_str().to_owned(),
+                    title,
+                    column,
+                    branch: card.branch,
+                    body: card.body,
+                    comments: thread.comments,
+                    questions: thread.questions,
+                    outcomes: thread.outcomes,
+                });
+                continue;
+            }
+            (Some(_), Some(_)) => {
+                return Err(corrupt(
+                    &id,
+                    "card is a run step and carries its own column",
+                ));
+            }
+            (None, None) => return Err(corrupt(&id, "card carries no step_of edge")),
+        };
+        let column = card.body;
         let (run_key, run) = runs
             .get(&run_node)
             .ok_or_else(|| corrupt(&id, format!("step_of names {run_node}, not a run at HEAD")))?;
@@ -273,10 +306,12 @@ pub async fn kanban_board(
 
     let mut runs: Vec<KanbanRun> = runs.into_values().map(|(_, run)| run).collect();
     runs.sort_by(|a, b| a.run_id.cmp(&b.run_id));
+    free_cards.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(KanbanBoard {
         columns,
         runs,
         cards,
+        free_cards,
     })
 }
 
@@ -461,6 +496,79 @@ mod tests {
         assert!(
             matches!(&err, KanbanBoardError::Corrupt { id, .. } if id == card.id.as_str()),
             "{err:?}"
+        );
+    }
+
+    /// A card tied to no run reads beside run cards, with its own column,
+    /// title, branch and thread; it never fails the board.
+    #[tokio::test]
+    async fn free_standing_card_is_listed_beside_run_cards() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let work = work().await;
+        let run = work
+            .create(node(WorkNodeKind::Run, "r", "wf"), &[])
+            .await
+            .unwrap();
+        work.create(
+            node(WorkNodeKind::Card, "r:s", "intake"),
+            &[(WorkEdgeKind::StepOf, run.id.clone())],
+        )
+        .await
+        .unwrap();
+        let cols = hylla_work::DeclaredColumns::new(["todo", "doing"]).unwrap();
+        let author = || Author::new("orch").unwrap();
+        let free = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "ka".into(),
+                    author: author(),
+                    title: "K-a".into(),
+                    column: "todo".into(),
+                    body: "free text".into(),
+                },
+                &cols,
+            )
+            .await
+            .unwrap();
+        let free = work
+            .move_card(&free, author(), "doing", &cols)
+            .await
+            .unwrap();
+        work.link_branch(&free, author(), "work/ka").await.unwrap();
+        let q = work
+            .create(
+                node(WorkNodeKind::Question, "q", "which?"),
+                &[(WorkEdgeKind::On, free.id.clone())],
+            )
+            .await
+            .unwrap();
+        let a = work.answer(&q, author(), "this").await.unwrap();
+
+        let board = kanban_board(&work, &settings).await.expect("board");
+
+        assert_eq!(board.cards.len(), 1);
+        assert_eq!(board.cards[0].column, "intake");
+        assert_eq!(
+            board.free_cards,
+            [KanbanFreeCard {
+                id: free.id.as_str().to_owned(),
+                title: "K-a".into(),
+                column: "doing".into(),
+                branch: Some("work/ka".into()),
+                body: "free text".into(),
+                comments: Vec::new(),
+                questions: vec![KanbanQuestion {
+                    id: q.id.as_str().to_owned(),
+                    author: "board-test".into(),
+                    body: "which?".into(),
+                    answers: vec![KanbanEntry {
+                        id: a.id.as_str().to_owned(),
+                        author: "orch".into(),
+                        body: "this".into(),
+                    }],
+                }],
+                outcomes: Vec::new(),
+            }]
         );
     }
 

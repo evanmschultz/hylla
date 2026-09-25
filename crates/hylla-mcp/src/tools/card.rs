@@ -234,8 +234,17 @@ pub struct CardDto {
     pub node_id: String,
     /// Who created the card.
     pub author: String,
-    /// Card text.
+    /// Card text. A run's card holds its column here.
     pub body: String,
+    /// Title of a card tied to no run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Column of a card tied to no run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<String>,
+    /// Branch the card's work happens on, once linked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     /// Comments, in id order.
     pub comments: Vec<WorkEntryDto>,
     /// Questions, in id order.
@@ -320,6 +329,9 @@ async fn card_view(work: &WorkGraph, card_key: &str, card: WorkNode) -> Result<C
         node_id: card.id.to_string(),
         author: card.author.as_str().to_owned(),
         body: card.body,
+        title: card.title,
+        column: card.column,
+        branch: card.branch,
         comments,
         questions,
         outcomes,
@@ -725,6 +737,53 @@ mod tests {
         assert!(cut.cards.is_empty() && cut.truncated, "a cut is reported");
         assert_eq!(board.cards[0].card_id, CARD);
         assert_eq!(board.cards[0].questions.len(), 1);
+    }
+
+    /// A card tied to no run reads back with its title, column and branch; a
+    /// run's card carries none of them.
+    #[tokio::test]
+    async fn a_board_card_shows_its_title_column_and_branch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let author = || Author::new("orchestrator").expect("author");
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("columns");
+        let free = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "free".into(),
+                    author: author(),
+                    title: "K-a".into(),
+                    column: "todo".into(),
+                    body: "notes".into(),
+                },
+                &cols,
+            )
+            .await
+            .expect("free card");
+        work.link_branch(&free, author(), "work/ka")
+            .await
+            .expect("link");
+        let board = server(Some(work), None)
+            .await
+            .run_board_get(BoardGetParams { limit: None })
+            .await
+            .expect("board");
+        let [run_card, free] = board.cards.as_slice() else {
+            panic!("two cards: {:?}", board.cards);
+        };
+        assert_eq!(free.card_id, "free");
+        assert_eq!(free.title.as_deref(), Some("K-a"));
+        assert_eq!(free.column.as_deref(), Some("todo"));
+        assert_eq!(free.branch.as_deref(), Some("work/ka"));
+        assert_eq!(free.body, "notes");
+        let wire = serde_json::to_value(free).expect("json");
+        assert_eq!(wire["column"], "todo");
+
+        assert_eq!(run_card.card_id, CARD);
+        let wire = serde_json::to_value(run_card).expect("json");
+        for field in ["title", "column", "branch"] {
+            assert!(wire.get(field).is_none(), "{field}: {wire}");
+        }
     }
 
     async fn work_graph_reopen(dir: &tempfile::TempDir) -> WorkGraph {
