@@ -72,7 +72,7 @@ export const rosePine: Theme = {
         secondary: "#f2e9e1",
         secondaryForeground: "#575279",
         muted: "#f2e9e1",
-        mutedForeground: "#797593",
+        mutedForeground: "#696487",
         accent: "#f2e9e1",
         accentForeground: "#575279",
         destructive: "#b4637a",

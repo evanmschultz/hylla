@@ -9,7 +9,7 @@ export const solarized: Theme = {
     dark: {
       colors: {
         background: "#002b36",
-        foreground: "#839496",
+        foreground: "#c3cccc",
         card: "#073642",
         cardForeground: "#93a1a1",
         popover: "#073642",
@@ -19,7 +19,7 @@ export const solarized: Theme = {
         secondary: "#073642",
         secondaryForeground: "#93a1a1",
         muted: "#073642",
-        mutedForeground: "#657b83",
+        mutedForeground: "#a3b0b5",
         accent: "#0a4754",
         accentForeground: "#93a1a1",
         destructive: "#dc322f",
@@ -27,7 +27,7 @@ export const solarized: Theme = {
         input: "rgba(131,148,150,0.16)",
         ring: "#268bd2",
         sidebar: "#073642",
-        sidebarForeground: "#839496",
+        sidebarForeground: "#c3cccc",
         sidebarPrimary: "#268bd2",
         sidebarPrimaryForeground: "#002b36",
         sidebarAccent: "#0a4754",
@@ -62,7 +62,7 @@ export const solarized: Theme = {
     light: {
       colors: {
         background: "#fdf6e3",
-        foreground: "#657b83",
+        foreground: "#3f4d52",
         card: "#eee8d5",
         cardForeground: "#586e75",
         popover: "#eee8d5",
@@ -72,7 +72,7 @@ export const solarized: Theme = {
         secondary: "#eee8d5",
         secondaryForeground: "#586e75",
         muted: "#eee8d5",
-        mutedForeground: "#93a1a1",
+        mutedForeground: "#5a6262",
         accent: "#e3ddca",
         accentForeground: "#586e75",
         destructive: "#dc322f",
@@ -80,7 +80,7 @@ export const solarized: Theme = {
         input: "rgba(101,123,131,0.2)",
         ring: "#268bd2",
         sidebar: "#eee8d5",
-        sidebarForeground: "#657b83",
+        sidebarForeground: "#3f4d52",
         sidebarPrimary: "#268bd2",
         sidebarPrimaryForeground: "#fdf6e3",
         sidebarAccent: "#e3ddca",

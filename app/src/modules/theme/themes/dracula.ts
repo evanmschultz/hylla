@@ -19,7 +19,7 @@ export const dracula: Theme = {
         secondary: "#343746",
         secondaryForeground: "#f8f8f2",
         muted: "#343746",
-        mutedForeground: "#a9acc0",
+        mutedForeground: "#b5b7c8",
         accent: "#44475a",
         accentForeground: "#f8f8f2",
         destructive: "#ff5555",

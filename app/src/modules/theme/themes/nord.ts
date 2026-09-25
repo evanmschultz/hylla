@@ -38,7 +38,7 @@ export const nord: Theme = {
         secondary: "#434c5e",
         secondaryForeground: "#eceff4",
         muted: "#434c5e",
-        mutedForeground: "#9aa6bd",
+        mutedForeground: "#b4becf",
         accent: "#434c5e",
         accentForeground: "#eceff4",
         destructive: "#bf616a",

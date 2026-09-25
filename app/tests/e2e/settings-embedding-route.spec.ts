@@ -220,7 +220,7 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
     test(`a key VALUE refused by the ${half} writes nothing at all`, async ({
       page,
     }, testInfo) => {
-      const errors = collectBrowserErrors(page);
+      const errors = collectBrowserErrors(page, { withSource: true });
       const providerId = freshProviderId(testInfo);
       const before = await embedModelRow(page);
 
@@ -251,7 +251,14 @@ test.describe("the embedding route is declarable, and a pasted key is refused", 
         "no stored row may contain the pasted key",
       ).not.toContain(paste);
       expect(await embedModelRow(page)).toEqual(before);
-      expect(errors, errors.join("\n")).toHaveLength(0);
+      // The bridge stands in for Tauri IPC with a page-side fetch, so Chrome
+      // logs the backend's refusal as a failed resource. That 400 IS the
+      // refusal under test, and real IPC logs nothing; any other error stays.
+      const refusalLog = `${ORIGIN}/provider_settings: Failed to load resource: the server responded with a status of 400 (Bad Request)`;
+      const unexpected = errors.filter(
+        (entry) => !(half === "backend" && entry === refusalLog),
+      );
+      expect(unexpected, unexpected.join("\n")).toHaveLength(0);
     });
   }
 
