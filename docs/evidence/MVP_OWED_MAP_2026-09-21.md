@@ -267,6 +267,23 @@
 - **B4 (M):** speed and size at matched recall.
 - **Hs2 via MCP/Tauri (S):** onboarding install exists as a CLI op only.
 
+**MCP-STRICT (M) · every wire type refuses a field it ignores, every error conversion is exhaustive.**
+Found by C1's review, measured across `crates/hylla-mcp/src`, and NOT c1's to fix — it spans files
+several lanes hold.
+- **25 `Deserialize` types carry no `deny_unknown_fields`**, so a misspelled key decodes clean and is
+  dropped. Named by probe: `ingest.rs IngestParams`, `gdd.rs GddCommitParams`, `gdd.rs GraphEditParams`,
+  `enrich.rs SubmitSummaryParams`, `settings.rs SettingsModelSetParams`, `shadow.rs ShadowMergeParams`,
+  `audit.rs AuditQueryRunParams`, `authority.rs VersionPin`, `authority.rs VersionRange`, and every
+  gdd edit-leg param. **Two are MUTATING surfaces — `hylla_ingest` and `hylla_gdd_commit` — where a
+  misspelled parameter is a silently dropped write intent.**
+- **Six sibling error conversions swallow a variant** the way `concepts.rs` did before c1 fixed it:
+  `search.rs:112`, `enrich.rs:162`, `ingest.rs:363`, `shadow.rs:137`, `skill.rs:147` send caller
+  faults as untagged `internal_error`; `card.rs:153` has the INVERSE hazard, shipping a genuinely
+  internal fault as the caller's. Measured disagreement today: `ZeroBound` is `invalid_params` +
+  `invalid-bound` from `hylla_link_corpus` and an opaque internal from `hylla_search`.
+- **Proving observable:** a decode probe with a positive control over every param type, and a
+  compile probe per conversion — a new variant must fail to COMPILE, not fall through.
+
 ---
 
 ## 2. Parallel waves
