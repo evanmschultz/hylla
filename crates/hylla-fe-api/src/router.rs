@@ -515,9 +515,9 @@ impl From<CardAnswerError> for SettingsHttpError {
             | CardAnswerError::QuestionNotOnCard { .. } => {
                 SettingsHttpError::NotFound(e.to_string())
             }
-            CardAnswerError::GateNotWaiting { .. } | CardAnswerError::GateExpired { .. } => {
-                SettingsHttpError::Conflict(e.to_string())
-            }
+            CardAnswerError::NoRun { .. }
+            | CardAnswerError::GateNotWaiting { .. }
+            | CardAnswerError::GateExpired { .. } => SettingsHttpError::Conflict(e.to_string()),
             // Settings here is only the gate read, so none of its 4xx variants is the caller's.
             CardAnswerError::Settings(_)
             | CardAnswerError::Board(_)
@@ -1905,6 +1905,13 @@ mod tests {
                     card_id: "c".into(),
                 },
                 StatusCode::NOT_FOUND,
+            ),
+            (
+                "no run",
+                CardAnswerError::NoRun {
+                    card_id: "c".into(),
+                },
+                StatusCode::CONFLICT,
             ),
             (
                 "answered",
