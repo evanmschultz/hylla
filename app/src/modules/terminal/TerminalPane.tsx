@@ -14,6 +14,7 @@ import type { RemoteTarget } from "./lib/remote-bridge";
 import { LeafOwnerCursor, TerminalOwnerCursor } from "./TerminalOwnerCursor";
 import {
   focusLeafInput,
+  reportRemoteScreen,
   submitToLeaf,
   useTerminalSession,
 } from "./lib/useTerminalSession";
@@ -62,7 +63,9 @@ export const TerminalPane = memo(
     const downYRef = useRef<number | null>(null);
     const { resolvedMode, effectiveThemeId, customThemes } = useTheme();
 
-    useMirrorFit(leafId, remote !== undefined && visible, scrollRef);
+    useMirrorFit(leafId, remote !== undefined && visible, scrollRef, (c, r) =>
+      reportRemoteScreen(leafId, c, r),
+    );
 
     const session = useTerminalSession({
       leafId,
@@ -129,7 +132,7 @@ export const TerminalPane = memo(
             />
             <LeafOwnerCursor
               leafId={leafId}
-              onTaken={() => focusLeafInput(leafId)}
+              onTap={() => focusLeafInput(leafId)}
             />
             <BlockWatermark
               leafId={leafId}
@@ -170,7 +173,7 @@ export const TerminalPane = memo(
           </div>
           <TerminalOwnerCursor
             pty={remote.sessionId}
-            onTaken={() => session.focus()}
+            onTap={() => session.focus()}
           />
         </div>
       );
@@ -179,7 +182,7 @@ export const TerminalPane = memo(
     return (
       <div className="relative h-full w-full" style={hideStyle}>
         <div ref={containerRef} className="zoom-exempt h-full w-full" />
-        <LeafOwnerCursor leafId={leafId} onTaken={() => session.focus()} />
+        <LeafOwnerCursor leafId={leafId} onTap={() => session.focus()} />
       </div>
     );
   }),

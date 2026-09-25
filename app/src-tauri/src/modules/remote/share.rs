@@ -209,16 +209,20 @@ pub struct Holder {
     pub connection: u64,
 }
 
-/// One terminal's holder as both ends draw it. `hold_ms` rides along because
-/// the view of a session someone ELSE holds DECAYS: only a holder still typing
-/// renews it, so a link that dies cannot leave the other end dimmed.
+/// One terminal's holder as both ends draw it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ownership {
     pub pty: u32,
-    /// None means nobody holds it: either side may type with no wait at all.
+    /// The typing floor: who is mid-burst, so the other side waits `hold_ms`.
+    /// None means either side may type with no wait at all.
     pub holder: Option<Holder>,
     pub hold_ms: u64,
+    /// Whoever interacted with the terminal last. Never decays: the terminal is
+    /// sized to this side and stays theirs until the other side types or taps
+    /// in it, so the other side's view stays blurred however long this one is
+    /// idle. None means nobody has taken it, which leaves it the desktop's.
+    pub owner: Option<Holder>,
 }
 
 type Watcher = Box<dyn Fn(&Ownership) + Send + Sync>;
@@ -322,8 +326,12 @@ fn claim_at(id: u32, me: &Holder, hold: Duration, now: Instant) -> Result<(), He
             }
         }
     }
+    let changed = typists.get(&id).is_none_or(|t| t.holder != *me);
     let word = mark(&mut typists, id, me, now, Some(hold));
     drop(typists);
+    if changed {
+        follow(id, Some(me.connection));
+    }
     if let Some(word) = word {
         tell(word);
     }
@@ -370,18 +378,20 @@ fn mark(
     }
 }
 
+/// A word sent at a change: whoever just took it is both mid-burst and owner.
 fn ownership(pty: u32, holder: Option<Holder>, hold: Duration) -> Ownership {
     Ownership {
         pty,
+        owner: holder.clone(),
         holder,
         hold_ms: hold.as_millis() as u64,
     }
 }
 
-/// Who holds `id` NOW, or None for a session whose holder has gone quiet past
-/// the declared hold — quiet that long is free, which is exactly what `claim`
-/// would find. A view reads this on mount so it does not wait for a keystroke
-/// to learn where it stands.
+/// Where `id` stands NOW. The floor reads free once its holder has gone quiet
+/// past the declared hold — which is exactly what `claim` would find — while
+/// the owner stays. A view reads this on mount so it does not wait for a
+/// keystroke to learn where it stands.
 pub fn owner_of(id: u32) -> Option<Ownership> {
     owner_of_at(id, Instant::now())
 }
@@ -390,8 +400,29 @@ fn owner_of_at(id: u32, now: Instant) -> Option<Ownership> {
     let hold = declared_hold()?;
     let typists = typists();
     let typist = typists.get(&id)?;
-    (now.saturating_duration_since(typist.last) < hold)
-        .then(|| ownership(id, Some(typist.holder.clone()), hold))
+    let busy = now.saturating_duration_since(typist.last) < hold;
+    Some(Ownership {
+        holder: busy.then(|| typist.holder.clone()),
+        ..ownership(id, Some(typist.holder.clone()), hold)
+    })
+}
+
+/// Whether input is a person using the terminal. A terminal's own answers to
+/// a query, and the focus reports a window switch sends, are sent unasked by
+/// BOTH apps' terminals; counting them would hand the terminal to whichever
+/// answered last, and to a side that only clicked somewhere else in its app.
+pub(crate) fn is_interaction(bytes: &[u8]) -> bool {
+    let mut typed = Vec::with_capacity(bytes.len());
+    // A bound as long as the input: this only classifies, so nothing is held.
+    absorb_terminal_replies(bytes, &mut typed, bytes.len());
+    let mut rest = typed.as_slice();
+    while let Some(after) = rest
+        .strip_prefix(b"\x1b[I")
+        .or_else(|| rest.strip_prefix(b"\x1b[O"))
+    {
+        rest = after;
+    }
+    !rest.is_empty() || !bytes.is_empty()
 }
 
 /// The machine's own keystrokes, which never travel through `claim` because
@@ -406,8 +437,12 @@ fn typed_locally_at(id: u32, now: Instant, hold: Option<Duration>) {
         connection: DESKTOP_CONNECTION,
     };
     let mut typists = typists();
+    let changed = typists.get(&id).is_none_or(|t| t.holder != me);
     let word = mark(&mut typists, id, &me, now, hold);
     drop(typists);
+    if changed {
+        follow(id, Some(DESKTOP_CONNECTION));
+    }
     if let Some(word) = word {
         tell(word);
     }
@@ -443,10 +478,142 @@ fn release_with(id: u32, connection: u64, hold: Option<Duration>) {
     if freed {
         typists.remove(&id);
     }
+    let holder = typists.get(&id).map(|t| t.holder.clone());
     drop(typists);
-    if let (true, Some(hold)) = (freed, hold) {
-        tell(ownership(id, None, hold));
+    let gave_back = forget_screen(id, connection);
+    if let (true, Some(hold)) = (freed || gave_back, hold) {
+        tell(ownership(id, holder, hold));
     }
+}
+
+/// A terminal's size follows whoever took it last. `desktop` is the size the
+/// desktop last asked for while a phone had it, applied again the moment the
+/// desktop takes it back; `phones` is each attached phone's own screen,
+/// applied the moment that phone takes over. Recorded before it is needed, so
+/// the switch happens on the keystroke or tap itself, with no round trip.
+#[derive(Default)]
+struct Sizing {
+    by: Option<u64>,
+    desktop: Option<(u16, u16)>,
+    phones: HashMap<u64, Screen>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Screen {
+    cols: u16,
+    rows: u16,
+}
+
+/// Never held together with the typists lock, so neither order can deadlock.
+static SIZING: LazyLock<Mutex<HashMap<u32, Sizing>>> = LazyLock::new(Mutex::default);
+
+fn sizing() -> MutexGuard<'static, HashMap<u32, Sizing>> {
+    SIZING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The phone the terminal is sized to, and that size.
+#[cfg(test)]
+fn sized_by(id: u32) -> Option<(u64, u16, u16)> {
+    let all = sizing();
+    let sizing = all.get(&id)?;
+    let connection = sizing.by?;
+    let screen = sizing.phones.get(&connection)?;
+    Some((connection, screen.cols, screen.rows))
+}
+
+/// The size after `holder` took the terminal. A phone that has not said what
+/// its screen is leaves the size where it is rather than guessing one.
+fn follow(id: u32, holder: Option<u64>) {
+    let mut all = sizing();
+    let Some(sizing) = all.get_mut(&id) else {
+        return;
+    };
+    match holder.filter(|c| *c != DESKTOP_CONNECTION) {
+        None => give_back(id, sizing),
+        Some(phone) => {
+            if let Some(screen) = sizing.phones.get(&phone).cloned() {
+                take_size(id, sizing, phone, &screen);
+            }
+        }
+    }
+}
+
+fn take_size(id: u32, sizing: &mut Sizing, phone: u64, screen: &Screen) {
+    if sizing.by.is_none() {
+        sizing.desktop = crate::modules::pty::live_size(id).or(sizing.desktop);
+    }
+    sizing.by = Some(phone);
+    apply_size(id, screen.cols, screen.rows);
+}
+
+fn give_back(id: u32, sizing: &mut Sizing) {
+    if sizing.by.take().is_none() {
+        return;
+    }
+    if let Some((cols, rows)) = sizing.desktop.take() {
+        apply_size(id, cols, rows);
+    }
+}
+
+fn apply_size(id: u32, cols: u16, rows: u16) {
+    if let Err(e) = crate::modules::pty::resize_live(id, cols, rows) {
+        log::warn!("remote: pty {id} could not take {cols}x{rows}: {e}");
+    }
+}
+
+/// A phone saying what fits its screen. Applied at once only while that phone
+/// holds the terminal; otherwise kept for the moment it takes it.
+pub(super) fn phone_size(id: u32, me: &Holder, cols: u16, rows: u16) {
+    let holds = typists()
+        .get(&id)
+        .is_some_and(|t| t.holder.connection == me.connection);
+    let screen = Screen { cols, rows };
+    let resized = {
+        let mut all = sizing();
+        let sizing = all.entry(id).or_default();
+        let unchanged =
+            sizing.by == Some(me.connection) && sizing.phones.get(&me.connection) == Some(&screen);
+        sizing.phones.insert(me.connection, screen);
+        let resized = holds && !unchanged;
+        if resized {
+            take_size(id, sizing, me.connection, &screen);
+        }
+        resized
+    };
+    if let (true, Some(hold)) = (resized, declared_hold()) {
+        tell(ownership(id, Some(me.clone()), hold));
+    }
+}
+
+/// True when a phone has the terminal: the desktop's size is then kept for when
+/// it comes back instead of being applied over the phone's.
+pub(crate) fn desktop_resize_held(id: u32, cols: u16, rows: u16) -> bool {
+    let mut all = sizing();
+    match all.get_mut(&id) {
+        Some(sizing) if sizing.by.is_some() => {
+            sizing.desktop = Some((cols, rows));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// A phone that went away takes its screen with it; a terminal still sized to
+/// it goes back to the desktop's size rather than staying phone-shaped.
+fn forget_screen(id: u32, connection: u64) -> bool {
+    let mut all = sizing();
+    let Some(sizing) = all.get_mut(&id) else {
+        return false;
+    };
+    sizing.phones.remove(&connection);
+    let gave_back = sizing.by == Some(connection);
+    if gave_back {
+        give_back(id, sizing);
+    }
+    if sizing.by.is_none() && sizing.phones.is_empty() {
+        all.remove(&id);
+    }
+    gave_back
 }
 
 #[cfg(test)]
@@ -654,36 +821,133 @@ mod tests {
         assert_eq!(
             (heard.about(id), desktop_now),
             (
-                vec![
-                    (Some(4), 400),
-                    (None, 400),
-                    (Some(DESKTOP_CONNECTION), 400),
-                ],
+                vec![(Some(4), 400), (None, 400), (Some(DESKTOP_CONNECTION), 400),],
                 Ok(()),
             ),
         );
         release(id, DESKTOP_CONNECTION);
     }
 
-    /// A holder that has gone quiet past the hold IS free — which is what
-    /// `claim` finds — so the view a mounting end reads says so rather than
-    /// dimming it for a burst that ended hours ago.
+    /// A holder that has gone quiet past the hold frees the typing floor —
+    /// which is what `claim` finds — but the terminal stays its owner's: it
+    /// changes hands only when the other side uses it.
     #[test]
-    fn the_mount_read_reports_a_live_hold_and_never_a_stale_one() {
+    fn the_mount_read_frees_the_floor_after_the_hold_but_keeps_the_owner() {
         let id = pty();
         let t0 = Instant::now();
         let (_heard, _turn) = Heard::listening();
         remember_hold(HOLD);
         assert_eq!(claim_at(id, &phone(5), HOLD, t0), Ok(()));
 
-        let live = owner_of_at(id, t0 + Duration::from_millis(399));
-        let stale = owner_of_at(id, t0 + Duration::from_millis(400));
+        let read = |at| {
+            owner_of_at(id, t0 + Duration::from_millis(at)).map(|o| {
+                (
+                    o.holder.map(|h| h.connection),
+                    o.owner.map(|h| h.connection),
+                )
+            })
+        };
 
         assert_eq!(
-            (live.and_then(|o| o.holder).map(|h| h.connection), stale),
-            (Some(5), None),
+            (read(399), read(400), read(3_600_000)),
+            (
+                Some((Some(5), Some(5))),
+                Some((None, Some(5))),
+                Some((None, Some(5)))
+            ),
         );
         release(id, 5);
+        assert_eq!(
+            owner_of_at(id, t0),
+            None,
+            "a released terminal has no owner"
+        );
+    }
+
+    /// Both apps' terminals answer queries and report focus unasked; only a
+    /// person's input may move a terminal between them.
+    #[test]
+    fn only_a_persons_input_counts_as_using_the_terminal() {
+        let cases: [&[u8]; 8] = [
+            b"a",
+            b"\r",
+            b"\x1b[A",
+            b"\x1b[24;80R",
+            b"\x1b[?62;22c",
+            b"\x1b[I",
+            b"\x1b[O\x1b[I",
+            b"\x1b[24;80Rq",
+        ];
+        assert_eq!(
+            cases.map(is_interaction),
+            [true, true, true, false, false, false, false, true],
+        );
+    }
+
+    /// Size follows control, not the typing floor: a phone's screen is kept
+    /// from the moment it is said, used only once that phone takes the
+    /// terminal, still reported after its typing has gone quiet, and given
+    /// back the moment the desktop takes it.
+    #[test]
+    fn the_size_is_the_screen_of_whoever_took_the_terminal_last() {
+        let id = pty();
+        let t0 = Instant::now();
+        let (_heard, _turn) = Heard::listening();
+        remember_hold(HOLD);
+        let me = phone(6);
+
+        phone_size(id, &me, 43, 28);
+        let said_only = sized_by(id);
+        let mac_before = desktop_resize_held(id, 100, 30);
+        assert_eq!(claim_at(id, &me, HOLD, t0), Ok(()));
+        let taken = sized_by(id);
+        let mac_while_phone = desktop_resize_held(id, 120, 40);
+        let quiet = owner_of_at(id, t0 + Duration::from_secs(9))
+            .map(|o| (o.holder, o.owner.map(|h| h.connection), sized_by(id)));
+        typed_locally_at(id, t0 + Duration::from_secs(9), Some(HOLD));
+        let given_back = sized_by(id);
+        let mac_after = desktop_resize_held(id, 120, 40);
+
+        assert_eq!(
+            (
+                said_only,
+                mac_before,
+                taken,
+                mac_while_phone,
+                quiet,
+                given_back,
+                mac_after
+            ),
+            (
+                None,
+                false,
+                Some((6, 43, 28)),
+                true,
+                Some((None, Some(6), Some((6, 43, 28)))),
+                None,
+                false,
+            ),
+        );
+        release(id, 6);
+        release(id, DESKTOP_CONNECTION);
+    }
+
+    /// A phone that goes away holding the size must not leave the desktop
+    /// drawing a phone-shaped terminal.
+    #[test]
+    fn a_phone_that_goes_away_gives_the_size_back() {
+        let id = pty();
+        let me = phone(8);
+        phone_size(id, &me, 43, 28);
+        assert_eq!(claim_at(id, &me, HOLD, Instant::now()), Ok(()));
+        let held = sized_by(id).is_some();
+
+        release(id, 8);
+
+        assert_eq!(
+            (held, sized_by(id), desktop_resize_held(id, 1, 1)),
+            (true, None, false)
+        );
     }
 
     /// Nothing to announce with no link declared: one end holds everything it

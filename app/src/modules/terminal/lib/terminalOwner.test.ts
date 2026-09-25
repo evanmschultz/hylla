@@ -6,6 +6,7 @@ const invoke = vi.fn(async (_cmd: string, _args?: unknown) => null as unknown);
 type Handler = (event: { payload: unknown }) => void;
 let emit: Handler = () => {};
 let unlistened = 0;
+let phoneBuild = false;
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (cmd: string, args?: unknown) => invoke(cmd, args),
@@ -19,16 +20,24 @@ vi.mock("@tauri-apps/api/event", () => ({
     };
   },
 }));
+vi.mock("@/modules/settings/settingsSheet", () => ({
+  isPhoneBuild: () => phoneBuild,
+}));
 
 const PTY = 9;
 const HOLD = 400;
 
 /** `share.rs`'s `Ownership`, as `hylla:terminal-owner` carries it. */
-function word(connection: number | null, device = "iPhone") {
+function word(
+  owner: number | null,
+  device = "iPhone",
+  holder: number | null = owner,
+) {
   return {
     pty: PTY,
-    holder: connection === null ? null : { device, connection },
+    holder: holder === null ? null : { device, connection: holder },
     holdMs: HOLD,
+    owner: owner === null ? null : { device, connection: owner },
   };
 }
 
@@ -54,6 +63,7 @@ beforeEach(() => {
   invoke.mockReset();
   invoke.mockImplementation(async () => null);
   unlistened = 0;
+  phoneBuild = false;
 });
 
 afterEach(() => {
@@ -61,7 +71,7 @@ afterEach(() => {
 });
 
 describe("the ownership cursor", () => {
-  it("reads the holder on mount, so a view need not wait for a keystroke", async () => {
+  it("reads the owner on mount, so a view need not wait for a keystroke", async () => {
     invoke.mockImplementation(async (cmd: string) =>
       cmd === "terminal_owner" ? word(3) : null,
     );
@@ -72,7 +82,8 @@ describe("the ownership cursor", () => {
     stop();
   });
 
-  it("draws this device's own hold as its own, never as the other end's", async () => {
+  it("draws this device's own control as its own, never as the other end's", async () => {
+    phoneBuild = true;
     const { owner } = await watching();
     owner.rememberMyConnection(7);
     const seen: unknown[] = [];
@@ -84,50 +95,75 @@ describe("the ownership cursor", () => {
   });
 
   /**
-   * THE WORST OUTCOME THIS DESIGN CAN PRODUCE: a Mac left dim and prompting
-   * because a phone in another room holds its terminal. The desktop frees a
-   * held session when the link ends and SAYS so — and if that word never
-   * arrives, an un-renewed holder decays on its own declared hold. Only a
-   * holder still typing is renewed, so neither path needs the phone back.
+   * The side that lost control stays blurred until someone uses the terminal:
+   * the typing floor going quiet is not the owner giving it back.
    */
-  it("clears a holder nobody renewed, so a dropped link cannot strand the view", async () => {
+  it("keeps the other side's control after its typing goes quiet", async () => {
     vi.useFakeTimers();
     const { seen, stop } = await watching();
     emit({ payload: word(3) });
+    emit({ payload: word(3, "iPhone", null) });
+
+    await vi.advanceTimersByTimeAsync(HOLD * 50);
+
     expect(drawn(seen)).toEqual({ held: "them", device: "iPhone" });
+    stop();
+  });
 
-    await vi.advanceTimersByTimeAsync(HOLD - 1);
-    const still = drawn(seen);
-    await vi.advanceTimersByTimeAsync(1);
+  /** Until a phone takes it, a desktop terminal is the desktop's. */
+  it("shows a phone the desktop has control of a terminal nobody took", async () => {
+    phoneBuild = true;
+    const { owner } = await watching();
+    owner.rememberMyConnection(7);
+    const seen: unknown[] = [];
+    const stop = owner.watchTerminalOwner(PTY, (s) => seen.push(s));
+    emit({ payload: word(null) });
 
-    expect([still, drawn(seen)]).toEqual([
-      { held: "them", device: "iPhone" },
-      { held: "nobody" },
-    ]);
+    expect(drawn(seen)).toEqual({ held: "them", device: "Desktop" });
+    stop();
+  });
+
+  it("marks nothing on the desktop for a terminal nobody took", async () => {
+    const { seen, stop } = await watching();
+    emit({ payload: word(null) });
+
+    expect(drawn(seen)).toEqual({ held: "nobody" });
+    stop();
+  });
+
+  it("names the desktop as the desktop when it takes back from a phone", async () => {
+    phoneBuild = true;
+    const { owner } = await watching();
+    owner.rememberMyConnection(7);
+    const seen: unknown[] = [];
+    const stop = owner.watchTerminalOwner(PTY, (s) => seen.push(s));
+    emit({ payload: word(7) });
+    emit({ payload: word(0, "this Mac") });
+
+    expect(seen).toEqual([{ held: "me" }, { held: "them", device: "Desktop" }]);
     stop();
   });
 
   /**
-   * The other half of that asymmetry: this device's own hold can strand
-   * nobody, and a "yours" mark that blinks out between keystrokes — the hold is
-   * shorter than a pause for thought — would be noise rather than an answer.
+   * A phone learns its own connection from the attach reply, which can land
+   * after the first word; the view must redraw then, not wait for the next.
    */
-  it("never decays this device's own hold, so it cannot blink between keystrokes", async () => {
-    vi.useFakeTimers();
-    const { owner } = await watching();
-    owner.rememberMyConnection(0);
-    const seen: unknown[] = [];
-    const stop = owner.watchTerminalOwner(PTY, (s) => seen.push(s));
-    emit({ payload: word(0, "this Mac") });
+  it("redraws when a phone learns which connection is its own", async () => {
+    phoneBuild = true;
+    const { seen, stop, owner } = await watching();
+    emit({ payload: word(7) });
+    const before = drawn(seen);
 
-    await vi.advanceTimersByTimeAsync(HOLD * 50);
+    owner.rememberMyConnection(7);
 
-    expect(drawn(seen)).toEqual({ held: "me" });
+    expect([before, drawn(seen)]).toEqual([
+      { held: "them", device: "iPhone" },
+      { held: "me" },
+    ]);
     stop();
   });
 
-  it("clears it at once when the desktop says the link let it go", async () => {
-    vi.useFakeTimers();
+  it("clears at once when the desktop says the link let it go", async () => {
     const { seen, stop } = await watching();
     emit({ payload: word(3) });
 
@@ -141,21 +177,20 @@ describe("the ownership cursor", () => {
     const { seen, stop } = await watching();
     emit({ payload: { ...word(3), pty: PTY + 1 } });
     // The mount read is the positive control: the same instrument that never
-    // reports the neighbour's holder does report this terminal's own answer.
+    // reports the neighbour's owner does report this terminal's own answer.
     await vi.waitFor(() => expect(seen).toHaveLength(1));
 
     expect(seen).toEqual([{ held: "nobody" }]);
     stop();
   });
 
-  it("stops listening and stops decaying when the view goes", async () => {
-    vi.useFakeTimers();
-    const { seen, stop } = await watching();
+  it("stops listening when the view goes", async () => {
+    const { seen, stop, owner } = await watching();
     emit({ payload: word(3) });
     const had = seen.length;
 
     stop();
-    await vi.advanceTimersByTimeAsync(HOLD * 3);
+    owner.rememberMyConnection(3);
     await vi.waitFor(() => expect(unlistened).toBe(1));
 
     expect(seen).toHaveLength(had);

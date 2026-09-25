@@ -1540,9 +1540,7 @@ mod tests {
         // Each phone is told which connection it IS, and no two share one:
         // without it neither can tell its own hold from the other end's.
         let named_apart = match (a_connection, attach_connection(&mut b_attached)) {
-            (Some(a), Some(b)) => {
-                a != b && a != crate::modules::remote::share::DESKTOP_CONNECTION
-            }
+            (Some(a), Some(b)) => a != b && a != crate::modules::remote::share::DESKTOP_CONNECTION,
             _ => false,
         };
         let b_wrote = ask(&mut b, &mut seen_b, typed(2, PTY, b"x-from-b\n")).await;
@@ -1566,8 +1564,7 @@ mod tests {
                     wrote,
                     absorbed,
                     occurrences(&desktop, b"24;80R"),
-                    matches!(&resized, DesktopFrame::Error { message, .. }
-                        if message.contains("pty_resize") && message.contains("the desktop owns its size")),
+                    matches!(&resized, DesktopFrame::OkJson { id: 4, value } if value.is_null()),
                 ),
                 (
                     b_attached,
@@ -1785,6 +1782,120 @@ mod tests {
             "phone {phone_typed:?}\nwaits {phone_now_waits:?}\nmirrored {:?}\ndesktop {:?}",
             String::from_utf8_lossy(&mirrored),
             String::from_utf8_lossy(&screen),
+        );
+    }
+
+    /// One PTY, one size: the screen of whoever used the terminal last. The
+    /// phone says what fits it on attach and nothing moves until it takes
+    /// control; the Mac's own size waits while the phone has it and comes back
+    /// the moment the Mac types, or the moment the phone goes away. A
+    /// terminal's own answers to a query, from either app, move nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_terminal_takes_the_size_of_whoever_takes_control() {
+        use tauri::Manager as _;
+        const PTY: u32 = 9206;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (spawned, desktop) = desktop_cat(PTY);
+        let server = testing::serve(
+            &declared_holding(Some(ATTACH_COMMANDS), &BOUNDS, "1"),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let size = || crate::modules::pty::live_size(PTY);
+        let resize = |id: u32, cols: u16, rows: u16| {
+            with_args(
+                id,
+                "pty_resize",
+                serde_json::json!({"id": PTY, "cols": cols, "rows": rows}),
+            )
+        };
+        let sized =
+            |cols: u16, rows: u16| serde_json::json!({"size": {"cols": cols, "rows": rows}});
+
+        let mut ip = phone(&server).await;
+        let mut seen = Viewer::default();
+        ask(&mut ip, &mut seen, attach_to(1, PTY, "iphone")).await;
+        watch_until(&mut ip, &mut seen, |g| g.saw(&replay_end())).await;
+        let told = ask(&mut ip, &mut seen, resize(2, 43, 28)).await;
+        let attached_only = size();
+
+        ask(&mut ip, &mut seen, typed(3, PTY, b"phone\n")).await;
+        let phone_took = size();
+        watch_until(&mut ip, &mut seen, |g| g.saw(&sized(43, 28))).await;
+        ask(&mut ip, &mut seen, resize(4, 60, 20)).await;
+        let phone_turned = size();
+
+        let mac_resized = crate::modules::pty::pty_resize(
+            app.state::<crate::modules::pty::PtyState>(),
+            PTY,
+            120,
+            40,
+        );
+        let mac_waits = size();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let mac_answered =
+            crate::modules::pty::test_support::desktop_write(PTY, b"\x1b[5;1R\x1b[I");
+        let mac_answer_moved_nothing = size();
+        let mac = crate::modules::pty::test_support::desktop_write(PTY, b"mac\n");
+        let mac_took = size();
+        let mac_landed = shows(&desktop, b"mac\r\n", 2).await;
+
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        ask(&mut ip, &mut seen, typed(5, PTY, b"\x1b[24;80R")).await;
+        let phone_answer_moved_nothing = size();
+        ask(&mut ip, &mut seen, typed(6, PTY, b"again\n")).await;
+        let phone_again = size();
+        drop(ip);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while size() != Some((120, 40)) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let phone_gone = size();
+
+        assert_eq!(
+            (
+                (
+                    told.clone(),
+                    attached_only,
+                    phone_took,
+                    phone_turned,
+                    mac_resized,
+                    mac_waits,
+                ),
+                (
+                    mac_answered,
+                    mac_answer_moved_nothing,
+                    mac,
+                    mac_took,
+                    mac_landed
+                ),
+                (
+                    phone_answer_moved_nothing,
+                    phone_again,
+                    phone_gone,
+                    spawned.alive(),
+                ),
+            ),
+            (
+                (
+                    DesktopFrame::OkJson {
+                        id: 2,
+                        value: serde_json::Value::Null,
+                    },
+                    Some((80, 24)),
+                    Some((43, 28)),
+                    Some((60, 20)),
+                    Ok(()),
+                    Some((60, 20)),
+                ),
+                (Ok(()), Some((60, 20)), Ok(()), Some((120, 40)), true),
+                (Some((120, 40)), Some((60, 20)), Some((120, 40)), true),
+            ),
+            "told {told:?}\nstray {:?}",
+            seen.stray,
         );
     }
 

@@ -104,6 +104,9 @@ type Session = {
   remote: RemoteTarget | null;
   // Disposes the bound grid's snap-back to the desktop's size (remote only).
   gridLock: (() => void) | null;
+  // What this phone's screen holds (remote only): the size the desktop gives
+  // the terminal when this phone takes control. Never the grid's own size.
+  screen: { cols: number; rows: number } | null;
 };
 
 const sessions = new Map<number, Session>();
@@ -508,6 +511,7 @@ function ensureSession(
     spawnFailed: false,
     remote,
     gridLock: null,
+    screen: null,
   };
   sessions.set(leafId, session);
 
@@ -517,6 +521,41 @@ function ensureSession(
   })();
 
   return session;
+}
+
+/**
+ * This phone's screen, for a leaf mirroring a desktop terminal. Sent before it
+ * is needed: the desktop resizes to it the instant this phone takes control.
+ */
+export function reportRemoteScreen(
+  leafId: number,
+  cols: number,
+  rows: number,
+): void {
+  const s = sessions.get(leafId);
+  if (!s?.remote || s.disposed || !(cols > 0) || !(rows > 0)) return;
+  if (s.screen?.cols === cols && s.screen.rows === rows) return;
+  s.screen = { cols, rows };
+  sayScreen(leafId, s);
+}
+
+/**
+ * Each attach is a new connection to the desktop, which forgot the screen the
+ * last one said; a replay starts every attach, so the screen goes again there.
+ */
+function sayScreen(leafId: number, s: Session): void {
+  const { pty, screen } = s;
+  if (!pty || !screen) return;
+  pty.resize(screen.cols, screen.rows).catch((e: unknown) => {
+    // A screen the desktop refused leaves this phone's take-over at the
+    // desktop's size, so it is said in the grid rather than swallowed.
+    deliverPtyBytes(
+      leafId,
+      new TextEncoder().encode(
+        `\r\n\x1b[31m[hylla] this phone's size was refused: ${String(e).replace(/[\x00-\x1f\x7f]/g, " ")}\x1b[0m\r\n`,
+      ),
+    );
+  });
 }
 
 function deliverPtyBytes(leafId: number, bytes: Uint8Array): void {
@@ -646,7 +685,10 @@ async function openPtyForSession(
     return attachRemote(s.remote, {
       onData: (bytes) => deliverPtyBytes(leafId, bytes),
       onSize: (cols, rows) => applyRemoteSize(leafId, s, cols, rows),
-      onReplayBegin: () => resetForReplay(leafId, s),
+      onReplayBegin: () => {
+        resetForReplay(leafId, s);
+        sayScreen(leafId, s);
+      },
       onClose: (info, error) => endRemoteSession(leafId, s, info, error),
     });
   }
@@ -863,7 +905,10 @@ function attachSession(
           void pty.write(s.pendingInput);
           s.pendingInput = "";
         }
-        if (s.cols > 0 && s.rows > 0) pty.resize(s.cols, s.rows);
+        // A remote leaf's own grid is the desktop's size; what it says is its
+        // screen, and only once it has measured one.
+        if (s.remote) sayScreen(leafId, s);
+        else if (s.cols > 0 && s.rows > 0) pty.resize(s.cols, s.rows);
       })
       .catch((e) => {
         s.ptyOpening = false;
