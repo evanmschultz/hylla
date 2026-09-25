@@ -14405,3 +14405,25 @@ readings — a NAMED bounded pass, not a full sweep.
 
 Broken if: a veracity multiplier applied to a base that can be negative; a normalisation bound taken
 from the returned page; a fusion weight claimed as tuned with no golden set behind it.
+
+## DL-374 · EXPLORATION LEAVES THE RELEVANCE SCORE (dev-ruled 2026-09-25)
+
+Asked because normalising the two legs fixes the comparison BETWEEN them and does not fix an
+unbounded term being added to a bounded one. `N` is corpus-wide and grows forever, so any additive
+term built from it eventually outgrows whatever it is added to — which is why the defect appeared at
+N≈340 and why it would not have stopped there.
+
+1. **THE EXPLORATION BONUS IS NOT PART OF THE RELEVANCE SCORE.** It becomes its own stage over the
+   already-fused list — a reserved position or a tail re-rank — and never a term inside the sum.
+2. **AN EXPLORATION PICK IS REPORTED.** A caller can see that a result is present because the system
+   is exploring rather than because it scored. Silence here is a silent cap in the other direction:
+   a result present for a reason the caller cannot detect.
+3. The pipeline order is therefore: retrieve each leg at its own declared depth · normalise each
+   against its DECLARED bound · fuse once · apply veracity and trust to the fused score · exploration
+   stage · truncate to the caller's `k` LAST, reporting the truncation.
+4. **A GOLDEN QUERY SET IS OWED, and score fusion's weights may not be called tuned without one**
+   (DL-373 item 5). Until it exists, the weights are declared defaults and are described as such.
+
+Broken if: an exploration term inside the relevance sum; an explored result a caller cannot
+distinguish from a scored one; truncation applied before fusion; a tuned-weights claim with no
+golden set behind it.
