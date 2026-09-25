@@ -1004,6 +1004,20 @@ export function isLeafAltScreen(leafId: number): boolean {
   return slot ? isAltScreen(slot) : false;
 }
 
+/**
+ * Whether this leaf's grid decides its own size. False while another device
+ * owns the terminal: one PTY, one size, so a window that may not move the PTY
+ * may not move its own grid either — it would draw every line wrapped at a
+ * column the shell is not using. Turning it back on refits at once, because the
+ * container may have changed under the whole time it was off.
+ */
+export function setLeafOwnsSize(leafId: number, owns: boolean): void {
+  const slot = slots.find((s) => s.currentLeafId === leafId);
+  if (!slot || slot.ownsSize === owns) return;
+  slot.ownsSize = owns;
+  if (owns) refitSlot(slot);
+}
+
 export function parkLeafSlot(leafId: number): void {
   const slot = slots.find((s) => s.currentLeafId === leafId);
   if (!slot) return;

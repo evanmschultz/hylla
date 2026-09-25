@@ -8,11 +8,15 @@ import {
   panScrollLeft,
   pinScrollTop,
   pinsToCursor,
+  screenGrid,
 } from "@/mobile/gridFit";
+import { usePreferencesStore } from "@/modules/settings/preferences";
+import { terminalBaseFontSize } from "@/modules/settings/store";
 import type { Terminal } from "@xterm/xterm";
 import { type RefObject, useEffect, useRef } from "react";
 import { clampZoom, REFIT_MIN, trackPinch } from "./pinchGesture";
 import { getLiveSlotForLeaf } from "./rendererPool";
+import { reportRemoteScreen } from "./useTerminalSession";
 
 /**
  * Cell size per px of font, read from the renderer that measured this font.
@@ -34,10 +38,16 @@ function cellRatio(term: Terminal): CellRatio | null {
 }
 
 /**
- * Presentation for a grid the desktop owns: the font shrinks until the
- * desktop's columns fit, pans below a legible size, and the view is pinned to
- * the cursor row so a growing prompt stays on screen. The grid itself is never
- * touched: resizing it is what destroys the desktop's own repaints.
+ * Presentation for a grid sized by whichever device has control: the font
+ * shrinks until its columns fit, pans below a legible size, and the view is
+ * pinned to the cursor row so a growing prompt stays on screen. The grid is
+ * never resized here: only the desktop's size word does that, after the PTY
+ * itself has moved, so a repaint always lands on the grid it was drawn for.
+ *
+ * It also tells the desktop what this screen holds, from here rather than
+ * through a caller's callback: a screen measured and never reported would leave
+ * this phone taking control at the other device's size, and a seam a caller can
+ * forget to wire is one no test of this hook can hold.
  *
  * The pinch is a look, not a setting: it lasts while the fingers are down and
  * lets go of the fit on release.
@@ -80,6 +90,14 @@ export function useMirrorFit(
       if (height > 0 && document.documentElement.dataset.keyboard !== "open") {
         restHeightRef.current = height;
       }
+      // Said on every layout, owner or not, so the desktop already knows this
+      // screen the moment this phone takes the terminal.
+      const screen = screenGrid(
+        { width, height: restHeightRef.current || height },
+        ratio,
+        terminalBaseFontSize(usePreferencesStore.getState()),
+      );
+      if (screen) reportRemoteScreen(leafId, screen.cols, screen.rows);
       const base = gridFontSize(
         "read",
         { width, height: restHeightRef.current || height },

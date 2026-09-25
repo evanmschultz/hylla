@@ -30,7 +30,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::auth::{OriginAllowList, AUTH_TIMEOUT, CLOSE_REJECTED, REJECTED_REASON};
-use super::link::SealedSocket;
+use super::link::{self, SealedSocket};
 use super::link_store::{LinkStore, LinkStoreError, Offer};
 use super::pairing::{AutoRevoked, DeviceFault, FaultKind, PairedDevice, Pairing, PairingError};
 use super::share::{positive, SessionLimits};
@@ -979,6 +979,10 @@ async fn admission<S, F>(
         }));
         // A peer that already hung up has nothing left to be told.
         let _ = socket.send(close).await;
+        // A refusal the peer never reads is the same as none: this socket is
+        // let go only once the peer has stopped talking, so nothing it sent
+        // can still be unread when it does.
+        link::settle(&mut socket).await;
         return;
     };
     let revocation = Revocation {
@@ -1380,6 +1384,38 @@ mod tests {
 
     fn rejected() -> Result<(), testing::Ended> {
         Err((CLOSE_REJECTED, REJECTED_REASON.to_owned()))
+    }
+
+    /// A phone still talking when it is refused must still be TOLD it was
+    /// refused. The desktop reads one hello and no more, so anything after it is
+    /// never read; a socket let go in that state IS reset rather than closed, and
+    /// the RST takes the refusal with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refusal_reaches_a_phone_that_is_still_talking() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let addr = server.addr();
+
+        let mut answers = Vec::new();
+        for _ in 0..8 {
+            answers.push(
+                testing::answer_to_still_talking(
+                    addr,
+                    WS_PATH,
+                    WsMessage::Binary(vec![0x02, 0x09, 0, 0, 0].into()),
+                    64,
+                )
+                .await,
+            );
+        }
+
+        assert_eq!(
+            answers,
+            vec![rejected(); 8],
+            "a refusal the phone never reads is the same as none"
+        );
     }
 
     /// Labels of the phones still paired, and of those the desktop unpaired
