@@ -70,8 +70,8 @@ pub trait FeApi: Send + Sync {
     /// Absent `mode`: `hylla_search::search_weighted` (imports facet +
     /// qualified-identifier ranking, then the weighted-graph blend), the leg
     /// the MCP search tool's keyword mode also serves. Present `mode`:
-    /// `hylla_search::vector_search` over the host's declared embedding route,
-    /// ranking outside the blend, with the same fail-loud contract
+    /// `hylla_search::vector_search_weighted` over the host's declared
+    /// embedding route, ranked through the same blend, with the same fail-loud contract
     /// `hylla_search` already promises — a vector request NEVER falls back to
     /// keyword.
     async fn search(&self, q: SearchRequest) -> Result<Page<SearchHit>, FeError>;
@@ -719,12 +719,16 @@ impl LiveFeApi {
             .into_iter()
             .next()
             .ok_or(FeError::EmptyQueryEmbedding)?;
-        let hits = hylla_search::vector_search(
+        // The index is HEAD-only, so recency decays from HEAD.
+        let now = Snapshot::new(self.storage.graph_head(q.scope.clone()).await?.max_snapshot);
+        let hits = hylla_search::vector_search_weighted(
             self.storage.as_ref(),
             &embedding,
             k,
             q.scope.as_ref(),
             self.vector_search,
+            &self.weights,
+            now,
         )
         .await?;
         Ok(Page::complete(hits))
@@ -3953,6 +3957,80 @@ mod tests {
             keyword.items.is_empty(),
             "control: the keyword leg must find nothing for this term"
         );
+    }
+
+    /// The vector leg ranks through the same blend as the keyword leg: over
+    /// real libsql, a refuted node at the SAME distance as a clean one is
+    /// served below it, though the index's own tie-break serves it first.
+    #[tokio::test]
+    async fn vector_mode_ranks_a_refuted_hit_below_an_equal_distance_clean_hit() {
+        use hylla_test_support::fixtures::{make_changeset, make_node};
+
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone());
+        let artifact = ArtifactRef::new("github.com/hylla-io/fe-vector-blend", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut refuted = make_node(&artifact, "a_refuted", 1);
+        refuted.core.content = Some("refuted body".into());
+        refuted.core.veracity = Some(0.0);
+        let mut clean = make_node(&artifact, "b_clean", 1);
+        clean.core.content = Some("clean body".into());
+        // The fixture embedder answers every query with this vector, so both
+        // nodes sit at the same distance from it.
+        let writes = [&refuted, &clean]
+            .iter()
+            .map(|n| hylla_storage::EmbeddingWrite {
+                node_id: n.core.id.clone(),
+                facet: hylla_storage::EmbeddingFacet::Content,
+                expected_version_start: n.version.version_start,
+                expected_content_fingerprint: n.core.content_fingerprint(),
+                outcome: hylla_storage::EmbeddingOutcome::Embedded(
+                    hylla_ingest::testing::expected_vector(),
+                ),
+            })
+            .collect();
+        storage
+            .apply(make_changeset(
+                scope.clone(),
+                vec![refuted.clone(), clean.clone()],
+            ))
+            .await
+            .expect("seed nodes");
+        hylla_search::vector::apply_embedding_outcomes(storage.as_ref(), &scope, writes)
+            .await
+            .expect("seed embeddings");
+
+        let raw = hylla_search::vector_search(
+            storage.as_ref(),
+            &hylla_ingest::testing::expected_vector(),
+            std::num::NonZeroU32::new(8).expect("non-zero"),
+            Some(&scope),
+            VectorSearchMode::Exact,
+        )
+        .await
+        .expect("raw top-k");
+        assert_eq!(
+            raw.iter().map(|h| h.id.clone()).collect::<Vec<_>>(),
+            vec![refuted.core.id.clone(), clean.core.id.clone()],
+            "control: unblended, the index serves the refuted node first"
+        );
+        assert_eq!(raw[0].score, raw[1].score, "control: equal distance");
+
+        let page = api
+            .search(SearchRequest {
+                query: "anything".to_string(),
+                scope: Some(scope),
+                mode: Some(VectorMode { k: 8 }),
+                ..Default::default()
+            })
+            .await
+            .expect("vector search");
+        assert_eq!(
+            page.items.iter().map(|h| h.id.clone()).collect::<Vec<_>>(),
+            vec![clean.core.id, refuted.core.id],
+            "the refuted node is demoted by rank and still served"
+        );
+        assert!(page.items[1].score < page.items[0].score);
     }
 
     /// Vector mode with NO declared embedding route refuses LOUDLY. The keyword

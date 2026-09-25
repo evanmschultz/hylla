@@ -40,7 +40,7 @@ pub use activation::decayed;
 pub use imports::imports_find;
 pub use keyword::{search, search_weighted};
 pub use rank::{BlendWeights, Budgeted, apply_token_budget, blend, rerank, tokenize_qualified};
-pub use vector::vector_search;
+pub use vector::{vector_search, vector_search_weighted};
 
 use hylla_storage::StorageError;
 use thiserror::Error;

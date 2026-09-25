@@ -6,7 +6,7 @@
 //! translates the wire-shaped [`SearchParams`] into a retrieval call and drops
 //! any hit the caller's [`crate::ScopeBinding`] does not permit before
 //! returning. Absent `mode` selects snapshot-pinned weighted keyword
-//! retrieval; a present one selects [`hylla_search::vector_search`], whose
+//! retrieval; a present one selects [`hylla_search::vector_search_weighted`], whose
 //! index is HEAD-only and unpaged — hence the guard that refuses rather than
 //! silently widens.
 //!
@@ -432,7 +432,7 @@ impl HyllaServer {
     /// search-first). Absent `mode`: the imports facet when `imports` is set,
     /// else qualified-identifier-aware keyword search — see
     /// [`hylla_search::search`] for the full ranking contract this wraps.
-    /// Present `mode`: [`hylla_search::vector_search`], whose refusals are
+    /// Present `mode`: [`hylla_search::vector_search_weighted`], whose refusals are
     /// spelled out in the wire description because an agent predicts this
     /// tool's behaviour from that string alone.
     #[tool(
@@ -492,6 +492,19 @@ impl HyllaServer {
             other => unreachable!("resolve_bounded_read always yields At(_): {other:?}"),
         };
         let artifact_scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
+        // Weighted rank (INV-117): both legs fold the durable veracity and the
+        // non-versioned activation axes into the ranking with the server's
+        // resolved weights.
+        let weights = {
+            let w = self.weights();
+            hylla_search::BlendWeights {
+                veracity_weight: w.veracity_weight.value,
+                activation_weight: w.activation_weight.value,
+                ucb_c: w.ucb_c.value,
+                decay_half_life_snapshots: w.decay_half_life_snapshots.value,
+                decay_floor: w.decay_floor.value,
+            }
+        };
         let (hits, truncated, next_cursor, approximate) = match params.mode {
             Some(mode) => {
                 // SEMANTIC, not syntactic: re-resolve the SAME artifact+branch at
@@ -517,12 +530,14 @@ impl HyllaServer {
                     .next()
                     .ok_or(ToolError::EmptyQueryEmbedding)?;
                 let vector_mode = self.vector_search();
-                let hits = hylla_search::vector_search(
+                let hits = hylla_search::vector_search_weighted(
                     self.storage(),
                     &embedding,
                     k,
                     Some(&artifact_scope),
                     vector_mode,
+                    &weights,
+                    now,
                 )
                 .await?;
                 // The declared mode decides the statement, not the hits: an
@@ -539,18 +554,6 @@ impl HyllaServer {
                     scope: Some(artifact_scope),
                     snapshot: Some(bounded.at),
                     after: params.cursor.map(hylla_model::Cursor::new),
-                };
-                // Weighted rank (INV-117): fold the durable veracity + non-versioned
-                // activation axes into the ranking with the server's resolved weights.
-                let weights = {
-                    let w = self.weights();
-                    hylla_search::BlendWeights {
-                        veracity_weight: w.veracity_weight.value,
-                        activation_weight: w.activation_weight.value,
-                        ucb_c: w.ucb_c.value,
-                        decay_half_life_snapshots: w.decay_half_life_snapshots.value,
-                        decay_floor: w.decay_floor.value,
-                    }
                 };
                 let page =
                     hylla_search::search_weighted(self.storage(), query, &weights, now).await?;
@@ -1971,6 +1974,85 @@ mod tests {
             "the clean hit must outrank the retracted (veracity 0) one"
         );
         assert_eq!(out.items[1].id, retracted.core.id.to_string());
+    }
+
+    /// Vector mode ranks through the same blend as keyword: over real libsql, a
+    /// refuted node at the SAME distance as a clean one is served below it,
+    /// though the index's own tie-break serves it first.
+    #[tokio::test]
+    async fn hylla_search_vector_mode_ranks_a_refuted_hit_below_an_equal_distance_clean_hit() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("configure the declared test vector width");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .ensure_search_schema()
+            .await
+            .expect("ensure_search_schema");
+        let mut refuted = node_veracity(&artifact, "a_refuted.rs", "refutedvec", Some(0.0));
+        let mut clean = node_veracity(&artifact, "b_clean.rs", "cleanvec", None);
+        refuted.core.content = Some("refuted body".into());
+        clean.core.content = Some("clean body".into());
+        let writes: Vec<hylla_storage::EmbeddingWrite> = [&refuted, &clean]
+            .iter()
+            .map(|n| hylla_storage::EmbeddingWrite {
+                node_id: n.core.id.clone(),
+                facet: hylla_storage::EmbeddingFacet::Content,
+                expected_version_start: n.version.version_start,
+                expected_content_fingerprint: n.core.content_fingerprint(),
+                // The server's test embedder answers every query with this
+                // vector, so both nodes sit at the same distance from it.
+                outcome: hylla_storage::EmbeddingOutcome::Embedded(
+                    crate::testing::expected_vector(),
+                ),
+            })
+            .collect();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![refuted.clone(), clean.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+        hylla_search::vector::apply_embedding_outcomes(&storage, &scope, writes)
+            .await
+            .expect("seed embeddings");
+
+        let raw = hylla_search::vector_search(
+            &storage,
+            &crate::testing::expected_vector(),
+            std::num::NonZeroU32::new(8).expect("non-zero"),
+            Some(&scope),
+            hylla_model::VectorSearchMode::Exact,
+        )
+        .await
+        .expect("raw top-k");
+        assert_eq!(
+            raw.iter().map(|h| h.id.clone()).collect::<Vec<_>>(),
+            vec![refuted.core.id.clone(), clean.core.id.clone()],
+            "control: unblended, the index serves the refuted node first"
+        );
+        assert_eq!(raw[0].score, raw[1].score, "control: equal distance");
+
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        let out = server
+            .run_search(SearchParams {
+                mode: Some(VectorMode { k: 8 }),
+                ..params_at("anything", &artifact, "@LATEST")
+            })
+            .await
+            .expect("vector search");
+        assert_eq!(
+            out.items.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
+            vec![clean.core.id.as_str(), refuted.core.id.as_str()],
+            "the refuted node is demoted by rank and still served"
+        );
+        assert!(out.items[1].score < out.items[0].score);
     }
 
     /// OQ8 reinforce-on-served: omitting `reinforce` on the wire preserves the

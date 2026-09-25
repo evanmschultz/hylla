@@ -6,14 +6,17 @@
 //! backs one). [`vector_search`] turns the probe-then-maybe-call dance into
 //! one call that fails loudly ([`SearchError::VectorUnavailable`]) instead
 //! of a caller forgetting to check the probe and getting a confusing
-//! `None`-shaped no-op.
+//! `None`-shaped no-op. [`vector_search_weighted`] is the serving path: every
+//! ranking path shares one blend, so a surface never ranks vector hits raw.
 
+use std::collections::HashMap;
 use std::num::NonZeroU32;
 
-use hylla_model::{Scope, SearchHit, VectorSearchMode};
-use hylla_storage::{EmbeddingApplyReport, EmbeddingWrite, Storage};
+use hylla_model::{NodeId, Scope, SearchHit, Snapshot, VectorSearchMode};
+use hylla_storage::{Activation, EmbeddingApplyReport, EmbeddingWrite, Storage};
 
 use crate::SearchError;
+use crate::rank::{self, BlendWeights};
 
 /// Returns the `k` nearest hits to `embedding` via `storage`'s vector
 /// capability under the declared `mode`, optionally restricted to `scope`.
@@ -36,6 +39,57 @@ pub async fn vector_search(
     let index = storage.vector().ok_or(SearchError::VectorUnavailable)?;
     let hits = index.top_k_in(embedding, k, scope, mode).await?;
     Ok(hits)
+}
+
+/// [`vector_search`] ranked through the same weighted blend as keyword
+/// retrieval, so a refuted node stays on the page but is demoted by rank.
+///
+/// Blends only the `k` nearest candidates: the blend reorders what the index
+/// returned and never widens the candidate set. Reads activations, never
+/// records them — reinforcement stays with the caller that knows what was
+/// served. `now` is the recency origin the activation decay measures from.
+///
+/// # Errors
+/// As [`vector_search`], plus [`SearchError::Storage`] when the adapter cannot
+/// read activations.
+pub async fn vector_search_weighted(
+    storage: &dyn Storage,
+    embedding: &[f32],
+    k: NonZeroU32,
+    scope: Option<&Scope>,
+    mode: VectorSearchMode,
+    weights: &BlendWeights,
+    now: Snapshot,
+) -> Result<Vec<SearchHit>, SearchError> {
+    let hits = vector_search(storage, embedding, k, scope, mode).await?;
+    if hits.is_empty() {
+        return Ok(hits);
+    }
+    let ids: Vec<NodeId> = hits.iter().map(|hit| hit.id.clone()).collect();
+    let activations = storage.activations(&ids).await?;
+    Ok(blend_vector_hits(hits, &activations, weights, now))
+}
+
+/// Shifts the candidate scores to a non-negative base, then blends.
+///
+/// The blend's veracity gate multiplies, so it demotes only a non-negative
+/// base. A vector score may be negative (cosine similarity of opposed
+/// vectors); gating one to zero would LIFT a refuted node above every clean
+/// negative-scored neighbour. Shifting by the most negative score keeps the
+/// index's order and leaves an all-non-negative page untouched.
+fn blend_vector_hits(
+    mut hits: Vec<SearchHit>,
+    activations: &HashMap<NodeId, Activation>,
+    weights: &BlendWeights,
+    now: Snapshot,
+) -> Vec<SearchHit> {
+    let floor = hits.iter().map(|hit| hit.score).fold(0.0f32, f32::min);
+    if floor < 0.0 {
+        for hit in &mut hits {
+            hit.score -= floor;
+        }
+    }
+    rank::blend(hits, activations, weights, now)
 }
 
 /// Persists one exact embedding-completion batch through `storage`'s vector
@@ -118,6 +172,183 @@ mod tests {
             .await
             .expect_err("unconfigured store must be vector-unavailable");
         assert!(matches!(err, SearchError::VectorUnavailable));
+    }
+
+    /// The shipped weight defaults, so the blend runs at the values a host
+    /// resolves when it declares nothing.
+    const W: BlendWeights = BlendWeights {
+        veracity_weight: 1.0,
+        activation_weight: 0.5,
+        ucb_c: std::f64::consts::SQRT_2,
+        decay_half_life_snapshots: 30.0,
+        decay_floor: 0.1,
+    };
+
+    /// Seeds one node through `apply` and files `vector` as its content
+    /// embedding, so the index holds exactly what the test declares.
+    async fn seed(
+        storage: &dyn Storage,
+        artifact: &hylla_model::ArtifactRef,
+        segment: &str,
+        veracity: Option<f32>,
+        vector: Vec<f32>,
+    ) -> NodeId {
+        use hylla_storage::{EmbeddingFacet, EmbeddingOutcome};
+        use hylla_test_support::fixtures::{make_changeset, make_node};
+
+        let scope = Scope::Artifact(artifact.clone());
+        let mut node = make_node(artifact, segment, 1);
+        node.core.content = Some(format!("content of {segment}"));
+        node.core.veracity = veracity;
+        let id = node.core.id.clone();
+        let fingerprint = node.core.content_fingerprint();
+        let version_start = node.version.version_start;
+        storage
+            .apply(make_changeset(scope.clone(), vec![node]))
+            .await
+            .expect("seed node");
+        apply_embedding_outcomes(
+            storage,
+            &scope,
+            vec![EmbeddingWrite {
+                node_id: id.clone(),
+                facet: EmbeddingFacet::Content,
+                expected_version_start: version_start,
+                expected_content_fingerprint: fingerprint,
+                outcome: EmbeddingOutcome::Embedded(vector),
+            }],
+        )
+        .await
+        .expect("seed embedding");
+        id
+    }
+
+    async fn vector_store() -> LibsqlStorage {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).unwrap())
+            .expect("configure_embedding_dim");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+    }
+
+    /// Equal distance, so veracity is the only difference. The index's own
+    /// tie-break puts the refuted node first; the blend must demote it, and
+    /// must keep it on the page.
+    #[tokio::test]
+    async fn weighted_vector_search_demotes_a_refuted_node_below_an_equal_distance_clean_one() {
+        let storage = vector_store().await;
+        let dyn_storage: &dyn Storage = &storage;
+        let artifact =
+            hylla_model::ArtifactRef::new("github.com/hylla-io/vector-blend", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut same = vec![0.0f32; TEST_DIM];
+        same[0] = 1.0;
+        let refuted = seed(dyn_storage, &artifact, "a_refuted", Some(0.0), same.clone()).await;
+        let clean = seed(dyn_storage, &artifact, "b_clean", None, same.clone()).await;
+        let k = NonZeroU32::new(8).unwrap();
+
+        let raw = vector_search(dyn_storage, &same, k, Some(&scope), VectorSearchMode::Exact)
+            .await
+            .expect("raw");
+        assert_eq!(
+            raw.iter().map(|h| h.id.clone()).collect::<Vec<_>>(),
+            vec![refuted.clone(), clean.clone()],
+            "control: unblended, the tie-break serves the refuted node first"
+        );
+        assert_eq!(raw[0].score, raw[1].score, "control: equal distance");
+
+        let ranked = vector_search_weighted(
+            dyn_storage,
+            &same,
+            k,
+            Some(&scope),
+            VectorSearchMode::Exact,
+            &W,
+            Snapshot::committed(1).unwrap(),
+        )
+        .await
+        .expect("weighted");
+        assert_eq!(
+            ranked.iter().map(|h| h.id.clone()).collect::<Vec<_>>(),
+            vec![clean, refuted],
+            "the refuted node is demoted by rank and stays served"
+        );
+        assert!(ranked[1].score < ranked[0].score);
+    }
+
+    #[tokio::test]
+    async fn weighted_vector_search_records_no_activation() {
+        let storage = vector_store().await;
+        let dyn_storage: &dyn Storage = &storage;
+        let artifact =
+            hylla_model::ArtifactRef::new("github.com/hylla-io/vector-blend-ro", "main").unwrap();
+        let mut v = vec![0.0f32; TEST_DIM];
+        v[1] = 1.0;
+        let id = seed(dyn_storage, &artifact, "only", None, v.clone()).await;
+        let hits = vector_search_weighted(
+            dyn_storage,
+            &v,
+            NonZeroU32::new(4).unwrap(),
+            None,
+            VectorSearchMode::Exact,
+            &W,
+            Snapshot::committed(1).unwrap(),
+        )
+        .await
+        .expect("weighted");
+        assert_eq!(hits.len(), 1);
+        let acts = dyn_storage
+            .activations(std::slice::from_ref(&id))
+            .await
+            .expect("activations");
+        assert!(acts.is_empty(), "ranking must never reinforce: {acts:?}");
+    }
+
+    fn scored(name: &str, score: f32, veracity: Option<f32>) -> SearchHit {
+        let artifact = hylla_model::ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        SearchHit {
+            id: hylla_model::NodeIdBuilder::new(&artifact)
+                .segment(name)
+                .build(),
+            kind: "code.Function".into(),
+            name: name.into(),
+            language: None,
+            score,
+            veracity,
+            matched_facet: None,
+            approximate: Some(false),
+        }
+    }
+
+    /// Opposed vectors score below zero. Gating a negative score to zero would
+    /// lift the refuted node over a nearer clean one.
+    #[test]
+    fn a_negative_similarity_never_lets_the_gate_promote_a_refuted_node() {
+        let clean = scored("clean", -0.3, None);
+        let refuted = scored("refuted", -0.8, Some(0.0));
+        let ranked = blend_vector_hits(
+            vec![clean, refuted],
+            &HashMap::new(),
+            &W,
+            Snapshot::committed(1).unwrap(),
+        );
+        assert_eq!(ranked[0].name.as_str(), "clean");
+        assert_eq!(ranked[1].name.as_str(), "refuted");
+    }
+
+    #[test]
+    fn a_non_negative_page_is_blended_unshifted() {
+        let ranked = blend_vector_hits(
+            vec![scored("x", 0.4, None)],
+            &HashMap::new(),
+            &BlendWeights {
+                activation_weight: 0.0,
+                ..W
+            },
+            Snapshot::committed(1).unwrap(),
+        );
+        assert_eq!(ranked[0].score, 0.4);
     }
 
     /// `apply_embedding_outcomes` writes through the real adapter capability and the
