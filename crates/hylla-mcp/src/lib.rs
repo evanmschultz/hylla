@@ -1033,10 +1033,13 @@ fn result_digest(bytes: &[u8]) -> Result<String, rmcp::ErrorData> {
 // providing these here (instead of an empty `impl ... {}`) is enough to
 // wire the gate in without fighting the macro.
 //
-// `name` is explicit because the macro's fallback reads rmcp's own build env,
-// so clients would otherwise see the server as `rmcp`. The version it pairs
-// with is this crate's.
-#[rmcp::tool_handler(router = Self::combined_tool_router())]
+// `name` is explicit because the macro's no-name fallback is
+// `Implementation::from_build_env()`, whose `env!` expands inside rmcp's own
+// source — so clients would see this server as `rmcp`/rmcp's version.
+// `version` stays UNSET deliberately: omitting it makes the macro emit
+// `env!("CARGO_PKG_VERSION")` into THIS crate, tracking the workspace version,
+// where a literal would freeze at whatever was typed.
+#[rmcp::tool_handler(router = Self::combined_tool_router(), name = "hylla")]
 impl rmcp::ServerHandler for HyllaServer {
     /// Rejects a direct `tools/call` for a wire name [`ScopeBinding`] denies
     /// BEFORE it ever reaches a `#[tool]` method body — the per-call half of
