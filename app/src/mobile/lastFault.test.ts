@@ -12,6 +12,8 @@ import {
 const NATIVE_KINDS = [
   "refused",
   "unreachable",
+  "phone-fault",
+  "unknown",
   "identity",
   "bad-link",
   "crypto",
@@ -22,6 +24,14 @@ const NATIVE_KINDS = [
   "raw-body-required",
   "locked",
 ] as const;
+
+/**
+ * `unreachable` is the desktop, and `nativeLink.phoneFault` drops it before this
+ * side sees it. `unknown` arrives here and stays unplaced: the native side could
+ * not say whose fault it was, so a headline naming an act on THIS phone would be
+ * as invented as blaming the network. Every other kind owes one.
+ */
+const NO_PHONE_HEADLINE = ["unreachable", "unknown"] as const;
 
 describe("why this phone's last connection failed", () => {
   it("tells a desktop that answered no from one that was never reached", () => {
@@ -57,14 +67,24 @@ describe("why this phone's last connection failed", () => {
   // can be wrong for all of it is a network this phone never touched.
   it("never reports a failure this phone raised itself as a lost network", () => {
     for (const kind of NATIVE_KINDS) {
-      if (kind === "unreachable") continue;
-      expect(faultOfPhone(kind)).not.toBe("networkLost");
-      expect(faultTitle(faultOfPhone(kind))).not.toBe(null);
+      expect(faultOfPhone(kind), kind).not.toBe("networkLost");
+      if ((NO_PHONE_HEADLINE as readonly string[]).includes(kind)) continue;
+      expect(faultTitle(faultOfPhone(kind)), kind).not.toBe(null);
     }
     expect(faultOfPhone("locked")).toBe("phoneLocked");
     expect(faultOfPhone("not-paired")).toBe("notPaired");
     // A kind minted after this file was written still lands on the phone.
     expect(faultOfPhone("a-kind-nobody-here-has-seen")).toBe("phoneFault");
+  });
+
+  // A cause the native side could not place must stay unplaced on this side: a
+  // phone-side headline would name an act on this phone that fixes nothing.
+  it("leaves a cause nobody could place unplaced", () => {
+    expect(faultOfPhone("unknown")).toBe("unknown");
+    expect(faultTitle("unknown")).toBe(null);
+    expect(faultText("unknown")).toBe(
+      "Why: this phone could not tell what went wrong.",
+    );
   });
 
   // A headline about the desktop belongs to the desktop's own faults.

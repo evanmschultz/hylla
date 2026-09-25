@@ -15,7 +15,8 @@ export type FaultKind =
   | "networkLost"
   | "phoneLocked"
   | "notPaired"
-  | "phoneFault";
+  | "phoneFault"
+  | "unknown";
 
 export function faultOf(close: CloseInfo | undefined): FaultKind {
   switch (close?.kind) {
@@ -33,6 +34,8 @@ export function faultOf(close: CloseInfo | undefined): FaultKind {
  * this side does not name falls to the general phone fault and never to the
  * network, because a phone that never opened a socket cannot have lost one — and
  * the native message travels with it, so the unnamed case still says something true.
+ * `unknown` is the native side saying it could not place the cause either; blaming
+ * this phone for it would be as invented as blaming the network.
  */
 export function faultOfPhone(kind: string): FaultKind {
   switch (kind) {
@@ -40,6 +43,8 @@ export function faultOfPhone(kind: string): FaultKind {
       return "phoneLocked";
     case "not-paired":
       return "notPaired";
+    case "unknown":
+      return "unknown";
     default:
       return "phoneFault";
   }
@@ -53,6 +58,7 @@ const SAID: Record<FaultKind, string> = {
   phoneLocked: "Why: this phone is locked.",
   notPaired: "Why: this phone is not paired with a desktop.",
   phoneFault: "Why: this phone could not start the link.",
+  unknown: "Why: this phone could not tell what went wrong.",
 };
 
 export function faultText(fault: FaultKind | null): string | null {

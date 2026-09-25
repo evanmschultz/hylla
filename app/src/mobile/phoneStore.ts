@@ -1,7 +1,9 @@
 import { LazyStore } from "@tauri-apps/plugin-store";
 import {
+  ALIVE_KEY,
+  type LinkDeclaration,
   RETRY_KEYS,
-  type RetryDeclaration,
+  readAliveCheck,
   readRetryPolicy,
 } from "./reconnect";
 
@@ -19,17 +21,16 @@ export function phoneStore(): LazyStore {
 }
 
 /** A store that cannot be read declares nothing, and says why. */
-export async function loadRetryDeclaration(): Promise<RetryDeclaration> {
+export async function loadLinkDeclaration(): Promise<LinkDeclaration> {
   try {
     const s = phoneStore();
-    const keys = Object.values(RETRY_KEYS);
+    const keys = [...Object.values(RETRY_KEYS), ALIVE_KEY];
     const values = await Promise.all(keys.map((k) => s.get<unknown>(k)));
     const read = new Map<string, unknown>(keys.map((k, i) => [k, values[i]]));
-    return readRetryPolicy((k) => read.get(k));
+    const get = (k: string) => read.get(k);
+    return { retry: readRetryPolicy(get), alive: readAliveCheck(get) };
   } catch (e) {
-    return {
-      ok: false,
-      problem: `the phone's settings could not be read: ${e instanceof Error ? e.message : String(e)}`,
-    };
+    const problem = `the phone's settings could not be read: ${e instanceof Error ? e.message : String(e)}`;
+    return { retry: { ok: false, problem }, alive: { ok: false, problem } };
   }
 }

@@ -10,6 +10,7 @@ use std::time::Duration;
 use hylla_remote_link::client::{ClientError, PinnedDesktop, SealedClient};
 use hylla_remote_link::handshake::{fingerprint, LinkError, StaticKeypair, KEY_LEN};
 use hylla_remote_link::link::{LinkFormatError, PairingLink};
+use hylla_remote_link::pacing::PacingError;
 use hylla_remote_link::record::Inbound;
 use tauri::async_runtime::{self, Mutex, Receiver, Sender};
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, IpcResponse, Request};
@@ -89,13 +90,39 @@ impl std::fmt::Display for LinkCommandError {
 
 impl std::error::Error for LinkCommandError {}
 
+/// Which posture the webview takes, by the cause this side can actually name. `refused` is the
+/// desktop ANSWERING no and `unreachable` is a desktop never reached — the one kind the webview
+/// keeps dialling — so an arm in the wrong posture either spends the declared retry budget on a
+/// desktop that can never admit this phone, or gives up on one a redial would have reached.
+/// Matched arm by arm with no wildcard: a new client failure must be placed by hand rather than
+/// inherit a cause nobody checked.
+fn client_kind(e: &ClientError) -> &'static str {
+    match e {
+        ClientError::Rejected { .. } => "refused",
+        ClientError::WebSocket(_)
+        | ClientError::HandshakeTimeout(_)
+        | ClientError::Disconnected => "unreachable",
+        // This phone and nothing else: an endpoint it asked for wrongly, or its own OS refusing
+        // entropy for the chaff tail. Neither is the desktop or the network, and no redial
+        // changes either.
+        ClientError::BadPath(_) | ClientError::Pacing(PacingError::NoRandomness) => "phone-fault",
+        // Something answered and would not open. Which side is at fault is not decidable here,
+        // and the message travels with the kind, so the honest answer is that it is unknown. A
+        // sealed record that failed under the pacer is the same failure as one that failed
+        // without it, so the pacer it happened to ride may not change the answer.
+        ClientError::Handshake(_)
+        | ClientError::Record(_)
+        | ClientError::Pacing(PacingError::Record(_))
+        | ClientError::UnexpectedText
+        | ClientError::UnsealedClose { .. } => "unknown",
+    }
+}
+
 impl LinkCommandError {
-    /// What the webview may act on. `refused` is the desktop ANSWERING no, which a retry cannot
-    /// change; every other client failure is the desktop not being reached at all.
+    /// What the webview may act on; see [`client_kind`] for the postures.
     fn kind(&self) -> &'static str {
         match self {
-            Self::Client(ClientError::Rejected { .. }) => "refused",
-            Self::Client(_) => "unreachable",
+            Self::Client(e) => client_kind(e),
             Self::Identity(_) => "identity",
             Self::BadLink(_) => "bad-link",
             Self::Crypto(_) => "crypto",
@@ -435,7 +462,7 @@ mod tests {
 
     use hylla_remote_link::handshake::{fingerprint, Mode, PSK_LEN};
     use hylla_remote_link::pacing::KeystrokePolicy;
-    use hylla_remote_link::record::{Inbound, LinkBounds, RecordBuckets};
+    use hylla_remote_link::record::{Inbound, LinkBounds, RecordBuckets, RecordError};
     use hylla_remote_link::test_responder::InProcessDesktop;
     use serde_json::{json, Value};
     use tauri::async_runtime::block_on;
@@ -651,6 +678,111 @@ mod tests {
         assert!(
             unreachable.get("code").is_none(),
             "an unreached desktop carried a close code: {unreachable}"
+        );
+    }
+
+    /// `unreachable` is the one kind the webview keeps dialling, so a failure this phone caused
+    /// and a failure nobody can place must not wear it: both would spend the whole declared
+    /// budget and then blame a network the phone may never have touched. `WebSocket` is absent
+    /// only because tungstenite is not a dependency here; a real dial at a dead port covers it in
+    /// `a_refused_resume_and_an_unreachable_desktop_fail_with_different_kinds`.
+    #[test]
+    fn every_client_failure_is_placed_by_the_cause_this_side_can_name() {
+        let cases = [
+            (
+                ClientError::Rejected {
+                    code: 4000,
+                    reason: "rejected".into(),
+                },
+                "refused",
+            ),
+            (
+                ClientError::HandshakeTimeout(Duration::from_millis(1)),
+                "unreachable",
+            ),
+            (ClientError::Disconnected, "unreachable"),
+            (ClientError::BadPath("ws".into()), "phone-fault"),
+            (
+                ClientError::Pacing(PacingError::NoRandomness),
+                "phone-fault",
+            ),
+            (ClientError::Handshake(LinkError::Truncated), "unknown"),
+            (ClientError::Record(RecordError::Dead), "unknown"),
+            // The same record failure reaching here through the pacer instead of around it: the
+            // route it took is not evidence about which side broke.
+            (
+                ClientError::Pacing(PacingError::Record(RecordError::Dead)),
+                "unknown",
+            ),
+            (ClientError::UnexpectedText, "unknown"),
+            (ClientError::UnsealedClose { code: 1006 }, "unknown"),
+        ];
+        for (failure, expected) in cases {
+            let named = failure.to_string();
+            assert_eq!(
+                LinkCommandError::Client(failure).kind(),
+                expected,
+                "{named}"
+            );
+        }
+    }
+
+    /// An endpoint this phone asked for wrongly never reaches a socket, so reporting it as a
+    /// desktop it could not reach would retry what no retry changes.
+    #[test]
+    fn an_endpoint_this_phone_asked_for_wrongly_is_not_reported_as_unreachable() {
+        let store = Arc::new(MemoryStore::default());
+        let (_app, webview, _frames) = link_app(store, shipped_lock());
+        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        pair(&webview, &desktop);
+        block_on(desktop.next_admitted());
+        invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
+
+        let failed = refusal(invoke(
+            &webview,
+            "link_open",
+            InvokeBody::Json(json!({"channel": format!("__CHANNEL__:{CHANNEL_ID}"), "path": "ws"})),
+        ));
+
+        assert_eq!(failed["kind"], json!("phone-fault"), "{failed}");
+        // Control: the same dial on the declared endpoint is admitted.
+        invoke(&webview, "link_open", open_body()).expect("link_open on the declared path");
+        assert_eq!(block_on(desktop.next_admitted()).mode, Mode::Resume);
+    }
+
+    /// A desktop that re-keyed cannot read a hello sealed to the key this phone pinned, so it
+    /// answers with the uniform refusal. The webview stops dialling on `refused` and keeps
+    /// dialling on `unreachable`, so calling this the network would spend the whole declared
+    /// budget against a desktop that can never admit this pin.
+    #[test]
+    fn a_desktop_that_rekeyed_is_refused_rather_than_reported_unreachable() {
+        let store = Arc::new(MemoryStore::default());
+        let (_app, webview, _frames) = link_app(store.clone(), shipped_lock());
+        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        pair(&webview, &desktop);
+        block_on(desktop.next_admitted());
+        invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
+        // Control: the pin as written resumes against this desktop.
+        invoke(&webview, "link_open", open_body()).expect("link_open on the pinned key");
+        assert_eq!(block_on(desktop.next_admitted()).mode, Mode::Resume);
+
+        // The address still answers; the key behind it is no longer the one this phone pinned.
+        let rekeyed = StaticKeypair::generate().expect("a second desktop key");
+        let mut pin = decode_pin(&store.get(PIN_ACCOUNT).expect("pin")).expect("pin decodes");
+        pin.public = *rekeyed.public();
+        store
+            .write(
+                PIN_ACCOUNT,
+                &encode_pin(&pin).expect("pin encodes"),
+                AccessPolicy::DeviceUnlocked,
+            )
+            .expect("pin rewritten");
+
+        let failed = refusal(invoke(&webview, "link_open", open_body()));
+        assert_eq!(failed["kind"], json!("refused"), "{failed}");
+        assert!(
+            block_on(desktop.admitted_within(Duration::from_millis(200))).is_none(),
+            "the stale pin was admitted"
         );
     }
 

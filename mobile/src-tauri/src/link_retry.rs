@@ -33,7 +33,10 @@ mod tests {
     #[test]
     fn an_empty_store_gets_every_key_and_a_store_holding_any_gets_none() {
         let empty = HashMap::<String, Value>::new();
-        let seeded: HashMap<_, _> = seed(|k| empty.get(k).cloned()).into_iter().collect();
+        let seeded: HashMap<_, _> = seed(|k| empty.get(k).cloned())
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
         let shipped: HashMap<String, Value> =
             serde_json::from_str(SHIPPED_DEFAULT).expect("shipped default is a JSON object");
         for key in KEYS {
@@ -41,8 +44,11 @@ mod tests {
                 shipped[key].as_u64().is_some_and(|n| n > 0),
                 "{key} ships no positive whole number"
             );
-            assert_eq!(seeded.get(key), Some(&shipped[key]), "{key} not seeded");
         }
+        // Both directions. Against KEYS alone a key dropped from KEYS is a key
+        // the phone never seeds and no screen can set, and the loop above would
+        // still pass over what was left.
+        assert_eq!(seeded, shipped);
 
         let partial = HashMap::from([(KEY_RETRY_ATTEMPTS.to_owned(), json!(3))]);
         assert!(seed(|k| partial.get(k).cloned()).is_empty());

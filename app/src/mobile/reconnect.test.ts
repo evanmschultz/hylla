@@ -4,8 +4,10 @@ import { decodeClose } from "@/lib/remote/frames";
 import { RemoteError } from "@/lib/remote/rpcClient";
 import { describe, expect, it } from "vitest";
 import {
+  ALIVE_KEY,
   answersWithin,
   RETRY_KEYS,
+  readAliveCheck,
   readRetryPolicy,
   refusedBy,
   retryDelay,
@@ -24,14 +26,16 @@ function shipped(): Record<string, unknown> {
   );
 }
 
-const POLICY = { firstMs: 100, maxMs: 700, attempts: 5, aliveCheckMs: 50 };
+const POLICY = { firstMs: 100, maxMs: 700, attempts: 5 };
 
 describe("reconnect declaration", () => {
-  it("the shipped default is a whole declaration", () => {
+  it("the shipped default is a whole declaration, with nothing left over", () => {
     const d = shipped();
-    const read = readRetryPolicy((k) => d[k]);
-    expect(read.ok).toBe(true);
-    expect(Object.keys(d).sort()).toEqual(Object.values(RETRY_KEYS).sort());
+    expect(readRetryPolicy((k) => d[k]).ok).toBe(true);
+    expect(readAliveCheck((k) => d[k])).toEqual({ ok: true, ms: d[ALIVE_KEY] });
+    expect(Object.keys(d).sort()).toEqual(
+      [...Object.values(RETRY_KEYS), ALIVE_KEY].sort(),
+    );
   });
 
   it("names the missing or unusable key, and never guesses a value", () => {
@@ -55,6 +59,34 @@ describe("reconnect declaration", () => {
       [RETRY_KEYS.maxMs]: 100,
     };
     expect(readRetryPolicy((k) => inverted[k]).ok).toBe(false);
+  });
+
+  // The halves are read apart so they fail apart: a redial budget nobody can
+  // read must still leave the phone able to notice a link that went silent, and
+  // an unreadable check bound must still leave the redials running.
+  it("neither half's unusable key reaches the other", () => {
+    const noAlive = { ...shipped() };
+    delete noAlive[ALIVE_KEY];
+    expect(readRetryPolicy((k) => noAlive[k]).ok).toBe(true);
+    expect(readAliveCheck((k) => noAlive[k])).toEqual({
+      ok: false,
+      problem: `\`${ALIVE_KEY}\` is not set`,
+    });
+
+    for (const key of Object.values(RETRY_KEYS)) {
+      const broken = { ...shipped(), [key]: -1 };
+      expect(readRetryPolicy((k) => broken[k]).ok, key).toBe(false);
+      expect(readAliveCheck((k) => broken[k]).ok, key).toBe(true);
+    }
+    for (const bad of [0, -1, 1.5, "500", true]) {
+      const wrong: Record<string, unknown> = {
+        ...shipped(),
+        [ALIVE_KEY]: bad,
+      };
+      const read = readAliveCheck((k) => wrong[k]);
+      expect(read.ok, `${ALIVE_KEY}=${String(bad)}`).toBe(false);
+      expect(read.ok ? "" : read.problem).toContain(`\`${ALIVE_KEY}\``);
+    }
   });
 });
 

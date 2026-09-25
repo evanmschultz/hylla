@@ -83,7 +83,11 @@ export class PhoneLinkError extends Error {
   }
 }
 
-/** `unreachable` IS the network; every other native kind is this phone. */
+/**
+ * `unreachable` IS the desktop, and nothing else here is. Every other kind
+ * travels with its name for `lastFault` to place — including `unknown`, which
+ * the native side could place no better and which stays unplaced there.
+ */
 function phoneFault(e: unknown): PhoneLinkError | undefined {
   if (typeof e !== "object" || e === null) return undefined;
   const kind = (e as Record<string, unknown>).kind;

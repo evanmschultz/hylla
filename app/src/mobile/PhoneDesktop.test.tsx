@@ -18,29 +18,32 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PhoneDesktop } from "./PhoneDesktop";
-import type { RetryDeclaration, RetryPolicy } from "./reconnect";
+import type { LinkDeclaration, RetryPolicy } from "./reconnect";
 
 const PINNED = { host: "127.0.0.1:4953", fingerprint: "ab12-cd34" };
 
 /** Small, so a whole backoff runs in real time inside one spec. */
-const POLICY: RetryPolicy = {
-  firstMs: 20,
-  maxMs: 40,
-  attempts: 3,
-  aliveCheckMs: 150,
+const POLICY: RetryPolicy = { firstMs: 20, maxMs: 40, attempts: 3 };
+const ALIVE_MS = 150;
+const DECLARED: LinkDeclaration = {
+  retry: { ok: true, policy: POLICY },
+  alive: { ok: true, ms: ALIVE_MS },
 };
 
 /** The desktop's `/rpc` behind the fake native link. `silent` is a link that looks up and answers nothing. */
 class Desktop {
   readonly link = new FakeNativeLink();
   silent = false;
+  /** Every command the phone put on the link, silent or not. */
+  readonly asked: string[] = [];
 
   constructor() {
     this.link.onSend = (frame) => {
-      if (this.silent) return;
       const call = decodePhoneFrame(frame);
+      this.asked.push(call.cmd);
+      if (this.silent) return;
       const reply: DesktopFrame =
         call.cmd === "remote_sessions"
           ? { kind: "OK_JSON", id: call.id, value: [] }
@@ -63,19 +66,30 @@ function Stub() {
   return <div data-testid="desktop-app" />;
 }
 
-function boot(retry: RetryDeclaration = { ok: true, policy: POLICY }) {
-  render(
-    <PhoneDesktop
-      desktop={PINNED}
-      loadRetry={async () => retry}
-      loadApp={async () => Stub}
-    />,
-  );
+const phone = (declared: LinkDeclaration, locked: boolean) => (
+  <PhoneDesktop
+    desktop={PINNED}
+    locked={locked}
+    loadDeclared={async () => declared}
+    loadApp={async () => Stub}
+  />
+);
+
+function boot(declared: LinkDeclaration = DECLARED) {
+  return render(phone(declared, false));
 }
 
 const dot = () => screen.getByLabelText("Encrypted link").textContent ?? "";
+const dotTone = () => screen.getByTestId("link-dot").getAttribute("data-tone");
 const button = (name: RegExp) => screen.queryByRole("button", { name });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Every band on screen at once: a second one must not contradict the first. */
+const bands = () =>
+  screen
+    .queryAllByRole("alert")
+    .map((n) => n.textContent ?? "")
+    .join(" ");
 
 /** The status detail, as a tap on the dot opens it. */
 function detail(): string {
@@ -86,6 +100,15 @@ function detail(): string {
   }
   return screen.getByRole("dialog").textContent ?? "";
 }
+
+/**
+ * How long a handshake takes to settle, as a native dial over a radio does.
+ * Raised so the blips a flapping network fires land while a dial is still in
+ * flight, which an instant fake can never reproduce. Set through the one
+ * installed handler: re-installing `mockIPC` mints fresh Tauri internals and
+ * loses the channel a live link is already reading.
+ */
+let dialMs = 0;
 
 function setVisibility(state: DocumentVisibilityState): void {
   Object.defineProperty(document, "visibilityState", {
@@ -99,9 +122,23 @@ async function live(): Promise<void> {
   await waitFor(() => expect(dot()).toContain("Connected"));
 }
 
+/** Open, with no bound to check it inside: the dot owes that, not "Connected". */
+async function unverified(): Promise<void> {
+  await waitFor(() => expect(dot()).toContain("Unverified"));
+}
+
+/** The dot's own panel, where Pause and Resume live. */
+function tapDot(): void {
+  fireEvent.click(
+    within(screen.getByLabelText("Encrypted link")).getAllByRole("button")[0],
+  );
+}
+
 beforeEach(() => {
   desktop = new Desktop();
-  mockIPC((cmd, args) => {
+  dialMs = 0;
+  mockIPC(async (cmd, args) => {
+    if (cmd === "link_open" && dialMs > 0) await sleep(dialMs);
     const answered = desktop.link.handle(cmd, args);
     if (answered === undefined) throw `unexpected IPC command: ${cmd}`;
     return answered;
@@ -165,8 +202,8 @@ describe("the phone reconnects by itself", () => {
 
   it("while redialling within the bounds there is no button to press", async () => {
     boot({
-      ok: true,
-      policy: { ...POLICY, firstMs: 400, maxMs: 400 },
+      ...DECLARED,
+      retry: { ok: true, policy: { ...POLICY, firstMs: 400, maxMs: 400 } },
     });
     await live();
     desktop.link.unreachable = true;
@@ -214,9 +251,13 @@ describe("the phone reconnects by itself", () => {
     );
     await sleep(POLICY.maxMs * 4);
     expect(desktop.dials).toBe(1);
-    // Opening the app again is a person asking.
+    // Coming back to the front is a hint, and a refusal does not change on one.
     setVisibility("hidden");
-    setVisibility("visible");
+    act(() => setVisibility("visible"));
+    await sleep(POLICY.maxMs * 4);
+    expect(desktop.dials).toBe(1);
+    // The tap is the person asking, and its button is always there.
+    fireEvent.click(button(/try again/i) as HTMLElement);
     await live();
   });
 
@@ -278,9 +319,35 @@ describe("the phone reconnects by itself", () => {
     await live();
     setVisibility("hidden");
     act(() => setVisibility("visible"));
-    await sleep(POLICY.aliveCheckMs * 2);
+    await sleep(ALIVE_MS * 2);
+    // The check ran: without this, a check that never happened passes too.
+    expect(desktop.asked).toContain("remote_sessions");
     expect(desktop.dials).toBe(1);
     expect(dot()).toContain("Connected");
+  });
+
+  // The native gate can lock under a link that is already up. A hint reading
+  // the link state and not the lock probes a phone whose gate will refuse it,
+  // misses the bound, and redials — and that redial's cleanup closes the live
+  // link, which is the opposite of what a lock asks for.
+  it("a phone locked under a live link is left alone by a hint", async () => {
+    const view = boot();
+    await live();
+    const probes = () =>
+      desktop.asked.filter((c) => c === "remote_sessions").length;
+    const before = probes();
+    act(() => view.rerender(phone(DECLARED, true)));
+    setVisibility("hidden");
+    // The iOS suspend case: a socket that looks up and answers nothing, so an
+    // unguarded probe reaches the redial rather than stopping at the ask.
+    desktop.silent = true;
+
+    act(() => setVisibility("visible"));
+
+    await sleep(ALIVE_MS * 4);
+    expect(probes()).toBe(before);
+    expect(desktop.dials).toBe(1);
+    expect(desktop.link.live).toBe(true);
   });
 
   it("the network coming back dials at once after the phone gave up", async () => {
@@ -300,11 +367,210 @@ describe("the phone reconnects by itself", () => {
     expect(desktop.dials).toBe(before + 1);
   });
 
+  // `navigator.onLine` fires once per blip on a radio the platform itself calls
+  // unreliable, and a screen-off or a cell handoff flaps it. A blip may dial; it
+  // may not hand the phone a whole fresh budget, or the declared ceiling bounds
+  // nothing and the button flickers away and back through a real outage.
+  it("a flapping network gets no fresh redial budget per blip", async () => {
+    boot();
+    await live();
+    desktop.link.unreachable = true;
+    act(() => desktop.link.end({ kind: "error", message: "no signal" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Can't reach the desktop",
+      ),
+    );
+    const spent = desktop.dials;
+    expect(spent).toBe(1 + POLICY.attempts);
+
+    const blips = 5;
+    for (let i = 0; i < blips; i += 1) {
+      act(() => {
+        window.dispatchEvent(new Event("online"));
+      });
+      await sleep(POLICY.maxMs * 4);
+    }
+
+    // One dial per blip, with no backoff scheduled behind any of them.
+    expect(desktop.dials).toBe(spent + blips);
+    expect(button(/try again/i)).not.toBe(null);
+  });
+
+  // iOS fires `visibilitychange` on every app switch, not on a deliberate open,
+  // and a person checking a message switches apps dozens of times an hour. Read
+  // as the person asking it hands the phone a whole fresh budget per switch and
+  // `link.retry_attempts` bounds nothing at all.
+  it("app switching gets no fresh redial budget per switch", async () => {
+    boot();
+    await live();
+    desktop.link.unreachable = true;
+    act(() => desktop.link.end({ kind: "error", message: "no signal" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Can't reach the desktop",
+      ),
+    );
+    const spent = desktop.dials;
+    expect(spent).toBe(1 + POLICY.attempts);
+
+    const switches = 5;
+    for (let i = 0; i < switches; i += 1) {
+      setVisibility("hidden");
+      act(() => setVisibility("visible"));
+      await sleep(POLICY.maxMs * 4);
+    }
+
+    // One dial per switch, with no backoff scheduled behind any of them.
+    expect(desktop.dials).toBe(spent + switches);
+    expect(button(/try again/i)).not.toBe(null);
+  });
+
+  /**
+   * A spent budget that is never handed back is a phone that redials `attempts`
+   * times per install and then never again. The three acts below are the only
+   * ones that may hand it back, and each is observable the same way: with the
+   * desktop still away, a fresh budget is a whole backoff and a spent one is a
+   * single dial.
+   */
+  async function spendTheBudget(): Promise<number> {
+    await live();
+    desktop.link.unreachable = true;
+    act(() => desktop.link.end({ kind: "error", message: "no signal" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Can't reach the desktop",
+      ),
+    );
+    expect(desktop.dials).toBe(1 + POLICY.attempts);
+    return desktop.dials;
+  }
+
+  /** `dialled` dials have been counted; the declared redials run behind them. */
+  async function expectDeclaredRedials(dialled: number): Promise<void> {
+    await waitFor(() =>
+      expect(desktop.dials).toBeGreaterThanOrEqual(dialled + POLICY.attempts),
+    );
+    await sleep(POLICY.maxMs * 4);
+    expect(desktop.dials).toBe(dialled + POLICY.attempts);
+    expect(button(/try again/i)).not.toBe(null);
+  }
+
+  it("the tap that asks hands back the whole declared budget", async () => {
+    boot();
+    const spent = await spendTheBudget();
+
+    // Still away, so what follows is the budget and nothing else.
+    fireEvent.click(button(/try again/i) as HTMLElement);
+
+    await expectDeclaredRedials(spent + 1);
+  });
+
+  // A link that came back proves the desktop is there, so the next outage is a
+  // new one rather than more of the one the phone already gave up on. The hint
+  // below only dials — it is the reconnect that may reset the count.
+  it("a link that came back brings the whole declared budget with it", async () => {
+    boot();
+    const spent = await spendTheBudget();
+
+    desktop.link.unreachable = false;
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await live();
+    expect(desktop.dials).toBe(spent + 1);
+
+    desktop.link.unreachable = true;
+    act(() => desktop.link.end({ kind: "error", message: "gone again" }));
+
+    await expectDeclaredRedials(spent + 1);
+  });
+
+  // Holding the link is the user's own act and so is letting it go; a resume is
+  // the person asking exactly as the banner's button is.
+  it("resuming a link the user held hands back the whole declared budget", async () => {
+    boot();
+    const spent = await spendTheBudget();
+
+    tapDot();
+    fireEvent.click(screen.getByRole("button", { name: /^pause$/i }));
+    await waitFor(() => expect(dot()).toContain("Paused"));
+    expect(desktop.dials).toBe(spent);
+
+    tapDot();
+    fireEvent.click(screen.getByRole("button", { name: /^resume$/i }));
+
+    await expectDeclaredRedials(spent + 1);
+  });
+
+  // The blips above are slower than a dial, so each one settles before the next
+  // arrives. A real flap is faster than a handshake: the dial a blip abandons is
+  // closed before it can fail, so it never reaches the failure count and the
+  // declared ceiling bounds nothing at all.
+  it("blips arriving faster than a dial settles stop at the declared ceiling", async () => {
+    const policy = { firstMs: 100, maxMs: 100, attempts: 3 };
+    boot({ ...DECLARED, retry: { ok: true, policy } });
+    await live();
+    const booted = desktop.dials;
+    desktop.link.unreachable = true;
+    dialMs = 150;
+
+    act(() => desktop.link.end({ kind: "error", message: "no signal" }));
+    for (let i = 0; i < 8; i += 1) {
+      act(() => {
+        window.dispatchEvent(new Event("online"));
+      });
+      await sleep(40);
+    }
+
+    await waitFor(
+      () =>
+        expect(screen.getByRole("alert").textContent).toContain(
+          "Can't reach the desktop",
+        ),
+      { timeout: 6000 },
+    );
+    expect(desktop.dials).toBe(booted + policy.attempts);
+  }, 15_000);
+
+  // The screen-off case this whole leg exists for. On a flapping radio the one
+  // certain route back must not blink away under the user's thumb and return.
+  it("a blip on a spent budget leaves the lost banner and its button in place", async () => {
+    boot();
+    await live();
+    desktop.link.unreachable = true;
+    act(() => desktop.link.end({ kind: "error", message: "no signal" }));
+    await waitFor(() => expect(button(/try again/i)).not.toBe(null));
+    expect(dot()).toContain("Disconnected");
+    dialMs = 200;
+
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+
+    // The dot alone says a try is running; the banner is not its to take.
+    expect(dot()).toContain("Reconnecting");
+    // Sampled right through the dial, not only once it has settled.
+    for (let i = 0; i < 5; i += 1) {
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Can't reach the desktop",
+      );
+      expect(button(/try again/i)).not.toBe(null);
+      await sleep(50);
+    }
+    // And the try that ran behind it hands the dot back, banner still in place.
+    await waitFor(() => expect(dot()).toContain("Disconnected"));
+    expect(button(/try again/i)).not.toBe(null);
+  });
+
   // A restarted desktop answers nothing for several whole backoff steps and
   // then answers again on the same pin. Nobody is holding the phone at that
   // moment, so no tap may be part of getting back.
   it("comes back by itself after the desktop was restarted", async () => {
-    boot({ ok: true, policy: { ...POLICY, attempts: 8 } });
+    boot({
+      ...DECLARED,
+      retry: { ok: true, policy: { ...POLICY, attempts: 8 } },
+    });
     await live();
     desktop.link.unreachable = true;
 
@@ -443,20 +709,245 @@ describe("the phone reconnects by itself", () => {
     expect(desktop.dials).toBe(1 + POLICY.attempts);
   });
 
-  it("with no declared bounds a link it cannot check is redialled, never reported connected", async () => {
-    boot({ ok: false, problem: "`link.alive_check_ms` is not set" });
-    await live();
+  // The suspend this check exists to catch is the case where no answer ever
+  // comes, so an unbounded ask would never settle: the phone would read
+  // "Connected" forever with a check hung behind it. With no bound it asks
+  // nothing — and tears nothing down either: a redial on every app switch costs
+  // every mirrored session a reattach to escape a link that may be perfectly
+  // fine, so the phone labels what it cannot verify instead.
+  it("with no alive-check bound it asks nothing, leaves the link up, and says it cannot check", async () => {
+    boot({
+      ...DECLARED,
+      alive: { ok: false, problem: "`link.alive_check_ms` is not set" },
+    });
+    await unverified();
     setVisibility("hidden");
     // The iOS suspend case: the socket looks up and answers nothing.
     desktop.silent = true;
 
     act(() => setVisibility("visible"));
 
+    await sleep(ALIVE_MS * 4);
+    expect(desktop.asked).not.toContain("remote_sessions");
+    expect(desktop.dials).toBe(1);
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Link checks are off: `link.alive_check_ms` is not set.",
+    );
+    expect(button(/reconnect/i)).not.toBe(null);
+  });
+
+  // A dot reading Connected over a socket the phone has just said it cannot
+  // check is the screen contradicting itself two lines apart.
+  it("a live link nobody can check is labelled on the dot, not called connected", async () => {
+    boot({
+      ...DECLARED,
+      alive: { ok: false, problem: "`link.alive_check_ms` is not set" },
+    });
+
+    await unverified();
+    expect(dot()).not.toContain("Connected");
+    expect(dotTone()).toBe("waiting");
+  });
+
+  // Nothing is wrong with a link the user stopped on purpose, and a band under
+  // it saying the phone cannot tell has no next action behind it.
+  it("a paused link carries no alive-check band", async () => {
+    boot({
+      ...DECLARED,
+      alive: { ok: false, problem: "`link.alive_check_ms` is not set" },
+    });
+    await unverified();
+
+    tapDot();
+    fireEvent.click(screen.getByRole("button", { name: /^pause$/i }));
+
+    await waitFor(() => expect(dot()).toContain("Paused"));
+    expect(bands()).toBe("");
+  });
+
+  // The first screen after pairing, and the one a person judges the app on: a
+  // dial in flight is not a link, so a line about checking one sits over
+  // nothing, and its button's only act is the dial already running.
+  it("a dial still in flight carries no alive-check band and no reconnect button", async () => {
+    dialMs = 300;
+    boot({
+      ...DECLARED,
+      alive: { ok: false, problem: "`link.alive_check_ms` is not set" },
+    });
+    // Long enough for the declaration to land, far short of the dial.
+    await sleep(60);
+
+    expect(dot()).toContain("Connecting");
+    expect(bands()).toBe("");
+    // Anchored: the dot's own button is named "Reconnecting".
+    expect(button(/^reconnect$/i)).toBe(null);
+
+    // The same declaration does raise the band once there is a link to check,
+    // so the absence above is the gate and not an unread declaration.
+    await unverified();
+    expect(bands()).toContain("Link checks are off:");
+    expect(button(/^reconnect$/i)).not.toBe(null);
+  });
+
+  // A redial already scheduled is the phone acting; a band offering a redial
+  // beside a dot reading Reconnecting is the screen asking for what it is
+  // already doing.
+  it("a scheduled redial carries no alive-check band and no reconnect button", async () => {
+    boot({
+      retry: { ok: true, policy: { ...POLICY, firstMs: 400, maxMs: 400 } },
+      alive: { ok: false, problem: "`link.alive_check_ms` is not set" },
+    });
+    await unverified();
+    expect(bands()).toContain("Link checks are off:");
+
+    desktop.link.unreachable = true;
+    act(() => desktop.link.end({ kind: "error", message: "wifi dropped" }));
+
+    await waitFor(() => expect(dot()).toContain("Reconnecting"));
+    expect(bands()).toBe("");
+    expect(button(/^reconnect$/i)).toBe(null);
+  });
+
+  // The band above has already declared the link lost; a second one hedging
+  // about checks on a link that is gone is red the user cannot act on.
+  it("a lost link names the setting that stopped the redials and hedges nothing", async () => {
+    const problem = "the phone's settings could not be read: store unavailable";
+    boot({ retry: { ok: false, problem }, alive: { ok: false, problem } });
+    await unverified();
+
+    act(() =>
+      desktop.link.end({ kind: "error", message: "desktop went away" }),
+    );
+    await waitFor(() => expect(button(/try again/i)).not.toBe(null));
+
+    expect(bands()).toContain(`Auto-reconnect is off: ${problem}.`);
+    expect(bands()).not.toContain("Link checks");
+    expect(bands()).not.toContain("link checks");
+  });
+
+  // Two red bands stacked, each carrying a button on the same dial, is the
+  // screen asking the user to choose between one thing and itself.
+  it("a lost link under a settings band offers one way back, not two", async () => {
+    boot({
+      ...DECLARED,
+      retry: { ok: false, problem: "`link.retry_attempts` is not set" },
+    });
+    await live();
+    act(() =>
+      desktop.link.end({ kind: "error", message: "desktop went away" }),
+    );
+    await waitFor(() => expect(button(/try again/i)).not.toBe(null));
+
+    const [lost, settings] = screen.getAllByRole("alert");
+    expect(settings.textContent).toContain(
+      "Auto-reconnect is off: `link.retry_attempts` is not set.",
+    );
+    expect(within(settings).queryAllByRole("button")).toEqual([]);
+    expect(within(lost).getAllByRole("button")).toHaveLength(1);
+  });
+
+  // The state this leg must not have: a dot reading Connected over a socket
+  // that answers nothing, with no banner, no button, and every call the mounted
+  // app makes hanging silently behind it. The band names it and its button is
+  // the route out, standing the whole time the phone cannot check.
+  it("with no alive-check bound the reconnect action recovers a desktop that went silent", async () => {
+    boot({
+      ...DECLARED,
+      alive: { ok: false, problem: "`link.alive_check_ms` is not set" },
+    });
+    await unverified();
+    setVisibility("hidden");
+    // Suspended with the socket up, and the desktop gone behind it.
+    desktop.silent = true;
+    desktop.link.unreachable = true;
+
+    act(() => setVisibility("visible"));
+    await sleep(ALIVE_MS * 4);
+    expect(desktop.dials).toBe(1);
+
+    desktop.link.unreachable = false;
+    desktop.silent = false;
+    fireEvent.click(button(/reconnect/i) as HTMLElement);
+    await waitFor(() => expect(desktop.dials).toBe(2));
+    await unverified();
+  });
+
+  // `loadLinkDeclaration`'s catch produces exactly this pair, and it is the
+  // worst case for a redial the phone cannot justify: a healthy link torn down
+  // on one foreground, landing on Disconnected with no budget to come back.
+  it("with neither bound declared a hint leaves a healthy link connected", async () => {
+    const problem = "the phone's settings could not be read: store unavailable";
+    boot({ retry: { ok: false, problem }, alive: { ok: false, problem } });
+    await unverified();
+    const seen: string[] = [];
+    const off = onLinkStatus((s) => seen.push(s));
+
+    setVisibility("hidden");
+    act(() => setVisibility("visible"));
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await sleep(ALIVE_MS * 4);
+
+    off();
+    expect(seen).toEqual([]);
+    expect(desktop.dials).toBe(1);
+    expect(dot()).toContain("Unverified");
+    expect(button(/reconnect/i)).not.toBe(null);
+    // One store failure is one cause: printing it once per half is the wall of
+    // text a phone banner can least afford.
+    const band = screen.getByRole("alert").textContent ?? "";
+    expect(band).toContain("Auto-reconnect and link checks are both off.");
+    expect(band.split(problem).length - 1).toBe(1);
+  });
+
+  // The two halves are declared apart because they fail apart: one unusable
+  // redial key must not also stop the phone noticing a link that went silent.
+  it("an unusable redial key does not disarm a declared alive check", async () => {
+    boot({
+      retry: { ok: false, problem: "`link.retry_attempts` is not set" },
+      alive: { ok: true, ms: ALIVE_MS },
+    });
+    await live();
+    setVisibility("hidden");
+    desktop.silent = true;
+
+    act(() => setVisibility("visible"));
+
     await waitFor(() => expect(desktop.dials).toBe(2), { timeout: 2000 });
+    desktop.silent = false;
+    await live();
+  });
+
+  // The native side saying it could not place the cause must not become this
+  // phone's fault or the network's; both would be invented.
+  it("a cause the native side could not place is named as unplaced, not as the network or the phone", async () => {
+    desktop.link.refuseOpen = {
+      kind: "unknown",
+      message: "sealed record failed: record failed to open",
+    };
+    boot();
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        "The link stopped",
+      ),
+    );
+    expect(detail()).toContain(
+      "Why: this phone could not tell what went wrong.",
+    );
+    expect(detail()).not.toContain("could not reach the desktop");
+    expect(detail()).not.toContain("could not start the link");
+    expect(detail()).toContain("sealed record failed");
+    await sleep(POLICY.maxMs * 4);
+    expect(desktop.dials).toBe(1);
   });
 
   it("with no declared bounds it says so up front and redials only when asked", async () => {
-    boot({ ok: false, problem: "`link.retry_attempts` is not set" });
+    boot({
+      ...DECLARED,
+      retry: { ok: false, problem: "`link.retry_attempts` is not set" },
+    });
     await live();
     expect(screen.getByRole("alert").textContent).toContain(
       "Auto-reconnect is off: `link.retry_attempts` is not set.",
@@ -471,5 +962,283 @@ describe("the phone reconnects by itself", () => {
     fireEvent.click(again);
     await live();
     expect(desktop.dials).toBe(2);
+  });
+
+  // Dialling here would be the phone doing the one thing the banner beside it
+  // says it is not doing, on a key the user is the only one who may set.
+  it("with auto-reconnect declared off, the network coming back does not dial", async () => {
+    boot({
+      ...DECLARED,
+      retry: { ok: false, problem: "`link.retry_attempts` is not set" },
+    });
+    await live();
+    act(() =>
+      desktop.link.end({ kind: "error", message: "desktop went away" }),
+    );
+    await waitFor(() => expect(button(/try again/i)).not.toBe(null));
+    const banners = screen
+      .getAllByRole("alert")
+      .map((n) => n.textContent ?? "")
+      .join(" ");
+    expect(banners).toContain(
+      "Auto-reconnect is off: `link.retry_attempts` is not set.",
+    );
+
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await sleep(POLICY.maxMs * 4);
+
+    expect(desktop.dials).toBe(1);
+    expect(button(/try again/i)).not.toBe(null);
+  });
+
+  // `UnsealedClose { code: 1006 }` — the radio dropping mid-handshake, which is
+  // the screen-off case this leg exists for — is native `unknown`, and no state
+  // the phone lands in then records what the user declared. Reading the state
+  // instead of the declaration dials under the banner saying it will not.
+  it("with auto-reconnect declared off, a blip after an unplaced cause does not dial either", async () => {
+    desktop.link.refuseOpen = {
+      kind: "unknown",
+      message: "sealed record failed: record failed to open",
+    };
+    boot({
+      ...DECLARED,
+      retry: { ok: false, problem: "`link.retry_attempts` is not set" },
+    });
+    const banners = () =>
+      screen
+        .getAllByRole("alert")
+        .map((n) => n.textContent ?? "")
+        .join(" ");
+    await waitFor(() => expect(banners()).toContain("The link stopped"));
+    expect(banners()).toContain(
+      "Auto-reconnect is off: `link.retry_attempts` is not set.",
+    );
+    expect(desktop.dials).toBe(1);
+
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await sleep(POLICY.maxMs * 4);
+
+    expect(desktop.dials).toBe(1);
+    expect(button(/try again/i)).not.toBe(null);
+  });
+
+  // Coming back to the front would be the phone doing the one thing the banner
+  // beside it says it is not doing, on a key the user is the only one who may
+  // set. The tap is the person asking, and it is one tap away.
+  it("with auto-reconnect declared off, coming back to the front does not dial either", async () => {
+    boot({
+      ...DECLARED,
+      retry: { ok: false, problem: "`link.retry_attempts` is not set" },
+    });
+    await live();
+    act(() =>
+      desktop.link.end({ kind: "error", message: "desktop went away" }),
+    );
+    await waitFor(() => expect(button(/try again/i)).not.toBe(null));
+
+    setVisibility("hidden");
+    act(() => setVisibility("visible"));
+    await sleep(POLICY.maxMs * 4);
+
+    expect(desktop.dials).toBe(1);
+    fireEvent.click(button(/try again/i) as HTMLElement);
+    await live();
+    expect(desktop.dials).toBe(2);
+  });
+
+  // A radio flaps faster than a dial settles, so the blips after the first land
+  // on a dial already running behind the lost banner. Restarting it on each one
+  // buys native `link_open`s that can never complete, and the certain route back
+  // sits under the user's thumb the whole time.
+  it("blips landing on a dial the phone is already running do not restart it", async () => {
+    boot();
+    await live();
+    desktop.link.unreachable = true;
+    act(() => desktop.link.end({ kind: "error", message: "no signal" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Can't reach the desktop",
+      ),
+    );
+    const spent = desktop.dials;
+    expect(spent).toBe(1 + POLICY.attempts);
+
+    desktop.link.unreachable = false;
+    dialMs = 300;
+    for (let i = 0; i < 5; i += 1) {
+      act(() => {
+        window.dispatchEvent(new Event("online"));
+      });
+      await sleep(40);
+    }
+
+    await waitFor(() => expect(dot()).toContain("Connected"), {
+      timeout: 4000,
+    });
+    expect(desktop.dials).toBe(spent + 1);
+  });
+
+  // The desktop's App is a whole module graph mounted inside the phone; one
+  // throw in it takes the screen with it. A blank frame behind a Connected dot
+  // is the worst reading of that: the link is fine and the phone says nothing.
+  it("a desktop app that throws on the phone says so instead of going blank", async () => {
+    function Exploding(): never {
+      throw new Error("the graph view needs WebGL");
+    }
+    // React logs the caught error through console.error; the boundary is what
+    // this asserts, not the console.
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        loadDeclared={async () => DECLARED}
+        loadApp={async () => Exploding}
+      />,
+    );
+
+    const alert = await screen.findByText(/failed on the phone/i);
+    expect(alert.closest('[data-tone="error"]')).not.toBe(null);
+    expect(bands()).toContain("the graph view needs WebGL");
+    quiet.mockRestore();
+  });
+
+  // Pairing elsewhere is the way out of a desktop that will never answer. It
+  // belongs on the banner only while nothing is mounted: with the desktop's own
+  // App on screen the banner sits over live tabs, and a destructive button
+  // beside "Try again" is the wrong one to reach for.
+  it("offers pairing elsewhere only while no desktop app is mounted", async () => {
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        loadDeclared={async () => ({
+          retry: { ok: false, problem: "no budget declared" },
+          alive: DECLARED.alive,
+        })}
+        loadApp={async () => Stub}
+        onForget={() => {}}
+      />,
+    );
+    await live();
+    expect(await screen.findByTestId("desktop-app")).toBeTruthy();
+
+    desktop.link.unreachable = true;
+    act(() => desktop.link.end({ kind: "error", message: "no signal" }));
+
+    await waitFor(() => expect(button(/try again/i)).not.toBe(null));
+    expect(button(/pair with a different desktop/i)).toBe(null);
+  });
+
+  // The dot's panel is the only place a paired phone can unpair from. Dropping
+  // it strands the user on one desktop with no screen that says otherwise.
+  it("carries the way to forget the desktop in the dot's own panel", async () => {
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        loadDeclared={async () => DECLARED}
+        loadApp={async () => Stub}
+        onForget={() => {}}
+      />,
+    );
+    await live();
+
+    expect(detail()).toMatch(/forget desktop/i);
+  });
+
+  // A check belongs to the link it was asked about. The app returning to the
+  // front starts one; the link can drop and be replaced while it is still
+  // outstanding, and answering for the link that is gone would tear down the
+  // fresh one that is working.
+  // A check belongs to the link it was asked about. A drop settles every call
+  // outstanding on that link, so the check answers "no" about a link that is
+  // already gone — and redialling on that answer skips the backoff the user
+  // declared, which is the one thing standing between a flapping radio and a
+  // dial per blip.
+  it("a drop does not let the check it cancelled redial ahead of the declared wait", async () => {
+    const SLOW = { firstMs: 400, maxMs: 400, attempts: 3 };
+    boot({
+      retry: { ok: true, policy: SLOW },
+      // Long enough that only the drop can settle the check.
+      alive: { ok: true, ms: 2000 },
+    });
+    await live();
+    const first = desktop.dials;
+    const checks = () =>
+      desktop.asked.filter((c) => c === "remote_sessions").length;
+
+    // The check rides link A and is never answered.
+    desktop.silent = true;
+    act(() => setVisibility("visible"));
+    await waitFor(() => expect(checks()).toBe(1));
+
+    act(() => desktop.link.end({ kind: "error", message: "wifi dropped" }));
+    desktop.silent = false;
+
+    // Well inside the declared wait: the cancelled check must not have dialled.
+    await sleep(150);
+    expect(desktop.dials).toBe(first);
+
+    await waitFor(() => expect(desktop.dials).toBe(first + 1), {
+      timeout: 2000,
+    });
+    await live();
+  });
+});
+
+// A status word is a claim about what the phone is doing right now. "Connecting"
+// and "Reconnecting" claim a dial or a scheduled redial; a held link has
+// neither, and a screen that reports a reconnection nobody is running leaves the
+// user waiting on work that will never finish.
+describe("a held link says what is true, and what to do about it", () => {
+  const UNLOCK = "Unlock this phone to connect.";
+  const DIALLING = "Connecting to desktop...";
+
+  it("a phone held by its lock says it is locked, not that it is connecting", async () => {
+    render(phone(DECLARED, true));
+
+    await waitFor(() => expect(dot()).toContain("Locked"));
+    expect(dot()).not.toContain("Connecting");
+    expect(dotTone()).toBe("off");
+    // The lock is the way out and the screen names it, since no button here
+    // can turn one.
+    expect(screen.getByText(UNLOCK)).toBeTruthy();
+    expect(screen.queryByText(DIALLING)).toBe(null);
+    expect(desktop.dials).toBe(0);
+    expect(detail()).toContain(UNLOCK);
+  });
+
+  // The lock lands on a phone that has been connected, so the old shape reached
+  // for "Reconnecting" — the word for a dial in flight or one on a timer.
+  it("a lock landing under a live link claims no reconnection", async () => {
+    const view = boot();
+    await live();
+    act(() => view.rerender(phone(DECLARED, true)));
+    act(() => desktop.link.end({ kind: "error", message: "no signal" }));
+
+    await waitFor(() => expect(dot()).toContain("Locked"));
+    expect(dot()).not.toContain("Reconnecting");
+    expect(dotTone()).toBe("off");
+    // Past every declared attempt: nothing dialled, which is what the word owes.
+    await sleep(POLICY.maxMs * 4);
+    expect(desktop.dials).toBe(1);
+    expect(dot()).toContain("Locked");
+    expect(detail()).toContain(UNLOCK);
+  });
+
+  // The same shape one state over: the user's own hold runs no dial either.
+  it("a link the user held says it is on hold, not that it is connecting", async () => {
+    dialMs = 200;
+    boot();
+    await waitFor(() => expect(screen.getByText(DIALLING)).toBeTruthy());
+
+    tapDot();
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+
+    await waitFor(() => expect(dot()).toContain("Paused"));
+    expect(screen.queryByText(DIALLING)).toBe(null);
+    expect(screen.getByText(/on hold/i)).toBeTruthy();
   });
 });

@@ -16,20 +16,26 @@ import {
   faultText,
   faultTitle,
 } from "./lastFault";
-import { loadRetryDeclaration } from "./phoneStore";
+import { loadLinkDeclaration } from "./phoneStore";
 import {
   answersWithin,
-  type RetryDeclaration,
+  type LinkDeclaration,
   refusedBy,
   retryDelay,
 } from "./reconnect";
 
 /**
  * Why the phone stopped dialling by itself: the desktop is not answering, its
- * owner paused or refused this phone, this phone cannot start a link at all, or
- * no reconnect bounds are declared.
+ * owner paused or refused this phone, this phone cannot start a link at all, the
+ * cause could not be placed, or no reconnect bounds are declared.
  */
-type Stopped = "unreachable" | "paused" | "refused" | "phone" | "undeclared";
+type Stopped =
+  | "unreachable"
+  | "paused"
+  | "refused"
+  | "phone"
+  | "unknown"
+  | "undeclared";
 
 type Link =
   | { kind: "held" }
@@ -38,7 +44,12 @@ type Link =
   | { kind: "live" }
   /** Down, with a redial already scheduled inside the declared bounds. */
   | { kind: "retrying"; reason: string }
-  | { kind: "lost"; reason: string; stopped: Stopped };
+  /**
+   * Stopped trying by itself. `trying` marks a dial running on top of that: the
+   * banner and its button stay on screen, since an attempt nobody asked for
+   * must never take away the one certain route back while it runs.
+   */
+  | { kind: "lost"; reason: string; stopped: Stopped; trying?: boolean };
 
 type Props = {
   /** The pinned desktop; the native link dials it, this side only names it. */
@@ -47,8 +58,8 @@ type Props = {
   dialOptions?: DialOptions;
   /** The phone is locked: no dial starts, since the native gate would refuse it. */
   locked?: boolean;
-  /** Test seam: the declared reconnect bounds, in place of the phone store. */
-  loadRetry?: () => Promise<RetryDeclaration>;
+  /** Test seam: the declared link bounds, in place of the phone store. */
+  loadDeclared?: () => Promise<LinkDeclaration>;
   /** Test seam: the App mounted on the first live link, in place of the desktop's own. */
   loadApp?: () => Promise<React.ComponentType>;
 };
@@ -92,26 +103,79 @@ const STOPPED_TITLE: Record<Stopped, string> = {
   paused: "The desktop paused this link",
   refused: "The desktop refused this phone",
   phone: "This phone can't start the link",
+  unknown: "The link stopped",
   undeclared: "Lost the desktop",
 };
+
+/**
+ * The way out of a hold is the lock on this phone, so the line names the act
+ * rather than offering a button that cannot perform it.
+ */
+const UNLOCK = "Unlock this phone to connect.";
+
+/**
+ * What the dot says and how it reads. A first dial is "Connecting"; every later
+ * one is a link coming back, including one running behind a banner the phone
+ * has not earned the right to take down yet. An open link with no bound to
+ * check it inside is not plainly connected: only a round trip inside one tells
+ * a live socket from a suspended one, so the dot says what the phone knows.
+ * A held link names the lock: no socket and no timer is working towards a
+ * connection, so a word about one coming would report work nothing is doing.
+ */
+function dotOf(
+  state: Link,
+  everLive: boolean,
+  canCheck: boolean,
+): [string, LinkTone] {
+  if (state.kind === "live") {
+    return canCheck ? ["Connected", "live"] : ["Unverified", "waiting"];
+  }
+  if (state.kind === "held") return ["Locked", "off"];
+  if (state.kind === "paused") return ["Paused", "off"];
+  if (state.kind === "lost" && state.trying !== true) {
+    return ["Disconnected", "off"];
+  }
+  return everLive ? ["Reconnecting", "waiting"] : ["Connecting", "waiting"];
+}
+
+/**
+ * The screen under the dot until the desktop's own app is up. A stopped link
+ * has its band above and needs no second line. A held or paused link has no
+ * dial running and none scheduled, so the connecting line would promise one.
+ */
+function bodyOf(state: Link): string | null {
+  switch (state.kind) {
+    case "lost":
+      return null;
+    case "held":
+      return UNLOCK;
+    case "paused":
+      return "The link is on hold. Resume it from the dot above.";
+    default:
+      return "Connecting to desktop...";
+  }
+}
 
 /**
  * The phone's boot after pairing: every desktop command rides the paired link,
  * and the desktop's own App is what renders. It mounts once, on the first live
  * link, and stays mounted across drops so a reconnect keeps the phone's tabs.
  *
- * Open means connected. A drop redials by itself within the declared bounds;
- * the app coming back to the front, or the network coming back, dials at once
- * and checks that a link which looks up still answers. A button appears only
- * once the phone has stopped trying: the desktop never answered, or its owner
- * said no — and a refusal is never retried without a person asking.
+ * Open means connected. A drop redials by itself within the declared bounds.
+ * The app coming back to the front and the network coming back are hints: each
+ * may bring a dial forward, and each checks a link that looks up when a bound to
+ * check inside was declared. With no bound an open link is labelled rather than
+ * torn down, once the declaration has been read. A button dials on the user's
+ * word wherever the phone will not: once it has stopped trying — the desktop
+ * never answered, or its owner said no, and a refusal is never retried without
+ * a person asking — and on an open link no declared bound can verify.
  */
 export function PhoneDesktop({
   desktop,
   onForget,
   dialOptions,
   locked = false,
-  loadRetry = loadRetryDeclaration,
+  loadDeclared = loadLinkDeclaration,
   loadApp = loadDesktopApp,
 }: Props): React.ReactElement {
   const [state, setState] = React.useState<Link>({ kind: "connecting" });
@@ -132,19 +196,22 @@ export function PhoneDesktop({
   const mountedRef = React.useRef(mounted);
   mountedRef.current = mounted;
 
-  const retryRef = React.useRef<Promise<RetryDeclaration> | null>(null);
-  retryRef.current ??= loadRetry();
-  const retry = retryRef.current;
-  const [declared, setDeclared] = React.useState<RetryDeclaration | null>(null);
+  const declRef = React.useRef<Promise<LinkDeclaration> | null>(null);
+  declRef.current ??= loadDeclared();
+  const decl = declRef.current;
+  const [declared, setDeclared] = React.useState<LinkDeclaration | null>(null);
+  // Read by listeners that must not re-subscribe when the declaration lands.
+  const declaredRef = React.useRef(declared);
+  declaredRef.current = declared;
   React.useEffect(() => {
     let on = true;
-    void retry.then((d) => {
+    void decl.then((d) => {
       if (on) setDeclared(d);
     });
     return () => {
       on = false;
     };
-  }, [retry]);
+  }, [decl]);
 
   // Why this phone's last connection failed, cleared the moment it proves
   // itself, as the desktop clears its own row for this device.
@@ -178,7 +245,13 @@ export function PhoneDesktop({
     let live = true;
     let dialled: RpcClient | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    setState({ kind: "connecting" });
+    // A dial that starts on a link the phone already gave up on keeps that
+    // state on screen. Replacing it with "connecting" unmounts the title, the
+    // button and the way to pair elsewhere for the whole length of a dial,
+    // which on a radio is seconds and on a flapping one is over and over.
+    setState((prev) =>
+      prev.kind === "lost" ? { ...prev, trying: true } : { kind: "connecting" },
+    );
 
     const down = (
       reason: string,
@@ -187,32 +260,38 @@ export function PhoneDesktop({
     ) => {
       if (!live) return;
       if (client.current === dialled) client.current = null;
-      noteFault(phone ? faultOfPhone(phone.kind) : faultOf(close));
+      const cause = phone ? faultOfPhone(phone.kind) : faultOf(close);
+      noteFault(cause);
       // A phone that cannot start a link, and a desktop that answered no, have
       // both settled the question: redialling asks it again. Unlocking, pairing
-      // or a person's tap is what changes the answer.
+      // or a person's tap is what changes the answer. A cause the native side
+      // could not place stops the schedule too — a link that would not open is
+      // not one a timer fixes — but it is named as unplaced rather than pinned
+      // on this phone, and a real connectivity change may still dial it.
       if (phone !== undefined || refusedBy(close)) {
         setState({
           kind: "lost",
           reason,
           stopped:
-            phone !== undefined
-              ? "phone"
-              : close?.kind === "desktop-paused"
-                ? "paused"
-                : "refused",
+            cause === "unknown"
+              ? "unknown"
+              : phone !== undefined
+                ? "phone"
+                : close?.kind === "desktop-paused"
+                  ? "paused"
+                  : "refused",
         });
         return;
       }
       failures.current += 1;
       const tries = failures.current;
-      void retry.then((d) => {
+      void decl.then(({ retry }) => {
         if (!live) return;
-        if (!d.ok) {
+        if (!retry.ok) {
           setState({ kind: "lost", reason, stopped: "undeclared" });
           return;
         }
-        const wait = retryDelay(d.policy, tries);
+        const wait = retryDelay(retry.policy, tries);
         if (wait === null) {
           setState({ kind: "lost", reason, stopped: "unreachable" });
           return;
@@ -267,81 +346,99 @@ export function PhoneDesktop({
     if (unlocked && stateRef.current.kind !== "live") dialNow();
   }, [locked, dialNow]);
 
-  /** A link that looks up but no longer answers is redialled, not trusted. */
+  /**
+   * A link that looks up but misses the declared bound is redialled, not
+   * trusted. With no bound there is nothing to miss: the link stands, labelled.
+   */
   const checkAlive = React.useCallback(() => {
     const link = client.current;
     if (link === null) return;
-    void retry.then(async (d) => {
-      // With no declared bound there is no bounded wait to spend, and an unbounded
-      // one would hang silently. A redial settles the same question inside the
-      // link's own handshake timeout, so a link this phone could not check is
-      // never reported as connected.
-      if (!d.ok) {
-        if (client.current === link) dialNow();
-        return;
-      }
-      const alive = await answersWithin(
+    void decl.then(async ({ alive }) => {
+      // No bound, no check, and no redial either. An unbounded ask never settles
+      // on the very suspend this exists to catch — the socket stays up and
+      // nothing answers — and a hung check is a silent failure, the worst kind.
+      // Redialling instead destroys working links to escape unverifiable ones,
+      // on a hint that fires every app switch, costing every mirrored session a
+      // reattach; with no redial budget declared either it ends at Disconnected
+      // with nothing dialling. The band says the phone cannot tell, and its
+      // button is the route out for the whole time that lasts.
+      if (!alive.ok) return;
+      const answered = await answersWithin(
         () => link.invoke("remote_sessions"),
-        d.policy.aliveCheckMs,
+        alive.ms,
       );
-      if (!alive && client.current === link) dialNow();
+      if (!answered && client.current === link) reconnect();
     });
-  }, [retry, dialNow]);
+  }, [decl, reconnect]);
 
-  // Opening the app, or the network coming back, is the whole request to be
-  // connected: neither waits for a tap or for the next scheduled try.
+  // The app coming back to the front and the network coming back both say a
+  // dial may be worth trying now. Neither is the person asking: only the tap on
+  // the banner's button is, and only it starts the declared attempts over.
   React.useEffect(() => {
-    const wake = (byPerson: boolean) => () => {
+    const wake = () => {
       if (document.visibilityState === "hidden" || paused || locked) return;
       const now = stateRef.current;
       if (now.kind === "live") {
         checkAlive();
         return;
       }
-      // A desktop that answered no, or a phone that cannot dial at all, is asked
-      // again only by a person. Letting the network decide would redial a revoked
-      // phone on every blip, which is exactly the asking a revocation exists to
-      // stop — and no network event unlocks a phone or pairs it.
+      // A desktop that answered no, and a phone that cannot dial at all, have
+      // settled the question: letting a hint decide would redial a revoked
+      // phone on every app switch, which is exactly the asking a revocation
+      // exists to stop. So has a phone with no usable redial budget, and that
+      // half is read from the DECLARATION rather than from `stopped`: a cause
+      // the native side could not place lands on `unknown` whatever the user
+      // declared, so a state test lets a hint dial under the very banner saying
+      // auto-reconnect is off. A declaration not read yet counts as no budget —
+      // the declared retries run regardless and the button is always there, so
+      // waiting costs one early dial. No hint unlocks a phone, pairs it, or
+      // declares a budget.
       const answered =
-        now.kind === "lost" &&
-        (now.stopped === "refused" ||
-          now.stopped === "paused" ||
-          now.stopped === "phone");
-      if (answered && !byPerson) return;
-      dialNow();
+        declaredRef.current?.retry.ok !== true ||
+        (now.kind === "lost" &&
+          (now.stopped === "refused" ||
+            now.stopped === "paused" ||
+            now.stopped === "phone"));
+      if (answered) return;
+      // A hint landing on a dial that is still in flight must not restart it.
+      // The abandoned dial is closed before it can fail, so it never reaches
+      // the failure count, and a radio flapping faster than a handshake settles
+      // buys redials the declared attempts never bounded. A hint costs at most
+      // one dial and never resets the declared count, which is what keeps
+      // `link.retry_attempts` meaningful.
+      const dialling =
+        now.kind === "connecting" ||
+        (now.kind === "lost" && now.trying === true);
+      if (dialling) return;
+      reconnect();
     };
-    const front = wake(true);
-    const back = wake(false);
-    document.addEventListener("visibilitychange", front);
-    // A HINT ONLY, which is all the platform promises: MDN states `navigator.onLine`
-    // is "inherently unreliable" and that features must not be disabled on it
-    // (developer.mozilla.org/en-US/docs/Web/API/Navigator/onLine). Nothing here
-    // waits on it — the declared retries run regardless and the button is always
-    // the certain route back, so a WKWebView that never fires it costs an early
-    // dial and nothing else. Whether iOS fires it at all is still unmeasured.
-    window.addEventListener("online", back);
+    // BOTH ARE HINTS, which is all either platform event promises. MDN states
+    // `navigator.onLine` is "inherently unreliable" and that features must not
+    // be disabled on it
+    // (developer.mozilla.org/en-US/docs/Web/API/Navigator/onLine), and iOS
+    // fires `visibilitychange` on every app switch, so reading it as a
+    // deliberate open hands the phone a fresh budget per switch and leaves
+    // `link.retry_attempts` bounding nothing. Nothing here waits on either —
+    // the declared retries run regardless and the button is always the certain
+    // route back, so an event that never fires costs an early dial and nothing
+    // else.
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("online", wake);
     return () => {
-      document.removeEventListener("visibilitychange", front);
-      window.removeEventListener("online", back);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("online", wake);
     };
-  }, [paused, locked, checkAlive, dialNow]);
+  }, [paused, locked, checkAlive, reconnect]);
 
-  // A first dial is "Connecting"; every later one is a link coming back.
   const everLive = React.useRef(false);
   if (state.kind === "live") everLive.current = true;
+  // The dot and the band read this one value, so neither can say a thing the
+  // other contradicts.
+  const noCheck = declared?.alive.ok === false ? declared.alive.problem : null;
   // A phone pins ONE desktop, so the address answers a question nobody asked
   // and pushes the state itself — the only thing the dot exists to say — past
   // the truncation. It stays one tap away, in the detail below.
-  const [linkState, tone]: [string, LinkTone] =
-    state.kind === "live"
-      ? ["Connected", "live"]
-      : state.kind === "paused"
-        ? ["Paused", "off"]
-        : state.kind === "lost"
-          ? ["Disconnected", "off"]
-          : everLive.current
-            ? ["Reconnecting", "waiting"]
-            : ["Connecting", "waiting"];
+  const [linkState, tone] = dotOf(state, everLive.current, noCheck === null);
   const reason =
     state.kind === "lost" || state.kind === "retrying" ? state.reason : null;
   // Plain words first, the link's own wording under them: the detail panel is
@@ -363,7 +460,30 @@ export function PhoneDesktop({
       : []),
   ];
 
-  const undeclared = declared?.ok === false ? declared.problem : null;
+  const retryOff = declared?.retry.ok === false ? declared.retry.problem : null;
+  // A check is about a link there is, and only an open one is: elsewhere the
+  // line is red about a socket that does not exist. This gates the band's
+  // button too, and a lost link wants no second one — the band directly above
+  // already offers the way back. A redial budget is read where a redial would
+  // happen, so that half stands in every state.
+  const aliveOff = state.kind === "live" ? noCheck : null;
+  // One line per half that is off, so the user reads what stopped rather than
+  // which key names it first — except where an unreadable store hands both
+  // halves the same cause, and printing it twice is the wall of text a phone
+  // banner can least afford.
+  const off =
+    retryOff !== null && retryOff === aliveOff
+      ? ["Auto-reconnect and link checks are both off.", `Why: ${retryOff}.`]
+      : [
+          retryOff === null ? null : `Auto-reconnect is off: ${retryOff}.`,
+          aliveOff === null ? null : `Link checks are off: ${aliveOff}.`,
+        ].filter((line): line is string => line !== null);
+
+  // The line and its way out are one thing: naming a link the phone cannot
+  // verify without offering the redial that escapes it leaves the user red they
+  // cannot act on.
+  const offerReconnect = aliveOff !== null;
+  const body = bodyOf(state);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -378,6 +498,7 @@ export function PhoneDesktop({
           detail={[
             `Encrypted link to ${desktop.host}`,
             desktop.fingerprint,
+            ...(state.kind === "held" ? [UNLOCK] : []),
             ...(why ? [why] : []),
             ...(reason ? [`The link said: ${reason}`] : []),
           ]}
@@ -403,14 +524,25 @@ export function PhoneDesktop({
           ) : null}
         </div>
       ) : null}
-      {undeclared ? (
-        <p
+      {/* Both bands share one tone, so without an edge between them a lost link
+          and an unusable setting run together into one block. */}
+      {off.length > 0 ? (
+        <div
           role="alert"
           data-tone="error"
-          className="shrink-0 bg-destructive/15 px-3 py-1 text-xs"
+          className="flex shrink-0 items-center gap-2 border-destructive/40 border-t bg-destructive/15 px-3 py-1 text-xs"
         >
-          Auto-reconnect is off: {undeclared}.
-        </p>
+          <div className="min-w-0 flex-1">
+            {off.map((line) => (
+              <p key={line}>{line}</p>
+            ))}
+          </div>
+          {offerReconnect ? (
+            <Button size="xs" onClick={dialNow}>
+              Reconnect
+            </Button>
+          ) : null}
+        </div>
       ) : null}
       {App ? (
         <div
@@ -421,10 +553,8 @@ export function PhoneDesktop({
             <App />
           </AppCrash>
         </div>
-      ) : state.kind === "lost" ? null : (
-        <p className="p-4 text-sm text-muted-foreground">
-          Connecting to desktop...
-        </p>
+      ) : body === null ? null : (
+        <p className="p-4 text-sm text-muted-foreground">{body}</p>
       )}
     </div>
   );
