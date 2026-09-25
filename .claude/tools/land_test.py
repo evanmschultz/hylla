@@ -70,6 +70,63 @@ def reap_guard_failures() -> list[str]:
             bad.append("--reap returned ok but left the lane directory")
     return bad
 
+def orphan_lane_failures() -> list[str]:
+    """A lane git already deregistered is reaped when it holds only generated
+    output, and REFUSED when it holds anything else.
+
+    The commit hook rebuilds graphify in the background, so it can recreate the
+    directory after `worktree remove` has deregistered the lane and before the
+    removal lands — leaving a folder git no longer knows about.
+    """
+    bad = []
+    for leftover, should_reap in (("graphify-out", True), ("work.txt", False)):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, lanes = root / "main", root / "lanes"
+            repo.mkdir()
+            lanes.mkdir()
+            git("init", "-q", "-b", "main", cwd=repo)
+            git("config", "user.email", "t@t", cwd=repo)
+            git("config", "user.name", "t", cwd=repo)
+            (repo / "a.txt").write_text("one\n")
+            git("add", "-A", cwd=repo)
+            git("commit", "-q", "-m", "feat(x): one", cwd=repo)
+
+            name = "orphan"
+            lane = lanes / f"{land.PREFIX}{name}"
+            branch = f"{land.BRANCH_PREFIX}{name}"
+            git("worktree", "add", "-q", "-b", branch, str(lane), cwd=repo)
+            (lane / "b.txt").write_text("two\n")
+            git("add", "-A", cwd=lane)
+            git("commit", "-q", "-m", "feat(x): two", cwd=lane)
+            git("merge", "--no-ff", "-q", branch, "-m", "merge: two", cwd=repo)
+
+            git("worktree", "remove", "--force", str(lane), cwd=repo)
+            lane.mkdir()
+            target = lane / leftover
+            target.mkdir() if leftover == "graphify-out" else target.write_text("x\n")
+
+            land.REPO, land.LANES = repo, lanes
+            argv = sys.argv
+            sys.argv = ["land.py", name, "--reap"]
+            try:
+                rc = land.main()
+            finally:
+                sys.argv = argv
+
+            if should_reap:
+                if rc != 0:
+                    bad.append("--reap refused a deregistered lane holding only generated output")
+                elif lane.exists():
+                    bad.append("--reap returned ok but left a deregistered lane directory")
+            else:
+                if rc == 0:
+                    bad.append("--reap deleted a deregistered lane holding real work")
+                if not target.exists():
+                    bad.append("--reap destroyed work in a deregistered lane")
+    return bad
+
+
 REFUSED = [
     ("Feat(x): capitalised type", "not a conventional type"),
     ("banana(x): unknown type", "not a conventional type"),
@@ -116,11 +173,18 @@ def scratch_guard_failures() -> list[str]:
         "engine.rs": "/// crash-safe (temp file → fsync → atomic rename → dir fsync) so a completed\nfn f() {}\n",
         "wal.rs": "//! write-temp → fsync → atomic rename keeps the temp file off the live path\n",
     }
+    # The marker's own two sources quote every spelling it hunts, so scanning
+    # their content refuses every edit to the guard itself.
+    exempt = {rel: "// SCRATCH PROBE — delete this file\n" for rel in land.SCRATCH_MARKER_SOURCES}
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        for name, body in {**caught, **allowed}.items():
+        for name, body in {**caught, **allowed, **exempt}.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(body)
-        got = land.self_declared_scratch(root, set(caught) | set(allowed))
+        got = land.self_declared_scratch(root, set(caught) | set(allowed) | set(exempt))
+    for name in exempt:
+        if name in got:
+            bad.append(f"scratch guard flagged its own source {name}")
     for name in caught:
         if name not in got:
             bad.append(f"scratch guard MISSED {name}")
@@ -151,6 +215,7 @@ def main() -> int:
         failures.append("land.py passes --no-verify as an argument")
 
     failures.extend(reap_guard_failures())
+    failures.extend(orphan_lane_failures())
     failures.extend(scratch_guard_failures())
 
     for line in failures:
