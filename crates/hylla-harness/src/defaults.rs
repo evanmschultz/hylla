@@ -64,18 +64,13 @@ fn openrouter_base_url() -> Url {
 /// deliberately: the agents Hylla LAUNCHES ITSELF are constrained (RunDir cwd, pinned MCP seed,
 /// tool floor) — this seed is the consumer surface, not that one.
 ///
-/// COST, stated plainly: dropping `--bare` also drops the settings/hooks/skills/plugin/
-/// `.mcp.json`/`CLAUDE.md`/`~/.claude` auto-discovery suppression it provided. Replacing that
-/// suppression by non-auth-breaking means is a FOLLOW-UP unit, not done here.
-///
-/// What remains today is config ROUTING, NOT zero-inheritance. The
-/// [`crate::rundir::SeededRunDir`] cwd + EXACTLY three path-bearing flags the H4 spawn adapter
-/// appends at spawn time — `--settings <path>`, `--mcp-config <path>`, `--strict-mcp-config`
-/// (verbatim argv construction: `crates/hylla-harness/src/adapters/claude.rs:94-105`; they carry
-/// per-run generated paths, hence absent from this default; NO other flag is appended). Scope of
-/// what that buys: `--strict-mcp-config` pins the MCP server set shut, but `claude --help`
-/// documents `--settings` as loading ADDITIONAL settings — keys the generated file omits still
-/// resolve from user/project scope. Parent context is therefore NOT established as suppressed.
+/// This profile carries NO inheritance suppression, and that is where it belongs. The
+/// suppression `--bare` gave — settings, hooks, skills, plugins, `CLAUDE.md`, memory — is part of
+/// a SPAWNED agent's floor, declared per route in the asset its `deny_set_ref` names (shipped
+/// default: `packaging/lagom/deny/claude-default.toml`) and stamped by
+/// [`crate::adapters::ClaudeAdapter`] with flags that keep subscription auth. A profile run
+/// outside a route, as this consumer seed can be, inherits the user's configuration as the user
+/// would expect.
 ///
 /// `--output-format stream-json --verbose` pairs with [`OutputMode::ClaudeJson`] (`--verbose`
 /// is required to stream under `-p`, unit W9-B).

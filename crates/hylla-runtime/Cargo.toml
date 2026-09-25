@@ -35,8 +35,8 @@ hylla-config = { path = "../hylla-config" }
 # degrading to open. Admission MUST load through this, never raw toml.
 lagom-config = { workspace = true }
 # the DECLARED builtin-tool deny-set asset (`packaging/lagom/deny/*.toml`). Raw toml is correct
-# HERE and wrong for a lagom Policy: this document has one field and no kebab/presence coercion to
-# get wrong, and `deny_unknown_fields` makes a misspelled key a refusal rather than an empty set.
+# HERE and wrong for a lagom Policy: this document has no kebab/presence coercion to get wrong,
+# and `deny_unknown_fields` makes a misspelled key a refusal rather than an empty set.
 toml = { workspace = true }
 # `base_url` crosses the settings→harness seam as String→Url; parsing it here is FALLIBLE, so the
 # parser's own typed error must be nameable rather than flattened to a string (§8).

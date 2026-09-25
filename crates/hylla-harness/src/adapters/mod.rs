@@ -25,16 +25,16 @@
 //! ## Isolation contract (INV-200)
 //!
 //! Each harness runs HEADLESS in the seeded per-run dir. ZERO parent-config
-//! inheritance is the TARGET, not a claim these adapters currently establish —
-//! see the per-harness caveats. The adapter owns the harness-specific isolation
-//! primitive:
-//! - **claude** the adapter appends `--settings <gen> --mcp-config <gen>
-//!   --strict-mcp-config` (`adapters/claude.rs`). The MCP server set IS pinned
-//!   shut; settings are NOT — `claude --help` documents `--settings` as loading
-//!   ADDITIONAL settings, so omitted keys still resolve from user/project scope,
-//!   and `--bare`'s auto-discovery suppression is out of the default (it forces
-//!   API-key auth; `defaults.rs:52-81`). Auth: Subscription = claude's own OAuth
-//!   session; ApiKey = the `ANTHROPIC_API_KEY` value the caller resolved into
+//! inheritance is the TARGET; how far each adapter gets is stated per harness.
+//! The adapter owns the harness-specific isolation primitive:
+//! - **claude** the adapter appends the route's DECLARED floor (launch flags and
+//!   `--allowed-tools`, from the asset `deny_set_ref` names), then `--settings
+//!   <gen> --mcp-config <gen> --strict-mcp-config` (`adapters/claude.rs`). The
+//!   shipped floor switches off user/project settings, hooks, skills, CLAUDE.md,
+//!   auto memory and every builtin tool, and refuses any tool it does not allow;
+//!   a route declaring a thinner floor gets exactly that. `--bare` stays out: it
+//!   forces API-key auth. Auth: Subscription = claude's own OAuth session;
+//!   ApiKey = the `ANTHROPIC_API_KEY` value the caller resolved into
 //!   `profile.env`.
 //! - **codex** `CODEX_HOME=<rundir>/codex-home` + a generated `config.toml`
 //!   (`codex exec`); MCP servers land as `[mcp_servers.*]` TOML.
@@ -219,6 +219,27 @@ pub enum AdapterError {
         /// The tool names that could not be denied.
         declared: Vec<String>,
     },
+    /// The declared floor sets a field beyond `deny` — an allowlist, launch flags
+    /// or generated-settings keys — for a harness whose adapter has no surface to
+    /// honour it. Those fields are written in one harness's vocabulary, so
+    /// passing them to another would run the agent under a floor nobody applied.
+    #[error("harness {kind:?} cannot honour the declared floor field `{field}`")]
+    FloorFieldUnsupported {
+        /// The harness the declaration targeted.
+        kind: HarnessKind,
+        /// The first unsupported field, by its asset key.
+        field: &'static str,
+    },
+    /// A declared generated-settings key collides with one the adapter writes
+    /// itself. Refused rather than resolved by precedence, so neither side
+    /// silently overrides the other.
+    #[error("declared settings key `{key}` collides with a key the {kind:?} adapter generates")]
+    FloorSettingsCollision {
+        /// The harness the declaration targeted.
+        kind: HarnessKind,
+        /// The colliding key.
+        key: String,
+    },
 }
 
 /// One external headless harness: turn a validated profile + seeded run dir +
@@ -262,7 +283,9 @@ pub trait HarnessAdapter {
     /// widen or narrow it: a compiled deny value a user cannot override is the
     /// HYLLA.md §1 violation this argument exists to remove. An adapter with no
     /// per-tool deny surface refuses a non-empty set
-    /// ([`AdapterError::DenySetUnsupported`]) rather than drop it silently.
+    /// ([`AdapterError::DenySetUnsupported`]) rather than drop it silently, and
+    /// one that cannot honour the floor's other fields refuses them
+    /// ([`AdapterError::FloorFieldUnsupported`]).
     fn prepare_with_credentials(
         &self,
         profile: &HarnessProfile,

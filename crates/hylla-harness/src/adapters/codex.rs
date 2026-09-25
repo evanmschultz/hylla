@@ -125,6 +125,12 @@ impl HarnessAdapter for CodexAdapter {
                 declared: deny.as_slice().to_vec(),
             });
         }
+        if let Some(field) = deny.first_non_deny_field() {
+            return Err(AdapterError::FloorFieldUnsupported {
+                kind: HarnessKind::Codex,
+                field,
+            });
+        }
         let servers = mcp_servers(&profile.config_seed.mcp_seed)?;
 
         // codex #15451: --output-schema is broken with active MCP servers.
@@ -335,6 +341,48 @@ mod tests {
                 key_env_var: "CODEX_API_KEY".to_string(),
                 base_url: None,
             },
+        }
+    }
+
+    /// A floor field codex has no surface for is refused BY NAME, never dropped — each field on
+    /// its own, so one refusal cannot mask a missing check on another.
+    #[test]
+    fn a_floor_field_codex_cannot_honour_is_refused_by_name() {
+        let (_tmp, run) = seeded();
+        let mut settings = serde_json::Map::new();
+        settings.insert("autoMemoryEnabled".to_string(), json!(false));
+        let cases = [
+            (
+                "allow",
+                vec!["x".to_string()],
+                Vec::new(),
+                serde_json::Map::new(),
+            ),
+            (
+                "args",
+                Vec::new(),
+                vec!["--x".to_string()],
+                serde_json::Map::new(),
+            ),
+            ("settings", Vec::new(), Vec::new(), settings),
+        ];
+        for (field, allow, args, settings) in cases {
+            let floor: BuiltinDenySet = crate::deny::DenySetDocument {
+                deny: Vec::new(),
+                allow,
+                args,
+                settings,
+            }
+            .into();
+            assert_eq!(
+                CodexAdapter
+                    .prepare(&profile(), &run, "x", &floor)
+                    .unwrap_err(),
+                AdapterError::FloorFieldUnsupported {
+                    kind: HarnessKind::Codex,
+                    field,
+                }
+            );
         }
     }
 

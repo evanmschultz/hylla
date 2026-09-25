@@ -1,26 +1,55 @@
-# The shipped DEFAULT builtin-tool deny set for a Claude Code route.
+# The shipped DEFAULT floor for a spawned Claude Code agent.
 #
-# WHY A FILE: a compiled deny constant is a HYLLA.md §1 violation even when its
-# value is the one we want (DL-304 item 1b). Edit this, or point a route's
-# `deny_set_ref` at your own asset — Hylla stamps whatever it is handed.
+# The default is NOTHING: no builtin tool, no inherited settings, hooks,
+# skills, plugins, CLAUDE.md or memory. What the agent gets is the lagom-sealed
+# Hylla MCP, its prompt, and the context that prompt carries.
+#
+# WHY A FILE: a compiled floor is a HYLLA.md §1 violation even when its value is
+# the one we want (DL-304 item 1b). Edit this, or point a route's `deny_set_ref`
+# at your own asset — Hylla stamps whatever it is handed.
+#
+# Every field but `deny` is optional. Only the claude adapter honours `allow`,
+# `args` and `settings`; codex and omp refuse an asset that sets them.
+
+# Launch flags, appended verbatim before the adapter's own. Each one is proven
+# by a real spawn against planted user AND project config:
+#   --permission-mode dontAsk  refuse every tool call `allow` does not cover.
+#   --setting-sources ""       read no user, project or local settings file, so
+#                              no inherited hook, skill, plugin or CLAUDE.md.
+#   --disable-slash-commands   no skill at all, bundled ones included.
+#   --tools ""                 no builtin tool at all; MCP tools are unaffected.
+# `--bare` would do most of this but forces API-key auth; the claude default is
+# subscription auth.
+args = [
+  "--permission-mode", "dontAsk",
+  "--setting-sources", "",
+  "--disable-slash-commands",
+  "--tools", "",
+]
+
+# The allowlist floor: tool rules that run without asking. Under `dontAsk`, a
+# tool this list does not name is refused. `mcp__hylla__*` is every tool the
+# lagom server exposes — and lagom has already narrowed that set to the route's
+# sealed ceiling. A glob is legal only after a literal `mcp__<server>__` prefix.
+allow = ["mcp__hylla__*"]
+
+# Denied builtins. Redundant with `--tools ""` while that flag stays declared,
+# and kept so that dropping the flag does not hand back a shell.
 #
 # EVERY ENTRY MUST BE A BARE TOOL NAME. Claude Code removes a bare-name denied
 # tool from the model's context entirely; a scoped rule like `Bash(rm *)` leaves
-# it advertised and only blocks matching calls. So the spelling decides whether
-# this buys context minimality or only refusal (DL-197).
-#
-# It is still NOT a capability boundary — that is the lagom seal plus pinned
-# arguments — and a tool ABSENT from this list stays reachable.
-#
-# NOT DENIED HERE, and it reads the filesystem: `LSP`. It takes an arbitrary
-# `filePath` and returns symbols, signatures and hover text read off disk, so
-# this list does not make the gated GDD MCP an agent's only file surface.
-# Whether a summary agent needs it is a scope call open to the developer.
+# it advertised and only blocks matching calls (DL-197).
 #
 # `Bash` is denied WHOLE rather than by pattern: shell-write vectors (`cat >`,
-# `tee`, `sed -i`, `perl -pi`, `cp`) bypass file-tool denies, so a pattern
-# allowlist is unsound (DL-60 fork 6).
+# `tee`, `sed -i`, `perl -pi`, `cp`) bypass file-tool denies (DL-60 fork 6), and
+# `dontAsk` still runs read-only shell commands unasked.
 #
-# AN EMPTY LIST IS LEGAL and hands the agent its full builtin surface, shell
-# included (DL-304 item 1a). Do not ship one.
-deny = ["Bash", "Read", "Edit", "Write", "NotebookEdit"]
+# AN EMPTY LIST IS LEGAL and, with `--tools ""` also dropped, hands the agent its
+# full builtin surface, shell included (DL-304 item 1a).
+deny = ["Bash", "Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep"]
+
+# Keys added to the generated settings file. A key the adapter writes itself
+# (`permissions`, `enableAllProjectMcpServers`, `includeCoAuthoredBy`) is refused.
+[settings]
+# Auto memory is the one inherited source `--setting-sources ""` leaves on.
+autoMemoryEnabled = false

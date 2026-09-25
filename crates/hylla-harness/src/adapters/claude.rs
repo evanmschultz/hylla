@@ -3,26 +3,31 @@
 //! The default profile ([`crate::defaults::default_claude`]) carries
 //! `-p --output-format stream-json --verbose` in `headless_cmd` (`--verbose` is
 //! REQUIRED by `--output-format stream-json` under `-p`, else the CLI errors
-//! before streaming — moved from a test-only workaround to the H7 default, unit
-//! W9-B). This adapter appends ONLY the path-bearing isolation flags it must
-//! generate per run: `--settings <run>/claude/settings.json --mcp-config
-//! <run>/claude/mcp.json --strict-mcp-config` (argv construction below), then
-//! user `args`, then the prompt as the final positional argument (the H3 engine
-//! spawns with a null stdin, so the prompt rides argv — `claude -p "<prompt>"`).
-//! All three flags verified present in `claude --help` for the installed
-//! `claude 2.1.207` (run 2026-07-12); ref code.claude.com/docs cli-reference +
-//! headless.
+//! before streaming). After it this adapter appends, in order: the route's
+//! DECLARED floor (`args`, then `--allowed-tools <allow…>`), the path-bearing
+//! isolation flags it generates per run — `--settings <run>/claude/settings.json
+//! --mcp-config <run>/claude/mcp.json --strict-mcp-config` — then user `args`,
+//! then the prompt as the final positional argument (the H3 engine spawns with a
+//! null stdin, so the prompt rides argv — `claude -p "<prompt>"`).
 //!
-//! SCOPE, stated honestly: `--strict-mcp-config` pins the MCP server set shut to
-//! the generated `--mcp-config`, but `claude --help` documents `--settings` as
-//! loading ADDITIONAL settings — keys the generated file omits still resolve
-//! from user/project scope, so ZERO parent-config inheritance is NOT
-//! established. `--bare` (which did suppress auto-discovery) is deliberately OUT
-//! of the shipped default because it forces API-key auth while Hylla's claude
-//! default is OAuth/subscription — rationale + `claude --help` quote at
-//! `crates/hylla-harness/src/defaults.rs:52-81`. A user wanting `--bare` adds it
-//! through the tuple's user-customizable `headless_cmd`/`args`, and this adapter
-//! composes with it unchanged.
+//! WHAT THE SHIPPED FLOOR BUYS (`packaging/lagom/deny/claude-default.toml`,
+//! measured against a real `claude 2.1.278` spawn on subscription auth, with a
+//! fake `$HOME` and cwd planting a hook, a skill and `CLAUDE.md` at user AND
+//! project scope, plus an auto-memory file):
+//! - `--setting-sources ""` — no user/project/local settings file is read, so
+//!   no planted hook fires, no planted skill or `CLAUDE.md` loads. `--settings`
+//!   alone would not do this: it loads ADDITIONAL settings over the files.
+//! - `settings.autoMemoryEnabled = false` — the one source `--setting-sources`
+//!   leaves on: without it the planted memory file reached the model.
+//! - `--disable-slash-commands` — no skill at all, bundled ones included.
+//! - `--tools ""` — no builtin tool at all; MCP tools are unaffected.
+//! - `--permission-mode dontAsk` + `--allowed-tools mcp__hylla__*` — the lagom
+//!   server's tools run unasked and anything unlisted is refused; with the
+//!   allowlist dropped the same MCP call was refused.
+//!
+//! `--bare` would suppress most of this in one flag but forces API-key auth, and
+//! the claude default is OAuth/subscription (`defaults.rs`). A user wanting it,
+//! or a thinner floor, declares so — this adapter stamps whatever it is handed.
 
 use super::support::{base_argv, mcp_servers, resolve_auth, resolve_cwd, spawn_request};
 use super::{AdapterError, HarnessAdapter, HarnessKind, PreparedSpawn, SeedFile};
@@ -81,28 +86,50 @@ impl HarnessAdapter for ClaudeAdapter {
         // advertised, so an entry must stay a BARE NAME to get the removal.
         //
         // It is still NOT a capability boundary — that is the lagom seal plus
-        // pinned arguments — and it is NOT a claim that the gated GDD MCP is an
-        // agent's only file surface. It is not: `LSP` is a builtin taking an
-        // arbitrary `filePath` and returning symbols, signatures and hover text
-        // read off disk, and the shipped default does not deny it. A DENYLIST
-        // cannot be complete over a builtin set that changes between CLI
-        // versions; the allowlist floor is `--permission-mode dontAsk` plus an
-        // explicit `--allowed-tools`, which this adapter does not emit.
+        // pinned arguments. A DENYLIST cannot be complete over a builtin set that
+        // changes between CLI versions, which is why the floor's other half
+        // exists: the declared `args` and `allow` below.
         //
         // Denying `Bash` at all is denying it WHOLE: shell-write vectors
         // (`cat >`, `tee`, `sed -i`, `perl -pi`, `cp`) bypass file-tool denies
-        // (DL-60 fork 6), so a pattern allowlist is unsound.
-        let settings = serde_json::json!({
+        // (DL-60 fork 6), so a pattern allowlist is unsound. It stays denied even
+        // under `dontAsk`, which still runs read-only shell commands unasked.
+        let mut settings = serde_json::json!({
             "enableAllProjectMcpServers": false,
             "includeCoAuthoredBy": false,
             "permissions": {
                 "deny": deny.as_slice(),
             },
         });
+        // Declared settings keys (e.g. `autoMemoryEnabled = false`, which no
+        // launch flag reaches) join the generated file. A key the adapter already
+        // writes is refused: precedence either way would silently drop one side.
+        let generated = settings
+            .as_object_mut()
+            .expect("the generated settings literal is an object");
+        for (key, value) in deny.settings() {
+            if generated.contains_key(key) {
+                return Err(AdapterError::FloorSettingsCollision {
+                    kind: HarnessKind::Claude,
+                    key: key.clone(),
+                });
+            }
+            generated.insert(key.clone(), value.clone());
+        }
         // Generated MCP config: the seed's servers, normalized under mcpServers.
         let mcp = serde_json::json!({ "mcpServers": servers });
 
         let mut argv = base_argv(profile);
+        // The declared floor goes BEFORE `--settings`. Several claude flags are
+        // variadic (`--tools`, `--allowed-tools`, `--mcp-config`) and swallow
+        // every following non-flag argument; placed last they would eat the
+        // prompt. `--settings` is single-valued and always follows, so it ends
+        // whichever variadic the declaration closes on.
+        argv.extend(deny.args().iter().cloned());
+        if !deny.allow().is_empty() {
+            argv.push("--allowed-tools".to_string());
+            argv.extend(deny.allow().iter().cloned());
+        }
         argv.extend(
             [
                 "--settings",
@@ -159,11 +186,47 @@ mod tests {
     /// `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`, not here.
     fn deny_set() -> BuiltinDenySet {
         BuiltinDenySet::new(
-            ["Bash", "Read", "Edit", "Write", "NotebookEdit"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+            [
+                "Bash",
+                "Read",
+                "Edit",
+                "Write",
+                "NotebookEdit",
+                "Glob",
+                "Grep",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
         )
+    }
+
+    /// A floor declaring every field, with values no default could produce, so an adapter
+    /// that stamped a compiled floor instead of this one fails.
+    fn declared_floor() -> BuiltinDenySet {
+        let mut settings = serde_json::Map::new();
+        settings.insert("autoMemoryEnabled".to_string(), json!(false));
+        crate::deny::DenySetDocument {
+            deny: vec!["Bash".to_string()],
+            allow: vec!["mcp__hylla__*".to_string(), "mcp__hylla__extra".to_string()],
+            args: vec![
+                "--permission-mode".to_string(),
+                "dontAsk".to_string(),
+                "--tools".to_string(),
+                String::new(),
+            ],
+            settings,
+        }
+        .into()
+    }
+
+    fn settings_json(prep: &PreparedSpawn) -> serde_json::Value {
+        let f = prep
+            .seed_files
+            .iter()
+            .find(|f| f.path.file_name() == Some("settings.json"))
+            .unwrap();
+        serde_json::from_str(&f.contents).unwrap()
     }
 
     fn seeded() -> (tempfile::TempDir, SeededRunDir) {
@@ -409,8 +472,106 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&settings.contents).unwrap();
         assert_eq!(
             v["permissions"]["deny"],
-            json!(["Bash", "Read", "Edit", "Write", "NotebookEdit"]),
+            json!([
+                "Bash",
+                "Read",
+                "Edit",
+                "Write",
+                "NotebookEdit",
+                "Glob",
+                "Grep"
+            ]),
             "default profile must deny Bash + all builtin file tools exactly"
+        );
+    }
+
+    /// THE ORACLE: the declared floor reaches argv verbatim — launch flags, then the allowlist —
+    /// and sits BEFORE `--settings`, so a variadic flag the declaration ends on (`--tools ""`,
+    /// `--allowed-tools …`) is closed by an option and can never swallow the prompt.
+    #[test]
+    fn declared_floor_reaches_argv_before_the_generated_flags() {
+        let (_tmp, run) = seeded();
+        let prep = ClaudeAdapter
+            .prepare(&profile(), &run, "the-prompt", &declared_floor())
+            .unwrap();
+        let cdir = run.claude();
+        assert_eq!(
+            prep.request.argv,
+            vec![
+                "claude",
+                "--bare",
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--permission-mode",
+                "dontAsk",
+                "--tools",
+                "",
+                "--allowed-tools",
+                "mcp__hylla__*",
+                "mcp__hylla__extra",
+                "--settings",
+                cdir.join("settings.json").as_str(),
+                "--mcp-config",
+                cdir.join("mcp.json").as_str(),
+                "--strict-mcp-config",
+                "--model",
+                "claude-sonnet-5",
+                "the-prompt",
+            ]
+        );
+    }
+
+    /// An empty allowlist emits no `--allowed-tools` at all: the flag is variadic and takes at
+    /// least one value, and an empty list already means "nothing runs unasked".
+    #[test]
+    fn empty_allowlist_emits_no_allowed_tools_flag() {
+        let (_tmp, run) = seeded();
+        let prep = ClaudeAdapter
+            .prepare(&profile(), &run, "hi", &deny_set())
+            .unwrap();
+        assert!(
+            !prep.request.argv.iter().any(|a| a == "--allowed-tools"),
+            "{:?}",
+            prep.request.argv
+        );
+    }
+
+    /// Declared settings keys join the generated file beside the adapter's own.
+    #[test]
+    fn declared_settings_keys_join_the_generated_settings() {
+        let (_tmp, run) = seeded();
+        let prep = ClaudeAdapter
+            .prepare(&profile(), &run, "hi", &declared_floor())
+            .unwrap();
+        let v = settings_json(&prep);
+        assert_eq!(v["autoMemoryEnabled"], json!(false));
+        assert_eq!(v["permissions"]["deny"], json!(["Bash"]));
+        assert_eq!(v["enableAllProjectMcpServers"], json!(false));
+    }
+
+    /// A declared key the adapter also writes is refused by name — never resolved by
+    /// precedence, which would silently drop the declared deny list or the declared value.
+    #[test]
+    fn declared_settings_key_colliding_with_a_generated_key_refuses() {
+        let (_tmp, run) = seeded();
+        let mut settings = serde_json::Map::new();
+        settings.insert("permissions".to_string(), json!({ "allow": ["Bash"] }));
+        let floor: BuiltinDenySet = crate::deny::DenySetDocument {
+            deny: vec!["Bash".to_string()],
+            allow: Vec::new(),
+            args: Vec::new(),
+            settings,
+        }
+        .into();
+        assert_eq!(
+            ClaudeAdapter
+                .prepare(&profile(), &run, "hi", &floor)
+                .unwrap_err(),
+            AdapterError::FloorSettingsCollision {
+                kind: HarnessKind::Claude,
+                key: "permissions".to_string(),
+            }
         );
     }
 

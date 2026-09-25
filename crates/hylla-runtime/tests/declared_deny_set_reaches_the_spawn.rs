@@ -238,12 +238,103 @@ async fn the_shipped_default_asset_is_what_a_default_route_stamps() {
         claude_settings(&prepared)["permissions"]["deny"],
         serde_json::json!(expected),
     );
-    // LSP is NOT denied by the shipped default, and it reads the filesystem. Locked so the
-    // adapter's comment and the asset's comment cannot quietly stop being true together.
+    // LSP is removed by the declared `--tools ""`, not by name here. Locked so a reader cannot
+    // mistake the deny list for the whole builtin floor.
     assert!(
         !expected.iter().any(|t| t == "LSP"),
-        "the shipped default now denies LSP — update the adapter and asset comments that say it \
-         does not, and record the scope call"
+        "the shipped default now denies LSP by name — update the asset comment on `--tools`"
+    );
+}
+
+/// The shipped asset's `key` as a string list, read straight off the file.
+fn shipped_list(doc: &toml::Value, key: &str) -> Vec<String> {
+    doc[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("{key} is an array"))
+        .iter()
+        .map(|v| v.as_str().expect("a string").to_owned())
+        .collect()
+}
+
+/// THE ORACLE for the shipped floor: the asset's `args` and `allow` reach the spawned argv and its
+/// `settings` reach the generated file, each against the bytes on disk.
+///
+/// The shipped VALUES are locked too, because they are the default the developer ruled — a
+/// spawned agent gets nothing it was not given: refuse-unless-allowed, no inherited settings
+/// file, no skill, no builtin tool, no auto memory, and only the Hylla MCP server allowed.
+#[tokio::test]
+async fn the_shipped_floor_reaches_the_spawned_argv_and_settings() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = policy_root(&tmp);
+    let db = on_disk(&tmp).await;
+    let read = seeded_route(
+        &db,
+        &route_row("claude", Some("packaging/lagom/deny/claude-default.toml")),
+    )
+    .await;
+    let route = to_agent_route(&db, &read, &root, spawn_inputs())
+        .await
+        .expect("the declared route lowers");
+
+    let doc: toml::Value = toml::from_str(
+        &std::fs::read_to_string(repo_root().join("packaging/lagom/deny/claude-default.toml"))
+            .expect("read the shipped asset"),
+    )
+    .expect("the shipped asset parses");
+    let args = shipped_list(&doc, "args");
+    let allow = shipped_list(&doc, "allow");
+    let deny = shipped_list(&doc, "deny");
+
+    assert_eq!(
+        args,
+        [
+            "--permission-mode",
+            "dontAsk",
+            "--setting-sources",
+            "",
+            "--disable-slash-commands",
+            "--tools",
+            "",
+        ],
+        "the shipped launch floor changed"
+    );
+    assert_eq!(allow, ["mcp__hylla__*"], "the shipped allowlist changed");
+    for tool in ["Bash", "Glob", "Grep"] {
+        assert!(
+            deny.iter().any(|t| t == tool),
+            "{tool} not denied: {deny:?}"
+        );
+    }
+
+    let run = seeded_run(&tmp, "floor-shipped").await;
+    let prepared = adapter_for(route.kind)
+        .prepare_with_credentials(
+            &route.profile,
+            &run,
+            "prompt",
+            &route.deny_tools,
+            &SpawnCredentials::None,
+        )
+        .expect("the adapter prepares");
+
+    let mut floor = args.clone();
+    floor.push("--allowed-tools".to_owned());
+    floor.extend(allow);
+    let argv = &prepared.request.argv;
+    let at = argv
+        .windows(floor.len())
+        .position(|w| w == floor.as_slice())
+        .unwrap_or_else(|| panic!("the declared floor is not in argv: {argv:?}"));
+    assert_eq!(
+        argv[at + floor.len()],
+        "--settings",
+        "the floor must end on a single-valued flag, or a variadic eats the prompt: {argv:?}"
+    );
+    assert_eq!(argv.last().map(String::as_str), Some("prompt"));
+
+    assert_eq!(
+        claude_settings(&prepared)["autoMemoryEnabled"],
+        serde_json::json!(false)
     );
 }
 

@@ -68,6 +68,13 @@ impl HarnessAdapter for OmpAdapter {
         if profile.config_seed.config_dir.as_str().is_empty() {
             return Err(AdapterError::OmpUnseeded);
         }
+        // omp honours the deny list through its approval overlay and nothing else.
+        if let Some(field) = deny.first_non_deny_field() {
+            return Err(AdapterError::FloorFieldUnsupported {
+                kind: HarnessKind::Omp,
+                field,
+            });
+        }
         // Isolation gate (shared): null MCP seed ⇒ hard fail.
         let servers = mcp_servers(&profile.config_seed.mcp_seed)?;
 
@@ -246,6 +253,48 @@ mod tests {
                 key_env_var: "OPENROUTER_API_KEY".to_string(),
                 base_url: None,
             },
+        }
+    }
+
+    /// A floor field omp has no surface for is refused BY NAME, never dropped — each field on
+    /// its own, so one refusal cannot mask a missing check on another.
+    #[test]
+    fn a_floor_field_omp_cannot_honour_is_refused_by_name() {
+        let (_tmp, run) = seeded();
+        let mut settings = serde_json::Map::new();
+        settings.insert("autoMemoryEnabled".to_string(), json!(false));
+        let cases = [
+            (
+                "allow",
+                vec!["x".to_string()],
+                Vec::new(),
+                serde_json::Map::new(),
+            ),
+            (
+                "args",
+                Vec::new(),
+                vec!["--x".to_string()],
+                serde_json::Map::new(),
+            ),
+            ("settings", Vec::new(), Vec::new(), settings),
+        ];
+        for (field, allow, args, settings) in cases {
+            let floor: BuiltinDenySet = crate::deny::DenySetDocument {
+                deny: vec!["bash".to_string()],
+                allow,
+                args,
+                settings,
+            }
+            .into();
+            assert_eq!(
+                OmpAdapter
+                    .prepare(&profile(), &run, "x", &floor)
+                    .unwrap_err(),
+                AdapterError::FloorFieldUnsupported {
+                    kind: HarnessKind::Omp,
+                    field,
+                }
+            );
         }
     }
 
