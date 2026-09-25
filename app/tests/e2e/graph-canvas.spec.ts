@@ -34,6 +34,16 @@ import { awaitHoverPick, grantSweepBudget, sweepForNode } from "./hover-sweep";
  * re-scope this one mid-run (HYLLA.md §2.1).
  */
 const GRAPH_URL = "/graph.html?artifact_id=hylla-fixture/e2e-seed&branch=main";
+
+/**
+ * The shipped styling in `src/features/graph/toCosmos.ts`, restated because the
+ * page exposes colours, not constants; `toCosmos.test.ts` locks the same
+ * values at the source.
+ */
+const NEUTRAL_LINK_ALPHA = 0.3;
+const UNRELATED_POINT_ALPHA = 0.28;
+/** Summarised nodes rest solid, unsummarised ones faded. */
+const RESTING_POINT_ALPHAS = [1, 0.55];
 /**
  * Exact DEV seam exposed by GraphCanvas. This is deliberately data-only:
  * renderer methods and internal point coordinates never become a test API.
@@ -218,8 +228,26 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     );
     expect(initialNeutralStyle?.incidentLink).not.toBeNull();
     expect(initialNeutralStyle?.unrelatedLink).not.toBeNull();
-    expect(initialNeutralStyle?.incidentLink?.color[3]).toBeCloseTo(0.42);
-    expect(initialNeutralStyle?.unrelatedLink?.color[3]).toBeCloseTo(0.42);
+    expect(initialNeutralStyle?.incidentLink?.color[3]).toBeCloseTo(
+      NEUTRAL_LINK_ALPHA,
+    );
+    expect(initialNeutralStyle?.unrelatedLink?.color[3]).toBeCloseTo(
+      NEUTRAL_LINK_ALPHA,
+    );
+    // A point's resting alpha carries its enrichment state, so each sample's
+    // own neutral value is what selection must keep or restore.
+    const restingAlpha = {
+      selected: initialNeutralStyle?.selected.color[3] ?? -1,
+      neighbor: initialNeutralStyle?.neighbor?.color[3] ?? -1,
+      unrelated: initialNeutralStyle?.unrelated?.color[3] ?? -1,
+    };
+    // Float32 on the GPU side, so membership is by closeness, not identity.
+    for (const alpha of Object.values(restingAlpha)) {
+      expect(
+        RESTING_POINT_ALPHAS.some((a) => Math.abs(a - alpha) < 1e-3),
+        `resting point alpha ${alpha}`,
+      ).toBe(true);
+    }
 
     await page.mouse.click(pick.sx, pick.sy);
 
@@ -260,7 +288,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
           ),
         { timeout: 8_000 },
       )
-      .toBeCloseTo(0.12);
+      .toBeCloseTo(UNRELATED_POINT_ALPHA);
     const selectedStyle = await page.evaluate(
       (id) =>
         (window as unknown as CosmosWindow).__hyllaCosmos?.readSelectionStyle(
@@ -274,8 +302,12 @@ test.describe("graph canvas render + nav (live devserver)", () => {
       (selectedStyle?.linkCount ?? 0) * 4,
     );
     expect(selectedStyle?.selected.color[3]).toBe(1);
-    expect(selectedStyle?.neighbor?.color[3]).toBe(1);
-    expect(selectedStyle?.unrelated?.color[3]).toBeCloseTo(0.12);
+    expect(selectedStyle?.neighbor?.color[3]).toBeCloseTo(
+      restingAlpha.neighbor,
+    );
+    expect(selectedStyle?.unrelated?.color[3]).toBeCloseTo(
+      UNRELATED_POINT_ALPHA,
+    );
     expect(selectedStyle?.incidentLink).not.toBeNull();
     expect(selectedStyle?.unrelatedLink).not.toBeNull();
     expect(selectedStyle?.incidentLink?.color[3] ?? 0).toBeGreaterThan(
@@ -319,7 +351,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
           ),
         { timeout: 8_000 },
       )
-      .toBe(1);
+      .toBeCloseTo(restingAlpha.unrelated);
     const neutralStyle = await page.evaluate(
       (id) =>
         (window as unknown as CosmosWindow).__hyllaCosmos?.readSelectionStyle(
@@ -327,11 +359,17 @@ test.describe("graph canvas render + nav (live devserver)", () => {
         ) ?? null,
       pick.id,
     );
-    expect(neutralStyle?.selected.color[3]).toBe(1);
-    expect(neutralStyle?.neighbor?.color[3]).toBe(1);
-    expect(neutralStyle?.unrelated?.color[3]).toBe(1);
-    expect(neutralStyle?.incidentLink?.color[3]).toBeCloseTo(0.42);
-    expect(neutralStyle?.unrelatedLink?.color[3]).toBeCloseTo(0.42);
+    expect(neutralStyle?.selected.color[3]).toBeCloseTo(restingAlpha.selected);
+    expect(neutralStyle?.neighbor?.color[3]).toBeCloseTo(restingAlpha.neighbor);
+    expect(neutralStyle?.unrelated?.color[3]).toBeCloseTo(
+      restingAlpha.unrelated,
+    );
+    expect(neutralStyle?.incidentLink?.color[3]).toBeCloseTo(
+      NEUTRAL_LINK_ALPHA,
+    );
+    expect(neutralStyle?.unrelatedLink?.color[3]).toBeCloseTo(
+      NEUTRAL_LINK_ALPHA,
+    );
     expect(await livePointInvariant(page, pick.id)).toEqual(invariantBefore);
     await expect(
       page.locator('[role="alert"], [data-tone="error"]'),

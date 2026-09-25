@@ -73,7 +73,7 @@ export const tide: Theme = {
         secondary: "#e3ecea",
         secondaryForeground: "#2b3a39",
         muted: "#e6eceb",
-        mutedForeground: "#5f6e6d",
+        mutedForeground: "#596867",
         accent: "#e3ecea",
         accentForeground: "#2b3a39",
         destructive: "#c0392b",

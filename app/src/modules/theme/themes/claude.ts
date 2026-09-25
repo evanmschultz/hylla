@@ -73,7 +73,7 @@ export const claude: Theme = {
         secondary: "#f0eee6",
         secondaryForeground: "#3d3a2f",
         muted: "#efece4",
-        mutedForeground: "#73705f",
+        mutedForeground: "#6b6858",
         accent: "#f0ede4",
         accentForeground: "#3d3a2f",
         destructive: "#c0392b",

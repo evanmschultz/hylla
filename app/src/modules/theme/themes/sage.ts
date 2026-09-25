@@ -73,7 +73,7 @@ export const sage: Theme = {
         secondary: "#e6ecdd",
         secondaryForeground: "#36422f",
         muted: "#e8ecdf",
-        mutedForeground: "#6b7563",
+        mutedForeground: "#5f6957",
         accent: "#e6ecdd",
         accentForeground: "#36422f",
         destructive: "#c0392b",
