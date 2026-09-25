@@ -1032,6 +1032,10 @@ fn result_digest(bytes: &[u8]) -> Result<String, rmcp::ErrorData> {
 // generating a method this impl block already defines by that name, so
 // providing these here (instead of an empty `impl ... {}`) is enough to
 // wire the gate in without fighting the macro.
+//
+// `name` is explicit because the macro's fallback reads rmcp's own build env,
+// so clients would otherwise see the server as `rmcp`. The version it pairs
+// with is this crate's.
 #[rmcp::tool_handler(router = Self::combined_tool_router())]
 impl rmcp::ServerHandler for HyllaServer {
     /// Rejects a direct `tools/call` for a wire name [`ScopeBinding`] denies
