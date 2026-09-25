@@ -812,6 +812,7 @@ impl AuditDb {
     ///
     /// # Errors
     /// [`AuditError::EmptyRunId`] on a blank `workflow_run_id`;
+    /// [`AuditError::PaddedRunId`] on a padded one;
     /// [`AuditError::EmptyAdmissionScope`] on a blank `artifact_id` or `branch`
     /// (`snapshot` is `i64`, so blankness is unrepresentable);
     /// [`AuditError::RunAlreadyExists`] when that run identity is already admitted
@@ -820,6 +821,11 @@ impl AuditDb {
     pub async fn record_admission(&self, admission: &AdmissionRecord) -> Result<(), AuditError> {
         if admission.workflow_run_id.trim().is_empty() {
             return Err(AuditError::EmptyRunId);
+        }
+        if admission.workflow_run_id.trim() != admission.workflow_run_id {
+            return Err(AuditError::PaddedRunId {
+                run_id: admission.workflow_run_id.clone(),
+            });
         }
         for (column, value) in [
             ("artifact_id", &admission.artifact_id),
@@ -2697,6 +2703,24 @@ mod tests {
             );
         }
         assert!(admission_row(&db, "wf-blank").await.is_none());
+    }
+
+    /// A padded `workflow_run_id` is refused where the run identity enters.
+    /// Downstream it is composed into a work-card key, which refuses MID-RUN
+    /// naming a key nobody wrote; here the refusal names the id as given.
+    #[tokio::test]
+    async fn padded_run_id_is_refused_with_zero_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = file_db(&dir).await;
+        for padded in [" wf-pad", "wf-pad ", " wf-pad ", "wf-pad\t", "\nwf-pad"] {
+            let rec = admission(padded, 0);
+            let err = db.record_admission(&rec).await.expect_err("padded run id");
+            assert!(
+                matches!(err, AuditError::PaddedRunId { ref run_id } if run_id == padded),
+                "expected a padded refusal naming {padded:?}, got {err:?}"
+            );
+            assert!(admission_row(&db, padded).await.is_none());
+        }
     }
 
     /// A replayed `workflow_run_id` is typed-rejected AND leaves the durable row

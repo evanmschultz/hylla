@@ -284,7 +284,12 @@ pub async fn kanban_board(
                     "card is a run step and carries its own column",
                 ));
             }
-            (None, None) => return Err(corrupt(&id, "card carries no step_of edge")),
+            (None, None) => {
+                return Err(corrupt(
+                    &id,
+                    "card carries neither a step_of edge nor a column of its own",
+                ));
+            }
         };
         let column = card.body;
         let (run_key, run) = runs

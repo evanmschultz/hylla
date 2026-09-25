@@ -343,6 +343,48 @@ async fn padded_column_and_branch_names_are_refused() {
     );
 }
 
+/// The key IS the id's last segment, so `" p3 "` and `"p3"` would be two cards
+/// on the board reading as one.
+#[tokio::test]
+async fn a_padded_key_is_refused_wherever_an_id_is_minted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+
+    assert!(matches!(
+        work.id_for(WorkNodeKind::Card, " p3 "),
+        Err(WorkError::PaddedName { name }) if name == " p3 "
+    ));
+    assert!(matches!(
+        work.create_card(card(" p3 ", "todo"), &columns()).await,
+        Err(WorkError::PaddedName { name }) if name == " p3 "
+    ));
+    assert!(matches!(
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Run,
+                key: "r1\t".to_owned(),
+                author: orch(),
+                body: "wf".to_owned(),
+            },
+            &[],
+        )
+        .await,
+        Err(WorkError::PaddedName { name }) if name == "r1\t"
+    ));
+    assert!(
+        work.nodes_of(WorkNodeKind::Card)
+            .await
+            .expect("cards")
+            .is_empty()
+    );
+    assert!(
+        work.nodes_of(WorkNodeKind::Run)
+            .await
+            .expect("runs")
+            .is_empty()
+    );
+}
+
 #[tokio::test]
 async fn undeclared_columns_and_blank_titles_are_refused_and_write_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");

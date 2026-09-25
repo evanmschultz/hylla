@@ -308,7 +308,7 @@ pub enum WorkError {
     /// A branch name was blank.
     #[error("branch name must not be empty")]
     EmptyBranch,
-    /// A column or branch name had leading or trailing whitespace; stored
+    /// A key, column or branch name had leading or trailing whitespace; stored
     /// as given, `" x "` and `"x"` would be two lanes.
     #[error("name {name:?} has leading or trailing whitespace")]
     PaddedName {
@@ -382,7 +382,8 @@ pub enum WorkError {
 
 /// Author and uuid ride in the row's content because the storage row has no
 /// columns for them; the body stays in the same text so FTS reaches it.
-/// Card fields are optional so rows written before cards had them still decode.
+/// The three card fields are optional because every other kind, and a run's
+/// card, carries none of them.
 #[derive(Serialize, Deserialize)]
 struct Payload {
     uuid: Uuid,
@@ -430,6 +431,12 @@ fn refuse_padded(name: &str) -> Result<(), WorkError> {
             name: name.to_owned(),
         })
     }
+}
+
+/// A node a guarded write creates alongside its gated node.
+struct Mint {
+    node: WorkNode,
+    key: String,
 }
 
 fn expect_kind(node: &WorkNode, expected: WorkNodeKind) -> Result<(), WorkError> {
@@ -552,13 +559,16 @@ impl WorkGraph {
     /// Deterministic id for `(kind, key)`.
     ///
     /// # Errors
-    /// [`WorkError::InvalidKey`].
+    /// [`WorkError::InvalidKey`], or [`WorkError::PaddedName`] — the key
+    /// becomes the id's last segment, so `" p3 "` and `"p3"` would be two nodes
+    /// reading as one.
     pub fn id_for(&self, kind: WorkNodeKind, key: &str) -> Result<NodeId, WorkError> {
         if key.trim().is_empty() || key.contains('/') {
             return Err(WorkError::InvalidKey {
                 key: key.to_owned(),
             });
         }
+        refuse_padded(key)?;
         Ok(NodeIdBuilder::new(&self.artifact)
             .segment(kind.segment())
             .segment(key)
@@ -722,22 +732,7 @@ impl WorkGraph {
         let band = head.max_snapshot / Snapshot::SCALE + 1;
         let window = SnapshotWindow::open(Snapshot::committed(band)?);
 
-        let content = encode(&id, &Payload::of(&fresh))?;
-        let node = Node {
-            core: NodeCore {
-                id: id.clone(),
-                scope: self.scope.clone(),
-                kind: fresh.kind.as_str().into(),
-                name: key.to_owned().into(),
-                locator: None,
-                content: Some(content),
-                veracity: None,
-                embedding_rejected: false,
-                external_calls: Vec::new(),
-            },
-            version: window,
-            enrichment: None,
-        };
+        let node = self.row(&fresh, key, window)?;
         let edges = links
             .iter()
             .map(|(kind, to)| self.edge(&id, *kind, to, window))
@@ -779,6 +774,24 @@ impl WorkGraph {
         }
 
         Ok(fresh)
+    }
+
+    fn row(&self, node: &WorkNode, key: &str, window: SnapshotWindow) -> Result<Node, WorkError> {
+        Ok(Node {
+            core: NodeCore {
+                id: node.id.clone(),
+                scope: self.scope.clone(),
+                kind: node.kind.as_str().into(),
+                name: key.to_owned().into(),
+                locator: None,
+                content: Some(encode(&node.id, &Payload::of(node))?),
+                veracity: None,
+                embedding_rejected: false,
+                external_calls: Vec::new(),
+            },
+            version: window,
+            enrichment: None,
+        })
     }
 
     fn edge(&self, from: &NodeId, kind: WorkEdgeKind, to: &NodeId, window: SnapshotWindow) -> Edge {
@@ -865,9 +878,11 @@ impl WorkGraph {
         .await
     }
 
-    /// Puts a card's work on `branch`: the branch node is created on first use
-    /// and the card's new version carries the branch and its edge together.
-    /// Linking the branch a card is already on writes nothing.
+    /// Puts a card's work on `branch`: the card's new version, its `on_branch`
+    /// edge, and the branch node itself on first use all ride ONE guarded
+    /// write, so of several writers racing one card version to different
+    /// branches the losers leave no row behind. Linking the branch a card is
+    /// already on writes nothing.
     ///
     /// # Errors
     /// [`WorkError::WrongKind`], [`WorkError::EmptyBranch`],
@@ -896,34 +911,47 @@ impl WorkGraph {
             }
             None => {}
         }
-        // A stale card must not mint a branch node on its way to drifting.
-        self.current(expected).await?;
-        let branch_id = self.branch(&branch, &author).await?;
-        self.advance(expected, &[(WorkEdgeKind::OnBranch, branch_id)], |next| {
-            next.author = author;
-            next.branch = Some(branch);
-        })
-        .await
-    }
-
-    /// The node for `branch`, created if absent; a racing creator's node is
-    /// the same node.
-    async fn branch(&self, branch: &str, author: &Author) -> Result<NodeId, WorkError> {
-        let created = self
-            .create(
-                NewWorkNode {
+        let key = branch_key(&branch);
+        let branch_id = self.id_for(WorkNodeKind::Branch, &key)?;
+        let links = [(WorkEdgeKind::OnBranch, branch_id.clone())];
+        let mint = match self.storage.get_node(&self.scope, &branch_id).await {
+            Ok(_) => None,
+            Err(StorageError::NodeNotFound { .. }) => Some(Mint {
+                node: WorkNode {
+                    id: branch_id.clone(),
+                    uuid: Uuid::new_v4(),
                     kind: WorkNodeKind::Branch,
-                    key: branch_key(branch),
                     author: author.clone(),
-                    body: branch.to_owned(),
+                    body: branch.clone(),
+                    title: None,
+                    column: None,
+                    branch: None,
                 },
-                &[],
-            )
+                key,
+            }),
+            Err(other) => return Err(other.into()),
+        };
+        let minted = mint.is_some();
+        let onto = |author: Author, branch: String| {
+            move |next: &mut WorkNode| {
+                next.author = author;
+                next.branch = Some(branch);
+            }
+        };
+        let linked = self
+            .advance_minting(expected, mint, &links, onto(author.clone(), branch.clone()))
             .await;
-        match created {
-            Ok(node) => Ok(node.id),
-            Err(WorkError::AlreadyExists { id }) => Ok(id),
-            Err(other) => Err(other),
+        match linked {
+            // Our mint met a rival's committed row for the same branch, minted
+            // between our read and our write. That row is durable now, so the
+            // retry reads it and carries no mint of its own.
+            Err(WorkError::Storage(_))
+                if minted && self.storage.get_node(&self.scope, &branch_id).await.is_ok() =>
+            {
+                self.advance_minting(expected, None, &links, onto(author, branch))
+                    .await
+            }
+            other => other,
         }
     }
 
@@ -947,6 +975,19 @@ impl WorkGraph {
         links: &[(WorkEdgeKind, NodeId)],
         change: impl FnOnce(&mut WorkNode),
     ) -> Result<WorkNode, WorkError> {
+        self.advance_minting(expected, None, links, change).await
+    }
+
+    /// [`advance`](Self::advance), additionally creating `mint` in the same
+    /// transaction. A link may target it before it exists: its kind comes from
+    /// the mint rather than a read.
+    async fn advance_minting(
+        &self,
+        expected: &WorkNode,
+        mint: Option<Mint>,
+        links: &[(WorkEdgeKind, NodeId)],
+        change: impl FnOnce(&mut WorkNode),
+    ) -> Result<WorkNode, WorkError> {
         let id = &expected.id;
         let drift = || WorkError::Drift {
             id: id.clone(),
@@ -958,7 +999,10 @@ impl WorkGraph {
             return Err(drift());
         }
         for (edge, target) in links {
-            let to = self.read_node(target).await?.kind;
+            let to = match &mint {
+                Some(m) if m.node.id == *target => m.node.kind,
+                _ => self.read_node(target).await?.kind,
+            };
             if !edge.admits(read.kind, to) {
                 return Err(WorkError::IllegalEdge {
                     edge: *edge,
@@ -977,13 +1021,20 @@ impl WorkGraph {
         let mut next = current.clone();
         next.version = window;
         next.core.content = Some(encode(id, &Payload::of(&updated))?);
-        // The storage contract asks guarded batches to carry no unguarded edge
-        // upserts; these are NEW edges owned by this node's own version, and
-        // they share its transaction, so they land exactly when the gate passes.
+        // Deviates from the storage G7 caller obligation on purpose: the edges are
+        // this node's own new version, but a mint the anchor map cannot name rides
+        // the unguarded graft path, so one landing above a rival's committed row
+        // closes and reopens it. Safe — the re-mint carries the same id, kind and
+        // body, windows stay contiguous with one open, and a loser's batch lands
+        // nothing.
         let edges = links
             .iter()
             .map(|(kind, to)| self.edge(id, *kind, to, window))
             .collect();
+        let mut nodes = vec![next];
+        if let Some(m) = &mint {
+            nodes.push(self.row(&m.node, &m.key, window)?);
+        }
 
         // The one guarded intent whose gate is version_start AND content
         // fingerprint with a mandatory advance: a work row has no locator for a
@@ -999,7 +1050,7 @@ impl WorkGraph {
                 ChangeSet {
                     scope: self.scope.clone(),
                     evict_file_paths: Vec::new(),
-                    nodes: vec![next],
+                    nodes,
                     edges,
                 },
                 CasExpectation {
