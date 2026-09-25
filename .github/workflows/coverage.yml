@@ -13,6 +13,15 @@
 # DL-31. The HARD 70% floor is also enforced locally by `cargo xtask ci`
 # before every push (HYLLA.md §2); this job mirrors that gate, never weakens
 # it.
+#
+# NO FOUNDATION STEP, on purpose. The foundation crate is red by design, so its
+# verdict is the known-red ratchet, not a coverage number; the per-push `test`
+# job in ci.yml already runs that ratchet on every push to main. A nightly copy
+# would judge the same commit twice. Nextest's default-filter keeps the crate
+# out of this instrumented run.
+#
+# Pins: see ci.yml's header; cargo-llvm-cov 0.9.1 (2026-09-06),
+# actions/upload-artifact v7.0.1 (2026-04-10).
 
 name: coverage
 
@@ -21,6 +30,8 @@ on:
         # Nightly 03:00 UTC.
         - cron: "0 3 * * *"
     workflow_dispatch:
+
+permissions: read-all
 
 concurrency:
     group: coverage-${{ github.ref }}
@@ -46,7 +57,9 @@ jobs:
         timeout-minutes: 150
         steps:
             - name: Checkout
-              uses: actions/checkout@v5
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
 
             # ubuntu-latest ships ~14GB free; the instrumented build alone is
             # ~13GB (measured locally 2026-07-13). Reclaim ~25GB of
@@ -62,19 +75,21 @@ jobs:
                   echo "free after cleanup: ${FREE_GB}GB"
                   test "${FREE_GB}" -ge 25
 
-            - name: Install stable Rust toolchain
-              uses: dtolnay/rust-toolchain@stable
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.98.1
 
             - name: Cache cargo build artifacts
-              uses: Swatinem/rust-cache@v2
+              uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
               with:
                   key: coverage
                   cache-on-failure: true
 
             - name: Install cargo-nextest + cargo-llvm-cov
-              uses: taiki-e/install-action@v2
+              uses: taiki-e/install-action@4076c08d76dba979c11a7285295b0716c1d67908 # v2.87.15
               with:
-                  tool: cargo-nextest,cargo-llvm-cov
+                  tool: cargo-nextest@0.9.145,cargo-llvm-cov@0.9.1
 
             # BEFORE the entry point: the workspace suite includes tests that
             # spawn the declared language servers. Same pins as ci.yml.
@@ -88,7 +103,7 @@ jobs:
 
             - name: Upload coverage report
               if: always()
-              uses: actions/upload-artifact@v4
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
               with:
                   name: coverage-lcov
                   path: lcov.info

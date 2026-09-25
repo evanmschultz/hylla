@@ -46,6 +46,7 @@
 //!   setup      install-hooks, then doctor
 
 mod act;
+mod action_pins;
 mod bench;
 mod case_guard;
 mod ci_job;

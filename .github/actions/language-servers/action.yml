@@ -14,7 +14,7 @@ runs:
     using: composite
     steps:
         # WHY: rust-analyzer is a toolchain component, so its version is the
-        # toolchain's — rust-toolchain.toml's `stable`, the same Rust every
+        # toolchain's — rust-toolchain.toml's pinned version, the same Rust every
         # other step builds with.
         - name: Install rust-analyzer
           shell: bash
@@ -24,7 +24,7 @@ runs:
         # WHY go 1.27.1: newest Go (2026-08-28); gopls v0.23.0's go.mod
         # requires go >= 1.26.0. cache off: no go.sum at the repo root.
         - name: Install Go
-          uses: actions/setup-go@v7.0.0
+          uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
           with:
               go-version: "1.27.1"
               cache: false
@@ -40,7 +40,7 @@ runs:
         # WHY node 26.8.2: the version frontend-static already runs; one
         # Node per workflow.
         - name: Install Node
-          uses: actions/setup-node@v7.0.0
+          uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
           with:
               node-version: 26.8.2
 

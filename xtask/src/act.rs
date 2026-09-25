@@ -855,9 +855,9 @@ mod tests {
     }
 
     #[test]
-    fn the_linux_jobs_are_lint_frontend_static_and_test() {
+    fn the_linux_jobs_are_lint_the_frontend_tiers_and_test() {
         let names: Vec<_> = linux_jobs().iter().map(|j| j.name).collect();
-        assert_eq!(names, ["lint", "frontend-static", "test"]);
+        assert_eq!(names, ["lint", "frontend-static", "frontend-unit", "test"]);
         assert!(crate::ci_job::job("tauri-suites").is_some_and(|j| j.host == Host::MacOs));
     }
 

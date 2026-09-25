@@ -1,0 +1,69 @@
+# cargo-deny policy for every Cargo graph we ship: the workspace, app/src-tauri, mobile/src-tauri.
+# `cargo xtask ci-job deps-security` runs it against all three. osv-scanner covers the same
+# lockfiles for vulnerabilities and malicious packages; this adds yanked crates, unmaintained
+# crates, licences and sources, which the OSV database does not judge.
+#
+# An ignore is a dated decision, never a silence: each carries a `reason` naming why it cannot be
+# fixed here and the date it must be re-read. A lapsed date is re-decided, not extended by habit.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+unmaintained = "all"
+# One file serves three graphs, and an ignore for a Tauri-only crate is unused by the workspace.
+unused-ignored-advisory = "allow"
+# Same ids and reasons as osv-scanner.toml, which also carries the machine-read expiry.
+ignore = [
+    { id = "RUSTSEC-2025-0075", reason = "until 2026-10-22: unic-char-range unmaintained, no fix; held by tauri-utils via urlpattern 0.3" },
+    { id = "RUSTSEC-2025-0080", reason = "until 2026-10-22: unic-common unmaintained, no fix; held by tauri-utils via urlpattern 0.3" },
+    { id = "RUSTSEC-2025-0081", reason = "until 2026-10-22: unic-char-property unmaintained, no fix; held by tauri-utils via urlpattern 0.3" },
+    { id = "RUSTSEC-2025-0098", reason = "until 2026-10-22: unic-ucd-version unmaintained, no fix; held by tauri-utils via urlpattern 0.3" },
+    { id = "RUSTSEC-2025-0100", reason = "until 2026-10-22: unic-ucd-ident unmaintained, no fix; held by tauri-utils via urlpattern 0.3" },
+    { id = "RUSTSEC-2024-0370", reason = "until 2026-10-22: proc-macro-error unmaintained, no fix, build-time; held by glib-macros 0.18 (Tauri's Linux gtk stack)" },
+]
+
+[licenses]
+version = 2
+# HYLLA.md §2: no strong copyleft in the shipped binary; MPL-2.0 is file-level and permitted.
+# LGPL is absent on purpose: a crate offering it only as one alternative still passes on the others.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-1-Clause",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "NCSA",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.93
+# Each graph uses a subset of this list, so an entry unused by one graph is expected.
+unused-allowed-license = "allow"
+
+[licenses.private]
+ignore = true
+
+[bans]
+# Pins are owned by `cargo xtask exact-pins`, which demands `=X.Y.Z` — stricter than a wildcard ban.
+# cargo-deny's own ban would also refuse every versionless workspace `path` dependency, since no
+# crate here sets `publish = false`.
+wildcards = "allow"
+multiple-versions = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# The owned packages, pinned by release tag.
+allow-org = { github = ["hylla-io"] }

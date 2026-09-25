@@ -15,10 +15,12 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-use crate::ci_job::{self, CI_WORKFLOW, COVERAGE_WORKFLOW, Filter, JOBS, SELECTOR_JOB};
+use crate::ci_job::{
+    self, CI_WORKFLOW, COVERAGE_WORKFLOW, Filter, JOBS, SECURITY_WORKFLOW, SELECTOR_JOB,
+};
 
 /// `release.yml` publishes artifacts and checks nothing, so it has no entry point.
-const CHECKED_WORKFLOWS: [&str; 2] = [CI_WORKFLOW, COVERAGE_WORKFLOW];
+const CHECKED_WORKFLOWS: [&str; 3] = [CI_WORKFLOW, COVERAGE_WORKFLOW, SECURITY_WORKFLOW];
 /// Step names a non-entry `run:` step may carry: runner setup, never a check.
 const SETUP_PREFIXES: [&str; 3] = ["Install ", "Prepare ", "Free runner disk"];
 
@@ -620,6 +622,32 @@ mod tests {
         );
         assert!(
             p.iter().any(|m| m.contains("job `coverage` must run")),
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn a_security_scan_outside_the_entry_point_is_red() {
+        let p = mutated(
+            SECURITY_WORKFLOW,
+            "run: cargo xtask ci-job deps-security",
+            "run: osv-scanner scan source -r .",
+        );
+        assert!(
+            p.iter().any(|m| m.contains("job `deps-security` must run")),
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn a_frontend_unit_job_without_its_entry_point_is_red() {
+        let p = mutated(
+            CI_WORKFLOW,
+            "run: cargo xtask ci-job frontend-unit",
+            "run: pnpm --dir app test",
+        );
+        assert!(
+            p.iter().any(|m| m.contains("job `frontend-unit` must run")),
             "{p:?}"
         );
     }

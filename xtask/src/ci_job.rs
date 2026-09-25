@@ -18,12 +18,31 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    COVERAGE_FLOOR, act, case_guard, env_guard, exact_pins, foundation, prepush,
+    COVERAGE_FLOOR, act, action_pins, case_guard, env_guard, exact_pins, foundation, prepush,
     test_doubles_guard, workflow_drift,
 };
 
 pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
 pub const COVERAGE_WORKFLOW: &str = ".github/workflows/coverage.yml";
+pub const SECURITY_WORKFLOW: &str = ".github/workflows/security.yml";
+
+/// Every lockfile we ship, scanned by `deps-security`. A lockfile missing here is never scanned,
+/// so `every_shipped_lockfile_is_scanned` fails when a tracked one is absent.
+pub const SCANNED_LOCKFILES: &[&str] = &[
+    "Cargo.lock",
+    "app/src-tauri/Cargo.lock",
+    "mobile/src-tauri/Cargo.lock",
+    "app/pnpm-lock.yaml",
+    "mobile/pnpm-lock.yaml",
+];
+/// The Cargo graphs behind the Cargo lockfiles above, for cargo-deny.
+pub const DENY_MANIFESTS: &[&str] = &[
+    "Cargo.toml",
+    "app/src-tauri/Cargo.toml",
+    "mobile/src-tauri/Cargo.toml",
+];
+/// The vitest projects `frontend-unit` runs.
+pub const VITEST_PROJECTS: &[&str] = &["app", "mobile"];
 /// The workflow job that evaluates path filters for a PR. A meta job, not a check.
 pub const SELECTOR_JOB: &str = "changes";
 
@@ -194,6 +213,52 @@ pub const JOBS: &[Job] = &[
         ],
     },
     Job {
+        name: "frontend-unit",
+        workflow: CI_WORKFLOW,
+        host: Host::Any,
+        per_push: true,
+        filter: Filter::Always,
+        tools: &[
+            Tool {
+                what: "node",
+                probe: Probe::OnPath(&["node"]),
+                hint: "install the Node version app/package.json's engines declare",
+            },
+            Tool {
+                what: "app/node_modules/.bin/vitest",
+                probe: Probe::File("app/node_modules/.bin/vitest"),
+                hint: "cd app && pnpm install --frozen-lockfile",
+            },
+            Tool {
+                what: "mobile/node_modules/.bin/vitest",
+                probe: Probe::File("mobile/node_modules/.bin/vitest"),
+                hint: "cd mobile && pnpm install --frozen-lockfile",
+            },
+        ],
+    },
+    Job {
+        name: "deps-security",
+        workflow: SECURITY_WORKFLOW,
+        host: Host::Any,
+        per_push: true,
+        filter: Filter::Always,
+        tools: &[
+            Tool {
+                what: "osv-scanner",
+                probe: Probe::Runs("osv-scanner", &["--version"]),
+                hint: "install osv-scanner 2.6.0 (the version .github/workflows/security.yml \
+                       pins): brew install osv-scanner, or \
+                       https://github.com/google/osv-scanner/releases",
+            },
+            Tool {
+                what: "cargo-deny",
+                probe: Probe::Runs("cargo", &["deny", "--version"]),
+                hint: "install cargo-deny 0.20.2 (the version .github/workflows/security.yml \
+                       pins): cargo install --locked cargo-deny@0.20.2",
+            },
+        ],
+    },
+    Job {
         name: "test",
         workflow: CI_WORKFLOW,
         host: Host::Any,
@@ -319,6 +384,7 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
     match job.name {
         "lint" => vec![
             task("workflow drift", workflow_drift::check),
+            task("action pins", action_pins::check),
             task("case collisions", case_guard::check),
             task("env-guard", env_guard::check),
             task("test-doubles-guard", test_doubles_guard::check),
@@ -380,6 +446,50 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                 in_dir(cmd(root, bin.join("biome"), &["lint", "."]), app.clone()),
                 in_dir(cmd(root, bin.join("biome"), &["format", "."]), app),
             ]
+        }
+        // `vitest run`, never watch mode: watch waits for input and a CI step would hang. Run
+        // from each project dir so vitest finds that project's config.
+        "frontend-unit" => VITEST_PROJECTS
+            .iter()
+            .map(|p| {
+                let dir = root.join(p);
+                in_dir(
+                    cmd(root, dir.join("node_modules/.bin/vitest"), &["run"]),
+                    dir,
+                )
+            })
+            .collect(),
+        // `--all-vulns` so nothing is filtered as unimportant: any finding, a MAL- malicious-package
+        // entry included, is red until fixed or ignored with a dated reason in osv-scanner.toml.
+        // An explicit `--config` applies that one file to every lockfile; without it osv-scanner
+        // reads a config only from each lockfile's own directory.
+        "deps-security" => {
+            let mut osv = vec![
+                "scan",
+                "source",
+                "--config",
+                "osv-scanner.toml",
+                "--all-vulns",
+            ];
+            for l in SCANNED_LOCKFILES {
+                osv.extend_from_slice(&["--lockfile", l]);
+            }
+            let mut out = vec![cmd(root, "osv-scanner", &osv)];
+            for m in DENY_MANIFESTS {
+                out.push(cmd(
+                    root,
+                    "cargo",
+                    &[
+                        "deny",
+                        "--manifest-path",
+                        m,
+                        "check",
+                        "--config",
+                        "deny.toml",
+                    ],
+                ));
+            }
+            out
         }
         // Build and run are separate steps so a log localizes a build-phase death from a hang.
         "test" => vec![
@@ -1104,7 +1214,13 @@ mod tests {
     fn a_docs_only_change_selects_every_job_but_tauri_suites() {
         assert_eq!(
             names(&root(), &["docs/HANDOFF.md"]),
-            ["lint", "frontend-static", "test"]
+            [
+                "lint",
+                "frontend-static",
+                "frontend-unit",
+                "deps-security",
+                "test"
+            ]
         );
     }
 
@@ -1112,8 +1228,121 @@ mod tests {
     fn a_remote_link_change_selects_tauri_suites() {
         assert_eq!(
             names(&root(), &["crates/hylla-remote-link/src/lib.rs"]),
-            ["lint", "frontend-static", "test", "tauri-suites"]
+            [
+                "lint",
+                "frontend-static",
+                "frontend-unit",
+                "deps-security",
+                "test",
+                "tauri-suites"
+            ]
         );
+    }
+
+    fn labels(job: &str) -> Vec<String> {
+        steps(self::job(job).unwrap(), &root())
+            .into_iter()
+            .map(|s| s.label)
+            .collect()
+    }
+
+    /// Watch mode never exits, and a project missing from the list is a suite no gate runs.
+    #[test]
+    fn frontend_unit_runs_every_vitest_project_once_and_exits() {
+        let l = labels("frontend-unit");
+        for p in ["app", "mobile"] {
+            let want = format!("{p}/node_modules/.bin/vitest run");
+            assert_eq!(
+                l.iter().filter(|s| s.ends_with(&want)).count(),
+                1,
+                "{want}: {l:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn deps_security_scans_every_lockfile_and_every_cargo_graph() {
+        let l = labels("deps-security");
+        let osv = l.iter().find(|s| s.starts_with("osv-scanner ")).unwrap();
+        assert!(osv.contains("--all-vulns"), "{osv}");
+        assert!(osv.contains("--config osv-scanner.toml"), "{osv}");
+        for lock in SCANNED_LOCKFILES {
+            assert!(osv.contains(&format!("--lockfile {lock}")), "{lock}: {osv}");
+        }
+        for m in DENY_MANIFESTS {
+            assert!(
+                l.iter()
+                    .any(|s| s.contains(&format!("deny --manifest-path {m} check"))),
+                "{m}: {l:?}"
+            );
+        }
+    }
+
+    /// A lockfile nobody listed is a dependency tree nobody scans. Evidence and test fixtures are
+    /// frozen captures, never shipped.
+    #[test]
+    fn every_shipped_lockfile_is_scanned() {
+        let tracked = git(&root(), &["ls-files"]).unwrap().unwrap();
+        let shipped: Vec<&str> = tracked
+            .lines()
+            .filter(|f| f.ends_with("Cargo.lock") || f.ends_with("pnpm-lock.yaml"))
+            .filter(|f| !f.starts_with("docs/") && !f.starts_with("fixtures/"))
+            .collect();
+        assert!(!shipped.is_empty(), "git ls-files found no lockfile");
+        for f in &shipped {
+            assert!(
+                SCANNED_LOCKFILES.contains(f),
+                "{f} is shipped but never scanned"
+            );
+        }
+        for f in SCANNED_LOCKFILES {
+            assert!(shipped.contains(f), "{f} is scanned but not tracked");
+        }
+        for m in DENY_MANIFESTS {
+            let lock = m.replace("Cargo.toml", "Cargo.lock");
+            assert!(SCANNED_LOCKFILES.contains(&lock.as_str()), "{m}");
+        }
+    }
+
+    /// An ignore with no expiry is a permanent silence; two lists that disagree ignore a finding in
+    /// one scanner and not the other.
+    #[test]
+    fn every_ignore_is_dated_reasoned_and_the_same_in_both_scanners() {
+        let osv = read_toml(&root().join("osv-scanner.toml")).unwrap();
+        let mut osv_ids: Vec<String> = Vec::new();
+        for v in osv
+            .get("IgnoredVulns")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let id = v.get("id").and_then(|i| i.as_str()).unwrap();
+            assert!(
+                v.get("ignoreUntil")
+                    .is_some_and(|d| d.as_datetime().is_some()),
+                "{id} has no ignoreUntil date"
+            );
+            assert!(
+                v.get("reason")
+                    .and_then(|r| r.as_str())
+                    .is_some_and(|r| !r.trim().is_empty()),
+                "{id} has no reason"
+            );
+            osv_ids.push(id.to_owned());
+        }
+        let deny = read_toml(&root().join("deny.toml")).unwrap();
+        let mut deny_ids: Vec<String> = Vec::new();
+        for v in deny["advisories"]["ignore"].as_array().unwrap() {
+            let id = v.get("id").and_then(|i| i.as_str()).unwrap_or_else(|| {
+                panic!("deny.toml ignore without an `id` table: {v}");
+            });
+            let reason = v.get("reason").and_then(|r| r.as_str()).unwrap_or("");
+            assert!(reason.starts_with("until "), "{id}: reason names no date");
+            deny_ids.push(id.to_owned());
+        }
+        osv_ids.sort();
+        deny_ids.sort();
+        assert_eq!(osv_ids, deny_ids);
     }
 
     #[test]
