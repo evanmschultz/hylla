@@ -2,8 +2,10 @@
 //! encrypted desktop link (device identity and link commands, keys held in the Keychain) and
 //! `tauri-plugin-store`, which the app uses only to delete the pairing link an older build kept.
 
+pub mod declaration;
 pub mod link_commands;
 pub mod link_identity;
+pub mod link_retry;
 pub mod phone_lock;
 
 /// App entry. On iOS the `mobile_entry_point` attribute exports this as the
@@ -21,7 +23,8 @@ pub fn run() {
             use tauri::Manager;
             use tauri_plugin_store::StoreExt;
             let store = app.store(phone_lock::STORE)?;
-            let seeds = phone_lock::seed(|key| store.get(key));
+            let mut seeds = phone_lock::seed(|key| store.get(key));
+            seeds.extend(link_retry::seed(|key| store.get(key)));
             if !seeds.is_empty() {
                 for (key, value) in seeds {
                     store.set(key, value);

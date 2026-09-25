@@ -562,9 +562,25 @@ function mockPhoneLocal(disk: Record<string, unknown>): void {
   mockWindows("main");
 }
 
+/** The declarations the phone shell seeds into an empty store at launch. */
+function shippedPhoneStore(): Record<string, unknown> {
+  return JSON.parse(
+    readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../mobile/src-tauri/defaults/phone-link.json",
+      ),
+      "utf8",
+    ),
+  );
+}
+
+/** A redial waits out the shipped first backoff step before it dials. */
+const REDIAL = { timeout: 10_000 };
+
 async function bootPaired() {
   desktop.link.paired = PINNED;
-  mockPhoneLocal({});
+  mockPhoneLocal(shippedPhoneStore());
   const MobileApp = await freshMobileApp();
   render(<MobileApp />);
   // The status bar is App's own: nothing in the phone shell draws a footer.
@@ -785,7 +801,11 @@ describe("phone boot", () => {
     fireEvent.click(screen.getByRole("button", { name: /^connected$/i }));
 
     act(() => socket.link.end({ kind: "error", message: "desktop went away" }));
-    await waitFor(() => expect(link()).toContain("Disconnected"));
+    await waitFor(
+      () => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]),
+      REDIAL,
+    );
+    await waitFor(() => expect(link()).toContain("Connected"));
   }, 90_000);
 
   // The indicator's own controls: hold the link now, and let it back.
@@ -806,20 +826,28 @@ describe("phone boot", () => {
     await waitFor(() => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]));
   }, 90_000);
 
-  it("a dropped link shows a reconnect banner and Reconnect dials the desktop again", async () => {
+  it("a desktop that stays away is retried, then named with a Try again that dials it", async () => {
     const socket = await bootPaired();
+    socket.link.unreachable = true;
     act(() => socket.link.end({ kind: "error", message: "desktop went away" }));
 
-    const again = await screen.findByRole("button", { name: /reconnect/i });
-    expect(screen.getByText(/desktop went away/)).toBeTruthy();
+    // The shipped bounds run to their end before the phone asks for a tap.
+    const again = await screen.findByRole(
+      "button",
+      { name: /try again/i },
+      { timeout: 60_000 },
+    );
+    expect(screen.getByText(/can't reach the desktop/i)).toBeTruthy();
+    // The tabs stay: a drop never unmounts the desktop's App.
     expect(screen.getByRole("contentinfo")).toBeTruthy();
+    socket.link.unreachable = false;
     fireEvent.click(again);
 
     await waitFor(() => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]));
     await waitFor(() =>
-      expect(screen.queryByRole("button", { name: /reconnect/i })).toBe(null),
+      expect(screen.queryByRole("button", { name: /try again/i })).toBe(null),
     );
-  }, 90_000);
+  }, 120_000);
 
   // iOS freezes the process, so the native side reports the socket it lost
   // while suspended only once the app is already back in front. Opening the app
@@ -831,10 +859,16 @@ describe("phone boot", () => {
     act(() => setVisibility("visible"));
     act(() => socket.link.end({ kind: "error", message: "the phone slept" }));
 
-    await waitFor(() => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]));
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: /reconnect/i })).toBe(null),
+    await waitFor(
+      () => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]),
+      REDIAL,
     );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Encrypted link").textContent).toContain(
+        "Connected",
+      ),
+    );
+    expect(screen.queryByRole("button", { name: /try again/i })).toBe(null);
   }, 90_000);
 
   /** Every attach the phone made, oldest first. */
@@ -862,9 +896,9 @@ describe("phone boot", () => {
     expect(await screen.findByText(/desktop 11/)).toBeTruthy();
   }, 90_000);
 
-  // The lock/unlock round trip through a REAL RpcClient: its close is what
-  // marks the link lost, and only that lets the attached session reattach.
-  it("reattaches the mirrored session after the link drops and comes back", async () => {
+  // A drop and its redial through a REAL RpcClient: its close is what marks
+  // the link lost, and only that lets the attached session reattach.
+  it("reattaches the mirrored session after the link drops, with no tap anywhere", async () => {
     desktop = new NativeDesktop();
     desktop.sessions = [{ id: 5, cols: 80, rows: 24, shell_pid: 200 }];
     const socket = await bootPaired();
@@ -872,11 +906,12 @@ describe("phone boot", () => {
       timeout: 20_000,
     });
 
-    act(() => socket.link.end({ kind: "error", message: "phone locked" }));
-    fireEvent.click(await screen.findByRole("button", { name: /reconnect/i }));
+    act(() => socket.link.end({ kind: "error", message: "wifi dropped" }));
 
-    await waitFor(() => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]));
-    // Nothing the user does drives this one: the link coming back is enough.
+    await waitFor(
+      () => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]),
+      REDIAL,
+    );
     await waitFor(() => expect(attached(socket)).toEqual([5, 5]), {
       timeout: 20_000,
     });
