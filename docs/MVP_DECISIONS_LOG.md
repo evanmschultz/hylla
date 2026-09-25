@@ -14427,3 +14427,29 @@ N≈340 and why it would not have stopped there.
 Broken if: an exploration term inside the relevance sum; an explored result a caller cannot
 distinguish from a scored one; truncation applied before fusion; a tuned-weights claim with no
 golden set behind it.
+
+## DL-375 · A DECLARED HARNESS TOKEN IS REFUSED UNLESS THE FLOOR VOUCHES FOR IT (dev-ruled 2026-09-25)
+
+Asked because the claude route had no argv gate at all and a measurement showed what that costs.
+**Against the real `claude 2.1.282`, under the shipped floor whose own live test asserts hooks are
+empty, a declared `--plugin-dir` loaded a plugin whose `hooks.json` ran a shell command TWICE** —
+SessionStart and UserPromptSubmit. `--tools ""` denies the MODEL the Bash tool; a plugin hook is
+shell the HARNESS runs, outside the tool surface entirely. An enumeration of the 17 flags measured
+reaching the spawn would not have held: `--help` documents more, and the next release adds more.
+
+1. **EVERY HARNESS ROUTE USES THE SAME GATE: a declared token reaches the spawn only if the floor
+   VOUCHES for it.** Codex has it; claude takes it too. The vouch set is a DECLARATION in the
+   shipped floor asset, never a compiled list — §1 — so the user says what they accept and Hylla
+   enforces exactly that.
+2. **UNDECIDABLE DENIES.** A token the parser cannot classify, or a spelling it folds differently
+   from the binary, is REFUSED rather than admitted. Every fail-open this repository has found was
+   an enumeration that moved from operators to keywords to spellings.
+3. **A DENYLIST IS STILL NOT THE BOUNDARY (DL-197).** This gate is about what a DECLARATION may
+   carry into the spawn; it does not make deny-by-name a capability boundary, and nothing here may
+   be described as if it did.
+4. An empty vouch set refuses even the profile's own subcommand, so an asset that never reached the
+   field fails loud rather than running ungated.
+
+Broken if: a declared token reaching a spawn that the floor does not vouch for; a vouch set
+compiled rather than declared; a parser that admits what it cannot classify; this gate described as
+the capability boundary.
