@@ -72,22 +72,26 @@ fn openrouter_base_url() -> Url {
 /// outside a route, as this consumer seed can be, inherits the user's configuration as the user
 /// would expect.
 ///
-/// `--output-format stream-json --verbose` pairs with [`OutputMode::ClaudeJson`] (`--verbose`
+/// `--output-format=stream-json --verbose` pairs with [`OutputMode::ClaudeJson`] (`--verbose`
 /// is required to stream under `-p`, unit W9-B).
+///
+/// VALUES ATTACH WITH `=` because the vouch gate refuses a bare token, and the remedy is the
+/// attached spelling rather than a floor vouching every model name (`claude 2.1.282` parses
+/// `--output-format=<format>` and `--model=<model>`; a bad value is refused by the flag's own
+/// choices list, so the flag is genuinely read).
 pub fn default_claude() -> HarnessProfile {
     HarnessProfile {
         prefix: Vec::new(),
         cmd: "claude".to_string(),
         headless_cmd: vec![
             "-p".to_string(),
-            "--output-format".to_string(),
-            "stream-json".to_string(),
+            "--output-format=stream-json".to_string(),
             // `--output-format stream-json` under `-p` errors without `--verbose`
             // (verified live 2026-07-12) — a harness-fixed flag, so it belongs in
             // the default headless_cmd, not a test-only workaround (unit W9-B).
             "--verbose".to_string(),
         ],
-        args: vec!["--model".to_string(), CLAUDE_DEFAULT_MODEL.to_string()],
+        args: vec![format!("--model={CLAUDE_DEFAULT_MODEL}")],
         env: BTreeMap::new(),
         cwd: None,
         config_seed: ConfigSeed {
@@ -159,7 +163,9 @@ pub fn default_omp() -> HarnessProfile {
         prefix: Vec::new(),
         cmd: "omp".to_string(),
         headless_cmd: vec!["-p".to_string()],
-        args: vec!["--model".to_string(), OMP_DEFAULT_MODEL.to_string()],
+        // Attached, because the vouch gate refuses a bare token and the remedy is the `=` spelling
+        // rather than a floor vouching every model name.
+        args: vec![format!("--model={OMP_DEFAULT_MODEL}")],
         env: BTreeMap::new(),
         cwd: None,
         config_seed: ConfigSeed {
@@ -215,7 +221,10 @@ mod tests {
         // default headless_cmd (required to stream under -p).
         let p = default_claude();
         assert!(p.headless_cmd.contains(&"--verbose".to_string()));
-        assert!(p.headless_cmd.contains(&"stream-json".to_string()));
+        assert!(
+            p.headless_cmd
+                .contains(&"--output-format=stream-json".to_string())
+        );
     }
 
     #[test]

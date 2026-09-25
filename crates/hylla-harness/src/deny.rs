@@ -14,10 +14,16 @@
 //! accepting a declaration it cannot honour.
 //!
 //! Beyond the deny list the asset may declare the rest of a spawned agent's
-//! floor: an ALLOWLIST, harness launch flags, and generated-settings keys. Those
-//! are harness-specific by nature, so only an adapter that can honour them
-//! accepts them; the others refuse by field name
+//! floor: an ALLOWLIST, harness launch flags, generated-settings keys, and the
+//! argv the floor VOUCHES FOR. Those are harness-specific by nature, so only an
+//! adapter that can honour them accepts them; the others refuse by field name
 //! ([`crate::AdapterError::FloorFieldUnsupported`]).
+//!
+//! [`BuiltinDenySet::argv_allow`] and [`BuiltinDenySet::config_allow`] invert
+//! the direction of the others. A deny list names what to remove; these name
+//! what a declaration is TRUSTED to pass through, and an adapter honouring them
+//! refuses every token they do not cover. An enumeration of known-bad spellings
+//! is not a guard — undecidable must deny.
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -38,6 +44,8 @@ pub struct BuiltinDenySet {
     allow: Vec<String>,
     args: Vec<String>,
     settings: Map<String, Value>,
+    argv_allow: Vec<String>,
+    config_allow: Vec<String>,
 }
 
 impl BuiltinDenySet {
@@ -82,19 +90,47 @@ impl BuiltinDenySet {
         &self.settings
     }
 
-    /// The first floor field beyond `deny` this declaration sets, if any. An
-    /// adapter that can honour only `deny` refuses on it by name.
+    /// Argv tokens a declaration may pass through to this harness (DL-375). A
+    /// dash-led entry covers the flag it names whatever value is ATTACHED to it
+    /// with `=`; a bare entry covers that token verbatim. Case is not folded —
+    /// a short flag and its opposite case are different flags.
+    #[must_use]
+    pub fn argv_allow(&self) -> &[String] {
+        &self.argv_allow
+    }
+
+    /// Config keys a declaration may set on this harness's own config surface.
+    /// An entry covers that dotted key and everything beneath it. Codex's
+    /// alone: it is the only harness we spawn that takes `-c key=value`.
+    #[must_use]
+    pub fn config_allow(&self) -> &[String] {
+        &self.config_allow
+    }
+
+    /// The first floor field beyond `deny` this declaration sets that `honoured`
+    /// does not name. An adapter refuses on it BY NAME, because a floor field
+    /// silently ignored is a floor nobody applied.
+    ///
+    /// The array below is the ONE list of non-`deny` fields; a field added to the
+    /// document and not to it would be unrefusable by every adapter.
+    #[must_use]
+    pub fn first_unhonoured_field(&self, honoured: &[&str]) -> Option<&'static str> {
+        [
+            ("allow", !self.allow.is_empty()),
+            ("args", !self.args.is_empty()),
+            ("settings", !self.settings.is_empty()),
+            ("argv_allow", !self.argv_allow.is_empty()),
+            ("config_allow", !self.config_allow.is_empty()),
+        ]
+        .into_iter()
+        .find(|(name, set)| *set && !honoured.contains(name))
+        .map(|(name, _)| name)
+    }
+
+    /// The first floor field beyond `deny` this declaration sets, if any.
     #[must_use]
     pub fn first_non_deny_field(&self) -> Option<&'static str> {
-        if !self.allow.is_empty() {
-            Some("allow")
-        } else if !self.args.is_empty() {
-            Some("args")
-        } else if !self.settings.is_empty() {
-            Some("settings")
-        } else {
-            None
-        }
+        self.first_unhonoured_field(&[])
     }
 }
 
@@ -123,6 +159,29 @@ pub struct DenySetDocument {
     /// Extra keys for the generated settings file.
     #[serde(default)]
     pub settings: Map<String, Value>,
+    /// Argv tokens the declaration vouches for. ABSENT MEANS VOUCHES NOTHING, so
+    /// an adapter honouring this field refuses every declared token — the safe
+    /// direction for a field a document may simply not have reached yet.
+    #[serde(default)]
+    pub argv_allow: Vec<String>,
+    /// Config keys the declaration vouches for, with the same absent-means-none
+    /// reading.
+    #[serde(default)]
+    pub config_allow: Vec<String>,
+}
+
+/// A shipped `packaging/lagom/deny/*.toml`, parsed through the production
+/// deserializer.
+///
+/// WHY A TEST MAY NOT RESTATE ONE: a hand copy does not move when the asset
+/// moves, so every negative arm keeps passing while the vouch list the gate is
+/// made of grows. Measured — adding `--dangerously-skip-permissions` to the
+/// claude asset left the whole crate green.
+#[cfg(test)]
+pub(crate) fn shipped_floor(asset: &str) -> BuiltinDenySet {
+    toml::from_str::<DenySetDocument>(asset)
+        .expect("a shipped floor asset parses")
+        .into()
 }
 
 impl From<DenySetDocument> for BuiltinDenySet {
@@ -132,6 +191,8 @@ impl From<DenySetDocument> for BuiltinDenySet {
             allow: doc.allow,
             args: doc.args,
             settings: doc.settings,
+            argv_allow: doc.argv_allow,
+            config_allow: doc.config_allow,
         }
     }
 }

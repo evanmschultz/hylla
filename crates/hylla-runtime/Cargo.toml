@@ -68,6 +68,9 @@ pretty_assertions = { workspace = true }
 # a REAL on-disk audit db is the only admissible evidence for the persisted-mint lock;
 # in-memory would not prove the row survives a reopen.
 tempfile = { workspace = true }
+# `vouching_the_stub`: the shipped deny asset pointed at a probe's stub binary, so a fixture cannot
+# drift from the policy the product stamps.
+hylla-test-support = { path = "../hylla-test-support" }
 
 [lints]
 workspace = true

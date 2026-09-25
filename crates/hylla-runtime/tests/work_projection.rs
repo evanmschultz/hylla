@@ -91,6 +91,16 @@ fn pin_tools() -> Vec<ToolDef> {
     .collect()
 }
 
+/// A floor vouching the stub program below, named by absolute path (an absolute `deny_set_ref`
+/// replaces the policy root it is joined onto). The SHIPPED asset vouches `claude` and nothing
+/// else, so a probe running its own binary declares its own floor.
+fn stub_floor(base: &str) -> String {
+    let path = format!("{base}/claude-stub-floor.toml");
+    std::fs::write(&path, "deny = [\"Bash\"]\nargv_allow = [\"/bin/echo\"]\n")
+        .expect("write the stub floor");
+    path
+}
+
 /// The stub route: `/bin/echo` stands in for a harness, so each step completes without a model.
 async fn declared_settings(base: &str) -> SettingsDb {
     let settings = SettingsDb::open(format!("{base}/settings.db").as_str())
@@ -130,7 +140,7 @@ async fn declared_settings(base: &str) -> SettingsDb {
             upstream_args: vec!["serve".to_string()],
             upstream_env_names: Vec::new(),
             updated_at: OffsetDateTime::UNIX_EPOCH,
-            deny_set_ref: Some("packaging/lagom/deny/claude-default.toml".to_string()),
+            deny_set_ref: Some(stub_floor(base)),
         })
         .await
         .expect("route row");

@@ -2762,6 +2762,7 @@ name = "hylla-harness"
 version = "0.0.1"
 dependencies = [
  "camino",
+ "hylla-agent-skill",
  "hylla-audit",
  "hylla-llm",
  "hylla-workflow",
@@ -2775,6 +2776,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tokio-util",
+ "toml",
  "url",
  "uuid",
  "xxhash-rust",
@@ -2929,6 +2931,7 @@ dependencies = [
  "hylla-model",
  "hylla-settings",
  "hylla-storage",
+ "hylla-test-support",
  "hylla-work",
  "hylla-workflow",
  "lagom-config",
