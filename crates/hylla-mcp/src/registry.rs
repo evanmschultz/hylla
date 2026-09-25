@@ -260,6 +260,22 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    ToolSpec {
+        wire_name: "hylla_settings_enrichment_claim_policy_set",
+        summary: "Orch-only: declares the enrichment claim lease (lease_ms > 0) and whether another caller may submit a held node.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_enrichment_claim_policy_get",
+        summary: "Orch-only: reads the declared enrichment claim policy; absent means claims refuse.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     // The administrative declaration surface, over real `settings.db` rows. Sm
     // is enforced by the shared ServerHandler dispatcher, while this inventory
     // records classification only.
@@ -874,6 +890,8 @@ mod tests {
             "hylla_settings_model_set",
             "hylla_settings_model_get",
             "hylla_settings_model_list",
+            "hylla_settings_enrichment_claim_policy_set",
+            "hylla_settings_enrichment_claim_policy_get",
             "hylla_admin_prompt_upsert",
             "hylla_admin_prompt_get",
             "hylla_admin_prompt_list",
@@ -988,6 +1006,8 @@ mod tests {
             ("hylla_settings_model_set", Sm),
             ("hylla_settings_model_get", Sm),
             ("hylla_settings_model_list", Sm),
+            ("hylla_settings_enrichment_claim_policy_set", Sm),
+            ("hylla_settings_enrichment_claim_policy_get", Sm),
             ("hylla_admin_prompt_upsert", Sm),
             ("hylla_admin_prompt_get", Sm),
             ("hylla_admin_prompt_list", Sm),

@@ -270,10 +270,19 @@ fn an_edited_template_is_the_body_a_real_enrichment_run_is_handed() {
         );
     }
     assert_eq!(
-        function_prompts,
-        vec![EDITED.to_owned()],
-        "the run was not handed the edited body"
+        function_prompts.len(),
+        1,
+        "one function node: {function_prompts:?}"
     );
+    for prompt in &function_prompts {
+        let fence = prompt
+            .rfind("⟪HYLLA_DATA⟫")
+            .unwrap_or_else(|| panic!("the prompt carries no fence: {prompt}"));
+        assert!(
+            prompt[..fence].contains(EDITED),
+            "the run was not handed the edited body as its instruction: {prompt}"
+        );
+    }
 
     // Pass 2, the CONTROL: the file that just became ready is a different kind
     // and gets the body written for FILES — so the edited body was selected by
@@ -296,9 +305,9 @@ fn an_edited_template_is_the_body_a_real_enrichment_run_is_handed() {
     }
     assert!(!file_prompts.is_empty(), "no file node became ready");
     for prompt in &file_prompts {
-        assert_ne!(
-            prompt, EDITED,
-            "a file node was served the body written for functions"
+        assert!(
+            !prompt.contains(EDITED),
+            "a file node was served the body written for functions: {prompt}"
         );
     }
 

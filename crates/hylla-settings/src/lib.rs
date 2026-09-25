@@ -27,6 +27,7 @@
 //!   at all: it is stored exactly as declared, so a literal typed there is
 //!   persisted in plaintext (HYLLA.md §12).
 
+mod artifact_profile;
 mod artifact_root;
 mod composite;
 mod enrich_claim;
@@ -53,6 +54,7 @@ mod util;
 mod vocab;
 mod workflow;
 
+pub use artifact_profile::{ARTIFACT_PROMPT_PROFILE_KEY_PREFIX, artifact_prompt_profile_key};
 pub use composite::CompositeRow;
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,

@@ -55,7 +55,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::HyllaServer;
-use crate::prompt_profile::{ProfileResolveError, resolve_declared_profile};
+use crate::prompt_profile::{
+    ProfileResolveError, check_summarized_kind_coverage, resolve_declared_profile,
+};
+
+/// The action a profile's summary bodies are declared under.
+const SUMMARIZE_ACTION: &str = "summarize";
 
 /// Every `hylla_ingest` failure mode.
 #[derive(Debug, thiserror::Error)]
@@ -134,6 +139,11 @@ pub(crate) enum IngestToolError {
     /// an artifact is editable when it is not.
     #[error("record the checkout this artifact's path ids are relative to: {0}")]
     ArtifactRoot(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The declared profile could not be recorded against the artifact. LOUD:
+    /// enrichment reads the profile from that row, so a success returned here
+    /// would summarize this corpus with no profile at all.
+    #[error("record the prompt profile this artifact is summarized under: {0}")]
+    ArtifactProfile(#[source] hylla_settings::SettingsError),
     /// A profile was declared to a server holding no settings.db, which is
     /// where profiles and their bodies live. Refused rather than ignored: a
     /// declaration nobody can read is not a declaration that was honoured.
@@ -583,10 +593,11 @@ pub struct IngestParams {
     /// The user-named prompt profile this corpus's summaries resolve under —
     /// `math-books`, `rust-project`, whatever the user created. No vocabulary
     /// is compiled in. Declared, it is resolved against settings.db BEFORE any
-    /// write, and a profile holding no body for a node type the taxonomy
-    /// requires refuses naming both; omitted, NOTHING is substituted, because
-    /// the reserved `default` profile holds no summarize body for any node type
-    /// and selecting it would refuse every ingest.
+    /// write, a profile holding no body for a node type the taxonomy requires
+    /// refuses naming both, and a success records it against this
+    /// artifact@branch so every later enrichment is asked under it. Omitted,
+    /// the profile recorded for this artifact@branch applies; with none
+    /// recorded, nothing is substituted.
     #[serde(default)]
     pub prompt_profile: Option<String>,
 }
@@ -845,9 +856,10 @@ pub struct IngestOutput {
     /// by declaration is absent: it lost nothing, and naming it would bury the
     /// language that did.
     pub unserved_languages: Vec<UnservedLanguageDto>,
-    /// The prompt profile this ingest declared, normalized to the key the
-    /// registry compares on. `None` means none was declared — never a profile
-    /// this surface picked.
+    /// The prompt profile this artifact is summarized under after this ingest —
+    /// declared here or recorded by an earlier one — normalized to the key the
+    /// registry compares on. `None` means neither exists; never a profile this
+    /// surface picked.
     pub prompt_profile: Option<String>,
 }
 
@@ -926,7 +938,10 @@ impl HyllaServer {
 }
 
 impl HyllaServer {
-    async fn run_ingest(&self, params: IngestParams) -> Result<IngestOutput, IngestToolError> {
+    pub(crate) async fn run_ingest(
+        &self,
+        params: IngestParams,
+    ) -> Result<IngestOutput, IngestToolError> {
         // FIRST, ahead of every read and every write: a mode this surface
         // cannot serve must leave the corpus byte-identical, or the refusal is
         // indistinguishable from the silent partial ingest it exists to prevent.
@@ -956,17 +971,39 @@ impl HyllaServer {
         // that cannot serve this corpus must leave the graph byte-identical,
         // because a body discovered missing after publication leaves a graph
         // only partly summarizable and nothing to tell which nodes those are.
-        let prompt_profile = match &params.prompt_profile {
-            None => None,
-            Some(declared) => match &self.settings {
-                Some(settings) => Some(resolve_declared_profile(settings, declared).await?),
-                None => {
-                    return Err(IngestToolError::PromptProfileUnresolvable {
-                        profile: declared.clone(),
-                    });
+        // An omitted declaration keeps the profile this artifact was last
+        // ingested under: the choice belongs to the corpus, not to one call.
+        let prompt_profile = match (&params.prompt_profile, &self.settings) {
+            (None, None) => None,
+            (Some(declared), None) => {
+                return Err(IngestToolError::PromptProfileUnresolvable {
+                    profile: declared.clone(),
+                });
+            }
+            (Some(declared), Some(settings)) => {
+                Some(resolve_declared_profile(settings, declared).await?)
+            }
+            (None, Some(settings)) => match settings
+                .artifact_prompt_profile_get(
+                    artifact.artifact_id.as_str(),
+                    artifact.branch.as_str(),
+                )
+                .await
+                .map_err(ProfileResolveError::Settings)?
+            {
+                Some(recorded) => {
+                    Some(resolve_declared_profile(settings, recorded.as_str()).await?)
                 }
+                None => None,
             },
         };
+        if let (Some(_), Some(settings)) = (&prompt_profile, &self.settings) {
+            let rules = settings
+                .unit_rules_all()
+                .await
+                .map_err(ProfileResolveError::Settings)?;
+            check_summarized_kind_coverage(&rules, SUMMARIZE_ACTION)?;
+        }
 
         let storage = self.storage_arc();
 
@@ -1057,6 +1094,16 @@ impl HyllaServer {
                 )
                 .await
                 .map_err(|e| IngestToolError::ArtifactRoot(Box::new(e)))?;
+            if let Some(resolved) = &prompt_profile {
+                settings
+                    .artifact_prompt_profile_set(
+                        artifact.artifact_id.as_str(),
+                        artifact.branch.as_str(),
+                        resolved.group(),
+                    )
+                    .await
+                    .map_err(IngestToolError::ArtifactProfile)?;
+            }
         }
 
         let mut output: IngestOutput = report.into();
@@ -2630,6 +2677,111 @@ mod tests {
 
         assert_eq!(out.prompt_profile.as_deref(), Some("math-books"));
         assert!(out.nodes_written > 0, "the ingest still publishes: {out:?}");
+    }
+
+    /// A kind the unit declaration SUMMARIZES but the taxonomy maps to no
+    /// prompt — absorbed by the `code.*` fallback — refuses before any write,
+    /// naming the kind. The control is the covered-profile test above: the
+    /// same profile and repo ingest once the extra unit row is absent.
+    #[tokio::test]
+    async fn ingest_refuses_a_summarized_unit_kind_the_taxonomy_leaves_unprompted() {
+        let settings = crate::testing::unit_declared_settings().await;
+        settings
+            .unit_rule_set("rust", "zqv_summarized_item", hylla_model::UnitClass::Unit)
+            .await
+            .expect("declare an unmapped unit kind");
+        let group = hylla_settings::ProfileName::parse("math-books").expect("profile name");
+        seed_covered_profile(&settings, &group).await;
+        let (server, storage, blob_dir) = server_over_settings(settings.clone()).await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let artifact_id = "github.com/hylla-io/mcp-profile-unprompted";
+        let artifact = ArtifactRef::new(artifact_id, "main").expect("artifact ref");
+
+        let err = server
+            .run_ingest(declared_profile_params(
+                &repo_path,
+                artifact_id,
+                &blob_root,
+                "math-books",
+            ))
+            .await
+            .expect_err("a summarized kind with no prompt must refuse");
+
+        assert!(
+            matches!(
+                &err,
+                IngestToolError::PromptProfile(ProfileResolveError::UnpromptedUnitKinds { kinds })
+                    if kinds == &vec!["code.zqv_summarized_item".to_owned()]
+            ),
+            "{err:?}"
+        );
+        assert!(
+            published_nodes(&storage, &artifact).await.is_empty(),
+            "a refused ingest writes nothing"
+        );
+        assert_eq!(
+            settings
+                .artifact_prompt_profile_get(artifact_id, "main")
+                .await
+                .expect("read"),
+            None,
+            "a refused ingest records no profile"
+        );
+    }
+
+    /// The profile belongs to the artifact: a later ingest that declares none
+    /// keeps the recorded one rather than dropping to no profile.
+    #[tokio::test]
+    async fn a_reingest_declaring_no_profile_keeps_the_recorded_one() {
+        let settings = crate::testing::unit_declared_settings().await;
+        let group = hylla_settings::ProfileName::parse("math-books").expect("profile name");
+        seed_covered_profile(&settings, &group).await;
+        let (server, _storage, blob_dir) = server_over_settings(settings.clone()).await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let artifact_id = "github.com/hylla-io/mcp-profile-kept";
+
+        server
+            .run_ingest(declared_profile_params(
+                &repo_path,
+                artifact_id,
+                &blob_root,
+                "math-books",
+            ))
+            .await
+            .expect("first ingest");
+        assert_eq!(
+            settings
+                .artifact_prompt_profile_get(artifact_id, "main")
+                .await
+                .expect("read"),
+            Some(group.clone())
+        );
+
+        let again = server
+            .run_ingest(IngestParams {
+                repo: repo_path,
+                artifact_id: artifact_id.into(),
+                branch: "main".into(),
+                version: "0.0.2".into(),
+                blob_root: Some(blob_root),
+                mode: IngestMode::Embeddings,
+                prompt_profile: None,
+            })
+            .await
+            .expect("a re-ingest declaring nothing runs");
+        assert_eq!(again.prompt_profile.as_deref(), Some("math-books"));
     }
 
     /// A declared profile missing a body the taxonomy requires REFUSES, names

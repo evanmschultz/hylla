@@ -119,6 +119,17 @@ pub enum ProfileResolveError {
         /// a path taken once per node.
         source: Box<ConfigError>,
     },
+    /// The unit declaration says these kinds are summarized, and the prompt
+    /// taxonomy asks nothing of them — a namespace fallback absorbed them. Every
+    /// such node would reach an agent with no prompt at all.
+    #[error(
+        "summarized node kinds with no prompt in the taxonomy: {}; declare each in prompts.node_types",
+        kinds.join(", ")
+    )]
+    UnpromptedUnitKinds {
+        /// Every raw kind that missed, sorted.
+        kinds: Vec<String>,
+    },
     /// The node-type taxonomy itself could not be read.
     #[error("the prompt node-type taxonomy could not be read: {0}")]
     Taxonomy(#[from] ConfigError),
@@ -176,15 +187,32 @@ impl ResolvedProfile {
         raw_kind: &str,
         action: &str,
     ) -> Result<Option<&str>, ProfileResolveError> {
+        Ok(self
+            .prompt_for_kind(raw_kind, action)?
+            .map(|(_, body)| body))
+    }
+
+    /// As [`Self::body_for_kind`], plus the registry key the body was filed
+    /// under — the coordinate every other per-kind declaration (granularity)
+    /// keys on too.
+    ///
+    /// # Errors
+    /// As [`Self::body_for_kind`].
+    pub fn prompt_for_kind(
+        &self,
+        raw_kind: &str,
+        action: &str,
+    ) -> Result<Option<(String, &str)>, ProfileResolveError> {
         let Some((node_type, action)) = required_coordinate_for_kind(raw_kind, action)? else {
             return Ok(None);
         };
-        self.body(&node_type, &action)
-            .ok_or_else(|| ProfileResolveError::MissingTemplate {
+        match self.body(&node_type, &action) {
+            Some(body) => Ok(Some((node_type, body))),
+            None => Err(ProfileResolveError::MissingTemplate {
                 group: self.group.clone(),
                 missing: MissingBodies(vec![MissingBody { node_type, action }]),
-            })
-            .map(Some)
+            }),
+        }
     }
 
     /// How many coordinates resolved.
@@ -260,6 +288,72 @@ pub fn required_coordinate_for_kind(
         .into_iter()
         .find(|r| r.action == action)
         .map(|r| (r.key, r.action)))
+}
+
+/// Refuses when a kind the per-language unit declaration SUMMARIZES reaches no
+/// prompt coordinate.
+///
+/// The taxonomy's namespace fallback exists for graph-only kinds and requires
+/// nothing, so on its own it cannot tell a graph-only kind from a summarized
+/// one nobody mapped. The unit declaration can: it is the declared list of
+/// summarized kinds, so crossing the two is what makes coverage checkable
+/// before an ingest publishes nodes no agent can be asked about.
+///
+/// # Errors
+/// [`ProfileResolveError::UnpromptedUnitKinds`] naming every such kind;
+/// [`ProfileResolveError::UndeclaredKind`] for a kind the taxonomy cannot
+/// resolve at all; [`ProfileResolveError::Taxonomy`] when it does not read.
+pub fn check_summarized_kind_coverage(
+    rules: &[hylla_model::UnitRules],
+    action: &str,
+) -> Result<(), ProfileResolveError> {
+    let mut unprompted = BTreeSet::new();
+    for language in rules {
+        for (kind, class) in language.iter() {
+            if class == hylla_model::UnitClass::GraphOnly {
+                continue;
+            }
+            let raw = if kind == hylla_model::node::SOURCE_FILE_KIND {
+                kind.to_owned()
+            } else {
+                format!("code.{kind}")
+            };
+            if required_coordinate_for_kind(&raw, action)?.is_none() {
+                unprompted.insert(raw);
+            }
+        }
+    }
+    if unprompted.is_empty() {
+        Ok(())
+    } else {
+        Err(ProfileResolveError::UnpromptedUnitKinds {
+            kinds: unprompted.into_iter().collect(),
+        })
+    }
+}
+
+/// The prompt an agent receives for one node: `body` as the directive, and
+/// `grounding` — the node's content and its children's and dependencies'
+/// summaries — as fenced untrusted data.
+///
+/// Two body shapes, told apart by the content slot. A body declaring the slot
+/// interpolates, so its own fence must enclose the slot or the body is refused,
+/// never repaired. A body with no slot is a directive delivered as written, and
+/// the fence is composed after it around the data, so no corpus byte can reach
+/// the instruction side either way.
+///
+/// # Errors
+/// [`hylla_llm::prompts::PromptError::UnfencedContent`] for a slot-bearing body
+/// whose fence does not enclose every slot.
+pub fn render_node_prompt(
+    body: &str,
+    grounding: &str,
+) -> Result<String, hylla_llm::prompts::PromptError> {
+    if body.contains(hylla_llm::fence::UNTRUSTED_SLOT) {
+        hylla_llm::prompts::render::checked_render(body, grounding)
+    } else {
+        Ok(hylla_llm::fence::fence_untrusted(body, grounding))
+    }
 }
 
 /// Resolves the profile an ingest declared to the bodies it holds.

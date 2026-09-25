@@ -39,8 +39,8 @@ use hylla_fe_api::work_board::kanban_board;
 use hylla_fe_api::{KanbanBoard, WorkflowEvent, WorkflowEventPage};
 use hylla_settings::{
     model_setting_key, provider_setting_key, strip_model_setting_prefix,
-    strip_provider_setting_prefix, AgentRouteRow, ApiAuthMode, EventRow, HarnessProfile,
-    OutputMode, SettingsDb,
+    strip_provider_setting_prefix, AgentRouteRow, ApiAuthMode, EnrichmentClaimPolicy, EventRow,
+    HarnessProfile, OutputMode, SettingsDb,
 };
 use hylla_workflow::{WorkflowDefinition, WorkflowPersistError};
 use tauri::State;
@@ -959,12 +959,107 @@ pub async fn hylla_routes_list(
     routes_list_impl(state.settings()).await
 }
 
+// --- enrichment claim policy -------------------------------------------------
+
+/// The enrichment claim policy on the wire: how long a claim holds, and
+/// whether a caller other than the holder may submit a held node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimPolicyWire {
+    /// Lease length in milliseconds; must be greater than zero.
+    pub lease_ms: u64,
+    /// Whether another caller may submit a node someone else holds.
+    pub foreign_submit: bool,
+}
+
+/// Off-Tauri core of [`hylla_enrichment_claim_policy_get`]. `None` means no
+/// policy is declared, so every claim refuses until one is.
+async fn claim_policy_get_impl(settings: &SettingsDb) -> Result<Option<ClaimPolicyWire>, String> {
+    Ok(settings
+        .enrichment_claim_policy()
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|p| ClaimPolicyWire {
+            lease_ms: p.lease_ms.get(),
+            foreign_submit: p.foreign_submit,
+        }))
+}
+
+/// Off-Tauri core of [`hylla_enrichment_claim_policy_set`]: a zero lease is
+/// refused before any write; the answer is the row read back.
+async fn claim_policy_set_impl(
+    settings: &SettingsDb,
+    policy: ClaimPolicyWire,
+) -> Result<ClaimPolicyWire, String> {
+    let lease_ms = std::num::NonZeroU64::new(policy.lease_ms)
+        .ok_or_else(|| "lease_ms must be greater than zero".to_owned())?;
+    settings
+        .enrichment_claim_policy_set(&EnrichmentClaimPolicy {
+            lease_ms,
+            foreign_submit: policy.foreign_submit,
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    claim_policy_get_impl(settings)
+        .await?
+        .ok_or_else(|| "the claim policy is absent after a successful write".to_owned())
+}
+
+/// Reads the declared enrichment claim policy; `None` when undeclared.
+#[tauri::command]
+pub async fn hylla_enrichment_claim_policy_get(
+    state: State<'_, HyllaState>,
+) -> Result<Option<ClaimPolicyWire>, String> {
+    claim_policy_get_impl(state.settings()).await
+}
+
+/// Declares the enrichment claim policy, replacing any earlier one.
+#[tauri::command]
+pub async fn hylla_enrichment_claim_policy_set(
+    state: State<'_, HyllaState>,
+    policy: ClaimPolicyWire,
+) -> Result<ClaimPolicyWire, String> {
+    claim_policy_set_impl(state.settings(), policy).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     async fn db() -> SettingsDb {
         SettingsDb::open_in_memory().await.expect("open settings")
+    }
+
+    /// The row the claim path reads is the one the command wrote, and a zero
+    /// lease leaves the prior declaration in place.
+    #[tokio::test]
+    async fn claim_policy_round_trips_and_a_zero_lease_is_refused() {
+        let db = db().await;
+        assert_eq!(claim_policy_get_impl(&db).await, Ok(None));
+
+        let declared = ClaimPolicyWire {
+            lease_ms: 45_000,
+            foreign_submit: false,
+        };
+        assert_eq!(claim_policy_set_impl(&db, declared).await, Ok(declared));
+        let stored = db
+            .enrichment_claim_policy()
+            .await
+            .expect("read")
+            .expect("declared");
+        assert_eq!((stored.lease_ms.get(), stored.foreign_submit), (45_000, false));
+
+        let refused = claim_policy_set_impl(
+            &db,
+            ClaimPolicyWire {
+                lease_ms: 0,
+                foreign_submit: true,
+            },
+        )
+        .await
+        .expect_err("a zero lease holds nothing");
+        assert!(refused.contains("lease_ms"), "{refused}");
+        assert_eq!(claim_policy_get_impl(&db).await, Ok(Some(declared)));
     }
 
     /// Seeds defaults and returns a donor profile supplying the un-nameable
