@@ -431,12 +431,14 @@ mod tests {
             policies.join("enrichment.toml"),
         )
         .expect("copy the sealed ceiling");
-        std::fs::copy(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        // The SHIPPED deny set, with `argv_allow` pointed at the stub this probe runs instead of a
+        // real `claude` — everything else stays the policy the product stamps.
+        hylla_test_support::vouching_the_stub(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../packaging/lagom/deny/claude-default.toml"),
-            policies.join("claude-default.toml"),
-        )
-        .expect("copy the declared deny set");
+            &policies.join("claude-default.toml"),
+            &harness,
+        );
 
         settings
             .seed_default_harness_profiles()

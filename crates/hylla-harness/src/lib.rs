@@ -31,7 +31,7 @@ pub mod spawn;
 pub mod workflow;
 
 pub use adapters::{
-    AdapterError, ClaudeAdapter, CodexAdapter, HarnessAdapter, HarnessKind, OmpAdapter,
+    AdapterError, ArgOrigin, ClaudeAdapter, CodexAdapter, HarnessAdapter, HarnessKind, OmpAdapter,
     PreparedSpawn, SeedFile, adapter_for,
 };
 pub use defaults::{default_claude, default_codex, default_ingestion, default_omp};
