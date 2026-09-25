@@ -670,10 +670,10 @@ where
         self
     }
 
-    /// THIS ingest's content-split size, overriding whatever the caller
-    /// resolved globally (DL-319: settable globally AND per ingest).
+    /// THIS ingest's content-split size, overriding the global one the
+    /// content-embedding runtime carries (settable globally AND per ingest).
     ///
-    /// Without this call nothing splits, and an over-size unit reaches the
+    /// Without either, nothing splits, and an over-size unit reaches the
     /// embedding guard, which refuses loudly. That is the honest state for a
     /// caller that declared no size — never a compiled one chosen here.
     #[must_use]
@@ -1449,18 +1449,39 @@ where
         // Split size IS node parsing size, so this is the last point an edge
         // can be re-pointed: past the ChangeSet an edge would name an id the
         // split removed (DL-319, DL-320).
-        if let Some(size) = self.split_size {
-            // What splits is what the DECLARATION says embeds its content. A
-            // kind the declaration cannot speak for is left whole, and the
-            // embedding plan refuses it loudly by name a few lines below.
+        let split_size = self.split_size.or_else(|| {
+            self.content_embedding
+                .as_ref()
+                .and_then(ContentEmbeddingRuntime::split_size)
+        });
+        if let Some(size) = split_size {
+            // What splits is what the embedding plan below would embed. A kind
+            // the declaration cannot speak for is left whole, and the plan
+            // refuses it loudly by name.
             let units = &self.embedding_units;
-            let is_content_unit =
-                |node: &Node| -> bool { units.is_unit(&node.core).unwrap_or(false) };
-            let split = crate::split::split_oversized_content(
+            let is_content_unit = |node: &Node| -> bool { units.embeds_content(&node.core) };
+            // A locator-only unit embeds its region, read from the same tree
+            // the embedding plan reads; one read per file.
+            let files: std::cell::RefCell<HashMap<Utf8PathBuf, Option<Vec<u8>>>> =
+                std::cell::RefCell::default();
+            let region_text = |node: &Node| -> Option<String> {
+                let locator = node.core.locator.as_ref()?;
+                let mut files = files.borrow_mut();
+                let bytes = files
+                    .entry(locator.file_path.clone())
+                    .or_insert_with(|| source.read(&locator.file_path).ok())
+                    .as_ref()?;
+                let start = usize::try_from(locator.start_byte).ok()?;
+                let end = usize::try_from(locator.end_byte).ok()?;
+                let region = bytes.get(start..end)?;
+                std::str::from_utf8(region).ok().map(str::to_owned)
+            };
+            let split = crate::split::split_oversized_units(
                 &mut nodes,
                 &mut edges,
                 size,
                 &is_content_unit,
+                &region_text,
             );
             for unit in &split.units {
                 tracing::info!(

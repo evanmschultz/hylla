@@ -88,7 +88,10 @@ pub use runner::{
     BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file, run_file,
 };
 pub use source::{GitSource, SourceError, SourceTree};
-pub use split::{SplitReport, SplitSize, SplitSizeError, SplitUnit, split_oversized_content};
+pub use split::{
+    SplitReport, SplitSize, SplitSizeError, SplitUnit, split_oversized_content,
+    split_oversized_units,
+};
 pub use surfaces::dockerfile::{DockerfileError, DockerfileWalker};
 pub use surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
 pub use surfaces::lockfile::{

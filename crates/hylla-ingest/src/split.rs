@@ -129,28 +129,47 @@ pub fn split_oversized_content(
     size: SplitSize,
     content_unit: &dyn Fn(&Node) -> bool,
 ) -> SplitReport {
+    split_oversized_units(nodes, edges, size, content_unit, &|_| None)
+}
+
+/// [`split_oversized_content`] for a graph that also holds LOCATOR-ONLY units —
+/// a document section stores no bytes and embeds the region its locator names,
+/// so it is exactly as over-size as a unit carrying content.
+///
+/// `region_text` answers such a node's region text, or `None` when it cannot
+/// be read as text; a `None` unit is left whole and the embedding guard
+/// judges it. Its pieces stay locator-only, each naming and hashing its own
+/// sub-range, so content is still stored once.
+pub fn split_oversized_units(
+    nodes: &mut Vec<Node>,
+    edges: &mut Vec<Edge>,
+    size: SplitSize,
+    content_unit: &dyn Fn(&Node) -> bool,
+    region_text: &dyn Fn(&Node) -> Option<String>,
+) -> SplitReport {
     let mut pieces_of: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
     let mut piece_bytes: HashMap<NodeId, (u64, u64)> = HashMap::new();
     let mut units: BTreeMap<NodeId, SplitUnit> = BTreeMap::new();
     let mut rebuilt: Vec<Node> = Vec::with_capacity(nodes.len());
 
     for node in std::mem::take(nodes) {
-        let Some(fragments) = oversize_fragments(&node, size, content_unit) else {
+        let Some((fragments, chars, locator_only)) =
+            oversize_fragments(&node, size, content_unit, region_text)
+        else {
             rebuilt.push(node);
             continue;
         };
         let original = node.core.id.clone();
-        let chars = node.core.content.as_ref().map_or(0, |c| c.chars().count());
         let mut minted = Vec::with_capacity(fragments.len());
         let mut byte_cursor = node.core.locator.as_ref().map_or(0, |l| l.start_byte);
-        let ranges_are_real = locator_spans_the_content(&node);
+        let ranges_are_real = locator_only || locator_spans_the_content(&node);
 
         for (ordinal, fragment) in fragments.iter().enumerate() {
             let ordinal = u32::try_from(ordinal).expect("a unit holds fewer than 2^32 pieces");
             let id = original.piece(ordinal);
             let mut piece = node.clone();
             piece.core.id = id.clone();
-            piece.core.content = Some(fragment.clone());
+            piece.core.content = (!locator_only).then(|| fragment.clone());
             let fragment_len = u64::try_from(fragment.len()).expect("a fragment fits in u64");
             if ranges_are_real && let Some(locator) = piece.core.locator.as_mut() {
                 locator.start_byte = byte_cursor;
@@ -197,18 +216,28 @@ pub fn split_oversized_content(
     }
 }
 
-/// The fragments an over-size content leaf splits into, or `None` when the node
-/// is not a split candidate.
+/// The fragments an over-size unit splits into, its character length, and
+/// whether its text came from its locator rather than stored content; `None`
+/// when the node is not a split candidate.
 fn oversize_fragments(
     node: &Node,
     size: SplitSize,
     content_unit: &dyn Fn(&Node) -> bool,
-) -> Option<Vec<String>> {
-    let content = node.core.content.as_deref()?;
-    if content.chars().count() <= size.chars() || !content_unit(node) {
+    region_text: &dyn Fn(&Node) -> Option<String>,
+) -> Option<(Vec<String>, usize, bool)> {
+    if !content_unit(node) {
         return None;
     }
-    Some(split_text(content, size.chars()))
+    let (text, locator_only) = match node.core.content.as_deref() {
+        Some(content) => (content.to_owned(), false),
+        None if node.core.locator.is_some() => (region_text(node)?, true),
+        None => return None,
+    };
+    let chars = text.chars().count();
+    if chars <= size.chars() {
+        return None;
+    }
+    Some((split_text(&text, size.chars()), chars, locator_only))
 }
 
 /// A node's content is exactly the bytes its locator names.
@@ -802,6 +831,71 @@ mod tests {
             unit.piece(0),
             "a child at byte 50 belongs to a later piece, not the head"
         );
+    }
+
+    /// A section stores no bytes and embeds its locator's region, so it is
+    /// split from that region: its pieces tile the range, hash their own bytes,
+    /// and stay locator-only so content is still stored once.
+    #[test]
+    fn a_locator_only_unit_splits_from_its_region_and_stores_no_content() {
+        let file = "# Notes\n\nalpha beta gamma delta epsilon zeta eta theta iota kappa\n";
+        let section = id(&["notes.md", "notes"]);
+        let mut unit = node(section.clone(), None, 0);
+        unit.core.kind = "doc.Section".into();
+        unit.core.locator = Some(locator(0, file.len() as u64));
+        let mut nodes = vec![unit];
+        let mut edges = vec![contains(id(&["notes.md"]), section.clone(), None)];
+
+        let report = split_oversized_units(&mut nodes, &mut edges, size(20), &unit_rule(), &|n| {
+            let l = n.core.locator.as_ref()?;
+            Some(file[l.start_byte as usize..l.end_byte as usize].to_owned())
+        });
+
+        assert_eq!(report.units.len(), 1, "the region is over size");
+        assert!(nodes.len() > 1);
+        let mut cursor = 0u64;
+        let mut rebuilt = String::new();
+        for piece in &nodes {
+            assert_eq!(piece.core.content, None, "a piece stores no second copy");
+            let l = piece.core.locator.as_ref().expect("piece keeps a locator");
+            assert_eq!(l.start_byte, cursor, "pieces tile without a gap");
+            let bytes = &file[l.start_byte as usize..l.end_byte as usize];
+            assert!(bytes.chars().count() <= 20, "piece over the declared size");
+            assert_eq!(
+                l.region_hash,
+                HashHex::parse(hash_region(
+                    file.as_bytes(),
+                    l.start_byte as usize,
+                    l.end_byte as usize
+                ))
+                .unwrap(),
+                "a piece's anchor hashes its own region of the file"
+            );
+            rebuilt.push_str(bytes);
+            cursor = l.end_byte;
+        }
+        assert_eq!(rebuilt, file, "no byte of the region is lost");
+        assert_eq!(
+            edges
+                .iter()
+                .filter(|e| e.to.as_str().starts_with(section.as_str()))
+                .count(),
+            nodes.len(),
+            "the file contains every piece"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_region_leaves_the_unit_whole() {
+        let mut unit = node(id(&["notes.md", "notes"]), None, 0);
+        unit.core.locator = Some(locator(0, 500));
+        let mut nodes = vec![unit.clone()];
+        let report =
+            split_oversized_units(&mut nodes, &mut Vec::new(), size(20), &unit_rule(), &|_| {
+                None
+            });
+        assert!(report.is_empty());
+        assert_eq!(nodes, vec![unit]);
     }
 
     #[test]

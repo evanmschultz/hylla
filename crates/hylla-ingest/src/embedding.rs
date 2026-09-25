@@ -9,7 +9,12 @@
 //! keeps each intermediate value unable to fabricate text, silently truncate,
 //! or file a vector under drifted source bytes.
 
-use std::{collections::BTreeMap, fmt, io, num::NonZeroU32, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    fmt, io,
+    num::{NonZeroU32, NonZeroUsize},
+    sync::Arc,
+};
 
 use bage::{
     hashing::{XxHasher, raw_hash},
@@ -31,6 +36,7 @@ use hylla_model::{
 use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
 
 use crate::report::LanguageEmbeddingRule;
+use crate::split::{SplitSize, SplitSizeError};
 use smol_str::SmolStr;
 use thiserror::Error;
 
@@ -522,6 +528,7 @@ pub struct ContentEmbeddingRuntime {
     model: String,
     dimension: NonZeroU32,
     fallback: ContentFallback,
+    split_size: Option<SplitSize>,
 }
 
 /// Content-embedding runtime construction failures.
@@ -587,7 +594,31 @@ impl ContentEmbeddingRuntime {
             model,
             dimension,
             fallback,
+            split_size: None,
         })
+    }
+
+    /// Binds the declared content-split size every ingest through this runtime
+    /// splits at, checked against THIS model's cap so a size no piece could
+    /// ever be embedded at fails here, before any walk or write.
+    ///
+    /// Carried on the runtime because every ingest host already resolves one,
+    /// and the cap it must fit belongs to the same declaration.
+    ///
+    /// # Errors
+    /// [`SplitSizeError::AboveModelCap`] when the size exceeds the guard's
+    /// effective token cap.
+    pub fn with_split_size(mut self, chars: NonZeroUsize) -> Result<Self, SplitSizeError> {
+        let cap = u64::try_from(self.guard.effective_cap()).unwrap_or(u64::MAX);
+        self.split_size = Some(SplitSize::checked_against_cap(chars, cap)?);
+        Ok(self)
+    }
+
+    /// The declared split size this runtime carries; `None` when none was
+    /// bound, which leaves an over-cap unit to the declared fallback.
+    #[must_use]
+    pub fn split_size(&self) -> Option<SplitSize> {
+        self.split_size
     }
 
     /// The exact injected embedder; callers cannot replace it after validation.
@@ -647,6 +678,7 @@ impl fmt::Debug for ContentEmbeddingRuntime {
             .field("guard", &self.guard)
             .field("tokenizer", &self.token_counter.tokenizer_name())
             .field("fallback", &self.fallback)
+            .field("split_size", &self.split_size)
             .finish()
     }
 }
@@ -755,8 +787,13 @@ pub enum EmbeddingLowerError {
     /// The caller supplied no usable run identifier for report provenance.
     #[error("content embedding run id must not be blank")]
     BlankRunId,
-    /// A split policy requires structural work, so no terminal writes escape.
-    #[error("content embedding split deferred; no terminal outcomes were lowered")]
+    /// Under `split`, content still over the token cap after the declared
+    /// split: a character size is not a token count, so a dense piece can
+    /// overflow, and the only honest answer is a smaller declared size.
+    #[error(
+        "content embedding under fallback `split` still over cap; declare a smaller ingest.split.max_chars: {}",
+        over_cap_summary(.events)
+    )]
     SplitDeferred {
         /// Reported over-cap inputs that require the structural split operation.
         events: Vec<FallbackEvent>,
@@ -1090,6 +1127,19 @@ impl EmbeddingUnits {
     /// classify, or a parser node with no file to route a language from.
     pub(crate) fn is_unit(&self, node: &NodeCore) -> Result<bool, EmbeddingPlanError> {
         Ok(self.class_of(node)? == Some(UnitClass::Unit))
+    }
+
+    /// Whether `node` embeds its own content or region, answered exactly as
+    /// the embedding plan answers it: a declared class decides a parser kind,
+    /// and a kind no language declares — a document section — embeds when it
+    /// is structurally eligible. A kind the declaration refuses answers
+    /// `false`; the plan names that refusal.
+    pub(crate) fn embeds_content(&self, node: &NodeCore) -> bool {
+        match self.class_of(node) {
+            Ok(Some(class)) => class.embeds_content(),
+            Ok(None) => matches!(node.embedding_eligibility(), EmbeddingEligibility::Eligible),
+            Err(_) => false,
+        }
     }
 
     /// Whether `node` is a declaration a language server can name: one the
