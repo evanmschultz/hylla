@@ -36,6 +36,7 @@
   - `WORK_BRANCH = "main"` (`crates/hylla-work/src/lib.rs:27`) is the only branch anywhere in the work model.
 - **Files:** `crates/hylla-work/src/lib.rs` plus its tests.
 - **Proving observable:** a real-libsql test creates a free-standing card, moves it through two declared columns, links it to `work/<job>`, and answers its question with no gate open. `history` shows all four.
+- **OWED to `hylla-storage`, found by K-a's review and left deliberately unbuilt there:** a batch that mints a shared node has no in-transaction create-if-absent for a NON-GATED batch node. Two cards racing onto one new branch land one open branch node and lose nothing, but a band above a rival's freshly committed row CLOSES and REOPENS it — a spurious second version, identical body, new uuid, measured in 6 of 10 runs. That is an unguarded versioned overwrite of a node the anchor map does not name, which is the `VeracityWrite` caller obligation G7 (`crates/hylla-storage/src/traits.rs:217-226`). The storage port already has the right shape in `ConceptMint` (`traits.rs:268-273`), but it is `ConceptMutation`-only and cross-scope. The deviation is recorded in the code and pinned by a test; the fix is a port change and a unit of its own.
 
 **K-b · Orchestrator MCP card tools (M)**
 - **What:** `card_create`, `card_move`, a filtered `board_get`, orchestrator-authored comment/ask/outcome, and a lane-link tool.
