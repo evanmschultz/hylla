@@ -14354,3 +14354,26 @@ then destroyed a live, answering link.
 Broken if: a hint resetting the declared budget; a live link torn down on the strength of a missing
 declaration rather than an observed failure; an unverifiable link shown as Connected, or shown
 honestly with no reachable action.
+
+## DL-372 · ONE BLEND MEANS ONE BASE SCALE; AN EXACT MATCH IS A TIER, NOT A BIG NUMBER (dev-ruled 2026-09-25)
+
+Asked because the vector and keyword legs feed one blend from base scores two orders of magnitude
+apart — vector `(cos+1)/2` in `[0,1]`, keyword bm25 `0..10` plus a `+100` exact-match bonus — while
+sharing one declared exploration coefficient over a corpus-wide trial count. **Measured over real
+libsql at the shipped defaults: past ~340 total retrievals the exploration term exceeds the vector
+base's entire range, so a cosine `-1.0` never-served node outranked a cosine `1.0` served-once node;
+at N=401 it beat a cosine `0.9` node.** Exploration was negligible on keyword and dominant on vector.
+
+1. **BOTH LEGS NORMALISE INTO ONE RANGE BEFORE THE BLEND.** SPEC INV-006 requires every ranking path
+   to use the same blend; a shared blend over incomparable base ranges is a claim the numbers
+   contradict. One `ucb_c` then means one thing on both legs.
+2. **AN EXACT MATCH RANKS ABOVE THE BLENDED SET, rather than scoring `+100` inside it.** Same intent
+   stated honestly: a tier pretending to be a score is what put two incomparable scales into one sum.
+3. The normalisation's bound is DECLARED, and what happens at the bound is stated — bm25 is unbounded
+   above in principle.
+4. **A query with no exact match and no activations MUST return the same order as before.** That is
+   the regression bar for the change.
+
+Broken if: two ranking legs whose base scores cannot be compared; an exact match winning by the size
+of a number; a bound that clamps without being declared; a no-exact-no-activation query whose order
+moved.
