@@ -809,13 +809,41 @@ mod tests {
         assert!(rows.next().await.expect("drain").is_none());
     }
 
-    /// Shipped DDL blocks are FROZEN: editing one diverges existing installs
-    /// (which never re-run it) from fresh ones. Byte length is the mechanical
-    /// tripwire; reshapes belong in a NEW `DDL_V{n}` step.
+    /// FNV-1a over a DDL block. A byte-LENGTH lock passes any edit that keeps
+    /// the count — renaming a column, swapping two constraints — which is the
+    /// edit a freeze exists to catch; a digest does not.
+    const fn ddl_digest(block: &str) -> u64 {
+        let bytes = block.as_bytes();
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut i = 0;
+        while i < bytes.len() {
+            hash ^= bytes[i] as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            i += 1;
+        }
+        hash
+    }
+
+    /// EVERY shipped DDL block is FROZEN: editing one diverges existing installs
+    /// (which never re-run it) from fresh ones, and no suite anywhere else can
+    /// see that divergence — an upgraded file and a fresh file would simply have
+    /// different schemas. Reshapes belong in a NEW `DDL_V{n}` step.
     #[test]
-    fn shipped_ddl_v1_v2_bytes_are_frozen() {
-        assert_eq!(DDL_V1.len(), 1283);
-        assert_eq!(DDL_V2.len(), 529);
+    fn every_shipped_ddl_block_is_frozen() {
+        for (name, block, digest) in [
+            ("DDL_V1", DDL_V1, 0x7284_6ed6_a28e_15c0_u64),
+            ("DDL_V2", DDL_V2, 0xa50c_2d11_d6d7_d24d),
+            ("DDL_V3", DDL_V3, 0xff9c_b844_5fcb_cba1),
+            ("DDL_V4", DDL_V4, 0x3884_9298_93f6_d90d),
+            ("DDL_V5", DDL_V5, 0xbe4d_8615_ecec_126d),
+            ("DDL_V6", DDL_V6, 0x0635_f936_c01d_9ffc),
+        ] {
+            assert_eq!(
+                ddl_digest(block),
+                digest,
+                "{name} was edited, not appended to"
+            );
+        }
         assert!(!DDL_V1.contains("workflow_admissions"));
         assert!(!DDL_V2.contains("workflow_admissions"));
     }
@@ -1190,6 +1218,46 @@ mod tests {
             SCHEMA_VERSION
         );
         assert_eq!(every_uuid(&conn).await, before);
+    }
+
+    /// Uniqueness under WRITERS THAT OVERLAP, on the on-disk substrate that is
+    /// the production one. The `UNIQUE` index makes a repeat a loud refusal
+    /// rather than a silent double, but a refusal nobody has watched is not a
+    /// proof, and a per-row default evaluated once per STATEMENT would look
+    /// correct in every single-row test above. Each task drives every insert
+    /// path, so all five tables are written concurrently.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn overlapping_writers_on_one_file_mint_distinct_uuids() {
+        const WRITERS: usize = 8;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
+        let db = crate::AuditDb::open(&path).await.expect("open");
+
+        let mut handles = Vec::new();
+        for writer in 0..WRITERS {
+            let db = db.clone();
+            handles.push(tokio::spawn(async move {
+                write_through_every_insert_path(&db, &format!("race-{writer}")).await;
+            }));
+        }
+        for handle in handles {
+            handle.await.expect("task join");
+        }
+
+        let conn = file_conn(dir.path()).await;
+        assert_every_row_carries_a_unique_uuid(&conn).await;
+        // Distinctness over an empty table is vacuous; every writer's rows must
+        // actually be on disk for the assertion above to have ranged over them.
+        assert_eq!(
+            scalar_i64(&conn, "SELECT count(run_id) FROM runs").await,
+            (WRITERS * 3) as i64
+        );
+        assert_eq!(
+            scalar_i64(&conn, "SELECT count(gc_id) FROM gc_log").await,
+            WRITERS as i64
+        );
     }
 
     /// Some tables carrying `uuid` and others not cannot come from the
