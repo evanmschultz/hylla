@@ -1290,6 +1290,14 @@ deleted; `git show <sha>:<path>` still reads them.
   not a fix, and know its risk: instrumentation from one toolchain with `profdata` from another can
   yield wrong or refused coverage data.** The real fix is PATH order — put rustup's shims ahead of
   `/opt/homebrew/bin` — and that is the developer's shell, not an agent's to change.
+- **THE SAME SHADOWING MAKES `cargo fmt --all -- --check` REPORT CLEAN WHILE RUSTFMT NEVER RAN, AND
+  THAT IS THE DANGEROUS DIRECTION.** Measured: Homebrew's `rustfmt` dies with
+  `dyld: Library not loaded: @rpath/librustc_driver-*.dylib`; `cargo nextest` surfaces it as a hard
+  error, and **`cargo fmt` swallows it and exits 0**. A formatting verdict taken under a shadowed
+  PATH is UNPROVEN, never clean — and it looks identical to a pass.
+  **Every dispatch that will run a cargo command carries `PATH=/Users/evanschultz/.cargo/bin:$PATH`**,
+  the same prefix §2.1 exports, so the tool that reports is the tool that ran. A step that cannot
+  distinguish "clean" from "could not run" launders, which is worse than a tier that is absent.
 - **THE COLLISION CHECK MUST ASK WHO *EXECUTES* A FILE, NOT ONLY WHO WRITES IT — measured
   2026-09-01, a near-miss.** A builder was dispatched to edit `.claude/skills/cascade/node.py` while
   FOUR planners were concurrently writing records THROUGH it. One planner's `node.py replace` died
