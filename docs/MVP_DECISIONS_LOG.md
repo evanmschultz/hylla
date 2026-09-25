@@ -14377,3 +14377,31 @@ at N=401 it beat a cosine `0.9` node.** Exploration was negligible on keyword an
 Broken if: two ranking legs whose base scores cannot be compared; an exact match winning by the size
 of a number; a bound that clamps without being declared; a no-exact-no-activation query whose order
 moved.
+
+## DL-373 · CORRECTING DL-372'S PREMISE, AND WHAT THE RESEARCH FOUND (orchestrator-ruled 2026-09-25)
+
+Researched at the developer's instruction after he asked whether mixing search kinds is itself the
+mistake. Three agents; one died on a tool-call parse error, so the exploration axis rests on two
+readings — a NAMED bounded pass, not a full sweep.
+
+1. **DL-372 mis-stated the shipped vector base, and the truth is worse.** It says the base is
+   `(cos+1)/2` in `[0,1]`. `crates/hylla-storage-libsql/src/vector.rs:2253` is
+   `score: distance.map_or(0.0, |d| (1.0 - d) as f32)` over `vector_distance_cos`, so the base is
+   **raw cosine in `[-1,1]`** with no mapping. A NEGATIVE base multiplied by veracity gets LESS
+   negative, so **veracity can PROMOTE a poor-cosine hit** — the opposite of what it is for. The
+   `(cos+1)/2` mapping exists only in the unmerged `s1` lane.
+2. **The mixing is not the defect; the arithmetic is.** Hybrid retrieval is the field default and no
+   surveyed source recommends a single leg. The faults are adding quantities that share no scale,
+   and adding constants (`+100`, the UCB term) onto an axis with no fixed size.
+3. **The multiplicative half is already right.** Veracity and trust as multipliers is the shape the
+   field recommends; only the additive half is wrong.
+4. **DL-372 stands, and item 3 is what makes it sound.** Normalising against a DECLARED bound is the
+   published fix; normalising against the returned page's observed min or max is a named, published
+   failure and is exactly the defect an earlier round produced. **Drop item 3 and the ruling
+   reproduces the bug it was made to fix.**
+5. **Rank fusion is the field's zero-config default** and is the better answer for anyone without an
+   evaluation set. Hylla has `hylla-bench`, and score fusion measures better where a golden set
+   exists — so the ruling's direction is supported, CONDITIONAL on building that set.
+
+Broken if: a veracity multiplier applied to a base that can be negative; a normalisation bound taken
+from the returned page; a fusion weight claimed as tuned with no golden set behind it.
