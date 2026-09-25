@@ -139,6 +139,8 @@ pub async fn imports_find(
             veracity: None,
             matched_facet: None,
             approximate: None,
+            match_tier: hylla_model::MatchTier::Blended,
+            explored: None,
         });
     }
 

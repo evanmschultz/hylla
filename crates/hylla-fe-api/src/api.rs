@@ -46,6 +46,10 @@ static SEARCH_BLEND_WEIGHTS: std::sync::LazyLock<hylla_search::BlendWeights> =
             ucb_c: w.ucb_c.value,
             decay_half_life_snapshots: w.decay_half_life_snapshots.value,
             decay_floor: w.decay_floor.value,
+            base_scale: w.base_scale.value,
+            relevance_half_saturation: w.relevance_half_saturation.value,
+            explore_tail_fraction: w.explore_tail_fraction.value,
+            retrieve_depth: w.retrieve_depth.value,
         }
     });
 
@@ -721,7 +725,7 @@ impl LiveFeApi {
             .ok_or(FeError::EmptyQueryEmbedding)?;
         // The index is HEAD-only, so recency decays from HEAD.
         let now = Snapshot::new(self.storage.graph_head(q.scope.clone()).await?.max_snapshot);
-        let hits = hylla_search::vector_search_weighted(
+        Ok(hylla_search::vector_search_weighted(
             self.storage.as_ref(),
             &embedding,
             k,
@@ -730,8 +734,7 @@ impl LiveFeApi {
             &self.weights,
             now,
         )
-        .await?;
-        Ok(Page::complete(hits))
+        .await?)
     }
 
     /// The whole refusal-producing body of [`FeApi::ingest_start`], split out so
@@ -2064,13 +2067,19 @@ mod tests {
         assert_eq!(fe.items[1].id, retracted.core.id);
 
         let w = &*SEARCH_BLEND_WEIGHTS;
-        let r = (1.0 - w.activation_weight) + w.activation_weight * w.decay_floor;
+        let (activation_weight, veracity_weight) =
+            (w.activation_weight.get(), w.veracity_weight.get());
+        let r = (1.0 - activation_weight) + activation_weight * w.decay_floor.get();
+        // The adapter's relevance is expressed on the shared range BEFORE the
+        // gate multiplies, so the expectation must normalise too.
         let blended = |base: f32, veracity: Option<f32>| {
             let g = match veracity {
                 None => 1.0,
-                Some(v) => (1.0 - w.veracity_weight) + w.veracity_weight * v as f64,
+                Some(v) => (1.0 - veracity_weight) + veracity_weight * v as f64,
             };
-            base as f64 * g * r
+            let normalised =
+                hylla_search::normalize_relevance(base, w.relevance_half_saturation, w.base_scale);
+            normalised as f64 * g * r
         };
         let expected_clean = blended(plain_clean.score, None);
         assert!(
@@ -2334,7 +2343,7 @@ mod tests {
     async fn search_honours_host_injected_blend_weights() {
         let storage = store().await;
         let operator = hylla_search::BlendWeights {
-            veracity_weight: 0.0,
+            veracity_weight: hylla_model::UnitWeight::new(0.0).unwrap(),
             ..*SEARCH_BLEND_WEIGHTS
         };
         let api = LiveFeApi::new(storage.clone()).with_blend_weights(operator);
@@ -2376,7 +2385,7 @@ mod tests {
     async fn search_keeps_a_retracted_node_under_a_served_one_despite_exploration() {
         let storage = store().await;
         let api = LiveFeApi::new(storage.clone()).with_blend_weights(hylla_search::BlendWeights {
-            ucb_c: 100.0,
+            ucb_c: hylla_model::NonNegativeWeight::new(100.0).unwrap(),
             ..*SEARCH_BLEND_WEIGHTS
         });
         let artifact = artifact();
@@ -2415,6 +2424,81 @@ mod tests {
             "retracted {} must score strictly under live {}",
             page.items[1].score,
             page.items[0].score
+        );
+    }
+
+    /// The mark must reach the FE, not just the ranker. `/search` serialises
+    /// `Page<SearchHit>` with no DTO in between; a DTO introduced later that
+    /// omits the field drops the mark silently, which is how a surface loses it.
+    #[tokio::test]
+    async fn an_exploration_pick_reaches_the_api_and_its_json_carrying_the_mark() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        // The name must NOT equal the query, or every hit lands a tier above
+        // `Blended` and exploration correctly has no claim on any of them.
+        let nodes: Vec<_> = (0..12)
+            .map(|i| {
+                node(
+                    &artifact,
+                    &format!("fe{i}.rs"),
+                    "code.Function",
+                    &format!("feexploreterm item{i}"),
+                )
+            })
+            .collect();
+        let coldest = nodes[11].core.id.clone();
+        let warm: Vec<_> = nodes[..11].iter().map(|n| n.core.id.clone()).collect();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: nodes.clone(),
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+        for _ in 0..60 {
+            storage
+                .record_activation(&warm, Snapshot::new(1))
+                .await
+                .expect("record_activation");
+        }
+
+        let page = api
+            .search(SearchRequest {
+                query: "feexploreterm".to_string(),
+                scope: Some(scope),
+                ..Default::default()
+            })
+            .await
+            .expect("search");
+        let lifted: Vec<_> = page
+            .items
+            .iter()
+            .filter(|hit| hit.explored == Some(true))
+            .collect();
+        assert_eq!(
+            lifted.len(),
+            1,
+            "control: exactly one pick: {:?}",
+            page.items
+        );
+        assert_eq!(lifted[0].id, coldest);
+
+        let wire = serde_json::to_value(&page).expect("serialize the page the route returns");
+        let marked: Vec<_> = wire["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .filter(|hit| hit["explored"] == serde_json::json!(true))
+            .collect();
+        assert_eq!(
+            marked.len(),
+            1,
+            "the mark must survive to JSON, where the FE reads it: {wire}"
         );
     }
 

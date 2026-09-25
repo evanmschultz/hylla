@@ -406,6 +406,12 @@ pub struct SearchHitDto {
     pub language: Option<String>,
     /// Relevance score; adapter-defined scale, higher is more relevant.
     pub score: f32,
+    /// True when the exploration stage placed this hit: it is here because the
+    /// ranker is exploring, not because it scored. Omitted otherwise — a hit a
+    /// caller cannot tell apart from a scored one is a silent cap in the other
+    /// direction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explored: Option<bool>,
 }
 
 /// `hylla_search` output: the scope-filtered hit page plus the storage
@@ -503,6 +509,10 @@ impl HyllaServer {
                 ucb_c: w.ucb_c.value,
                 decay_half_life_snapshots: w.decay_half_life_snapshots.value,
                 decay_floor: w.decay_floor.value,
+                base_scale: w.base_scale.value,
+                relevance_half_saturation: w.relevance_half_saturation.value,
+                explore_tail_fraction: w.explore_tail_fraction.value,
+                retrieve_depth: w.retrieve_depth.value,
             }
         };
         let (hits, truncated, next_cursor, approximate) = match params.mode {
@@ -530,7 +540,7 @@ impl HyllaServer {
                     .next()
                     .ok_or(ToolError::EmptyQueryEmbedding)?;
                 let vector_mode = self.vector_search();
-                let hits = hylla_search::vector_search_weighted(
+                let page = hylla_search::vector_search_weighted(
                     self.storage(),
                     &embedding,
                     k,
@@ -542,7 +552,14 @@ impl HyllaServer {
                 .await?;
                 // The declared mode decides the statement, not the hits: an
                 // approximate search returning zero rows is still approximate.
-                (hits, false, None, vector_mode.is_approximate())
+                // `truncated` is the leg's own: it retrieves past `k` so the
+                // exploration stage has candidates, and says when it cut.
+                (
+                    page.items,
+                    page.truncated,
+                    page.next_cursor,
+                    vector_mode.is_approximate(),
+                )
             }
             None => {
                 let query = hylla_model::SearchQuery {
@@ -599,6 +616,7 @@ impl HyllaServer {
                 name: hit.name.to_string(),
                 language: hit.language.map(|l| l.to_string()),
                 score: hit.score,
+                explored: hit.explored,
             })
             .collect();
 
@@ -2085,6 +2103,73 @@ mod tests {
             acts.get(&target.core.id).map(|a| a.usage_count),
             Some(2),
             "two searches each serving the hit ⇒ usage_count 2"
+        );
+    }
+
+    /// DL-374 item 2 at the WIRE: an exploration pick reaches the caller
+    /// saying it is one. A field the pipeline sets and the DTO drops would let
+    /// an agent read an explored hit as a scored one, which is the silent cap
+    /// the rule names.
+    #[tokio::test]
+    async fn an_exploration_pick_reaches_the_caller_marked_as_one() {
+        let artifact = artifact();
+        let term = "explorewireterm";
+        let nodes: Vec<Node> = (0..8)
+            .map(|i| {
+                node(
+                    &artifact,
+                    &format!("explore{i}.rs"),
+                    "code.Function",
+                    // The term as its own token, and a name that is never the
+                    // query itself, so every hit stays in the blended tier.
+                    &format!("{term} sym{i}"),
+                )
+            })
+            .collect();
+        let server = server_with(nodes.clone(), ScopeBinding::unrestricted()).await;
+
+        // Everything but the last node is heavily served, so exactly one
+        // candidate carries a meaningful exploration bid.
+        let warm: Vec<hylla_model::NodeId> = nodes[..7]
+            .iter()
+            .flat_map(|n| std::iter::repeat_n(n.core.id.clone(), 60))
+            .collect();
+        server
+            .storage()
+            .record_activation(&warm, Snapshot::committed(1).unwrap())
+            .await
+            .expect("seed activations");
+
+        let out = server
+            .run_search(SearchParams {
+                reinforce: false,
+                ..params_at(term, &artifact, "@LATEST")
+            })
+            .await
+            .expect("search");
+        assert_eq!(out.items.len(), 8, "control: the whole set is served");
+        let explored: Vec<&SearchHitDto> = out
+            .items
+            .iter()
+            .filter(|hit| hit.explored == Some(true))
+            .collect();
+        assert_eq!(
+            explored.len(),
+            1,
+            "exactly one reserved position was filled by exploration"
+        );
+        assert_eq!(explored[0].id, nodes[7].core.id.to_string());
+
+        let wire = serde_json::to_value(&out).expect("serialize");
+        assert_eq!(
+            wire["items"]
+                .as_array()
+                .expect("items")
+                .iter()
+                .filter(|item| item.get("explored").is_some())
+                .count(),
+            1,
+            "the mark must survive serialization, and only where it applies"
         );
     }
 
