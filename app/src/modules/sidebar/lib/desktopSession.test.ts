@@ -58,14 +58,28 @@ function writes(): unknown[][] {
   return tauri.invoke.mock.calls.filter((c) => c[0] === "pty_write");
 }
 
-/** The stream callback the newest attach registered. */
-function stream(): (m: unknown) => void {
-  const all = attaches();
-  const last = all[all.length - 1]?.[1] as { onData?: string } | undefined;
-  const id = Number(String(last?.onData).replace("__CHANNEL__:", ""));
+function callbackOf(args: unknown): (m: unknown) => void {
+  const channel = (args as { onData?: string } | undefined)?.onData;
+  const id = Number(String(channel).replace("__CHANNEL__:", ""));
   const fn = tauri.callbacks.get(id);
   if (!fn) throw new Error(`no stream callback for channel ${id}`);
   return fn;
+}
+
+/** The stream callback the newest attach registered. */
+function stream(): (m: unknown) => void {
+  const all = attaches();
+  return callbackOf(all[all.length - 1]?.[1]);
+}
+
+/** Every attach's pty id, oldest first. */
+function attachedIds(): unknown[] {
+  return attaches().map((c) => (c[1] as { id: unknown }).id);
+}
+
+/** Every live attach's stream callback, oldest first. */
+function streams(): ((m: unknown) => void)[] {
+  return attaches().map((c) => callbackOf(c[1]));
 }
 
 async function settle(): Promise<void> {
@@ -120,6 +134,48 @@ describe("desktop session over the phone's link", () => {
 
     connection.sendInput("ls\r");
     expect(writes()).toHaveLength(1);
+  });
+
+  // The phone can hold several desktop terminals at once, and a drop takes the
+  // whole socket with it. Each one owns its own pty, so each owes its own
+  // reattach: one session speaking for the others would point every tab at one
+  // shell.
+  it("reattaches every open session to its own pty when the link returns", async () => {
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.resolve(null),
+    );
+    const ids = [3, 11, 7];
+    const made = ids.map((id) => {
+      const s = session(`iPhone ${id}`);
+      s.connection.attach(id);
+      return s;
+    });
+    await settle();
+    expect(attachedIds()).toEqual(ids);
+
+    // Every channel dies with the socket, and none of those ends is a desktop
+    // session closing.
+    setLinkStatus("lost");
+    for (const end of streams()) end({ end: true, index: 0 });
+    expect(made.map((s) => s.connection.state)).toEqual([
+      "attached",
+      "attached",
+      "attached",
+    ]);
+
+    setLinkStatus("live");
+    await settle();
+    expect(attachedIds()).toEqual([...ids, ...ids]);
+
+    // And each types on its own pty over the stream it just got back.
+    for (const [i, s] of made.entries())
+      s.connection.sendInput(`on ${ids[i]}\r`);
+    expect(writes().map((c) => c[2])).toEqual(
+      ids.map((id) => ({ headers: { "x-pty-id": String(id) } })),
+    );
+    expect(typedBytes()).toEqual(ids.map((id) => `on ${id}\r`));
   });
 
   // A keystroke typed across a drop is the user's, and the link coming
