@@ -93,6 +93,8 @@ SCRATCH_MARKER = re.compile(
     re.MULTILINE | re.IGNORECASE,
 )
 
+SCRATCH_MARKER_SOURCES = frozenset({".claude/tools/land.py", ".claude/tools/land_test.py"})
+
 
 def self_declared_scratch(lane: Path, paths: set[str]) -> set[str]:
     """Paths whose own comments say they are not meant to be kept.
@@ -104,6 +106,10 @@ def self_declared_scratch(lane: Path, paths: set[str]) -> set[str]:
     """
     found = set()
     for rel in paths:
+        # The two files that DEFINE the marker quote every spelling it hunts,
+        # so a content scan can never land an edit to either of them.
+        if rel in SCRATCH_MARKER_SOURCES:
+            continue
         target = lane / rel
         if not target.is_file():
             continue
@@ -164,8 +170,24 @@ def reap(lane: Path, branch: str) -> int:
             # A lane already deregistered by a half-failed remove is the case
             # this tool exists to clean up, not a reason to stop.
             if step == "reap worktree" and "is not a working tree" in err:
+                # A half-failed earlier remove leaves the folder behind holding
+                # nothing but regenerated output. Anything else in it is work.
+                leftovers = sorted(p.name for p in lane.iterdir()) if lane.is_dir() else []
+                if leftovers and leftovers != ["graphify-out"]:
+                    print(f"FAILED at {step}: deregistered but holds {leftovers}")
+                    return 1
+                shutil.rmtree(lane, ignore_errors=True)
                 print("ok reap worktree (already deregistered)")
                 continue
+            # The commit hook's graphify rebuild runs in the BACKGROUND, so it can
+            # recreate the directory between the clear above and this removal.
+            if step == "reap worktree" and "not empty" in err:
+                shutil.rmtree(generated, ignore_errors=True)
+                done = run(cmd, REPO)
+                if done.returncode == 0:
+                    print("ok reap worktree (after regenerated output)")
+                    continue
+                err = done.stderr.strip() or done.stdout.strip()
             if step == "reap branch" and "not found" in err:
                 print("ok reap branch (already gone)")
                 continue
