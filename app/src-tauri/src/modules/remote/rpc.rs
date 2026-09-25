@@ -373,20 +373,32 @@ pub(super) async fn handle(
     )
 }
 
-/// Each call runs as its own task and answers by id when it finishes. Every
-/// return drops `calls`, which aborts whatever is still running.
+/// How the loop ended. The socket is dealt with AFTER `calls` is dropped: the
+/// closing handshake waits on the phone, and a cancelled call must not stay
+/// alive for that wait.
+enum LastWord {
+    Close((u16, &'static str)),
+    /// The phone closed; complete its handshake.
+    Finish,
+    /// Nothing left to say, and nobody left to say it to.
+    Quiet,
+}
+
+/// Each call runs as its own task and answers by id when it finishes. Leaving
+/// the loop drops `calls`, which aborts whatever is still running.
 async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: Revocation) {
     let (out, mut queued) = Outbound::new(rpc.limits.outbound_frames);
     let (device_id, label) = revocation.device().unwrap_or_default();
-    // Held for the whole loop: every `return` below drops it, so a connection
-    // can never be listed as present after its socket is gone.
-    let _present = presence::join(presence::LiveConnection {
+    // Held for the whole loop and released with it, never across the closing
+    // handshake: a connection may not be listed as present while it is only
+    // waiting for a phone that has already been told it is over.
+    let present = presence::join(presence::LiveConnection {
         connection: out.connection,
         device_id,
         label,
     });
     let mut calls = JoinSet::new();
-    loop {
+    let last = loop {
         let admit = calls.len() < rpc.limits.concurrent_calls;
         // Unbiased, so streamed output never starves the phone's input and a
         // busy phone never starves the output.
@@ -400,8 +412,8 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
         };
         let step = tokio::select! {
             biased;
-            ended = revocation.revoked() => return socket.close(ended.close()).await,
-            reason = out.ended() => return socket.close(reason).await,
+            ended = revocation.revoked() => break LastWord::Close(ended.close()),
+            reason = out.ended() => break LastWord::Close(reason),
             step = traffic => step,
         };
         let incoming = match step {
@@ -410,12 +422,12 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
                 // a full queue must still end the connection meanwhile.
                 let sent = tokio::select! {
                     biased;
-                    _ = revocation.revoked() => return,
-                    _ = out.ended() => return,
+                    _ = revocation.revoked() => break LastWord::Quiet,
+                    _ = out.ended() => break LastWord::Quiet,
                     sent = socket.send(&bytes) => sent,
                 };
                 if sent.is_err() {
-                    return;
+                    break LastWord::Quiet;
                 }
                 continue;
             }
@@ -429,18 +441,25 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
         };
         let bytes = match incoming {
             Incoming::Frame(bytes) => bytes,
-            Incoming::Unsupported => return socket.close(CLOSE_UNSUPPORTED).await,
-            Incoming::Closed => return socket.finish().await,
-            Incoming::Gone => return,
+            Incoming::Unsupported => break LastWord::Close(CLOSE_UNSUPPORTED),
+            Incoming::Closed => break LastWord::Finish,
+            Incoming::Gone => break LastWord::Quiet,
         };
         let call = match PhoneFrame::decode(&bytes) {
             Ok(call) => call,
             Err(e) => {
                 log::debug!("remote rpc: refused a frame: {e}");
-                return socket.close(CLOSE_INVALID_FRAME).await;
+                break LastWord::Close(CLOSE_INVALID_FRAME);
             }
         };
         calls.spawn(run_call(rpc.clone(), call, out.clone()));
+    };
+    drop(calls);
+    drop(present);
+    match last {
+        LastWord::Close(reason) => socket.close(reason).await,
+        LastWord::Finish => socket.finish().await,
+        LastWord::Quiet => {}
     }
 }
 
@@ -1477,6 +1496,11 @@ mod tests {
             if message.starts_with("session_held:") && message.contains(&format!("{device:?}")))
     }
 
+    fn refused(answer: &DesktopFrame, id: u32, needles: &[&str]) -> bool {
+        matches!(answer, DesktopFrame::Error { id: got, message }
+            if *got == id && needles.iter().all(|n| message.contains(n)))
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_attached_desktop_session_over_rpc_is_sanitized_absorbed_and_typed_by_either_phone()
     {
@@ -1821,9 +1845,20 @@ mod tests {
         watch_until(&mut ip, &mut seen, |g| g.saw(&replay_end())).await;
         let told = ask(&mut ip, &mut seen, resize(2, 43, 28)).await;
         let attached_only = size();
+        // Zero is not a size: a pty at zero cells has nowhere to put a
+        // character, and the terminal would be kept there until someone typed.
+        let no_cols = ask(&mut ip, &mut seen, resize(7, 0, 28)).await;
+        let no_rows = ask(&mut ip, &mut seen, resize(8, 43, 0)).await;
+        let zero_moved_nothing = size();
 
         ask(&mut ip, &mut seen, typed(3, PTY, b"phone\n")).await;
         let phone_took = size();
+        // What the DESKTOP's own view reads: the size rides the ownership word,
+        // because a window that may not move the PTY has no other way to learn
+        // its grid moved.
+        let told_the_desktop = super::super::share::owner_of(PTY)
+            .and_then(|o| o.size)
+            .map(|s| (s.cols, s.rows));
         watch_until(&mut ip, &mut seen, |g| g.saw(&sized(43, 28))).await;
         ask(&mut ip, &mut seen, resize(4, 60, 20)).await;
         let phone_turned = size();
@@ -1878,6 +1913,12 @@ mod tests {
                     phone_gone,
                     spawned.alive(),
                 ),
+                (
+                    refused(&no_cols, 7, &["`cols`", "at least 1 cell"]),
+                    refused(&no_rows, 8, &["`rows`", "at least 1 cell"]),
+                    zero_moved_nothing,
+                    told_the_desktop,
+                ),
             ),
             (
                 (
@@ -1893,9 +1934,84 @@ mod tests {
                 ),
                 (Ok(()), Some((60, 20)), Ok(()), Some((120, 40)), true),
                 (Some((120, 40)), Some((60, 20)), Some((120, 40)), true),
+                (true, true, Some((80, 24)), Some((43, 28))),
             ),
-            "told {told:?}\nstray {:?}",
+            "told {told:?}\nno cols {no_cols:?}\nno rows {no_rows:?}\nstray {:?}",
             seen.stray,
+        );
+    }
+
+    /// The desktop's own window has no way to learn its grid moved except the
+    /// SIZE riding the ownership word, so the FIRST word after a take must
+    /// already carry the size the PTY ended at. A word built before the size
+    /// followed carries the size the terminal was LEAVING, and the desktop then
+    /// snaps its grid to a column count the PTY is not at — with nothing typing
+    /// again to correct it. A live PTY, because a size is what the fake ids the
+    /// unit tests use have none of — which is also the only place the desktop's
+    /// own `pty_resize` can be watched refusing a zero, so that rides here too.
+    // The listening turn is held across the awaits deliberately: it exists to
+    // keep a second listener from replacing the watcher mid-test, which is
+    // exactly the span the awaits cover. Nothing awaited re-takes it.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_first_word_after_a_take_carries_the_size_the_pty_ended_at() {
+        const PTY: u32 = 9207;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (_spawned, _desktop) = desktop_cat(PTY);
+        let (heard, _turn) = super::super::share::tests::Heard::listening();
+        let server = testing::serve(
+            &declared_holding(Some(ATTACH_COMMANDS), &BOUNDS, "1"),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+
+        let mut ip = phone(&server).await;
+        let mut seen = Viewer::default();
+        ask(&mut ip, &mut seen, attach_to(1, PTY, "iphone")).await;
+        watch_until(&mut ip, &mut seen, |g| g.saw(&replay_end())).await;
+        let opened_at = crate::modules::pty::live_size(PTY);
+        // Said, not applied: nothing moves until this phone takes the terminal.
+        ask(
+            &mut ip,
+            &mut seen,
+            with_args(
+                2,
+                "pty_resize",
+                serde_json::json!({"id": PTY, "cols": 43, "rows": 28}),
+            ),
+        )
+        .await;
+        ask(&mut ip, &mut seen, typed(3, PTY, b"phone\n")).await;
+        let took = crate::modules::pty::live_size(PTY);
+        // The desktop's own command, not the RPC surface: a zero refused at one
+        // of them is not refused at the write, and the write is what matters.
+        use tauri::Manager as _;
+        let state = || app.state::<crate::modules::pty::PtyState>();
+        let no_cols = crate::modules::pty::pty_resize(state(), PTY, 0, 40);
+        let no_rows = crate::modules::pty::pty_resize(state(), PTY, 120, 0);
+
+        assert_eq!(
+            (
+                opened_at,
+                heard.sizes_about(PTY).first().copied(),
+                took,
+                no_cols.is_err(),
+                no_rows.is_err(),
+                crate::modules::pty::live_size(PTY),
+            ),
+            (
+                Some((80, 24)),
+                Some(Some((43, 28))),
+                Some((43, 28)),
+                true,
+                true,
+                Some((43, 28)),
+            ),
+            "every word's size {:?}\nrefusals {no_cols:?} {no_rows:?}",
+            heard.sizes_about(PTY),
         );
     }
 

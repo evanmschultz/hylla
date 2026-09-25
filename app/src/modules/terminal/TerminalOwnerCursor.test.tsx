@@ -177,6 +177,34 @@ describe("the terminal ownership cursor", () => {
     ]).toEqual(["Desktop is typing. Try again.", "alert", true, 1]);
   });
 
+  /**
+   * The desktop labels CONNECTIONS, not devices, so the holder it names can be
+   * a phone that reconnected or a second view from this one. Telling a reader
+   * their own phone holds the terminal is worse than naming nobody.
+   */
+  it("never names the reader's own device, on the blur or the refusal", async () => {
+    const { thisDevice } = await import("@/modules/sidebar/lib/desktopSession");
+    const own = thisDevice();
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "terminal_take") {
+        throw `session_held: pty ${PTY} is being typed on by ${JSON.stringify(own)} (connection 4); retry_after_ms=300`;
+      }
+      return null;
+    });
+    await shown();
+    emit({ payload: word(4, own) });
+    const blur = await screen.findByTestId("terminal-owner-blur");
+
+    fireEvent.pointerDown(blur);
+    const refused = await screen.findByTestId("terminal-owner-refused");
+
+    expect([blur.textContent, blur.textContent?.includes(own)]).toEqual([
+      "Someone else has control.Click or type to take control.Someone else is typing. Try again.",
+      false,
+    ]);
+    expect(refused.textContent).toBe("Someone else is typing. Try again.");
+  });
+
   it("names a refusal that is not a wait without inventing one", async () => {
     const { refusalText } = await import("./TerminalOwnerCursor");
 

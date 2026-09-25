@@ -38,6 +38,7 @@ const pool = vi.hoisted(() => {
       resolveLeaf(id: number): {
         writeToPty(d: string): void;
         resizePty(c: number, r: number): void;
+        kickPty(c: number, r: number): void;
       } | null;
     } | null;
   } = {
@@ -126,6 +127,9 @@ vi.mock("./rendererPool", () => {
     isLeafAltScreen: () => false,
     parkLeafSlot: noop,
     refreshLeafSlot: noop,
+    setLeafOwnsSize: (id: number, owns: boolean) => {
+      pool.state.ownsSize.set(id, owns);
+    },
     setSlotFocused: noop,
     focusSlot: noop,
     poolSize: () => 0,
@@ -141,6 +145,32 @@ vi.mock("./rendererPool", () => {
     applyWebglPreference: noop,
   };
 });
+
+type OwnerHandler = (event: { payload: unknown }) => void;
+const link = vi.hoisted(() => ({ heard: [] as OwnerHandler[] }));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (_event: string, fn: OwnerHandler) => {
+    link.heard.push(fn);
+    return () => {
+      link.heard = link.heard.filter((f) => f !== fn);
+    };
+  },
+}));
+
+/** `share.rs`'s `Ownership`, as `hylla:terminal-owner` carries it. */
+function ownerWord(
+  connection: number,
+  device: string,
+  size: { cols: number; rows: number } | null,
+) {
+  const holder = { device, connection };
+  return { pty: 41, holder, holdMs: 400, owner: holder, size };
+}
+
+function sayOwner(word: unknown): void {
+  for (const fn of link.heard) fn({ payload: word });
+}
 
 vi.mock("@/lib/fonts", () => ({ ensureMonoFontsLoaded: async () => {} }));
 vi.mock("@/modules/workspace", () => ({ currentWorkspaceEnv: () => null }));
@@ -181,6 +211,7 @@ afterEach(async () => {
   pool.state.bound.clear();
   pool.state.ownsSize.clear();
   pool.state.fitOnBind = null;
+  link.heard = [];
 });
 
 let nextLeaf = 1000;
@@ -406,6 +437,57 @@ describe("useTerminalSession remote leaf", () => {
     expect(conn.attach).toHaveBeenCalledTimes(1);
   });
 
+  /**
+   * The screen is said BEFORE it is needed: the desktop resizes the terminal to
+   * it the instant this phone takes control, so a phone that measured and told
+   * nobody takes control at the other device's size.
+   */
+  it("tells the desktop this phone's screen, and repeats nothing unchanged", async () => {
+    const { mod, leafId } = await mountRemote();
+    mod.reportRemoteScreen(leafId, 51, 43);
+    mod.reportRemoteScreen(leafId, 51, 43);
+    mod.reportRemoteScreen(leafId, 40, 30);
+    await microtasks();
+
+    expect(calls).toEqual([
+      { cmd: "pty_resize", args: { id: 3, cols: 51, rows: 43 } },
+      { cmd: "pty_resize", args: { id: 3, cols: 40, rows: 30 } },
+    ]);
+  });
+
+  it("says this phone's screen again on a replay: a fresh attach forgot it", async () => {
+    const { mod, leafId, conn } = await mountRemote();
+    mod.reportRemoteScreen(leafId, 51, 43);
+    await microtasks();
+    calls.length = 0;
+
+    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    await microtasks();
+
+    expect(calls).toEqual([
+      { cmd: "pty_resize", args: { id: 3, cols: 51, rows: 43 } },
+    ]);
+  });
+
+  /** A refused screen leaves this phone taking control at the desktop's size. */
+  it("shows a refused screen in the pane rather than swallowing it", async () => {
+    const { mod, leafId } = await mountRemote();
+    mockIPC((cmd) => {
+      if (cmd === "pty_resize") throw new Error("no session");
+      return null;
+    });
+
+    mod.reportRemoteScreen(leafId, 51, 43);
+    await microtasks();
+    await microtasks();
+
+    const term = termOf(leafId);
+    term.flush();
+    expect(term.events.join("")).toContain(
+      "[hylla] this phone's size was refused: Error: no session",
+    );
+  });
+
   it("a remote leaf never respawns", async () => {
     const { mod, leafId, conn } = await mountRemote();
     conn.emit("close", { kind: "session-ended", code: 1001, reason: "" });
@@ -420,6 +502,17 @@ describe("useTerminalSession remote leaf", () => {
 });
 
 describe("useTerminalSession desktop leaf", () => {
+  /** A desktop leaf's grid IS its terminal, so it has no screen to report. */
+  it("reports no screen: nothing mirrors it", async () => {
+    const { mod, leafId } = await mount();
+    calls.length = 0;
+
+    mod.reportRemoteScreen(leafId, 51, 43);
+    await microtasks();
+
+    expect(calls.map((c) => c.cmd)).toEqual([]);
+  });
+
   it("owns its size, so the pool still fits it to its container", async () => {
     const { leafId } = await mount();
     expect(pool.state.ownsSize.get(leafId)).toBe(true);
@@ -433,14 +526,95 @@ describe("useTerminalSession desktop leaf", () => {
     pool.state.adapter?.resolveLeaf(leafId)?.resizePty(90, 20);
     mod.disposeSession(leafId);
     await waitFor(() =>
+      // `terminal_owner` is the mount read: a desktop leaf asks who has its
+      // session rather than waiting for a keystroke to learn it lost the size.
       expect(calls.map((c) => c.cmd)).toEqual([
         "pty_open",
+        "terminal_owner",
         "pty_has_foreground_process",
         "pty_resize",
         "pty_close",
       ]),
     );
-    expect(calls[2].args).toEqual({ id: 41, cols: 90, rows: 20 });
+    expect(calls[3].args).toEqual({ id: 41, cols: 90, rows: 20 });
+  });
+
+  /**
+   * One PTY, one size (DL-361). The desktop's own resize is REFUSED while a
+   * phone has the terminal, so a window that keeps fitting to its container
+   * draws every line wrapped at a column the shell is not using.
+   */
+  it("follows the owner's size while a phone has it, and fits again when it comes back", async () => {
+    const { mod, leafId } = await mount();
+    await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
+    await waitFor(() => expect(link.heard.length).toBeGreaterThan(0));
+    const term = termOf(leafId);
+    const sized = () => calls.filter((c) => c.cmd === "pty_resize").length;
+
+    sayOwner(ownerWord(3, "iPhone", { cols: 43, rows: 28 }));
+    await waitFor(() => expect(pool.state.ownsSize.get(leafId)).toBe(false));
+    term.flush();
+    const followed: [number, number] = [term.cols, term.rows];
+    const before = sized();
+    pool.state.adapter?.resolveLeaf(leafId)?.resizePty(120, 40);
+    // The SIGWINCH kick moves the PTY twice; it is this window's to send only
+    // while the size is this window's.
+    pool.state.adapter?.resolveLeaf(leafId)?.kickPty(120, 40);
+    const theirs = sized() - before;
+
+    sayOwner(ownerWord(0, "this Mac", { cols: 43, rows: 28 }));
+    await waitFor(() => expect(pool.state.ownsSize.get(leafId)).toBe(true));
+    pool.state.adapter?.resolveLeaf(leafId)?.resizePty(120, 40);
+    const back = sized() - before - theirs;
+
+    expect([followed, theirs, back, calls[calls.length - 1].args]).toEqual([
+      [43, 28],
+      0,
+      1,
+      { id: 41, cols: 120, rows: 40 },
+    ]);
+  });
+
+  /**
+   * A slot is handed back and re-taken constantly. A rebind that declared this
+   * grid its own would fit it to the container and undo the follow, and the
+   * release would feed the owner's size back as this leaf's own.
+   */
+  it("re-binding while a phone has it keeps the owner's size and never adopts it", async () => {
+    const { mod, leafId, hook } = await mount();
+    await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
+    await waitFor(() => expect(link.heard.length).toBeGreaterThan(0));
+    sayOwner(ownerWord(3, "iPhone", { cols: 43, rows: 28 }));
+    await waitFor(() => expect(pool.state.ownsSize.get(leafId)).toBe(false));
+
+    hook.unmount();
+    // The fit a rebind would land on if this grid declared itself its own.
+    pool.state.fitOnBind = [100, 30];
+    const container = { current: document.createElement("div") };
+    renderHook(() =>
+      mod.useTerminalSession({ leafId, container, visible: true }),
+    );
+    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    const term = termOf(leafId);
+    term.flush();
+
+    expect([
+      pool.state.ownsSize.get(leafId),
+      [term.cols, term.rows],
+      calls.filter((c) => c.cmd === "pty_resize").length,
+      // The release must not feed the phone's grid back as this leaf's own.
+      [statsOf(mod, leafId)?.cols, statsOf(mod, leafId)?.rows],
+    ]).toEqual([false, [43, 28], 0, [0, 0]]);
+  });
+
+  it("stops watching who owns the terminal when the leaf goes", async () => {
+    const before = link.heard.length;
+    const { mod, leafId } = await mount();
+    await waitFor(() => expect(link.heard.length).toBe(before + 1));
+
+    mod.disposeSession(leafId);
+
+    await waitFor(() => expect(link.heard.length).toBe(before));
   });
 
   it("a shell that cannot start is reported as Hylla, never terax", async () => {

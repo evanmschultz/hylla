@@ -153,8 +153,8 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>, limits
         async move {
             let args = json("pty_resize", args)?;
             let id = arg("pty_resize", &args, "id")?;
-            let cols = arg("pty_resize", &args, "cols")?;
-            let rows = arg("pty_resize", &args, "rows")?;
+            let cols = cells("pty_resize", &args, "cols")?;
+            let rows = cells("pty_resize", &args, "rows")?;
             if let Some((me, _)) = viewer_of(id, &out) {
                 share::phone_size(id, &me, cols, rows);
                 return Ok(Reply::Json(Value::Null));
@@ -199,6 +199,16 @@ async fn open<R: Runtime>(app: AppHandle<R>, args: Args, out: &Outbound) -> Resu
     let registry = managed::<WorkspaceRegistry, _>(&app)?;
     let id = desktop::open(app.clone(), &state, &registry, Owner::Remote, request).await?;
     Ok(Reply::Json(Value::from(id)))
+}
+
+/// One side of a grid. Zero is not a size: a pty at zero columns or zero rows
+/// has nowhere to put a character, and the terminal it sizes would be kept
+/// there until someone typed again.
+fn cells(cmd: &str, args: &Map<String, Value>, key: &str) -> Result<u16, String> {
+    match arg::<u16>(cmd, args, key)? {
+        0 => Err(invalid(cmd, key, "must be at least 1 cell")),
+        n => Ok(n),
+    }
 }
 
 /// Shown to whoever is refused while this device types, so it must name one.

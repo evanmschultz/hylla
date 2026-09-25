@@ -196,6 +196,34 @@ describe("the ownership cursor", () => {
     expect(seen).toHaveLength(had);
   });
 
+  /**
+   * One PTY, one size: the side that does NOT own the terminal has no other
+   * way to learn its grid moved, so the size rides the word that moves it.
+   * Zero cells is not a grid and is read as no size rather than applied.
+   */
+  it("carries the size the PTY is at and reads a zero grid as none", async () => {
+    const owner = await import("./terminalOwner");
+    const seen: unknown[] = [];
+    const stop = owner.watchOwnership(PTY, (w) => seen.push(w?.size ?? null));
+
+    emit({ payload: { ...word(3), size: { cols: 43, rows: 28 } } });
+    emit({ payload: { ...word(3), size: { cols: 0, rows: 28 } } });
+    emit({ payload: word(3) });
+
+    expect(seen).toEqual([{ cols: 43, rows: 28 }, null, null]);
+    stop();
+  });
+
+  it("answers whether a device that is not this one owns the terminal", async () => {
+    const owner = await import("./terminalOwner");
+
+    expect(
+      [word(3), word(0, "this Mac"), word(null)].map((w) =>
+        owner.ownedByAnother({ ...w, size: null }),
+      ),
+    ).toEqual([true, false, false]);
+  });
+
   it("takes the terminal by the desktop's own command, never by a guess", async () => {
     const { owner } = await watching();
     await owner.takeTerminal(PTY);

@@ -16,6 +16,7 @@ import type { Terminal } from "@xterm/xterm";
 import { type RefObject, useEffect, useRef } from "react";
 import { clampZoom, REFIT_MIN, trackPinch } from "./pinchGesture";
 import { getLiveSlotForLeaf } from "./rendererPool";
+import { reportRemoteScreen } from "./useTerminalSession";
 
 /**
  * Cell size per px of font, read from the renderer that measured this font.
@@ -43,6 +44,11 @@ function cellRatio(term: Terminal): CellRatio | null {
  * never resized here: only the desktop's size word does that, after the PTY
  * itself has moved, so a repaint always lands on the grid it was drawn for.
  *
+ * It also tells the desktop what this screen holds, from here rather than
+ * through a caller's callback: a screen measured and never reported would leave
+ * this phone taking control at the other device's size, and a seam a caller can
+ * forget to wire is one no test of this hook can hold.
+ *
  * The pinch is a look, not a setting: it lasts while the fingers are down and
  * lets go of the fit on release.
  */
@@ -50,11 +56,7 @@ export function useMirrorFit(
   leafId: number,
   active: boolean,
   scrollRef: RefObject<HTMLDivElement | null>,
-  /** Told this screen's own grid at the reader's font, whoever has control. */
-  onScreen?: (cols: number, rows: number) => void,
 ): void {
-  const onScreenRef = useRef(onScreen);
-  onScreenRef.current = onScreen;
   const pinchRef = useRef(1);
   // The keyboard takes HEIGHT only, so the font is sized off the height the
   // view has with the keyboard shut; otherwise typing would reflow the text.
@@ -95,7 +97,7 @@ export function useMirrorFit(
         ratio,
         terminalBaseFontSize(usePreferencesStore.getState()),
       );
-      if (screen) onScreenRef.current?.(screen.cols, screen.rows);
+      if (screen) reportRemoteScreen(leafId, screen.cols, screen.rows);
       const base = gridFontSize(
         "read",
         { width, height: restHeightRef.current || height },

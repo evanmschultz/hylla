@@ -14,7 +14,6 @@ import type { RemoteTarget } from "./lib/remote-bridge";
 import { LeafOwnerCursor, TerminalOwnerCursor } from "./TerminalOwnerCursor";
 import {
   focusLeafInput,
-  reportRemoteScreen,
   submitToLeaf,
   useTerminalSession,
 } from "./lib/useTerminalSession";
@@ -63,9 +62,7 @@ export const TerminalPane = memo(
     const downYRef = useRef<number | null>(null);
     const { resolvedMode, effectiveThemeId, customThemes } = useTheme();
 
-    useMirrorFit(leafId, remote !== undefined && visible, scrollRef, (c, r) =>
-      reportRemoteScreen(leafId, c, r),
-    );
+    useMirrorFit(leafId, remote !== undefined && visible, scrollRef);
 
     const session = useTerminalSession({
       leafId,

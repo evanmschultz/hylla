@@ -4,9 +4,14 @@ import {
   usePhoneLink,
 } from "@/lib/remote/phoneLink";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import { heldBy } from "@/modules/sidebar/lib/desktopSession";
+import {
+  heldBy,
+  heldByOther,
+  thisDevice,
+} from "@/modules/sidebar/lib/desktopSession";
 import * as React from "react";
 import {
+  DESKTOP_DEVICE,
   DESKTOP_NAME,
   type OwnerState,
   takeTerminal,
@@ -14,14 +19,26 @@ import {
 } from "./lib/terminalOwner";
 import { ptyIdForLeaf, subscribePtyId } from "./lib/useTerminalSession";
 
-/** What a refused take says: short, and never silent. */
+/**
+ * What a refused take says: short, and never silent. Named only where the name
+ * is not this reader's own — a line telling you your own phone holds the
+ * terminal is worse than one that names nobody.
+ */
 export function refusalText(refusal: unknown): string {
   const text = String(refusal);
-  const who = heldBy(text);
-  if (who !== null) {
-    return `${who === "this Mac" ? DESKTOP_NAME : who} is typing. Try again.`;
-  }
-  return "Could not take control. Try again.";
+  if (heldBy(text) === null) return "Could not take control. Try again.";
+  const who = heldByOther(text);
+  if (who === null) return "Someone else is typing. Try again.";
+  return `${who === DESKTOP_DEVICE ? DESKTOP_NAME : who} is typing. Try again.`;
+}
+
+/**
+ * The holder, never under a name this reader also answers to: the desktop
+ * labels connections, not devices, so a phone that reconnected carries the
+ * label of the phone reading this.
+ */
+export function whoHasIt(device: string): string {
+  return device === thisDevice() ? "Someone else" : device;
 }
 
 /**
@@ -107,7 +124,7 @@ export function TerminalOwnerCursor({
     >
       {/* One idea per line: who has it, then what to do. */}
       <span className="text-sm font-medium text-foreground">
-        {state.device} has control.
+        {whoHasIt(state.device)} has control.
       </span>
       <span className="text-xs text-muted-foreground">{how}</span>
       {refused !== null && (

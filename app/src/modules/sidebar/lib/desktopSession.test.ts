@@ -30,7 +30,13 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import { setLinkStatus } from "@/lib/remote/linkStatus";
-import { desktopSession, pastWaitLimit } from "./desktopSession";
+import {
+  desktopSession,
+  heldBy,
+  heldByOther,
+  pastWaitLimit,
+  thisDevice,
+} from "./desktopSession";
 
 const PTY = 7;
 
@@ -306,6 +312,49 @@ describe("desktop session over the phone's link", () => {
 
     expect(painted.join("")).toContain("your typing was not sent");
     vi.useRealTimers();
+  });
+
+  /**
+   * The desktop labels CONNECTIONS, not devices, so the holder it names can be
+   * a phone that reconnected or a second view from this one — carrying the
+   * reader's own name. A line telling you your own phone holds the terminal is
+   * worse than one that names nobody.
+   */
+  it("never names this reader's own device as the holder", async () => {
+    const own = thisDevice();
+    const byMe = `session_held: pty ${PTY} is being typed on by ${JSON.stringify(own)} (connection 4); retry_after_ms=9`;
+
+    expect([heldBy(byMe), heldByOther(byMe), heldByOther(held(9))]).toEqual([
+      own,
+      null,
+      "this Mac",
+    ]);
+  });
+
+  it("says someone else, not this phone's own name, when it drops the typing", async () => {
+    const own = thisDevice();
+    const byMe = `session_held: pty ${PTY} is being typed on by ${JSON.stringify(own)} (connection 4); retry_after_ms=11000`;
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(byMe),
+    );
+    const { connection } = session(own);
+    const painted: string[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await settle();
+
+    const shown = painted.join("");
+    expect([
+      shown.includes("someone else has been typing"),
+      shown.includes(own),
+    ]).toEqual([true, false]);
   });
 
   // The limit bounds what one keystroke is held for IN TOTAL. Held first by

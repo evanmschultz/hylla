@@ -413,7 +413,17 @@ pub(crate) fn resize_live(id: u32, cols: u16, rows: u16) -> Result<(), String> {
     resize(&session, id, cols, rows)
 }
 
+/// Zero is not a size: a pty at zero columns or rows has nowhere to put a
+/// character, and whoever it is sized for would be kept there until someone
+/// typed again. Refused HERE, at the one write, rather than at a caller: the RPC
+/// surface, the desktop's own command and the size that follows a take all land
+/// on this function, and a guard at one of them leaves the others open.
 fn resize(session: &Session, id: u32, cols: u16, rows: u16) -> Result<(), String> {
+    if cols == 0 || rows == 0 {
+        let refusal = format!("pty_resize id={id}: {cols}x{rows} needs at least 1 cell each way");
+        log::warn!("{refusal}");
+        return Err(refusal);
+    }
     let result = session
         .master
         .lock()

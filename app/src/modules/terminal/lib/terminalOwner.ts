@@ -16,7 +16,18 @@ export const DESKTOP_CONNECTION = 0;
 /** The desktop as a phone names it: the server's own label speaks as the Mac. */
 export const DESKTOP_NAME = "Desktop";
 
+/**
+ * `DESKTOP_DEVICE` in `share.rs`, which is the source of truth. It arrives as
+ * free text inside a refusal string, so only the word matches it — and a rename
+ * there would otherwise leave both suites green while showing a reader the raw
+ * Rust label. `a_reader_maps_the_desktops_own_label_onto_its_own_word` locks it.
+ */
+export const DESKTOP_DEVICE = "this Mac";
+
 export type Holder = { device: string; connection: number };
+
+/** A grid, in cells. */
+export type Screen = { cols: number; rows: number };
 
 export type Ownership = {
   pty: number;
@@ -28,6 +39,12 @@ export type Ownership = {
    * until the other side uses it. Null leaves it the desktop's.
    */
   owner: Holder | null;
+  /**
+   * The size the PTY is at now. One PTY, one size: the side that does not own
+   * the terminal has no other way to learn its grid moved, and a grid at a size
+   * the PTY is not at wraps every line at the wrong column.
+   */
+  size: Screen | null;
 };
 
 /** Where the view drawing a terminal stands on it. */
@@ -55,6 +72,15 @@ export function myConnection(): number | null {
   return mine;
 }
 
+/**
+ * Whether a device that is NOT this one owns the terminal. What follows from it
+ * is the whole of "one PTY, one size": this window may neither size the PTY nor
+ * size its own grid until control comes back.
+ */
+export function ownedByAnother(word: Ownership | null): boolean {
+  return stateOf(word).held === "them";
+}
+
 function stateOf(word: Ownership | null): OwnerState {
   const owner = word?.owner ?? null;
   const ownerId = owner?.connection ?? DESKTOP_CONNECTION;
@@ -77,6 +103,16 @@ function holderOf(raw: unknown): Holder | null | undefined {
   return { connection: h.connection, device: h.device };
 }
 
+/** Zero cells is not a grid, so it is read as no size rather than applied. */
+function screenOf(raw: unknown): Screen | null | undefined {
+  if (raw === null || raw === undefined) return null;
+  const s = raw as Partial<Screen>;
+  if (typeof s.cols !== "number" || typeof s.rows !== "number")
+    return undefined;
+  if (!(s.cols > 0) || !(s.rows > 0)) return null;
+  return { cols: s.cols, rows: s.rows };
+}
+
 function ownershipOf(raw: unknown): Ownership | null {
   const o = raw as Partial<Ownership> | null;
   if (!o || typeof o.pty !== "number" || typeof o.holdMs !== "number") {
@@ -84,37 +120,31 @@ function ownershipOf(raw: unknown): Ownership | null {
   }
   const holder = holderOf(o.holder);
   const owner = holderOf(o.owner);
-  if (holder === undefined || owner === undefined) return null;
-  return { pty: o.pty, holder, holdMs: o.holdMs, owner };
+  const size = screenOf(o.size);
+  if (holder === undefined || owner === undefined || size === undefined) {
+    return null;
+  }
+  return { pty: o.pty, holder, holdMs: o.holdMs, owner, size };
 }
 
 /**
- * Draws who has `pty` until the returned call. Nothing here decays: the side
- * that lost control stays blurred until someone uses the terminal, and the
- * desktop's own typing is never refused, so a phone gone quiet in another room
- * never leaves the Mac unusable — only marked until its next keystroke.
+ * Every word about `pty` until the returned call, as the desktop sends it.
+ * Reads once on subscribe, so a caller does not wait for a keystroke to learn
+ * where it stands. A desktop with no link declared answers null: its own.
  */
-export function watchTerminalOwner(
+export function watchOwnership(
   pty: number,
-  draw: (state: OwnerState) => void,
+  word: (w: Ownership | null) => void,
 ): () => void {
   let live = true;
   let told = false;
-  let last: Ownership | null = null;
 
-  const show = (word: Ownership | null): void => {
+  const show = (next: Ownership | null): void => {
     if (!live) return;
     told = true;
-    last = word;
-    draw(stateOf(word));
+    word(next);
   };
-  const redraw = () => {
-    if (live && told) draw(stateOf(last));
-  };
-  redraws.add(redraw);
 
-  // Read on mount, so a view does not wait for a keystroke to learn where it
-  // stands. A desktop with no link declared answers null: the desktop's own.
   invoke<unknown>("terminal_owner", { id: pty }).then(
     (raw) => {
       // A word that already landed is newer than this read, whichever way it
@@ -127,14 +157,43 @@ export function watchTerminalOwner(
   );
 
   const stop = listen<unknown>(TERMINAL_OWNER_EVENT, (event) => {
-    const word = ownershipOf(event.payload);
-    if (word?.pty === pty) show(word);
+    const next = ownershipOf(event.payload);
+    if (next?.pty === pty) show(next);
   });
 
   return () => {
     live = false;
-    redraws.delete(redraw);
     void stop.then((off) => off()).catch(() => {});
+  };
+}
+
+/**
+ * Draws who has `pty` until the returned call. Nothing here decays: the side
+ * that lost control stays blurred until someone uses the terminal, and the
+ * desktop's own typing is never refused, so a phone gone quiet in another room
+ * never leaves the Mac unusable — only marked until its next keystroke.
+ */
+export function watchTerminalOwner(
+  pty: number,
+  draw: (state: OwnerState) => void,
+): () => void {
+  let told = false;
+  let last: Ownership | null = null;
+
+  const redraw = () => {
+    if (told) draw(stateOf(last));
+  };
+  redraws.add(redraw);
+
+  const stop = watchOwnership(pty, (word) => {
+    told = true;
+    last = word;
+    draw(stateOf(word));
+  });
+
+  return () => {
+    redraws.delete(redraw);
+    stop();
   };
 }
 
