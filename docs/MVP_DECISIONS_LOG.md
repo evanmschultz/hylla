@@ -14311,3 +14311,23 @@ only, and the orchestrator had called that "mostly finished" without saying so.
 
 Broken if: the phone work called done with no real desktop-build run; that run's screenshots captured
 but not read; a failure in it explained away instead of returned to its lane.
+
+## DL-370 · ONLY A TAP IS THE PERSON ASKING; A FOREGROUND IS A HINT (orchestrator-ruled 2026-09-25)
+
+**Orchestrator ruling under HYLLA §4 — a fork with options AND a recommendation is the orchestrator's,
+marked here.** Raised by a review of the `phone-reconnect` lane and by the open question of whether an
+iOS unlock with the app already open counts as the user asking for a dial.
+
+1. **The reconnect BUTTON is the only event that resets the declared retry budget.** A tap is a fresh
+   request and starts `link.retry_attempts` over.
+2. **A foreground is a HINT, on the same footing as `online`.** It may make a declared attempt happen
+   sooner; it may never add one. **WHY:** `visibilitychange` fires on every app switch, not only on a
+   deliberate open, so treating it as the person asking leaves `link.retry_attempts` bounding nothing
+   for anyone who switches apps — the same defect the `online` path was already fixed for.
+3. **An unlock is a foreground**, so the question of what an unlock means needs no separate answer.
+4. The cost is bounded and visible: when the budget is spent, the phone shows it and the button is
+   there. Nothing waits on a hint, so a WKWebView that never fires one costs an early dial and nothing
+   else.
+
+Broken if: any event other than a user tap resetting the declared attempts; a phone that has switched
+apps N times having made more than the declared number of automatic dials.
