@@ -376,7 +376,9 @@ cards, the embedding and judge models, the names of the `[providers.<name>]` tab
 per-model thresholds and a candidate budget. Each provider table declares its `base_url`,
 `auth_mode`, optional `key_env_var`, and a required `timeout_ms` and `connect_timeout_ms` — a missing
 timeout is refused, and a provider that exceeds it fails the call with an `llm-timeout` error. It is
-a legacy direct-HTTP path, not the planned harness-driven pipeline.
+a legacy direct-HTTP path, not the planned harness-driven pipeline. Each card names its sense: an
+exact `sense_id`, or a slug that only one live sense carries. A slug that names several senses, or
+none, is refused.
 
 **Retractions.** `hylla ingest retractions --artifact-id ID [--branch NAME] [--rw-csv FILE]` reads
 a Retraction Watch CSV you supply (none is bundled). `--query-doi DOI` (repeatable) with `--live`

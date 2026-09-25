@@ -214,12 +214,16 @@ pub(crate) enum ConceptToolError {
 
 impl From<ConceptToolError> for rmcp::ErrorData {
     fn from(err: ConceptToolError) -> Self {
+        use hylla_concept::analogy::AnalogyError;
+        use hylla_concept::handlers::LinkCorpusError;
+
         match err {
             // Reuse `ToolError`'s own conversion so the scope/authority typed
             // tags reach the client exactly as `McpError` defines them
             // (`authority-missing`/`artifact-out-of-scope`/…), never flattened.
             ConceptToolError::Authority(inner) => inner.into(),
             ConceptToolError::Submit(inner) => submit_error_data(inner),
+            ConceptToolError::Link(inner) if link_refusal(&inner) => link_error_data(inner),
             ConceptToolError::SnapshotDerive(error) => rmcp::ErrorData::invalid_params(
                 error.to_string(),
                 Some(serde_json::json!({ "hylla_error": "invalid-edge-version" })),
@@ -244,7 +248,90 @@ impl From<ConceptToolError> for rmcp::ErrorData {
                     Some(serde_json::json!({ "hylla_error": "concept-source-invalid" })),
                 )
             }
-            other => match declared_timeout(&other) {
+            // CALLER FAULT, tagged: decided entirely by the request's own bytes.
+            other @ ConceptToolError::InvalidArtifactRef(_) => {
+                caller_submit_error(other.to_string(), "invalid-artifact-ref")
+            }
+            other @ ConceptToolError::ZeroBound { .. } => {
+                caller_submit_error(other.to_string(), "invalid-bound")
+            }
+            other @ (ConceptToolError::EmbedModelMismatch { .. }
+            | ConceptToolError::JudgeModelMismatch { .. }) => {
+                caller_submit_error(other.to_string(), "model-entry-mismatch")
+            }
+            // The TOML fragments are wire params too, so one that will not
+            // resolve is the caller's to fix exactly as a malformed id is.
+            other @ (ConceptToolError::Config(_)
+            | ConceptToolError::MissingTokenizer { .. }
+            | ConceptToolError::MissingFallbackPolicy { .. }
+            | ConceptToolError::UnusableBatchBound { .. }) => {
+                caller_submit_error(other.to_string(), "invalid-declaration")
+            }
+            other @ (ConceptToolError::DeclaredPromptGroup { .. }
+            | ConceptToolError::Settings(
+                hylla_settings::SettingsError::PromptNotFound { .. },
+            )) => caller_submit_error(other.to_string(), "invalid-prompt-key"),
+            // Split by WHO CAN FIX IT, never by carrier: these three are the
+            // `models_toml` fragment refused on its own bytes before any request
+            // leaves, so they are the caller's exactly as a missing key is. Every
+            // other `Llm` failure is reached only after a request was spent.
+            other @ ConceptToolError::Llm(
+                hylla_llm::LlmError::UnknownTokenizer { .. }
+                | hylla_llm::LlmError::UnparseableResponseFormat { .. }
+                | hylla_llm::LlmError::NonObjectResponseFormat { .. },
+            ) => caller_submit_error(other.to_string(), "invalid-declaration"),
+            // The same split one carrier deeper. `link_corpus` reads both
+            // per-model thresholds and the over-cap fallback policy out of the
+            // caller's own `thresholds_toml`/`models_toml` before it touches an
+            // embedder or a judge, so a miss there is the caller's to fix exactly
+            // as the `Config(_)` that carries it directly is.
+            other @ ConceptToolError::Link(LinkCorpusError::Prefilter(
+                AnalogyError::Config(_) | AnalogyError::Fallback(_),
+            )) => caller_submit_error(other.to_string(), "invalid-declaration"),
+            // `concepts: []` with otherwise-valid params. The batch is the
+            // request's own bytes and the remedy is to send cards, so the agent
+            // must be told that rather than that the server broke.
+            other
+            @ ConceptToolError::Link(LinkCorpusError::Prefilter(AnalogyError::EmptyBatch)) => {
+                caller_submit_error(other.to_string(), "empty-concept-batch")
+            }
+            // INTERNAL FAULT, named rather than fallen through: a store, corpus
+            // or provider failure no request can fix. A fired declared timeout is
+            // the one actionable signal in this set — it names the bound, so the
+            // caller can widen its own declaration.
+            //
+            // Exhaustive with no wildcard, THROUGH the `Llm` and `Link` carriers
+            // as well: a catch-all would ship a NEW caller-fault variant untagged,
+            // and untagged is what an agent cannot act on. A new variant must fail
+            // to COMPILE here instead. `Judge` stays opaque as a whole because the
+            // declaration half of `LlmError` is raised while BUILDING the client,
+            // which happens before `link_corpus` is entered; what reaches here
+            // spent a request. The four refusal variants below are owned by the
+            // guarded arm above and listed only to keep this match wildcard-free.
+            other @ (ConceptToolError::Storage(_)
+            | ConceptToolError::Link(
+                LinkCorpusError::Prefilter(
+                    AnalogyError::Llm(_) | AnalogyError::EmbeddingCountMismatch { .. },
+                )
+                | LinkCorpusError::Judge(_)
+                | LinkCorpusError::Storage(_)
+                | LinkCorpusError::Resolve(_)
+                | LinkCorpusError::Ambiguous { .. }
+                | LinkCorpusError::NoLiveSense { .. }
+                | LinkCorpusError::DuplicateSense { .. },
+            )
+            | ConceptToolError::Llm(
+                hylla_llm::LlmError::Transport(_)
+                | hylla_llm::LlmError::Timeout { .. }
+                | hylla_llm::LlmError::Status { .. }
+                | hylla_llm::LlmError::Decode(_)
+                | hylla_llm::LlmError::EmptyResult(_)
+                | hylla_llm::LlmError::Prompt(_),
+            )
+            | ConceptToolError::ExtractReady(_)
+            | ConceptToolError::EligibilityNotConfigured(_)
+            | ConceptToolError::DeclaredPromptStoreNotConfigured { .. }
+            | ConceptToolError::Settings(_)) => match declared_timeout(&other) {
                 Some(connect_phase) => rmcp::ErrorData::internal_error(
                     other.to_string(),
                     Some(serde_json::json!({
@@ -379,6 +466,60 @@ fn submit_error_data(error: hylla_concept::handlers::SubmitConceptsError) -> rmc
     }
 }
 
+/// `true` for a link failure raised while resolving card senses, before any
+/// model call — the arms [`link_error_data`] classifies. Every other link
+/// failure is classified by the wire match itself, which tags the caller's own
+/// declaration misses and a fired declared timeout.
+///
+/// Exhaustive with no wildcard: a catch-all would classify a NEW caller-fault
+/// variant as not-a-refusal, shipping it as an untagged `internal_error` the
+/// agent cannot act on. A new variant must fail to COMPILE here instead.
+fn link_refusal(error: &hylla_concept::handlers::LinkCorpusError) -> bool {
+    use hylla_concept::handlers::LinkCorpusError as Link;
+    match error {
+        Link::Ambiguous { .. }
+        | Link::NoLiveSense { .. }
+        | Link::DuplicateSense { .. }
+        | Link::Resolve(_) => true,
+        Link::Prefilter(_) | Link::Judge(_) | Link::Storage(_) => false,
+    }
+}
+
+fn link_error_data(error: hylla_concept::handlers::LinkCorpusError) -> rmcp::ErrorData {
+    use hylla_concept::handlers::{LinkCorpusError as Link, ResolveSenseError as Resolve};
+
+    let message = error.to_string();
+    match error {
+        Link::Ambiguous { slug, candidates } => rmcp::ErrorData::invalid_params(
+            message,
+            Some(serde_json::json!({
+                "hylla_error": "concept-sense-ambiguous",
+                "slug": slug.as_str(),
+                "candidates": candidates.into_vec(),
+            })),
+        ),
+        Link::NoLiveSense { .. } | Link::Resolve(Resolve::ExactNotLive { .. }) => {
+            caller_submit_error(message, "concept-sense-not-live")
+        }
+        Link::DuplicateSense { .. } => caller_submit_error(message, "concept-batch-sense-conflict"),
+        // A storage refusal carries the remedy the caller needs; registry
+        // corruption names persisted ids the request never supplied, so it
+        // stays opaque — the same split submit makes.
+        Link::Resolve(Resolve::Storage(storage)) => {
+            rmcp::ErrorData::internal_error(storage.to_string(), None)
+        }
+        Link::Resolve(_) => {
+            rmcp::ErrorData::internal_error("concept sense resolution failed", None)
+        }
+        // Named, never a wildcard: [`link_refusal`] gates this function to the
+        // arms above, so these are unreachable in production and exist only to
+        // make a new variant a compile error here too.
+        other @ (Link::Prefilter(_) | Link::Judge(_) | Link::Storage(_)) => {
+            rmcp::ErrorData::internal_error(other.to_string(), None)
+        }
+    }
+}
+
 fn caller_submit_error(message: String, tag: &'static str) -> rmcp::ErrorData {
     rmcp::ErrorData::invalid_params(message, Some(serde_json::json!({ "hylla_error": tag })))
 }
@@ -506,15 +647,52 @@ pub struct SubmitConceptsOutput {
 }
 
 /// One concept card to run the analogy pipeline over, wire-shaped.
+///
+/// `deny_unknown_fields`: the sense moved from a bare `slug` to the tagged
+/// `sense`, so a caller sending both would otherwise be told it succeeded while
+/// the server silently acted on only one of the two.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ConceptCardParam {
-    /// The concept's stable slug (typically already minted via a prior
-    /// `hylla_submit_concepts` call).
-    pub slug: String,
+    /// Which live sense this card is for. Use `exact` with the `sense_id`
+    /// `hylla_submit_concepts` returned; `slug` works only when one live
+    /// sense has that slug.
+    pub sense: LinkSenseParam,
     /// The grounded summary the embedder/judge reason over.
     pub summary: String,
     /// The domain this concept instance belongs to.
     pub domain: String,
+}
+
+/// How a `hylla_link_corpus` card names its sense.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
+pub enum LinkSenseParam {
+    /// One exact live sense, or an alias of one.
+    Exact {
+        /// Exact corpus concept-sense node id.
+        sense_id: String,
+    },
+    /// A slug naming exactly one live sense. Zero or several is refused.
+    Slug {
+        /// The concept slug.
+        slug: String,
+    },
+}
+
+fn parse_link_sense(
+    sense: LinkSenseParam,
+) -> Result<hylla_concept::handlers::LinkSense, ConceptToolError> {
+    match sense {
+        LinkSenseParam::Exact { sense_id } => {
+            hylla_concept::ConceptSenseId::new(super::search::parse_node_id(sense_id))
+                .map(hylla_concept::handlers::LinkSense::Exact)
+                .map_err(ConceptToolError::InvalidExactSelection)
+        }
+        LinkSenseParam::Slug { slug } => Ok(hylla_concept::handlers::LinkSense::Slug(
+            hylla_concept::ConceptSlug::from_raw(slug),
+        )),
+    }
 }
 
 /// The full `prompt_templates` primary key, as declared on the wire.
@@ -523,6 +701,7 @@ pub struct ConceptCardParam {
 /// group alone selects a SET of bodies, and picking one out of that set would be
 /// Hylla choosing a prompt the caller did not name.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PromptKeyParam {
     /// User-named prompt group. No compiled vocabulary.
     pub group: String,
@@ -534,6 +713,7 @@ pub struct PromptKeyParam {
 
 /// Wire params for `hylla_link_corpus`.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct LinkCorpusParams {
     /// The concepts to run prefilter + judge over.
     pub concepts: Vec<ConceptCardParam>,
@@ -606,7 +786,7 @@ fn default_resummarize_attempt() -> u8 {
 /// ([`hylla_llm::FallbackEvent`] projected for MCP output — §6.3.2, §1.1.22).
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct FallbackEventDto {
-    /// Identity of the over-cap node (a concept slug).
+    /// Exact sense id of the over-cap concept.
     pub node: String,
     /// Embedding phase: `"content"` or `"summary"`.
     pub field: String,
@@ -938,15 +1118,17 @@ impl HyllaServer {
         }
         let budget = params.budget as usize;
 
-        let concepts: Vec<hylla_concept::Concept> = params
+        let concepts: Vec<hylla_concept::handlers::LinkConcept> = params
             .concepts
             .into_iter()
-            .map(|c| hylla_concept::Concept {
-                slug: hylla_concept::ConceptSlug::from_raw(c.slug),
-                summary: c.summary.into(),
-                domain: c.domain.into(),
+            .map(|c| {
+                Ok(hylla_concept::handlers::LinkConcept {
+                    sense: parse_link_sense(c.sense)?,
+                    summary: c.summary.into(),
+                    domain: c.domain.into(),
+                })
             })
-            .collect();
+            .collect::<Result<_, ConceptToolError>>()?;
 
         // Resolve the Em1 pre-flight guard AND its model from ONE
         // `models.<embed_algo_id>` entry BEFORE any network call, so a missing
@@ -1312,6 +1494,8 @@ mod tests {
     use std::sync::Arc;
 
     use futures::StreamExt;
+    use hylla_concept::analogy::AnalogyError;
+    use hylla_concept::handlers::LinkCorpusError;
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, Enrichment,
         EnrichmentStatus, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot,
@@ -1590,6 +1774,88 @@ mod tests {
             }))
             .is_err(),
             "concept-request extras must be rejected"
+        );
+    }
+
+    #[test]
+    fn link_sense_wire_modes_are_explicit_and_the_card_requires_one() {
+        let exact: ConceptCardParam = serde_json::from_value(serde_json::json!({
+            "sense": {"mode": "exact", "sense_id": "__corpus__@concepts/closure"},
+            "summary": "A grounded explanation of closure.",
+            "domain": "rust-source"
+        }))
+        .expect("named exact mode");
+        assert_eq!(
+            exact.sense,
+            LinkSenseParam::Exact {
+                sense_id: "__corpus__@concepts/closure".into()
+            }
+        );
+
+        let slug: ConceptCardParam = serde_json::from_value(serde_json::json!({
+            "sense": {"mode": "slug", "slug": "closure"},
+            "summary": "A grounded explanation of closure.",
+            "domain": "rust-source"
+        }))
+        .expect("named slug mode");
+        assert_eq!(
+            slug.sense,
+            LinkSenseParam::Slug {
+                slug: "closure".into()
+            }
+        );
+
+        let schema =
+            serde_json::to_value(schemars::schema_for!(ConceptCardParam)).expect("schema JSON");
+        let required = schema["required"].as_array().expect("required fields");
+        assert!(
+            required.iter().any(|field| field.as_str() == Some("sense")),
+            "a card must name its sense; there is no default endpoint"
+        );
+    }
+
+    /// The flat `slug` a card carried before exact senses is a DIFFERENT wire
+    /// contract, and it must refuse rather than resolve some default sense.
+    #[test]
+    fn link_sense_wire_rejects_null_unknown_mixed_extras_and_the_flat_slug() {
+        let base = serde_json::json!({
+            "summary": "A grounded explanation of closure.",
+            "domain": "rust-source"
+        });
+        for invalid in [
+            serde_json::Value::Null,
+            serde_json::json!({"mode": "unknown"}),
+            serde_json::json!({"mode": "Exact", "sense_id": "__corpus__@concepts/closure"}),
+            serde_json::json!({
+                "mode": "exact",
+                "sense_id": "__corpus__@concepts/closure",
+                "slug": "closure"
+            }),
+            serde_json::json!({"mode": "slug", "slug": "closure", "extra": true}),
+            serde_json::json!({"mode": "exact"}),
+            serde_json::json!("closure"),
+        ] {
+            let mut card = base.clone();
+            card["sense"] = invalid.clone();
+            assert!(
+                serde_json::from_value::<ConceptCardParam>(card).is_err(),
+                "invalid sense shape must fail: {invalid}"
+            );
+        }
+
+        // A VALID `sense` alongside the stale flat `slug`, so the only thing
+        // left to refuse it is the unknown field. Without the sense the case
+        // passes on the missing-sense arm and guards nothing.
+        let mut flat = base.clone();
+        flat["sense"] = serde_json::json!({"mode": "slug", "slug": "closure"});
+        flat["slug"] = serde_json::json!("closure");
+        assert!(
+            serde_json::from_value::<ConceptCardParam>(flat).is_err(),
+            "the pre-exact-sense flat slug card must be refused"
+        );
+        assert!(
+            serde_json::from_value::<ConceptCardParam>(base).is_err(),
+            "a card with no sense at all must be refused"
         );
     }
 
@@ -3210,12 +3476,12 @@ mod tests {
                 judge_prompt: shipped_judge_key(),
                 concepts: vec![
                     ConceptCardParam {
-                        slug: "a".into(),
+                        sense: LinkSenseParam::Slug { slug: "a".into() },
                         summary: "summary a".into(),
                         domain: "domain-a".into(),
                     },
                     ConceptCardParam {
-                        slug: "b".into(),
+                        sense: LinkSenseParam::Slug { slug: "b".into() },
                         summary: "summary b".into(),
                         domain: "domain-b".into(),
                     },
@@ -3327,21 +3593,11 @@ mod tests {
         // called, and the judge (no surviving pairs) is never called, yet the run
         // succeeds and REPORTS all three fallbacks (§6.3.2, §1.1.22).
         let server = server().await;
+        seed_linkable_senses(&server).await;
         let out = server
             .run_link_corpus(LinkCorpusParams {
                 judge_prompt: shipped_judge_key(),
-                concepts: vec![
-                    ConceptCardParam {
-                        slug: "binary-search".into(),
-                        summary: "a search over sorted collections".into(),
-                        domain: "rust-source".into(),
-                    },
-                    ConceptCardParam {
-                        slug: "bisection".into(),
-                        summary: "a root-finding interval halving".into(),
-                        domain: "paper-pdf".into(),
-                    },
-                ],
+                concepts: two_linkable_concepts(),
                 embed_provider: "embed".into(),
                 embed_model: "text-embedding-3-small".into(),
                 judge_provider: "judge".into(),
@@ -3390,24 +3646,195 @@ mod tests {
             .iter()
             .map(|e| e.node.as_str())
             .collect();
-        assert!(nodes.contains(&"binary-search") && nodes.contains(&"bisection"));
+        for slug in ["binary-search", "bisection"] {
+            let id = hylla_concept::handlers::submit::concept_node_id(
+                &hylla_concept::ConceptSlug::from_raw(slug),
+            );
+            assert!(nodes.contains(&id.as_str()), "{slug} reported by exact id");
+        }
     }
 
     /// Two cross-domain concepts whose summaries fit the declared cap, so the
-    /// run must actually reach the embedder and, past it, the judge.
+    /// run must actually reach the embedder and, past it, the judge. Their
+    /// senses exist only once [`seed_linkable_senses`] has run.
     fn two_linkable_concepts() -> Vec<ConceptCardParam> {
         vec![
             ConceptCardParam {
-                slug: "binary-search".into(),
+                sense: LinkSenseParam::Slug {
+                    slug: "binary-search".into(),
+                },
                 summary: "a search over sorted collections".into(),
                 domain: "rust-source".into(),
             },
             ConceptCardParam {
-                slug: "bisection".into(),
+                sense: LinkSenseParam::Slug {
+                    slug: "bisection".into(),
+                },
                 summary: "a root-finding interval halving".into(),
                 domain: "paper-pdf".into(),
             },
         ]
+    }
+
+    /// Mints one sense through the production submit handler.
+    async fn submit_link_sense(
+        server: &HyllaServer,
+        name: &str,
+        selection: hylla_concept::SenseSelection,
+    ) -> hylla_concept::ConceptSenseId {
+        hylla_concept::handlers::submit_selected_concepts(
+            server.storage(),
+            &ArtifactRef::new("github.com/me/link-senses", "main").unwrap(),
+            Snapshot::new(Snapshot::SCALE),
+            vec![hylla_concept::handlers::SelectedSubmitConceptRequest {
+                name: name.into(),
+                summary: format!("grounded meaning of {name}").into(),
+                domain: "docs".into(),
+                node_ids: Vec::new(),
+                selection,
+            }],
+        )
+        .await
+        .expect("submit link sense")
+        .remove(0)
+        .sense_id
+    }
+
+    /// The live senses [`two_linkable_concepts`] name by slug.
+    ///
+    /// Submit derives the stored slug, and `derive_slug` drops punctuation —
+    /// seeding "binary-search" mints `binarysearch`, a sense no card can name.
+    /// The assertion makes that mis-seed loud here instead of surfacing as an
+    /// unrelated refusal in whatever test seeded.
+    async fn seed_linkable_senses(server: &HyllaServer) {
+        for display in ["Binary Search", "Bisection"] {
+            submit_link_sense(server, display, hylla_concept::SenseSelection::Auto).await;
+        }
+        for card in two_linkable_concepts() {
+            let LinkSenseParam::Slug { slug } = card.sense else {
+                panic!("the linkable cards name their senses by slug");
+            };
+            let resolved = hylla_concept::handlers::resolve_slug(
+                server.storage(),
+                &hylla_concept::ConceptSlug::from_raw(slug.clone()),
+            )
+            .await
+            .expect("resolve seeded slug");
+            assert!(
+                matches!(
+                    resolved,
+                    hylla_concept::handlers::ResolveSlugResult::Unique(_)
+                ),
+                "seeded no live sense for card slug {slug}: {resolved:?}"
+            );
+        }
+    }
+
+    /// Two live senses both carrying the slug `closure`.
+    async fn seed_closure_homonyms(
+        server: &HyllaServer,
+    ) -> (hylla_concept::ConceptSenseId, hylla_concept::ConceptSenseId) {
+        let key = |n: u128| {
+            hylla_concept::SenseSelection::new(uuid::Uuid::from_u128(
+                0x7c2d_0a11_5e3f_4b2a_8c9d_0000_0000_0000 | n,
+            ))
+            .expect("v4 key")
+        };
+        (
+            submit_link_sense(server, "closure", key(1)).await,
+            submit_link_sense(server, "closure", key(2)).await,
+        )
+    }
+
+    /// Link params whose effective embed cap is 0: every card is reported as
+    /// over-cap, so no provider is ever called and the run still resolves
+    /// every card's sense first.
+    fn all_over_cap_params(concepts: Vec<ConceptCardParam>) -> LinkCorpusParams {
+        LinkCorpusParams {
+            judge_prompt: shipped_judge_key(),
+            concepts,
+            embed_provider: "embed".into(),
+            embed_model: "text-embedding-3-small".into(),
+            judge_provider: "judge".into(),
+            judge_model: "judge-model".into(),
+            judge_algo_id: "judge_algo".into(),
+            thresholds_toml: "[\"text-embedding-3-small\"]\nembed = 0.5\njudge = 0.5\n\
+                 [\"judge-model\"]\nembed = 0.5\njudge = 0.5\n"
+                .into(),
+            budget: 10,
+            models_toml: format!(
+                "[models.embed_model]\nmodel = \"text-embedding-3-small\"\n\
+                 max_input_tokens = 1\nmargin = 1\ntokenizer = \"cl100k_base\"\n\
+                 fallback_policy = \"reject\"\n\
+                 max_batch_tokens = 300000\nmax_batch_items = 2048\n{JUDGE_MODEL_TABLE}{}",
+                provider_tables("http://127.0.0.1:1", "http://127.0.0.1:1", 30_000)
+            ),
+            embed_algo_id: "embed_model".into(),
+            run_id: "run-exact".into(),
+            resummarize_attempt: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn hylla_link_corpus_carries_exact_homonym_ids_from_the_wire() {
+        let server = server().await;
+        let (first, second) = seed_closure_homonyms(&server).await;
+        let card = |id: &hylla_concept::ConceptSenseId, domain: &str| ConceptCardParam {
+            sense: LinkSenseParam::Exact {
+                sense_id: id.to_string(),
+            },
+            summary: "a closure".into(),
+            domain: domain.into(),
+        };
+        let out = server
+            .run_link_corpus(all_over_cap_params(vec![
+                card(&first, "rust-source"),
+                card(&second, "paper-pdf"),
+            ]))
+            .await
+            .expect("exact homonym cards resolve");
+
+        let mut nodes: Vec<String> = out.fallback_events.into_iter().map(|e| e.node).collect();
+        nodes.sort();
+        let mut want = vec![first.to_string(), second.to_string()];
+        want.sort();
+        assert_eq!(nodes, want, "each card keeps its own exact sense id");
+    }
+
+    #[tokio::test]
+    async fn hylla_link_corpus_refuses_an_ambiguous_slug_on_the_wire() {
+        let server = server().await;
+        let (first, second) = seed_closure_homonyms(&server).await;
+        seed_linkable_senses(&server).await;
+        let mut concepts = two_linkable_concepts();
+        concepts[0].sense = LinkSenseParam::Slug {
+            slug: "closure".into(),
+        };
+        let Err(err) = server
+            .hylla_link_corpus_tool(Parameters(all_over_cap_params(concepts)))
+            .await
+        else {
+            panic!("an ambiguous slug must refuse");
+        };
+
+        assert_eq!(
+            err.code,
+            rmcp::model::ErrorCode::INVALID_PARAMS,
+            "got {err:?}"
+        );
+        let data = err.data.expect("typed error data");
+        assert_eq!(data["hylla_error"], "concept-sense-ambiguous");
+        assert_eq!(data["slug"], "closure");
+        let mut ids: Vec<String> = data["candidates"]
+            .as_array()
+            .expect("candidate list")
+            .iter()
+            .map(|c| c["sense_id"].as_str().expect("sense id").to_owned())
+            .collect();
+        ids.sort();
+        let mut want = vec![first.to_string(), second.to_string()];
+        want.sort();
+        assert_eq!(ids, want, "every live homonym is named, none chosen");
     }
 
     /// The bound each provider declares in the timeout tests.
@@ -3461,6 +3888,7 @@ mod tests {
         params: LinkCorpusParams,
     ) -> (rmcp::ErrorData, std::time::Duration) {
         let server = server().await;
+        seed_linkable_senses(&server).await;
         let started = std::time::Instant::now();
         let call = server.hylla_link_corpus_tool(Parameters(params));
         match tokio::time::timeout(HANG_GUARD, call).await {
@@ -3540,15 +3968,17 @@ mod tests {
             )
         };
 
-        server()
-            .await
+        let declaring = server().await;
+        seed_linkable_senses(&declaring).await;
+        declaring
             .run_link_corpus(linkable_params(models_toml(
                 "[models.judge_algo]\nmodel = \"judge-model\"\nreasoning_effort = \"xhigh\"\n",
             )))
             .await
             .expect("the declaring run reaches the judge");
-        server()
-            .await
+        let silent = server().await;
+        seed_linkable_senses(&silent).await;
+        silent
             .run_link_corpus(linkable_params(models_toml(JUDGE_MODEL_TABLE)))
             .await
             .expect("the silent run reaches the judge");
@@ -3596,6 +4026,251 @@ mod tests {
                     && entry_model == "judge-model"
             ),
             "got {err:?}"
+        );
+    }
+
+    /// Every request-decided failure reaches the agent TAGGED and as
+    /// `invalid_params`. An untagged `internal_error` tells it the server broke
+    /// over its own malformed call, which is the one thing it cannot act on.
+    #[test]
+    fn request_decided_failures_reach_the_wire_tagged_never_as_an_opaque_internal() {
+        let cases: Vec<(ConceptToolError, &str)> = vec![
+            (
+                ConceptToolError::ZeroBound { field: "budget" },
+                "invalid-bound",
+            ),
+            (
+                ConceptToolError::InvalidArtifactRef(
+                    ArtifactRef::new("", "main").expect_err("an empty artifact id is refused"),
+                ),
+                "invalid-artifact-ref",
+            ),
+            (
+                ConceptToolError::EmbedModelMismatch {
+                    embed_model: "a".into(),
+                    embed_algo_id: "embed_model".into(),
+                    entry_model: "b".into(),
+                },
+                "model-entry-mismatch",
+            ),
+            (
+                ConceptToolError::JudgeModelMismatch {
+                    judge_model: "a".into(),
+                    judge_algo_id: "judge_algo".into(),
+                    entry_model: "b".into(),
+                },
+                "model-entry-mismatch",
+            ),
+            (
+                ConceptToolError::Config(hylla_config::ConfigError::MissingKey(
+                    "providers.embed.timeout_ms".into(),
+                )),
+                "invalid-declaration",
+            ),
+            (
+                ConceptToolError::MissingTokenizer {
+                    algo_id: "embed_model".into(),
+                },
+                "invalid-declaration",
+            ),
+            (
+                ConceptToolError::MissingFallbackPolicy {
+                    algo_id: "embed_model".into(),
+                },
+                "invalid-declaration",
+            ),
+            (
+                ConceptToolError::UnusableBatchBound {
+                    key: "embeddings.batch.max_batch_items".into(),
+                    value: u64::MAX,
+                },
+                "invalid-declaration",
+            ),
+            // The same `models.<algo>` key as `MissingTokenizer`, merely
+            // misspelled rather than absent.
+            (
+                ConceptToolError::Llm(hylla_llm::LlmError::UnknownTokenizer {
+                    name: "o200k_base".into(),
+                }),
+                "invalid-declaration",
+            ),
+            (
+                ConceptToolError::Llm(hylla_llm::LlmError::UnparseableResponseFormat {
+                    reason: "expected value at line 1".into(),
+                }),
+                "invalid-declaration",
+            ),
+            (
+                ConceptToolError::Llm(hylla_llm::LlmError::NonObjectResponseFormat {
+                    found: "string",
+                }),
+                "invalid-declaration",
+            ),
+            (
+                ConceptToolError::DeclaredPromptGroup {
+                    group: "\u{200b}".into(),
+                    source: hylla_settings::ProfileName::parse("\u{200b}")
+                        .expect_err("an all-invisible group name is refused"),
+                },
+                "invalid-prompt-key",
+            ),
+            // Ordered BEFORE the opaque `Settings(_)` arm, so the assertion is
+            // what keeps it there.
+            (
+                ConceptToolError::Settings(hylla_settings::SettingsError::PromptNotFound {
+                    prompt_group: hylla_settings::DEFAULT_PROFILE.clone(),
+                    node_type: "concept".into(),
+                    action: "an-action-nobody-declared".into(),
+                }),
+                "invalid-prompt-key",
+            ),
+            // The same three declaration faults one carrier deeper, where the
+            // `Link` wrapper is the only difference.
+            (
+                ConceptToolError::Link(LinkCorpusError::Prefilter(AnalogyError::Config(
+                    hylla_config::ConfigError::MissingModelThresholds(
+                        "text-embedding-3-small".into(),
+                    ),
+                ))),
+                "invalid-declaration",
+            ),
+            (
+                ConceptToolError::Link(LinkCorpusError::Prefilter(AnalogyError::Fallback(
+                    hylla_llm::FallbackMatrixError::UnknownPolicy("truncate".into()),
+                ))),
+                "invalid-declaration",
+            ),
+            (
+                ConceptToolError::Link(LinkCorpusError::Prefilter(AnalogyError::EmptyBatch)),
+                "empty-concept-batch",
+            ),
+        ];
+
+        for (error, tag) in cases {
+            let shown = error.to_string();
+            let wire = rmcp::ErrorData::from(error);
+            assert_eq!(
+                wire.code,
+                rmcp::model::ErrorCode::INVALID_PARAMS,
+                "{shown} is the caller's to fix"
+            );
+            assert_eq!(
+                wire.data.expect("caller-fault tag")["hylla_error"],
+                tag,
+                "{shown}"
+            );
+        }
+    }
+
+    /// An unknown wire field is REFUSED on every concept param, never dropped.
+    ///
+    /// The card's sense moved from a bare `slug` to the tagged `sense`, so a
+    /// caller still sending the old field beside the new one would otherwise be
+    /// told it succeeded while the server acted on only one of the two.
+    #[test]
+    fn an_unknown_wire_field_is_refused_on_every_concept_param() {
+        let card = serde_json::json!({
+            "sense": {"mode": "slug", "slug": "closure"},
+            "summary": "a grounded summary",
+            "domain": "rust-source",
+            "slug": "a-different-one",
+        });
+        let err = serde_json::from_value::<ConceptCardParam>(card)
+            .expect_err("a stale `slug` beside `sense` must be refused");
+        assert!(err.to_string().contains("unknown field"), "got {err}");
+
+        let key = serde_json::json!({
+            "group": "g",
+            "node_type": "n",
+            "action": "a",
+            "profile": "p",
+        });
+        assert!(
+            serde_json::from_value::<PromptKeyParam>(key).is_err(),
+            "a fourth prompt-key half must be refused"
+        );
+
+        let params = serde_json::json!({
+            "concepts": [],
+            "embed_provider": "embed",
+            "embed_model": "embed-model",
+            "judge_provider": "judge",
+            "judge_model": "judge-model",
+            "judge_algo_id": "judge_algo",
+            "judge_prompt": {"group": "g", "node_type": "n", "action": "a"},
+            "thresholds_toml": "",
+            "budget": 10,
+            "models_toml": "",
+            "embed_algo_id": "embed_model",
+            "run_id": "run-x",
+            "embed_algo": "the-old-name",
+        });
+        assert!(
+            serde_json::from_value::<LinkCorpusParams>(params.clone()).is_err(),
+            "a misspelled param must be refused"
+        );
+        let mut accepted = params;
+        accepted
+            .as_object_mut()
+            .expect("params object")
+            .remove("embed_algo");
+        serde_json::from_value::<LinkCorpusParams>(accepted)
+            .expect("the declared field set still decodes");
+    }
+
+    /// A `thresholds_toml` with no entry for a declared model is decided by the
+    /// request's own bytes on `link_corpus`'s first statement, before an
+    /// embedder or a judge is touched. Both halves, because they share one
+    /// carrier and only the fixer tells them apart.
+    #[tokio::test]
+    async fn a_missing_threshold_entry_reaches_the_wire_as_the_callers_declaration() {
+        for missing in ["text-embedding-3-small", "judge-model"] {
+            let mut params = linkable_params(declared_models_toml(
+                "http://127.0.0.1:1",
+                "http://127.0.0.1:1",
+            ));
+            params.thresholds_toml = params.thresholds_toml.replacen(
+                &format!("[\"{missing}\"]\nembed = 0.5\njudge = 0.5\n"),
+                "",
+                1,
+            );
+            let (err, _) = link_corpus_at_the_tool_boundary(params).await;
+            assert_eq!(
+                err.code,
+                rmcp::model::ErrorCode::INVALID_PARAMS,
+                "{missing}: got {err:?}"
+            );
+            assert_eq!(
+                err.data.expect("caller-fault tag")["hylla_error"],
+                "invalid-declaration",
+                "{missing}"
+            );
+            assert!(
+                err.message.contains(missing),
+                "the refusal names the unconfigured model: {}",
+                err.message
+            );
+        }
+    }
+
+    /// `concepts: []` with every other param valid: the batch is the request's
+    /// own bytes, so the agent is told to send cards, not that the server broke.
+    #[tokio::test]
+    async fn an_empty_concept_batch_reaches_the_wire_as_the_callers_batch() {
+        let mut params = linkable_params(declared_models_toml(
+            "http://127.0.0.1:1",
+            "http://127.0.0.1:1",
+        ));
+        params.concepts = Vec::new();
+        let (err, _) = link_corpus_at_the_tool_boundary(params).await;
+        assert_eq!(
+            err.code,
+            rmcp::model::ErrorCode::INVALID_PARAMS,
+            "got {err:?}"
+        );
+        assert_eq!(
+            err.data.expect("caller-fault tag")["hylla_error"],
+            "empty-concept-batch"
         );
     }
 
