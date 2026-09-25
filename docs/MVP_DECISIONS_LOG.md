@@ -14331,3 +14331,26 @@ iOS unlock with the app already open counts as the user asking for a dial.
 
 Broken if: any event other than a user tap resetting the declared attempts; a phone that has switched
 apps N times having made more than the declared number of automatic dials.
+
+## DL-371 · A HINT COSTS ONE DIAL; AN UNVERIFIABLE LINK IS LABELLED, NEVER TORN DOWN (orchestrator-ruled 2026-09-25)
+
+**Narrows DL-370 item 2 and settles what the phone does with no declared alive bound.** Raised by a
+review that ran both probes: the foreground redial reached the `online` event too, and a network blip
+then destroyed a live, answering link.
+
+1. **DL-370 item 2 said a hint "may never add one" attempt. That clause is REPLACED: a hint may cost
+   ONE dial, and may never reset the budget.** The reset is what makes `link.retry_attempts` mean
+   anything; a single dial when the user comes back to the app is what makes the link usable after a
+   pocket. The phone must self-reconnect on screen-on without a tap.
+2. **A LINK THE PHONE CANNOT VERIFY IS LABELLED, NEVER TORN DOWN.** With no declared
+   `alive_check_ms` the phone does not check and does not redial. It says on screen that it cannot
+   confirm the desktop is answering, and keeps a reconnect action visible for as long as that lasts.
+3. **WHY:** the two bad outcomes are not symmetric. Asserting Connected over a link nobody checked
+   costs a user who taps and gets nothing; tearing the link down costs every mirrored terminal
+   session a reattach, on every radio blip, while the link was fine. One honest line plus a button
+   beats both.
+4. A declared bound stays the answer, and the label is what points at it.
+
+Broken if: a hint resetting the declared budget; a live link torn down on the strength of a missing
+declaration rather than an observed failure; an unverifiable link shown as Connected, or shown
+honestly with no reachable action.
