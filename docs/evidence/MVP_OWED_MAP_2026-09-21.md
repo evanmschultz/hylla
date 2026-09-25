@@ -45,6 +45,7 @@
   - `rg 'card_create|card_move|move_card'` hits only `work_projection.rs`.
 - **Files:** `crates/hylla-mcp/src/tools/card.rs`, `crates/hylla-mcp/src/registry.rs`, `crates/hylla-cli/tests/serve_card_tools.rs`.
 - **Proving observable:** a stdio test against the real `hylla serve` binary. The orchestrator creates a card, comments, asks and moves it, and reads it back through `hylla_board_get`. A pinned step agent is still refused on any other card.
+- **Carried forward from K-a's review:** two rival column registries exist — `crates/hylla-settings/src/migrate.rs` and `hylla-work`'s `DeclaredColumns::new` — and their validation does not match. Nothing bridges them today. K-b is where a card first reaches a declared column through a real surface, so K-b reconciles them or retires one.
 
 **K-c · Orchestrator lagom projection plus a CLI that mints a pinned policy for a hand-launched session (M)**
 - **Evidence:**

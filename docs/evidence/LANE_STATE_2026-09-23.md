@@ -58,6 +58,10 @@ per DL-309) · `sqlite-plan` (empty — the DL-363 plan lane, never ran) · `sto
 awaits DL-364's per-lane config approach) · `landrace` (land.py race fix, reviewed clean, held because
 the developer questioned whether land.py should exist at all).
 
+**Carried forward into `storage-small`, which already owns the file:** `crates/hylla-settings/src/migrate.rs`
+mints its uuid default with `abs(random()) % 4`, which raises an integer-overflow error on `i64::MIN`
+and so fails an insert at random. `hylla-audit` uses `random() & 3` for exactly this reason.
+
 ## Rulings from 2026-09-22/23 that change how the parked work resumes
 
 - **DL-360** — spawned agent defaults (NONE by default), settings.db components + pointers, concept
