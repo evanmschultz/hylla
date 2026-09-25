@@ -2954,6 +2954,151 @@ async fn link_corpus_persists_a_new_analogous_to_edge_with_provenance() {
     assert!(candidates.is_empty());
 }
 
+const HALVES_CODE: &str = "A search algorithm that repeatedly halves a sorted range.";
+const HALVES_PAPER: &str = "A root-finding method that repeatedly halves a bracketing interval.";
+const HALVES_BOOK: &str = "A guessing strategy that repeatedly halves the remaining candidates.";
+
+/// PROVING OBSERVABLE: every accepted verdict mints its edge between ITS OWN
+/// pair's endpoints.
+///
+/// Two cards make exactly one pair, so a lookup pinned to index 0 satisfies
+/// every other link test here. Three cross-domain cards make three pairs, and
+/// only a per-verdict lookup lands three DISTINCT endpoint pairs.
+#[tokio::test]
+async fn link_corpus_mints_each_accepted_verdict_on_its_own_pair() {
+    let store = store().await;
+    let mut senses = Vec::new();
+    let mut concepts = Vec::new();
+    for (name, summary, domain) in [
+        ("Binary Search", HALVES_CODE, "rust-source"),
+        ("Bisection Method", HALVES_PAPER, "paper-pdf"),
+        ("Twenty Questions", HALVES_BOOK, "book-epub"),
+    ] {
+        senses.push(submit_sense(&store, name, summary, domain, SenseSelection::Auto).await);
+        concepts.push(link_card(
+            LinkSense::Slug(ConceptSlug::derive(name)),
+            summary,
+            domain,
+        ));
+    }
+    let embedder = identical_vector_embedder(&[HALVES_CODE, HALVES_PAPER, HALVES_BOOK]);
+
+    let outcome = link_corpus(
+        &store,
+        &embedder,
+        &yes_judge(),
+        &concepts,
+        &link_thresholds(),
+        10,
+        &permissive_guard(),
+    )
+    .await
+    .expect("three cross-domain cards link");
+
+    assert_eq!(outcome.accepted, 3, "every cross-domain pair was accepted");
+    assert_eq!(outcome.demoted, 0);
+
+    let sorted_pair = |a: &NodeId, b: &NodeId| {
+        let mut pair = [a.clone(), b.clone()];
+        pair.sort();
+        pair
+    };
+    let mut got: Vec<[NodeId; 2]> = analogy_edges(&store)
+        .await
+        .iter()
+        .map(|edge| sorted_pair(&edge.from, &edge.to))
+        .collect();
+    got.sort();
+    let mut want: Vec<[NodeId; 2]> = [(0, 1), (0, 2), (1, 2)]
+        .into_iter()
+        .map(|(i, j)| sorted_pair(senses[i].as_node_id(), senses[j].as_node_id()))
+        .collect();
+    want.sort();
+    assert_eq!(got, want, "each verdict lands on its own pair's endpoints");
+}
+
+/// A judge that accepts a pair only when NEITHER card comes from
+/// `skip_domain` — the content-aware counterpart to [`FixedJudge`], so a
+/// batch can carry accepted verdicts at nonzero indices.
+struct DomainJudge {
+    skip_domain: &'static str,
+}
+
+#[async_trait]
+impl AnalogyJudge for DomainJudge {
+    async fn judge(&self, a: &ConceptCard<'_>, b: &ConceptCard<'_>) -> Result<Verdict, LlmError> {
+        let analogous = a.domain != self.skip_domain && b.domain != self.skip_domain;
+        Ok(Verdict {
+            analogous,
+            confidence: if analogous { 0.9 } else { 0.1 },
+            rationale: "domain-selective test judge".to_string(),
+        })
+    }
+
+    fn model_id(&self) -> &str {
+        "test-judge"
+    }
+
+    fn prompt_version(&self) -> &str {
+        "v1-test"
+    }
+}
+
+/// PROVING OBSERVABLE: ONE accepted verdict at a NONZERO batch index mints
+/// its edge between ITS OWN endpoints.
+///
+/// The sibling above fails loud on a duplicate identity when every verdict
+/// collapses onto one pair; a single accepted verdict writes a well-formed
+/// edge either way, so only the endpoints say whether the verdict's own pair
+/// was read.
+#[tokio::test]
+async fn link_corpus_mints_a_lone_accepted_verdict_on_its_own_pair() {
+    let store = store().await;
+    let mut senses = Vec::new();
+    let mut concepts = Vec::new();
+    for (name, summary, domain) in [
+        ("Binary Search", HALVES_CODE, "rust-source"),
+        ("Bisection Method", HALVES_PAPER, "paper-pdf"),
+        ("Twenty Questions", HALVES_BOOK, "book-epub"),
+    ] {
+        senses.push(submit_sense(&store, name, summary, domain, SenseSelection::Auto).await);
+        concepts.push(link_card(
+            LinkSense::Slug(ConceptSlug::derive(name)),
+            summary,
+            domain,
+        ));
+    }
+    let embedder = identical_vector_embedder(&[HALVES_CODE, HALVES_PAPER, HALVES_BOOK]);
+
+    let outcome = link_corpus(
+        &store,
+        &embedder,
+        &DomainJudge {
+            skip_domain: "rust-source",
+        },
+        &concepts,
+        &link_thresholds(),
+        10,
+        &permissive_guard(),
+    )
+    .await
+    .expect("three cross-domain cards link");
+
+    assert_eq!(outcome.accepted, 1, "only the rust-source-free pair");
+    assert_eq!(outcome.rejected, 2);
+
+    let edges = analogy_edges(&store).await;
+    assert_eq!(edges.len(), 1, "exactly one edge");
+    let mut got = [edges[0].from.clone(), edges[0].to.clone()];
+    got.sort();
+    let mut want = [
+        senses[1].as_node_id().clone(),
+        senses[2].as_node_id().clone(),
+    ];
+    want.sort();
+    assert_eq!(got, want, "the edge joins the pair the judge accepted");
+}
+
 /// A judge rejection must persist NOTHING — proves the "rejected" path never
 /// touches `Storage::apply` at all, which the accepted-only test above
 /// cannot distinguish from "an empty edges_to_write batch happened to be a
