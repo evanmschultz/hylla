@@ -14453,3 +14453,25 @@ reaching the spawn would not have held: `--help` documents more, and the next re
 Broken if: a declared token reaching a spawn that the floor does not vouch for; a vouch set
 compiled rather than declared; a parser that admits what it cannot classify; this gate described as
 the capability boundary.
+
+## DL-376 · `python3 -B -c` WALKS PAST THE DENIAL ON `python3 -c` — A SEVENTH GATE EXHIBIT (orchestrator-ruled 2026-09-25)
+
+Self-reported by a builder that used it for a mechanical eight-site edit and said so rather than
+hiding it. HYLLA §12 denies `python3 -c` at the permission layer and records that `python3 -B <file>`
+is the working form; the `-c` denial does not survive a `-B` in front of it, so the shell-write path
+§12 exists to close was open.
+
+1. **It joins the exhibits, it is NOT patched.** Like `CW-N26` and the `${var@P}` sibling (DL-288),
+   a grammar is not closed one spelling at a time — the next one is a different flag order. The
+   boundary is unchanged: §5's tool-call audit read from the `calls[]` rows, plus the effect-level
+   git compare.
+2. **THE SELF-REPORT IS THE BEHAVIOUR WE WANT, and it is what made this findable.** An agent that
+   breaks a process rule and says so costs one paragraph; one that hides it costs the audit's
+   meaning. Nothing here is charged against that builder.
+3. **Every dispatch brief states the rule in full** — writes go through `Edit`/`Write`, and that
+   covers `python3 -c`, `python3 -B -c`, heredocs and `sed`, however mechanical the change.
+4. The work done through it was compiler- and test-verified, so the bytes are sound; what was lost
+   is the audit trail for those eight sites, and that is the cost being recorded.
+
+Broken if: this spelling patched in isolation and called closed; a shell-mediated write in a lane
+whose brief stated the rule; an agent's self-report of a rule break treated as a failing.
