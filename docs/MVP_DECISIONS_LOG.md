@@ -14475,3 +14475,28 @@ is the working form; the `-c` denial does not survive a `-B` in front of it, so 
 
 Broken if: this spelling patched in isolation and called closed; a shell-mediated write in a lane
 whose brief stated the rule; an agent's self-report of a rule break treated as a failing.
+
+## DL-377 · A CONTAINER EMBEDS ONLY ITS SUMMARY, NEVER ITS CONTENT (dev-ruled 2026-09-25)
+
+Settles the clause HYLLA §1 marks UNRULED between DL-328 (a container embeds its own content in
+enrichment mode) and DL-348 item 6 (a container embeds only its summary). **DL-348 item 6 WINS and
+DL-328's contrary clause is superseded.** Asked because it blocks a measured ingest defect: after a
+split, a child's span can run past its parent's, and both designs for full containment break a ruled
+clause until this is answered.
+
+1. **A CONTAINER EMBEDS ONLY ITS SUMMARY.** In enrichment mode, before a summary exists, a container
+   embeds NOTHING and waits. A function-level unit still embeds its content now and its summary once
+   one exists; statement-level nodes still embed nothing.
+2. **WHY, and it is DL-348 item 7:** a container holds its children's bytes, so embedding both
+   stores the same text twice — and one query would return the file, the module and the function as
+   three hits on one piece of text.
+3. **The cost is accepted and must be stated where a user meets it:** in enrichment mode a container
+   is not vector-searchable until it is summarised. Structural mode already embeds nothing and says
+   so (DL-320 item 4); this is the same honesty obligation one level in.
+4. **EMBEDDINGS REQUIRED is unaffected.** A container with no summary is not "eligible content with
+   no embedding" — it is a node whose declared unit rule embeds nothing yet. The hard-fail still
+   binds a container that reaches the embedding path in a mode which PROMISED it a summary and
+   carries none.
+
+Broken if: a container's raw content reaching an embedding row; the same bytes embedded at two
+levels; a surface that lets a user believe an unsummarised container is searchable.
