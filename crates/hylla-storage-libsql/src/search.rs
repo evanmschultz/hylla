@@ -532,6 +532,25 @@ fn build_search_page(mut items: Vec<SearchHit>, offset: usize) -> Page<SearchHit
     }
 }
 
+/// Reconstructs a hit's [`Veracity`] from the stored `nodes.veracity` column.
+///
+/// The column is `REAL` and the store is a file on disk, so the write path's
+/// range check is not this read's evidence. A value outside the domain is a
+/// broken store and fails as [`LibsqlError::CorruptRow`] naming the node —
+/// never a clamp, and never a rank blend running on a number that promotes.
+pub(crate) fn hit_veracity(
+    stored: Option<f64>,
+    node_id: &str,
+) -> Result<Option<hylla_model::Veracity>, LibsqlError> {
+    stored
+        .map(|v| {
+            #[allow(clippy::cast_possible_truncation)]
+            hylla_model::Veracity::new(v as f32)
+                .map_err(|refused| LibsqlError::CorruptRow(format!("node {node_id:?}: {refused}")))
+        })
+        .transpose()
+}
+
 /// Reconstructs the [`NodeId`] a stored `node_id` column value represents.
 ///
 /// Duplicated from `crate::reads`'s private `parse_node_id` rather than
@@ -582,10 +601,11 @@ fn row_to_hit(row: &Row) -> Result<SearchHit, LibsqlError> {
         language: None,
         #[allow(clippy::cast_possible_truncation)]
         score: relevance as f32,
-        #[allow(clippy::cast_possible_truncation)]
-        veracity: veracity.map(|v| v as f32),
+        veracity: hit_veracity(veracity, &node_id)?,
         matched_facet: None,
         approximate: None,
+        match_tier: hylla_model::MatchTier::Blended,
+        explored: None,
     })
 }
 
@@ -772,13 +792,59 @@ mod tests {
             .iter()
             .find(|h| h.id == with_id)
             .expect("Some hit");
-        assert_eq!(hit_with.veracity, Some(0.0), "Some(0.0) projected exactly");
+        assert_eq!(
+            hit_with.veracity.map(hylla_model::Veracity::get),
+            Some(0.0),
+            "Some(0.0) projected exactly"
+        );
         let hit_without = page
             .items
             .iter()
             .find(|h| h.id == without_id)
             .expect("None hit");
         assert_eq!(hit_without.veracity, None, "unset veracity projects None");
+    }
+
+    /// The write path's range check is not this read's evidence: the column is
+    /// a `REAL` in a file, and a row outside `[0, 1]` would hand the rank blend
+    /// a factor that PROMOTES. It must refuse, naming the node.
+    #[tokio::test]
+    async fn a_veracity_column_outside_the_domain_refuses_the_search() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let mut node = make_node(&artifact, "veracprobe_corrupt", 1);
+        node.core.name = "veraccorrupt".into();
+        node.core.veracity = Some(1.0);
+        storage
+            .apply(make_changeset(scope.clone(), vec![node]))
+            .await
+            .expect("apply");
+
+        for written in [5.0f64, -3.0] {
+            storage
+                .conn
+                .execute(
+                    "UPDATE nodes SET veracity = ?1 WHERE version_end IS NULL",
+                    libsql::params![written],
+                )
+                .await
+                .expect("write the column directly");
+            let err = storage
+                .search(SearchQuery {
+                    query: "veraccorrupt".to_string(),
+                    scope: Some(scope.clone()),
+                    ..Default::default()
+                })
+                .await
+                .expect_err("a corrupt veracity column must refuse the search");
+            assert!(
+                matches!(&err, LibsqlError::CorruptRow(msg)
+                    if msg.contains("veracprobe_corrupt") && msg.contains(&written.to_string())),
+                "{written} produced {err:?}"
+            );
+        }
     }
 
     #[tokio::test]

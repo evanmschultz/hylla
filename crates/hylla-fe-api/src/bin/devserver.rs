@@ -326,6 +326,10 @@ fn live_api(cascade: &Cascade, storage: Arc<dyn Storage>) -> Result<LiveFeApi, B
             ucb_c: w.ucb_c.value,
             decay_half_life_snapshots: w.decay_half_life_snapshots.value,
             decay_floor: w.decay_floor.value,
+            base_scale: w.base_scale.value,
+            relevance_half_saturation: w.relevance_half_saturation.value,
+            explore_tail_fraction: w.explore_tail_fraction.value,
+            retrieve_depth: w.retrieve_depth.value,
         })
         .with_vector_search(vector.mode))
 }

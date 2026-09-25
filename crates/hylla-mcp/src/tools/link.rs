@@ -282,6 +282,7 @@ impl HyllaServer {
                 name: hit.name.to_string(),
                 language: hit.language.map(|l| l.to_string()),
                 score: hit.score,
+                explored: hit.explored,
             })
             .collect();
 
