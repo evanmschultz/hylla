@@ -392,6 +392,7 @@ impl From<IngestToolError> for rmcp::ErrorData {
                 stage.as_ref(),
                 EmbeddingLowerError::OverCapRefused { .. }
                     | EmbeddingLowerError::SplitDeferred { .. }
+                    | EmbeddingLowerError::CarriedSummaryOverCap { .. }
             )
         {
             return rmcp::ErrorData::invalid_params(message, None);
@@ -1056,6 +1057,9 @@ pub struct IngestOutput {
     pub split_max_chars: Option<usize>,
     /// Every unit the split divided. Empty means nothing exceeded the size.
     pub content_splits: Vec<ContentSplitDto>,
+    /// Summary vectors written for summaries this ingest carried forward
+    /// unchanged; not counted in `content_embedded`.
+    pub carried_summary_vectors: u64,
     /// The prompt profile this artifact is summarized under after this ingest —
     /// declared here or recorded by an earlier one — normalized to the key the
     /// registry compares on. `None` means neither exists; never a profile this
@@ -1106,6 +1110,7 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
                 .into_iter()
                 .map(ContentSplitDto::from)
                 .collect(),
+            carried_summary_vectors: r.carried_summary_vectors,
             // A report knows nothing about profiles; the tool sets this from
             // what the caller declared and this crate resolved.
             prompt_profile: None,
@@ -2176,6 +2181,22 @@ mod tests {
         assert!(
             written.is_empty(),
             "refusal must write no node: {written:?}"
+        );
+    }
+
+    /// The caller fixes an over-cap carried summary by declaring a larger
+    /// model, so it renders as their input, never an opaque internal error.
+    #[test]
+    fn a_carried_summary_over_cap_refusal_is_invalid_params() {
+        let err = IngestToolError::from(IngestError::<DocLoadError>::EmbeddingAfterReconcile {
+            reconcile: Box::new(hylla_storage::ReconcileReport::empty()),
+            source: EmbeddingExecutionError::Preflight(Box::new(
+                EmbeddingLowerError::CarriedSummaryOverCap { events: Vec::new() },
+            )),
+        });
+        assert_eq!(
+            rmcp::ErrorData::from(err).code,
+            rmcp::model::ErrorCode::INVALID_PARAMS
         );
     }
 

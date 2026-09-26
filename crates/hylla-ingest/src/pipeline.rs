@@ -300,7 +300,8 @@ where
     )]
     MissingEmbeddingDeclaration {
         /// Nodes reporting [`hylla_model::EmbeddingEligibility::Eligible`] in
-        /// the rejected candidate.
+        /// the rejected candidate or, when none do, nodes carrying a summary
+        /// forward — a summary is always embedded (DL-320 item 3).
         eligible_nodes: usize,
     },
     /// An embedding-stage failure after the mutating working-band reconciliation
@@ -1740,6 +1741,27 @@ where
                 "re-ingest carried unchanged summaries forward"
             );
         }
+        // A summary is always embedded, so a carried one owes a vector exactly
+        // as eligible content does: no declaration is invalid input, and an
+        // over-cap summary refuses before the content batch is paid for.
+        let carried_vectors = crate::carryover::carried_summaries(&cs.nodes);
+        match self.content_embedding.as_ref() {
+            None if !carried_vectors.is_empty() => {
+                return Err(IngestError::MissingEmbeddingDeclaration {
+                    eligible_nodes: carried_vectors.len(),
+                });
+            }
+            None => {}
+            Some(runtime) => crate::carryover::refuse_carried_over_cap_preflight(
+                runtime,
+                &carried_vectors,
+                &embedding_logical_run_id(&artifact, version),
+            )
+            .map_err(|source| IngestError::EmbeddingAfterReconcile {
+                reconcile: Box::new(reconcile.clone()),
+                source: EmbeddingExecutionError::Preflight(Box::new(source)),
+            })?,
+        }
 
         let expected_base = request_base;
         // Mutation epoch is deliberately NOT part of logical request identity.
@@ -1845,6 +1867,40 @@ where
                     reconcile: Box::new(reconcile.clone()),
                     source: EmbeddingExecutionError::Report(Box::new(source)),
                 })?;
+                let mut writes = writes;
+                let carried = carried_vectors;
+                if !carried.is_empty() {
+                    let texts: Vec<&str> = carried.iter().map(|c| c.text()).collect();
+                    let outcomes = hylla_llm::guard_embed(
+                        runtime.embedder().as_ref(),
+                        &texts,
+                        runtime.guard(),
+                        |text| runtime.token_counter().count(text),
+                    )
+                    .await
+                    .map_err(|source| {
+                        IngestError::EmbeddingAfterReconcile {
+                            reconcile: Box::new(reconcile.clone()),
+                            source: EmbeddingExecutionError::Provider(Box::new(source)),
+                        }
+                    })?;
+                    writes.extend(
+                        crate::carryover::lower_carried_summaries(
+                            carried,
+                            outcomes,
+                            runtime.dimension(),
+                            runtime.fallback(),
+                            runtime.model(),
+                            &embedding_logical_run_id(&artifact, version),
+                        )
+                        .map_err(|source| {
+                            IngestError::EmbeddingAfterReconcile {
+                                reconcile: Box::new(reconcile.clone()),
+                                source: EmbeddingExecutionError::Lower(Box::new(source)),
+                            }
+                        })?,
+                    );
+                }
                 (writes, seed)
             }
             _ => unreachable!("embedding runtime and prepared batch stay paired"),
@@ -1868,6 +1924,13 @@ where
             lockfile_dependencies,
             embedding: embedding_seed,
             content_splits,
+            carried_summary_vectors: u64::try_from(
+                writes
+                    .iter()
+                    .filter(|w| w.facet == hylla_storage::EmbeddingFacet::Summary)
+                    .count(),
+            )
+            .expect("usize write count fits stable u64 wire width"),
         };
         let receipt_seed = encode_seed(&seed).map_err(|source| IngestError::CheckpointReceipt {
             detail: source.to_string(),
