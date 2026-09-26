@@ -147,6 +147,30 @@ impl Report {
                         missing.join(", ")
                     ));
                 }
+                // Zero `implements` edges reads as "nothing implements
+                // anything" unless the operator is told nobody asked.
+                if !r.ingest.implements_gaps.is_empty() {
+                    let unasked: Vec<String> = r
+                        .ingest
+                        .implements_gaps
+                        .iter()
+                        .map(|g| {
+                            let why = match g.reason {
+                                hylla_ingest::ImplementsGapReason::ServerCannotAnswer => {
+                                    "server cannot answer"
+                                }
+                                hylla_ingest::ImplementsGapReason::NothingDeclaredImplementable => {
+                                    "no type declared implementable"
+                                }
+                            };
+                            format!("{} ({why})", g.language)
+                        })
+                        .collect();
+                    line.push_str(&format!(
+                        "; NO implements edges asked for: {}",
+                        unasked.join(", ")
+                    ));
+                }
                 if let Some(skips) = skip_list_line(&r.ingest.skip_list) {
                     line.push_str(&skips);
                 }
@@ -1136,6 +1160,27 @@ mod tests {
             !report.human().contains("cross-file edges for"),
             "no clause when empty: {}",
             report.human()
+        );
+        assert!(!report.human().contains("implements"), "{}", report.human());
+    }
+
+    /// Go's missing `implements` edges reach the human line with the reason.
+    #[test]
+    fn ingest_human_line_surfaces_implements_gaps() {
+        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                implements_gaps: vec![hylla_ingest::ImplementsGap {
+                    language: "go".to_string(),
+                    reason: hylla_ingest::ImplementsGapReason::NothingDeclaredImplementable,
+                }],
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        let line = report.human();
+        assert!(
+            line.contains("NO implements edges asked for: go (no type declared implementable)"),
+            "{line}"
         );
     }
 }

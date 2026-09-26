@@ -86,7 +86,10 @@ pub use refutation::{
     RefutationError, RefutationMarkReport, RefutationPolicy, SEED_CREDIBILITY_FACTOR,
     dependants_of, mark_refuted, review_due_nodes,
 };
-pub use report::{ContentSplitReport, IngestReport, SkipReason, SkippedFile, UnservedLanguage};
+pub use report::{
+    ContentSplitReport, ImplementsGap, ImplementsGapReason, IngestReport, SkipReason, SkippedFile,
+    UnservedLanguage,
+};
 pub use retraction::{
     RetractionError, RetractionEvent, RetractionKind, RetractionSource, normalize_doi,
 };
