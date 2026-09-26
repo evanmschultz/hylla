@@ -31,7 +31,7 @@ Or by env: `HYLLA_BOARD__CHANNEL__ENABLED=true`,
 claude --dangerously-load-development-channels server:<name>
 ```
 
-`<name>` is the hylla entry in `.mcp.json` (here: `hylla_researcher`).
+`<name>` is the hylla MCP server's name (in [`BOARD_SETUP.md`](BOARD_SETUP.md): `hylla_board`).
 
 Without the flag, Claude Code drops every event. Nothing breaks; the board
 still holds the answer.

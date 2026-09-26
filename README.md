@@ -225,8 +225,9 @@ config file: `key_env_var` holds a variable name, not a key.
 When the orchestrator asks you a question, Hylla can push an alert to your phone. Off by default.
 
 Today the sink is [ntfy](https://docs.ntfy.sh): Hylla POSTs to a topic URL, and the ntfy iPhone app
-shows the alert. The alert carries only the question's one-line title and a tap link — never the
-full explanation.
+shows the alert. The alert carries only the question's one-line title — never the full
+explanation. Tapping it opens the ntfy app, not Hylla: the apps have no link to open yet.
+Setup, step by step: [`docs/BOARD_SETUP.md`](docs/BOARD_SETUP.md).
 
 ```toml
 [notify]
