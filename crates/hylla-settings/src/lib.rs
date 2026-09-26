@@ -41,6 +41,7 @@ mod lsp_session;
 mod migrate;
 mod node_type;
 mod phone_link;
+mod phone_link_addresses;
 mod profile_name;
 mod prompt;
 mod prompt_group;
@@ -85,6 +86,9 @@ pub use phone_link::{
     InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError, PhoneLinkTuning, TailscaleLookup,
     is_unspecified_host, shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
     shipped_tailscale_lookup,
+};
+pub use phone_link_addresses::{
+    AddressOrder, AddressPreference, PHONE_LINK_ADDRESS_ORDER_KEY, shipped_address_order,
 };
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;

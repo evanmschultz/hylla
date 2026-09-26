@@ -22,7 +22,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use crate::handshake::{Initiator, KEY_LEN, LinkError, MAX_NOISE_MESSAGE, Session, StaticKeypair};
 use crate::link::PairingLink;
 use crate::pacing::{InputPacer, OsTail, PacingError};
-use crate::record::{Inbound, LinkBounds, RecordCodec, RecordError};
+use crate::record::{Inbound, LinkBounds, PAIRING_APPROVED, RecordCodec, RecordError};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -241,6 +241,23 @@ impl SealedClient {
             };
             if let Some(inbound) = self.codec.open(&record).map_err(ClientError::Record)? {
                 return Ok(inbound);
+            }
+        }
+    }
+
+    /// After [`Self::pair`]: the owner's answer on the desktop. Unbounded in time on purpose: the
+    /// owner may be across the room, and the phone's user ends the wait by dropping this. `Ok`
+    /// only for [`PAIRING_APPROVED`]; any other close is `Rejected` carrying its own code.
+    pub async fn owner_answer(&mut self) -> Result<(), ClientError> {
+        loop {
+            match self.recv().await? {
+                Inbound::Frame(_) => {}
+                Inbound::Close { code, reason } if (code, reason.as_str()) == PAIRING_APPROVED => {
+                    return Ok(());
+                }
+                Inbound::Close { code, reason } => {
+                    return Err(ClientError::Rejected { code, reason });
+                }
             }
         }
     }
