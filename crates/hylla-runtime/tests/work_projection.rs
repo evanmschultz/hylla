@@ -11,7 +11,7 @@ use futures::TryStreamExt;
 use serde_json::json;
 use time::OffsetDateTime;
 
-use hylla_audit::AuditDb;
+use hylla_audit::{AuditDb, AuditError};
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolve_data_dirs};
 use hylla_harness::{RunDir, ToolDef};
 use hylla_model::{NodeId, NodeQuery};
@@ -21,7 +21,7 @@ use hylla_runtime::run::{
     RunComposition, SpawnerComposition, admit_run, resolve_spawner, run_admitted_projected,
 };
 use hylla_runtime::step::render_step_prompts;
-use hylla_runtime::work_projection::{ProjectionError, WorkProjection, column_history};
+use hylla_runtime::work_projection::{ProjectionError, WorkProjection, card_key, column_history};
 use hylla_settings::{
     AgentRouteRow, ApiAuthMode, HarnessProfile as DeclaredProfile,
     OutputMode as DeclaredOutputMode, ProfileName, SettingsDb,
@@ -29,7 +29,7 @@ use hylla_settings::{
 use hylla_work::{Author, WorkEdgeKind, WorkGraph, WorkNodeKind};
 use hylla_workflow::{
     CancelToken, DEFINITION_SCHEMA_VERSION, Edge, EventEmitter, EventScope, Graph, Inputs, Node,
-    PromptKey, RetryPolicy, RunStatus, WorkflowDefinition,
+    PromptKey, RetryPolicy, RunStatus, ValidationCode, WorkflowDefinition,
 };
 
 const AGENT_TYPE: &str = "enrichment";
@@ -91,6 +91,19 @@ fn pin_tools() -> Vec<ToolDef> {
     .collect()
 }
 
+/// A floor vouching the stub program below, named by absolute path (an absolute `deny_set_ref`
+/// replaces the policy root it is joined onto). The SHIPPED asset vouches `claude` and nothing
+/// else, so a probe running its own binary declares its own floor.
+fn stub_floor(base: &str) -> String {
+    let path = format!("{base}/claude-stub-floor.toml");
+    std::fs::write(
+        &path,
+        "deny = [\"Bash\"]\nargv_allow = [\"/bin/echo\", \"--model\"]\n",
+    )
+    .expect("write the stub floor");
+    path
+}
+
 /// The stub route: `/bin/echo` stands in for a harness, so each step completes without a model.
 async fn declared_settings(base: &str) -> SettingsDb {
     let settings = SettingsDb::open(format!("{base}/settings.db").as_str())
@@ -107,10 +120,10 @@ async fn declared_settings(base: &str) -> SettingsDb {
             name: PROFILE.to_string(),
             argv: vec![
                 "/bin/echo".to_string(),
-                "--model".to_string(),
-                hylla_settings::MODEL_PLACEHOLDER.to_string(),
+                format!("--model={}", hylla_settings::MODEL_PLACEHOLDER),
             ],
             env: BTreeMap::new(),
+            env_names: Vec::new(),
             cwd: None,
             config_dir: RunDir::new(base, "cfg").workspace(),
             mcp_seed: Some(json!({ "mcpServers": {} })),
@@ -134,7 +147,7 @@ async fn declared_settings(base: &str) -> SettingsDb {
             upstream_args: vec!["serve".to_string()],
             upstream_env_names: Vec::new(),
             updated_at: OffsetDateTime::UNIX_EPOCH,
-            deny_set_ref: Some("packaging/lagom/deny/claude-default.toml".to_string()),
+            deny_set_ref: Some(stub_floor(base)),
         })
         .await
         .expect("route row");
@@ -142,6 +155,10 @@ async fn declared_settings(base: &str) -> SettingsDb {
 }
 
 fn two_step_definition() -> WorkflowDefinition {
+    definition_over(&STEPS)
+}
+
+fn definition_over(steps: &[&str]) -> WorkflowDefinition {
     WorkflowDefinition {
         id: WORKFLOW_ID.to_string(),
         name: "work projection".to_string(),
@@ -149,7 +166,7 @@ fn two_step_definition() -> WorkflowDefinition {
         subscriptions: Vec::new(),
         hook_kinds: Vec::new(),
         graph: Graph {
-            nodes: STEPS
+            nodes: steps
                 .iter()
                 .map(|id| Node::Agent {
                     id: (*id).to_string(),
@@ -159,10 +176,13 @@ fn two_step_definition() -> WorkflowDefinition {
                     gate: None,
                 })
                 .collect(),
-            edges: vec![Edge {
-                from: STEPS[0].to_string(),
-                to: STEPS[1].to_string(),
-            }],
+            edges: steps
+                .windows(2)
+                .map(|pair| Edge {
+                    from: pair[0].to_string(),
+                    to: pair[1].to_string(),
+                })
+                .collect(),
         },
     }
 }
@@ -292,6 +312,145 @@ async fn two_step_run_projects_one_run_two_cards_and_versioned_column_history() 
         let current = work.node(card).await.expect("card at HEAD");
         assert_eq!(current.body, "done", "HEAD reads the last column");
     }
+}
+
+/// The card key's OTHER half. A padded run id dies where the run identity is
+/// minted, naming the id as given; without that refusal the run is admitted and
+/// dies mid-run on a key nobody wrote.
+#[tokio::test]
+async fn padded_run_id_is_refused_before_the_run_is_admitted() {
+    const PADDED: &str = " work-projection-run ";
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
+    let audit = AuditDb::open(format!("{base}/audit.db").as_str())
+        .await
+        .expect("open audit.db");
+
+    let Err(err) =
+        mint_and_record_root(&audit, PADDED, WORKFLOW_ID, ARTIFACT, BRANCH, SNAPSHOT, 1).await
+    else {
+        panic!("a padded run id must refuse");
+    };
+    assert!(
+        matches!(err, AuditError::PaddedRunId { ref run_id } if run_id == PADDED),
+        "the refusal names the run id as given: {err:?}"
+    );
+
+    let minted = mint_and_record_root(
+        &audit,
+        PADDED.trim(),
+        WORKFLOW_ID,
+        ARTIFACT,
+        BRANCH,
+        SNAPSHOT,
+        1,
+    )
+    .await
+    .expect("the trimmed id is admitted");
+    assert_eq!(minted.record.workflow_run_id, PADDED.trim());
+}
+
+/// A padded step id dies at declaration, not mid-run: the projection composes the
+/// card key from it, so without this refusal the run fails on a key the user never
+/// wrote and no card names the step they did write.
+#[tokio::test]
+async fn padded_step_id_is_refused_before_the_run_writes_a_card() {
+    const PADDED: &str = " build ";
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
+    let settings = declared_settings(&base).await;
+    let audit = AuditDb::open(format!("{base}/audit.db").as_str())
+        .await
+        .expect("open audit.db");
+    let emitter = Arc::new(EventEmitter::new(settings.clone(), 64));
+
+    let definition = definition_over(&[PADDED]);
+    let errors = hylla_workflow::validate(&definition).expect_err("a padded step id must refuse");
+    let spelled = format!("{PADDED:?}");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == ValidationCode::InvalidId && e.message.contains(&spelled)),
+        "the refusal names the step as the user spelled it: {errors:?}"
+    );
+
+    let minted = mint_and_record_root(&audit, RUN_ID, WORKFLOW_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
+        .await
+        .expect("mint");
+    let admitted = admit_run(
+        &audit,
+        &minted.token,
+        definition,
+        ARTIFACT,
+        BRANCH,
+        SNAPSHOT,
+    )
+    .await
+    .expect("admit");
+    let prompts = render_step_prompts(&settings, admitted.definition())
+        .await
+        .expect("prompts render");
+    let mut route_inputs = HashMap::new();
+    route_inputs.insert(
+        AGENT_TYPE.to_string(),
+        RouteInputs {
+            pin_tools: pin_tools(),
+            bind_gdd_identity: false,
+            extra_seed_files: Vec::new(),
+        },
+    );
+    let spawner = resolve_spawner(
+        &admitted,
+        SpawnerComposition {
+            settings: settings.clone(),
+            prompts,
+            audit,
+            policy_root: policy_root(),
+            run_root: format!("{base}/runs"),
+            route_inputs,
+            spawn_concurrency: 1,
+        },
+    )
+    .await
+    .expect("routes resolve");
+    let projection = WorkProjection::new(
+        open_work(&base).await,
+        settings,
+        Author::new("hylla-runtime").expect("author"),
+        RUN_ID,
+    );
+    let driven = run_admitted_projected(
+        &admitted,
+        RunComposition {
+            spawner,
+            step_cache_root: PathBuf::from(format!("{base}/cache")),
+            step_concurrency: 1,
+            emitter,
+            hook_seed: 0,
+            retry: RetryPolicy::none(),
+        },
+        projection,
+        CancelToken::new(),
+    )
+    .await;
+    let Err(err) = driven else {
+        panic!("the run must refuse the declaration, not die on a composed key");
+    };
+    let text = err.to_string();
+    assert!(
+        !text.contains(&card_key(RUN_ID, PADDED)),
+        "the run must refuse the declaration, never the key it composed: {text}"
+    );
+    assert!(
+        text.contains(PADDED),
+        "the run's refusal names the step: {text}"
+    );
+
+    let work = open_work(&base).await;
+    assert!(
+        head_ids(&work, WorkNodeKind::Card).await.is_empty(),
+        "no card may exist for a refused declaration"
+    );
 }
 
 /// A lagging subscriber recovers every event from the durable log instead of skipping it.

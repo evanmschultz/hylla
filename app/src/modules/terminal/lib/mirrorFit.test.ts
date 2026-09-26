@@ -2,7 +2,7 @@
 
 import { fireEvent } from "@testing-library/dom";
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 const pool = vi.hoisted(() => {
   const term = {
@@ -25,6 +25,20 @@ vi.mock("./rendererPool", () => ({
   getLiveSlotForLeaf: () => ({ term: pool.term }),
 }));
 
+const said = vi.hoisted(() => ({ screens: [] as [number, number, number][] }));
+
+vi.mock("./useTerminalSession", () => ({
+  reportRemoteScreen: (leafId: number, cols: number, rows: number) => {
+    said.screens.push([leafId, cols, rows]);
+  },
+}));
+
+vi.mock("@/modules/settings/preferences", () => ({
+  usePreferencesStore: {
+    getState: () => ({ terminalFontSize: 13, phoneTerminalFontSize: 13 }),
+  },
+}));
+
 // jsdom ships none; the hook only needs it to exist.
 class NoopResizeObserver {
   observe(): void {}
@@ -33,8 +47,15 @@ class NoopResizeObserver {
 }
 vi.stubGlobal("ResizeObserver", NoopResizeObserver);
 
+// The first import transforms the settings graph; paid once here rather than
+// inside whichever test happens to run first.
+beforeAll(async () => {
+  await import("./mirrorFit");
+}, 60_000);
+
 afterEach(() => {
   pool.term.options.fontSize = 14;
+  said.screens.length = 0;
 });
 
 const two = (gap: number) => [
@@ -61,6 +82,26 @@ async function mount() {
   });
   return el;
 }
+
+describe("useMirrorFit screen", () => {
+  /**
+   * The desktop resizes to this the moment the phone takes control, so it is
+   * the phone's own screen at the reader's font — never the desktop's grid the
+   * view happens to be drawing, which here is 80x24. Asserted against the
+   * session call itself: a hook that measures a screen and tells nobody leaves
+   * the phone taking control at the other device's size.
+   */
+  it("tells the session the grid this screen holds at the reader's font", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    const ref = { current: view(400, 700) };
+    renderHook(() => useMirrorFit(7, true, ref));
+    await act(async () => {
+      await new Promise((r) => requestAnimationFrame(() => r(null)));
+    });
+
+    expect(said.screens[said.screens.length - 1]).toEqual([7, 51, 43]);
+  });
+});
 
 describe("useMirrorFit pinch", () => {
   it("magnifies while the fingers are down and fits again on release", async () => {

@@ -2540,17 +2540,30 @@ impl Storage for InMemoryStorage {
                     .is_none_or(|scope| &row.node.core.scope == scope)
             })
             .filter(|row| row.node.core.name.as_str().contains(q.query.as_str()))
-            .map(|row| SearchHit {
-                id: row.node.core.id.clone(),
-                kind: row.node.core.kind.clone(),
-                name: row.node.core.name.clone(),
-                language: None,
-                score: 1.0,
-                veracity: row.node.core.veracity,
-                matched_facet: None,
-                approximate: None,
+            .map(|row| {
+                // Mirrors the real adapter: a stored veracity outside its
+                // domain refuses rather than reaching the rank blend.
+                let veracity = row
+                    .node
+                    .core
+                    .veracity
+                    .map(hylla_model::Veracity::new)
+                    .transpose()
+                    .map_err(|refused| StorageError::Backend(Box::new(refused)))?;
+                Ok(SearchHit {
+                    id: row.node.core.id.clone(),
+                    kind: row.node.core.kind.clone(),
+                    name: row.node.core.name.clone(),
+                    language: None,
+                    score: 1.0,
+                    veracity,
+                    matched_facet: None,
+                    approximate: None,
+                    match_tier: hylla_model::MatchTier::Blended,
+                    explored: None,
+                })
             })
-            .collect();
+            .collect::<Result<_, StorageError>>()?;
         Ok(Page::complete(hits))
     }
 

@@ -113,10 +113,10 @@ fn declared_profile(base: &str) -> DeclaredProfile {
         name: PROFILE.to_string(),
         argv: vec![
             "/bin/echo".to_string(),
-            "--model".to_string(),
-            hylla_settings::MODEL_PLACEHOLDER.to_string(),
+            format!("--model={}", hylla_settings::MODEL_PLACEHOLDER),
         ],
         env: BTreeMap::new(),
+        env_names: Vec::new(),
         cwd: None,
         config_dir: RunDir::new(base, "cfg").workspace(),
         mcp_seed: Some(json!({ "mcpServers": {} })),
@@ -129,9 +129,24 @@ fn declared_profile(base: &str) -> DeclaredProfile {
     }
 }
 
+/// A floor vouching the stub program above, written beside the run state and named by absolute
+/// path (an absolute `deny_set_ref` replaces the policy root it is joined onto).
+///
+/// The SHIPPED asset vouches `claude` and nothing else, which is the vouch gate working: a probe
+/// substituting its own binary declares its own floor rather than widening the shipped one.
+fn stub_floor(base: &str) -> String {
+    let path = format!("{base}/claude-stub-floor.toml");
+    std::fs::write(
+        &path,
+        "deny = [\"Bash\"]\nargv_allow = [\"/bin/echo\", \"--model\"]\n",
+    )
+    .expect("write the stub floor");
+    path
+}
+
 /// The persisted route declaration the entry point resolves — nothing about it is hand-passed to
 /// assembly, which is what makes this a production route resolution rather than a fixture.
-fn declared_route() -> AgentRouteRow {
+fn declared_route(base: &str) -> AgentRouteRow {
     AgentRouteRow {
         agent_type: AGENT_TYPE.to_string(),
         kind: HARNESS.to_string(),
@@ -142,7 +157,7 @@ fn declared_route() -> AgentRouteRow {
         upstream_args: vec!["serve".to_string()],
         upstream_env_names: Vec::new(),
         updated_at: OffsetDateTime::UNIX_EPOCH,
-        deny_set_ref: Some("packaging/lagom/deny/claude-default.toml".to_string()),
+        deny_set_ref: Some(stub_floor(base)),
     }
 }
 
@@ -252,7 +267,7 @@ async fn declared_databases(base: &str, settings_path: &str) -> (SettingsDb, Aud
         .await
         .expect("persist the declared harness row");
     settings
-        .routes_set(&declared_route())
+        .routes_set(&declared_route(base))
         .await
         .expect("persist the declared route row");
     let audit = AuditDb::open(audit_path(base).as_str())

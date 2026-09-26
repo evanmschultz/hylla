@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import KanbanPage from "./KanbanPage";
@@ -33,7 +34,9 @@ function board(answered: boolean): KanbanBoard {
           {
             id: Q_ID,
             author: "builder",
+            title: null,
             body: "may I publish?",
+            caused_by: null,
             answers: answered
               ? [{ id: "a1", author: "developer", body: "yes" }]
               : [],
@@ -42,6 +45,7 @@ function board(answered: boolean): KanbanBoard {
         outcomes: [],
       },
     ],
+    free_cards: [],
   };
 }
 
@@ -70,7 +74,7 @@ describe("KanbanPage card detail", () => {
     });
     fireEvent.click(cardButton);
 
-    const box = await screen.findByLabelText("Answer: may I publish?");
+    const box = await screen.findByLabelText("Your answer to: may I publish?");
     fireEvent.change(box, { target: { value: "yes" } });
     const reads = kanbanBoard.mock.calls.length;
     await act(async () => {
@@ -87,15 +91,139 @@ describe("KanbanPage card detail", () => {
     // The refreshed card shows the question settled, with no answer box left.
     await waitFor(
       () =>
-        expect(screen.queryByLabelText("Answer: may I publish?")).toBeNull(),
+        expect(
+          screen.queryByLabelText("Your answer to: may I publish?"),
+        ).toBeNull(),
       beforeNextPoll,
     );
-    expect(screen.getByRole("dialog").textContent).toContain("answered");
+    expect(screen.getByRole("dialog").textContent).toContain("Answered");
 
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Open card draft" }),
+    );
+  });
+});
+
+const BOARD_CARD = "hylla.work@main/card/k1";
+const BOARD_Q = "hylla.work@main/question/k1-q1";
+
+/** No run at all: a board card alone must still reach the strip. */
+function boardOnly(answered: boolean): KanbanBoard {
+  return {
+    columns: [
+      { name: "backlog", position: 0 },
+      { name: "waiting_on_human", position: 1 },
+    ],
+    runs: [],
+    cards: [],
+    free_cards: [
+      {
+        id: BOARD_CARD,
+        title: "Release name",
+        column: "waiting_on_human",
+        branch: null,
+        body: "The next build needs a name.",
+        comments: [],
+        questions: [
+          {
+            id: BOARD_Q,
+            author: "orchestrator",
+            title: "Which name?",
+            body: "Fjord or Lagom.",
+            caused_by: null,
+            answers: answered
+              ? [{ id: "a1", author: "developer", body: "Fjord" }]
+              : [],
+          },
+        ],
+        outcomes: [],
+      },
+    ],
+  };
+}
+
+describe("KanbanPage board card", () => {
+  it("shows a board card with no run, answers it, and says the answer was saved", async () => {
+    let answered = false;
+    const kanbanBoard = vi.fn(async () => boardOnly(answered));
+    const kanbanCardAnswer = vi.fn(async () => {
+      answered = true;
+      return {
+        answer_id: "a1",
+        run_id: null,
+        step_key: null,
+        run_status: null,
+      };
+    });
+    const client = {
+      kanbanBoard,
+      kanbanCardAnswer,
+      workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
+    } as unknown as HyllaClient;
+
+    render(<KanbanPage client={client} />);
+    const cardButton = await screen.findByRole("button", {
+      name: "Open Release name, 1 open question",
+    });
+    expect(
+      cardButton.closest("[data-column]")?.getAttribute("data-column"),
+    ).toBe("waiting_on_human");
+    fireEvent.click(cardButton);
+
+    const dialog = await screen.findByRole("dialog", { name: "Release name" });
+    expect(dialog.textContent).not.toContain("Run ");
+    const box = await screen.findByLabelText("Your answer to: Which name?");
+    fireEvent.change(box, { target: { value: "Fjord" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    });
+
+    expect(kanbanCardAnswer).toHaveBeenCalledWith(BOARD_CARD, BOARD_Q, "Fjord");
+    const status = screen.getByTestId("kanban-answer-status");
+    expect(status.textContent).toBe("Answer saved.");
+    expect(document.activeElement).toBe(status);
+    await waitFor(
+      () => expect(screen.getByRole("dialog").textContent).toContain("Fjord"),
+      { timeout: POLL_INTERVAL_MS / 4 },
+    );
+    expect(screen.getByRole("dialog").textContent).toContain("Answered");
+  });
+
+  it("names what waits on the developer up top, and opens it from there", async () => {
+    let answered = false;
+    const client = {
+      kanbanBoard: vi.fn(async () => boardOnly(answered)),
+      kanbanCardAnswer: vi.fn(async () => {
+        answered = true;
+        return {
+          answer_id: "a1",
+          run_id: null,
+          step_key: null,
+          run_status: null,
+        };
+      }),
+      workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
+    } as unknown as HyllaClient;
+
+    render(<KanbanPage client={client} />);
+    const waiting = await screen.findByTestId("kanban-waiting");
+    const answer = within(waiting).getByRole("button", {
+      name: "Answer Release name, 1 open",
+    });
+    fireEvent.click(answer);
+    await screen.findByRole("dialog", { name: "Release name" });
+
+    fireEvent.change(screen.getByLabelText("Your answer to: Which name?"), {
+      target: { value: "Fjord" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    });
+    // Nothing left open, so nothing waits.
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-waiting")).toBeNull(),
     );
   });
 });

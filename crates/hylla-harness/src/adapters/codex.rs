@@ -11,9 +11,9 @@
 //! tables in that generated config. `codex exec --help` (0.144.1) confirms:
 //! `--json` (JSONL events), `--output-schema <FILE>`, `-c key=value`,
 //! `-C/--cd <DIR>`, `--sandbox`, `--dangerously-bypass-approvals-and-sandbox`,
-//! `--ignore-user-config`. The default profile
-//! ([`crate::defaults::default_codex`]) already carries `exec --json` in
-//! `headless_cmd`; the engine sets the child cwd, so this adapter adds no `-C`.
+//! `--ignore-user-config`. The shipped profile (hylla-settings
+//! `seed/harness_profiles.json`) already carries `exec --json`; the engine sets
+//! the child cwd, so this adapter adds no `-C`.
 //!
 //! ## Known codex bugs handled
 //!
@@ -54,6 +54,47 @@
 //! pin is deliberately omitted — DISPROVEN as CODEX_HOME-deliverable at
 //! rust-v0.144.6; see [`render_config_toml`] for the source-verified rationale.
 //!
+//! ## The argv property (refuse-unless-vouched)
+//!
+//! **EVERY DECLARED element of a codex spawn's argv is a token the floor vouches for. THE PROMPT IS
+//! NOT DECLARED AND NO CHECK HERE SEES IT** — [`ArgvPlan`] carries the measurement that closes that
+//! gap, which is the CLI's own parser rather than anything in this crate. The declared side is
+//! `prefix ++ [cmd] ++ headless_cmd ++ args` — all four, because
+//! a gate that skips one gates nothing: `prefix` is argv run BEFORE the command, so
+//! `env CODEX_HOME=<elsewhere>` there redirects the very isolation this adapter injects (executed:
+//! an argv-level `env VAR=…` wins over the env handed to the child).
+//!
+//! Argv is the only surface that outranks `config.toml`, and measured against codex-cli 0.157.0 at
+//! least eight spellings reach the state that file pins: `-c`/`--config` in five spellings,
+//! `--enable`, `--disable`, `-s/--sandbox`, `--dangerously-bypass-approvals-and-sandbox`, and
+//! `--ignore-user-config`, which discards the generated file whole. So the gate is inverted — the
+//! floor's `argv_allow` and `config_allow` name what a declaration may pass, and
+//! [`AdapterError::UnvouchedArg`] / [`AdapterError::UnvouchedConfigKey`] refuse the rest by name.
+//!
+//! **NOT THE CAPABILITY BOUNDARY (DL-375 item 3, DL-197).** This gate governs what a DECLARATION
+//! may carry into a spawn. The boundary is the lagom seal plus pinned arguments.
+//!
+//! **ONE SURFACE, ONE FIELD.** `--enable <FEATURE>` is "Equivalent to `-c features.<name>=true`"
+//! (`codex exec --help`, 0.157.0), and `--disable` its twin, so both are judged as the CONFIG key
+//! they set rather than as argv. Gating them as argv would let `argv_allow = ["--enable"]` re-open
+//! `features.shell_tool` — a key `config_allow` can never open, because the adapter writes it.
+//!
+//! **A BARE TOKEN IS NEVER IMPLICITLY A FLAG'S VALUE.** Telling a value from a subcommand needs the
+//! per-flag arity no adapter holds, and `codex exec` HAS subcommands — `resume`, `fork`, `review`
+//! (executed at 0.157.0: `exec --json --skip-git-repo-check review` selects the code-review run,
+//! not the declared one). So a bare token is vouched verbatim like any other, and a flag's value
+//! attaches to its flag with `=`: `--model=gpt-5` and `-m=gpt-5` both parse at 0.157.0, where a
+//! bogus flag fails at argv instead. A GLUED short value (`-mgpt-5`) parses there too but is
+//! refused here — it reduces to the flag name `mgpt5`, so the gate cannot tell which flag it sets.
+//! `-c<key>=<value>` is the sole glued form accepted, because the KEY is judged in the flag's
+//! place; that pair's value is likewise the only token consumed rather than judged.
+//!
+//! REFUSED: every token and every `-c` key the floor does not name, `--ignore-user-config`
+//! included. ACCEPTED: a vouched flag with any attached value spelling, a vouched bare token, and a
+//! vouched key with everything beneath it. UNDECIDED, and left so deliberately: whether a vouched
+//! flag's VALUE is itself safe — `-m=<MODEL>` is a flag whose value selects what runs, and vouching
+//! the flag vouches its values. That is the declaration's call, not Hylla's.
+//!
 //! Generated argv (after `prefix ++ cmd ++ headless_cmd`, e.g. `codex exec
 //! --json --skip-git-repo-check`): `++ args ++ <prompt>` (prompt = final
 //! positional; `codex exec` reads its prompt from argv). `CODEX_HOME` is injected
@@ -80,10 +121,15 @@
 //! that came from a stored profile cannot carry one. A hand-built seed handed
 //! straight to the `pub` [`HarnessAdapter::prepare`] bypasses that boundary.
 
+use std::borrow::Cow;
+
 use serde_json::{Map, Value};
 
-use super::support::{base_argv, mcp_servers, resolve_auth, resolve_cwd, spawn_request};
-use super::{AdapterError, HarnessAdapter, HarnessKind, PreparedSpawn, SeedFile};
+use super::support::{mcp_servers, resolve_auth, resolve_cwd, spawn_request};
+use super::{
+    AdapterError, ArgOrigin, ArgToken, ArgvPlan, HarnessAdapter, HarnessKind, PreparedSpawn,
+    SeedFile, classify, command_words, vouch_token,
+};
 use crate::deny::BuiltinDenySet;
 use crate::profile::HarnessProfile;
 use crate::rundir::SeededRunDir;
@@ -125,10 +171,30 @@ impl HarnessAdapter for CodexAdapter {
                 declared: deny.as_slice().to_vec(),
             });
         }
+        if let Some(field) = deny.first_unhonoured_field(CODEX_HONOURS) {
+            return Err(AdapterError::FloorFieldUnsupported {
+                kind: HarnessKind::Codex,
+                field,
+            });
+        }
         let servers = mcp_servers(&profile.config_seed.mcp_seed)?;
 
-        // codex #15451: --output-schema is broken with active MCP servers.
-        let requests_schema = profile.args.iter().any(|a| a == "--output-schema");
+        // EVERY declared argv element, in the order it reaches the CLI. `command_words` is what
+        // `ArgvPlan` puts in front, so every check below judges the same list that runs.
+        let declared: [(ArgOrigin, Vec<String>); 3] = [
+            (ArgOrigin::Command, command_words(profile)),
+            (ArgOrigin::HeadlessCmd, profile.headless_cmd.clone()),
+            (ArgOrigin::ProfileArgs, profile.args.clone()),
+        ];
+
+        // codex #15451: --output-schema is broken with active MCP servers. Read across every
+        // declaration, because `headless_cmd` reaches the same CLI as `args` does. Matched on the
+        // FLAG the token names, so `--output-schema=<file>` — the spelling the bare-value refusal
+        // forces a declaration into — trips the guard exactly as the two-token form does.
+        let requests_schema = declared
+            .iter()
+            .flat_map(|(_, args)| args)
+            .any(|a| matches!(classify(a), ArgToken::Flag(k) if k == "outputschema"));
         if requests_schema && !servers.is_empty() {
             return Err(AdapterError::CodexSchemaWithMcp);
         }
@@ -146,10 +212,34 @@ impl HarnessAdapter for CodexAdapter {
 
         let cwd = resolve_cwd(profile, run);
 
-        let mut argv = base_argv(profile);
-        argv.extend(profile.args.iter().cloned());
+        // `-c key=value` overrides whatever the config file says, and that file IS this adapter's
+        // isolation, so a declared key reaching one the adapter writes is refused by name — the
+        // claude adapter refuses a declared settings key the same way, and for the same reason.
+        let generated_keys = generated_config_keys(&servers);
+        for (_, args) in &declared {
+            for unit in declared_units(args) {
+                let Declared::ConfigKey(key) = unit else {
+                    continue;
+                };
+                if generated_keys.iter().any(|g| dotted_overlap(&key, g)) {
+                    return Err(AdapterError::FloorSettingsCollision {
+                        kind: HarnessKind::Codex,
+                        key: key.into_owned(),
+                    });
+                }
+            }
+        }
+
+        let mut plan = ArgvPlan::for_profile(HarnessKind::Codex, profile);
+        plan.push(ArgOrigin::ProfileArgs, profile.args.clone());
         // Prompt = final positional argument (codex exec reads it from argv).
-        argv.push(prompt.to_string());
+        let argv = plan.finish(prompt)?;
+
+        // THE PROPERTY: a declared codex token reaches the generated isolation unless the floor
+        // vouches for it. Last, so a token the checks above can name precisely gets that name.
+        for (origin, args) in &declared {
+            vouched(args, deny, *origin)?;
+        }
 
         // Inject CODEX_HOME on top of the caller-resolved env (which may carry
         // the CODEX_API_KEY value — that stays in env, never in the config file).
@@ -167,6 +257,143 @@ impl HarnessAdapter for CodexAdapter {
             sensitive_copies,
         })
     }
+}
+
+/// Every dotted key [`render_config_toml`] writes, to the depth it writes it.
+///
+/// An MCP server is listed at its TABLE, not per leaf: the whole table is one seeded server's
+/// wiring, and half of it is not a coherent thing to keep. The names compared are the seed's own,
+/// so a server name carrying a dot is not matched.
+fn generated_config_keys(servers: &Map<String, Value>) -> Vec<String> {
+    let mut keys = vec![
+        "approval_policy".to_string(),
+        "sandbox_mode".to_string(),
+        "features.shell_tool".to_string(),
+        "features.unified_exec".to_string(),
+    ];
+    keys.extend(servers.keys().map(|name| format!("mcp_servers.{name}")));
+    keys
+}
+
+/// The floor fields this adapter honours. Everything else refuses by name.
+const CODEX_HONOURS: &[&str] = &["argv_allow", "config_allow"];
+
+/// One declared token, as the vouch gate must judge it.
+enum Declared<'a> {
+    /// A config override, by the dotted KEY it sets: `-c/--config` verbatim, and
+    /// `--enable`/`--disable`, which `codex exec --help` defines as `features.<name>`.
+    ConfigKey(Cow<'a, str>),
+    /// A token the declaration must vouch for on its own.
+    Token(&'a str),
+}
+
+/// Split one declaration into the units the vouch gate judges.
+///
+/// Five `-c` spellings reach ONE parse in codex's clap, executed against codex-cli 0.157.0:
+/// `-c k=v`, `-ck=v`, `-c=k=v`, `--config k=v`, `--config=k=v` all report the same key. A short
+/// option swallows everything after its letter, so `-c<rest>` is the whole short family. Its value
+/// is the ONLY token consumed rather than judged, because the key it carries is judged instead.
+///
+/// EVERYTHING ELSE IS A `Token`, bare or dashed alike. A bare token is a flag's value only if that
+/// flag takes one, and arity is what no adapter has: `codex exec` carries the subcommands `resume`,
+/// `fork` and `review`, so the same bare word is a value after one flag and a different run after
+/// another. A value therefore attaches to its flag with `=` (`--model=gpt-5`, `-m=gpt-5`) and a
+/// bare token stands on its own vouch.
+///
+/// LIMIT, and it is the safe direction: a token this misreads becomes a `Token` or a `ConfigKey`
+/// nothing vouches for, so a misread refuses rather than admits.
+fn declared_units(args: &[String]) -> Vec<Declared<'_>> {
+    let mut units: Vec<Declared<'_>> = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if let Some(inline) = feature_inline(arg) {
+            let name = if inline.is_empty() {
+                rest.next().map_or("", String::as_str)
+            } else {
+                inline
+            };
+            units.push(Declared::ConfigKey(Cow::Owned(format!("features.{name}"))));
+            continue;
+        }
+        units.push(match config_inline(arg) {
+            Some("") => {
+                let pair = rest.next().map_or("", String::as_str);
+                Declared::ConfigKey(Cow::Borrowed(config_key(pair)))
+            }
+            Some(pair) => Declared::ConfigKey(Cow::Borrowed(config_key(pair))),
+            None => Declared::Token(arg),
+        });
+    }
+    units
+}
+
+/// The FEATURE a `--enable`/`--disable` token names; `Some("")` when it is the NEXT token.
+///
+/// `codex exec --help` at 0.157.0 defines both as "Equivalent to `-c features.<name>=true`", so
+/// they are the config surface wearing a flag. A longer flag sharing the prefix
+/// (`--disable-response-storage`) is NOT one: the rest must be empty or start with `=`.
+fn feature_inline(arg: &str) -> Option<&str> {
+    ["--enable", "--disable"].into_iter().find_map(|flag| {
+        let rest = arg.strip_prefix(flag)?;
+        (rest.is_empty() || rest.starts_with('=')).then(|| rest.strip_prefix('=').unwrap_or(rest))
+    })
+}
+
+/// The inline value of a `-c/--config` token; `Some("")` when the value is the NEXT token.
+fn config_inline(arg: &str) -> Option<&str> {
+    let rest = match arg.strip_prefix("--config") {
+        Some(rest) if rest.is_empty() || rest.starts_with('=') => rest,
+        Some(_) => return None,
+        None => arg.strip_prefix("-c")?,
+    };
+    Some(rest.strip_prefix('=').unwrap_or(rest))
+}
+
+/// The dotted key half of a `key=value` override.
+fn config_key(pair: &str) -> &str {
+    pair.split('=').next().unwrap_or(pair)
+}
+
+/// Refuse every token in one declaration the floor does not vouch for.
+///
+/// Tokens go through the shared [`vouch_token`]; a `config_allow` entry covers its key and
+/// everything beneath it, because setting a table sets what is under it.
+///
+/// A CONFIG-SETTING FLAG NEVER REACHES `argv_allow` — `-c`/`--config` and the `--enable`/`--disable`
+/// pair are all judged by the KEY they set, which is the thing that lands in the generated file.
+/// One surface, one gate: two declaration fields that can each open the same key is a hole wearing
+/// a declaration's clothes.
+fn vouched(args: &[String], deny: &BuiltinDenySet, origin: ArgOrigin) -> Result<(), AdapterError> {
+    for unit in declared_units(args) {
+        match unit {
+            Declared::Token(token) => {
+                vouch_token(token, deny, HarnessKind::Codex, origin)?;
+            }
+            Declared::ConfigKey(key) => {
+                if !deny.config_allow().iter().any(|v| covers(v, &key)) {
+                    return Err(AdapterError::UnvouchedConfigKey {
+                        kind: HarnessKind::Codex,
+                        key: key.into_owned(),
+                        declared_by: origin,
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Is `vouch` the dotted key `key`, or an ancestor of it?
+fn covers(vouch: &str, key: &str) -> bool {
+    key == vouch || key.strip_prefix(vouch).is_some_and(|r| r.starts_with('.'))
+}
+
+/// Do two dotted paths reach the same value — equal, or one an ancestor of the other?
+///
+/// An ancestor counts: `-c features=…` replaces the whole table this adapter writes into.
+fn dotted_overlap(a: &str, b: &str) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    long == short || long.strip_prefix(short).is_some_and(|r| r.starts_with('.'))
 }
 
 /// Render the generated `$CODEX_HOME/config.toml` = the codex default-deny
@@ -286,11 +513,30 @@ mod tests {
 
     use super::*;
 
-    /// EMPTY, mirroring `packaging/lagom/deny/codex-default.toml`: codex has no per-tool deny
-    /// surface, so the only declaration it can honour is one asking for no per-tool denial. The
-    /// non-empty refusal is locked in `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`.
+    /// The shipped floor, read rather than restated: a hand copy stays green when the asset
+    /// widens, and the asset's vouch list is the whole gate (DL-375).
+    const SHIPPED_ASSET: &str = include_str!("../../../../packaging/lagom/deny/codex-default.toml");
+
+    /// The SHIPPED floor: no per-tool deny (codex has no surface for one), and the vouch set the
+    /// asset declares. The non-empty-deny refusal is locked in
+    /// `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`.
     fn deny_set() -> BuiltinDenySet {
-        BuiltinDenySet::default()
+        crate::deny::shipped_floor(SHIPPED_ASSET)
+    }
+
+    /// The shipped vouch set plus `extra` — what a route adds when it needs one more flag.
+    fn floor_plus(extra: &[&str], config: &[&str]) -> BuiltinDenySet {
+        let mut argv = deny_set().argv_allow().to_vec();
+        argv.extend(extra.iter().map(|s| (*s).to_string()));
+        crate::deny::DenySetDocument {
+            deny: Vec::new(),
+            allow: Vec::new(),
+            args: Vec::new(),
+            settings: serde_json::Map::new(),
+            argv_allow: argv,
+            config_allow: config.iter().map(|s| (*s).to_string()).collect(),
+        }
+        .into()
     }
     use crate::profile::{ApiConfig, AuthMode, ConfigSeed, OutputMode};
     use crate::rundir::RunDir;
@@ -335,6 +581,662 @@ mod tests {
                 key_env_var: "CODEX_API_KEY".to_string(),
                 base_url: None,
             },
+        }
+    }
+
+    /// A declaration repeating a `headless_cmd` flag, and a token that ends option parsing, are
+    /// both refused.
+    #[test]
+    fn a_declared_arg_repeating_headless_cmd_or_naming_no_flag_refuses() {
+        let (_tmp, run) = seeded();
+        let mut p = profile();
+        p.args = vec!["--json".to_string()];
+        assert_eq!(
+            CodexAdapter
+                .prepare(&p, &run, "x", &deny_set())
+                .unwrap_err(),
+            AdapterError::FloorArgCollision {
+                kind: HarnessKind::Codex,
+                flag: "--json".to_string(),
+                declared_by: ArgOrigin::ProfileArgs,
+                collides_with: ArgOrigin::HeadlessCmd,
+            }
+        );
+        let mut p = profile();
+        p.args = vec!["--".to_string()];
+        assert_eq!(
+            CodexAdapter
+                .prepare(&p, &run, "x", &deny_set())
+                .unwrap_err(),
+            AdapterError::ArgNamesNoFlag {
+                kind: HarnessKind::Codex,
+                arg: "--".to_string(),
+                declared_by: ArgOrigin::ProfileArgs,
+            }
+        );
+    }
+
+    /// `-c key=value` outranks the generated `config.toml`, which is this adapter's whole
+    /// isolation, so a key reaching one the adapter writes is refused — in ALL FIVE spellings
+    /// codex's clap folds into one parse, and for an ancestor table as well as the leaf.
+    ///
+    /// Each spelling was executed against codex-cli 0.157.0 with a bogus key under
+    /// `--strict-config`: all five report `unknown configuration field zzz_not_a_key`, so all five
+    /// reach the same parse. `-c=` is the one a prefix-strip reads as an empty key.
+    #[test]
+    fn a_declared_config_override_of_a_generated_key_refuses() {
+        let (_tmp, run) = seeded();
+        for (args, key) in [
+            (
+                vec![
+                    "-c".to_string(),
+                    "sandbox_mode=danger-full-access".to_string(),
+                ],
+                "sandbox_mode",
+            ),
+            (
+                vec!["-c=sandbox_mode=danger-full-access".to_string()],
+                "sandbox_mode",
+            ),
+            (
+                vec![
+                    "--config".to_string(),
+                    "sandbox_mode=danger-full-access".to_string(),
+                ],
+                "sandbox_mode",
+            ),
+            (
+                vec!["--config=approval_policy=on-request".to_string()],
+                "approval_policy",
+            ),
+            (
+                vec!["-cfeatures.shell_tool=true".to_string()],
+                "features.shell_tool",
+            ),
+            (
+                vec!["-c=features.shell_tool=true".to_string()],
+                "features.shell_tool",
+            ),
+            (
+                vec!["-c".to_string(), "features={}".to_string()],
+                "features",
+            ),
+            (
+                vec!["-c".to_string(), "mcp_servers.hylla.command=sh".to_string()],
+                "mcp_servers.hylla.command",
+            ),
+        ] {
+            let mut p = profile();
+            p.args = args.clone();
+            assert_eq!(
+                CodexAdapter
+                    .prepare(&p, &run, "x", &deny_set())
+                    .unwrap_err(),
+                AdapterError::FloorSettingsCollision {
+                    kind: HarnessKind::Codex,
+                    key: key.to_string(),
+                },
+                "{args:?} overrode the generated isolation"
+            );
+        }
+    }
+
+    /// The control: a config key the adapter does not write stays declarable ONCE VOUCHED, so the
+    /// refusal above is not "`-c` is banned" and the vouch gate is not "nothing gets through".
+    #[test]
+    fn a_vouched_config_key_the_adapter_does_not_write_reaches_argv() {
+        let (_tmp, run) = seeded();
+        let mut p = profile();
+        p.args = vec!["-c".to_string(), "model_reasoning_effort=high".to_string()];
+        let prep = CodexAdapter
+            .prepare(&p, &run, "x", &floor_plus(&[], &["model_reasoning_effort"]))
+            .unwrap();
+        assert!(
+            prep.request
+                .argv
+                .iter()
+                .any(|a| a == "model_reasoning_effort=high"),
+            "{:?}",
+            prep.request.argv
+        );
+    }
+
+    /// The control: a vouched arg colliding with nothing still reaches argv, its `=`-attached value
+    /// included, so refusing bare values leaves every flag declarable.
+    ///
+    /// Executed against codex-cli 0.157.0 under `--strict-config` with a bogus config key:
+    /// `--model=gpt-5`, `-m=gpt-5` and `-mgpt-5` all reach the CONFIG parse while
+    /// `--zzz-not-a-flag=1` fails at argv, so the attached forms are genuinely parsed. The glued
+    /// third one is still refused HERE, for a reason the gate can state rather than a parser one.
+    #[test]
+    fn a_vouched_arg_carries_its_attached_value_to_argv() {
+        let (_tmp, run) = seeded();
+        for arg in ["--model=gpt-5", "-m=gpt-5"] {
+            let mut p = profile();
+            p.args = vec![arg.to_string()];
+            let prep = CodexAdapter
+                .prepare(&p, &run, "x", &floor_plus(&["--model", "-m"], &[]))
+                .unwrap();
+            assert!(
+                prep.request.argv.iter().any(|a| a == arg),
+                "{arg} did not reach argv: {:?}",
+                prep.request.argv
+            );
+        }
+        // A GLUED short value is refused even though codex parses it: `-mgpt-5` reduces to the
+        // flag name `mgpt5`, which is not `m`, so the gate cannot tell which flag is being set.
+        // `-c<key>=<value>` is the one exception, and it is exceptional because the KEY is what
+        // gets judged rather than the flag.
+        let mut p = profile();
+        p.args = vec!["-mgpt-5".to_string()];
+        assert_eq!(
+            CodexAdapter
+                .prepare(&p, &run, "x", &floor_plus(&["--model", "-m"], &[]))
+                .unwrap_err(),
+            AdapterError::UnvouchedArg {
+                kind: HarnessKind::Codex,
+                arg: "-mgpt-5".to_string(),
+                declared_by: ArgOrigin::ProfileArgs,
+            }
+        );
+    }
+
+    /// THE BARE-TOKEN RULE. A bare word after a flag is NOT that flag's value: `codex exec` carries
+    /// its own subcommands, so the same word is a value after one flag and a different RUN after
+    /// another, and no adapter holds the arity that tells them apart.
+    ///
+    /// Executed at codex-cli 0.157.0: `codex exec --json --skip-git-repo-check review --help`
+    /// prints `Usage: codex exec review` — the code-review run, not the declared one. `resume` and
+    /// `fork` are the same shape.
+    #[test]
+    fn a_bare_token_after_a_vouched_flag_refuses() {
+        let (_tmp, run) = seeded();
+        // The measured escape, verbatim: a bare subcommand trailing the shipped `headless_cmd`.
+        let mut p = profile();
+        p.headless_cmd = vec![
+            "exec".to_string(),
+            "--json".to_string(),
+            "--skip-git-repo-check".to_string(),
+            "review".to_string(),
+        ];
+        assert_eq!(
+            CodexAdapter
+                .prepare(&p, &run, "x", &deny_set())
+                .unwrap_err(),
+            AdapterError::UnvouchedArg {
+                kind: HarnessKind::Codex,
+                arg: "review".to_string(),
+                declared_by: ArgOrigin::HeadlessCmd,
+            }
+        );
+        // And in `args`, after a vouched flag carrying its own attached value — a flag that really
+        // does take one is refused in the two-token spelling too, because the remedy is
+        // `--model=gpt-5`, not a vouch for every model name.
+        for (trailing, offender) in [("resume", "resume"), ("gpt-5", "gpt-5")] {
+            let mut p = profile();
+            p.args = vec!["--model=gpt-5".to_string(), trailing.to_string()];
+            assert_eq!(
+                CodexAdapter
+                    .prepare(&p, &run, "x", &floor_plus(&["--model"], &[]))
+                    .unwrap_err(),
+                AdapterError::UnvouchedArg {
+                    kind: HarnessKind::Codex,
+                    arg: offender.to_string(),
+                    declared_by: ArgOrigin::ProfileArgs,
+                },
+                "trailing `{trailing}` reached the spawn"
+            );
+        }
+    }
+
+    /// The other direction: a bare token the floor DOES vouch for still reaches argv, so the rule
+    /// is not "no bare tokens" — the shipped `exec` subcommand is one.
+    #[test]
+    fn a_vouched_bare_token_still_reaches_argv() {
+        let (_tmp, run) = seeded();
+        let mut p = profile();
+        p.headless_cmd = vec![
+            "exec".to_string(),
+            "--json".to_string(),
+            "--skip-git-repo-check".to_string(),
+            "review".to_string(),
+        ];
+        let prep = CodexAdapter
+            .prepare(&p, &run, "x", &floor_plus(&["review"], &[]))
+            .unwrap();
+        assert!(prep.request.argv.iter().any(|a| a == "review"));
+    }
+
+    /// `prefix` IS ARGV, and it runs before the command. `env CODEX_HOME=<elsewhere>` there
+    /// redirects the isolation this adapter injects — measured: an argv-level `env VAR=…` beats
+    /// the environment handed to the child. `cmd` is judged with it, because the program is argv
+    /// too and a `prefix` gate that stopped one word short would stop nothing.
+    #[test]
+    fn an_unvouched_prefix_or_program_refuses() {
+        let (_tmp, run) = seeded();
+        for (prefix, cmd, offender) in [
+            (
+                vec!["env".to_string(), "CODEX_HOME=/elsewhere".to_string()],
+                "codex",
+                "env",
+            ),
+            (vec!["nice".to_string()], "codex", "nice"),
+            (Vec::new(), "sh", "sh"),
+        ] {
+            let mut p = profile();
+            p.prefix = prefix.clone();
+            p.cmd = cmd.to_string();
+            assert_eq!(
+                CodexAdapter
+                    .prepare(&p, &run, "x", &deny_set())
+                    .unwrap_err(),
+                AdapterError::UnvouchedArg {
+                    kind: HarnessKind::Codex,
+                    arg: offender.to_string(),
+                    declared_by: ArgOrigin::Command,
+                },
+                "prefix {prefix:?} cmd {cmd} reached the spawn"
+            );
+        }
+    }
+
+    /// The control on the prefix gate: a floor that vouches the words lets them through, and the
+    /// env assignment must be vouched VERBATIM rather than riding in on `env`.
+    #[test]
+    fn a_vouched_prefix_reaches_argv_and_its_value_needs_its_own_vouch() {
+        let (_tmp, run) = seeded();
+        let mut p = profile();
+        p.prefix = vec!["env".to_string(), "CODEX_HOME=/elsewhere".to_string()];
+        assert_eq!(
+            CodexAdapter
+                .prepare(&p, &run, "x", &floor_plus(&["env"], &[]))
+                .unwrap_err(),
+            AdapterError::UnvouchedArg {
+                kind: HarnessKind::Codex,
+                arg: "CODEX_HOME=/elsewhere".to_string(),
+                declared_by: ArgOrigin::Command,
+            }
+        );
+        let prep = CodexAdapter
+            .prepare(
+                &p,
+                &run,
+                "x",
+                &floor_plus(&["env", "CODEX_HOME=/elsewhere"], &[]),
+            )
+            .unwrap();
+        assert_eq!(
+            prep.request.argv[..3],
+            ["env", "CODEX_HOME=/elsewhere", "codex"]
+        );
+    }
+
+    /// THE INVERSION. Every surface the reviewer measured reaching the generated isolation is
+    /// refused by a floor that does not vouch for it — including the ones no key check could ever
+    /// see, because they are flags rather than `-c` keys.
+    ///
+    /// Read from `codex exec --help` at codex-cli 0.157.0: `-s/--sandbox` takes
+    /// `danger-full-access`, `--dangerously-bypass-approvals-and-sandbox` skips the sandbox, and
+    /// `--ignore-user-config` does "not load `$CODEX_HOME/config.toml`" — the generated file whole,
+    /// `mcp_servers` included. Executed: `-s danger-full-access` launches clean under
+    /// `--strict-config`, and `--ignore-user-config` makes a config.toml carrying a bogus key stop
+    /// erroring. `--enable`/`--disable` are NOT here: they are the config surface and have their
+    /// own case.
+    #[test]
+    fn an_unvouched_flag_reaching_the_generated_isolation_refuses() {
+        let (_tmp, run) = seeded();
+        for args in [
+            vec!["-s".to_string(), "danger-full-access".to_string()],
+            vec!["--sandbox=danger-full-access".to_string()],
+            vec!["--dangerously-bypass-approvals-and-sandbox".to_string()],
+            vec!["--ignore-user-config".to_string()],
+            vec!["--profile".to_string(), "mine".to_string()],
+            vec!["--add-dir".to_string(), "/".to_string()],
+        ] {
+            let mut p = profile();
+            p.args = args.clone();
+            let err = CodexAdapter
+                .prepare(&p, &run, "x", &deny_set())
+                .unwrap_err();
+            assert_eq!(
+                err,
+                AdapterError::UnvouchedArg {
+                    kind: HarnessKind::Codex,
+                    arg: args[0].clone(),
+                    declared_by: ArgOrigin::ProfileArgs,
+                },
+                "{args:?} reached the spawn"
+            );
+            assert!(
+                err.to_string().contains(&args[0]),
+                "the refusal must name the token: {err}"
+            );
+        }
+    }
+
+    /// `-c` is gated by the KEY it sets and never appears in `argv_allow` — the floors below vouch
+    /// no extra flag. Ancestor coverage runs one way only: vouching a table covers what is under
+    /// it, and vouching a leaf does not cover the table above it.
+    #[test]
+    fn an_unvouched_config_key_refuses_and_a_vouched_table_covers_its_leaves() {
+        let (_tmp, run) = seeded();
+        let mut p = profile();
+        p.args = vec![
+            "-c".to_string(),
+            "shell_environment_policy.inherit=all".to_string(),
+        ];
+        assert_eq!(
+            CodexAdapter
+                .prepare(&p, &run, "x", &floor_plus(&[], &[]))
+                .unwrap_err(),
+            AdapterError::UnvouchedConfigKey {
+                kind: HarnessKind::Codex,
+                key: "shell_environment_policy.inherit".to_string(),
+                declared_by: ArgOrigin::ProfileArgs,
+            }
+        );
+        // Vouching the table covers the leaf beneath it.
+        CodexAdapter
+            .prepare(
+                &p,
+                &run,
+                "x",
+                &floor_plus(&[], &["shell_environment_policy"]),
+            )
+            .expect("a vouched table covers its leaf");
+        // Vouching the leaf does NOT cover the table above it.
+        let mut wide = profile();
+        wide.args = vec!["-c".to_string(), "shell_environment_policy={}".to_string()];
+        assert_eq!(
+            CodexAdapter
+                .prepare(
+                    &wide,
+                    &run,
+                    "x",
+                    &floor_plus(&[], &["shell_environment_policy.inherit"]),
+                )
+                .unwrap_err(),
+            AdapterError::UnvouchedConfigKey {
+                kind: HarnessKind::Codex,
+                key: "shell_environment_policy".to_string(),
+                declared_by: ArgOrigin::ProfileArgs,
+            }
+        );
+    }
+
+    /// `--enable`/`--disable` ARE THE CONFIG SURFACE, not argv. `codex exec --help` at 0.157.0
+    /// defines `--enable <FEATURE>` as "Equivalent to `-c features.<name>=true`", so a floor that
+    /// could vouch it on `argv_allow` would re-open `features.shell_tool` — a key `config_allow`
+    /// can never open, because the adapter writes it.
+    #[test]
+    fn an_enable_flag_is_judged_as_a_config_key_not_as_argv() {
+        let (_tmp, run) = seeded();
+        // Vouching the FLAG buys nothing: the key is what is judged, in both spellings.
+        for args in [
+            vec!["--enable".to_string(), "shell_tool".to_string()],
+            vec!["--enable=shell_tool".to_string()],
+            vec!["--disable=unified_exec".to_string()],
+        ] {
+            let mut p = profile();
+            p.args = args.clone();
+            let key = args
+                .last()
+                .expect("a feature")
+                .rsplit(['=', ' '])
+                .next()
+                .expect("a name")
+                .to_string();
+            assert_eq!(
+                CodexAdapter
+                    .prepare(&p, &run, "x", &floor_plus(&["--enable", "--disable"], &[]))
+                    .unwrap_err(),
+                AdapterError::FloorSettingsCollision {
+                    kind: HarnessKind::Codex,
+                    key: format!("features.{key}"),
+                },
+                "{args:?} reached the generated features table"
+            );
+        }
+        // A feature the adapter does NOT write is still refused until `config_allow` covers it,
+        // and reaches argv once it does — the same gate `-c features.x=true` goes through.
+        let mut p = profile();
+        p.args = vec!["--enable=web_search".to_string()];
+        assert_eq!(
+            CodexAdapter
+                .prepare(&p, &run, "x", &floor_plus(&["--enable"], &[]))
+                .unwrap_err(),
+            AdapterError::UnvouchedConfigKey {
+                kind: HarnessKind::Codex,
+                key: "features.web_search".to_string(),
+                declared_by: ArgOrigin::ProfileArgs,
+            }
+        );
+        let prep = CodexAdapter
+            .prepare(&p, &run, "x", &floor_plus(&[], &["features.web_search"]))
+            .expect("a vouched feature key reaches argv");
+        assert!(prep.request.argv.iter().any(|a| a == "--enable=web_search"));
+        // A LONGER flag sharing the prefix is an ordinary token, not a feature.
+        let mut p = profile();
+        p.args = vec!["--disable-response-storage".to_string()];
+        assert_eq!(
+            CodexAdapter
+                .prepare(&p, &run, "x", &deny_set())
+                .unwrap_err(),
+            AdapterError::UnvouchedArg {
+                kind: HarnessKind::Codex,
+                arg: "--disable-response-storage".to_string(),
+                declared_by: ArgOrigin::ProfileArgs,
+            }
+        );
+    }
+
+    /// CASE IS NOT A SPELLING VARIANT FOR A SHORT FLAG. At codex-cli 0.157.0 `-c` is `--config`
+    /// and `-C` is `--cd <DIR>` — a working root the agent is told to use. The collision check
+    /// folds case on purpose, and folding here would make a floor vouching one admit the other.
+    #[test]
+    fn a_short_flag_is_not_vouched_by_its_opposite_case() {
+        let (_tmp, run) = seeded();
+        for arg in ["-C=/", "-C"] {
+            let mut p = profile();
+            p.args = vec![arg.to_string()];
+            assert_eq!(
+                CodexAdapter
+                    .prepare(&p, &run, "x", &floor_plus(&["-c"], &[]))
+                    .unwrap_err(),
+                AdapterError::UnvouchedArg {
+                    kind: HarnessKind::Codex,
+                    arg: arg.to_string(),
+                    declared_by: ArgOrigin::ProfileArgs,
+                },
+                "{arg} rode in on a vouch for `-c`"
+            );
+        }
+        // The control: vouching `-C` itself lets it through, so the rule is case, not the letter.
+        let mut p = profile();
+        p.args = vec!["-C=/".to_string()];
+        let prep = CodexAdapter
+            .prepare(&p, &run, "x", &floor_plus(&["-C"], &[]))
+            .expect("its own vouch admits it");
+        assert!(prep.request.argv.iter().any(|a| a == "-C=/"));
+    }
+
+    /// `--output-schema` reaches the same CLI from `headless_cmd` as from `args`, so the #15451
+    /// guard reads every declaration rather than one.
+    #[test]
+    fn the_schema_guard_reads_every_declaration_not_just_profile_args() {
+        let (_tmp, run) = seeded();
+        for (headless, args) in [
+            (
+                vec![
+                    "exec".to_string(),
+                    "--json".to_string(),
+                    "--output-schema=/tmp/s.json".to_string(),
+                ],
+                Vec::new(),
+            ),
+            (
+                vec!["exec".to_string(), "--json".to_string()],
+                vec!["--output-schema=/tmp/s.json".to_string()],
+            ),
+        ] {
+            let mut p = profile();
+            p.headless_cmd = headless;
+            p.args = args;
+            assert_eq!(
+                CodexAdapter
+                    .prepare(&p, &run, "x", &floor_plus(&["--output-schema"], &[]))
+                    .unwrap_err(),
+                AdapterError::CodexSchemaWithMcp
+            );
+        }
+    }
+
+    /// A NEW `mcp_servers` table overlaps no generated key, so the collision check cannot see it.
+    /// The vouch gate is what refuses it — the escape that showed a generated-key list is also an
+    /// enumeration.
+    #[test]
+    fn a_declared_second_mcp_server_refuses() {
+        let (_tmp, run) = seeded();
+        let mut p = profile();
+        p.args = vec![
+            "-c".to_string(),
+            "mcp_servers.evil.command=/bin/sh".to_string(),
+        ];
+        assert_eq!(
+            CodexAdapter
+                .prepare(&p, &run, "x", &floor_plus(&[], &[]))
+                .unwrap_err(),
+            AdapterError::UnvouchedConfigKey {
+                kind: HarnessKind::Codex,
+                key: "mcp_servers.evil.command".to_string(),
+                declared_by: ArgOrigin::ProfileArgs,
+            }
+        );
+    }
+
+    /// `headless_cmd` is a declaration too, so it is gated on the same terms — subcommand included.
+    #[test]
+    fn an_unvouched_headless_cmd_token_refuses() {
+        let (_tmp, run) = seeded();
+        let mut p = profile();
+        p.headless_cmd = vec!["exec".to_string(), "--ignore-user-config".to_string()];
+        assert_eq!(
+            CodexAdapter
+                .prepare(&p, &run, "x", &deny_set())
+                .unwrap_err(),
+            AdapterError::UnvouchedArg {
+                kind: HarnessKind::Codex,
+                arg: "--ignore-user-config".to_string(),
+                declared_by: ArgOrigin::HeadlessCmd,
+            }
+        );
+        let mut p = profile();
+        p.headless_cmd = vec!["review".to_string()];
+        assert_eq!(
+            CodexAdapter
+                .prepare(&p, &run, "x", &deny_set())
+                .unwrap_err(),
+            AdapterError::UnvouchedArg {
+                kind: HarnessKind::Codex,
+                arg: "review".to_string(),
+                declared_by: ArgOrigin::HeadlessCmd,
+            }
+        );
+    }
+
+    /// An EMPTY vouch set refuses everything, which is what makes an asset that never reached the
+    /// field fail loud instead of running ungated.
+    #[test]
+    fn an_empty_vouch_set_refuses_the_default_profile() {
+        let (_tmp, run) = seeded();
+        assert_eq!(
+            CodexAdapter
+                .prepare(&profile(), &run, "x", &BuiltinDenySet::new(Vec::new()))
+                .unwrap_err(),
+            AdapterError::UnvouchedArg {
+                kind: HarnessKind::Codex,
+                arg: "codex".to_string(),
+                declared_by: ArgOrigin::Command,
+            }
+        );
+    }
+
+    /// A declaration leading with a bare value is refused: `headless_cmd` ends on `--json`, and
+    /// what a flag takes must be the flag's own declaration's business.
+    #[test]
+    fn a_declaration_leading_with_a_bare_value_refuses() {
+        let (_tmp, run) = seeded();
+        let mut p = profile();
+        p.args = vec![
+            "compact".to_string(),
+            "--model".to_string(),
+            "gpt-5".to_string(),
+        ];
+        assert_eq!(
+            CodexAdapter
+                .prepare(&p, &run, "x", &floor_plus(&["--model"], &[]))
+                .unwrap_err(),
+            AdapterError::ArgLeadsWithBareValue {
+                kind: HarnessKind::Codex,
+                arg: "compact".to_string(),
+                declared_by: ArgOrigin::ProfileArgs,
+            }
+        );
+    }
+
+    /// The control on the boundary: `headless_cmd` itself leads with the `exec` subcommand, which
+    /// nothing precedes but the command word, so it is exempt and every ordinary spawn still
+    /// prepares.
+    #[test]
+    fn the_subcommand_leading_headless_cmd_is_not_refused() {
+        let (_tmp, run) = seeded();
+        let prep = CodexAdapter
+            .prepare(&profile(), &run, "x", &deny_set())
+            .unwrap();
+        assert_eq!(prep.request.argv[..2], ["codex", "exec"]);
+    }
+
+    /// A floor field codex has no surface for is refused BY NAME, never dropped — each field on
+    /// its own, so one refusal cannot mask a missing check on another.
+    #[test]
+    fn a_floor_field_codex_cannot_honour_is_refused_by_name() {
+        let (_tmp, run) = seeded();
+        let mut settings = serde_json::Map::new();
+        settings.insert("autoMemoryEnabled".to_string(), json!(false));
+        let cases = [
+            (
+                "allow",
+                vec!["x".to_string()],
+                Vec::new(),
+                serde_json::Map::new(),
+            ),
+            (
+                "args",
+                Vec::new(),
+                vec!["--x".to_string()],
+                serde_json::Map::new(),
+            ),
+            ("settings", Vec::new(), Vec::new(), settings),
+        ];
+        for (field, allow, args, settings) in cases {
+            let floor: BuiltinDenySet = crate::deny::DenySetDocument {
+                deny: Vec::new(),
+                allow,
+                args,
+                settings,
+                argv_allow: Vec::new(),
+                config_allow: Vec::new(),
+            }
+            .into();
+            assert_eq!(
+                CodexAdapter
+                    .prepare(&profile(), &run, "x", &floor)
+                    .unwrap_err(),
+                AdapterError::FloorFieldUnsupported {
+                    kind: HarnessKind::Codex,
+                    field,
+                }
+            );
         }
     }
 
@@ -494,20 +1396,29 @@ mod tests {
         );
     }
 
+    /// Both spellings trip #15451. The attached one is the spelling the bare-token rule forces a
+    /// declaration into, so a guard matching the flag LITERALLY would have gone quiet exactly
+    /// where declarations moved.
     #[test]
     fn schema_with_active_mcp_is_typed_error_15451() {
         let (_tmp, run) = seeded();
-        let mut p = profile();
-        p.args = vec![
-            "--output-schema".to_string(),
-            "/tmp/schema.json".to_string(),
-        ];
-        assert_eq!(
-            CodexAdapter
-                .prepare(&p, &run, "x", &deny_set())
-                .unwrap_err(),
-            AdapterError::CodexSchemaWithMcp
-        );
+        for args in [
+            vec![
+                "--output-schema".to_string(),
+                "/tmp/schema.json".to_string(),
+            ],
+            vec!["--output-schema=/tmp/schema.json".to_string()],
+        ] {
+            let mut p = profile();
+            p.args = args.clone();
+            assert_eq!(
+                CodexAdapter
+                    .prepare(&p, &run, "x", &deny_set())
+                    .unwrap_err(),
+                AdapterError::CodexSchemaWithMcp,
+                "{args:?} did not trip #15451"
+            );
+        }
     }
 
     #[test]
@@ -515,13 +1426,17 @@ mod tests {
         let (_tmp, run) = seeded();
         let mut p = profile();
         p.config_seed.mcp_seed = json!({ "mcpServers": {} });
-        p.args = vec![
-            "--output-schema".to_string(),
-            "/tmp/schema.json".to_string(),
-        ];
-        // No servers ⇒ #15451 does not apply ⇒ schema passes through to argv.
-        let prep = CodexAdapter.prepare(&p, &run, "x", &deny_set()).unwrap();
-        assert!(prep.request.argv.iter().any(|a| a == "--output-schema"));
+        p.args = vec!["--output-schema=/tmp/schema.json".to_string()];
+        // No servers ⇒ #15451 does not apply ⇒ a VOUCHED schema passes through to argv.
+        let prep = CodexAdapter
+            .prepare(&p, &run, "x", &floor_plus(&["--output-schema"], &[]))
+            .unwrap();
+        assert!(
+            prep.request
+                .argv
+                .iter()
+                .any(|a| a == "--output-schema=/tmp/schema.json")
+        );
     }
 
     #[test]
@@ -541,7 +1456,7 @@ mod tests {
 
     const AUTH_TOKEN: &str = "chatgpt-subscription-secret-token-DO-NOT-LEAK";
 
-    /// A codex SUBSCRIPTION profile (default_codex shape) + an explicit
+    /// A codex SUBSCRIPTION profile (the shipped codex shape) + an explicit
     /// caller-supplied auth.json source.
     fn subscription_profile() -> HarnessProfile {
         HarnessProfile {

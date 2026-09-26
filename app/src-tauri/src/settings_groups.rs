@@ -5,7 +5,8 @@
 //! can be tested without constructing a Tauri application or managed state.
 
 use hylla_settings::{
-    ProfileName, PromptGroup, PromptGroupError, ReferencingTemplate, SettingsDb, SettingsError,
+    Description, GroupDeleteError, ProfileName, PromptGroup, PromptGroupError, ReferencingTemplate,
+    SettingsDb, SettingsError,
 };
 use tauri::State;
 
@@ -40,6 +41,11 @@ pub enum GroupCommandError {
         /// The parser's diagnostic.
         message: String,
     },
+    /// A create carried a description that shows nothing.
+    InvalidDescription {
+        /// A short plain line saying what is needed.
+        message: String,
+    },
     /// The requested group does not exist.
     NotFound {
         /// The normalized key that was looked up.
@@ -51,6 +57,13 @@ pub enum GroupCommandError {
         name: String,
         /// Every referencing template key, in repository order.
         templates: Vec<ReferencingTemplateWire>,
+    },
+    /// Saved profiles still name the group, so deletion was refused.
+    NamedByProfiles {
+        /// The normalized key whose deletion was refused.
+        name: String,
+        /// Every naming profile, ascending.
+        profiles: Vec<String>,
     },
     /// Storage, reconstruction, or contention failed.
     Settings {
@@ -106,10 +119,34 @@ impl From<PromptGroupError> for GroupCommandError {
     }
 }
 
-/// Creates or refreshes a prompt group using the settings repository.
-pub async fn group_create_impl(settings: &SettingsDb, name: &str) -> Result<(), GroupCommandError> {
+impl From<GroupDeleteError> for GroupCommandError {
+    fn from(error: GroupDeleteError) -> Self {
+        match error {
+            GroupDeleteError::NamedByProfiles { name, profiles } => Self::NamedByProfiles {
+                name: name.as_str().to_owned(),
+                profiles: profiles.iter().map(|p| p.as_str().to_owned()).collect(),
+            },
+            GroupDeleteError::Group(error) => error.into(),
+        }
+    }
+}
+
+/// Creates a described prompt group, or replaces an existing one's
+/// description. A component with no description cannot be chosen (DL-378).
+pub async fn group_create_impl(
+    settings: &SettingsDb,
+    name: &str,
+    description: &str,
+) -> Result<(), GroupCommandError> {
     let name = parse_name(name)?;
-    settings.group_create(&name).await.map_err(Into::into)
+    let description =
+        Description::parse(description).map_err(|_| GroupCommandError::InvalidDescription {
+            message: "Add a description: say what this component is for.".to_owned(),
+        })?;
+    settings
+        .group_create_described(&name, &description)
+        .await
+        .map_err(Into::into)
 }
 
 /// Fetches one prompt group using the settings repository.
@@ -142,13 +179,14 @@ pub async fn group_delete_impl(
     settings.group_delete(&name).await.map_err(Into::into)
 }
 
-/// Creates or refreshes a user-named prompt group.
+/// Creates a user-named, described prompt group.
 #[tauri::command]
 pub async fn hylla_group_create(
     state: State<'_, HyllaState>,
     name: String,
+    description: String,
 ) -> Result<(), GroupCommandError> {
-    group_create_impl(state.settings(), &name).await
+    group_create_impl(state.settings(), &name, &description).await
 }
 
 /// Fetches one prompt group by name.

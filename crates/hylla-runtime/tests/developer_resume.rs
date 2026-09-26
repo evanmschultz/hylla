@@ -195,18 +195,22 @@ impl Fixture {
             policies.join("enrichment.toml"),
         )
         .expect("copy the sealed ceiling");
-        // The route's deny-set asset resolves under the same root. The SHIPPED default is copied
-        // rather than hand-written: the spawn reads whatever the asset says, so a test asset that
-        // drifted from the shipped one would exercise a policy nobody ships.
-        std::fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../packaging/lagom/deny/claude-default.toml"),
-            policies.join("claude-default.toml"),
-        )
-        .expect("copy the shipped deny set");
-
         let harness = tmp.path().join("harness.sh");
         write_script(&harness, "printf 'stub harness done\\n'\n");
+
+        // The route's deny-set asset resolves under the same root. The SHIPPED default is taken
+        // rather than hand-written: the spawn reads whatever the asset says, so a test asset that
+        // drifted from the shipped one would exercise a policy nobody ships.
+        //
+        // ONE line changes — `argv_allow` names the stub binary this probe actually runs, because
+        // the shipped list vouches `claude` and a program nothing here executes would leave the
+        // run refused at its own program name.
+        hylla_test_support::vouching_the_stub(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../packaging/lagom/deny/claude-default.toml"),
+            &policies.join("claude-default.toml"),
+            harness.to_str().expect("utf8"),
+        );
         let upstream = stub_upstream(tmp.path());
         settings
             .seed_default_harness_profiles()
@@ -220,8 +224,7 @@ impl Fixture {
         profile.name = "dev-resume-stub".to_owned();
         profile.argv = vec![
             harness.to_str().expect("utf8").to_owned(),
-            "--model".to_owned(),
-            hylla_settings::MODEL_PLACEHOLDER.to_owned(),
+            format!("--model={}", hylla_settings::MODEL_PLACEHOLDER),
         ];
         profile.output_mode = OutputMode::Text;
         profile.mcp_seed = Some(json!({"mcpServers": {}}));

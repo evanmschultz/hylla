@@ -249,6 +249,7 @@ pub struct DeclaredRoute {
     base_policy: Policy,
     deny_tools: BuiltinDenySet,
     upstream: UpstreamCommand,
+    passed_env: Vec<String>,
 }
 
 impl DeclaredRoute {
@@ -258,8 +259,14 @@ impl DeclaredRoute {
         &self.profile
     }
 
+    /// The variable NAMES the profile passes from the spawning environment. The harness tuple
+    /// carries only spawn-time values, so the names ride here until the spawn reads them.
+    pub fn passed_env(&self) -> &[String] {
+        &self.passed_env
+    }
+
     /// The adapter this route's declared `kind` resolved to — read by the spawner to pick the
-    /// file each harness auto-reads from its cwd when seeding the agent-protocol skill.
+    /// RunDir destination that harness reaches the seeded agent protocol through.
     pub fn kind(&self) -> HarnessKind {
         self.kind
     }
@@ -308,6 +315,7 @@ pub async fn lower_route(
                 profile_name: row.profile_name.clone(),
             })?;
     let mut profile = to_harness_profile(&declared)?;
+    output_mode_agrees(kind, &declared, row)?;
     place_model(&mut profile, row)?;
     let base_policy = load_base_policy(policy_root.join(&row.base_policy_ref))?;
     // ABSENCE is refused, never filled in: a compiled fallback is the DL-304 item 1 violation, and
@@ -332,7 +340,55 @@ pub async fn lower_route(
             args: row.upstream_args.clone(),
             env: Vec::new(),
         },
+        passed_env: declared.env_names,
     })
+}
+
+/// Refuses a claude profile whose declared `output_mode` and argv disagree.
+///
+/// `json` selects the stream-json parser, and claude writes that stream only when asked for
+/// `stream-json` output, which under `-p` it refuses without `--verbose`; a `text` profile asking
+/// for `stream-json` would hand the text parser a JSON stream as the result. Checked at lowering,
+/// before any spawn, so the refusal costs no tokens. The flag spellings are claude's own CLI, the
+/// same surface the parser is written against; other kinds declare their own framing.
+///
+/// # Errors
+/// [`RuntimeError::OutputModeDisagreesWithArgv`] naming what the argv lacks or carries.
+fn output_mode_agrees(
+    kind: HarnessKind,
+    declared: &DeclaredProfile,
+    row: &AgentRouteRow,
+) -> Result<(), RuntimeError> {
+    if kind != HarnessKind::Claude {
+        return Ok(());
+    }
+    let argv = &declared.argv;
+    let asks_stream_json = argv.iter().any(|a| a == "--output-format=stream-json")
+        || argv
+            .windows(2)
+            .any(|w| w[0] == "--output-format" && w[1] == "stream-json");
+    let problem = match declared.output_mode {
+        DeclaredOutputMode::Json if !asks_stream_json => {
+            Some("does not ask for --output-format=stream-json")
+        }
+        DeclaredOutputMode::Json if !argv.iter().any(|a| a == "--verbose") => {
+            Some("lacks --verbose, without which claude -p refuses stream-json")
+        }
+        DeclaredOutputMode::Text if asks_stream_json => {
+            Some("asks for --output-format=stream-json, which the text parser would misread")
+        }
+        _ => None,
+    };
+    match problem {
+        None => Ok(()),
+        Some(problem) => Err(RuntimeError::OutputModeDisagreesWithArgv {
+            agent_type: row.agent_type.clone(),
+            profile_name: row.profile_name.clone(),
+            output_mode: declared.output_mode.as_str(),
+            kind: row.kind.clone(),
+            problem,
+        }),
+    }
 }
 
 pub use hylla_settings::MODEL_PLACEHOLDER;
@@ -483,6 +539,7 @@ mod tests {
                 "two words".to_string(),
             ],
             env: BTreeMap::new(),
+            env_names: Vec::new(),
             cwd: None,
             config_dir: RunDir::new("/tmp/hylla-runtime-routes", "cfg").workspace(),
             mcp_seed: None,
@@ -645,7 +702,7 @@ mod tests {
     /// `Presence` is not nameable in this crate (only `Policy` crosses via `hylla-harness`), so
     /// the two presences are taken from the constructors that define them.
     #[test]
-    fn sealed_base_policy_loads_drop_and_keeps_the_five_declared_tools() {
+    fn sealed_base_policy_loads_drop_and_keeps_the_three_declared_tools() {
         let drop = Policy::sealed().default_presence;
         let keep = Policy::passthrough().default_presence;
         // Positive control: the two presences are distinct, so the assertions below cannot pass
@@ -655,21 +712,61 @@ mod tests {
         let policy = load_base_policy(enrichment_toml()).expect("shipped projection loads");
 
         assert_eq!(policy.default_presence, drop);
-        // The ceiling SET, not a subset: a sixth keep tool added to the shipped projection is a
+        // The ceiling SET, not a subset: a fourth keep tool added to the shipped projection is a
         // WIDENING of the shipped authority boundary, and the per-key lookups below cannot see it.
-        assert_eq!(policy.tools.len(), 5, "shipped ceiling changed size");
+        assert_eq!(policy.tools.len(), 3, "shipped ceiling changed size");
         for tool in [
             "hylla_enrichment_context",
             "hylla_submit_summary",
             "hylla_enrichment_ready",
-            "hylla_search",
-            "hylla_node_full",
         ] {
             let declared_tool = policy
                 .tools
                 .get(tool)
                 .unwrap_or_else(|| panic!("{tool} missing from the loaded ceiling"));
             assert_eq!(declared_tool.presence, Some(keep), "{tool}");
+        }
+    }
+
+    /// The shipped summary ceiling serves no search and no free node read, judged by lagom's own
+    /// projection over an upstream that advertises both: a ceiling keeping them widens past the
+    /// shipped one and is refused naming them. Control: the shipped ceiling against itself.
+    #[test]
+    fn the_summary_ceiling_serves_no_search_and_no_free_node_read() {
+        let upstream: Vec<ToolDef> = [
+            "hylla_enrichment_context",
+            "hylla_submit_summary",
+            "hylla_enrichment_ready",
+            "hylla_search",
+            "hylla_node_full",
+        ]
+        .into_iter()
+        .map(|name| {
+            serde_json::from_value(serde_json::json!({
+                "name": name,
+                "inputSchema": { "type": "object", "properties": {} }
+            }))
+            .expect("tool def")
+        })
+        .collect();
+        let shipped = load_base_policy(enrichment_toml()).expect("shipped projection loads");
+        hylla_harness::verify_narrows(&upstream, &shipped, &shipped).expect("control");
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let widened = dir.path().join("widened.toml");
+        let mut body = std::fs::read_to_string(enrichment_toml()).expect("read shipped");
+        body.push_str(
+            "\n[tools.hylla_search]\npresence = \"keep\"\n\
+             \n[tools.hylla_node_full]\npresence = \"keep\"\n",
+        );
+        std::fs::write(&widened, body).expect("write widened");
+        let widened = load_base_policy(&widened).expect("widened loads");
+
+        match hylla_harness::verify_narrows(&upstream, &shipped, &widened) {
+            Err(hylla_harness::GateError::ProjectionWidens(extra)) => {
+                assert_eq!(extra, "hylla_search, hylla_node_full");
+            }
+            other => panic!("the shipped ceiling must exclude both: {other:?}"),
         }
     }
 
@@ -1182,6 +1279,70 @@ mod tests {
             route.profile.args,
             vec!["--model", "declared-lowering-model"]
         );
+    }
+
+    /// THE ORACLE: a claude profile whose `json` output mode its argv never asks for is refused at
+    /// lowering, naming what is missing, before any spawn spends a token. Each arm removes ONE
+    /// flag from an argv that lowers, and a `text` profile asking for stream-json is refused too.
+    #[tokio::test]
+    async fn a_claude_output_mode_its_argv_disagrees_with_refuses_at_lowering() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        let mut claude = route_row("enricher");
+        claude.kind = "claude".to_owned();
+        let full = |drop: &str| -> Vec<String> {
+            ["claude", "-p", "--output-format=stream-json", "--verbose"]
+                .into_iter()
+                .filter(|a| *a != drop)
+                .map(str::to_owned)
+                .chain(placed_argv("x").into_iter().skip(1))
+                .collect()
+        };
+        let read = seeded(&db, full(""), &claude).await;
+        to_agent_route(&db, &read, &policy_root(), spawn_inputs())
+            .await
+            .expect("control: json with stream-json and --verbose lowers");
+
+        let refused = |mode: DeclaredOutputMode, argv: Vec<String>| {
+            let db = &db;
+            let read = &read;
+            async move {
+                let mut profile = profile_row(PROFILE, argv);
+                profile.output_mode = mode;
+                db.harness_upsert(&profile).await.expect("declare");
+                match to_agent_route(db, read, &policy_root(), spawn_inputs()).await {
+                    Err(RuntimeError::OutputModeDisagreesWithArgv {
+                        profile_name,
+                        problem,
+                        ..
+                    }) => {
+                        assert_eq!(profile_name, PROFILE);
+                        problem
+                    }
+                    other => panic!("expected OutputModeDisagreesWithArgv, got {other:?}"),
+                }
+            }
+        };
+        let problem = refused(
+            DeclaredOutputMode::Json,
+            full("--output-format=stream-json"),
+        )
+        .await;
+        assert!(problem.contains("stream-json"), "{problem}");
+        let problem = refused(DeclaredOutputMode::Json, full("--verbose")).await;
+        assert!(problem.contains("--verbose"), "{problem}");
+        let problem = refused(DeclaredOutputMode::Text, full("")).await;
+        assert!(problem.contains("text parser"), "{problem}");
+
+        let mut codex = route_row("enricher");
+        codex.kind = "codex".to_owned();
+        db.routes_set(&codex).await.expect("re-declare as codex");
+        db.harness_upsert(&profile_row(PROFILE, full("--verbose")))
+            .await
+            .expect("declare");
+        to_agent_route(&db, &codex, &policy_root(), spawn_inputs())
+            .await
+            .expect("control: the claude flag check binds claude routes only");
     }
 
     /// GUARD: a blank model is refused, never substituted as an empty argument the harness would

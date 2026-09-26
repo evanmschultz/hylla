@@ -9,32 +9,33 @@
 //! plus the prompt into a [`PreparedSpawn`]: the exact
 //! [`SpawnRequest`] the H3 spawn engine executes, PLUS the credential-free
 //! generated config files ([`SeedFile`]) the caller must write into the seeded
-//! run dir BEFORE spawning. `prepare` is **pure + synchronous**: it performs NO
-//! I/O (the trait stays `dyn`-compatible so the runner can hold a
-//! `Box<dyn HarnessAdapter>`), and it emits config *contents* rather than
-//! writing them, so argv/env/config are unit-testable and snapshot-able without
-//! a live process. The engine owns the actual write (real files, no mocks).
+//! run dir BEFORE spawning. `prepare` is synchronous (the trait stays
+//! `dyn`-compatible so the runner can hold a `Box<dyn HarnessAdapter>`) and
+//! emits config *contents* rather than writing them, so argv/env/config are
+//! unit-testable and snapshot-able without a live process. The engine owns the
+//! actual write (real files, no mocks). It WRITES nothing and READS one path:
+//! the claude adapter stats the seeded agent protocol, because a spawn that
+//! would carry none must be refused rather than reported `Ok`.
 //!
-//! The default profiles (unit H7, [`crate::defaults`]) carry the harness-fixed
-//! flags in `headless_cmd` (`-p --output-format stream-json --verbose` for
-//! claude, `exec --json --skip-git-repo-check` for codex, `-p` for omp — the last
-//! two moved from test-only workarounds in unit W9-B). The adapter appends ONLY the flags it
+//! The shipped profiles (hylla-settings `seed/harness_profiles.json`) carry the
+//! harness-fixed flags (`-p --output-format=stream-json --verbose` for claude,
+//! `exec --json --skip-git-repo-check` for codex, `-p` for omp). The adapter appends ONLY the flags it
 //! must generate at spawn time — the ones that need a per-run [`SeededRunDir`]
 //! path or an isolation env var the default cannot know.
 //!
 //! ## Isolation contract (INV-200)
 //!
 //! Each harness runs HEADLESS in the seeded per-run dir. ZERO parent-config
-//! inheritance is the TARGET, not a claim these adapters currently establish —
-//! see the per-harness caveats. The adapter owns the harness-specific isolation
-//! primitive:
-//! - **claude** the adapter appends `--settings <gen> --mcp-config <gen>
-//!   --strict-mcp-config` (`adapters/claude.rs`). The MCP server set IS pinned
-//!   shut; settings are NOT — `claude --help` documents `--settings` as loading
-//!   ADDITIONAL settings, so omitted keys still resolve from user/project scope,
-//!   and `--bare`'s auto-discovery suppression is out of the default (it forces
-//!   API-key auth; `defaults.rs:52-81`). Auth: Subscription = claude's own OAuth
-//!   session; ApiKey = the `ANTHROPIC_API_KEY` value the caller resolved into
+//! inheritance is the TARGET; how far each adapter gets is stated per harness.
+//! The adapter owns the harness-specific isolation primitive:
+//! - **claude** the adapter appends the route's DECLARED floor (launch flags and
+//!   `--allowed-tools`, from the asset `deny_set_ref` names), then `--settings
+//!   <gen> --mcp-config <gen> --strict-mcp-config` (`adapters/claude.rs`). The
+//!   shipped floor switches off user/project settings, hooks, skills, CLAUDE.md,
+//!   auto memory and every builtin tool, and refuses any tool it does not allow;
+//!   a route declaring a thinner floor gets exactly that. `--bare` stays out: it
+//!   forces API-key auth. Auth: Subscription = claude's own OAuth session;
+//!   ApiKey = the `ANTHROPIC_API_KEY` value the caller resolved into
 //!   `profile.env`.
 //! - **codex** `CODEX_HOME=<rundir>/codex-home` + a generated `config.toml`
 //!   (`codex exec`); MCP servers land as `[mcp_servers.*]` TOML.
@@ -219,6 +220,415 @@ pub enum AdapterError {
         /// The tool names that could not be denied.
         declared: Vec<String>,
     },
+    /// The declared floor sets a field beyond `deny` — an allowlist, launch flags
+    /// or generated-settings keys — for a harness whose adapter has no surface to
+    /// honour it. Those fields are written in one harness's vocabulary, so
+    /// passing them to another would run the agent under a floor nobody applied.
+    #[error("harness {kind:?} cannot honour the declared floor field `{field}`")]
+    FloorFieldUnsupported {
+        /// The harness the declaration targeted.
+        kind: HarnessKind,
+        /// The first unsupported field, by its asset key.
+        field: &'static str,
+    },
+    /// A declared configuration key collides with one the adapter generates — a floor's
+    /// generated-settings key for claude, a `-c key=value` config override for codex. Refused
+    /// rather than resolved by precedence, so neither side silently overrides the other.
+    ///
+    /// The key is the NARROWEST one the adapter actually writes, dotted where it
+    /// sits inside an object (`permissions.deny`): reserving a whole object would
+    /// put every sibling key out of a route's reach, and a capability a user
+    /// cannot declare is a §1 violation even when the compiled value is right.
+    #[error("declared settings key `{key}` collides with a key the {kind:?} adapter generates")]
+    FloorSettingsCollision {
+        /// The harness the declaration targeted.
+        kind: HarnessKind,
+        /// The colliding key.
+        key: String,
+    },
+    /// A declared token is dash-prefixed but names no flag (`--`, `-`, `--=`). A bare `--` ends
+    /// option parsing in every harness we spawn, so everything the adapter appends after it —
+    /// the whole generated isolation tail — arrives as an OPERAND and applies nothing, while the
+    /// prompt flag takes the first of those operands and the real prompt is dropped.
+    ///
+    /// Refused rather than reserved: one such token is already enough, so there is no second
+    /// declaration for a collision to name.
+    #[error("{declared_by} arg `{arg}` names no flag and would end {kind:?} option parsing")]
+    ArgNamesNoFlag {
+        /// The harness the declaration targeted.
+        kind: HarnessKind,
+        /// The offending token, verbatim.
+        arg: String,
+        /// The declaration that carried it.
+        declared_by: ArgOrigin,
+    },
+    /// The run tree carries no agent-protocol file (DL-41) at the dest every claude route seeds.
+    /// Spawning anyway would hand the agent no protocol, with no error and no log.
+    #[error("no agent protocol at {path}: refusing to spawn an agent that would have none")]
+    AgentProtocolMissing {
+        /// Where the caller was expected to seed it.
+        path: Utf8PathBuf,
+    },
+    /// Two of the declarations composing one argv name the same flag. argv is
+    /// last-wins in every harness we spawn, so one of them would take effect and
+    /// the other would vanish — the silent precedence §8 bans, in whichever
+    /// direction the two happen to be ordered.
+    ///
+    /// Flags are matched on their letters alone, so a camelCase alias
+    /// (`--allowedTools`) cannot slip past its hyphenated twin.
+    ///
+    /// A dash-leading VALUE reads identically to a flag here, and telling the two apart needs the
+    /// CLI's per-flag arity, which no adapter holds. The message therefore states both readings
+    /// and the spelling that settles it: written `--flag=value`, a value is no longer a token of
+    /// its own.
+    #[error(
+        "{declared_by} arg `{flag}` matches a flag the {kind:?} {collides_with} args already set; \
+         if it is a value, attach it to its flag as `--flag=value`"
+    )]
+    FloorArgCollision {
+        /// The harness the declaration targeted.
+        kind: HarnessKind,
+        /// The colliding flag, as the offending side spelled it.
+        flag: String,
+        /// The declaration that repeated an already-reserved flag.
+        declared_by: ArgOrigin,
+        /// The declaration that reserved it first.
+        collides_with: ArgOrigin,
+    },
+    /// A declared argv token the floor does not vouch for.
+    ///
+    /// REFUSE-UNLESS-VOUCHED on EVERY harness route (DL-375 item 1), because the other direction is
+    /// an enumeration and an enumeration of known-bad spellings is not a guard. Measured against
+    /// codex-cli 0.157.0, at least eight argv spellings reach the state `$CODEX_HOME/config.toml`
+    /// pins, `--ignore-user-config` discarding the generated file whole. Measured against
+    /// `claude 2.1.282` under the shipped floor, a declared `--plugin-dir` ran a plugin's shell
+    /// hook twice — outside the tool surface `--tools ""` governs. Patching those buys the next
+    /// one; refusing by default buys the ones nobody has met.
+    ///
+    /// NOT THE CAPABILITY BOUNDARY (DL-375 item 3, DL-197): this is what a DECLARATION may carry
+    /// into a spawn. The boundary is the lagom seal plus pinned arguments.
+    #[error(
+        "{declared_by} token `{arg}` may reach the generated {kind:?} isolation; \
+         the floor's `argv_allow` does not vouch for it"
+    )]
+    UnvouchedArg {
+        /// The harness the declaration targeted.
+        kind: HarnessKind,
+        /// The offending token, verbatim.
+        arg: String,
+        /// The declaration that carried it.
+        declared_by: ArgOrigin,
+    },
+    /// A declared config-override KEY the floor does not vouch for. Same inversion as
+    /// [`Self::UnvouchedArg`], one level down: a vouched override FLAG says nothing about which
+    /// key its value sets, and the key is what reaches the generated file.
+    #[error(
+        "{declared_by} config key `{key}` may reach the generated {kind:?} isolation; \
+         the floor's `config_allow` does not vouch for it"
+    )]
+    UnvouchedConfigKey {
+        /// The harness the declaration targeted.
+        kind: HarnessKind,
+        /// The offending dotted key.
+        key: String,
+        /// The declaration that carried it.
+        declared_by: ArgOrigin,
+    },
+    /// A declaration leads with a bare value, where a flag ending the declaration before it takes
+    /// every following token up to the next option and would swallow it.
+    ///
+    /// REFUSED RATHER THAN ORDERED AROUND. There is no placement at which a trailing variadic
+    /// cannot reach the next segment, so a reordering only moves which declaration is exposed: the
+    /// shipped floor ends on `--tools ""` whenever its allowlist is empty, and bare words after it
+    /// read as TOOL NAMES — measured against `claude 2.1.282`, `["Bash", "Read", …]` yields a
+    /// spawn reporting `init.tools = ["Read"]`.
+    ///
+    /// WHAT STAYS ACCEPTED, exactly: a bare value anywhere but first, so a declaration spends its
+    /// own variadic on its own values (`--tools "" Bash` is one declaration allowing `Bash`). What
+    /// is refused is a bare value CROSSING a declaration boundary.
+    #[error(
+        "{declared_by} arg `{arg}` leads with a bare value; the {kind:?} args before it would take \
+         it — a declaration starts with a flag"
+    )]
+    ArgLeadsWithBareValue {
+        /// The harness the declaration targeted.
+        kind: HarnessKind,
+        /// The offending token, verbatim.
+        arg: String,
+        /// The declaration that carried it.
+        declared_by: ArgOrigin,
+    },
+}
+
+/// Which declaration put a flag on a spawn's argv. Carried by
+/// [`AdapterError::FloorArgCollision`] so a refusal names the side to edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArgOrigin {
+    /// The profile's `prefix` + `cmd` — argv that runs BEFORE the harness, and the program itself.
+    Command,
+    /// The profile's `headless_cmd`.
+    HeadlessCmd,
+    /// The route's declared floor (`deny_set_ref`'s asset `args`).
+    Floor,
+    /// The adapter's own per-run flags.
+    Generated,
+    /// The profile's `args`.
+    ProfileArgs,
+}
+
+impl ArgOrigin {
+    /// Claim order, adapter-first, so a refusal names a DECLARATION as the offender rather than
+    /// Hylla. Independent of argv order, which [`ArgvPlan`] keeps separately.
+    fn claim_rank(self) -> u8 {
+        match self {
+            Self::Generated => 0,
+            Self::Command => 1,
+            Self::HeadlessCmd => 2,
+            Self::Floor => 3,
+            Self::ProfileArgs => 4,
+        }
+    }
+}
+
+impl std::fmt::Display for ArgOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Command => "prefix/cmd",
+            Self::HeadlessCmd => "headless_cmd",
+            Self::Floor => "floor",
+            Self::Generated => "adapter-generated",
+            Self::ProfileArgs => "profile",
+        })
+    }
+}
+
+/// Flags already claimed on one spawn's argv, by the declaration that claimed them.
+///
+/// Reservation order is fixed by who may not be edited: the adapter's own flags go in first, so
+/// every refusal names a DECLARATION as the offender rather than Hylla. A repeat WITHIN one
+/// declaration is that declaration's own business and passes.
+#[derive(Debug, Default)]
+pub(crate) struct ReservedFlags(std::collections::BTreeMap<String, ArgOrigin>);
+
+/// One argv token, by what it does to option parsing.
+pub(crate) enum ArgToken {
+    /// Not dash-prefixed: a flag's value or a positional. Claims nothing, and in the LEADING
+    /// position of a declaration is refused — see [`ArgvPlan`].
+    Operand,
+    /// A flag, reduced to the letters and digits it names.
+    Flag(String),
+    /// Dash-prefixed and naming nothing: `--`, `-`, `--=`.
+    Unnamed,
+}
+
+/// Reduce a token to the flag it names.
+///
+/// Letters and digits only, lowercased, so `--allowedTools`, `--allowed-tools` and
+/// `--allowed-tools=Bash` all reduce to one key — the CLI's own aliases are spelling variants,
+/// and matching the literal string would close one and leave its twin open. A one-letter SHORT
+/// alias reduces to a different key than its long form, so the two are NOT matched as one
+/// spelling and a declaration repeating a flag by its short alias is not caught here.
+///
+/// A dash-prefixed token with no letters or digits is [`ArgToken::Unnamed`] rather than an
+/// operand, because the two need OPPOSITE handling: an operand must be skipped, and a `--` must
+/// be refused.
+///
+/// CASE FOLDING BELONGS HERE AND NOWHERE ELSE — see [`vouch_key`].
+pub(crate) fn classify(arg: &str) -> ArgToken {
+    let Some(name) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')) else {
+        return ArgToken::Operand;
+    };
+    let key: String = name
+        .split('=')
+        .next()
+        .unwrap_or(name)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .flat_map(char::to_lowercase)
+        .collect();
+    if key.is_empty() {
+        ArgToken::Unnamed
+    } else {
+        ArgToken::Flag(key)
+    }
+}
+
+/// The flag a token names, CASE PRESERVED — the vouch gate's notion of "the same flag".
+///
+/// [`classify`] folds case so a CLI's alias spellings reduce to one key, which is right where
+/// over-refusing costs a declaration nothing. It is WRONG here, because folding merges SHORT flags
+/// that are different flags: at codex-cli 0.157.0 `-c` is `--config` and `-C` is `--cd <DIR>`, so
+/// a folded vouch for one admits the other. Over-refusing a spelling is the safe direction.
+pub(crate) fn vouch_key(arg: &str) -> Option<String> {
+    let name = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-'))?;
+    let key: String = name
+        .split('=')
+        .next()
+        .unwrap_or(name)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    (!key.is_empty()).then_some(key)
+}
+
+/// Refuse one declared token the floor does not vouch for (DL-375 item 1).
+///
+/// A dash-led vouch entry covers the flag it names under [`vouch_key`], whatever value spelling is
+/// attached to it; a bare entry covers that token verbatim, which is what a program name, a
+/// subcommand and a `prefix` word are. An EMPTY vouch set refuses everything, so an asset that
+/// never reached the field fails loud rather than running ungated (DL-375 item 4).
+pub(crate) fn vouch_token(
+    token: &str,
+    deny: &BuiltinDenySet,
+    kind: HarnessKind,
+    origin: ArgOrigin,
+) -> Result<(), AdapterError> {
+    let key = vouch_key(token);
+    let covered = deny
+        .argv_allow()
+        .iter()
+        .any(|v| match (vouch_key(v), key.as_deref()) {
+            (Some(a), Some(b)) => a == b,
+            _ => v == token,
+        });
+    if covered {
+        return Ok(());
+    }
+    Err(AdapterError::UnvouchedArg {
+        kind,
+        arg: token.to_string(),
+        declared_by: origin,
+    })
+}
+
+impl ReservedFlags {
+    /// Claims every flag in `args` for `origin`, or refuses the first one another origin holds.
+    ///
+    /// A token naming no flag is refused outright: a single `--` ends option parsing, so there is
+    /// no second declaration for a collision to name and nothing later on argv survives.
+    pub(crate) fn claim(
+        &mut self,
+        args: &[String],
+        origin: ArgOrigin,
+        kind: HarnessKind,
+    ) -> Result<(), AdapterError> {
+        for arg in args {
+            let key = match classify(arg) {
+                ArgToken::Operand => continue,
+                ArgToken::Unnamed => {
+                    return Err(AdapterError::ArgNamesNoFlag {
+                        kind,
+                        arg: arg.clone(),
+                        declared_by: origin,
+                    });
+                }
+                ArgToken::Flag(key) => key,
+            };
+            if let Some(&prior) = self.0.get(&key)
+                && prior != origin
+            {
+                return Err(AdapterError::FloorArgCollision {
+                    kind,
+                    flag: arg.clone(),
+                    declared_by: origin,
+                    collides_with: prior,
+                });
+            }
+            self.0.insert(key, origin);
+        }
+        Ok(())
+    }
+}
+
+/// One spawn's argv, assembled segment by segment in the order the tokens reach the CLI.
+///
+/// THE TYPE EXISTS SO THE CHECKED ORDER AND THE RUN ORDER ARE THE SAME ORDER. Checking
+/// declarations in one sequence and concatenating them in another leaves a gap between what was
+/// proven and what the CLI reads, and a trailing variadic reaches straight across it. Both
+/// properties come off the ONE order recorded here:
+///
+/// - no two declarations name the same flag ([`AdapterError::FloorArgCollision`]);
+/// - a bare value may be consumed only by a flag in its OWN declaration
+///   ([`AdapterError::ArgLeadsWithBareValue`]).
+///
+/// The second is what makes the first meaningful: a declaration that cannot reach across its own
+/// boundary cannot silently become another's values. It is decidable without any CLI's grammar,
+/// which is the whole reason it is the property enforced — arity is what an adapter does not have.
+///
+/// LIMITS, stated because they are real. The FIRST segment is exempt: only the command word
+/// precedes it, and a command word consumes nothing. A declaration ending on a flag that REQUIRES
+/// a value may still have the next declaration's flag read as that value by a permissive parser;
+/// deciding that needs the per-flag arity this type deliberately does not assume.
+///
+/// AND THE PROMPT IS THE ONE ARGV ELEMENT NO CHECK HERE SEES. It is a bare value by nature, so it
+/// is not a segment and [`vouch_token`] never judges it — whether the last generated flag leaves
+/// it alone is the adapter's own claim about its own flags.
+///
+/// WHAT THAT COSTS, measured at codex-cli 0.157.0 and `claude 2.1.282` rather than assumed. A
+/// dash-LED sentence (`"- hello world"`) is taken as the positional, so ordinary prompts are
+/// unaffected. A prompt that is EXACTLY one flag token is read as that flag: an unknown one is
+/// refused at argv ("unexpected argument" / "unknown option") and a known one consumes its own
+/// value ("a value is required for `--sandbox`" / "option `--permission-mode <mode>` argument
+/// missing"). Either way the run dies at argv rather than delivering the prompt, so the exposure
+/// is a LOUD failure and not a silent one — but it is the CLI refusing, not this type.
+pub(crate) struct ArgvPlan {
+    kind: HarnessKind,
+    command: Vec<String>,
+    segments: Vec<(ArgOrigin, Vec<String>)>,
+}
+
+/// The declared argv that precedes every segment: `prefix ++ [cmd]`.
+///
+/// ONE definition, because an adapter that GATES this list must gate the same list that RUNS.
+/// Composing it twice would let the two drift, and a gate reading a different list than the CLI
+/// gets is no gate. `prefix` is argv the harness runs BEFORE the command
+/// ([`HarnessProfile::prefix`]), so it can set the environment an adapter's isolation rides on, or
+/// replace the program outright.
+pub(crate) fn command_words(profile: &HarnessProfile) -> Vec<String> {
+    let mut words = profile.prefix.clone();
+    words.push(profile.cmd.clone());
+    words
+}
+
+impl ArgvPlan {
+    /// [`command_words`] as the command words, with `headless_cmd` as the first argv segment.
+    pub(crate) fn for_profile(kind: HarnessKind, profile: &HarnessProfile) -> Self {
+        Self {
+            kind,
+            command: command_words(profile),
+            segments: vec![(ArgOrigin::HeadlessCmd, profile.headless_cmd.clone())],
+        }
+    }
+
+    /// Append one declaration's or generated group's tokens at the position they will occupy.
+    pub(crate) fn push(&mut self, origin: ArgOrigin, args: Vec<String>) {
+        self.segments.push((origin, args));
+    }
+
+    /// Enforce both properties, then emit `command ++ segments ++ prompt`.
+    pub(crate) fn finish(self, prompt: &str) -> Result<Vec<String>, AdapterError> {
+        let mut reserved = ReservedFlags::default();
+        let mut by_rank: Vec<&(ArgOrigin, Vec<String>)> = self.segments.iter().collect();
+        by_rank.sort_by_key(|(origin, _)| origin.claim_rank());
+        for (origin, args) in by_rank {
+            reserved.claim(args, *origin, self.kind)?;
+        }
+        for (origin, args) in self.segments.iter().filter(|(_, a)| !a.is_empty()).skip(1) {
+            if matches!(classify(&args[0]), ArgToken::Operand) {
+                return Err(AdapterError::ArgLeadsWithBareValue {
+                    kind: self.kind,
+                    arg: args[0].clone(),
+                    declared_by: *origin,
+                });
+            }
+        }
+        let mut argv = self.command;
+        for (_, args) in self.segments {
+            argv.extend(args);
+        }
+        argv.push(prompt.to_string());
+        Ok(argv)
+    }
 }
 
 /// One external headless harness: turn a validated profile + seeded run dir +
@@ -244,12 +654,14 @@ pub trait HarnessAdapter {
         self.prepare_with_credentials(profile, run, prompt, deny, &SpawnCredentials::None)
     }
 
-    /// Build the [`PreparedSpawn`]. Pure + synchronous — no I/O; generated
+    /// Build the [`PreparedSpawn`]. Synchronous, and writes nothing: generated
     /// configs are returned as [`SeedFile`]s and credential copies as
     /// [`SensitiveCopy`]s for the caller to materialize. Hard-fails
     /// ([`AdapterError`]) rather than emit a run whose isolation/output/auth
     /// contract is unmet (missing seed, codex schema⊕MCP conflict, omp unseeded,
-    /// absent api-key value, missing subscription source, auth-mode mismatch).
+    /// absent api-key value, missing subscription source, auth-mode mismatch,
+    /// a declared flag colliding with another declaration's, a token that ends
+    /// option parsing, an absent agent protocol).
     ///
     /// `credentials` is a NON-serialized spawn-time input (unit W9-B): a
     /// subscription source is turned into a [`SensitiveCopy`]; an api-key spawn is
@@ -262,7 +674,9 @@ pub trait HarnessAdapter {
     /// widen or narrow it: a compiled deny value a user cannot override is the
     /// HYLLA.md §1 violation this argument exists to remove. An adapter with no
     /// per-tool deny surface refuses a non-empty set
-    /// ([`AdapterError::DenySetUnsupported`]) rather than drop it silently.
+    /// ([`AdapterError::DenySetUnsupported`]) rather than drop it silently, and
+    /// one that cannot honour the floor's other fields refuses them
+    /// ([`AdapterError::FloorFieldUnsupported`]).
     fn prepare_with_credentials(
         &self,
         profile: &HarnessProfile,
@@ -363,15 +777,6 @@ pub(crate) mod support {
     /// Resolved cwd: explicit `profile.cwd` wins, else the seeded workspace.
     pub(crate) fn resolve_cwd(profile: &HarnessProfile, run: &SeededRunDir) -> camino::Utf8PathBuf {
         profile.cwd.clone().unwrap_or_else(|| run.workspace())
-    }
-
-    /// Base argv shared by every adapter: `prefix ++ [cmd] ++ headless_cmd`.
-    /// The adapter appends its isolation flags + user `args` + positional prompt.
-    pub(crate) fn base_argv(profile: &HarnessProfile) -> Vec<String> {
-        let mut argv = profile.prefix.clone();
-        argv.push(profile.cmd.clone());
-        argv.extend(profile.headless_cmd.iter().cloned());
-        argv
     }
 
     /// Assemble the [`SpawnRequest`] from the adapter-built `argv` + `env` and

@@ -39,8 +39,8 @@ use hylla_fe_api::work_board::kanban_board;
 use hylla_fe_api::{KanbanBoard, WorkflowEvent, WorkflowEventPage};
 use hylla_settings::{
     model_setting_key, provider_setting_key, strip_model_setting_prefix,
-    strip_provider_setting_prefix, AgentRouteRow, ApiAuthMode, EventRow, HarnessProfile,
-    OutputMode, SettingsDb,
+    strip_provider_setting_prefix, AgentRouteRow, ApiAuthMode, EnrichmentClaimPolicy, EventRow,
+    HarnessProfile, OutputMode, SettingsDb,
 };
 use hylla_workflow::{WorkflowDefinition, WorkflowPersistError};
 use tauri::State;
@@ -66,6 +66,9 @@ pub struct HarnessProfileWire {
     /// Environment overrides.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Variable NAMES the spawn passes from its environment; absent reads as none.
+    #[serde(default)]
+    pub env_names: Vec<String>,
     /// Working dir; `None` = per-run tmp dir (INV-200 isolation).
     #[serde(default)]
     pub cwd: Option<String>,
@@ -161,6 +164,7 @@ fn to_wire_profile(p: HarnessProfile) -> HarnessProfileWire {
         name: p.name,
         argv: p.argv,
         env: p.env,
+        env_names: p.env_names,
         cwd: p.cwd.map(Utf8PathBuf::into_string),
         config_dir: p.config_dir.into_string(),
         mcp_seed: p.mcp_seed,
@@ -184,6 +188,7 @@ fn from_wire_profile(
         name: wire.name,
         argv: wire.argv,
         env: wire.env,
+        env_names: wire.env_names,
         cwd: wire.cwd.map(Utf8PathBuf::from),
         config_dir: Utf8PathBuf::from(wire.config_dir),
         mcp_seed: wire.mcp_seed,
@@ -721,7 +726,7 @@ pub async fn hylla_provider_settings_delete(
 ///
 /// The DAG body is deliberately absent — a list screen renders names, and
 /// shipping every body would hand the FE definitions that have not passed
-/// [`WorkflowDefinition::load`]'s gates. [`hylla_workflow_get`] is the gated
+/// [`WorkflowDefinition::load_stored`]'s gates. [`hylla_workflow_get`] is the gated
 /// door to a body.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WorkflowDefSummaryWire {
@@ -814,14 +819,16 @@ pub async fn hylla_workflow_list(
 }
 
 /// Off-Tauri core of [`hylla_workflow_get`]: reads through
-/// [`WorkflowDefinition::load`], so a stored body that no longer parses,
-/// agrees with its envelope, or validates is surfaced LOUD instead of handed
-/// back. Miss = `Ok(None)`.
+/// [`WorkflowDefinition::load_stored`] — the same call a run resolves with — so a
+/// declaration naming a stored composite reads back as the graph that WOULD run,
+/// and a stored body that no longer parses, resolves, agrees with its envelope,
+/// or validates is surfaced LOUD instead of handed back. The body returned is the
+/// RESOLVED definition. Miss = `Ok(None)`.
 async fn workflow_get_impl(
     settings: &SettingsDb,
     id: &str,
 ) -> Result<Option<serde_json::Value>, String> {
-    let Some(def) = WorkflowDefinition::load(settings, id)
+    let Some(def) = WorkflowDefinition::load_stored(settings, id)
         .await
         .map_err(render_persist_error)?
     else {
@@ -959,12 +966,110 @@ pub async fn hylla_routes_list(
     routes_list_impl(state.settings()).await
 }
 
+// --- enrichment claim policy -------------------------------------------------
+
+/// The enrichment claim policy on the wire: how long a claim holds, and
+/// whether a caller other than the holder may submit a held node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimPolicyWire {
+    /// Lease length in milliseconds; must be greater than zero.
+    pub lease_ms: u64,
+    /// Whether another caller may submit a node someone else holds.
+    pub foreign_submit: bool,
+}
+
+/// Off-Tauri core of [`hylla_enrichment_claim_policy_get`]. `None` means no
+/// policy is declared, so every claim refuses until one is.
+async fn claim_policy_get_impl(settings: &SettingsDb) -> Result<Option<ClaimPolicyWire>, String> {
+    Ok(settings
+        .enrichment_claim_policy()
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|p| ClaimPolicyWire {
+            lease_ms: p.lease_ms.get(),
+            foreign_submit: p.foreign_submit,
+        }))
+}
+
+/// Off-Tauri core of [`hylla_enrichment_claim_policy_set`]: a zero lease is
+/// refused before any write; the answer is the row read back.
+async fn claim_policy_set_impl(
+    settings: &SettingsDb,
+    policy: ClaimPolicyWire,
+) -> Result<ClaimPolicyWire, String> {
+    let lease_ms = std::num::NonZeroU64::new(policy.lease_ms)
+        .ok_or_else(|| "lease_ms must be greater than zero".to_owned())?;
+    settings
+        .enrichment_claim_policy_set(&EnrichmentClaimPolicy {
+            lease_ms,
+            foreign_submit: policy.foreign_submit,
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    claim_policy_get_impl(settings)
+        .await?
+        .ok_or_else(|| "the claim policy is absent after a successful write".to_owned())
+}
+
+/// Reads the declared enrichment claim policy; `None` when undeclared.
+#[tauri::command]
+pub async fn hylla_enrichment_claim_policy_get(
+    state: State<'_, HyllaState>,
+) -> Result<Option<ClaimPolicyWire>, String> {
+    claim_policy_get_impl(state.settings()).await
+}
+
+/// Declares the enrichment claim policy, replacing any earlier one.
+#[tauri::command]
+pub async fn hylla_enrichment_claim_policy_set(
+    state: State<'_, HyllaState>,
+    policy: ClaimPolicyWire,
+) -> Result<ClaimPolicyWire, String> {
+    claim_policy_set_impl(state.settings(), policy).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     async fn db() -> SettingsDb {
         SettingsDb::open_in_memory().await.expect("open settings")
+    }
+
+    /// The row the claim path reads is the one the command wrote, and a zero
+    /// lease leaves the prior declaration in place.
+    #[tokio::test]
+    async fn claim_policy_round_trips_and_a_zero_lease_is_refused() {
+        let db = db().await;
+        assert_eq!(claim_policy_get_impl(&db).await, Ok(None));
+
+        let declared = ClaimPolicyWire {
+            lease_ms: 45_000,
+            foreign_submit: false,
+        };
+        assert_eq!(claim_policy_set_impl(&db, declared).await, Ok(declared));
+        let stored = db
+            .enrichment_claim_policy()
+            .await
+            .expect("read")
+            .expect("declared");
+        assert_eq!(
+            (stored.lease_ms.get(), stored.foreign_submit),
+            (45_000, false)
+        );
+
+        let refused = claim_policy_set_impl(
+            &db,
+            ClaimPolicyWire {
+                lease_ms: 0,
+                foreign_submit: true,
+            },
+        )
+        .await
+        .expect_err("a zero lease holds nothing");
+        assert!(refused.contains("lease_ms"), "{refused}");
+        assert_eq!(claim_policy_get_impl(&db).await, Ok(Some(declared)));
     }
 
     /// Seeds defaults and returns a donor profile supplying the un-nameable
@@ -992,6 +1097,7 @@ mod tests {
             // tear it into two elements — see `argv_survives_verbatim`.
             argv: vec!["x".into(), "a".into(), "b c".into(), "--flag=1".into()],
             env,
+            env_names: vec!["PATH".into(), "HOME".into()],
             cwd: None,
             config_dir: "cfg".into(),
             mcp_seed: Some(serde_json::json!({ "mcpServers": {} })),
@@ -1038,6 +1144,11 @@ mod tests {
             .expect("upserted row present");
         assert_eq!(got.argv, vec!["x", "a", "b c", "--flag=1"]);
         assert!(got.env.is_empty(), "no env values persisted: {:?}", got.env);
+        assert_eq!(
+            got.env_names,
+            vec!["PATH", "HOME"],
+            "passed NAMES round-trip"
+        );
         assert_eq!(got.config_dir, "cfg");
         assert_eq!(got.output_mode, "jsonl");
         assert_eq!(got.api_auth_mode, "api_key");
@@ -1192,6 +1303,7 @@ mod tests {
             name: _,
             argv: _,
             env: _,
+            env_names: _,
             cwd: _,
             config_dir: _,
             mcp_seed: _,
@@ -1666,6 +1778,87 @@ mod tests {
             "only the accepted declaration may be listed"
         );
         assert_eq!(listed[0].name, "name-of-wf-good");
+    }
+
+    /// THE ORACLE for THIS host's composite resolution source: a declaration
+    /// naming a composite NOBODY COMPILED reads back through the command as the
+    /// resolved graph a run would execute, and DELETING the row turns the same
+    /// read into a refusal naming it.
+    ///
+    /// `triage-never-shipped` is not a shipped asset, so the accept arm cannot
+    /// pass against the shipped set; and an EMPTY library refuses both arms, so it
+    /// cannot pass either.
+    #[tokio::test]
+    async fn a_stored_composite_reads_back_resolved_and_a_deletion_is_refused() {
+        const WF: &str = "wf-tauri-composite-2d78";
+        const COMPOSITE: &str = "triage-never-shipped-2d78";
+
+        let db = db().await;
+        db.composite_upsert(
+            COMPOSITE,
+            &serde_json::json!({
+                "name": COMPOSITE,
+                "schema_version": hylla_workflow::DEFINITION_SCHEMA_VERSION,
+                "body": {
+                    "nodes": [ { "kind": "agent", "id": "score", "agent_type": "triager",
+                                 "prompt": { "group": "g", "node_type": "triager",
+                                             "action": "score" },
+                                 "inputs": { "candidates": { "step": "candidates",
+                                                             "field": null } } } ],
+                    "edges": []
+                }
+            }),
+        )
+        .await
+        .expect("store the composite");
+        db.workflow_upsert(
+            WF,
+            WF,
+            hylla_workflow::DEFINITION_SCHEMA_VERSION,
+            &serde_json::json!({
+                "id": WF,
+                "name": WF,
+                "schema_version": hylla_workflow::DEFINITION_SCHEMA_VERSION,
+                "graph": {
+                    "nodes": [
+                        { "kind": "agent", "id": "draft", "agent_type": "enrichment",
+                          "prompt": { "group": "g", "node_type": "enrichment",
+                                      "action": "summarize" },
+                          "inputs": {} },
+                        { "kind": "composite", "id": "review", "composite": COMPOSITE,
+                          "inputs": { "candidates": { "step": "draft", "field": null } } }
+                    ],
+                    "edges": [ { "from": "draft", "to": "review" } ]
+                }
+            }),
+        )
+        .await
+        .expect("store the declaration verbatim");
+
+        let read = workflow_get_impl(&db, WF)
+            .await
+            .expect("a stored composite must resolve")
+            .expect("present");
+        let review = read["graph"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|n| n["id"] == "review")
+            .unwrap_or_else(|| panic!("review step missing: {read}"));
+        assert_eq!(
+            review["kind"], "parallel",
+            "the composite was handed back unresolved: {read}"
+        );
+        assert!(
+            review.to_string().contains(r#""agent_type":"triager""#),
+            "the stored body must be resolved in: {read}"
+        );
+
+        assert!(db.composite_delete(COMPOSITE).await.expect("delete"));
+        let refusal = workflow_get_impl(&db, WF)
+            .await
+            .expect_err("a deleted composite must refuse the read");
+        assert!(refusal.contains(COMPOSITE), "got {refusal:?}");
     }
 
     /// A body that is not a DAG document at all is named as a shape error before

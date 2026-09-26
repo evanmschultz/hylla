@@ -38,8 +38,7 @@ use hylla_runtime::step::{probe_route_inputs, render_step_prompts};
 use hylla_runtime::work_projection::WorkProjection;
 use hylla_work::{Author, WorkGraph};
 use hylla_workflow::{
-    CancelToken, CompositeLibrary, EventEmitter, RetryPolicy, RunStatus, SuspendedGate,
-    WorkflowDefinition,
+    CancelToken, EventEmitter, RetryPolicy, RunStatus, SuspendedGate, WorkflowDefinition,
 };
 use serde::Serialize;
 
@@ -139,7 +138,7 @@ pub struct WorkflowRunReport {
 /// root, the run tree and the step-cache root are RESOLVED from the cascade; this
 /// module picks none of them.
 ///
-/// Resolution goes through [`WorkflowDefinition::load_declared`], never the raw
+/// Resolution goes through [`WorkflowDefinition::load_stored`], never the raw
 /// `workflow_defs` row: the row's indexed `id`/`schema_version` columns are
 /// UNVERIFIED against the serialized body, so a naive read would hand the caller
 /// a declaration whose envelope and content disagree. Composite references
@@ -206,16 +205,23 @@ pub async fn run(
     })?;
 
     let db = common::open_settings_db(config_path).await?;
-    // After admission, so an ungranted request mints no state. Insert-if-absent: a user's edit
-    // to a shipped default is never reverted.
+    // After admission, so an ungranted request mints no state. The seed never reverts a user's
+    // edit, and never resurrects a composite they deleted.
     hylla_workflow::seed_shipped_defaults(&db)
         .await
-        .context("seed the shipped default workflow definitions and prompts")?;
-    db.seed_default_agent_routes()
+        .context("seed the shipped default workflow definitions, composites and prompts")?;
+    let seeded = db
+        .seed_default_agent_routes()
         .await
         .context("seed the shipped default harness profiles and agent routes")?;
-    let composites = CompositeLibrary::shipped().context("load the shipped composite assets")?;
-    let definition = WorkflowDefinition::load_declared(&db, &id, &composites)
+    for key in &seeded.edited_kept {
+        tracing::warn!(
+            row = %key,
+            "stored row differs from the shipped default and was kept as edited; \
+             a newer shipped declaration is available"
+        );
+    }
+    let definition = WorkflowDefinition::load_stored(&db, &id)
         .await
         .with_context(|| format!("read declared workflow {id} from settings.db"))?
         .with_context(|| {
@@ -380,7 +386,7 @@ mod tests {
             )
         });
         let harness = stub_script(dir, "harness.sh", format!("{record}printf 'done\\n'\n"));
-        let upstream = stub_upstream_and_policies(dir);
+        let upstream = stub_upstream_and_policies(dir, &harness);
 
         settings
             .seed_default_harness_profiles()
@@ -394,8 +400,7 @@ mod tests {
         profile.name = "wf-admit-stub".to_owned();
         profile.argv = vec![
             harness,
-            "--model".to_owned(),
-            hylla_settings::MODEL_PLACEHOLDER.to_owned(),
+            format!("--model={}", hylla_settings::MODEL_PLACEHOLDER),
         ];
         profile.output_mode = hylla_settings::OutputMode::Text;
         profile.mcp_seed = Some(serde_json::json!({"mcpServers": {}}));
@@ -435,8 +440,9 @@ mod tests {
 
     /// An upstream stub answering the probe with the sealed enrichment ceiling's tools, plus the
     /// shipped `packaging/lagom` assets copied under `dir/policies` in their shipped layout, so a
-    /// route's refs resolve against the declared policy root. Returns the upstream's path.
-    fn stub_upstream_and_policies(dir: &std::path::Path) -> String {
+    /// route's refs resolve against the declared policy root, the deny floor also vouching the
+    /// harness stub `program`. Returns the upstream's path.
+    fn stub_upstream_and_policies(dir: &std::path::Path, program: &str) -> String {
         let tools: Vec<serde_json::Value> = [
             "hylla_enrichment_context",
             "hylla_submit_summary",
@@ -480,10 +486,19 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/lagom");
         let policies = dir.join("policies");
         std::fs::create_dir_all(policies.join("deny")).expect("create the policy root");
-        for asset in ["enrichment.toml", "deny/claude-default.toml"] {
-            std::fs::copy(packaging.join(asset), policies.join(asset))
-                .unwrap_or_else(|e| panic!("copy the shipped {asset}: {e}"));
-        }
+        std::fs::copy(
+            packaging.join("enrichment.toml"),
+            policies.join("enrichment.toml"),
+        )
+        .expect("copy the sealed ceiling");
+        // The SHIPPED deny set in its shipped layout, with `argv_allow` also vouching the stub this
+        // probe runs instead of a real `claude` — everything else stays the policy the product
+        // stamps.
+        hylla_test_support::vouching_the_stub(
+            &packaging.join("deny/claude-default.toml"),
+            &policies.join("deny/claude-default.toml"),
+            program,
+        );
         upstream
     }
 
@@ -859,7 +874,8 @@ mod tests {
     /// their own binaries would: the profile's `argv[0]` becomes a recorder that
     /// writes every argument it receives, and the route's upstream becomes a
     /// probe stub. The route's model, policy refs and the profile's placed
-    /// `--model {model}` stay exactly as shipped.
+    /// `--model={model}` stay exactly as shipped; the shipped deny floor only
+    /// gains a vouch for the recorder's path.
     ///
     /// Red without the change: no seeded route means `UnroutedStep`; a profile
     /// argv the model never reaches means the recorded argv lacks it.
@@ -881,7 +897,7 @@ mod tests {
                 argv_log.to_str().expect("utf8 log path")
             ),
         );
-        let upstream = stub_upstream_and_policies(dir.path());
+        let upstream = stub_upstream_and_policies(dir.path(), &recorder);
 
         let settings_path =
             camino::Utf8PathBuf::from_path_buf(state.join("settings.db")).expect("utf8 path");
@@ -959,14 +975,10 @@ mod tests {
 
         let recorded = std::fs::read_to_string(&argv_log).expect("the harness recorded its argv");
         let recorded: Vec<&str> = recorded.lines().collect();
-        let at = recorded
-            .iter()
-            .position(|a| *a == "--model")
-            .unwrap_or_else(|| panic!("no --model in the spawned argv: {recorded:?}"));
-        assert_eq!(
-            recorded.get(at + 1).copied(),
-            Some(shipped.model.as_str()),
-            "the route's model must follow --model: {recorded:?}"
+        let placed = format!("--model={}", shipped.model);
+        assert!(
+            recorded.contains(&placed.as_str()),
+            "the route's model must reach argv as {placed}: {recorded:?}"
         );
         assert!(
             !recorded
@@ -991,9 +1003,108 @@ mod tests {
         );
     }
 
-    /// LIVE TIER, opt-in: the seeded route and profile, unedited except for
-    /// `argv[0]` (an absolute `claude`, because the spawn clears `PATH`) and the
-    /// probe upstream, drive a REAL `claude` on its subscription login. Opt in
+    /// THE ORACLE FOR THE ENTRY POINT'S OWN SEED: on a settings.db nothing has
+    /// written to, `workflow run enrich` seeds the shipped route ITSELF, probes
+    /// its bare `hylla` upstream and spawns its bare `claude` harness, both found
+    /// through the `PATH` the shipped declarations pass. Nothing is edited: the
+    /// stubs are what `PATH` resolves those two names to.
+    ///
+    /// The harness stub records its environment, so the pass-through is proved at
+    /// the child: `PATH` and `HOME` arrive with the spawning process's values, and
+    /// `ANTHROPIC_API_KEY`, set here and declared nowhere, does not.
+    #[tokio::test]
+    async fn a_fresh_db_run_seeds_its_own_route_and_spawns_through_the_passed_path() {
+        const ENRICH_ID: &str = "enrich";
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = pinned_config(dir.path());
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let env_log = dir.path().join("env.log");
+        stub_script(
+            &bin,
+            "claude",
+            format!(
+                "env > {:?}\n\
+                 printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\"}}'\n",
+                env_log.to_str().expect("utf8 log path")
+            ),
+        );
+        let upstream = stub_upstream_and_policies(dir.path(), "claude");
+        std::fs::rename(&upstream, bin.join("hylla")).expect("put the upstream stub on PATH");
+
+        let path = format!(
+            "{}:{}",
+            bin.to_str().expect("utf8 bin"),
+            std::env::var("PATH").expect("the test process has a PATH")
+        );
+        // SAFETY: nextest runs each test in its own process, so no other test observes this.
+        unsafe {
+            std::env::set_var("PATH", &path);
+            std::env::set_var("HOME", &home);
+            std::env::set_var("ANTHROPIC_API_KEY", "undeclared-must-not-pass");
+        }
+
+        let audit = AuditDb::open(state.join("audit.db").to_str().unwrap())
+            .await
+            .expect("open the real audit.db");
+        let minted =
+            mint_and_record_root(&audit, ENRICH_ID, ENRICH_ID, ARTIFACT, BRANCH, SNAPSHOT, 7)
+                .await
+                .expect("mint the grant this run is admitted under");
+        drop(audit);
+
+        let report = run(
+            Some(&config),
+            WorkflowArgs {
+                workflow_id: ENRICH_ID.to_owned(),
+                ..args(&minted.token)
+            },
+        )
+        .await
+        .expect("the seeded route probes and spawns through the passed PATH");
+        assert_eq!(
+            report.status,
+            RunStatus::Completed,
+            "the enrichment run did not complete: {:?}",
+            report.error
+        );
+
+        let recorded = std::fs::read_to_string(&env_log).expect("the harness ran and recorded");
+        let vars: Vec<&str> = recorded.lines().collect();
+        assert!(
+            vars.contains(&format!("PATH={path}").as_str()),
+            "PATH must pass: {vars:?}"
+        );
+        assert!(
+            vars.contains(&format!("HOME={}", home.display()).as_str()),
+            "HOME must pass: {vars:?}"
+        );
+        assert!(
+            !vars.iter().any(|v| v.starts_with("ANTHROPIC_API_KEY=")),
+            "an undeclared variable reached the harness: {vars:?}"
+        );
+
+        let settings_path =
+            camino::Utf8PathBuf::from_path_buf(state.join("settings.db")).expect("utf8 path");
+        let settings = SettingsDb::open(&settings_path).await.expect("reopen");
+        assert!(
+            settings
+                .routes_get("enrichment")
+                .await
+                .expect("read")
+                .is_some(),
+            "the run seeded the shipped route"
+        );
+    }
+
+    /// LIVE TIER, opt-in: the seeded route and profile, unedited except for the
+    /// probe upstream, drive a REAL `claude` — found through the passed `PATH`,
+    /// logged in under the passed `HOME` — on its subscription login. Opt in
     /// with `HYLLA_TEST_HARNESS=1` and `ANTHROPIC_API_KEY` UNSET — a set key
     /// would bill the API rather than prove the subscription default. Not opted
     /// in is a named SKIP printed to stderr, never a pass.
@@ -1009,19 +1120,18 @@ mod tests {
             std::env::var_os("ANTHROPIC_API_KEY").is_none(),
             "unset ANTHROPIC_API_KEY: this tier proves the subscription default"
         );
-        let claude = std::env::var_os("PATH")
-            .and_then(|paths| {
-                std::env::split_paths(&paths)
-                    .map(|p| p.join("claude"))
-                    .find(|p| p.is_file())
-            })
-            .expect("HYLLA_TEST_HARNESS=1 but no `claude` on PATH");
+        assert!(
+            std::env::var_os("PATH").is_some_and(|paths| {
+                std::env::split_paths(&paths).any(|p| p.join("claude").is_file())
+            }),
+            "HYLLA_TEST_HARNESS=1 but no `claude` on PATH"
+        );
 
         let dir = tempfile::tempdir().unwrap();
         let config = pinned_config(dir.path());
         let state = dir.path().join("state");
         std::fs::create_dir_all(&state).unwrap();
-        let upstream = stub_upstream_and_policies(dir.path());
+        let upstream = stub_upstream_and_policies(dir.path(), "claude");
 
         let settings_path =
             camino::Utf8PathBuf::from_path_buf(state.join("settings.db")).expect("utf8 path");
@@ -1032,16 +1142,6 @@ mod tests {
             .await
             .expect("read")
             .expect("the enrichment route ships");
-        let mut profile = settings
-            .harness_get(&shipped.profile_name)
-            .await
-            .expect("read")
-            .expect("the route's profile ships");
-        profile.argv[0] = claude.to_str().expect("utf8 claude path").to_owned();
-        settings
-            .harness_upsert(&profile)
-            .await
-            .expect("repoint argv[0]");
         let mut route = shipped.clone();
         route.upstream_command = upstream;
         route.upstream_args = Vec::new();
@@ -1074,6 +1174,120 @@ mod tests {
             RunStatus::Completed,
             "real claude run did not complete: {:?}",
             report.error
+        );
+    }
+
+    /// THE ORACLE for THIS host's composite resolution source: `hylla workflow run`
+    /// resolves a declaration's composite reference against the ROWS in
+    /// `settings.db`, so a composite NOBODY COMPILED runs, and DELETING it refuses.
+    ///
+    /// `triage` is not a shipped asset, so the accept arm cannot pass against the
+    /// shipped set; and the marker proves the composite's own step spawned rather
+    /// than the command resolving something and stopping short. The deletion arm
+    /// then rules out a host that resolves anything it is handed.
+    #[tokio::test]
+    async fn workflow_run_resolves_a_composite_from_its_settings_row() {
+        const COMPOSITE: &str = "triage-never-shipped-8f30";
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = pinned_config(dir.path());
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let marker = dir.path().join("composite-step-ran");
+
+        let settings_path =
+            camino::Utf8PathBuf::from_path_buf(state.join("settings.db")).expect("utf8 path");
+        let settings = SettingsDb::open(&settings_path)
+            .await
+            .expect("open the real settings.db");
+        declare_prompt(&settings).await;
+        declare_route_recording(dir.path(), &settings, Some(&marker)).await;
+        settings
+            .composite_upsert(
+                COMPOSITE,
+                &serde_json::json!({
+                    "name": COMPOSITE,
+                    "schema_version": DEFINITION_SCHEMA_VERSION,
+                    "body": {
+                        "nodes": [ { "kind": "agent", "id": "score",
+                                     "agent_type": "enrichment",
+                                     "prompt": { "group": PROMPT_GROUP,
+                                                 "node_type": "enrichment",
+                                                 "action": "summarize" },
+                                     "inputs": {} } ],
+                        "edges": []
+                    }
+                }),
+            )
+            .await
+            .expect("store the composite nobody compiled");
+        settings
+            .workflow_upsert(
+                WF_ID,
+                "Composite Declared",
+                DEFINITION_SCHEMA_VERSION,
+                &serde_json::json!({
+                    "id": WF_ID,
+                    "name": "Composite Declared",
+                    "schema_version": DEFINITION_SCHEMA_VERSION,
+                    "graph": {
+                        "nodes": [ { "kind": "composite", "id": "review",
+                                     "composite": COMPOSITE, "inputs": {} } ],
+                        "edges": []
+                    }
+                }),
+            )
+            .await
+            .expect("store the declaration verbatim");
+        drop(settings);
+
+        let audit = AuditDb::open(state.join("audit.db").to_str().unwrap())
+            .await
+            .expect("open the real audit.db");
+        let minted = mint_and_record_root(&audit, WF_ID, WF_ID, ARTIFACT, BRANCH, SNAPSHOT, 7)
+            .await
+            .expect("mint the grant this run is admitted under");
+        drop(audit);
+
+        let report = run(Some(&config), args(&minted.token))
+            .await
+            .expect("a composite stored in settings.db must resolve");
+        assert_eq!(
+            report.status,
+            RunStatus::Completed,
+            "the composite run did not complete: {:?}",
+            report.error
+        );
+        assert!(
+            marker.exists(),
+            "the composite's own step never spawned — resolution stopped short"
+        );
+
+        // The user DELETES the row: the command must refuse, naming the composite,
+        // rather than falling back to any other vocabulary.
+        let settings = SettingsDb::open(&settings_path)
+            .await
+            .expect("reopen settings.db");
+        assert!(
+            settings.composite_delete(COMPOSITE).await.expect("delete"),
+            "the row must have existed to be deleted"
+        );
+        drop(settings);
+
+        let err = run(Some(&config), args(&minted.token))
+            .await
+            .expect_err("a deleted composite must refuse the run");
+        let persist = err
+            .downcast_ref::<WorkflowPersistError>()
+            .expect("the typed WorkflowPersistError survives the anyhow context");
+        assert!(
+            matches!(
+                persist,
+                WorkflowPersistError::Composite(
+                    hylla_workflow::CompositeError::UnknownComposite { composite, .. }
+                ) if composite == COMPOSITE
+            ),
+            "the refusal must name the composite: {persist:?}"
         );
     }
 

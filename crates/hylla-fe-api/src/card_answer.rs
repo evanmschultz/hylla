@@ -1,5 +1,5 @@
-//! The developer answers a question on a card, and the run waiting at that card's gate resumes on
-//! the answer.
+//! The developer answers a question on a card. On a run's card the run waiting at that card's gate
+//! resumes on the answer; on a board card, which has no run, the answer is the whole effect.
 //!
 //! The answer is a work-graph node the developer authors, joined to its question by `answers`; it
 //! reaches the card only through the question's `on` edge. The resume itself is the runtime's
@@ -45,6 +45,12 @@ pub enum CardAnswerError {
         question_id: String,
         /// The card named.
         card_id: String,
+    },
+    /// A board card's question takes one answer, and it has one.
+    #[error("question {question_id:?} is already answered")]
+    AlreadyAnswered {
+        /// The question named.
+        question_id: String,
     },
     /// No gate of the card's run waits at the card's step: none opened, or it was already
     /// answered or expired.
@@ -127,8 +133,9 @@ impl CardAnswerRunner {
         })
     }
 
-    /// Records the developer's `text` as the answer to `question_id` on `card_id`, then resumes the
-    /// run waiting at that card's gate with it.
+    /// Records the developer's `text` as the answer to `question_id` on `card_id`. On a run's card
+    /// it then resumes the run waiting at that card's gate with it; a board card has no run, so
+    /// its outcome carries none.
     ///
     /// Everything that can refuse before the run is touched is checked before the answer is
     /// written, so a refused answer leaves no node.
@@ -170,6 +177,26 @@ impl CardAnswerRunner {
             });
         }
 
+        // A card with its own column is a board card: no gate waits on it, so it needs neither
+        // the run declarations nor a gate's key for its answer.
+        if card.column.is_some() {
+            let answer = self
+                .work
+                .answer(&question, self.developer.clone(), text)
+                .await
+                .map_err(|e| match e {
+                    WorkError::AlreadyAnswered { .. } => CardAnswerError::AlreadyAnswered {
+                        question_id: question_id.to_owned(),
+                    },
+                    other => other.into(),
+                })?;
+            return Ok(CardAnswerOutcome {
+                answer_id: answer.id.as_str().to_owned(),
+                run_id: None,
+                step_key: None,
+                run_status: None,
+            });
+        }
         let (run_id, step_key) = card_run_step(&self.work, &card.id).await?;
         let gate_uuid = self.waiting_gate(&run_id, &step_key).await?;
         // The resume resolves these after the answer lands; an absent one would strand it.
@@ -212,9 +239,9 @@ impl CardAnswerRunner {
         .map_err(|e| CardAnswerError::Resume(Box::new(e)))?;
         Ok(CardAnswerOutcome {
             answer_id: answer.id.as_str().to_owned(),
-            run_id,
-            step_key,
-            run_status: run_status_wire(report.status).to_owned(),
+            run_id: Some(run_id),
+            step_key: Some(step_key),
+            run_status: Some(run_status_wire(report.status).to_owned()),
         })
     }
 

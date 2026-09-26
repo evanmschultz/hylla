@@ -90,6 +90,23 @@ describe("applyMobileTheme", () => {
     expect(document.documentElement.classList.contains("dark")).toBe(false);
   });
 
+  it("paints Catppuccin Mocha when nothing was ever picked", () => {
+    systemPrefers(true);
+    applyMobileTheme(document.documentElement);
+    const style = document.documentElement.style;
+    expect(style.getPropertyValue("--background")).toBe("#1e1e2e");
+    expect(style.getPropertyValue("--foreground")).toBe("#cdd6f4");
+  });
+
+  it("keeps a picked Terax", () => {
+    systemPrefers(true);
+    window.localStorage.setItem(THEME_ID_KEY, "terax-default");
+    applyMobileTheme(document.documentElement);
+    expect(
+      document.documentElement.style.getPropertyValue("--background"),
+    ).toBe("");
+  });
+
   it("paints the adopted theme, not the default, before React runs", () => {
     window.localStorage.setItem(THEME_ID_KEY, "kanagawa");
     applyMobileTheme(document.documentElement);

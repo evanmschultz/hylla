@@ -366,6 +366,7 @@ export default defineConfig({
       command:
         "cargo run -p hylla-fe-api --features devserver --bin devserver -- " +
         `--seed-fixture --seed-concepts fixtures/e2e-seed-concepts.json ` +
+        `--seed-board fixtures/e2e-seed-board.json ` +
         `--settings-db "${settingsDbPath}" --work-db "${workDbPath}"` +
         (PORT_OFFSET === 0
           ? ""

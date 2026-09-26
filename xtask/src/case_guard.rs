@@ -110,7 +110,7 @@ mod tests {
 
     #[test]
     fn the_real_tree_has_no_collisions() {
-        check(&crate::workspace_root()).unwrap();
+        check(&crate::workspace_root().unwrap()).unwrap();
     }
 
     #[test]

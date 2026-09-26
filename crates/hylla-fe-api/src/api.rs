@@ -46,6 +46,10 @@ static SEARCH_BLEND_WEIGHTS: std::sync::LazyLock<hylla_search::BlendWeights> =
             ucb_c: w.ucb_c.value,
             decay_half_life_snapshots: w.decay_half_life_snapshots.value,
             decay_floor: w.decay_floor.value,
+            base_scale: w.base_scale.value,
+            relevance_half_saturation: w.relevance_half_saturation.value,
+            explore_tail_fraction: w.explore_tail_fraction.value,
+            retrieve_depth: w.retrieve_depth.value,
         }
     });
 
@@ -70,8 +74,8 @@ pub trait FeApi: Send + Sync {
     /// Absent `mode`: `hylla_search::search_weighted` (imports facet +
     /// qualified-identifier ranking, then the weighted-graph blend), the leg
     /// the MCP search tool's keyword mode also serves. Present `mode`:
-    /// `hylla_search::vector_search` over the host's declared embedding route,
-    /// ranking outside the blend, with the same fail-loud contract
+    /// `hylla_search::vector_search_weighted` over the host's declared
+    /// embedding route, ranked through the same blend, with the same fail-loud contract
     /// `hylla_search` already promises — a vector request NEVER falls back to
     /// keyword.
     async fn search(&self, q: SearchRequest) -> Result<Page<SearchHit>, FeError>;
@@ -132,6 +136,11 @@ impl IntoResponse for FeError {
             FeError::MissingEmbeddingDeclaration { .. }
             | FeError::UnresolvableContentEmbedding(_)
             | FeError::LanguageServerMissing(_)
+            // Same class: a prompt body this corpus declares it wants and does
+            // not hold is the OPERATOR's to write, and the message names the
+            // profile and every coordinate that missed — the MCP ingest tool's
+            // own refusal, verbatim. A 500 would send them to file a bug.
+            | FeError::PromptProfile(_)
             | FeError::IngestRootMissing { .. } => StatusCode::BAD_REQUEST,
             // The REQUEST named something this surface cannot carry, and the
             // message names it: the caller fixes the request, so 400 — never a
@@ -295,6 +304,10 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
             FeError::MissingEmbeddingDeclaration { eligible_nodes }
         }
         IngestError::LanguageServerMissing(missing) => FeError::LanguageServerMissing(missing),
+        // The only gate this host installs is [`PromptProfileGate`]'s, and it
+        // runs on memory after the walk: every refusal it raises is about the
+        // declaration, never a store fault.
+        IngestError::PlanRefused(refusal) => FeError::PromptProfile(refusal),
         IngestError::ReadArtifact(source)
         | IngestError::Apply(source)
         | IngestError::UpsertArtifact(source)
@@ -363,6 +376,17 @@ pub trait LanguageServerSource: Send + Sync {
 
     /// Every language's unit declaration.
     async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError>;
+
+    /// The container tier each language declares above the file — a Go package
+    /// is a directory, a Rust crate a manifest root.
+    ///
+    /// Owed by this host for the same reason the units are: the prompt gate
+    /// DEMANDS a body for every container an ingest will mint, so a host that
+    /// declares none refuses nothing and mints nothing, and one corpus ends up
+    /// with a package tier via CLI or MCP and a flat file list from the desktop.
+    async fn language_containers(
+        &self,
+    ) -> Result<hylla_ingest::builder::LanguageContainers, FeError>;
 }
 
 /// Where a host records the checkout an ingested artifact's root-relative path
@@ -382,6 +406,102 @@ pub trait ArtifactRootSink: Send + Sync {
         artifact: &hylla_model::ArtifactRef,
         root: &camino::Utf8Path,
     ) -> Result<(), FeError>;
+}
+
+/// The gate every ingest host owes: the profile this artifact is summarized
+/// under must be able to serve it BEFORE a node is published (DL-253).
+///
+/// A port for the same reason [`LanguageServerSource`] is one — this is the FE
+/// CONTRACT crate and the host owns the store. What it must NOT be is a second
+/// copy of the rule: the implementation below calls `hylla-prompt`, the same
+/// entry point the MCP tool and the CLI command call, so three ingest hosts
+/// cannot drift into accepting three different profiles for one corpus.
+#[async_trait]
+pub trait PromptProfileGate: Send + Sync {
+    /// The gate an ingest of `artifact` installs on its pipeline, which runs it
+    /// after the walk and before the first write. `None` when the artifact
+    /// records no profile: enrichment then runs with no prompt rather than one
+    /// nobody chose.
+    async fn ingest_gate(
+        &self,
+        artifact: &hylla_model::ArtifactRef,
+    ) -> Result<Option<Arc<dyn hylla_ingest::PlanGate>>, crate::FeError>;
+}
+
+/// Splits the gate's ONE error type onto the two statuses it owes.
+///
+/// [`hylla_prompt::ProfileResolveError`] carries the caller's refused
+/// declaration AND a store, driver or declaration-read fault, so a single
+/// variant here answers `400` to a locked `settings.db` and sends an operator
+/// editing prompt bodies against a fault no edit reaches. Named rather than
+/// inlined so the classification is drivable without a wedged store.
+#[cfg(feature = "work-board")]
+fn prompt_profile_error(err: hylla_prompt::ProfileResolveError) -> FeError {
+    if err.is_declaration_refusal() {
+        FeError::PromptProfile(Box::new(err))
+    } else {
+        FeError::PromptProfileFault(Box::new(err))
+    }
+}
+
+/// settings.db holds both halves the gate reads — the artifact's pin and the
+/// bodies that profile declares — plus the host's declared config file, the
+/// taxonomy's file layer.
+///
+/// The taxonomy resolves exactly as the MCP and CLI hosts resolve it: shipped
+/// declaration, then the host's config file, then the environment, then the
+/// stored rows. The HOST names the file, because the host resolved its own
+/// cascade; this contract crate owns no second reading of it.
+///
+/// This surface takes no profile ARGUMENT: `IngestRequest` carries none, so a
+/// first ingest from the desktop records nothing and the gate has nothing to
+/// check. What it closes is re-ingest of an artifact somebody DID pin, which is
+/// where a profile edited since can stop serving.
+#[cfg(feature = "work-board")]
+#[derive(Clone)]
+pub struct SettingsPromptGate {
+    settings: hylla_settings::SettingsDb,
+    config_path: Option<camino::Utf8PathBuf>,
+}
+
+#[cfg(feature = "work-board")]
+impl SettingsPromptGate {
+    /// The gate over `settings`, with `config_path` as the taxonomy's file
+    /// layer — `None` for a host that declares no config file.
+    #[must_use]
+    pub fn new(
+        settings: hylla_settings::SettingsDb,
+        config_path: Option<camino::Utf8PathBuf>,
+    ) -> Self {
+        Self {
+            settings,
+            config_path,
+        }
+    }
+}
+
+#[cfg(feature = "work-board")]
+#[async_trait]
+impl PromptProfileGate for SettingsPromptGate {
+    async fn ingest_gate(
+        &self,
+        artifact: &hylla_model::ArtifactRef,
+    ) -> Result<Option<Arc<dyn hylla_ingest::PlanGate>>, crate::FeError> {
+        let taxonomy =
+            hylla_prompt::Taxonomy::resolve(self.config_path.as_deref(), Some(&self.settings))
+                .await
+                .map_err(prompt_profile_error)?;
+        let gate = hylla_prompt::resolve_ingest_profile(
+            &taxonomy,
+            &self.settings,
+            artifact,
+            None,
+            hylla_prompt::SUMMARIZE_ACTION,
+        )
+        .await
+        .map_err(prompt_profile_error)?;
+        Ok(gate.map(|g| Arc::new(g) as Arc<dyn hylla_ingest::PlanGate>))
+    }
 }
 
 /// settings.db is where machine-local state lives, on both hosts.
@@ -473,6 +593,14 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
             .map_err(|e| FeError::UnitDeclarations(Box::new(e)))?;
         hylla_ingest::EmbeddingUnits::new(rules).map_err(|e| FeError::UnitDeclarations(Box::new(e)))
     }
+
+    async fn language_containers(
+        &self,
+    ) -> Result<hylla_ingest::builder::LanguageContainers, FeError> {
+        self.unit_language_containers()
+            .await
+            .map_err(|e| FeError::UnitDeclarations(Box::new(e)))
+    }
 }
 
 /// The declared milliseconds as the bounds a session observes. Every field is
@@ -532,6 +660,9 @@ pub struct LiveFeApi {
     /// that supplies none serves no GDD leg either, so there is no reader to
     /// starve.
     artifact_roots: Option<Arc<dyn ArtifactRootSink>>,
+    /// The profile gate an ingest passes before publishing. A host that supplies
+    /// none holds no prompt store either, so there is no profile to check.
+    prompt_profiles: Option<Arc<dyn PromptProfileGate>>,
     lsp_workspace_root: Option<camino::Utf8PathBuf>,
     /// Shared by every ingest this host starts, so a branch's servers stay
     /// warm between ingests for as long as the declared pool policy allows.
@@ -549,6 +680,7 @@ impl LiveFeApi {
             vector_search: VectorSearchMode::Exact,
             language_servers: None,
             artifact_roots: None,
+            prompt_profiles: None,
             lsp_workspace_root: None,
             lsp_session_pool: hylla_ingest::LspSessionPool::new(),
         }
@@ -576,6 +708,44 @@ impl LiveFeApi {
     pub fn with_language_server_source(mut self, source: Arc<dyn LanguageServerSource>) -> Self {
         self.language_servers = Some(source);
         self
+    }
+
+    /// The source [`Self::with_language_server_source`] wired, if any.
+    ///
+    /// Public for the same reason [`Self::prompt_profile_gate`] is: a host's own
+    /// wiring line lives in a `main` that opens four databases, and a line no
+    /// test can reach is a line whose deletion leaves every suite green.
+    #[must_use]
+    pub fn language_server_source(&self) -> Option<&dyn LanguageServerSource> {
+        self.language_servers.as_deref()
+    }
+
+    /// The sink [`Self::with_artifact_root_sink`] wired, if any.
+    #[must_use]
+    pub fn artifact_root_sink(&self) -> Option<&dyn ArtifactRootSink> {
+        self.artifact_roots.as_deref()
+    }
+
+    /// Takes the gate an ingest passes before publishing: the profile this
+    /// artifact is summarized under must still serve it.
+    ///
+    /// A host serving enrichment that omits this publishes graphs a later
+    /// `hylla_enrichment_context` refuses node by node, with the corpus already
+    /// written.
+    #[must_use]
+    pub fn with_prompt_profile_gate(mut self, gate: Arc<dyn PromptProfileGate>) -> Self {
+        self.prompt_profiles = Some(gate);
+        self
+    }
+
+    /// The gate [`Self::with_prompt_profile_gate`] wired, if any.
+    ///
+    /// Public so a HOST can prove its own wiring: the builder line lives in a
+    /// `main` that opens four databases, and a line no test can reach is a line
+    /// whose deletion leaves every suite green.
+    #[must_use]
+    pub fn prompt_profile_gate(&self) -> Option<&dyn PromptProfileGate> {
+        self.prompt_profiles.as_deref()
     }
 
     /// Takes the store an ingest records its artifact root in — the checkout
@@ -719,15 +889,18 @@ impl LiveFeApi {
             .into_iter()
             .next()
             .ok_or(FeError::EmptyQueryEmbedding)?;
-        let hits = hylla_search::vector_search(
+        // The index is HEAD-only, so recency decays from HEAD.
+        let now = Snapshot::new(self.storage.graph_head(q.scope.clone()).await?.max_snapshot);
+        Ok(hylla_search::vector_search_weighted(
             self.storage.as_ref(),
             &embedding,
             k,
             q.scope.as_ref(),
             self.vector_search,
+            &self.weights,
+            now,
         )
-        .await?;
-        Ok(Page::complete(hits))
+        .await?)
     }
 
     /// The whole refusal-producing body of [`FeApi::ingest_start`], split out so
@@ -776,6 +949,13 @@ impl LiveFeApi {
                 return Err(FeError::UnresolvableContentEmbedding(Arc::clone(error)));
             }
         };
+        // Read BEFORE any write; the gate itself runs inside the pipeline, after
+        // the walk and before the first write. THE SAME gate the MCP tool and
+        // the CLI command install, through the same entry point.
+        let plan_gate = match &self.prompt_profiles {
+            Some(gate) => gate.ingest_gate(&req.artifact).await?,
+            None => None,
+        };
         // Bit-pack the release identity FIRST — before ANY ingest write —
         // through the shared semver→`Version` encoding (the exact path CLI/MCP
         // use). A malformed string fails HERE, stranding no rows; a well-formed
@@ -795,14 +975,17 @@ impl LiveFeApi {
         let mapping = exact_release_mapping(snapshot, release);
         // Without a source nothing is declared: an embedding ingest refuses any
         // parser node rather than guessing its class.
-        let (language_servers, embedding_units) = match &self.language_servers {
+        let (language_servers, embedding_units, language_containers) = match &self.language_servers
+        {
             Some(source) => (
                 source.language_servers().await?,
                 source.embedding_units().await?,
+                source.language_containers().await?,
             ),
             None => (
                 hylla_ingest::LanguageServers::default(),
                 hylla_ingest::EmbeddingUnits::default(),
+                hylla_ingest::builder::LanguageContainers::default(),
             ),
         };
         // The declarations say WHICH servers; the host says WHERE their copy
@@ -811,10 +994,19 @@ impl LiveFeApi {
             Some(root) => language_servers.in_workspace_root(root.clone()),
             None => language_servers,
         };
-        let report = code_only_pipeline(self.storage.clone(), runtime)
+        let pipeline = code_only_pipeline(self.storage.clone(), runtime)
             .with_language_servers(language_servers)
             .with_session_pool(self.lsp_session_pool.clone())
-            .with_embedding_units(embedding_units)
+            // Without it this host drops every file into `ungrouped_files` while
+            // CLI and MCP build a package tier over the same repo, and the gate
+            // plans no container.
+            .with_language_containers(language_containers)
+            .with_embedding_units(embedding_units);
+        let pipeline = match plan_gate {
+            Some(gate) => pipeline.with_plan_gate(gate),
+            None => pipeline,
+        };
+        let report = pipeline
             .ingest_with_publication(&req.repo, req.artifact.clone(), snapshot, Some(mapping))
             .await
             .map_err(map_code_ingest_error)?;
@@ -1291,7 +1483,7 @@ mod tests {
     fn embedding_api(storage: Arc<dyn Storage>) -> LiveFeApi {
         LiveFeApi::new(storage)
             .with_content_embedding(Ok(hylla_ingest::testing::content_embedding_runtime()))
-            .with_language_server_source(Arc::new(FixedServers(
+            .with_language_server_source(Arc::new(FixedServers::new(
                 hylla_ingest::LanguageServers::default(),
             )))
     }
@@ -2060,13 +2252,19 @@ mod tests {
         assert_eq!(fe.items[1].id, retracted.core.id);
 
         let w = &*SEARCH_BLEND_WEIGHTS;
-        let r = (1.0 - w.activation_weight) + w.activation_weight * w.decay_floor;
+        let (activation_weight, veracity_weight) =
+            (w.activation_weight.get(), w.veracity_weight.get());
+        let r = (1.0 - activation_weight) + activation_weight * w.decay_floor.get();
+        // The adapter's relevance is expressed on the shared range BEFORE the
+        // gate multiplies, so the expectation must normalise too.
         let blended = |base: f32, veracity: Option<f32>| {
             let g = match veracity {
                 None => 1.0,
-                Some(v) => (1.0 - w.veracity_weight) + w.veracity_weight * v as f64,
+                Some(v) => (1.0 - veracity_weight) + veracity_weight * v as f64,
             };
-            base as f64 * g * r
+            let normalised =
+                hylla_search::normalize_relevance(base, w.relevance_half_saturation, w.base_scale);
+            normalised as f64 * g * r
         };
         let expected_clean = blended(plain_clean.score, None);
         assert!(
@@ -2330,7 +2528,7 @@ mod tests {
     async fn search_honours_host_injected_blend_weights() {
         let storage = store().await;
         let operator = hylla_search::BlendWeights {
-            veracity_weight: 0.0,
+            veracity_weight: hylla_model::UnitWeight::new(0.0).unwrap(),
             ..*SEARCH_BLEND_WEIGHTS
         };
         let api = LiveFeApi::new(storage.clone()).with_blend_weights(operator);
@@ -2372,7 +2570,7 @@ mod tests {
     async fn search_keeps_a_retracted_node_under_a_served_one_despite_exploration() {
         let storage = store().await;
         let api = LiveFeApi::new(storage.clone()).with_blend_weights(hylla_search::BlendWeights {
-            ucb_c: 100.0,
+            ucb_c: hylla_model::NonNegativeWeight::new(100.0).unwrap(),
             ..*SEARCH_BLEND_WEIGHTS
         });
         let artifact = artifact();
@@ -2411,6 +2609,81 @@ mod tests {
             "retracted {} must score strictly under live {}",
             page.items[1].score,
             page.items[0].score
+        );
+    }
+
+    /// The mark must reach the FE, not just the ranker. `/search` serialises
+    /// `Page<SearchHit>` with no DTO in between; a DTO introduced later that
+    /// omits the field drops the mark silently, which is how a surface loses it.
+    #[tokio::test]
+    async fn an_exploration_pick_reaches_the_api_and_its_json_carrying_the_mark() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        // The name must NOT equal the query, or every hit lands a tier above
+        // `Blended` and exploration correctly has no claim on any of them.
+        let nodes: Vec<_> = (0..12)
+            .map(|i| {
+                node(
+                    &artifact,
+                    &format!("fe{i}.rs"),
+                    "code.Function",
+                    &format!("feexploreterm item{i}"),
+                )
+            })
+            .collect();
+        let coldest = nodes[11].core.id.clone();
+        let warm: Vec<_> = nodes[..11].iter().map(|n| n.core.id.clone()).collect();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: nodes.clone(),
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+        for _ in 0..60 {
+            storage
+                .record_activation(&warm, Snapshot::new(1))
+                .await
+                .expect("record_activation");
+        }
+
+        let page = api
+            .search(SearchRequest {
+                query: "feexploreterm".to_string(),
+                scope: Some(scope),
+                ..Default::default()
+            })
+            .await
+            .expect("search");
+        let lifted: Vec<_> = page
+            .items
+            .iter()
+            .filter(|hit| hit.explored == Some(true))
+            .collect();
+        assert_eq!(
+            lifted.len(),
+            1,
+            "control: exactly one pick: {:?}",
+            page.items
+        );
+        assert_eq!(lifted[0].id, coldest);
+
+        let wire = serde_json::to_value(&page).expect("serialize the page the route returns");
+        let marked: Vec<_> = wire["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .filter(|hit| hit["explored"] == serde_json::json!(true))
+            .collect();
+        assert_eq!(
+            marked.len(),
+            1,
+            "the mark must survive to JSON, where the FE reads it: {wire}"
         );
     }
 
@@ -2626,16 +2899,42 @@ mod tests {
     const INSTALL_HINT: &str = "cargo install hylla-fe-api-absent-language-server";
 
     /// A fixed declaration standing in for the host's settings.db.
-    struct FixedServers(hylla_ingest::LanguageServers);
+    struct FixedServers {
+        servers: hylla_ingest::LanguageServers,
+        containers: hylla_ingest::builder::LanguageContainers,
+    }
+
+    impl FixedServers {
+        fn new(servers: hylla_ingest::LanguageServers) -> Self {
+            Self {
+                servers,
+                containers: hylla_ingest::builder::LanguageContainers::default(),
+            }
+        }
+
+        fn with_containers(
+            mut self,
+            containers: hylla_ingest::builder::LanguageContainers,
+        ) -> Self {
+            self.containers = containers;
+            self
+        }
+    }
 
     #[async_trait]
     impl LanguageServerSource for FixedServers {
         async fn language_servers(&self) -> Result<hylla_ingest::LanguageServers, FeError> {
-            Ok(self.0.clone())
+            Ok(self.servers.clone())
         }
 
         async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError> {
             Ok(hylla_ingest::testing::shipped_embedding_units())
+        }
+
+        async fn language_containers(
+            &self,
+        ) -> Result<hylla_ingest::builder::LanguageContainers, FeError> {
+            Ok(self.containers.clone())
         }
     }
 
@@ -2662,7 +2961,7 @@ mod tests {
     }
 
     fn absent_rust_server() -> Arc<dyn LanguageServerSource> {
-        Arc::new(FixedServers(hylla_ingest::LanguageServers::new([(
+        Arc::new(FixedServers::new(hylla_ingest::LanguageServers::new([(
             "rust".to_owned(),
             vec![hylla_ingest::ServerCandidate {
                 install_hint: Some(INSTALL_HINT.to_owned()),
@@ -2837,6 +3136,258 @@ mod tests {
             }
             other => panic!("expected FeError::MissingEmbeddingDeclaration, got {other:?}"),
         }
+    }
+
+    /// THE THIRD INGEST HOST runs the same profile rule the MCP tool and the CLI
+    /// command run: an artifact pinned to a profile that can no longer serve it
+    /// refuses BEFORE a node is published.
+    ///
+    /// The control is a second artifact through the SAME api with no pin, which
+    /// must ingest — without it a gate that refused everything would look
+    /// identical to one that read the pin.
+    #[cfg(feature = "work-board")]
+    #[tokio::test]
+    async fn a_pinned_profile_that_cannot_serve_refuses_before_any_node_is_published() {
+        let storage = embedding_store().await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        let api = embedding_api(storage.clone())
+            .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(settings.clone(), None)));
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        // DECLARED but EMPTY: the profile exists, so the refusal is about the
+        // bodies it holds rather than about the name.
+        let group = hylla_settings::ProfileName::parse("math-books").expect("usable name");
+        settings.group_create(&group).await.expect("create profile");
+        let pinned = ArtifactRef::new("github.com/hylla-io/fe-pinned", "main").unwrap();
+        settings
+            .artifact_prompt_profile_set(
+                pinned.artifact_id.as_str(),
+                pinned.branch.as_str(),
+                &group,
+            )
+            .await
+            .expect("record the pin");
+
+        let error = api
+            .ingest_start(IngestRequest {
+                repo: repo.clone(),
+                artifact: pinned.clone(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect_err("a profile holding no body cannot serve an ingest");
+        assert!(
+            matches!(&error, FeError::PromptProfile(_)),
+            "expected FeError::PromptProfile, got {error:?}"
+        );
+        assert!(
+            error.to_string().contains("math-books"),
+            "the refusal must name the profile, got {error}"
+        );
+        // A missing body is the OPERATOR's to write, and the message says which
+        // one: a 500 sends them to file a bug about their own declaration.
+        let refusal = error.to_string();
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            refusal.contains("code.") && refusal.contains("summarize"),
+            "the body names no coordinate to fix: {refusal}"
+        );
+        assert_eq!(
+            storage
+                .graph_head(Some(Scope::Artifact(pinned.clone())))
+                .await
+                .expect("read the refused artifact's head")
+                .node_count,
+            0,
+            "a refused profile published nodes"
+        );
+
+        let unpinned = ArtifactRef::new("github.com/hylla-io/fe-unpinned", "main").unwrap();
+        let summary = api
+            .ingest_start(IngestRequest {
+                repo,
+                artifact: unpinned,
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect("an artifact nobody pinned ingests");
+        assert!(summary.nodes_written > 0, "the control published nothing");
+    }
+
+    /// The fault half of the test above, through the same host: a pin row the
+    /// store cannot read answers `500`, never the `400` that sends an operator
+    /// editing prompt bodies. A row naming another pair is the store fault
+    /// producible on demand.
+    #[cfg(feature = "work-board")]
+    #[tokio::test]
+    async fn a_pin_row_the_store_cannot_read_answers_500_before_any_node_is_published() {
+        let storage = embedding_store().await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        let api = embedding_api(storage.clone())
+            .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(settings.clone(), None)));
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        let faulted = ArtifactRef::new("github.com/hylla-io/fe-corrupt-pin", "main").unwrap();
+        settings
+            .setting_set(
+                &hylla_settings::artifact_prompt_profile_key(
+                    faulted.artifact_id.as_str(),
+                    faulted.branch.as_str(),
+                )
+                .expect("key"),
+                &serde_json::json!({"artifact_id": "elsewhere", "branch": "main", "profile": "x"}),
+            )
+            .await
+            .expect("plant a pin row naming another pair");
+
+        let error = api
+            .ingest_start(IngestRequest {
+                repo,
+                artifact: faulted.clone(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect_err("an unreadable pin row faults");
+        assert!(
+            matches!(&error, FeError::PromptProfileFault(_)),
+            "expected FeError::PromptProfileFault, got {error:?}"
+        );
+        assert_eq!(
+            error.into_response().status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            storage
+                .graph_head(Some(Scope::Artifact(faulted)))
+                .await
+                .expect("read the faulted artifact's head")
+                .node_count,
+            0,
+            "a faulted gate published nodes"
+        );
+    }
+
+    /// The gate's two fault classes take two statuses. A locked store or an
+    /// unreadable declaration answered `400 … cannot serve it` sends an operator
+    /// editing prompt bodies against a fault no edit reaches — and the sibling
+    /// `UnitDeclarations` raised by the SAME function already answers `500`.
+    ///
+    /// Driven through the production classifier rather than a wedged store,
+    /// because both classes must be observable and only one of them is
+    /// producible on demand.
+    #[cfg(feature = "work-board")]
+    #[test]
+    fn the_prompt_profile_gate_answers_a_store_fault_and_a_refused_declaration_apart() {
+        let refusal =
+            prompt_profile_error(hylla_prompt::ProfileResolveError::UnpromptedUnitKinds {
+                kinds: vec!["code.function_item".to_owned()],
+            });
+        assert!(
+            matches!(refusal, FeError::PromptProfile(_)),
+            "a refused declaration must stay the caller's: {refusal:?}"
+        );
+        assert_eq!(refusal.into_response().status(), StatusCode::BAD_REQUEST);
+
+        let fault = prompt_profile_error(hylla_prompt::ProfileResolveError::Taxonomy(
+            hylla_config::ConfigError::MissingKey("prompts.node_types".to_owned()),
+        ));
+        assert!(
+            matches!(fault, FeError::PromptProfileFault(_)),
+            "a declaration-read fault was classed as the caller's: {fault:?}"
+        );
+        assert_eq!(
+            fault.into_response().status(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "a fault the caller cannot fix by editing a body must not read as their input"
+        );
+    }
+
+    /// THE THIRD INGEST HOST builds the DECLARED container tier above the file,
+    /// as the CLI and MCP hosts do. Without it every file hangs straight off the
+    /// artifact with no package tier, while this host's own prompt gate DEMANDS a
+    /// `code.package` body for a tier it never mints — and the only signal was a
+    /// `tracing::info!` no desktop user sees.
+    ///
+    /// The control is the SAME repo through an api whose source declares NO
+    /// container, which must mint none: without it a host hardcoding a tier would
+    /// look identical to one reading the declaration.
+    #[tokio::test]
+    async fn the_fe_ingest_host_builds_the_declared_container_above_the_file() {
+        use hylla_model::{ContainerScope, LanguageContainer};
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        let container_kinds = |storage: Arc<dyn Storage>, artifact: ArtifactRef| async move {
+            let mut kinds = Vec::new();
+            let mut nodes = storage.nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                ..Default::default()
+            });
+            while let Some(node) = nodes.next().await {
+                let kind = node.expect("drain nodes").core.kind.to_string();
+                if kind.starts_with("container.") && kind != "container.artifact" {
+                    kinds.push(kind);
+                }
+            }
+            kinds
+        };
+
+        let declared: hylla_ingest::builder::LanguageContainers = [(
+            "rust".to_owned(),
+            LanguageContainer::new("package", ContainerScope::Directory).expect("usable kind"),
+        )]
+        .into_iter()
+        .collect();
+
+        let storage = embedding_store().await;
+        let api = LiveFeApi::new(Arc::clone(&storage))
+            .with_content_embedding(Ok(hylla_ingest::testing::content_embedding_runtime()))
+            .with_language_server_source(Arc::new(
+                FixedServers::new(hylla_ingest::LanguageServers::default())
+                    .with_containers(declared),
+            ));
+        let grouped =
+            ArtifactRef::new("github.com/hylla-io/fe-container-declared", "main").unwrap();
+        api.ingest_start(IngestRequest {
+            repo: repo.clone(),
+            artifact: grouped.clone(),
+            version: "0.0.1".into(),
+        })
+        .await
+        .expect("ingest under a declared container");
+        assert_eq!(
+            container_kinds(Arc::clone(&storage), grouped).await,
+            ["container.package"],
+            "this host ingests with no declared container tier"
+        );
+
+        let flat = ArtifactRef::new("github.com/hylla-io/fe-container-undeclared", "main").unwrap();
+        embedding_api(Arc::clone(&storage))
+            .ingest_start(IngestRequest {
+                repo,
+                artifact: flat.clone(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect("ingest with no declared container");
+        assert!(
+            container_kinds(storage, flat).await.is_empty(),
+            "the control minted a container no declaration asked for"
+        );
     }
 
     /// The root is user-typed FE input, so a 500 sends an operator to file a
@@ -3953,6 +4504,80 @@ mod tests {
             keyword.items.is_empty(),
             "control: the keyword leg must find nothing for this term"
         );
+    }
+
+    /// The vector leg ranks through the same blend as the keyword leg: over
+    /// real libsql, a refuted node at the SAME distance as a clean one is
+    /// served below it, though the index's own tie-break serves it first.
+    #[tokio::test]
+    async fn vector_mode_ranks_a_refuted_hit_below_an_equal_distance_clean_hit() {
+        use hylla_test_support::fixtures::{make_changeset, make_node};
+
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone());
+        let artifact = ArtifactRef::new("github.com/hylla-io/fe-vector-blend", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut refuted = make_node(&artifact, "a_refuted", 1);
+        refuted.core.content = Some("refuted body".into());
+        refuted.core.veracity = Some(0.0);
+        let mut clean = make_node(&artifact, "b_clean", 1);
+        clean.core.content = Some("clean body".into());
+        // The fixture embedder answers every query with this vector, so both
+        // nodes sit at the same distance from it.
+        let writes = [&refuted, &clean]
+            .iter()
+            .map(|n| hylla_storage::EmbeddingWrite {
+                node_id: n.core.id.clone(),
+                facet: hylla_storage::EmbeddingFacet::Content,
+                expected_version_start: n.version.version_start,
+                expected_content_fingerprint: n.core.content_fingerprint(),
+                outcome: hylla_storage::EmbeddingOutcome::Embedded(
+                    hylla_ingest::testing::expected_vector(),
+                ),
+            })
+            .collect();
+        storage
+            .apply(make_changeset(
+                scope.clone(),
+                vec![refuted.clone(), clean.clone()],
+            ))
+            .await
+            .expect("seed nodes");
+        hylla_search::vector::apply_embedding_outcomes(storage.as_ref(), &scope, writes)
+            .await
+            .expect("seed embeddings");
+
+        let raw = hylla_search::vector_search(
+            storage.as_ref(),
+            &hylla_ingest::testing::expected_vector(),
+            std::num::NonZeroU32::new(8).expect("non-zero"),
+            Some(&scope),
+            VectorSearchMode::Exact,
+        )
+        .await
+        .expect("raw top-k");
+        assert_eq!(
+            raw.iter().map(|h| h.id.clone()).collect::<Vec<_>>(),
+            vec![refuted.core.id.clone(), clean.core.id.clone()],
+            "control: unblended, the index serves the refuted node first"
+        );
+        assert_eq!(raw[0].score, raw[1].score, "control: equal distance");
+
+        let page = api
+            .search(SearchRequest {
+                query: "anything".to_string(),
+                scope: Some(scope),
+                mode: Some(VectorMode { k: 8 }),
+                ..Default::default()
+            })
+            .await
+            .expect("vector search");
+        assert_eq!(
+            page.items.iter().map(|h| h.id.clone()).collect::<Vec<_>>(),
+            vec![clean.core.id, refuted.core.id],
+            "the refuted node is demoted by rank and still served"
+        );
+        assert!(page.items[1].score < page.items[0].score);
     }
 
     /// Vector mode with NO declared embedding route refuses LOUDLY. The keyword

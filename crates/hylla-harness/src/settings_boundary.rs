@@ -34,12 +34,30 @@
 //! # Example
 //!
 //! ```
-//! use hylla_harness::defaults::default_claude;
+//! use hylla_harness::profile::{ApiConfig, AuthMode, ConfigSeed, HarnessProfile, OutputMode};
 //! use hylla_harness::settings_boundary::{from_settings_json, to_settings_json};
 //!
-//! // Wiring layer: build a profile (here, a shipped default) and serialize it to the
-//! // JSON shape a hylla-settings row would carry in its harness-tuple column(s).
-//! let profile = default_claude();
+//! // Wiring layer: build a profile and serialize it to the JSON shape a hylla-settings row
+//! // would carry in its harness-tuple column(s).
+//! let profile = HarnessProfile {
+//!     prefix: Vec::new(),
+//!     cmd: "claude".to_string(),
+//!     headless_cmd: Vec::new(),
+//!     args: vec!["-p".to_string()],
+//!     env: Default::default(),
+//!     cwd: None,
+//!     config_seed: ConfigSeed {
+//!         config_dir: "claude".into(),
+//!         mcp_seed: serde_json::json!({ "mcpServers": {} }),
+//!     },
+//!     output_mode: OutputMode::ClaudeJson,
+//!     timeout_ms: 300_000,
+//!     api: ApiConfig {
+//!         auth_mode: AuthMode::Subscription,
+//!         key_env_var: String::new(),
+//!         base_url: None,
+//!     },
+//! };
 //! let row_json = to_settings_json(&profile);
 //!
 //! // ... hylla-settings persists `row_json` into settings.db; later a read comes back ...
@@ -83,28 +101,77 @@ pub fn from_settings_json(row_json: Value) -> Result<HarnessProfile, serde_json:
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use camino::Utf8PathBuf;
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::defaults::{default_claude, default_codex, default_ingestion, default_omp};
+    use crate::profile::{ApiConfig, AuthMode, ConfigSeed, OutputMode};
+
+    /// One profile per auth mode and output mode, so every enum tag round-trips.
+    fn profiles() -> Vec<HarnessProfile> {
+        let base = HarnessProfile {
+            prefix: Vec::new(),
+            cmd: "claude".to_string(),
+            headless_cmd: vec!["-p".to_string()],
+            args: vec!["--model=m".to_string()],
+            env: BTreeMap::new(),
+            cwd: None,
+            config_seed: ConfigSeed {
+                config_dir: Utf8PathBuf::new(),
+                mcp_seed: serde_json::json!({ "mcpServers": {} }),
+            },
+            output_mode: OutputMode::ClaudeJson,
+            timeout_ms: 300_000,
+            api: ApiConfig {
+                auth_mode: AuthMode::Subscription,
+                key_env_var: String::new(),
+                base_url: None,
+            },
+        };
+        vec![
+            base.clone(),
+            HarnessProfile {
+                output_mode: OutputMode::CodexJsonl,
+                ..base.clone()
+            },
+            HarnessProfile {
+                output_mode: OutputMode::Text,
+                api: ApiConfig {
+                    auth_mode: AuthMode::ApiKey,
+                    key_env_var: "OPENROUTER_API_KEY".to_string(),
+                    base_url: Some("https://openrouter.ai/api/v1".parse().expect("url")),
+                },
+                ..base.clone()
+            },
+            HarnessProfile {
+                api: ApiConfig {
+                    auth_mode: AuthMode::None,
+                    key_env_var: String::new(),
+                    base_url: None,
+                },
+                ..base
+            },
+        ]
+    }
+
+    fn sample() -> HarnessProfile {
+        profiles().remove(0)
+    }
 
     #[test]
-    fn round_trips_every_shipped_default() {
-        for profile in [
-            default_claude(),
-            default_codex(),
-            default_omp(),
-            default_ingestion(),
-        ] {
+    fn round_trips_every_auth_and_output_mode() {
+        for profile in profiles() {
             let row = to_settings_json(&profile);
-            let restored = from_settings_json(row).expect("shipped default round-trips");
+            let restored = from_settings_json(row).expect("profile round-trips");
             assert_eq!(restored, profile);
         }
     }
 
     #[test]
     fn rejects_unknown_field_fail_loud() {
-        let mut row = to_settings_json(&default_claude());
+        let mut row = to_settings_json(&sample());
         row.as_object_mut()
             .unwrap()
             .insert("not_a_real_field".to_string(), serde_json::json!(true));
@@ -117,7 +184,7 @@ mod tests {
 
     #[test]
     fn rejects_missing_field_fail_loud() {
-        let mut row = to_settings_json(&default_claude());
+        let mut row = to_settings_json(&sample());
         row.as_object_mut().unwrap().remove("timeout_ms");
         let err = from_settings_json(row);
         assert!(err.is_err(), "missing required field must fail to parse");
@@ -131,7 +198,7 @@ mod tests {
     #[test]
     fn to_settings_json_never_carries_a_resolved_secret_env_value() {
         const SECRET: &str = "sk-ant-persist-path-secret";
-        let mut profile = default_claude();
+        let mut profile = sample();
         // Exactly what an adapter/caller injects before spawn.
         profile
             .env

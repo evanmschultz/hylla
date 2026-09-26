@@ -17,8 +17,9 @@ use time::OffsetDateTime;
 
 use crate::{
     SealDriverError, SettingsDb, SettingsError,
+    migrate::{begin_migration_tx, commit_migration_tx},
     retry::execute_with_lock_retry,
-    seed::{SeedRow, seed_set},
+    seed::{Conffile, ShippedSeedReport, canonical_hash, conffile_verdict},
     util,
     util::Listing,
 };
@@ -112,27 +113,10 @@ impl SettingsDb {
     pub async fn routes_set(&self, route: &AgentRouteRow) -> Result<(), SettingsError> {
         check_route_key(&route.agent_type)?;
         reject_non_name_env_names(&route.upstream_env_names)?;
-        let args_json = serde_json::to_string(&route.upstream_args)?;
-        let env_names_json = serde_json::to_string(&route.upstream_env_names)?;
         let now = util::now_rfc3339()?;
         // Bound once and cloned per attempt: the retry re-executes the same
         // statement, so the values must outlive a single call.
-        let params: Vec<Value> = vec![
-            Value::Text(route.agent_type.clone()),
-            Value::Text(route.kind.clone()),
-            Value::Text(route.profile_name.clone()),
-            Value::Text(route.model.clone()),
-            Value::Text(route.base_policy_ref.clone()),
-            Value::Text(route.upstream_command.clone()),
-            Value::Text(args_json),
-            Value::Text(env_names_json),
-            Value::Text(now),
-            // NULL, never "": the column is how ABSENCE stays expressible.
-            match &route.deny_set_ref {
-                Some(declared) => Value::Text(declared.clone()),
-                None => Value::Null,
-            },
-        ];
+        let params = route_params(route, &now)?;
 
         execute_with_lock_retry(
             || self.conn().execute(ROUTE_UPSERT_SQL, params.clone()),
@@ -198,40 +182,48 @@ impl SettingsDb {
         Ok(affected > 0)
     }
 
-    /// Writes every shipped route never seeded before, after the shipped harness profiles they
-    /// name. A route the user edited or removed stays as the user left it; a key a newer release
-    /// adds still lands. Returns the count of routes inserted.
+    /// Seeds the shipped harness profiles, then the shipped routes, both under the dpkg
+    /// conffile rule: a key never seeded lands; an unedited seeded row moves to a changed
+    /// shipped declaration; a row the user edited is kept and named in
+    /// [`ShippedSeedReport::edited_kept`]; a seeded key the user deleted stays deleted. Keys in
+    /// the report are prefixed `harness_profiles/` or `agent_routes/`.
     ///
     /// # Errors
     /// A malformed shipped seed ([`SettingsError::Json`]), a seeded route failing the same key and
     /// env-NAME screens as [`SettingsDb::routes_set`], timestamp, or driver failures.
-    pub async fn seed_default_agent_routes(&self) -> Result<usize, SettingsError> {
-        self.seed_default_harness_profiles().await?;
-        let seeds: Vec<SeedRoute> = serde_json::from_str(SEED_AGENT_ROUTES)?;
+    pub async fn seed_default_agent_routes(&self) -> Result<ShippedSeedReport, SettingsError> {
+        let mut report = ShippedSeedReport::default();
+        report.absorb(
+            "harness_profiles",
+            self.seed_default_harness_profiles().await?,
+        );
+        let shipped = shipped_agent_routes()?;
         let now = util::now_rfc3339()?;
-        let rows = seeds
-            .into_iter()
-            .map(|s| {
-                check_route_key(&s.agent_type)?;
-                reject_non_name_env_names(&s.upstream_env_names)?;
-                Ok(SeedRow {
-                    params: vec![
-                        Value::Text(s.agent_type.clone()),
-                        Value::Text(s.kind),
-                        Value::Text(s.profile_name),
-                        Value::Text(s.model),
-                        Value::Text(s.base_policy_ref),
-                        Value::Text(s.upstream_command),
-                        Value::Text(serde_json::to_string(&s.upstream_args)?),
-                        Value::Text(serde_json::to_string(&s.upstream_env_names)?),
-                        Value::Text(now.clone()),
-                        Value::Text(s.deny_set_ref),
-                    ],
-                    key: s.agent_type,
-                })
-            })
-            .collect::<Result<Vec<_>, SettingsError>>()?;
-        seed_set(self.conn(), "agent_routes", ROUTE_SEED_SQL, rows, &now).await
+        let tx = begin_migration_tx(self.conn()).await?;
+        let mut routes = ShippedSeedReport::default();
+        for route in shipped {
+            let shipped_hash = canonical_hash(&route_declared_json(&route))?;
+            let current = current_route_hash(&tx, &route.agent_type).await?;
+            let verdict = conffile_verdict(
+                &tx,
+                ROUTE_SEED_SET,
+                &route.agent_type,
+                &shipped_hash,
+                &[],
+                current.as_deref(),
+                &now,
+            )
+            .await?;
+            if matches!(verdict, Conffile::Insert | Conffile::Replace) {
+                tx.execute(ROUTE_UPSERT_SQL, route_params(&route, &now)?)
+                    .await
+                    .seal()?;
+            }
+            routes.note(route.agent_type.clone(), verdict);
+        }
+        commit_migration_tx(tx).await?;
+        report.absorb(ROUTE_SEED_SET, routes);
+        Ok(report)
     }
 
     /// Lists routes ordered by `agent_type` (drain / reported-truncation per
@@ -324,13 +316,89 @@ const ROUTE_UPSERT_SQL: &str = "INSERT INTO agent_routes (
         updated_at = excluded.updated_at,
         deny_set_ref = excluded.deny_set_ref";
 
-/// Insert-if-absent, so a row present before its seed record existed is kept as the user left it.
-const ROUTE_SEED_SQL: &str = "INSERT INTO agent_routes (
-        agent_type, kind, profile_name, model, base_policy_ref,
-        upstream_command, upstream_args, upstream_env_names, updated_at,
-        deny_set_ref
-     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-     ON CONFLICT(agent_type) DO NOTHING";
+const ROUTE_SEED_SET: &str = "agent_routes";
+
+/// The shipped routes as rows, screened by the same key and env-NAME rules as
+/// [`SettingsDb::routes_set`], for a reader that needs the declaration without a database.
+///
+/// # Errors
+/// A malformed shipped seed, or a shipped route failing a screen.
+pub fn shipped_agent_routes() -> Result<Vec<AgentRouteRow>, SettingsError> {
+    let seeds: Vec<SeedRoute> = serde_json::from_str(SEED_AGENT_ROUTES)?;
+    seeds
+        .into_iter()
+        .map(|s| {
+            check_route_key(&s.agent_type)?;
+            reject_non_name_env_names(&s.upstream_env_names)?;
+            Ok(AgentRouteRow {
+                agent_type: s.agent_type,
+                kind: s.kind,
+                profile_name: s.profile_name,
+                model: s.model,
+                base_policy_ref: s.base_policy_ref,
+                upstream_command: s.upstream_command,
+                upstream_args: s.upstream_args,
+                upstream_env_names: s.upstream_env_names,
+                updated_at: OffsetDateTime::UNIX_EPOCH,
+                deny_set_ref: Some(s.deny_set_ref),
+            })
+        })
+        .collect()
+}
+
+/// [`ROUTE_UPSERT_SQL`]'s bound parameters for `route`, stamped `now`.
+fn route_params(route: &AgentRouteRow, now: &str) -> Result<Vec<Value>, SettingsError> {
+    Ok(vec![
+        Value::Text(route.agent_type.clone()),
+        Value::Text(route.kind.clone()),
+        Value::Text(route.profile_name.clone()),
+        Value::Text(route.model.clone()),
+        Value::Text(route.base_policy_ref.clone()),
+        Value::Text(route.upstream_command.clone()),
+        Value::Text(serde_json::to_string(&route.upstream_args)?),
+        Value::Text(serde_json::to_string(&route.upstream_env_names)?),
+        Value::Text(now.to_owned()),
+        // NULL, never "": the column is how ABSENCE stays expressible.
+        match &route.deny_set_ref {
+            Some(declared) => Value::Text(declared.clone()),
+            None => Value::Null,
+        },
+    ])
+}
+
+/// The declared columns the conffile hash covers: everything but the key and the timestamp.
+fn route_declared_json(r: &AgentRouteRow) -> Json {
+    serde_json::json!({
+        "kind": r.kind,
+        "profile_name": r.profile_name,
+        "model": r.model,
+        "base_policy_ref": r.base_policy_ref,
+        "upstream_command": r.upstream_command,
+        "upstream_args": r.upstream_args,
+        "upstream_env_names": r.upstream_env_names,
+        "deny_set_ref": r.deny_set_ref,
+    })
+}
+
+/// The conffile hash of the stored route keyed `agent_type`, if one exists.
+async fn current_route_hash(
+    tx: &libsql::Transaction,
+    agent_type: &str,
+) -> Result<Option<String>, SettingsError> {
+    let mut rows = tx
+        .query(
+            &format!("SELECT {ROUTE_COLUMNS} FROM agent_routes WHERE agent_type = ?1"),
+            [Value::Text(agent_type.to_string())],
+        )
+        .await
+        .seal()?;
+    let Some(row) = rows.next().await.seal()? else {
+        return Ok(None);
+    };
+    Ok(Some(canonical_hash(&route_declared_json(&row_to_route(
+        &row,
+    )?))?))
+}
 
 /// Reconstructs an [`AgentRouteRow`] from a [`ROUTE_COLUMNS`]-shaped row.
 fn row_to_route(row: &Row) -> Result<AgentRouteRow, SettingsError> {
@@ -595,7 +663,13 @@ mod tests {
         let db = SettingsDb::open_in_memory().await.expect("open");
         assert!(db.routes_list(None).await.expect("list").items.is_empty());
 
-        assert_eq!(db.seed_default_agent_routes().await.expect("seed"), 1);
+        let report = db.seed_default_agent_routes().await.expect("seed");
+        assert!(
+            report
+                .inserted
+                .contains(&"agent_routes/enrichment".to_string()),
+            "{report:?}"
+        );
 
         let route = db
             .routes_get("enrichment")
@@ -616,14 +690,17 @@ mod tests {
             .expect("get")
             .expect("the route's profile ships with it");
         assert!(
-            profile.argv.iter().any(|a| a == crate::MODEL_PLACEHOLDER),
+            profile
+                .argv
+                .iter()
+                .any(|a| a.contains(crate::MODEL_PLACEHOLDER)),
             "the shipped profile must place the model: {:?}",
             profile.argv
         );
     }
 
-    /// A user's edit to the shipped route survives a re-seed, and a route the user deleted is
-    /// never brought back.
+    /// A user's edit to the shipped route survives a re-seed and is reported as kept, and a
+    /// route the user deleted is never brought back.
     #[tokio::test]
     async fn reseeding_keeps_a_user_edit_and_never_restores_a_deleted_route() {
         let db = SettingsDb::open_in_memory().await.expect("open");
@@ -636,7 +713,12 @@ mod tests {
         edited.model = "user-chosen-model".to_owned();
         db.routes_set(&edited).await.expect("edit");
 
-        assert_eq!(db.seed_default_agent_routes().await.expect("re-seed"), 0);
+        let report = db.seed_default_agent_routes().await.expect("re-seed");
+        assert_eq!(
+            report.edited_kept,
+            vec!["agent_routes/enrichment".to_string()]
+        );
+        assert!(report.inserted.is_empty() && report.updated.is_empty());
         assert_eq!(
             db.routes_get("enrichment")
                 .await
@@ -647,7 +729,10 @@ mod tests {
         );
 
         assert!(db.routes_delete("enrichment").await.expect("delete"));
-        assert_eq!(db.seed_default_agent_routes().await.expect("re-seed"), 0);
+        assert_eq!(
+            db.seed_default_agent_routes().await.expect("re-seed"),
+            ShippedSeedReport::default()
+        );
         assert_eq!(db.routes_get("enrichment").await.expect("get"), None);
     }
 

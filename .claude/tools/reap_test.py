@@ -1188,6 +1188,451 @@ with tempfile.TemporaryDirectory() as tmp:
     check("git trash: `reap.py sweep` runs the report, report-only, and carries its failure",
           calls == [((), {})] and code == 1, f"{calls} {code}")
 
+# UNKNOWN ENTRIES: every top-level name no arm recognises is REPORTED with size, mtime and held
+# state, and never deleted, however idle.
+UNKNOWN = ("review-U9", "dogfood-x", ".pnpm-store", "Foo.app", "nm-partial-trash", "stray.txt",
+           "hylla-file.log")
+
+
+def unknown_world(root, outside):
+    repo = fresh_repo(outside)
+    registry = os.path.join(outside, "live.json")
+    for n in ("review-U9", "dogfood-x", ".pnpm-store", "Foo.app", "nm-partial-trash",
+              "hylla-gate-lane-gone", "cas-old", *STANDING):
+        mk(os.path.join(root, n))
+    for n in ("stray.txt", "hylla-file.log", ".DS_Store"):
+        with open(os.path.join(root, n), "w") as fh:
+            fh.write("evidence\n")
+    for n in os.listdir(root):
+        age(os.path.join(root, n), 48)
+    return repo, registry
+
+
+def run_unknown(root, repo, registry, lsof, dry_run=False):
+    with declared(reap.SESSION_ROOT_VAR, None):
+        return reap.sweep(root=root, repo=repo, uid=UID, now=NOW, registry=registry, lsof=lsof,
+                          env={reap.IDLE_VAR: "6"}, dry_run=dry_run)
+
+
+with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
+        tempfile.TemporaryDirectory() as outside:
+    repo, registry = unknown_world(root, outside)
+    held_lsof = listing(os.path.join(root, "dogfood-x", "debug"))
+    rep = run_unknown(root, repo, registry, held_lsof)
+    unk = {os.path.basename(p): (size, mtime, held) for p, size, mtime, held in rep.get("unknown", [])}
+    check("unknown: every unrecognised top-level name is reported, and only those",
+          sorted(unk) == sorted(UNKNOWN), str(sorted(unk)))
+    check("unknown: nothing unrecognised is deleted by a real sweep, however idle",
+          all(os.path.lexists(os.path.join(root, n)) for n in UNKNOWN)
+          and not any(os.path.basename(p) in UNKNOWN for p, _, _ in rep["deleted"]),
+          str(rep["deleted"]))
+    check("unknown: control, the same sweep deletes what an arm does own",
+          not os.path.exists(os.path.join(root, "hylla-gate-lane-gone"))
+          and not os.path.exists(os.path.join(root, "cas-old")), str(rep["deleted"]))
+    check("unknown: sizes come from du, and a dir's size counts its contents",
+          all(unk[n][0] > 0 for n in UNKNOWN if n in unk) and unk.get("review-U9", (0,))[0] >= 4096,
+          str(unk))
+    check("unknown: the last-modified time is the entry's own",
+          all(abs(unk[n][1] - (NOW - 48 * 3600)) < 5 for n in UNKNOWN if n in unk), str(unk))
+    check("unknown: a dir lsof shows held says so; the rest say not held",
+          unk.get("dogfood-x", (0, 0, None))[2] and "running process" in unk["dogfood-x"][2]
+          and all(unk[n][2] is None for n in UNKNOWN if n in unk and n != "dogfood-x"), str(unk))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        reap._print_sweep(rep)
+    out = buf.getvalue()
+    check("unknown: the printed sweep lists each one, never as a deletion",
+          all(f"UNKNOWN {os.path.join(root, n)} (" in out for n in UNKNOWN)
+          and "never deleted" in out and f"deleted {os.path.join(root, 'review-U9')}" not in out, out)
+
+with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
+        tempfile.TemporaryDirectory() as outside:
+    repo, registry = unknown_world(root, outside)
+    rep = run_unknown(root, repo, registry, lambda: None)
+    unk = {os.path.basename(p): held for p, _, _, held in rep.get("unknown", [])}
+    check("unknown: with no lsof snapshot every entry's held state is undecidable, not free",
+          sorted(unk) == sorted(UNKNOWN) and all(h and "undecidable" in h for h in unk.values()),
+          str(unk))
+    check("unknown: a bounded du that cannot finish reports the size unknown rather than hanging",
+          reap._du_bytes(os.path.join(root, "review-U9"), timeout=1e-9) == -1, "")
+    saved_bound = reap.UNKNOWN_DU_TIMEOUT_S
+    reap.UNKNOWN_DU_TIMEOUT_S = 1e-9
+    try:
+        rep = run_unknown(root, repo, registry, NOTHING_HELD.__str__)
+    finally:
+        reap.UNKNOWN_DU_TIMEOUT_S = saved_bound
+    sizes = {os.path.basename(p): s for p, s, _, _ in rep["unknown"]}
+    check("unknown: the sweep's own du is the bounded one",
+          sizes and all(sizes[n] == -1 for n in UNKNOWN if n in sizes), str(sizes))
+
+
+# CLEAN-TARGETS: real cargo build dirs, since a `cargo clean` that silently did nothing is the
+# failure to catch. `cargo clean` removes the whole target dir, whatever is in it, so every refusal
+# below is checked by the survival of the dir's own contents.
+def rlibs(path):
+    return [os.path.join(d, f) for d, _, fs in os.walk(path) for f in fs if f.endswith(".rlib")]
+
+
+def clean_world(root, outside):
+    crate = os.path.join(outside, "crate")
+    os.makedirs(os.path.join(crate, "src"))
+    with open(os.path.join(crate, "Cargo.toml"), "w") as fh:
+        fh.write('[package]\nname = "probe"\nversion = "0.0.0"\nedition = "2021"\n')
+    with open(os.path.join(crate, "src", "lib.rs"), "w") as fh:
+        fh.write("pub fn f() {}\n")
+    first = os.path.join(root, "hylla-gate-lane-a")
+    done = subprocess.run(["cargo", "build", "-q", "--offline"], cwd=crate, capture_output=True,
+                          text=True, env={**os.environ, "CARGO_TARGET_DIR": first})
+    if done.returncode:
+        raise RuntimeError(f"could not build a real target dir: {done.stderr}")
+    for n in ("hylla-gate-lane-a-tauri", "hylla-gate-lane-held", "hylla-gate-lane-locked",
+              "hylla-gate-lane-dev-phone-tauri", "review-x", *STANDING):
+        shutil.copytree(first, os.path.join(root, n), symlinks=True)
+    fake = os.path.join(root, "hylla-gate-lane-notcargo")
+    os.makedirs(fake)
+    with open(os.path.join(fake, "keep.txt"), "w") as fh:
+        fh.write("not cargo's\n")
+    forged = os.path.join(root, "hylla-gate-lane-forged")
+    os.makedirs(forged)
+    with open(os.path.join(forged, "CACHEDIR.TAG"), "w") as fh:
+        fh.write("not a cachedir signature\n")
+    with open(os.path.join(forged, "keep.txt"), "w") as fh:
+        fh.write("not cargo's\n")
+    victim = os.path.join(outside, "victim")
+    shutil.copytree(first, victim, symlinks=True)
+    os.symlink(victim, os.path.join(root, "hylla-gate-lane-link"))
+    return crate, victim
+
+
+def lock_file(path):
+    fd = os.open(os.path.join(path, "debug", ".cargo-lock"), os.O_RDONLY)
+    reap.fcntl.flock(fd, reap.fcntl.LOCK_EX)
+    return fd
+
+
+with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
+        tempfile.TemporaryDirectory() as outside:
+    crate, victim = clean_world(root, outside)
+    p = {n: os.path.join(root, n) for n in os.listdir(root)}
+    lsof = listing(os.path.join(p["hylla-gate-lane-held"], "debug"))
+    fd = lock_file(p["hylla-gate-lane-locked"])
+    try:
+        before = {n: len(rlibs(path)) for n, path in p.items()}
+        dry, err = attempt(lambda: reap.clean_targets(root=root, repo=crate, lsof=lsof, dry_run=True))
+        check("clean-targets: --dry-run changes nothing",
+              err is None and {n: len(rlibs(path)) for n, path in p.items()} == before, repr(err))
+        check("clean-targets: --dry-run names what it would clean, with sizes",
+              dry and sorted(os.path.basename(x) for x, _ in dry["cleaned"])
+              == ["hylla-gate-lane-a", "hylla-gate-lane-a-tauri"]
+              and all(s > 0 for _, s in dry["cleaned"]), str(dry))
+
+        rep, err = attempt(lambda: reap.clean_targets(root=root, repo=crate, lsof=lsof))
+        kept = {os.path.basename(x): why for x, why in (rep or {}).get("kept", [])}
+        check("clean-targets: a free lane build dir is cleaned by cargo, and its bytes reported",
+              err is None and not rlibs(p["hylla-gate-lane-a"]) and not rlibs(p["hylla-gate-lane-a-tauri"])
+              and all(s > 0 for _, s in rep["cleaned"]) and len(rep["cleaned"]) == 2, f"{err!r} {rep}")
+        check("clean-targets: a dir a process holds is kept",
+              rlibs(p["hylla-gate-lane-held"]) and "running process" in kept.get("hylla-gate-lane-held", ""),
+              str(kept))
+        check("clean-targets: a dir whose cargo build lock is held is kept",
+              rlibs(p["hylla-gate-lane-locked"]) and "lock" in kept.get("hylla-gate-lane-locked", ""),
+              str(kept))
+        # land.py calls cargo_clean with no lsof snapshot in front of it: its own refusals must hold.
+        direct = reap.cargo_clean(p["hylla-gate-lane-locked"], crate)
+        check("cargo_clean on its own keeps a dir whose build lock is held",
+              direct[0] == "kept" and "lock" in direct[1] and rlibs(p["hylla-gate-lane-locked"]),
+              str(direct))
+        direct = reap.cargo_clean(p["hylla-gate-lane-notcargo"], crate)
+        check("cargo_clean on its own keeps a dir cargo did not make",
+              direct[0] == "kept" and os.path.isfile(os.path.join(p["hylla-gate-lane-notcargo"], "keep.txt")),
+              str(direct))
+        check("clean-targets: the dev app's build dir is never cleaned",
+              rlibs(p["hylla-gate-lane-dev-phone-tauri"])
+              and "Dev app" in kept.get("hylla-gate-lane-dev-phone-tauri", ""), str(kept))
+        check("clean-targets: the standing gate dirs are kept without --standing",
+              all(rlibs(p[s]) and "standing" in kept.get(s, "") for s in STANDING), str(kept))
+        check("clean-targets: a lane-named dir cargo did not make is never handed to cargo clean",
+              os.path.isfile(os.path.join(p["hylla-gate-lane-notcargo"], "keep.txt"))
+              and "CACHEDIR.TAG" in kept.get("hylla-gate-lane-notcargo", ""), str(kept))
+        check("clean-targets: a CACHEDIR.TAG without cargo's signature is refused too",
+              os.path.isfile(os.path.join(p["hylla-gate-lane-forged"], "keep.txt"))
+              and "CACHEDIR.TAG" in kept.get("hylla-gate-lane-forged", ""), str(kept))
+        check("clean-targets: a symlinked lane dir is refused, and its target survives",
+              rlibs(victim) and "symlink" in kept.get("hylla-gate-lane-link", ""), str(kept))
+        check("clean-targets: a non-lane name is not a candidate at all",
+              rlibs(p["review-x"]) and "review-x" not in kept, str(kept))
+
+        rep, err = attempt(lambda: reap.clean_targets(root=root, repo=crate, lsof=lsof, standing=True))
+        kept = {os.path.basename(x): why for x, why in (rep or {}).get("kept", [])}
+        check("clean-targets: --standing cleans the standing gate dirs",
+              err is None and all(not rlibs(p[s]) for s in STANDING), f"{err!r} {rep}")
+        check("clean-targets: --standing still never cleans the dev app's build dir",
+              rlibs(p["hylla-gate-lane-dev-phone-tauri"]), str(kept))
+    finally:
+        os.close(fd)
+
+    rep, err = attempt(lambda: reap.clean_targets(root=root, repo=crate, lsof=lambda: None))
+    check("clean-targets: with no lsof snapshot nothing is cleaned",
+          err is None and rep["cleaned"] == [] and rlibs(p["hylla-gate-lane-locked"])
+          and all("undecidable" in why for x, why in rep["kept"]
+                  if os.path.basename(x) in ("hylla-gate-lane-locked", "hylla-gate-lane-held")),
+          f"{err!r} {rep}")
+
+    buf = io.StringIO()
+    real = reap.clean_targets
+    reap.clean_targets = lambda **kw: {"cleaned": [], "kept": [], "failed": [], "dry_run": True,
+                                       "kw": kw}
+    try:
+        with contextlib.redirect_stdout(buf):
+            code = reap.main(["clean-targets", "--dry-run", "--standing"])
+        with contextlib.redirect_stderr(io.StringIO()):
+            bad = reap.main(["clean-targets", "--bogus"])
+    finally:
+        reap.clean_targets = real
+    check("clean-targets: the CLI passes --dry-run and --standing through and refuses unknown flags",
+          code == 0 and bad == 2, f"{code} {bad} {buf.getvalue()}")
+
+# ROUND 2. Every deleting path, the protected dev-app dir, foreign build dirs, listings, locks.
+# Spelled out, never read from reap.LANE_BUILD_SUFFIXES, so cutting that list turns these red.
+SIX = ("", "-tauri", "-mobile", "-rel", "-doclint", "-docwarn")
+DEV = "hylla-gate-lane-dev-phone-tauri"
+
+
+def lane_repo(outside):
+    """A real git repo that is also a cargo crate: listings and `cargo clean` both run from it."""
+    repo = fresh_repo(outside)
+    os.makedirs(os.path.join(repo, "src"))
+    with open(os.path.join(repo, "Cargo.toml"), "w") as fh:
+        fh.write('[package]\nname = "probe"\nversion = "0.0.0"\nedition = "2021"\n')
+    with open(os.path.join(repo, "src", "lib.rs"), "w") as fh:
+        fh.write("pub fn f() {}\n")
+    return repo
+
+
+def cargo_built(repo, target):
+    done = subprocess.run(["cargo", "build", "-q", "--offline"], cwd=repo, capture_output=True,
+                          text=True, env={**os.environ, "CARGO_TARGET_DIR": target})
+    if done.returncode:
+        raise RuntimeError(f"could not build a real target dir: {done.stderr}")
+
+
+def hold(path, mode=None):
+    """An open fd holding a flock on `path`, creating it first."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_RDONLY | os.O_CREAT, 0o644)
+    reap.fcntl.flock(fd, mode if mode is not None else reap.fcntl.LOCK_EX)
+    return fd
+
+
+def lock_free(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        reap.fcntl.flock(fd, reap.fcntl.LOCK_EX | reap.fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
+        tempfile.TemporaryDirectory() as outside:
+    repo = lane_repo(outside)
+    seed = os.path.join(outside, "seed-target")
+    cargo_built(repo, seed)
+    dev = os.path.join(root, DEV)
+
+    def fresh_dev():
+        shutil.rmtree(dev, ignore_errors=True)
+        shutil.copytree(seed, dev, symlinks=True)
+        age(dev, 48)
+
+    # 1. THE DEV APP'S DIR SURVIVES EVERY DELETING PATH with nothing holding it and no lane owning it.
+    fresh_dev()
+    rep, err = attempt(lambda: reap.reap_lane("dev-phone", root=root, repo=repo, lsof=lambda: NOTHING_HELD))
+    check("protected: reap_lane never deletes the dev app's dir",
+          err is None and rlibs(dev) and any(p == dev for p, _ in rep["refused"]), f"{err!r} {rep}")
+    fresh_dev()
+    rep, err = attempt(lambda: reap.sweep(root=root, repo=repo, uid=UID, now=NOW,
+                                          env={reap.IDLE_VAR: "6"}, lsof=listing("/nowhere"),
+                                          registry=os.path.join(outside, "l.json")))
+    check("protected: sweep never deletes the dev app's dir",
+          err is None and rlibs(dev) and any(p == dev for p, _ in rep["kept"]), f"{err!r} {rep}")
+    fresh_dev()
+    for label, arg in (("as named", dev), ("with a trailing slash", dev + "/"),
+                       ("in another case", os.path.join(root, DEV.upper()))):
+        got = reap.cargo_clean(arg, repo)
+        check(f"protected: the shared cargo_clean never cleans the dev app's dir, {label}",
+              got[0] == "kept" and "Dev app" in got[1] and rlibs(dev), str(got))
+    rep, err = attempt(lambda: reap.clean_targets(root=root, repo=repo, lsof=lambda: NOTHING_HELD,
+                                                  standing=True))
+    check("protected: clean-targets never cleans the dev app's dir",
+          err is None and rlibs(dev), f"{err!r} {rep}")
+    # Each layer on its own, so losing one is red even while another still protects the dir.
+    fresh_dev()
+    layer = reap._new_report()
+    reap._delete(dev, root, layer, os.path.realpath(root), set())
+    check("protected: the rmtree deleter refuses the dev app's dir by itself",
+          rlibs(dev) and any(p == dev and "Dev app" in w for p, w in layer["refused"]), str(layer))
+    dirs, _ = reap.lane_build_dirs("dev-phone", repo)
+    check("protected: lane_build_dirs marks the dev app's dir kept by itself",
+          "Dev app" in (dict(dirs).get(DEV) or ""), str(dirs))
+    guard = getattr(reap, "protected_refusal", None)
+    check("protected: every path reads ONE definition",
+          guard and guard(dev) and guard(os.path.join(root, "hylla-gate-lane-x")) is None, "")
+    shutil.rmtree(dev, ignore_errors=True)
+
+    # 2. A FOREIGN BUILD DIR is never followed, whether the env or a config file names it.
+    lane = os.path.join(root, "hylla-gate-lane-bd")
+    foreign = os.path.join(outside, "foreign-build-dir")
+    shutil.copytree(seed, lane, symlinks=True)
+    shutil.copytree(seed, foreign, symlinks=True)
+    with open(os.path.join(foreign, "precious.txt"), "w") as fh:
+        fh.write("not the lane's\n")
+    envs = []
+    real_run0 = reap.subprocess.run
+
+    def env_watch(args, **kw):
+        if args[:2] == ["cargo", "clean"]:
+            envs.append(kw.get("env") or {})
+        return real_run0(args, **kw)
+
+    reap.subprocess.run = env_watch
+    try:
+        with declared("CARGO_BUILD_BUILD_DIR", foreign):
+            got = reap.cargo_clean(lane, repo)
+    finally:
+        reap.subprocess.run = real_run0
+    check("build-dir: cargo clean runs with no CARGO_BUILD_BUILD_DIR in its env",
+          envs and all("CARGO_BUILD_BUILD_DIR" not in e for e in envs), str(len(envs)))
+    check("build-dir: cargo_clean with CARGO_BUILD_BUILD_DIR exported leaves the foreign dir whole",
+          os.path.isfile(os.path.join(foreign, "precious.txt")) and rlibs(foreign), str(got))
+    check("build-dir: control, the lane itself was cleaned", got[0] == "cleaned" and not rlibs(lane),
+          str(got))
+    shutil.copytree(seed, lane, symlinks=True, dirs_exist_ok=True)
+    os.makedirs(os.path.join(repo, ".cargo"))
+    with open(os.path.join(repo, ".cargo", "config.toml"), "w") as fh:
+        fh.write(f'[build]\nbuild-dir = "{foreign}"\n')
+    got = reap.cargo_clean(lane, repo)
+    check("build-dir: a build.build-dir in the repo's cargo config is not followed either",
+          os.path.isfile(os.path.join(foreign, "precious.txt")) and rlibs(foreign)
+          and got[0] == "cleaned", str(got))
+    shutil.rmtree(os.path.join(repo, ".cargo"))
+    shutil.rmtree(lane, ignore_errors=True)
+
+    # 3. A LISTING THAT FAILS, OR SUCCEEDS WITHOUT NAMING THE REPO, REFUSES ALL SIX.
+    six = [os.path.join(root, f"hylla-gate-lane-ls{s}") for s in SIX]
+    real_run = reap.subprocess.run
+
+    def empty_listing(args, **kw):
+        if args[:1] == ["git"] and "worktree" in args:
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return real_run(args, **kw)
+
+    def other_repo_listing(args, **kw):
+        if args[:1] == ["git"] and "worktree" in args:
+            return subprocess.CompletedProcess(args, 0, "worktree /somewhere/else\nHEAD 0\n", "")
+        return real_run(args, **kw)
+
+    def failed_listing(args, **kw):
+        if args[:1] == ["git"] and "worktree" in args:
+            return subprocess.CompletedProcess(args, 128, "", "fatal: not a git repository")
+        return real_run(args, **kw)
+
+    for label, fake in (("exits 0 with no output", empty_listing),
+                        ("exits 0 naming another repo", other_repo_listing),
+                        ("fails", failed_listing)):
+        mk(*six)
+        reap.subprocess.run = fake
+        try:
+            rep, err = attempt(lambda: reap.reap_lane("ls", root=root, repo=repo,
+                                                      lsof=lambda: NOTHING_HELD))
+        finally:
+            reap.subprocess.run = real_run
+        check(f"listing: a worktree listing that {label} refuses all six build dirs",
+              err is None and all(os.path.isdir(p) for p in six) and not rep["deleted"]
+              and sorted(p for p, _ in rep["refused"]) == sorted(six), f"{err!r} {rep}")
+    rep = reap.reap_lane("ls", root=root, repo=repo, lsof=lambda: NOTHING_HELD)
+    check("listing: control, a real listing lets reap_lane delete all six by their literal names",
+          not any(os.path.lexists(p) for p in six) and sorted(rep["deleted"]) == sorted(six), str(rep))
+
+    # 4. A HELD BUILD LOCK KEEPS THE DIR ON THE rmtree PATHS, at any depth, under any lock name.
+    for rel in ("debug/.cargo-lock", "debug/.cargo-build-lock", "debug/.cargo-artifact-lock",
+                "llvm-cov-target/aarch64-apple-darwin/debug/.cargo-lock"):
+        path = os.path.join(root, "hylla-gate-lane-lk")
+        mk(path)
+        age(path, 48)
+        fd = hold(os.path.join(path, rel))
+        try:
+            rep_l = reap.reap_lane("lk", root=root, repo=repo, lsof=lambda: NOTHING_HELD)
+            kept_l = os.path.isdir(path)
+            rep_s = reap.sweep(root=root, repo=repo, uid=UID, now=NOW, env={reap.IDLE_VAR: "6"},
+                               lsof=listing("/nowhere"), registry=os.path.join(outside, "l.json"))
+            kept_s = os.path.isdir(path)
+        finally:
+            os.close(fd)
+        check(f"lock: reap_lane keeps a dir whose {rel} is held", kept_l, str(rep_l))
+        check(f"lock: sweep keeps a dir whose {rel} is held", kept_s, str(rep_s["deleted"]))
+        rep = reap.reap_lane("lk", root=root, repo=repo, lsof=lambda: NOTHING_HELD)
+        check(f"lock: control, released {rel} lets reap_lane delete it", not os.path.lexists(path),
+              str(rep))
+    # A real build holds `.cargo-lock` SHARED only.
+    path = os.path.join(root, "hylla-gate-lane-sh")
+    shutil.copytree(seed, path, symlinks=True)
+    fd = hold(os.path.join(path, "llvm-cov-target", "x86_64-unknown-linux-gnu", "debug", ".cargo-lock"),
+              reap.fcntl.LOCK_SH)
+    try:
+        got = reap.cargo_clean(path, repo)
+    finally:
+        os.close(fd)
+    check("lock: cargo_clean keeps a dir with a shared-held lock four levels down",
+          got[0] == "kept" and rlibs(path), str(got))
+
+    # 5. THE LOCKS ARE HELD FOR THE WHOLE `cargo clean`, not tested and let go.
+    shutil.copytree(seed, path, symlinks=True, dirs_exist_ok=True)
+    locks = [os.path.join(path, "debug", n) for n in (".cargo-lock", ".cargo-build-lock",
+                                                      ".cargo-artifact-lock")]
+    seen = {}
+
+    def watching_run(args, **kw):
+        if args[:2] == ["cargo", "clean"]:
+            seen["free during clean"] = [lock_free(p) for p in locks if os.path.exists(p)]
+        return real_run(args, **kw)
+
+    reap.subprocess.run = watching_run
+    try:
+        got = reap.cargo_clean(path, repo)
+    finally:
+        reap.subprocess.run = real_run
+    check("lock: every existing cargo lock is held while `cargo clean` runs",
+          got[0] == "cleaned" and seen.get("free during clean") and not any(seen["free during clean"]),
+          f"{got} {seen}")
+    shutil.rmtree(path, ignore_errors=True)
+
+    # 6. A TRAILING SLASH DOES NOT GET A SYMLINK PAST cargo_clean.
+    victim = os.path.join(outside, "victim")
+    shutil.copytree(seed, victim, symlinks=True)
+    link = os.path.join(root, "hylla-gate-lane-ln")
+    os.symlink(victim, link)
+    for arg in (link, link + "/", link + "//", link + "/."):
+        # The test box's confinement would raise on the victim; production has none, so the
+        # symlink refusal must fire before it does.
+        got, err = attempt(lambda a=arg: reap.cargo_clean(a, repo))
+        check(f"symlink: cargo_clean({os.path.basename(link)}{arg[len(link):]}) is refused",
+              err is None and got[0] == "kept" and rlibs(victim), f"{err!r} {got}")
+    os.unlink(link)
+
+    # 7. ONLY CARGO'S OWN TAG counts: the generic signature with another tool's line 2 is refused.
+    other = os.path.join(root, "hylla-gate-lane-othertag")
+    os.makedirs(other)
+    with open(os.path.join(other, "CACHEDIR.TAG"), "w") as fh:
+        fh.write("Signature: 8a477f597d28d172789f06886806bc55\n# created by some-other-tool\n")
+    with open(os.path.join(other, "precious.txt"), "w") as fh:
+        fh.write("keep\n")
+    got = reap.cargo_clean(other, repo)
+    check("tag: a CACHEDIR.TAG another tool wrote is refused", got[0] == "kept"
+          and os.path.isfile(os.path.join(other, "precious.txt")), str(got))
+
 for name, ok, detail in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n        {detail}"))
 print("RESULT:", "PASS" if all(ok for _, ok, _ in checks) else "FAIL")

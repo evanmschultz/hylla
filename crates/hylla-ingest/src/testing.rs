@@ -113,6 +113,34 @@ pub fn content_embedding_runtime() -> ContentEmbeddingRuntime {
     .expect("test runtime values are self-consistent")
 }
 
+/// [`content_embedding_runtime`] under fallback `split`, carrying a declared
+/// size — the only route a split size reaches ingest by.
+///
+/// # Panics
+/// On a size this fixture's own cap cannot take, or a defect in its declared
+/// values.
+#[must_use]
+pub fn split_content_embedding_runtime(chars: usize) -> ContentEmbeddingRuntime {
+    ContentEmbeddingRuntime::new(
+        BoundedEmbedder::from_double_for_tests(
+            Arc::new(FixedEmbedder),
+            std::time::Duration::from_secs(5),
+        ),
+        GuardConfig {
+            max_input_tokens: 8_192,
+            margin: 0,
+            batch: one_request_limits(),
+        },
+        TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
+        MODEL,
+        dimension(),
+        FallbackPolicy::Split,
+    )
+    .expect("test runtime values are self-consistent")
+    .with_split_size(std::num::NonZeroUsize::new(chars).expect("positive"))
+    .expect("the declared size fits this fixture's cap")
+}
+
 #[cfg(test)]
 mod tests {
     use camino::Utf8PathBuf;

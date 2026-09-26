@@ -1,8 +1,13 @@
 import type { CommandPaletteActionContext } from "@/modules/command-palette/commands";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// Transforms the graph `load` re-imports while collecting, where no test
+// timeout runs; cold, under load, it costs tens of seconds inside a spec.
+import "@/modules/command-palette/commands";
+import "@/modules/settings/openSettingsWindow";
 
-const invoke = vi.fn(async () => undefined);
-const toast = vi.fn();
+// Hoisted: the mocks' factories run when the warm-up imports load.
+const invoke = vi.hoisted(() => vi.fn(async () => undefined));
+const toast = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("sonner", () => ({ toast }));
 
@@ -51,10 +56,7 @@ async function load(mode: string) {
   return { commands, settings };
 }
 
-// resetModules re-imports the tabs/terminal graph cold; under full-suite load that exceeds 5s.
-describe("phone build: no ai.toggle, no open_settings_window", {
-  timeout: 60_000,
-}, () => {
+describe("phone build: no ai.toggle, no open_settings_window", () => {
   beforeEach(() => {
     invoke.mockClear();
     toast.mockClear();

@@ -1,9 +1,9 @@
 //! Headless harness runner (INV-200): profile, rundir, spawn, adapters,
-//! parse, gate, defaults.
+//! parse, gate. The shipped default profiles are hylla-settings' `seed/harness_profiles.json`.
 //!
 //! ## Settings boundary (unit H8)
 //!
-//! This crate owns the [`profile::HarnessProfile`] type + its validation/defaults;
+//! This crate owns the [`profile::HarnessProfile`] type + its validation;
 //! `hylla-settings` (a sibling crate) owns the `settings.db` relational table that
 //! persists harness tuples. **No crate dependency crosses either direction** — `hylla-harness`
 //! does not depend on `hylla-settings` or `hylla-config`, and `hylla-settings` does not depend on
@@ -17,7 +17,6 @@
 //! injects an already-resolved `env` map rather than asking this crate to resolve one.
 
 pub mod adapters;
-pub mod defaults;
 pub mod deny;
 pub mod gate;
 pub mod outcome;
@@ -31,10 +30,9 @@ pub mod spawn;
 pub mod workflow;
 
 pub use adapters::{
-    AdapterError, ClaudeAdapter, CodexAdapter, HarnessAdapter, HarnessKind, OmpAdapter,
+    AdapterError, ArgOrigin, ClaudeAdapter, CodexAdapter, HarnessAdapter, HarnessKind, OmpAdapter,
     PreparedSpawn, SeedFile, adapter_for,
 };
-pub use defaults::{default_claude, default_codex, default_ingestion, default_omp};
 pub use deny::{BuiltinDenySet, DenySetDocument};
 pub use gate::{
     AuthorityAdmission, CapabilityGap, CardScope, CompiledOverlay, GateError, MintRecord,

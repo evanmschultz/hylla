@@ -46,15 +46,62 @@ use hylla_harness::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// EMPTY on purpose. These are ISOLATION probes — what a spawned harness can see of parent config
-/// — and every one drives a live binary. Denying the builtin tools would block the very calls the
-/// probes make; what a DECLARED deny set stamps is locked in
-/// `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs` instead.
+mod support {
+    pub mod shipped;
+}
+use support::shipped::{seeded_model, shipped};
+
+/// The model a live codex case runs. No shipped route names a codex model, and a codex profile
+/// always places one, so the operator declares it.
+fn codex_model() -> String {
+    require_env("HYLLA_TEST_CODEX_MODEL")
+}
+
+/// NO DENY LIST, on purpose. These are ISOLATION probes — what a spawned harness can see of parent
+/// config — and every one drives a live binary. Denying the builtin tools would block the very
+/// calls the probes make; what a DECLARED deny set stamps is locked in
+/// `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs` instead. (codex additionally
+/// refuses a non-empty set outright: it has no per-tool deny surface.)
 ///
-/// codex additionally refuses a non-empty set outright (it has no per-tool deny surface), so an
-/// empty declaration is the only one all three adapters here accept.
-fn deny_set() -> BuiltinDenySet {
-    BuiltinDenySet::default()
+/// The VOUCH SET is not optional, though — an empty one refuses the program itself. Each mirrors
+/// `packaging/lagom/deny/<harness>-default.toml`, which is what a real route loads; this crate
+/// cannot reach the runtime's asset loader.
+fn vouching(argv: &[&str]) -> BuiltinDenySet {
+    hylla_harness::DenySetDocument {
+        deny: Vec::new(),
+        allow: Vec::new(),
+        args: Vec::new(),
+        settings: serde_json::Map::new(),
+        argv_allow: argv.iter().map(|s| (*s).to_string()).collect(),
+        config_allow: Vec::new(),
+    }
+    .into()
+}
+
+fn codex_deny_set() -> BuiltinDenySet {
+    vouching(&[
+        "codex",
+        "exec",
+        "--json",
+        "--skip-git-repo-check",
+        "--model",
+    ])
+}
+
+/// The shipped claude vouch set plus the `--bare` these probes add to reach a clean spawn.
+fn claude_deny_set() -> BuiltinDenySet {
+    vouching(&[
+        "claude",
+        "--bare",
+        "-p",
+        "--output-format",
+        "--verbose",
+        "--model",
+    ])
+}
+
+fn omp_deny_set() -> BuiltinDenySet {
+    vouching(&["omp", "-p", "--model"])
 }
 
 /// A distinctive token that appears in a parent config ONLY — if it ever surfaces
@@ -163,6 +210,17 @@ async fn seeded_run(run_id: &str) -> (tempfile::TempDir, SeededRunDir) {
     (tmp, run)
 }
 
+/// The agent protocol the production seed leg puts in every claude run tree before the adapter
+/// runs; the adapter refuses a tree without one.
+async fn seed_claude_protocol(run: &SeededRunDir) {
+    run.seed_extra(&[hylla_harness::ExtraSeedFile {
+        dest: hylla_agent_skill::SkillHarness::Claude.rundir_dest().into(),
+        bytes: b"# protocol\n".to_vec(),
+    }])
+    .await
+    .expect("seed the agent protocol");
+}
+
 /// Read a completed run's `transcript.ndjson` verbatim (bytes → lossy UTF-8).
 fn read_transcript(run: &SeededRunDir) -> String {
     let bytes = fs::read(run.transcript().as_std_path()).expect("read transcript");
@@ -198,19 +256,18 @@ async fn claude_bare_run_loads_only_seeded_servers_and_smoke_succeeds() {
     // sentinel that reaches the loaded set would be inheritance from the polluted
     // fake $HOME — which `--bare` + `--strict-mcp-config` must defeat.
     //
-    // `--bare` is set HERE, not inherited: it is OUT of `default_claude()`
-    // because it forces API-key auth (`defaults.rs:52-79`). This test is an
+    // `--bare` is set HERE, not inherited: it is OUT of the shipped `claude`
+    // profile because it forces API-key auth. This test is an
     // API-key test by construction — it is `#[ignore]`d behind
     // HYLLA_TEST_HARNESS=1 + a required ANTHROPIC_API_KEY — so it opts into the
     // `--bare` path users may still opt into, and declares ApiKey auth_mode to
-    // match (Subscription + `--bare` = the contradiction defaults.rs guards).
+    // match (Subscription + `--bare` authenticates by neither path).
     let mut env = base_env(&home);
     env.insert("ANTHROPIC_API_KEY".to_string(), key);
-    let mut headless_cmd = hylla_harness::default_claude().headless_cmd;
-    headless_cmd.insert(0, "--bare".to_string());
+    let shipped_claude = shipped("claude", &seeded_model("enrichment"));
     let profile = HarnessProfile {
         env,
-        headless_cmd,
+        headless_cmd: vec!["--bare".to_string()],
         api: hylla_harness::profile::ApiConfig {
             auth_mode: hylla_harness::profile::AuthMode::ApiKey,
             key_env_var: "ANTHROPIC_API_KEY".to_string(),
@@ -220,9 +277,11 @@ async fn claude_bare_run_loads_only_seeded_servers_and_smoke_succeeds() {
             config_dir: run.claude(),
             mcp_seed: serde_json::json!({ "mcpServers": {} }),
         },
-        ..hylla_harness::default_claude()
+        ..shipped_claude
     };
     profile.validate().expect("profile validates");
+
+    seed_claude_protocol(&run).await;
 
     // ApiKey auth_mode ⇒ the ANTHROPIC_API_KEY value rides `profile.env` and
     // there is no auth.json copy leg, so the W9-B contract call carries no spawn
@@ -232,7 +291,7 @@ async fn claude_bare_run_loads_only_seeded_servers_and_smoke_succeeds() {
             &profile,
             &run,
             SMOKE_PROMPT,
-            &deny_set(),
+            &claude_deny_set(),
             &SpawnCredentials::None,
         )
         .expect("prepare claude");
@@ -310,7 +369,7 @@ fn host_codex_subscription_source() -> Option<(tempfile::TempDir, Utf8PathBuf)> 
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "spawns real `codex`; set HYLLA_TEST_HARNESS=1 (+ ~/.codex/auth.json) to run"]
+#[ignore = "spawns real `codex`; set HYLLA_TEST_HARNESS=1, HYLLA_TEST_CODEX_MODEL (+ ~/.codex/auth.json) to run"]
 async fn codex_isolated_home_sees_only_generated_config_and_smoke_runs() {
     require_harness_opt_in();
 
@@ -336,7 +395,7 @@ async fn codex_isolated_home_sees_only_generated_config_and_smoke_runs() {
             config_dir: run.codex_home(),
             mcp_seed: serde_json::json!({ "mcpServers": {} }),
         },
-        ..hylla_harness::default_codex()
+        ..shipped("codex", &codex_model())
     };
     profile.validate().expect("profile validates");
 
@@ -351,7 +410,13 @@ async fn codex_isolated_home_sees_only_generated_config_and_smoke_runs() {
     }
 
     let prep = CodexAdapter
-        .prepare_with_credentials(&profile, &run, SMOKE_PROMPT, &deny_set(), &credentials)
+        .prepare_with_credentials(
+            &profile,
+            &run,
+            SMOKE_PROMPT,
+            &codex_deny_set(),
+            &credentials,
+        )
         .expect("prepare codex");
     write_seed_files(&prep);
 
@@ -432,7 +497,7 @@ async fn codex_isolated_home_sees_only_generated_config_and_smoke_runs() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "spawns real `codex`+`lagom`; set HYLLA_TEST_HARNESS=1 (+ ~/.codex/auth.json) to run"]
+#[ignore = "spawns real `codex`+`lagom`; set HYLLA_TEST_HARNESS=1, HYLLA_TEST_CODEX_MODEL (+ ~/.codex/auth.json) to run"]
 async fn codex_lagom_gated_wires_mcp_exec_config_and_reaps_auth() {
     require_harness_opt_in();
 
@@ -476,12 +541,18 @@ async fn codex_lagom_gated_wires_mcp_exec_config_and_reaps_auth() {
             config_dir: run.codex_home(),
             mcp_seed: gate.mcp_seed.clone(),
         },
-        ..hylla_harness::default_codex()
+        ..shipped("codex", &codex_model())
     };
     profile.validate().expect("profile validates");
 
     let prep = CodexAdapter
-        .prepare_with_credentials(&profile, &run, SMOKE_PROMPT, &deny_set(), &credentials)
+        .prepare_with_credentials(
+            &profile,
+            &run,
+            SMOKE_PROMPT,
+            &codex_deny_set(),
+            &credentials,
+        )
         .expect("prepare codex gated");
     write_seed_files(&prep);
 
@@ -578,7 +649,7 @@ async fn omp_first_run_inherits_zero_parent_mcp_and_smoke_runs() {
             config_dir: run.omp_profile(),
             mcp_seed: serde_json::json!({ "mcpServers": {} }),
         },
-        ..hylla_harness::default_omp()
+        ..shipped("omp", "z-ai/glm-5.2")
     };
     profile.validate().expect("profile validates");
 
@@ -589,7 +660,7 @@ async fn omp_first_run_inherits_zero_parent_mcp_and_smoke_runs() {
             &profile,
             &run,
             "List the names of every MCP server available to you, one per line. If none, reply NONE.",
-            &deny_set(),
+            &omp_deny_set(),
             &SpawnCredentials::ApiKey,
         )
         .expect("prepare omp");
@@ -700,16 +771,18 @@ async fn lagom_gated_spawn_loads_only_the_minted_server() {
             config_dir: run.claude(),
             mcp_seed: gate.mcp_seed.clone(),
         },
-        ..hylla_harness::default_claude()
+        ..shipped("claude", &seeded_model("enrichment"))
     };
     profile.validate().expect("profile validates");
+
+    seed_claude_protocol(&run).await;
 
     let prep = ClaudeAdapter
         .prepare_with_credentials(
             &profile,
             &run,
             SMOKE_PROMPT,
-            &deny_set(),
+            &claude_deny_set(),
             &SpawnCredentials::None,
         )
         .expect("prepare claude gated");

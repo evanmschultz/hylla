@@ -1,6 +1,6 @@
 //! The `harness_profiles` repo: the harness tuple (INV-204), fully
-//! user-customizable, FE-editable. Ships idempotent provisional defaults
-//! for `claude` / `codex` / `omp`.
+//! user-customizable, FE-editable. Ships defaults for `claude` / `codex` /
+//! `omp`, declared in `seed/harness_profiles.json`.
 //!
 //! SECURITY (HYLLA.md §12): a profile carries an API-key env-var *NAME*
 //! ([`HarnessProfile::api_key_env_var`]), never a value, and there is no
@@ -26,7 +26,9 @@ use libsql::{Row, Value};
 use serde_json::Value as Json;
 use time::OffsetDateTime;
 
+use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::execute_with_lock_retry;
+use crate::seed::{Conffile, ShippedSeedReport, canonical_hash, conffile_verdict};
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
 
@@ -136,8 +138,14 @@ pub struct HarnessProfile {
     /// Full declared argument vector, `argv[0]` = program (JSON array on
     /// disk). NEVER shell-split — the list IS the declaration.
     pub argv: Vec<String>,
-    /// Environment overrides (JSON object on disk).
+    /// Environment VALUES: always empty on a stored row, and refused on write
+    /// ([`reject_env_values`]). A value lives in the environment, never here.
     pub env: BTreeMap<String, String>,
+    /// NAMES of the variables the spawn passes from the spawning environment to
+    /// the harness, read at spawn time. The spawn clears everything else, so a
+    /// harness found through `PATH` or logged in under `HOME` declares both. A
+    /// name the spawning environment does not hold refuses the spawn, naming it.
+    pub env_names: Vec<String>,
     /// Working directory; `None` = per-run tmp dir (INV-200 isolation).
     pub cwd: Option<Utf8PathBuf>,
     /// Config dir seeded with a clean MCP profile (defeats parent inherit).
@@ -192,28 +200,11 @@ impl SettingsDb {
         }
         reject_env_values(profile)?;
         reject_non_name_key_var(profile)?;
-        let argv_json = serde_json::to_string(&profile.argv)?;
-        let mcp_seed = profile
-            .mcp_seed
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?;
+        reject_non_name_env_names(profile)?;
         let now = util::now_rfc3339()?;
         // Bound once and cloned per attempt: the retry re-executes the same
         // statement, so the values must outlive a single call.
-        let params: Vec<Value> = vec![
-            Value::Text(profile.name.clone()),
-            Value::Text(argv_json),
-            opt_text(profile.cwd.as_ref().map(|p| p.as_str().to_string())),
-            Value::Text(profile.config_dir.as_str().to_string()),
-            opt_text(mcp_seed),
-            Value::Text(profile.output_mode.as_str().to_string()),
-            Value::Integer(profile.timeout_ms as i64),
-            Value::Text(profile.api_auth_mode.as_str().to_string()),
-            opt_text(profile.api_key_env_var.clone()),
-            opt_text(profile.api_base_url.clone()),
-            Value::Text(now),
-        ];
+        let params = profile_params(profile, &now)?;
 
         execute_with_lock_retry(
             || self.conn().execute(PROFILE_UPSERT_SQL, params.clone()),
@@ -364,48 +355,186 @@ impl SettingsDb {
         .await
     }
 
-    /// Idempotently seeds the provisional default profiles for `claude`,
-    /// `codex`, and `omp` (INV-204). Uses `INSERT … ON CONFLICT(name) DO
-    /// NOTHING`, so an existing row — default OR user-modified — is left
-    /// untouched: re-seeding never creates duplicates and never clobbers user
-    /// edits. Returns the count actually inserted.
+    /// Seeds the shipped profiles in [`SEED_HARNESS_PROFILES`] under the dpkg conffile rule, in
+    /// ONE transaction (INV-204).
+    ///
+    /// A name never seeded is inserted. A row still holding what a seed wrote — or what an older
+    /// release shipped, listed as `previously_shipped` — was never edited, so a changed shipped
+    /// declaration replaces it; without that, an install that predates a fix keeps the broken
+    /// default forever. A row the user edited is KEPT and named in
+    /// [`ShippedSeedReport::edited_kept`]. A seeded name the user deleted stays deleted.
     ///
     /// # Errors
-    /// Non-empty `env` or a non-name `api_key_env_var` on any default (same
-    /// guards as [`SettingsDb::harness_upsert`]), JSON/timestamp/driver
-    /// failures.
-    pub async fn seed_default_harness_profiles(&self) -> Result<usize, SettingsError> {
+    /// A malformed shipped seed, non-empty `env` or a non-name `api_key_env_var` on any default
+    /// (same guards as [`SettingsDb::harness_upsert`]), JSON/timestamp/driver failures.
+    pub async fn seed_default_harness_profiles(&self) -> Result<ShippedSeedReport, SettingsError> {
+        let shipped = shipped_profiles()?;
         let now = util::now_rfc3339()?;
-        let mut inserted = 0usize;
-        for profile in default_profiles() {
-            reject_env_values(&profile)?;
-            reject_non_name_key_var(&profile)?;
-            let argv_json = serde_json::to_string(&profile.argv)?;
-            let params: Vec<Value> = vec![
-                Value::Text(profile.name.clone()),
-                Value::Text(argv_json),
-                opt_text(profile.cwd.as_ref().map(|p| p.as_str().to_string())),
-                Value::Text(profile.config_dir.as_str().to_string()),
-                Value::Null, // no default MCP seed
-                Value::Text(profile.output_mode.as_str().to_string()),
-                Value::Integer(profile.timeout_ms as i64),
-                Value::Text(profile.api_auth_mode.as_str().to_string()),
-                opt_text(profile.api_key_env_var.clone()),
-                opt_text(profile.api_base_url.clone()),
-                Value::Text(now.clone()),
-            ];
-            let affected = execute_with_lock_retry(
-                || self.conn().execute(PROFILE_SEED_SQL, params.clone()),
-                |_| std::future::ready(()),
+        let tx = begin_migration_tx(self.conn()).await?;
+        let mut report = ShippedSeedReport::default();
+        for seed in shipped {
+            let profile = &seed.profile;
+            reject_env_values(profile)?;
+            reject_non_name_key_var(profile)?;
+            reject_non_name_env_names(profile)?;
+            let shipped_hash = canonical_hash(&declared_json(profile))?;
+            let current = current_profile_hash(&tx, &profile.name).await?;
+            let verdict = conffile_verdict(
+                &tx,
+                PROFILE_SEED_SET,
+                &profile.name,
+                &shipped_hash,
+                &seed.previously_shipped,
+                current.as_deref(),
+                &now,
             )
             .await?;
-            inserted += usize::try_from(affected).unwrap_or(0);
+            if matches!(verdict, Conffile::Insert | Conffile::Replace) {
+                tx.execute(PROFILE_UPSERT_SQL, profile_params(profile, &now)?)
+                    .await
+                    .seal()?;
+            }
+            report.note(profile.name.clone(), verdict);
         }
-        Ok(inserted)
+        commit_migration_tx(tx).await?;
+        Ok(report)
     }
 }
 
-/// The `SELECT` column list — 11 names, positions `0..=10`, EXACTLY the order
+/// The shipped default profiles: ordinary rows the user edits or removes like any other.
+/// Hylla ships them so a fresh install can spawn a harness; which harness, flags and model
+/// placement are this file's declaration, never a compiled value.
+pub const SEED_HARNESS_PROFILES: &str = include_str!("../seed/harness_profiles.json");
+
+const PROFILE_SEED_SET: &str = "harness_profiles";
+
+/// One shipped profile as [`SEED_HARNESS_PROFILES`] writes it. `deny_unknown_fields`, so a
+/// misspelled key refuses the seed rather than shipping a profile missing a declaration.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedProfile {
+    name: String,
+    declaration: SeedDeclaration,
+    /// What earlier releases wrote under this name, so a row still holding one is known
+    /// unedited even though no hash was recorded when it was written.
+    previously_shipped: Vec<SeedDeclaration>,
+}
+
+/// The declared columns of one profile, exactly as the conffile hash covers them.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedDeclaration {
+    argv: Vec<String>,
+    /// Absent from what earlier releases shipped, which passed nothing.
+    #[serde(default)]
+    env_names: Vec<String>,
+    cwd: Option<String>,
+    config_dir: String,
+    mcp_seed: Option<Json>,
+    output_mode: String,
+    timeout_ms: u64,
+    api_auth_mode: String,
+    api_key_env_var: Option<String>,
+    api_base_url: Option<String>,
+}
+
+impl SeedDeclaration {
+    fn into_profile(self, name: &str) -> Result<HarnessProfile, SettingsError> {
+        let bad = |field: &str, raw: &str| {
+            SettingsError::CorruptRow(format!(
+                "shipped harness profile {name:?}: unknown {field} {raw:?}"
+            ))
+        };
+        Ok(HarnessProfile {
+            name: name.to_owned(),
+            argv: self.argv,
+            env: BTreeMap::new(),
+            env_names: self.env_names,
+            cwd: self.cwd.map(Utf8PathBuf::from),
+            config_dir: Utf8PathBuf::from(self.config_dir),
+            mcp_seed: self.mcp_seed,
+            output_mode: OutputMode::declared(&self.output_mode)
+                .ok_or_else(|| bad("output_mode", &self.output_mode))?,
+            timeout_ms: self.timeout_ms,
+            api_auth_mode: ApiAuthMode::declared(&self.api_auth_mode)
+                .ok_or_else(|| bad("api_auth_mode", &self.api_auth_mode))?,
+            api_key_env_var: self.api_key_env_var,
+            api_base_url: self.api_base_url,
+            updated_at: OffsetDateTime::UNIX_EPOCH,
+        })
+    }
+}
+
+/// A shipped profile, parsed, plus the hashes of what earlier releases shipped under its name.
+struct ShippedProfile {
+    profile: HarnessProfile,
+    previously_shipped: Vec<String>,
+}
+
+/// Parses [`SEED_HARNESS_PROFILES`].
+fn shipped_profiles() -> Result<Vec<ShippedProfile>, SettingsError> {
+    let seeds: Vec<SeedProfile> = serde_json::from_str(SEED_HARNESS_PROFILES)?;
+    seeds
+        .into_iter()
+        .map(|s| {
+            let previously_shipped = s
+                .previously_shipped
+                .into_iter()
+                .map(|d| canonical_hash(&declared_json(&d.into_profile(&s.name)?)))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ShippedProfile {
+                profile: s.declaration.into_profile(&s.name)?,
+                previously_shipped,
+            })
+        })
+        .collect()
+}
+
+/// The shipped profiles as rows, for a reader that needs the declaration without a database.
+///
+/// # Errors
+/// A malformed shipped seed.
+pub fn shipped_harness_profiles() -> Result<Vec<HarnessProfile>, SettingsError> {
+    Ok(shipped_profiles()?.into_iter().map(|s| s.profile).collect())
+}
+
+/// The declared columns the conffile hash covers: everything but the key and the timestamp.
+/// `env` is absent because no value can be stored in it.
+fn declared_json(p: &HarnessProfile) -> Json {
+    serde_json::json!({
+        "argv": p.argv,
+        "env_names": p.env_names,
+        "cwd": p.cwd.as_ref().map(|c| c.as_str()),
+        "config_dir": p.config_dir.as_str(),
+        "mcp_seed": p.mcp_seed,
+        "output_mode": p.output_mode.as_str(),
+        "timeout_ms": p.timeout_ms,
+        "api_auth_mode": p.api_auth_mode.as_str(),
+        "api_key_env_var": p.api_key_env_var,
+        "api_base_url": p.api_base_url,
+    })
+}
+
+/// The conffile hash of the stored row named `name`, if one exists.
+async fn current_profile_hash(
+    tx: &libsql::Transaction,
+    name: &str,
+) -> Result<Option<String>, SettingsError> {
+    let mut rows = tx
+        .query(
+            &format!("SELECT {PROFILE_COLUMNS} FROM harness_profiles WHERE name = ?1"),
+            [Value::Text(name.to_string())],
+        )
+        .await
+        .seal()?;
+    let Some(row) = rows.next().await.seal()? else {
+        return Ok(None);
+    };
+    let stored = row_to_profile(&row)?;
+    Ok(Some(canonical_hash(&declared_json(&stored))?))
+}
+
+/// The `SELECT` column list — 12 names, positions `0..=11`, EXACTLY the order
 /// [`row_to_profile`] indexes. Index contract: a name moved/added/removed here
 /// silently misassigns every later field, so `profile_columns_index_contract`
 /// locks the order against a real row's `column_name`.
@@ -415,20 +544,22 @@ impl SettingsDb {
 /// so there is nothing to select and [`row_to_profile`] synthesizes the map
 /// EMPTY.
 const PROFILE_COLUMNS: &str = "name, argv, cwd, config_dir, mcp_seed, \
-     output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at";
+     output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at, env_names";
 
 /// One atomic statement, so the lock retry replays it whole without partial work.
 const PROFILE_UPSERT_SQL: &str = "INSERT INTO harness_profiles (
         name, argv, cwd, config_dir, mcp_seed,
-        output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at
-     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+        output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at,
+        env_names
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
      ON CONFLICT(name) DO UPDATE SET
         argv = excluded.argv, cwd = excluded.cwd,
         config_dir = excluded.config_dir, mcp_seed = excluded.mcp_seed,
         output_mode = excluded.output_mode, timeout_ms = excluded.timeout_ms,
         api_auth_mode = excluded.api_auth_mode,
         api_key_env_var = excluded.api_key_env_var,
-        api_base_url = excluded.api_base_url, updated_at = excluded.updated_at";
+        api_base_url = excluded.api_base_url, updated_at = excluded.updated_at,
+        env_names = excluded.env_names";
 
 /// The `NOT EXISTS` arm makes the reference check and the delete ONE atomic
 /// statement, so no write lands between the two halves. Zero rows affected
@@ -531,14 +662,6 @@ where
     })
 }
 
-/// Seeding's collision decision is `DO NOTHING`, so a replayed attempt observes
-/// the durable row rather than clobbering it.
-const PROFILE_SEED_SQL: &str = "INSERT INTO harness_profiles (
-        name, argv, cwd, config_dir, mcp_seed,
-        output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at
-     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-     ON CONFLICT(name) DO NOTHING";
-
 /// Preflight: refuses a profile carrying env VALUES (HYLLA.md §12 — names
 /// persist, values stay in the environment). No plaintext `env` column exists,
 /// so without this fail-loud refusal a caller's values would vanish SILENTLY —
@@ -569,6 +692,7 @@ fn reject_env_values(profile: &HarnessProfile) -> Result<(), SettingsError> {
         name,
         argv: _,
         env,
+        env_names: _,
         cwd: _,
         config_dir: _,
         mcp_seed,
@@ -661,6 +785,67 @@ fn reject_non_name_key_var(profile: &HarnessProfile) -> Result<(), SettingsError
     Ok(())
 }
 
+/// Preflight: refuses an `env_names` element that is not a canonical variable
+/// NAME, through the same [`EnvVarName::parse`] the spawn resolves it with, so a
+/// stored name is one the spawn can read. The rejected element is never
+/// rendered: a pasted value would come straight back out.
+fn reject_non_name_env_names(profile: &HarnessProfile) -> Result<(), SettingsError> {
+    for (position, declared) in profile.env_names.iter().enumerate() {
+        if let Err(source) = EnvVarName::parse(ENV_NAMES_COLUMN, declared.clone()) {
+            return Err(SettingsError::InvalidProfileEnvName {
+                position,
+                source: Box::new(source),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Declaration-site label handed to the validator for a refused `env_names`.
+const ENV_NAMES_COLUMN: &str = "env_names";
+
+/// Decodes a stored `env_names` array untyped, as `argv` is, so no stored
+/// element renders into the error.
+fn decode_names(name: &str, raw: &str) -> Result<Vec<String>, SettingsError> {
+    let Ok(Json::Array(items)) = serde_json::from_str::<Json>(raw) else {
+        return Err(SettingsError::CorruptRow(format!(
+            "harness_profiles.env_names is not a JSON array for profile {name:?}"
+        )));
+    };
+    items
+        .into_iter()
+        .map(|item| match item {
+            Json::String(s) => Ok(s),
+            _ => Err(SettingsError::CorruptRow(format!(
+                "harness_profiles.env_names holds a non-string element for profile {name:?}"
+            ))),
+        })
+        .collect()
+}
+
+/// [`PROFILE_UPSERT_SQL`]'s bound parameters for `profile`, stamped `now`.
+fn profile_params(profile: &HarnessProfile, now: &str) -> Result<Vec<Value>, SettingsError> {
+    let mcp_seed = profile
+        .mcp_seed
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    Ok(vec![
+        Value::Text(profile.name.clone()),
+        Value::Text(serde_json::to_string(&profile.argv)?),
+        opt_text(profile.cwd.as_ref().map(|p| p.as_str().to_string())),
+        Value::Text(profile.config_dir.as_str().to_string()),
+        opt_text(mcp_seed),
+        Value::Text(profile.output_mode.as_str().to_string()),
+        Value::Integer(profile.timeout_ms as i64),
+        Value::Text(profile.api_auth_mode.as_str().to_string()),
+        opt_text(profile.api_key_env_var.clone()),
+        opt_text(profile.api_base_url.clone()),
+        Value::Text(now.to_owned()),
+        Value::Text(serde_json::to_string(&profile.env_names)?),
+    ])
+}
+
 /// Maps an optional string to a nullable libsql [`Value`].
 fn opt_text(v: Option<String>) -> Value {
     match v {
@@ -686,6 +871,7 @@ fn row_to_profile(row: &Row) -> Result<HarnessProfile, SettingsError> {
     let api_key_env_var: Option<String> = row.get(8).seal()?;
     let api_base_url: Option<String> = row.get(9).seal()?;
     let updated_at: String = row.get(10).seal()?;
+    let env_names_json: String = row.get(11).seal()?;
 
     let timeout_ms = u64::try_from(timeout_ms).map_err(|_| {
         SettingsError::CorruptRow(format!("negative stored timeout_ms: {timeout_ms}"))
@@ -710,10 +896,13 @@ fn row_to_profile(row: &Row) -> Result<HarnessProfile, SettingsError> {
         argv.push(s);
     }
 
+    let env_names = decode_names(&name, &env_names_json)?;
+
     Ok(HarnessProfile {
         name,
         argv,
         env: BTreeMap::new(),
+        env_names,
         cwd: cwd.map(Utf8PathBuf::from),
         config_dir: Utf8PathBuf::from(config_dir),
         mcp_seed: mcp_seed
@@ -734,93 +923,6 @@ fn row_to_profile(row: &Row) -> Result<HarnessProfile, SettingsError> {
 /// the model a route names is the model its harness runs.
 pub const MODEL_PLACEHOLDER: &str = "{model}";
 
-/// The three provisional default profiles (INV-204). Each places the route's model with the
-/// harness's own model flag; `updated_at` is overwritten at seed time.
-fn default_profiles() -> Vec<HarnessProfile> {
-    let epoch = OffsetDateTime::UNIX_EPOCH;
-    vec![
-        // claude: subscription/OAuth auth (the DEFAULT), isolated via
-        // config_dir + clean MCP seed.
-        // NO `--bare`, deliberate: `claude --help` states that under `--bare`
-        // "Anthropic auth is strictly ANTHROPIC_API_KEY or apiKeyHelper via
-        // --settings (OAuth and keychain are never read)" — seeding it alongside
-        // ApiAuthMode::Subscription + api_key_env_var: None yields a row that can
-        // authenticate by NEITHER path, and this seed PERSISTS into settings.db.
-        // Hylla is a harness of harnesses: for CONSUMER / USER-DEFINED profiles
-        // like this seed it never dictates auth mode/flags — a user wanting
-        // `--bare` (hence API-key auth) edits this user-customizable tuple
-        // themselves. Distinct from the agents Hylla LAUNCHES ITSELF, which it
-        // deliberately DOES constrain (RunDir cwd, pinned MCP, tool floor).
-        // COST, stated plainly: what this seed isolates is the harness's own
-        // configuration root (`config_dir`) plus a clean MCP seed
-        // (`mcp_seed: None`). An equivalent suppression is
-        // OWED and needs a real-binary canary.
-        // NOT `--setting-sources`: its empty-string form is undocumented.
-        HarnessProfile {
-            name: "claude".into(),
-            argv: vec![
-                "claude".into(),
-                "-p".into(),
-                "--model".into(),
-                MODEL_PLACEHOLDER.into(),
-            ],
-            env: BTreeMap::new(),
-            cwd: None,
-            config_dir: Utf8PathBuf::from("claude"),
-            mcp_seed: None,
-            output_mode: OutputMode::Json,
-            timeout_ms: 120_000,
-            api_auth_mode: ApiAuthMode::Subscription,
-            api_key_env_var: None,
-            api_base_url: None,
-            updated_at: epoch,
-        },
-        // codex: subscription auth, CODEX_HOME isolation; JSONL output
-        // (#15451 workaround handled by the runner's parser).
-        HarnessProfile {
-            name: "codex".into(),
-            argv: vec![
-                "codex".into(),
-                "exec".into(),
-                "--json".into(),
-                "--model".into(),
-                MODEL_PLACEHOLDER.into(),
-            ],
-            env: BTreeMap::new(),
-            cwd: None,
-            config_dir: Utf8PathBuf::from("codex"),
-            mcp_seed: None,
-            output_mode: OutputMode::Jsonl,
-            timeout_ms: 120_000,
-            api_auth_mode: ApiAuthMode::Subscription,
-            api_key_env_var: None,
-            api_base_url: None,
-            updated_at: epoch,
-        },
-        // omp: OpenRouter (good OSS model); API-key auth reads the key from the
-        // NAMED env var at spawn time; the profile persists that NAME only.
-        HarnessProfile {
-            name: "omp".into(),
-            argv: vec![
-                "omp".into(),
-                "-p".into(),
-                "--model".into(),
-                MODEL_PLACEHOLDER.into(),
-            ],
-            env: BTreeMap::new(),
-            cwd: None,
-            config_dir: Utf8PathBuf::from("omp"),
-            mcp_seed: None,
-            output_mode: OutputMode::Text,
-            timeout_ms: 120_000,
-            api_auth_mode: ApiAuthMode::ApiKey,
-            api_key_env_var: Some("OPENROUTER_API_KEY".into()),
-            api_base_url: Some("https://openrouter.ai/api/v1".into()),
-            updated_at: epoch,
-        },
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -839,6 +941,7 @@ mod tests {
             // `b c` stays ONE element: argv is declared, never shell-split.
             argv: vec!["x".into(), "a".into(), "b c".into(), "--flag=1".into()],
             env,
+            env_names: vec!["PATH".into(), "HOME".into()],
             cwd: None,
             config_dir: Utf8PathBuf::from("cfg"),
             mcp_seed: Some(json!({ "mcpServers": {} })),
@@ -888,6 +991,7 @@ mod tests {
 
         assert_eq!(got.argv, p.argv);
         assert!(got.env.is_empty());
+        assert_eq!(got.env_names, p.env_names);
         assert_eq!(got.cwd, p.cwd);
         assert_eq!(got.config_dir, p.config_dir);
         assert_eq!(got.mcp_seed, p.mcp_seed);
@@ -967,7 +1071,7 @@ mod tests {
     /// (e.g. `cwd`/`config_dir`), so the contract is pinned by name.
     #[tokio::test]
     async fn profile_columns_index_contract() {
-        assert_eq!(PROFILE_COLUMNS.split(',').count(), 11);
+        assert_eq!(PROFILE_COLUMNS.split(',').count(), 12);
         let db = SettingsDb::open_in_memory().await.expect("open");
         db.seed_default_harness_profiles().await.expect("seed");
         let mut rows = db
@@ -991,8 +1095,9 @@ mod tests {
             "api_key_env_var",
             "api_base_url",
             "updated_at",
+            "env_names",
         ];
-        assert_eq!(row.column_count(), 11);
+        assert_eq!(row.column_count(), 12);
         for (i, name) in expected.iter().enumerate() {
             assert_eq!(row.column_name(i as i32), Some(*name), "column {i} drifted");
         }
@@ -1312,14 +1417,18 @@ mod tests {
         assert!(db.harness_get("z").await.expect("get").is_none());
     }
 
-    /// Seeding creates exactly 3 profiles; re-seed inserts 0
-    /// (no dupes) and does not clobber a user-modified row.
+    /// Seeding creates exactly the shipped profiles; re-seed inserts none and
+    /// does not clobber a user-modified row, which it names as kept.
     #[tokio::test]
     async fn seed_is_idempotent_and_non_clobbering() {
         let db = SettingsDb::open_in_memory().await.expect("open");
+        let shipped = shipped_harness_profiles().expect("shipped seed parses");
         let n = db.seed_default_harness_profiles().await.expect("seed");
-        assert_eq!(n, 3);
-        assert_eq!(db.harness_list(None).await.expect("list").items.len(), 3);
+        assert_eq!(n.inserted.len(), shipped.len());
+        assert_eq!(
+            db.harness_list(None).await.expect("list").items.len(),
+            shipped.len()
+        );
 
         // User modifies the claude profile.
         let mut edited = db.harness_get("claude").await.expect("get").expect("some");
@@ -1327,10 +1436,10 @@ mod tests {
         edited.argv = vec!["claude".into(), "--custom".into()];
         db.harness_upsert(&edited).await.expect("edit");
 
-        // Re-seed: 0 inserted, count unchanged, user edit intact.
+        // Re-seed: nothing inserted or replaced, user edit intact and reported.
         let n2 = db.seed_default_harness_profiles().await.expect("re-seed");
-        assert_eq!(n2, 0);
-        assert_eq!(db.harness_list(None).await.expect("list").items.len(), 3);
+        assert!(n2.inserted.is_empty() && n2.updated.is_empty(), "{n2:?}");
+        assert_eq!(n2.edited_kept, vec!["claude".to_string()]);
         let after = db.harness_get("claude").await.expect("get").expect("some");
         assert_eq!(after.timeout_ms, 5_000);
         assert_eq!(
@@ -1339,8 +1448,79 @@ mod tests {
         );
     }
 
+    /// The previously shipped `claude` row, exactly as an older release wrote
+    /// it with no seed record — the shape an existing install holds.
+    async fn plant_old_claude_default(db: &SettingsDb) {
+        db.conn()
+            .execute(
+                "INSERT INTO harness_profiles (
+                    name, argv, cwd, config_dir, mcp_seed, output_mode, timeout_ms,
+                    api_auth_mode, api_key_env_var, api_base_url, updated_at
+                 ) VALUES ('claude', '[\"claude\",\"-p\"]', NULL, 'claude', NULL, 'json',
+                           120000, 'subscription', NULL, NULL, '1970-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("plant the old default");
+    }
+
+    /// THE UPGRADE ORACLE: an existing install's UNEDITED old `claude` default
+    /// (no seed record, no model placement) is replaced by the shipped one, so
+    /// a route over it can place its model. The control arm: the same row with
+    /// ONE byte edited is kept and reported, never overwritten.
+    #[tokio::test]
+    async fn an_unedited_old_default_upgrades_and_an_edited_one_is_kept() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        plant_old_claude_default(&db).await;
+        let report = db.seed_default_harness_profiles().await.expect("seed");
+        assert_eq!(report.updated, vec!["claude".to_string()], "{report:?}");
+        let upgraded = db.harness_get("claude").await.expect("get").expect("some");
+        let shipped = shipped_harness_profiles()
+            .expect("parse")
+            .into_iter()
+            .find(|p| p.name == "claude")
+            .expect("claude ships");
+        assert_eq!(upgraded.argv, shipped.argv);
+        assert!(
+            upgraded.argv.iter().any(|a| a.contains(MODEL_PLACEHOLDER)),
+            "the upgraded row must place the model: {:?}",
+            upgraded.argv
+        );
+        // Settled: a second seed finds the shipped body and does nothing.
+        let again = db.seed_default_harness_profiles().await.expect("re-seed");
+        assert_eq!(again, ShippedSeedReport::default());
+
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        plant_old_claude_default(&db).await;
+        db.conn()
+            .execute(
+                "UPDATE harness_profiles SET timeout_ms = 120001 WHERE name = 'claude'",
+                (),
+            )
+            .await
+            .expect("edit one field");
+        let report = db.seed_default_harness_profiles().await.expect("seed");
+        assert_eq!(report.edited_kept, vec!["claude".to_string()], "{report:?}");
+        assert!(report.updated.is_empty(), "{report:?}");
+        let kept = db.harness_get("claude").await.expect("get").expect("some");
+        assert_eq!(kept.argv, vec!["claude".to_string(), "-p".to_string()]);
+        assert_eq!(kept.timeout_ms, 120_001);
+    }
+
+    /// A seeded profile the user deletes stays deleted: the conffile rule
+    /// never resurrects it.
+    #[tokio::test]
+    async fn a_deleted_seeded_profile_stays_deleted() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_harness_profiles().await.expect("seed");
+        assert!(db.harness_delete("omp").await.expect("delete"));
+        let report = db.seed_default_harness_profiles().await.expect("re-seed");
+        assert_eq!(report, ShippedSeedReport::default());
+        assert!(db.harness_get("omp").await.expect("get").is_none());
+    }
+
     /// `seed_default_harness_profiles` guards with the SAME preflight.
-    /// It has no argument, and `default_profiles()` is a fixed private vec, so a
+    /// It has no argument, and the shipped seed is a compiled-in file, so a
     /// populated env cannot be injected through the public seed API — this drives
     /// the exact fn the seed loop calls, on the exact profile shape, and the
     /// companion test below proves the loop's inputs are all guard-clean.
@@ -1422,15 +1602,23 @@ mod tests {
     }
 
     /// Every shipped default is env-empty, so the seed
-    /// still inserts all 3. A future default gaining an env VALUE fails HERE
+    /// still inserts every one. A future default gaining an env VALUE fails HERE
     /// rather than at a user's first seed.
     #[tokio::test]
     async fn seed_defaults_pass_env_guard_and_still_write() {
-        for p in default_profiles() {
-            reject_env_values(&p).expect("shipped default must carry no env values");
+        let shipped = shipped_harness_profiles().expect("shipped seed parses");
+        for p in &shipped {
+            reject_env_values(p).expect("shipped default must carry no env values");
         }
         let db = SettingsDb::open_in_memory().await.expect("open");
-        assert_eq!(db.seed_default_harness_profiles().await.expect("seed"), 3);
+        assert_eq!(
+            db.seed_default_harness_profiles()
+                .await
+                .expect("seed")
+                .inserted
+                .len(),
+            shipped.len()
+        );
     }
 
     /// AUTH CONTRADICTION GUARD. `--bare` makes claude
@@ -1440,7 +1628,7 @@ mod tests {
     /// Covers EVERY seeded profile so a future edit cannot reintroduce it.
     #[test]
     fn no_seeded_subscription_profile_passes_bare() {
-        let profiles = default_profiles();
+        let profiles = shipped_harness_profiles().expect("shipped seed parses");
         assert!(!profiles.is_empty(), "seed must not be empty");
         for p in &profiles {
             if p.api_auth_mode == ApiAuthMode::Subscription {
@@ -1469,6 +1657,7 @@ mod tests {
             name: _,
             argv: _,
             env: _,
+            env_names: _,
             cwd: _,
             config_dir: _,
             mcp_seed: _,
@@ -1594,5 +1783,80 @@ mod tests {
         .expect("a settled verdict must return");
         assert!(removed);
         assert_eq!(attempts, 2);
+    }
+
+    /// A misspelled key in a shipped declaration refuses the seed rather than
+    /// shipping a profile silently missing that declaration. Control: the same
+    /// document with the key spelled right parses.
+    #[test]
+    fn seed_declaration_refuses_an_unknown_key() {
+        let doc = |key: &str| {
+            format!(
+                r#"{{"argv":["claude"],"{key}":["PATH"],"cwd":null,"config_dir":"c",
+                    "mcp_seed":null,"output_mode":"json","timeout_ms":1,
+                    "api_auth_mode":"subscription","api_key_env_var":null,
+                    "api_base_url":null}}"#
+            )
+        };
+        serde_json::from_str::<SeedDeclaration>(&doc("env_names")).expect("control parses");
+        let err = serde_json::from_str::<SeedDeclaration>(&doc("env_nmaes"))
+            .err()
+            .expect("a misspelled key must refuse");
+        assert!(err.to_string().contains("env_nmaes"), "{err}");
+    }
+
+    /// Every shipped profile passes `PATH` and `HOME`: the spawn clears the
+    /// environment, so without them a bare program name is never found and a
+    /// subscription harness finds no login.
+    #[test]
+    fn every_shipped_profile_passes_path_and_home() {
+        for p in shipped_harness_profiles().expect("parse") {
+            for name in ["PATH", "HOME"] {
+                assert!(
+                    p.env_names.iter().any(|n| n == name),
+                    "{} must pass {name}: {:?}",
+                    p.name,
+                    p.env_names
+                );
+            }
+        }
+    }
+
+    /// A value pasted where a NAME belongs is refused before any write, the
+    /// refusal carries neither the value nor any other element, and no row is
+    /// left behind.
+    #[tokio::test]
+    async fn upsert_refuses_a_non_name_env_name_and_writes_nothing() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut p = sample("claude", 90_000);
+        p.env.clear();
+        let pasted = "sk-proj-9x4tvb8cnh3glw6ryd1ejf5au0koi2ps";
+        p.env_names = vec!["PATH".into(), pasted.into()];
+
+        let err = db.harness_upsert(&p).await.expect_err("must reject");
+        assert!(
+            matches!(
+                err,
+                SettingsError::InvalidProfileEnvName { position: 1, .. }
+            ),
+            "{err:?}"
+        );
+        assert!(!format!("{err}{err:?}").contains(pasted));
+        assert!(db.harness_get("claude").await.expect("get").is_none());
+
+        p.env_names = vec!["PATH".into()];
+        db.harness_upsert(&p)
+            .await
+            .expect("control: a name is accepted");
+    }
+
+    /// A row that predates the column reads back passing nothing: the default
+    /// is `'[]'`, never a guess at what the user wanted passed.
+    #[tokio::test]
+    async fn a_row_without_env_names_passes_nothing() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        plant_old_claude_default(&db).await;
+        let got = db.harness_get("claude").await.expect("get").expect("some");
+        assert!(got.env_names.is_empty(), "{:?}", got.env_names);
     }
 }

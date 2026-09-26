@@ -8,6 +8,6 @@
     "deny_set_ref": "deny/claude-default.toml",
     "upstream_command": "hylla",
     "upstream_args": ["serve"],
-    "upstream_env_names": []
+    "upstream_env_names": ["PATH", "HOME"]
   }
 ]

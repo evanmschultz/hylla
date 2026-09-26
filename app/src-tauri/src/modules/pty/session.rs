@@ -174,12 +174,11 @@ pub fn spawn<R: Runtime>(
     on_data: Channel<Response>,
     on_exit: Channel<i32>,
 ) -> Result<(Arc<Session>, PtySize), String> {
-    // Re-read per spawn so the environment still outranks the file as it does
-    // at launch.
+    // Per spawn, so a phone-link edit reaches the next terminal opened.
     let cascade = app
-        .try_state::<crate::desktop_settings::DesktopSettings>()
-        .ok_or("desktop settings are not loaded")?
-        .cascade(hylla_config::Layer::from_env());
+        .try_state::<crate::phone_link::FanoutBounds>()
+        .ok_or("phone link settings are not loaded")?
+        .cascade();
     let cmd = shell_init::build_command(cwd, workspace, blocks, shell)?;
     let app_agent = app.clone();
     let host = SessionHost {

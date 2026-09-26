@@ -8,7 +8,8 @@ worktrees shift them (see "Many worktrees").
 1. A loopback openai-compat embeddings fixture on `127.0.0.1:4953` — arity only, so the
    tier needs no key and no network.
 2. The Rust devserver on `127.0.0.1:4952`, run with `--seed-fixture`,
-   `--seed-concepts fixtures/e2e-seed-concepts.json`, and a `--settings-db` and
+   `--seed-concepts fixtures/e2e-seed-concepts.json`,
+   `--seed-board fixtures/e2e-seed-board.json`, and a `--settings-db` and
    `--work-db` under Playwright's output dir. Readiness is
    `GET /graph_stats`, so ready means the seeding ingest LANDED rather than merely bound.
 3. Vite on `localhost:1420` (`strictPort`, `vite.config.ts`), which the specs dial
@@ -166,7 +167,9 @@ not match under an offset. `a11y.spec.ts` reads `HYLLA_FE_API_ADDR`, which the c
 
 `--seed-fixture` ingests `fixtures/e2e-seed` as `hylla-fixture/e2e-seed@main`, and
 `--seed-concepts` writes the concept groups `fixtures/e2e-seed-concepts.json` declares over it
-(`concept-groups.spec.ts`). Specs
+(`concept-groups.spec.ts`). `--seed-board` writes the board cards
+`fixtures/e2e-seed-board.json` declares into `work.db` — one per viewport project, because a
+question takes one answer and `board-card.spec.ts` answers it. Specs
 that deep-link `/graph.html` with no scope take the largest artifact and run against that.
 
 That fixture is a committed, dependency-free crate carrying its own `[workspace]`, and it has

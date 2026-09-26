@@ -66,7 +66,9 @@ export function PhoneHeader({
   const entries: Entry[] = [
     { label: "New tab", icon: Add01Icon, run: onNew },
     { label: "Commands", icon: CommandIcon, run: onOpenCommandPalette },
-    { label: "Graph", icon: HierarchyCircle01Icon, run: onOpenGraph },
+    // Same words as the desktop button and the command: the drawer rail's
+    // "Graph" switches a panel, so this action cannot share that name.
+    { label: "Open the graph", icon: HierarchyCircle01Icon, run: onOpenGraph },
     { label: "Settings", icon: Settings01Icon, run: onOpenSettings },
   ];
 
