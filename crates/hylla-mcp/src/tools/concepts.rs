@@ -20,9 +20,8 @@
 //! per-model thresholds are still sourced from data the caller supplies
 //! rather than a hardcoded constant (SPEC §1.1.25).
 use std::num::NonZeroUsize;
-use std::time::Duration;
 
-use hylla_llm::OpenAiCompat;
+use hylla_chat_client::{DeclaredClientError, declared_client};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -1297,48 +1296,15 @@ impl HyllaServer {
     }
 }
 
-/// Builds an OpenAI-compatible client from the DECLARED `[providers.<key>]`
-/// table — the resolver ingest uses, so endpoint, auth, and both timeouts come
-/// from one declaration and an undeclared timeout is a loud `MissingKey`
-/// naming the exact key, never a client without a bound.
-///
-/// The API key VALUE is read at call time from the variable the table NAMES
-/// and handed only to the client ctor.
-///
-/// A declared `response_format` rides through verbatim; an unusable one is
-/// refused here, before the first request, rather than on the wire. A declared
-/// `reasoning_effort` rides through verbatim too, but is resolved by the CALLER
-/// from a `models.<algo>` entry — this fn reads the `[providers.<key>]` table
-/// alone, and a tier read from the wrong entry would be spent on the wrong
-/// model.
-fn declared_client(
-    providers: &hylla_config::Cascade,
-    provider: String,
-    model: String,
-    reasoning_effort: Option<&str>,
-) -> Result<OpenAiCompat, ConceptToolError> {
-    let provider = hylla_config::ProviderRef::parse(provider)?;
-    let declared = hylla_config::resolve_provider(providers, &provider)?;
-    let api_key = declared
-        .key_env_var
-        .as_ref()
-        .map(|name| hylla_config::resolve_secret_from_env(&name.value))
-        .transpose()?;
-    let client = OpenAiCompat::new(
-        declared.base_url.value.as_str(),
-        model,
-        api_key,
-        Duration::from_millis(declared.timeout_ms.value.get()),
-        Duration::from_millis(declared.connect_timeout_ms.value.get()),
-    )?;
-    let client = match &declared.response_format {
-        Some(raw) => client.with_response_format(&raw.value)?,
-        None => client,
-    };
-    Ok(match reasoning_effort {
-        Some(effort) => client.with_reasoning_effort(effort),
-        None => client,
-    })
+/// Flattened onto the existing arms so `declared_timeout` and the wire mapping
+/// see a build refusal exactly as they see a call failure.
+impl From<DeclaredClientError> for ConceptToolError {
+    fn from(err: DeclaredClientError) -> Self {
+        match err {
+            DeclaredClientError::Config(e) => Self::Config(e),
+            DeclaredClientError::Llm(e) => Self::Llm(e),
+        }
+    }
 }
 
 /// `Some(connect_phase)` iff a declared provider timeout ended the call, so the
@@ -3329,106 +3295,29 @@ mod tests {
         );
     }
 
-    /// The ONE production route by which a declared `response_format` reaches a
-    /// model: `declared_client`, the builder `hylla_link_corpus` uses for both
-    /// its embedder and its judge.
-    ///
-    /// Asserted on POSTED BYTES against a recording endpoint, with a control arm
-    /// declaring none. A client built with the binding and one built without it
-    /// are indistinguishable until a request leaves, so an in-process assertion
-    /// on the returned value cannot see the binding at all.
-    #[tokio::test]
-    async fn a_declared_response_format_reaches_the_bytes_the_built_client_posts() {
-        use hylla_llm::ChatModel;
-
-        let fixture = br#"{"choices":[{"message":{"content":"OK"}}]}"#;
-        let (base_url, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
-            200,
-            fixture.to_vec(),
-        );
-
-        // TOML literal strings (single quotes) carry the JSON unescaped, exactly
-        // as an operator would paste it.
-        let declaring = format!(
-            "[providers.declares]\nbase_url = \"{base_url}\"\nauth_mode = \"none\"\n\
-             timeout_ms = 30000\nconnect_timeout_ms = 5000\n\
-             response_format = '{{\"type\":\"json_object\"}}'\n\
-             [providers.silent]\nbase_url = \"{base_url}\"\nauth_mode = \"none\"\n\
-             timeout_ms = 30000\nconnect_timeout_ms = 5000\n"
-        );
-        let mut providers = hylla_config::Cascade::new();
-        providers.push(hylla_config::Layer::defaults(&declaring).expect("declaration parses"));
-
-        declared_client(&providers, "declares".to_string(), "m".to_string(), None)
-            .expect("the declaring provider builds a client")
-            .generate("Say OK")
-            .await
-            .expect("the declaring client reaches the endpoint");
-        declared_client(&providers, "silent".to_string(), "m".to_string(), None)
-            .expect("the silent provider builds a client")
-            .generate("Say OK")
-            .await
-            .expect("the silent client reaches the endpoint");
-
-        let posted = seen.lock().expect("recorder log").clone();
-        assert_eq!(posted.len(), 2, "both calls left the machine: {posted:?}");
-        assert_eq!(
-            posted[0].json()["response_format"],
-            serde_json::json!({"type": "json_object"}),
-            "the declaration must ride the wire: {}",
-            posted[0].json()
-        );
-        assert!(
-            posted[1].json().get("response_format").is_none(),
-            "an undeclared schema must not appear: {}",
-            posted[1].json()
-        );
-    }
-
-    /// An unusable declaration is refused by `declared_client` BEFORE a request,
-    /// as the two distinct typed causes — not as one stringly-told-apart error.
-    #[tokio::test]
-    async fn an_unusable_declared_response_format_is_refused_before_any_request() {
-        let (base_url, seen) =
-            hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
-
-        // TOML literal strings, so the declared JSON reaches the resolver
-        // byte-for-byte as an operator pasted it.
-        let refused = |declared: &str| {
-            let toml = format!(
-                "[providers.p]\nbase_url = \"{base_url}\"\nauth_mode = \"none\"\n\
-                 timeout_ms = 30000\nconnect_timeout_ms = 5000\n\
-                 response_format = '{declared}'\n"
-            );
-            let mut providers = hylla_config::Cascade::new();
-            providers.push(hylla_config::Layer::defaults(&toml).expect("declaration parses"));
-            declared_client(&providers, "p".to_string(), "m".to_string(), None)
-                .err()
-                .expect("an unusable declaration must be refused")
-        };
-
-        let not_json = refused("{nope");
+    /// The builder's wire tests live in `hylla-chat-client`; this locks the
+    /// flattening `declared_timeout` and the wire mapping match on, so a build
+    /// refusal reaches them as `Config`/`Llm`.
+    #[test]
+    fn a_declared_client_refusal_keeps_its_typed_arm() {
+        let config: ConceptToolError =
+            DeclaredClientError::Config(hylla_config::ConfigError::SecretEnvVarUnset {
+                var: "K".to_owned(),
+            })
+            .into();
         assert!(
             matches!(
-                &not_json,
-                ConceptToolError::Llm(hylla_llm::LlmError::UnparseableResponseFormat { .. })
+                &config,
+                ConceptToolError::Config(hylla_config::ConfigError::SecretEnvVarUnset { var })
+                    if var == "K"
             ),
-            "got {not_json:?}"
+            "got {config:?}"
         );
-        let not_object = refused("\"text\"");
-        assert!(
-            matches!(
-                &not_object,
-                ConceptToolError::Llm(hylla_llm::LlmError::NonObjectResponseFormat { found })
-                    if *found == "string"
-            ),
-            "got {not_object:?}"
-        );
-
-        assert!(
-            seen.lock().expect("recorder log").is_empty(),
-            "a refused declaration must not spend a request"
-        );
+        let llm: ConceptToolError = DeclaredClientError::Llm(hylla_llm::LlmError::Timeout {
+            connect_phase: true,
+        })
+        .into();
+        assert_eq!(declared_timeout(&llm), Some(true), "got {llm:?}");
     }
 
     #[tokio::test]
