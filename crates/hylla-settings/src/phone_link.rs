@@ -19,6 +19,25 @@ pub const PHONE_LINK_KEY: &str = "phone_link";
 
 const SEED_PHONE_LINK: &str = include_str!("../seed/phone_link.json");
 const SEED_FULL_APP: &str = include_str!("../seed/phone_link_full_app.json");
+const SEED_SUGGESTED_PORT: &str = include_str!("../seed/phone_link_suggested_port.json");
+const SEED_TAILSCALE: &str = include_str!("../seed/phone_link_tailscale.json");
+
+/// How the Pairing panel finds this machine's addresses: Tailscale's own
+/// list, then the source address of each route probe. A CLI that does not
+/// answer within `wait_ms` costs only the Tailscale label.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TailscaleLookup {
+    pub wait_ms: std::num::NonZeroU64,
+    pub poll_ms: std::num::NonZeroU64,
+    /// Tried in order; the first that answers wins. Empty: no lookup.
+    pub clis: Vec<String>,
+    /// Destinations whose route picks a source address. Only the routing
+    /// table is consulted; nothing is sent. Empty: Tailscale's list only.
+    /// Shipped: Tailscale's resolver, reachable only over the tailnet route,
+    /// then a TEST-NET-1 address, which can only select the default route.
+    pub route_probes: Vec<std::net::SocketAddrV4>,
+}
 
 /// Whether the phone link runs, where it listens, what the phone may start,
 /// and the bounds the link observes.
@@ -100,10 +119,16 @@ impl fmt::Display for InvalidPhoneLink {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ListenRequired => write!(f, "listen: set an address before turning the link on"),
-            Self::ListenUnparsable { value, reason } => write!(
-                f,
-                "listen: {value:?} is not an address and port ({reason}); write it as 100.64.0.1:4960 or [fd7a::1]:4960"
-            ),
+            Self::ListenUnparsable { value, reason } => {
+                // The seed is test-locked to parse; a broken one still leaves
+                // the refusal readable, and the panel's own read of it fails loud.
+                let port =
+                    shipped_suggested_port().map_or_else(|_| "port".to_owned(), |p| p.to_string());
+                write!(
+                    f,
+                    "listen: {value:?} is not an address and port ({reason}); write it as 100.64.0.1:{port} or [fd7a::1]:{port}"
+                )
+            }
             Self::ListenUnspecified { value } => write!(
                 f,
                 "listen: {value:?} means every network at once; use this machine's own address instead"
@@ -274,6 +299,24 @@ pub fn shipped_full_app_commands() -> Result<Vec<String>, SettingsError> {
     Ok(serde_json::from_str(SEED_FULL_APP)?)
 }
 
+/// The port an address choice is offered with when none is typed yet. Only a
+/// suggestion: never applied unless an address is picked, and editable after.
+///
+/// # Errors
+/// [`SettingsError::Json`] when the shipped value is not a port number.
+pub fn shipped_suggested_port() -> Result<u16, SettingsError> {
+    Ok(serde_json::from_str(SEED_SUGGESTED_PORT)?)
+}
+
+/// The shipped Tailscale lookup.
+///
+/// # Errors
+/// [`SettingsError::Json`] when the shipped seed does not parse, including a
+/// wait or poll of 0.
+pub fn shipped_tailscale_lookup() -> Result<TailscaleLookup, SettingsError> {
+    Ok(serde_json::from_str(SEED_TAILSCALE)?)
+}
+
 impl SettingsDb {
     /// Writes the shipped declaration unless it was seeded before, so a
     /// user's edit or removal survives every later open. Returns the count
@@ -381,6 +424,49 @@ mod tests {
         assert_eq!(link.validate(), Ok(()));
         assert!(full.iter().any(|c| c == "pty_open"));
         assert!(full.iter().any(|c| c == "shell_run_command"));
+    }
+
+    /// Port 0 would let the OS pick a port no phone can be told in advance.
+    #[test]
+    fn the_suggested_port_is_one_a_link_can_be_saved_with() {
+        let port = shipped_suggested_port().expect("a port number");
+        assert_eq!(
+            (port != 0, on(&format!("100.64.0.1:{port}")).validate()),
+            (true, Ok(()))
+        );
+    }
+
+    #[test]
+    fn the_shipped_tailscale_lookup_parses_and_a_zero_wait_is_refused() {
+        let shipped = shipped_tailscale_lookup().expect("the seed parses");
+        let mut zero = serde_json::to_value(&shipped).expect("json");
+        zero["wait_ms"] = serde_json::json!(0);
+        let mut unknown = serde_json::to_value(&shipped).expect("json");
+        unknown["timeout"] = serde_json::json!(5);
+        let mut portless = serde_json::to_value(&shipped).expect("json");
+        portless["route_probes"] = serde_json::json!(["192.0.2.1"]);
+        assert_eq!(
+            (
+                shipped.clis.is_empty(),
+                shipped.route_probes.is_empty(),
+                serde_json::from_value::<TailscaleLookup>(zero).is_err(),
+                serde_json::from_value::<TailscaleLookup>(unknown).is_err(),
+                serde_json::from_value::<TailscaleLookup>(portless).is_err(),
+            ),
+            (false, false, true, true, true)
+        );
+    }
+
+    #[test]
+    fn an_unparsable_address_is_shown_with_the_suggested_port() {
+        let port = shipped_suggested_port().expect("a port number");
+        let text = on("fd7a::1:1").validate().expect_err("refused")[0].to_string();
+        assert!(
+            text.ends_with(&format!(
+                "write it as 100.64.0.1:{port} or [fd7a::1]:{port}"
+            )),
+            "{text}"
+        );
     }
 
     #[test]

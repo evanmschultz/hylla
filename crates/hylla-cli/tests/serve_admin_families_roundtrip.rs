@@ -355,6 +355,7 @@ fn harness_profile(name: &str) -> Value {
     json!({
         "name": name,
         "argv": ["claude", "-p"],
+        "env_names": ["PATH"],
         "config_dir": "/tmp/probe-config",
         "output_mode": "json",
         "timeout_ms": 60_000,
@@ -396,6 +397,11 @@ fn serve_admin_harness_round_trip() {
         Some("json"),
         "the declared output mode must round-trip: {row}"
     );
+    assert_eq!(
+        row.get("env_names"),
+        Some(&json!(["PATH"])),
+        "the declared pass-through names must round-trip: {row}"
+    );
 
     let deleted = serve.ok("hylla_admin_harness_delete", json!({"name": name}));
     assert_eq!(
@@ -433,6 +439,81 @@ fn serve_admin_harness_upsert_refuses_a_declared_env_value() {
     assert!(
         !rendered.contains("sk-live-do-not-store"),
         "the refusal must never echo the value it refused: {err}"
+    );
+}
+
+/// A non-NAME `env_names` element is the caller's to fix, so it is a typed
+/// invalid-declaration refusal that locates the element and never echoes it:
+/// the element may be a pasted secret.
+#[test]
+fn serve_admin_harness_upsert_refuses_a_non_name_env_name() {
+    let placeholder = "QZSYNTHETICPLACEHOLDERVALUE9X4TVB8";
+    let mut serve = Serve::start("admin-harness-env-name");
+    let mut profile = harness_profile("probe-harness-env-name");
+    profile["env_names"] = json!(["PATH", placeholder]);
+
+    let err = serve.refused(
+        "hylla_admin_harness_upsert",
+        json!({"profile": profile}),
+        "invalid-declaration",
+    );
+    let rendered = err.to_string();
+    assert!(rendered.contains("env_names"), "no column: {err}");
+    assert!(rendered.contains("element 1"), "no position: {err}");
+    assert!(!rendered.contains(placeholder), "echoed the element: {err}");
+
+    let listed = serve.ok("hylla_admin_harness_list", json!({}));
+    assert!(
+        harness_row(&listed, "probe-harness-env-name").is_none(),
+        "a refused declaration wrote a row: {listed}"
+    );
+}
+
+/// The listed row named `name`, if any.
+fn harness_row<'a>(listed: &'a Value, name: &str) -> Option<&'a Value> {
+    listed
+        .get("profiles")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row.get("name").and_then(Value::as_str) == Some(name))
+        })
+}
+
+/// An upsert omitting `env_names` is refused rather than read as "none": the
+/// write replaces the row, so a default would silently strip the stored
+/// pass-through.
+#[test]
+fn serve_admin_harness_upsert_refuses_an_omitted_env_names() {
+    let name = "probe-harness-omit";
+    let mut serve = Serve::start("admin-harness-omit");
+    serve.ok(
+        "hylla_admin_harness_upsert",
+        json!({"profile": harness_profile(name)}),
+    );
+    let mut profile = harness_profile(name);
+    profile
+        .as_object_mut()
+        .expect("object")
+        .remove("env_names")
+        .expect("declared");
+
+    // rmcp reports a parameter that fails to deserialize as an `isError` tool
+    // result, not a JSON-RPC error, so either shape counts as refused.
+    let response = serve.call("hylla_admin_harness_upsert", json!({"profile": profile}));
+    let refused = response.get("error").is_some()
+        || response.pointer("/result/isError") == Some(&json!(true));
+    assert!(refused, "an omitted env_names was accepted: {response}");
+    assert!(
+        response.to_string().contains("missing field `env_names`"),
+        "refusal does not name it: {response}"
+    );
+
+    let listed = serve.ok("hylla_admin_harness_list", json!({}));
+    assert_eq!(
+        harness_row(&listed, name).and_then(|row| row.get("env_names")),
+        Some(&json!(["PATH"])),
+        "the stored pass-through changed: {listed}"
     );
 }
 

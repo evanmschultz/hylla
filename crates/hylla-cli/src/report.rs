@@ -163,6 +163,12 @@ impl Report {
                         pieces
                     ));
                 }
+                if r.ingest.carried_summary_vectors > 0 {
+                    line.push_str(&format!(
+                        "; {} carried summary(ies) re-embedded",
+                        r.ingest.carried_summary_vectors
+                    ));
+                }
                 line
             }
             Report::Skill(r) => format!(
@@ -1017,6 +1023,27 @@ mod tests {
             doi_bind_error: None,
         });
         assert!(!report.human().contains("split into"));
+    }
+
+    #[test]
+    fn ingest_human_line_surfaces_carried_summary_vectors_only_when_written() {
+        let line = |carried| {
+            Report::Ingest(crate::cmd::ingest::IngestRunReport {
+                ingest: hylla_ingest::IngestReport {
+                    files_ingested: 1,
+                    carried_summary_vectors: carried,
+                    ..Default::default()
+                },
+                doi_bind_error: None,
+            })
+            .human()
+        };
+        assert!(
+            line(3).contains("3 carried summary(ies) re-embedded"),
+            "{}",
+            line(3)
+        );
+        assert!(!line(0).contains("carried summary"), "{}", line(0));
     }
 
     /// Every language served → the clause is absent (quiet common case).

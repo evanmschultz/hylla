@@ -2532,6 +2532,7 @@ dependencies = [
  "hylla-enrich",
  "hylla-fe-api",
  "hylla-gdd",
+ "hylla-harness",
  "hylla-ingest",
  "hylla-llm",
  "hylla-log",

@@ -392,6 +392,12 @@ pub struct HyllaServer {
     /// The work graph the card tools read and write. `None` = those tools
     /// refuse by name: an unwired board and an empty one are different states.
     work: Option<std::sync::Arc<hylla_work::WorkGraph>>,
+    /// Declared size limits on orchestrator board writes. `None` = those
+    /// writes refuse by name rather than run unbounded.
+    work_limits: Option<hylla_work::WorkLimits>,
+    /// Where a question to the developer is pushed. `None` = questions refuse
+    /// by name, so an unwired push is never mistaken for a disabled one.
+    notify: Option<hylla_config::NotifyConfig>,
     /// The card and author this serve's agent is pinned to. `None` = no card
     /// pin: agent card tools refuse, and only then may `hylla_board_get` answer.
     card_pin: Option<tools::card::CardPin>,
@@ -611,6 +617,8 @@ impl HyllaServer {
             eligibility: None,
             pairing_units: None,
             work: None,
+            work_limits: None,
+            notify: None,
             card_pin: None,
             board_channel: None,
             prompt_profile: None,
@@ -786,6 +794,28 @@ impl HyllaServer {
     pub fn with_work(mut self, work: hylla_work::WorkGraph) -> Self {
         self.work = Some(std::sync::Arc::new(work));
         self
+    }
+
+    /// Wires the declared size limits the orchestrator's board writes obey.
+    #[must_use]
+    pub fn with_work_limits(mut self, limits: hylla_work::WorkLimits) -> Self {
+        self.work_limits = Some(limits);
+        self
+    }
+
+    pub(crate) fn work_limits(&self) -> Option<&hylla_work::WorkLimits> {
+        self.work_limits.as_ref()
+    }
+
+    /// Wires the declared sink questions to the developer are pushed to.
+    #[must_use]
+    pub fn with_notify(mut self, notify: hylla_config::NotifyConfig) -> Self {
+        self.notify = Some(notify);
+        self
+    }
+
+    pub(crate) fn notify(&self) -> Option<&hylla_config::NotifyConfig> {
+        self.notify.as_ref()
     }
 
     /// Pins this serve to one card and author; every card call is checked

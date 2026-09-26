@@ -888,9 +888,9 @@ struct HarnessWire {
     argv: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
-    /// Variable NAMES the spawn passes from its environment. Absent reads as
-    /// none, so a client that omits it clears the row's pass-through.
-    #[serde(default)]
+    /// Variable NAMES the spawn passes from its environment. Required: the
+    /// write replaces the row, so an omitted field would silently clear the
+    /// pass-through and break the next spawn far from the edit.
     env_names: Vec<String>,
     #[serde(default)]
     cwd: Option<String>,
@@ -2528,6 +2528,96 @@ mod tests {
         );
     }
 
+    /// A router over a seeded settings db, plus a handle to read that db back.
+    async fn harness_app() -> (Router, Arc<SettingsDb>) {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let state = RouterState::new(api, settings, empty_work().await)
+            .await
+            .expect("state");
+        let db = Arc::clone(&state.settings);
+        (router(state), db)
+    }
+
+    /// `POST /harness` with `body` as JSON.
+    fn harness_post(body: &serde_json::Value) -> Request {
+        axum::http::Request::post("/harness")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request")
+    }
+
+    /// A seeded profile rendered as the wire body a client would send.
+    async fn seeded_wire(db: &SettingsDb, name: &str) -> serde_json::Value {
+        let row = db
+            .harness_get(name)
+            .await
+            .expect("get")
+            .expect("seeded row");
+        serde_json::to_value(HarnessWire::from_profile(row)).expect("wire json")
+    }
+
+    /// A profile declaring a non-NAME `env_names` element is a 400 through the
+    /// REAL handler, locating the element without echoing it (it may be a
+    /// pasted secret), and the stored row is untouched.
+    #[tokio::test]
+    async fn harness_env_name_refusal_is_a_400_locating_the_element_without_echoing_it() {
+        let placeholder = "QZSYNTHETICPLACEHOLDERVALUE9X4TVB8";
+        let (app, db) = harness_app().await;
+        let before = db.harness_get("claude").await.expect("get").expect("row");
+        let mut body = seeded_wire(&db, "claude").await;
+        body["env_names"] = serde_json::json!(["PATH", placeholder]);
+
+        let response = oneshot(app, harness_post(&body)).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let text = String::from_utf8(bytes.to_vec()).expect("utf8 body");
+        assert!(text.contains("env_names"), "no column: {text}");
+        assert!(text.contains("element 1"), "no position: {text}");
+        assert!(!text.contains(placeholder), "echoed the element: {text}");
+        let after = db.harness_get("claude").await.expect("get").expect("row");
+        assert_eq!(after.env_names, before.env_names);
+    }
+
+    /// An update that omits `env_names` is refused, not read as "none": the
+    /// write replaces the row, so a default would silently strip the declared
+    /// pass-through and fail the next spawn far from this edit.
+    #[tokio::test]
+    async fn harness_post_without_env_names_is_refused_and_keeps_the_row() {
+        let (app, db) = harness_app().await;
+        let before = db.harness_get("claude").await.expect("get").expect("row");
+        assert!(
+            !before.env_names.is_empty(),
+            "precondition: the seeded row declares names"
+        );
+        let mut body = seeded_wire(&db, "claude").await;
+        body.as_object_mut()
+            .expect("object")
+            .remove("env_names")
+            .expect("wire carries env_names");
+
+        let response = oneshot(app, harness_post(&body)).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let text = String::from_utf8(bytes.to_vec()).expect("utf8 body");
+        assert!(
+            text.contains("env_names"),
+            "refusal does not name it: {text}"
+        );
+        let after = db.harness_get("claude").await.expect("get").expect("row");
+        assert_eq!(after.env_names, before.env_names);
+    }
+
     /// A minimal valid model-setting payload (model id only).
     fn model_setting(model: &str) -> AlgoModelSetting {
         AlgoModelSetting {
@@ -2535,7 +2625,10 @@ mod tests {
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: None,
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,

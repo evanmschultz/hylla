@@ -125,11 +125,11 @@ command, so a local green is the CI result without spending runner minutes. Run 
 - If you changed an MCP tool signature or a `#[tauri::command]`, call it out in the PR body so
   callers update in lockstep.
 
-## Phone link
+## Pairing
 
 The phone-desktop link (`crates/hylla-remote-link`, the desktop's `app/src-tauri/src/modules/remote/`,
 the phone's `mobile/src-tauri/src/link_commands.rs`) is a network boundary. SECURITY.md,
-"Phone link", states its threat model, what it hides and what it does not, and the test that locks
+"Pairing", states its threat model, what it hides and what it does not, and the test that locks
 each property. When you change it:
 
 - **Every bound is a desktop setting.** Record buckets, the keystroke tick, the chaff tail and the
@@ -152,6 +152,15 @@ each property. When you change it:
   runs both. Run it locally with `cargo xtask ci-job tauri-suites`.
 - **Tailscale is guidance, not a dependency.** Documentation recommends binding to the Tailscale
   address; the link never relies on Tailscale for its security.
+
+## Open question: formats Hylla can't parse yet
+
+Help wanted. Today, if Hylla meets a file format it has no parser for, it stops the whole ingest and
+asks you to open an issue. It never guesses and never falls back to plain text.
+
+We want the community's ideas on what should happen later: graceful fallbacks, a warning instead of
+a failure, or rules users declare themselves. Until that's decided and recorded, the rule stays:
+**fail loud.** See roadmap item RM35 in `docs/DEFERRED.md`.
 
 ## Security issues
 

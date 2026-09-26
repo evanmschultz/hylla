@@ -13,6 +13,9 @@ export const REMOTE_CONNECTIONS_EVENT = "hylla:remote-connections";
 /** `REMOTE_PAUSED_EVENT` in `src-tauri/src/lib.rs`. */
 export const REMOTE_PAUSED_EVENT = "hylla:remote-paused";
 
+/** Where the Pairing switch stands: listening, off, or on but not listening. */
+export type PairingStatus = "on" | "off" | "failed";
+
 /** `LiveConnection` in `src-tauri/src/modules/remote/presence.rs`. */
 export interface LiveConnection {
   connection: number;

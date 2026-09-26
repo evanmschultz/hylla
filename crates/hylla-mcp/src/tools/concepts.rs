@@ -311,7 +311,9 @@ impl From<ConceptToolError> for rmcp::ErrorData {
             other @ (ConceptToolError::Storage(_)
             | ConceptToolError::Link(
                 LinkCorpusError::Prefilter(
-                    AnalogyError::Llm(_) | AnalogyError::EmbeddingCountMismatch { .. },
+                    AnalogyError::Llm(_)
+                    | AnalogyError::EmbeddingCountMismatch { .. }
+                    | AnalogyError::EmbeddingWidthMismatch { .. },
                 )
                 | LinkCorpusError::Judge(_)
                 | LinkCorpusError::Storage(_)
@@ -326,6 +328,7 @@ impl From<ConceptToolError> for rmcp::ErrorData {
                 | hylla_llm::LlmError::Status { .. }
                 | hylla_llm::LlmError::Decode(_)
                 | hylla_llm::LlmError::EmptyResult(_)
+                | hylla_llm::LlmError::WidthMismatch { .. }
                 | hylla_llm::LlmError::Prompt(_),
             )
             | ConceptToolError::ExtractReady(_)
@@ -1135,7 +1138,7 @@ impl HyllaServer {
         // embedding cap fails loud (§1.1.22, never uncapped) up front rather than
         // after a doomed round trip. `guard_model` = the model that entry's
         // cap/tokenizer belong to (finding S1).
-        let (guard, guard_model) = build_embed_guard(
+        let (guard, guard_model, declared_width) = build_embed_guard(
             &params.models_toml,
             &params.embed_algo_id,
             &params.run_id,
@@ -1163,6 +1166,10 @@ impl HyllaServer {
         // No effort on the embeddings route: `/v1/embeddings` takes no such
         // parameter, so a tier here would be a key the endpoint rejects.
         let embedder = declared_client(&providers, params.embed_provider, guard_model, None)?;
+        let embedder = match declared_width {
+            Some(declared) => embedder.with_declared_width(declared),
+            None => embedder,
+        };
         // The judge's DECLARED entry, from the SAME cascade: `reasoning_effort`
         // lives on a `models.<algo>` entry, so the tier and the model it is spent
         // on must come from one entry — applying entry-A's tier to model B is the
@@ -1391,7 +1398,14 @@ fn build_embed_guard(
     embed_algo_id: &str,
     run_id: &str,
     resummarize_attempt: u8,
-) -> Result<(hylla_concept::analogy::EmbedGuard, String), ConceptToolError> {
+) -> Result<
+    (
+        hylla_concept::analogy::EmbedGuard,
+        String,
+        Option<hylla_llm::DeclaredWidth>,
+    ),
+    ConceptToolError,
+> {
     let mut cascade = hylla_config::Cascade::new();
     cascade.push(hylla_config::Layer::defaults(models_toml)?);
     let entry = hylla_config::resolve_algo_model(&cascade, embed_algo_id)?;
@@ -1460,6 +1474,14 @@ fn build_embed_guard(
         },
         // The entry's declared model — the single source the embedder must match.
         entry.model.value.clone(),
+        // Same entry, so the width checked is the one declared for this model.
+        entry
+            .embedding_dim
+            .as_ref()
+            .map(|dim| hylla_llm::DeclaredWidth {
+                width: dim.value,
+                request: entry.request_dimensions.as_ref().is_some_and(|r| r.value),
+            }),
     ))
 }
 
@@ -3259,7 +3281,7 @@ mod tests {
              [models.embed_concepts]\nmodel = \"m\"\nmax_input_tokens = 8192\n\
              tokenizer = \"cl100k_base\"\nfallback_policy = \"reject\"\n\
              max_batch_tokens = 4242\nmax_batch_items = 7\n";
-        let (guard, _) =
+        let (guard, _, _) =
             build_embed_guard(toml, "embed_concepts", "run-b8", 1).expect("declaration resolves");
 
         assert_eq!(guard.config.batch.max_batch_tokens.get(), 4242);
@@ -3276,7 +3298,7 @@ mod tests {
         let toml = "[embeddings.batch]\nmax_batch_tokens = 555\nmax_batch_items = 9\n\
              [models.embed_concepts]\nmodel = \"m\"\nmax_input_tokens = 8192\n\
              tokenizer = \"cl100k_base\"\nfallback_policy = \"reject\"\n";
-        let (guard, _) =
+        let (guard, _, _) =
             build_embed_guard(toml, "embed_concepts", "run-b8", 1).expect("definition answers");
 
         assert_eq!(guard.config.batch.max_batch_tokens.get(), 555);
@@ -4000,6 +4022,117 @@ mod tests {
             "an undeclared tier must not appear: {}",
             posted[1].json()
         );
+    }
+
+    /// The concept embedder checks the width its entry declares: a provider
+    /// answering 8-wide under a 4-wide declaration fails the run, and the same
+    /// run declaring 8 reaches the judge.
+    #[tokio::test]
+    async fn a_declared_embed_width_the_provider_misses_fails_the_link_run() {
+        let embed = hylla_test_support::fixture_server::spawn_echo_embeddings_server(8);
+        let verdict = br#"{"choices":[{"message":{"content":"{\"analogous\":true,\"confidence\":0.9,\"rationale\":\"r\"}"}}]}"#;
+        let (judge, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            verdict.to_vec(),
+        );
+        let models_toml = |dim: u32| {
+            format!(
+                "[models.embed_model]\nmodel = \"text-embedding-3-small\"\n\
+                 max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\n\
+                 fallback_policy = \"reject\"\nembedding_dim = {dim}\n\
+                 max_batch_tokens = 300000\nmax_batch_items = 2048\n{JUDGE_MODEL_TABLE}{}",
+                provider_tables(&format!("{embed}/v1"), &judge, 30_000)
+            )
+        };
+
+        let wrong = server().await;
+        seed_linkable_senses(&wrong).await;
+        let err = wrong
+            .run_link_corpus(linkable_params(models_toml(4)))
+            .await
+            .expect_err("an 8-wide answer under a 4-wide declaration");
+        assert!(
+            err.to_string()
+                .contains("embedding width mismatch: declared 4, provider returned 8"),
+            "got {err}"
+        );
+        assert!(
+            seen.lock().expect("recorder log").is_empty(),
+            "no judge call after a refused embedding"
+        );
+
+        let right = server().await;
+        seed_linkable_senses(&right).await;
+        right
+            .run_link_corpus(linkable_params(models_toml(8)))
+            .await
+            .expect("the matching declaration reaches the judge");
+        assert!(!seen.lock().expect("recorder log").is_empty());
+    }
+
+    /// The link run asks the provider for the declared width only when the
+    /// entry says so: a model that cannot shorten vectors rejects the field.
+    #[tokio::test]
+    async fn the_link_run_sends_dimensions_only_when_the_entry_asks() {
+        let verdict = br#"{"choices":[{"message":{"content":"{\"analogous\":true,\"confidence\":0.9,\"rationale\":\"r\"}"}}]}"#;
+        let (judge, _) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            verdict.to_vec(),
+        );
+        for (extra, expected) in [
+            ("", None),
+            ("embedding_dim = 8\n", None),
+            ("embedding_dim = 8\nrequest_dimensions = false\n", None),
+            ("embedding_dim = 8\nrequest_dimensions = true\n", Some(8)),
+        ] {
+            let (embed, seen) =
+                hylla_test_support::fixture_server::spawn_recording_echo_embeddings_server(8);
+            let toml = format!(
+                "[models.embed_model]\nmodel = \"text-embedding-3-small\"\n\
+                 max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\n\
+                 fallback_policy = \"reject\"\n{extra}\
+                 max_batch_tokens = 300000\nmax_batch_items = 2048\n{JUDGE_MODEL_TABLE}{}",
+                provider_tables(&format!("{embed}/v1"), &judge, 30_000)
+            );
+            let run = server().await;
+            seed_linkable_senses(&run).await;
+            run.run_link_corpus(linkable_params(toml))
+                .await
+                .expect("the run reaches the judge");
+
+            let posted = seen.lock().expect("recorder log").clone();
+            assert!(!posted.is_empty(), "{extra:?}: no embed request left");
+            for request in posted {
+                let body = request.json();
+                assert_eq!(
+                    body.get("dimensions").and_then(serde_json::Value::as_u64),
+                    expected,
+                    "{extra:?}: {body}"
+                );
+            }
+        }
+    }
+
+    /// The width bound on the embedder comes from the embed algo's own entry,
+    /// with its `request_dimensions` choice.
+    #[test]
+    fn the_embed_entry_declares_the_width_and_whether_to_request_it() {
+        let toml = "[models.embed_concepts]\nmodel = \"m\"\nmax_input_tokens = 8192\n\
+             tokenizer = \"cl100k_base\"\nfallback_policy = \"reject\"\n\
+             max_batch_tokens = 10\nembedding_dim = 64\nrequest_dimensions = true\n";
+        let (_, _, width) = build_embed_guard(toml, "embed_concepts", "run", 1).expect("resolves");
+        assert_eq!(
+            width,
+            Some(hylla_llm::DeclaredWidth {
+                width: std::num::NonZeroU32::new(64).expect("non-zero"),
+                request: true,
+            })
+        );
+        let undeclared = "[models.embed_concepts]\nmodel = \"m\"\nmax_input_tokens = 8192\n\
+             tokenizer = \"cl100k_base\"\nfallback_policy = \"reject\"\nmax_batch_tokens = 10\n";
+        let (_, _, none) =
+            build_embed_guard(undeclared, "embed_concepts", "run", 1).expect("resolves");
+        assert_eq!(none, None);
     }
 
     /// A `judge_model` that is not the one its declared entry names is refused

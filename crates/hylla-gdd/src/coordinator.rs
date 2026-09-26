@@ -8,11 +8,13 @@
 //! module surfaces that as one typed [`CoordinatorError::RegionConflict`]
 //! regardless of which stage caught it, so a caller branches on "was this
 //! edit stale" without needing to know bage's two-phase internals. A commit
-//! rejection triggers a best-effort [`bage::session::Session::rollback`] to
-//! drop the WAL intent, but that retry cannot succeed when the rejection IS
-//! the WAL clear failing — and in that one case the bytes are already
+//! rejection triggers a [`bage::session::Session::rollback`] to drop the WAL
+//! intent, and a rollback that fails is reported beside the reject, never
+//! dropped. When the rejection IS the WAL clear failing, the bytes are already
 //! durable, so it carries its own [`CoordinatorError::PostCommitWalClear`]
-//! instead of hiding among the rejects that touch nothing.
+//! instead of hiding among the rejects that touch nothing — and that variant
+//! reports whether the rollback's retry dropped the intent, because that alone
+//! decides whether the next recovery reverts the landed bytes.
 
 use std::path::PathBuf;
 
@@ -65,20 +67,39 @@ pub enum CoordinatorError {
     #[error("session: {0}")]
     Session(#[source] SessionError),
     /// The commit WROTE the file and then failed clearing bage's WAL intent:
-    /// the new bytes ARE durable and the surviving intent will REVERT them at
-    /// the next [`Coordinator::recover`]. The caller owns a landed mutation to
-    /// reconcile — the opposite recovery from every other commit reject, which
-    /// touches no bytes at all, so the two may not share a variant.
+    /// the new bytes ARE durable and the graph was not folded. The caller owns
+    /// a landed mutation to reconcile — the opposite recovery from every other
+    /// commit reject, which touches no bytes at all, so the two may not share a
+    /// variant.
     #[error(
-        "post-commit WAL clear for {path:?}: the edit LANDED on disk and its \
-         intent still dangles (recovery will revert it): {source}"
+        "post-commit WAL clear for {path:?}: the edit LANDED on disk; {}: {source}",
+        wal_fate(.retry_failure)
     )]
     PostCommitWalClear {
         /// The file whose new bytes landed.
         path: String,
-        /// The WAL failure that left the intent behind.
+        /// The commit's failed clear.
         #[source]
         source: SessionError,
+        /// `Some`: the rollback's retried clear failed too, so the next
+        /// [`Coordinator::recover`] REVERTS the landed bytes — unless a later
+        /// op's clear drops the shared log first, which makes them stay.
+        /// `None`: the intent is gone and the bytes stay.
+        retry_failure: Option<Box<SessionError>>,
+    },
+    /// A commit reject that touched no bytes, whose rollback then failed to
+    /// drop the plan's WAL intent. The intent survives, and the next
+    /// [`Coordinator::recover`] rewrites the file with its pre-edit bytes —
+    /// discarding any change made to it in between — unless a later op's
+    /// clear drops the shared log first. Not a clean reject: the caller owns
+    /// a dangling intent, not just a retry.
+    #[error("{reject}; its WAL rollback ALSO failed, so the intent survives: {rollback}")]
+    RejectRollback {
+        /// The commit reject, classified exactly as it would be alone.
+        reject: Box<CoordinatorError>,
+        /// The rollback's failed clear.
+        #[source]
+        rollback: SessionError,
     },
     /// Reading the file back after a committed edit failed — the edit landed,
     /// but the post-edit bytes the graph fold must ground itself in are
@@ -135,8 +156,20 @@ fn classify(err: SessionError) -> CoordinatorError {
     }
 }
 
+fn wal_fate(retry_failure: &Option<Box<SessionError>>) -> String {
+    match retry_failure {
+        Some(retry) => format!(
+            "its intent still dangles (retried clear: {retry}) and the next recovery reverts it"
+        ),
+        None => "the retried clear dropped its intent, so the bytes stay".to_string(),
+    }
+}
+
 /// Reclassifies a `Session::commit` failure, splitting out the ONE outcome
-/// that owns a durable disk mutation.
+/// that owns a durable disk mutation. `rollback` is the retried clear's
+/// outcome, the only evidence of whether the intent survived; a failed one
+/// is never dropped, since a surviving intent rewrites the file at the next
+/// recovery whichever way the commit went.
 ///
 /// A plan appends its WAL intent in `prepare`, so the only WAL operation left
 /// inside `commit` is the CLEAR that runs once every file is written: a WAL
@@ -144,14 +177,25 @@ fn classify(err: SessionError) -> CoordinatorError {
 /// rules out the other order — bage records a file as written only on its own
 /// success arm, so a same-file reject cannot have landed anything — which
 /// makes the split exact rather than a guess about which bytes moved.
-fn classify_commit(path: &str, err: SessionError) -> CoordinatorError {
+fn classify_commit(
+    path: &str,
+    err: SessionError,
+    rollback: Result<(), SessionError>,
+) -> CoordinatorError {
     if matches!(err, SessionError::Wal(_)) {
         return CoordinatorError::PostCommitWalClear {
             path: path.to_string(),
             source: err,
+            retry_failure: rollback.err().map(Box::new),
         };
     }
-    classify(err)
+    match rollback {
+        Ok(()) => classify(err),
+        Err(rollback) => CoordinatorError::RejectRollback {
+            reject: Box::new(classify(err)),
+            rollback,
+        },
+    }
 }
 
 /// Coordinates region-anchored edits + whole-file legs against `NodeId`s.
@@ -209,10 +253,12 @@ impl Coordinator {
     /// if the winner already rewrote the region, hard-rejects here — never a
     /// silent interleave (SPEC §6.7.6.1). A commit reject leaves the file's
     /// bytes untouched and rolls the plan's WAL intent back before returning
-    /// — with ONE exception that carries its own variant: a failure clearing
-    /// the WAL runs AFTER the write, so
-    /// [`CoordinatorError::PostCommitWalClear`] means the edit is durable and
-    /// the rollback's retry could not drop the intent either.
+    /// — a rollback that fails is [`CoordinatorError::RejectRollback`], never
+    /// a clean reject. ONE commit failure carries its own variant: a failure
+    /// clearing the WAL runs AFTER the write, so
+    /// [`CoordinatorError::PostCommitWalClear`] means the edit is durable, and
+    /// its `retry_failure` says whether the rollback's retry left the intent
+    /// that the next recovery replays.
     ///
     /// Returns the [`AppliedEdit`] pair: the `EditResult` plus the live
     /// post-edit bytes read back and VERIFIED against
@@ -253,11 +299,8 @@ impl Coordinator {
                 Ok(AppliedEdit { result, post_bytes })
             }
             Err(err) => {
-                // Best-effort cleanup: commit already failed, so a secondary
-                // rollback failure has nothing new to tell the caller — the
-                // original commit error is what matters.
-                let _ = self.session.rollback(&mut plan);
-                Err(classify_commit(locator.file_path.as_str(), err))
+                let rollback = self.session.rollback(&mut plan);
+                Err(classify_commit(locator.file_path.as_str(), err, rollback))
             }
         }
     }
@@ -561,10 +604,249 @@ mod tests {
             "the intent survives, so recovery will revert the landed edit"
         );
         assert!(
-            matches!(err, CoordinatorError::PostCommitWalClear { .. }),
+            matches!(
+                err,
+                CoordinatorError::PostCommitWalClear {
+                    retry_failure: Some(_),
+                    ..
+                }
+            ),
             "a landed-then-failed commit must NOT wear the reject variant that \
-             promises no disk change: {err}"
+             promises no disk change, and must say the intent survived: {err}"
         );
+    }
+
+    fn wal_failure() -> SessionError {
+        SessionError::Wal(bage::wal::WalError::Io {
+            op: "remove",
+            path: "wal.log".into(),
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        })
+    }
+
+    /// A commit-stage region conflict wrote nothing, so it must stay the
+    /// retryable reject even though it arrives through the same arm as the
+    /// post-write clear failure.
+    #[test]
+    fn a_commit_stage_conflict_stays_a_region_conflict() {
+        let conflict = SessionError::Conflict {
+            path: "main.go".into(),
+            reason: "conflict".into(),
+        };
+        let err = classify_commit("main.go", conflict, Ok(()));
+        assert!(
+            matches!(err, CoordinatorError::RegionConflict { .. }),
+            "{err}"
+        );
+    }
+
+    /// A reject whose rollback failed leaves an intent that rewrites the file
+    /// at the next recovery, so the caller must get BOTH causes, with the
+    /// reject still classified — never the clean reject alone.
+    #[test]
+    fn a_reject_whose_rollback_failed_names_both_causes() {
+        let conflict = SessionError::Conflict {
+            path: "main.go".into(),
+            reason: "stale region".into(),
+        };
+        let err = classify_commit("main.go", conflict, Err(wal_failure()));
+        let CoordinatorError::RejectRollback { reject, rollback } = &err else {
+            panic!("a failed rollback must not read as a clean reject: {err}");
+        };
+        assert!(
+            matches!(**reject, CoordinatorError::RegionConflict { .. }),
+            "{reject}"
+        );
+        assert!(matches!(rollback, SessionError::Wal(_)), "{rollback}");
+        let text = err.to_string();
+        assert!(text.contains("stale region"), "{text}");
+        assert!(
+            text.contains("Permission denied") || text.contains("permission denied"),
+            "{text}"
+        );
+    }
+
+    /// Whether the landed bytes survive the next recovery is decided by the
+    /// rollback's retried clear, so the variant must carry THAT outcome and
+    /// its message must not promise a revert the retry already cancelled.
+    #[test]
+    fn a_post_write_clear_failure_reports_whether_the_retry_dropped_the_intent() {
+        let dropped = classify_commit("main.go", wal_failure(), Ok(()));
+        assert!(
+            matches!(
+                dropped,
+                CoordinatorError::PostCommitWalClear {
+                    retry_failure: None,
+                    ..
+                }
+            ),
+            "{dropped}"
+        );
+        assert!(dropped.to_string().contains("the bytes stay"), "{dropped}");
+
+        let kept = classify_commit("main.go", wal_failure(), Err(wal_failure()));
+        assert!(
+            matches!(
+                kept,
+                CoordinatorError::PostCommitWalClear {
+                    retry_failure: Some(_),
+                    ..
+                }
+            ),
+            "{kept}"
+        );
+        assert!(
+            kept.to_string().contains("next recovery reverts it"),
+            "{kept}"
+        );
+    }
+
+    /// Lands an edit on `main.go` whose WAL clear fails, then makes the WAL
+    /// home writable again — the state a transient clear failure leaves. The
+    /// returned tempdirs keep the paths alive for the caller.
+    #[cfg(unix)]
+    fn land_with_dangling_intent() -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        tempfile::TempDir,
+        Utf8PathBuf,
+        CoordinatorError,
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let wal_dir = tempfile::tempdir().unwrap();
+        let log_home = tempfile::tempdir().unwrap();
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("main.go")).unwrap();
+        fs::write(&path, GO_SRC).unwrap();
+
+        let log = log_home.path().join("wal.log");
+        fs::write(&log, b"").unwrap();
+        std::os::unix::fs::symlink(&log, wal_dir.path().join("wal.log")).unwrap();
+        fs::set_permissions(wal_dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+
+        let node = node_id("main.go/a");
+        let locator = locator_for(path.as_str(), GO_SRC, "func a() {}");
+        let (coordinator, resolver) = coordinator_with(wal_dir.path(), node.clone(), locator);
+        let err = coordinator
+            .apply_edit(&resolver, &node, "func a() { return }")
+            .unwrap_err();
+        fs::set_permissions(wal_dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, wal_dir, log_home, path, err)
+    }
+
+    /// The restart half of `retry_failure: Some`: the landed bytes are on
+    /// disk until the next start, and that start's `recover` puts the
+    /// pre-edit bytes back. The variant's message promises exactly this, so a
+    /// bage change to either half must turn this red before the message lies.
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_intent_is_reverted_by_the_next_recovery() {
+        let (_dir, wal_dir, _log_home, path, err) = land_with_dangling_intent();
+        assert!(
+            matches!(
+                err,
+                CoordinatorError::PostCommitWalClear {
+                    retry_failure: Some(_),
+                    ..
+                }
+            ),
+            "{err}"
+        );
+        assert!(
+            err.to_string().contains("next recovery reverts it"),
+            "{err}"
+        );
+        assert!(
+            read(&path).contains("func a() { return }"),
+            "the edit is on disk until the restart"
+        );
+
+        Coordinator::new(wal_dir.path().to_path_buf())
+            .recover()
+            .unwrap();
+
+        assert_eq!(read(&path), GO_SRC, "the restart reverted the landed edit");
+        assert!(
+            !wal_dir.path().join("wal.log").exists(),
+            "the replayed intent cannot revert anything twice"
+        );
+    }
+
+    /// The other fate `retry_failure` documents: the log is shared, so any
+    /// later successful clear drops the dangling intent, and the landed edit
+    /// then survives the restart with no graph fold behind it.
+    #[cfg(unix)]
+    #[test]
+    fn a_later_clear_keeps_the_dangling_edit_on_disk() {
+        let (dir, wal_dir, _log_home, path, _err) = land_with_dangling_intent();
+
+        const OTHER: &str = "package main\n\nfunc z() {}\n";
+        let other = Utf8PathBuf::from_path_buf(dir.path().join("other.go")).unwrap();
+        fs::write(&other, OTHER).unwrap();
+        let node = node_id("other.go/z");
+        let locator = locator_for(other.as_str(), OTHER, "func z() {}");
+        let (coordinator, resolver) = coordinator_with(wal_dir.path(), node.clone(), locator);
+        coordinator
+            .apply_edit(&resolver, &node, "func z() { return }")
+            .expect("an unrelated edit succeeds once the WAL home is writable");
+
+        Coordinator::new(wal_dir.path().to_path_buf())
+            .recover()
+            .unwrap();
+        assert!(
+            read(&path).contains("func a() { return }"),
+            "the later clear dropped the intent, so the restart cannot revert the edit"
+        );
+    }
+
+    /// End to end through bage: a commit that rejects BEFORE writing (the
+    /// file's directory refuses the atomic temp file) while the WAL home
+    /// refuses the rollback's clear. The file must be untouched, the intent
+    /// must survive, and the error must be `RejectRollback` naming both.
+    #[cfg(unix)]
+    #[test]
+    fn a_commit_reject_whose_rollback_fails_is_not_a_clean_reject() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let wal_dir = tempfile::tempdir().unwrap();
+        let log_home = tempfile::tempdir().unwrap();
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("main.go")).unwrap();
+        fs::write(&path, GO_SRC).unwrap();
+
+        let log = log_home.path().join("wal.log");
+        fs::write(&log, b"").unwrap();
+        std::os::unix::fs::symlink(&log, wal_dir.path().join("wal.log")).unwrap();
+        fs::set_permissions(wal_dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+
+        let node = node_id("main.go/a");
+        let locator = locator_for(path.as_str(), GO_SRC, "func a() {}");
+        let (coordinator, resolver) = coordinator_with(wal_dir.path(), node.clone(), locator);
+        let err = coordinator
+            .apply_edit(&resolver, &node, "func a() { return }")
+            .unwrap_err();
+
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(wal_dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(read(&path), GO_SRC, "the reject wrote nothing");
+        assert!(
+            !fs::read(&log).unwrap().is_empty(),
+            "the failed rollback left the intent behind"
+        );
+        let CoordinatorError::RejectRollback { reject, rollback } = &err else {
+            panic!("a failed rollback must not read as a clean reject: {err}");
+        };
+        assert!(
+            matches!(
+                **reject,
+                CoordinatorError::Session(SessionError::Write { .. })
+            ),
+            "{reject}"
+        );
+        assert!(matches!(rollback, SessionError::Wal(_)), "{rollback}");
     }
 
     #[test]

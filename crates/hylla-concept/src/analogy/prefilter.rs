@@ -123,6 +123,8 @@ pub struct EmbedGuard {
 /// # Errors
 /// - [`AnalogyError::EmbeddingCountMismatch`] if `embeddings.len() !=
 ///   concepts.len()`.
+/// - [`AnalogyError::EmbeddingWidthMismatch`] if any two vectors differ in
+///   length.
 pub fn rank_pairs(
     concepts: &[PrefilterConcept<'_>],
     embeddings: &[Vec<f32>],
@@ -133,6 +135,19 @@ pub fn rank_pairs(
         return Err(AnalogyError::EmbeddingCountMismatch {
             expected: concepts.len(),
             actual: embeddings.len(),
+        });
+    }
+    if let (Some(first), Some(first_vec)) = (concepts.first(), embeddings.first())
+        && let Some((other, other_vec)) = concepts
+            .iter()
+            .zip(embeddings)
+            .find(|(_, v)| v.len() != first_vec.len())
+    {
+        return Err(AnalogyError::EmbeddingWidthMismatch {
+            first: SmolStr::from(first.id),
+            first_width: first_vec.len(),
+            other: SmolStr::from(other.id),
+            other_width: other_vec.len(),
         });
     }
     let mut scored: Vec<RankedPair> = Vec::new();
@@ -279,10 +294,10 @@ fn over_cap_event(
     })
 }
 
-/// Standard cosine similarity. Returns `0.0` for a zero-length or
-/// all-zero vector rather than dividing by zero — a degenerate/empty
-/// embedding is not meaningfully similar to anything, not an error state
-/// this pure function should propagate.
+/// Standard cosine similarity over two vectors [`rank_pairs`] has already held
+/// to one width. Returns `0.0` for a zero-length or all-zero vector rather than
+/// dividing by zero — a degenerate/empty embedding is not meaningfully similar
+/// to anything, not an error state this pure function should propagate.
 fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     let dot: f64 = a
         .iter()
@@ -498,6 +513,50 @@ mod tests {
                 actual: 1,
             }
         ));
+    }
+
+    /// A zip over a 3-wide and a 2-wide vector would score only the shared
+    /// prefix — here a perfect 1.0 — so ragged widths must refuse instead.
+    #[test]
+    fn rank_pairs_refuses_vectors_of_different_widths() {
+        let embeddings = vec![vec![1.0, 0.0, 5.0], vec![1.0, 0.0], vec![1.0, 0.0, 5.0]];
+        let err = rank_pairs(&concepts(), &embeddings, -1.0, 10).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                AnalogyError::EmbeddingWidthMismatch {
+                    first,
+                    first_width: 3,
+                    other,
+                    other_width: 2,
+                } if first == "binary-search" && other == "bisection-method"
+            ),
+            "got {err:?}"
+        );
+    }
+
+    /// End to end over a real client that declares no width: the provider's
+    /// ragged answer still fails the prefilter.
+    #[tokio::test]
+    async fn embed_and_rank_refuses_a_ragged_answer_with_no_declared_width() {
+        let base_url = spawn_embeddings_fixture(
+            r#"{"object":"list","data":[{"embedding":[1.0,0.0,5.0]},{"embedding":[1.0,0.0]}]}"#,
+        );
+        let embedder = timed(base_url, "any-model");
+        let err = embed_and_rank(&embedder, &concepts()[..2], -1.0, 10, &permissive_guard())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AnalogyError::EmbeddingWidthMismatch {
+                    first_width: 3,
+                    other_width: 2,
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
     }
 
     #[tokio::test]

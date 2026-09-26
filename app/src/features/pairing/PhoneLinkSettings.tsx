@@ -2,8 +2,16 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import type { PairingStatus } from "@/lib/remote/phoneLink";
 import { invoke } from "@tauri-apps/api/core";
-import { type JSX, useCallback, useEffect, useId, useState } from "react";
+import {
+  type JSX,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 
 /** `PhoneLinkTuning` in `crates/hylla-settings/src/phone_link.rs`. */
 export type PhoneLinkTuning = Record<string, number | number[] | string[]>;
@@ -24,21 +32,82 @@ export interface PhoneLinkSettingsView {
   settings: PhoneLinkSettings | null;
   /** Why the stored row cannot be read; a save replaces it. */
   unreadable: string | null;
+  /** A listener is up now; `settings.enabled` is only what was asked for. */
+  listening: boolean;
+  /** A listener came up for this row and is gone: stopped, not never started. */
+  stopped: boolean;
+  /** Why a link that is on is not listening, in words for the switch's line. */
+  problem: string | null;
   shipped: PhoneLinkSettings;
   fullAppCommands: string[];
+  /** The port an address choice carries when none is typed yet. */
+  suggestedPort: number;
   alwaysAllowed: string[];
+}
+
+/** `AddressChoice` in `src-tauri/src/phone_link.rs`. */
+export interface AddressChoice {
+  /** `other`: shared range Tailscale does not claim; named by address alone. */
+  kind: "tailscale" | "lan" | "other";
+  ip: string;
 }
 
 export interface PhoneLinkSettingsClient {
   settings(): Promise<PhoneLinkSettingsView>;
   saveSettings(settings: PhoneLinkSettings): Promise<PhoneLinkSettingsView>;
+  /** This computer's own addresses, offered as choices; never applied unpicked. */
+  addresses(): Promise<AddressChoice[]>;
+}
+
+/** A problem's first line is what to do; what follows is for whoever digs. */
+export function problemHeadline(problem: string): string {
+  return problem.split("\n", 1)[0];
+}
+
+/** The lines after a problem's first, behind a disclosure; nothing if none. */
+export function ProblemDetails({
+  problem,
+}: {
+  problem: string;
+}): JSX.Element | null {
+  const rest = problem.slice(problemHeadline(problem).length).trim();
+  if (rest === "") return null;
+  return (
+    <details
+      data-testid="problem-details"
+      className="text-[11px] text-muted-foreground"
+    >
+      <summary className="cursor-pointer">Details</summary>
+      <code className="select-text break-all font-mono">{rest}</code>
+    </details>
+  );
 }
 
 export const tauriPhoneLinkSettingsClient: PhoneLinkSettingsClient = {
   settings: () => invoke<PhoneLinkSettingsView>("remote_link_settings_show"),
   saveSettings: (settings) =>
     invoke<PhoneLinkSettingsView>("remote_link_settings_save", { settings }),
+  addresses: () => invoke<AddressChoice[]>("remote_link_addresses"),
 };
+
+/** `null`: nothing is known about it beyond the address itself. */
+const KIND_LABEL: Record<AddressChoice["kind"], string | null> = {
+  tailscale: "Tailscale",
+  lan: "Home network",
+  other: null,
+};
+
+/** The port already typed, so picking an address never discards it. */
+function portOf(listen: string, suggested: number): string {
+  const m = /:(\d+)$/.exec(listen.trim());
+  return m?.[1] ?? String(suggested);
+}
+
+/** Shown in place of a save the backend would refuse the same way. */
+const NEEDS_ADDRESS = [
+  "Pick an address first.",
+  "Choose one below, or type ip:port.",
+];
 
 /**
  * The backend names fields as the row spells them, which MCP callers read;
@@ -77,31 +146,65 @@ function sameList(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
+/** What the fields held when last filled from the row. */
+interface Filled {
+  listen: string;
+  commands: string;
+}
+
+function filledFrom(view: PhoneLinkSettingsView): Filled {
+  const s = view.settings ?? view.shipped;
+  return { listen: s.listen ?? "", commands: s.commands.join("\n") };
+}
+
 export function PhoneLinkSettingsForm({
   client = tauriPhoneLinkSettingsClient,
   onSaved,
+  refresh = 0,
+  onProblem,
+  onStatus,
 }: {
   client?: PhoneLinkSettingsClient;
   /** Runs after every save the backend accepted, so the pairing view re-reads. */
   onSaved?: () => void;
+  /** A change re-reads the row and whether the link listens: another window,
+   * MCP or the watcher can change either. */
+  refresh?: number;
+  /** The reason shown under the switch, so the page does not repeat it. */
+  onProblem?: (problem: string | null) => void;
+  /** Where the switch stands, for the header dot; `null` until read. */
+  onStatus?: (status: PairingStatus | null) => void;
 }): JSX.Element {
   const [view, setView] = useState<PhoneLinkSettingsView | null>(null);
   const [listen, setListen] = useState("");
   const [commands, setCommands] = useState("");
   const [errors, setErrors] = useState<string[]>([]);
+  /** The errors shown are about the address, so the field is marked invalid. */
+  const [addressWrong, setAddressWrong] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  /** Which way the switch is going while a save is in flight. */
+  const [busy, setBusy] = useState<"on" | "off" | "save" | null>(null);
+  /** Set before the first await, so a second press in the same tick — before
+   * `busy` re-renders — still sends nothing. */
+  const inFlight = useRef(false);
+  const [choices, setChoices] = useState<AddressChoice[] | null>(null);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const filled = useRef<Filled>({ listen: "", commands: "" });
+  const addressRef = useRef<HTMLInputElement>(null);
+  const switchRef = useRef<HTMLButtonElement>(null);
   const addressId = useId();
   const commandsId = useId();
   const hintId = useId();
+  const errorsId = useId();
 
   const current = view?.settings ?? view?.shipped ?? null;
 
   const adopt = useCallback((next: PhoneLinkSettingsView) => {
     setView(next);
-    const s = next.settings ?? next.shipped;
-    setListen(s.listen ?? "");
-    setCommands(s.commands.join("\n"));
+    const f = filledFrom(next);
+    filled.current = f;
+    setListen(f.listen);
+    setCommands(f.commands);
   }, []);
 
   useEffect(() => {
@@ -110,36 +213,112 @@ export function PhoneLinkSettingsForm({
       (next) => live && adopt(next),
       (e) => live && setErrors(refusal(e)),
     );
+    // A failed lookup loses the shortcuts, never the field: typing still works.
+    client.addresses().then(
+      (found) => live && setChoices(found),
+      (e) => {
+        if (!live) return;
+        setChoices([]);
+        setLookupError(e instanceof Error ? e.message : String(e));
+      },
+    );
     return () => {
       live = false;
     };
   }, [client, adopt]);
 
-  const save = async (enabled: boolean, message: string) => {
-    if (current === null) return;
-    setBusy(true);
-    setErrors([]);
+  // The whole row is re-read, so the switch and Save follow a change made
+  // elsewhere; a field the user is editing keeps what they typed.
+  useEffect(() => {
+    if (refresh === 0) return;
+    let live = true;
+    client.settings().then(
+      (next) => {
+        if (!live) return;
+        const was = filled.current;
+        const f = filledFrom(next);
+        filled.current = f;
+        setListen((typed) => (typed === was.listen ? f.listen : typed));
+        setCommands((typed) => (typed === was.commands ? f.commands : typed));
+        setView(next);
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [client, refresh]);
+
+  const problem = view?.problem ?? null;
+  useEffect(() => {
+    onProblem?.(problem);
+  }, [onProblem, problem]);
+
+  const refuse = (lines: string[], aboutAddress: boolean) => {
     setSaved(null);
+    setErrors(lines);
+    setAddressWrong(aboutAddress);
+  };
+
+  /** `keep` leaves on/off as the row has it now, wherever it was last set. */
+  const save = async (enabled: boolean | "keep", via: "switch" | "save") => {
+    if (current === null || busy !== null || inFlight.current) return;
+    if (enabled === true && listen.trim() === "") {
+      refuse(NEEDS_ADDRESS, true);
+      addressRef.current?.focus();
+      return;
+    }
+    inFlight.current = true;
+    // The switch's own line already says on or off, and is announced.
+    const message = via === "save" ? "Saved." : null;
+    setBusy(via === "save" ? "save" : enabled ? "on" : "off");
+    refuse([], false);
     try {
+      // Built on the row as stored now, carrying only what was edited here,
+      // so a save never undoes a change made in another window or by MCP.
+      const fresh = await client.settings();
+      const row = fresh.settings ?? fresh.shipped;
       const trimmed = listen.trim();
+      const edited = filled.current;
       adopt(
         await client.saveSettings({
-          ...current,
-          enabled,
-          listen: trimmed === "" ? null : trimmed,
-          commands: parseCommands(commands),
+          ...row,
+          enabled: enabled === "keep" ? row.enabled : enabled,
+          listen:
+            listen === edited.listen
+              ? row.listen
+              : trimmed === ""
+                ? null
+                : trimmed,
+          commands:
+            commands === edited.commands
+              ? row.commands
+              : parseCommands(commands),
         }),
       );
       setSaved(message);
       onSaved?.();
     } catch (e) {
-      setErrors(refusal(e));
+      const lines = refusal(e);
+      refuse(
+        lines,
+        lines.some((l) => l.startsWith("Address:")),
+      );
     } finally {
-      setBusy(false);
+      inFlight.current = false;
+      setBusy(null);
     }
   };
 
   const enabled = view?.settings?.enabled ?? false;
+  const listening = view?.listening ?? false;
+  const failed = enabled && !listening;
+  const stopped = failed && (view?.stopped ?? false);
+  const status: PairingStatus | null =
+    view === null ? null : listening ? "on" : failed ? "failed" : "off";
+  useEffect(() => {
+    onStatus?.(status);
+  }, [onStatus, status]);
   const listed = parseCommands(commands);
   const wholeApp =
     listed.length > 0 && view !== null && sameSet(listed, view.fullAppCommands);
@@ -158,9 +337,34 @@ export function PhoneLinkSettingsForm({
         ? ["The whole app.", "The phone can open terminals and run commands."]
         : [`${listed.length} command${listed.length === 1 ? "" : "s"}.`];
 
+  const noAddress = listen.trim() === "";
+  const hint =
+    busy === "on"
+      ? "Turning on…"
+      : busy === "off"
+        ? "Turning off…"
+        : listening
+          ? "On. Pair your phone below."
+          : stopped
+            ? "Stopped. It isn't listening any more."
+            : failed
+              ? "Not on. It couldn't start."
+              : noAddress
+                ? "Off. Pick an address below first."
+                : "Off. Turn it on to pair a phone.";
+  const switching = busy !== null;
+  // The suggested port comes with the view, so nothing is offered before it.
+  const offered =
+    view === null
+      ? []
+      : (choices ?? []).map((c) => ({
+          ...c,
+          value: `${c.ip}:${portOf(listen, view.suggestedPort)}`,
+        }));
+
   return (
     <section
-      aria-label="Phone link settings"
+      aria-label="Pairing settings"
       data-testid="phone-link-settings"
       className="flex flex-col gap-4 rounded-md border px-4 py-3"
     >
@@ -169,46 +373,173 @@ export function PhoneLinkSettingsForm({
           htmlFor={`${addressId}-switch`}
           className="text-[13px] font-medium"
         >
-          Phone link
+          Pairing
         </label>
+        {/* aria-disabled, not disabled, while saving: a disabled control
+            drops keyboard focus to the page. */}
         <Switch
+          ref={switchRef}
           id={`${addressId}-switch`}
-          aria-describedby={hintId}
-          checked={enabled}
-          disabled={busy || current === null}
-          onCheckedChange={(next) =>
-            void save(next, next ? "Phone link is on." : "Phone link is off.")
+          aria-describedby={
+            failed && problem ? `${hintId} ${hintId}-why` : hintId
           }
+          aria-busy={busy === "on" || busy === "off"}
+          aria-disabled={switching || undefined}
+          data-status={status ?? "off"}
+          checked={listening}
+          disabled={current === null}
+          onCheckedChange={(next) => {
+            if (!switching) void save(next, "switch");
+          }}
+          className="aria-disabled:cursor-progress aria-disabled:opacity-50"
         />
       </div>
-      <p id={hintId} className="text-[12px] text-muted-foreground">
-        {enabled ? "On. Pair your phone below." : "Off. Nothing listens."}
-      </p>
+      <div className="flex flex-col gap-1">
+        <p
+          id={hintId}
+          aria-live="polite"
+          data-testid="pairing-switch-state"
+          data-status={status ?? "off"}
+          className={`text-[12px] ${
+            failed ? "text-destructive" : "text-muted-foreground"
+          }`}
+        >
+          {hint}
+        </p>
+        {failed && problem && busy === null ? (
+          <>
+            <p
+              id={`${hintId}-why`}
+              role="alert"
+              data-tone="error"
+              data-testid="pairing-switch-problem"
+              className="text-[12px] text-destructive"
+            >
+              {problemHeadline(problem)}
+            </p>
+            <ProblemDetails problem={problem} />
+          </>
+        ) : null}
+        {/* The switch reads off here and pressing it retries, so stopping
+            the retries needs its own control. */}
+        {failed ? (
+          <div>
+            <Button
+              variant="outline"
+              size="sm"
+              aria-disabled={switching || undefined}
+              onClick={() =>
+                // This button leaves once off lands; focus goes to the switch.
+                void save(false, "switch").then(() =>
+                  switchRef.current?.focus(),
+                )
+              }
+              className="aria-disabled:cursor-progress aria-disabled:opacity-50"
+            >
+              Turn off
+            </Button>
+          </div>
+        ) : null}
+      </div>
+      {view?.unreadable ? (
+        <div
+          role="alert"
+          data-tone="error"
+          data-testid="phone-link-unreadable"
+          className="text-[12px] text-destructive"
+        >
+          {view.unreadable}
+        </div>
+      ) : null}
+      {errors.length > 0 && (
+        <div
+          id={errorsId}
+          role="alert"
+          data-tone="error"
+          className="flex flex-col gap-1 text-[12px] text-destructive"
+        >
+          {errors.map((line) => (
+            <span key={line}>{line}</span>
+          ))}
+        </div>
+      )}
+      {saved !== null && errors.length === 0 && (
+        <div role="status" className="text-[12px] text-muted-foreground">
+          {saved}
+        </div>
+      )}
 
       <div className="flex flex-col gap-1.5">
         <label htmlFor={addressId} className="text-[12px] font-medium">
           Address
         </label>
+        {offered.length > 0 && (
+          <fieldset
+            aria-label="This computer's addresses"
+            className="m-0 flex min-w-0 flex-wrap gap-2 border-0 p-0"
+          >
+            {offered.map((c) => (
+              <Button
+                key={c.ip}
+                variant={listen.trim() === c.value ? "secondary" : "outline"}
+                size="sm"
+                aria-label={
+                  KIND_LABEL[c.kind] === null
+                    ? `Use address ${c.value}`
+                    : `Use ${KIND_LABEL[c.kind]} address ${c.value}`
+                }
+                aria-pressed={listen.trim() === c.value}
+                disabled={current === null}
+                onClick={() => {
+                  setListen(c.value);
+                  refuse([], false);
+                }}
+              >
+                {KIND_LABEL[c.kind] === null ? null : `${KIND_LABEL[c.kind]} `}
+                <span className="font-mono text-[11px]">{c.ip}</span>
+              </Button>
+            ))}
+          </fieldset>
+        )}
         <Input
+          ref={addressRef}
           id={addressId}
           value={listen}
-          placeholder="100.64.0.1:4960"
+          placeholder="ip:port"
           spellCheck={false}
           autoCapitalize="off"
           autoCorrect="off"
-          disabled={busy || current === null}
-          onChange={(e) => setListen(e.target.value)}
-          className="font-mono text-[12px]"
+          aria-invalid={addressWrong}
+          aria-describedby={addressWrong ? errorsId : undefined}
+          disabled={current === null}
+          onChange={(e) => {
+            setListen(e.target.value);
+            // The complaint was about what is being retyped; it is stale now.
+            if (addressWrong) refuse([], false);
+          }}
+          className="font-mono text-[12px] placeholder:font-sans placeholder:text-muted-foreground/70"
         />
         <span className="text-[11px] text-muted-foreground">
-          This computer's own address and a port. 0.0.0.0 is not allowed.
+          {choices !== null && offered.length === 0
+            ? "No Tailscale or home network found. Type this computer's address and a port."
+            : "This computer's own address and a port. 0.0.0.0 is not allowed."}
         </span>
+        {lookupError !== null && (
+          <span
+            role="alert"
+            data-tone="error"
+            data-testid="phone-link-lookup-error"
+            className="text-[11px] text-destructive"
+          >
+            {lookupError}
+          </span>
+        )}
         <details className="text-[11px] text-muted-foreground">
           <summary className="cursor-pointer">Which address?</summary>
           <p className="mt-1">
             Use this computer's Tailscale address (starts with 100.) so only
             your own devices can reach it. A home network address works too.
-            IPv6 goes in brackets: [fd7a::1]:4960.
+            IPv6 goes in brackets: [fd7a::1]:{view?.suggestedPort ?? "port"}.
           </p>
         </details>
       </div>
@@ -234,7 +565,7 @@ export function PhoneLinkSettingsForm({
           <Button
             variant="outline"
             size="sm"
-            disabled={busy || listed.length === 0}
+            disabled={listed.length === 0}
             onClick={() => setCommands("")}
           >
             Allow nothing
@@ -242,7 +573,7 @@ export function PhoneLinkSettingsForm({
           <Button
             variant="outline"
             size="sm"
-            disabled={busy || view === null}
+            disabled={view === null}
             onClick={() =>
               setCommands((view?.fullAppCommands ?? []).join("\n"))
             }
@@ -260,23 +591,13 @@ export function PhoneLinkSettingsForm({
             value={commands}
             rows={6}
             spellCheck={false}
-            disabled={busy || current === null}
+            disabled={current === null}
             onChange={(e) => setCommands(e.target.value)}
             className="mt-1 font-mono text-[11px]"
           />
         </details>
       </fieldset>
 
-      {view?.unreadable ? (
-        <div
-          role="alert"
-          data-tone="error"
-          data-testid="phone-link-unreadable"
-          className="text-[12px] text-destructive"
-        >
-          {view.unreadable}
-        </div>
-      ) : null}
       {unsaved && (
         <p
           data-testid="phone-link-unsaved"
@@ -286,28 +607,14 @@ export function PhoneLinkSettingsForm({
           <span>Save keeps it. The switch saves it too.</span>
         </p>
       )}
-      {errors.length > 0 && (
-        <div
-          role="alert"
-          data-tone="error"
-          className="flex flex-col gap-1 text-[12px] text-destructive"
-        >
-          {errors.map((line) => (
-            <span key={line}>{line}</span>
-          ))}
-        </div>
-      )}
-      {saved !== null && errors.length === 0 && (
-        <div role="status" className="text-[12px] text-muted-foreground">
-          {saved}
-        </div>
-      )}
 
       <div>
         <Button
           size="sm"
-          disabled={busy || current === null}
-          onClick={() => void save(enabled, "Saved.")}
+          aria-disabled={switching || undefined}
+          disabled={current === null}
+          onClick={() => void save("keep", "save")}
+          className="aria-disabled:cursor-progress aria-disabled:opacity-50"
         >
           Save
         </Button>

@@ -97,9 +97,9 @@ pub struct HarnessDeclarationWire {
     /// persistable secret values.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// Variable NAMES the spawn passes from its environment, never values;
-    /// omitted means none.
-    #[serde(default)]
+    /// Variable NAMES the spawn passes from its environment, never values.
+    /// Required, `[]` for none: the write replaces the row, so an omitted field
+    /// would silently clear the pass-through.
     pub env_names: Vec<String>,
     /// Working directory; omitted means per-run isolation.
     pub cwd: Option<String>,

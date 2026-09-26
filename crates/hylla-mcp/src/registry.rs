@@ -434,10 +434,10 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     // The phone link's settings.db row: the same declaration the desktop app's
-    // Settings > Phone link writes, through the same validated write.
+    // Settings > Pairing writes, through the same validated write.
     ToolSpec {
         wire_name: "hylla_admin_phone_link_get",
-        summary: "Orch-only: reads the phone link settings (on/off, listen address, commands).",
+        summary: "Orch-only: reads the Pairing settings (on/off, listen address, commands).",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -445,7 +445,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_phone_link_set",
-        summary: "Orch-only: validates and saves the phone link settings; a running desktop applies them without a relaunch.",
+        summary: "Orch-only: validates and saves the Pairing settings; a running desktop applies them without a relaunch.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -492,6 +492,32 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Orch-only: lists every kanban card with its comments, open questions and outcomes.",
         category: ToolCategory::Work,
         mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    // The orchestrator's own board writes. `Sm`: an unpinned serve only, since
+    // the author is a free argument rather than a pin.
+    ToolSpec {
+        wire_name: "hylla_card_create",
+        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, and optional refs to corpus nodes and work nodes.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_question_ask",
+        summary: "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_question_answer",
+        summary: "Orch-only: answers a question (one answer each), or with follow_up records a clarifying question linked to it by caused_by; the original stays open.",
+        category: ToolCategory::Work,
+        mutating: true,
         authority: AuthorityClass::Sm,
         planned: false,
     },
@@ -958,6 +984,9 @@ mod tests {
             "hylla_admin_phone_link_get",
             "hylla_admin_phone_link_set",
             "hylla_board_get",
+            "hylla_card_create",
+            "hylla_question_ask",
+            "hylla_question_answer",
             "hylla_workflow_run",
             "hylla_workflow_resume",
         ]
@@ -1083,6 +1112,9 @@ mod tests {
             ("hylla_card_ask", Wc),
             ("hylla_card_outcome", Wc),
             ("hylla_board_get", Sm),
+            ("hylla_card_create", Sm),
+            ("hylla_question_ask", Sm),
+            ("hylla_question_answer", Sm),
             ("hylla_workflow_run", Sm),
             ("hylla_workflow_resume", Sm),
             ("hylla_enrichment_context", R),

@@ -1805,6 +1805,20 @@ mod tests {
         assert!(err.to_string().contains("env_nmaes"), "{err}");
     }
 
+    /// The same guard one level up: a misspelled key beside `declaration`
+    /// refuses the shipped seed rather than being dropped. The control is the
+    /// shipped file itself, so the refusal can only come from the added key.
+    #[test]
+    fn seed_profile_refuses_an_unknown_key() {
+        serde_json::from_str::<Vec<SeedProfile>>(SEED_HARNESS_PROFILES).expect("control parses");
+        let mut doc: Json = serde_json::from_str(SEED_HARNESS_PROFILES).expect("json");
+        doc[0]["previously_shiped"] = Json::Array(Vec::new());
+        let err = serde_json::from_value::<Vec<SeedProfile>>(doc)
+            .err()
+            .expect("a misspelled key must refuse");
+        assert!(err.to_string().contains("previously_shiped"), "{err}");
+    }
+
     /// Every shipped profile passes `PATH` and `HOME`: the spawn clears the
     /// environment, so without them a bare program name is never found and a
     /// subscription harness finds no login.

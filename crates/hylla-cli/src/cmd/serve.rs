@@ -287,8 +287,8 @@ async fn build_server(
     // so `with_trust` gets a `TrustGate` over a CLONE (SettingsDb is Clone —
     // shared connection) and `with_settings` gets the original.
     let settings = common::open_settings_db(config_path).await?;
-    // Insert-if-absent: a fresh install gets our default process as editable rows, and a row a
-    // user edited is never reverted.
+    // A fresh install gets our default process as editable rows. The seed never reverts a user's
+    // edit, and never resurrects a composite they deleted.
     hylla_workflow::seed_shipped_defaults(&settings)
         .await
         .context("seed the shipped default workflow definitions and prompts")?;
@@ -321,7 +321,13 @@ async fn build_server(
     let commit_identity = common::resolve_commit_identity(config_path)?;
     let audit = open_audit_db(config_path).await?;
     let work = open_work_graph(config_path, &cascade).await?;
+    let work_limits =
+        hylla_work::WorkLimits::resolve(&cascade).context("resolve the work.limits declaration")?;
     let board_channel = board_channel(&cascade, card_pin.as_ref())?;
+    // Resolved before serving so a broken sink declaration refuses startup
+    // rather than surfacing on the first question.
+    let notify =
+        hylla_config::resolve_notify_config(&cascade).context("resolve the notify declaration")?;
     // Bounds and the policy root resolve per run off this cascade, so a serve that never drives a
     // workflow is not refused for a declaration only a run needs.
     let workflow_host = hylla_runtime::run::DeclaredRunHost::new(
@@ -338,6 +344,8 @@ async fn build_server(
         .with_pairing_units(pairing_units)
         .with_audit(audit)
         .with_work(work)
+        .with_work_limits(work_limits)
+        .with_notify(notify)
         .with_workflow_control(RuntimeWorkflowControl(workflow_host))
         .with_trust(TrustGate::new(settings.clone()))
         // Servers are rooted at a copy under this host's resolved data dir,

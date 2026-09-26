@@ -471,14 +471,14 @@ pub enum ContentFallback {
 }
 
 impl ContentFallback {
-    fn policy_token(self) -> &'static str {
+    pub(crate) fn policy_token(self) -> &'static str {
         match self {
             Self::Split => FallbackPolicy::Split.as_str(),
             Self::Reject => FallbackPolicy::Reject.as_str(),
         }
     }
 
-    fn action(self) -> FallbackAction {
+    pub(crate) fn action(self) -> FallbackAction {
         match self {
             Self::Split => FallbackAction::Split,
             Self::Reject => FallbackAction::Reject,
@@ -811,6 +811,18 @@ pub enum EmbeddingLowerError {
         /// Every over-cap input, named by node.
         events: Vec<FallbackEvent>,
     },
+    /// A carried summary no longer fits the declared model. No content
+    /// fallback applies: an accepted summary is neither split nor parked
+    /// vectorless, so the ingest stops whatever policy was declared.
+    #[error(
+        "carried summary over the embedding model's cap; declare a model with a larger input cap: {}",
+        over_cap_summary(.events)
+    )]
+    CarriedSummaryOverCap {
+        /// Every over-cap carried summary, named by node, under the declared
+        /// policy.
+        events: Vec<FallbackEvent>,
+    },
 }
 
 /// Counts, the largest known size, and every offending node — the operator
@@ -880,7 +892,9 @@ impl EmbeddingLowerError {
     #[must_use]
     pub fn fallback_events(&self) -> Option<&[FallbackEvent]> {
         match self {
-            Self::SplitDeferred { events } | Self::OverCapRefused { events } => Some(events),
+            Self::SplitDeferred { events }
+            | Self::OverCapRefused { events }
+            | Self::CarriedSummaryOverCap { events } => Some(events),
             Self::OutcomeCountMismatch { .. }
             | Self::VectorDimensionMismatch { .. }
             | Self::BlankModel
@@ -1938,6 +1952,10 @@ mod tests {
             None,
             Duration::from_millis(30_000),
             Duration::from_millis(5_000),
+            hylla_llm::DeclaredWidth {
+                width: NonZeroU32::new(8).unwrap(),
+                request: false,
+            },
         )
         .unwrap();
         let from_production = ContentEmbeddingRuntime::new(

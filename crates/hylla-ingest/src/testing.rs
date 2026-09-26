@@ -10,6 +10,7 @@
 
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hylla_llm::{
     BatchLimits, BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError,
@@ -73,6 +74,110 @@ impl Embedder for FixedEmbedder {
     fn model_id(&self) -> &str {
         MODEL
     }
+}
+
+/// Deterministic vector of `text`: distinct texts get distinct vectors, so a
+/// probe can prove WHICH text a persisted row embeds, not merely that one
+/// exists.
+#[must_use]
+pub fn text_vector(text: &str) -> Vec<f32> {
+    (0..DIMENSION)
+        .map(|axis| {
+            let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ u64::from(axis);
+            for byte in text.bytes() {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            // 1..=1024 in 1/1024 steps: exact in f32, never zero, so cosine
+            // search stays defined on every row.
+            f32::from(u16::try_from(hash % 1024).expect("below 1024") + 1) / 1024.0
+        })
+        .collect()
+}
+
+/// In-process [`Embedder`] returning [`text_vector`] of each input.
+struct TextEmbedder;
+
+#[async_trait::async_trait]
+impl Embedder for TextEmbedder {
+    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
+        Ok(inputs.iter().map(|text| text_vector(text)).collect())
+    }
+
+    fn model_id(&self) -> &str {
+        MODEL
+    }
+}
+
+fn runtime(
+    embedder: Arc<dyn Embedder>,
+    max_input_tokens: usize,
+    fallback: FallbackPolicy,
+) -> ContentEmbeddingRuntime {
+    ContentEmbeddingRuntime::new(
+        BoundedEmbedder::from_double_for_tests(embedder, std::time::Duration::from_secs(5)),
+        GuardConfig {
+            max_input_tokens,
+            margin: 0,
+            batch: one_request_limits(),
+        },
+        TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
+        MODEL,
+        dimension(),
+        fallback,
+    )
+    .expect("test runtime values are self-consistent")
+}
+
+/// [`content_embedding_runtime`] whose vectors are [`text_vector`] of the
+/// input.
+#[must_use]
+pub fn text_embedding_runtime() -> ContentEmbeddingRuntime {
+    runtime(Arc::new(TextEmbedder), 8_192, FallbackPolicy::Reject)
+}
+
+/// [`text_embedding_runtime`] with a declared token cap and fallback, for
+/// capacity refusals.
+#[must_use]
+pub fn capped_text_embedding_runtime(
+    max_input_tokens: usize,
+    fallback: FallbackPolicy,
+) -> ContentEmbeddingRuntime {
+    runtime(Arc::new(TextEmbedder), max_input_tokens, fallback)
+}
+
+/// [`TextEmbedder`] that counts provider calls, so a test can prove a refusal
+/// spent nothing.
+struct CountingTextEmbedder(Arc<AtomicUsize>);
+
+#[async_trait::async_trait]
+impl Embedder for CountingTextEmbedder {
+    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        TextEmbedder.embed(inputs).await
+    }
+
+    fn model_id(&self) -> &str {
+        MODEL
+    }
+}
+
+/// [`capped_text_embedding_runtime`] plus the count of provider calls it
+/// makes.
+#[must_use]
+pub fn counting_text_embedding_runtime(
+    max_input_tokens: usize,
+    fallback: FallbackPolicy,
+) -> (ContentEmbeddingRuntime, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    (
+        runtime(
+            Arc::new(CountingTextEmbedder(Arc::clone(&calls))),
+            max_input_tokens,
+            fallback,
+        ),
+        calls,
+    )
 }
 
 /// The shipped per-language unit declaration, as a host reading a freshly

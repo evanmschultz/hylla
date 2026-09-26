@@ -23,6 +23,7 @@ pub mod config;
 pub mod data;
 pub mod ingest;
 pub mod lsp;
+pub mod policy;
 pub mod retraction;
 pub mod routes;
 pub mod search;
@@ -103,6 +104,19 @@ pub enum Commands {
         #[command(subcommand)]
         action: CapabilityAction,
     },
+    /// Lagom policy surface: pin a projection for a session you launch yourself.
+    Policy {
+        /// Which policy action to run.
+        #[command(subcommand)]
+        action: PolicyAction,
+    },
+}
+
+/// `hylla policy` actions. CLI-only, like [`CapabilityAction`].
+#[derive(Debug, Subcommand)]
+pub enum PolicyAction {
+    /// Mints a pinned lagom record and prints the `mcpServers` entry that serves it.
+    Mint(policy::PolicyMintArgs),
 }
 
 /// `hylla capability` actions.
@@ -186,6 +200,13 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
             // and a `Report` is JSON-serialized, which is the leak.
             CapabilityAction::Mint(args) => {
                 capability::run(config_path, args).await?;
+                Ok(None)
+            }
+        },
+        // Prints its own entry: stdout must hold that JSON alone to be redirectable.
+        Commands::Policy { action } => match action {
+            PolicyAction::Mint(args) => {
+                policy::run(config_path, args).await?;
                 Ok(None)
             }
         },

@@ -1,5 +1,6 @@
 //! Kanban card tools over the work graph: `hylla_card_{get,comment,ask,outcome}`
-//! for a card-pinned agent, `hylla_board_get` for the orchestrator.
+//! for a card-pinned agent; `hylla_board_get`, `hylla_card_create` and
+//! `hylla_question_{ask,answer}` for the orchestrator.
 //!
 //! The card and the author are PINNED: lagom injects `card_id` and `agent_id`
 //! as fixed arguments, and the serve that hosts the agent carries the same pair
@@ -9,7 +10,10 @@
 
 use futures::TryStreamExt;
 use hylla_model::{EdgeQuery, NodeId, NodeQuery};
-use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
+use hylla_work::{
+    Author, CorpusRef, CorpusTarget, NewCard, NewQuestion, NewWorkNode, WorkEdgeKind, WorkError,
+    WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
+};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -118,12 +122,69 @@ pub(crate) enum CardToolError {
         #[source]
         source: Box<WorkError>,
     },
+    /// The id is not a question in work.db.
+    #[error("`{tool}` refused: question `{question_id}` does not exist in work.db")]
+    QuestionNotFound {
+        tool: &'static str,
+        question_id: String,
+    },
+    /// No size limits are wired, so nothing bounds what would be written.
+    #[error("`{tool}` unavailable: no work.limits declaration is wired on this server")]
+    LimitsNotConfigured { tool: &'static str },
+    /// No notify declaration is wired, so a question could not say whether it
+    /// reached the developer.
+    #[error("`{tool}` unavailable: no notify declaration is wired on this server")]
+    NotifyNotConfigured { tool: &'static str },
+    /// No settings.db is wired, so no column is declared.
+    #[error("`{tool}` unavailable: no settings.db configured, so no column is declared")]
+    SettingsNotConfigured { tool: &'static str },
+    /// The declared columns could not be read.
+    #[error("`{tool}` failed reading declared columns: {source}")]
+    Settings {
+        tool: &'static str,
+        #[source]
+        source: Box<hylla_settings::SettingsError>,
+    },
+    /// Input the caller can fix: the work graph refused it by name.
+    #[error("`{tool}` refused: {source}")]
+    Refused {
+        tool: &'static str,
+        code: &'static str,
+        #[source]
+        source: Box<WorkError>,
+    },
 }
 
 impl CardToolError {
     fn work(tool: &'static str, source: WorkError) -> Self {
         Self::Work {
             tool,
+            source: Box::new(source),
+        }
+    }
+
+    /// Splits a work-graph error into a caller refusal or a server failure.
+    fn refused_or_work(tool: &'static str, source: WorkError) -> Self {
+        let code = match &source {
+            WorkError::UndeclaredColumn { .. } => "column-undeclared",
+            WorkError::InvalidRef { .. } | WorkError::DuplicateRef { .. } => "ref-invalid",
+            WorkError::UnknownRef { .. } => "ref-not-found",
+            WorkError::EmptyTitle | WorkError::BadTitle { .. } => "title-invalid",
+            WorkError::EmptyBody { .. } => "body-empty",
+            WorkError::TooLong { .. } => "too-long",
+            WorkError::AlreadyAnswered { .. } => "already-answered",
+            WorkError::AlreadyExists { .. } => "already-exists",
+            WorkError::NotABoardCard { .. } => "not-a-board-card",
+            WorkError::WrongKind { .. } => "wrong-kind",
+            WorkError::Drift { .. } => "drift",
+            WorkError::EmptyAuthor
+            | WorkError::InvalidKey { .. }
+            | WorkError::PaddedName { .. } => "name-invalid",
+            _ => return Self::work(tool, source),
+        };
+        Self::Refused {
+            tool,
+            code,
             source: Box::new(source),
         }
     }
@@ -139,15 +200,49 @@ impl CardToolError {
             Self::CardNotFound { .. } => "card-not-found",
             Self::OrchOnly { .. } => "settings-admin-forbidden",
             Self::Work { .. } => "work-graph-failed",
+            Self::QuestionNotFound { .. } => "question-not-found",
+            Self::SettingsNotConfigured { .. } => "settings-not-configured",
+            Self::Settings { .. } => "settings-failed",
+            Self::LimitsNotConfigured { .. } => "limits-not-configured",
+            Self::NotifyNotConfigured { .. } => "notify-not-configured",
+            Self::Refused { code, .. } => code,
+        }
+    }
+
+    /// The refused value, keyed by its field, so a caller need not parse prose.
+    fn refused_value(&self) -> Option<(&'static str, String)> {
+        match self {
+            Self::CardNotFound { card_id, .. } => Some(("card_id", card_id.clone())),
+            Self::QuestionNotFound { question_id, .. } => {
+                Some(("question_id", question_id.clone()))
+            }
+            Self::Refused { source, .. } => match source.as_ref() {
+                WorkError::UndeclaredColumn { column, .. } => Some(("column", column.clone())),
+                WorkError::UnknownRef { id } => Some(("work_ref", id.to_string())),
+                WorkError::TooLong { field, .. } | WorkError::EmptyBody { field } => {
+                    Some(("field", (*field).to_owned()))
+                }
+                _ => None,
+            },
+            _ => None,
         }
     }
 }
 
 impl From<CardToolError> for rmcp::ErrorData {
     fn from(err: CardToolError) -> Self {
-        let data = Some(serde_json::json!({ "hylla_error": err.code() }));
+        let mut data = serde_json::json!({ "hylla_error": err.code() });
+        if let Some((field, value)) = err.refused_value() {
+            data[field] = serde_json::Value::String(value);
+        }
+        let data = Some(data);
         match err {
-            CardToolError::Work { .. } | CardToolError::WorkNotConfigured { .. } => {
+            CardToolError::Work { .. }
+            | CardToolError::WorkNotConfigured { .. }
+            | CardToolError::SettingsNotConfigured { .. }
+            | CardToolError::LimitsNotConfigured { .. }
+            | CardToolError::NotifyNotConfigured { .. }
+            | CardToolError::Settings { .. } => {
                 rmcp::ErrorData::internal_error(err.to_string(), data)
             }
             _ => rmcp::ErrorData::invalid_params(err.to_string(), data),
@@ -184,6 +279,138 @@ pub struct BoardGetParams {
     pub limit: Option<u32>,
 }
 
+/// A pointer to one corpus node. Give `path_id` or `uuid`, never both.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CorpusRefWire {
+    /// Artifact the node lives in.
+    pub artifact_id: String,
+    /// Branch it lives on.
+    pub branch: String,
+    /// Path id shared by every version, rooted at `<artifact_id>@<branch>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_id: Option<String>,
+    /// Uuid of one version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uuid: Option<String>,
+}
+
+impl CorpusRefWire {
+    fn parse(self) -> Result<CorpusRef, WorkError> {
+        let bad = |reason: String| WorkError::InvalidRef { reason };
+        let target = match (self.path_id, self.uuid) {
+            (Some(p), None) => CorpusTarget::PathId(p),
+            (None, Some(u)) => CorpusTarget::Uuid(
+                uuid::Uuid::parse_str(&u).map_err(|_| bad(format!("uuid {u:?} is not a uuid")))?,
+            ),
+            (Some(_), Some(_)) => return Err(bad("give path_id or uuid, not both".to_owned())),
+            (None, None) => return Err(bad("give path_id or uuid".to_owned())),
+        };
+        CorpusRef::new(self.artifact_id, self.branch, target)
+    }
+
+    fn of(r: &CorpusRef) -> Self {
+        let (path_id, uuid) = match r.target() {
+            CorpusTarget::PathId(p) => (Some(p), None),
+            CorpusTarget::Uuid(u) => (None, Some(u.to_string())),
+        };
+        Self {
+            artifact_id: r.artifact_id().to_owned(),
+            branch: r.branch().to_owned(),
+            path_id,
+            uuid,
+        }
+    }
+}
+
+/// `hylla_card_create` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardCreateParams {
+    /// Card key; a retry with the same key is refused, not duplicated.
+    /// Omitted mints a fresh one.
+    pub card_id: Option<String>,
+    /// Who is posting it.
+    pub author: String,
+    /// A declared board column.
+    pub column: String,
+    /// Short title.
+    pub title: String,
+    /// Full text.
+    pub body: String,
+    /// Corpus nodes it concerns.
+    #[serde(default)]
+    pub refs: Vec<CorpusRefWire>,
+    /// Work node ids it concerns.
+    #[serde(default)]
+    pub work_refs: Vec<String>,
+}
+
+/// `hylla_question_ask` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionAskParams {
+    /// Card key the question hangs on.
+    pub card_id: String,
+    /// Who asks.
+    pub author: String,
+    /// One line: what a notification shows.
+    pub title: String,
+    /// The full explanation.
+    pub body: String,
+    /// Corpus nodes it concerns.
+    #[serde(default)]
+    pub refs: Vec<CorpusRefWire>,
+    /// Work node ids it concerns.
+    #[serde(default)]
+    pub work_refs: Vec<String>,
+}
+
+/// A reply that is itself a question.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FollowUpParams {
+    /// One line: what a notification shows.
+    pub title: String,
+    /// Corpus nodes it concerns.
+    #[serde(default)]
+    pub refs: Vec<CorpusRefWire>,
+    /// Work node ids it concerns.
+    #[serde(default)]
+    pub work_refs: Vec<String>,
+}
+
+/// `hylla_question_answer` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionAnswerParams {
+    /// Node id of the question.
+    pub question_id: String,
+    /// Who replies.
+    pub author: String,
+    /// The answer, or the follow-up question's full text.
+    pub body: String,
+    /// Present: record the reply as a new question linked to this one, which
+    /// stays open. Absent: answer it; a question takes one answer.
+    pub follow_up: Option<FollowUpParams>,
+}
+
+/// A reply written by `hylla_question_answer`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReplyOutput {
+    /// Node id of the reply.
+    pub node_id: String,
+    /// `work.answer` or `work.question`.
+    pub kind: String,
+    /// The question replied to.
+    pub question_id: String,
+    /// Who replied.
+    pub author: String,
+    /// The push for a follow-up question; absent for an answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notify: Option<NotifyOutcome>,
+}
+
 /// A node written by a card tool.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct CardWriteOutput {
@@ -197,6 +424,55 @@ pub struct CardWriteOutput {
     pub card_id: String,
     /// Who wrote it.
     pub author: String,
+    /// The push for a question to the developer; absent for other writes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notify: Option<NotifyOutcome>,
+}
+
+/// What the push did. A failed push never fails the call: the question is
+/// already on the board.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct NotifyOutcome {
+    /// `sent`, `disabled` or `failed`.
+    pub status: NotifyStatus,
+    /// Why it failed; present only for `failed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Push result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum NotifyStatus {
+    /// The sink accepted it.
+    Sent,
+    /// The declaration turns pushes off; nothing was sent.
+    Disabled,
+    /// The push failed; `error` says why.
+    Failed,
+}
+
+/// Pushes a written question's one-line title to the declared sink.
+async fn push_question(config: &hylla_config::NotifyConfig, title: &str) -> NotifyOutcome {
+    let failed = |e: crate::notify::NotifyError| NotifyOutcome {
+        status: NotifyStatus::Failed,
+        error: Some(e.to_string()),
+    };
+    let summary = match crate::notify::QuestionSummary::new(title, None) {
+        Ok(s) => s,
+        Err(e) => return failed(e),
+    };
+    match crate::notify::notify_question(config, &summary).await {
+        Ok(crate::notify::NotifyReceipt::Sent { .. }) => NotifyOutcome {
+            status: NotifyStatus::Sent,
+            error: None,
+        },
+        Ok(crate::notify::NotifyReceipt::Disabled) => NotifyOutcome {
+            status: NotifyStatus::Disabled,
+            error: None,
+        },
+        Err(e) => failed(e),
+    }
 }
 
 /// One comment, outcome, or answer.
@@ -217,12 +493,27 @@ pub struct QuestionDto {
     pub node_id: String,
     /// Who asked.
     pub author: String,
+    /// One-line title, when the asker gave one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// The question.
     pub body: String,
     /// `true` while no answer exists.
     pub open: bool,
     /// Answers, in id order.
     pub answers: Vec<WorkEntryDto>,
+    /// Nodes this question replies to or arose from (`caused_by`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub caused_by: Vec<String>,
+    /// Questions raised in reply to this one, in id order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub follow_ups: Vec<String>,
+    /// Corpus nodes it concerns.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<CorpusRefWire>,
+    /// Work nodes it concerns (`refers_to`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub work_refs: Vec<String>,
 }
 
 /// A card with everything hanging on it.
@@ -245,9 +536,15 @@ pub struct CardDto {
     /// Branch the card's work happens on, once linked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Corpus nodes it concerns.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<CorpusRefWire>,
+    /// Work nodes it concerns (`refers_to`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub work_refs: Vec<String>,
     /// Comments, in id order.
     pub comments: Vec<WorkEntryDto>,
-    /// Questions, in id order.
+    /// Questions, in the order they were asked.
     pub questions: Vec<QuestionDto>,
     /// Outcomes, in id order.
     pub outcomes: Vec<WorkEntryDto>,
@@ -293,6 +590,23 @@ async fn sources_into(
     Ok(from)
 }
 
+/// Targets of `relation` edges leaving `from`, sorted so output order is stable.
+async fn targets_from(
+    work: &WorkGraph,
+    from: &NodeId,
+    relation: WorkEdgeKind,
+) -> Result<Vec<String>, WorkError> {
+    let mut to: Vec<String> = work
+        .edges_from(from)
+        .await?
+        .into_iter()
+        .filter(|e| e.kind == relation)
+        .map(|e| e.to.to_string())
+        .collect();
+    to.sort();
+    Ok(to)
+}
+
 async fn card_view(work: &WorkGraph, card_key: &str, card: WorkNode) -> Result<CardDto, WorkError> {
     let mut comments = Vec::new();
     let mut questions = Vec::new();
@@ -307,13 +621,30 @@ async fn card_view(work: &WorkGraph, card_key: &str, card: WorkNode) -> Result<C
                 for answer in sources_into(work, &node.id, WorkEdgeKind::Answers).await? {
                     answers.push(entry(work.node(&answer).await?));
                 }
-                questions.push(QuestionDto {
-                    node_id: node.id.to_string(),
-                    author: node.author.as_str().to_owned(),
-                    body: node.body,
-                    open: answers.is_empty(),
-                    answers,
-                });
+                let mut follow_ups = Vec::new();
+                for source in sources_into(work, &node.id, WorkEdgeKind::CausedBy).await? {
+                    if work.node(&source).await?.kind == WorkNodeKind::Question {
+                        follow_ups.push(source.to_string());
+                    }
+                }
+                // A question is written once, so the window it opened is when
+                // it was asked; the id breaks ties within one band.
+                let asked = work.node_version(&node.id).await?.window.version_start;
+                questions.push((
+                    asked,
+                    QuestionDto {
+                        follow_ups,
+                        caused_by: targets_from(work, &node.id, WorkEdgeKind::CausedBy).await?,
+                        work_refs: targets_from(work, &node.id, WorkEdgeKind::RefersTo).await?,
+                        refs: node.refs.iter().map(CorpusRefWire::of).collect(),
+                        node_id: node.id.to_string(),
+                        author: node.author.as_str().to_owned(),
+                        title: node.title,
+                        body: node.body,
+                        open: answers.is_empty(),
+                        answers,
+                    },
+                ));
             }
             // The work graph admits `on` only from the three kinds above.
             other => {
@@ -324,7 +655,11 @@ async fn card_view(work: &WorkGraph, card_key: &str, card: WorkNode) -> Result<C
             }
         }
     }
+    questions.sort_by(|(a, qa), (b, qb)| a.cmp(b).then_with(|| qa.node_id.cmp(&qb.node_id)));
+    let questions = questions.into_iter().map(|(_, q)| q).collect();
     Ok(CardDto {
+        work_refs: targets_from(work, &card.id, WorkEdgeKind::RefersTo).await?,
+        refs: card.refs.iter().map(CorpusRefWire::of).collect(),
         card_id: card_key.to_owned(),
         node_id: card.id.to_string(),
         author: card.author.as_str().to_owned(),
@@ -436,6 +771,7 @@ impl HyllaServer {
             kind: kind.as_str().to_owned(),
             card_id: params.card_id,
             author: node.author.as_str().to_owned(),
+            notify: None,
         })
     }
 
@@ -480,6 +816,206 @@ impl HyllaServer {
         }
         Ok(BoardOutput { cards, truncated })
     }
+
+    /// Refuses on a card-pinned serve. The dispatcher already closes the
+    /// orch-only family; this holds when a handler is reached another way.
+    fn refuse_pinned(&self, tool: &'static str) -> Result<(), CardToolError> {
+        match self.card_pin() {
+            Some(pin) => Err(CardToolError::OrchOnly {
+                tool,
+                pinned: pin.card_id().to_owned(),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    fn limits_for(&self, tool: &'static str) -> Result<&WorkLimits, CardToolError> {
+        self.work_limits()
+            .ok_or(CardToolError::LimitsNotConfigured { tool })
+    }
+
+    async fn declared_columns(
+        &self,
+        tool: &'static str,
+    ) -> Result<hylla_work::DeclaredColumns, CardToolError> {
+        let db = self
+            .settings_db()
+            .map_err(|_| CardToolError::SettingsNotConfigured { tool })?;
+        let listing =
+            db.vocab_column_list(None)
+                .await
+                .map_err(|source| CardToolError::Settings {
+                    tool,
+                    source: Box::new(source),
+                })?;
+        hylla_work::DeclaredColumns::new(listing.items.into_iter().map(|c| c.name))
+            .map_err(|source| CardToolError::work(tool, source))
+    }
+
+    pub(crate) async fn run_card_create(
+        &self,
+        params: CardCreateParams,
+    ) -> Result<CardWriteOutput, CardToolError> {
+        const TOOL: &str = "hylla_card_create";
+        self.refuse_pinned(TOOL)?;
+        let work = self.work_for(TOOL)?;
+        let refuse = |source| CardToolError::refused_or_work(TOOL, source);
+        let author = Author::new(params.author).map_err(refuse)?;
+        let refs = parse_refs(params.refs).map_err(refuse)?;
+        let related = parse_work_refs(params.work_refs);
+        let columns = self.declared_columns(TOOL).await?;
+        let limits = self.limits_for(TOOL)?;
+        // The limit governs keys a caller chooses; a minted key is ours.
+        let key = match params.card_id {
+            Some(chosen) => {
+                limits.check_key(&chosen).map_err(refuse)?;
+                chosen
+            }
+            None => uuid::Uuid::new_v4().to_string(),
+        };
+        let card = work
+            .create_card_referencing(
+                NewCard {
+                    key: key.clone(),
+                    author,
+                    title: params.title,
+                    column: params.column,
+                    body: params.body,
+                },
+                &columns,
+                limits,
+                refs,
+                &related,
+            )
+            .await
+            .map_err(refuse)?;
+        Ok(CardWriteOutput {
+            node_id: card.id.to_string(),
+            key: key.clone(),
+            kind: WorkNodeKind::Card.as_str().to_owned(),
+            card_id: key,
+            author: card.author.as_str().to_owned(),
+            notify: None,
+        })
+    }
+
+    fn notify_for(&self, tool: &'static str) -> Result<&hylla_config::NotifyConfig, CardToolError> {
+        self.notify()
+            .ok_or(CardToolError::NotifyNotConfigured { tool })
+    }
+
+    pub(crate) async fn run_question_ask(
+        &self,
+        params: QuestionAskParams,
+    ) -> Result<CardWriteOutput, CardToolError> {
+        const TOOL: &str = "hylla_question_ask";
+        self.refuse_pinned(TOOL)?;
+        let work = self.work_for(TOOL)?;
+        let refuse = |source| CardToolError::refused_or_work(TOOL, source);
+        let author = Author::new(params.author).map_err(refuse)?;
+        let refs = parse_refs(params.refs).map_err(refuse)?;
+        let related = parse_work_refs(params.work_refs);
+        let card = Self::existing_card(work, TOOL, &params.card_id).await?;
+        let limits = self.limits_for(TOOL)?;
+        let notify = self.notify_for(TOOL)?;
+        let key = uuid::Uuid::new_v4().to_string();
+        let question = work
+            .ask(
+                &card.id,
+                NewQuestion {
+                    key: key.clone(),
+                    author,
+                    title: params.title,
+                    body: params.body,
+                    refs,
+                },
+                limits,
+                &related,
+            )
+            .await
+            .map_err(refuse)?;
+        let pushed = push_question(notify, question.title.as_deref().unwrap_or_default()).await;
+        Ok(CardWriteOutput {
+            node_id: question.id.to_string(),
+            key,
+            kind: WorkNodeKind::Question.as_str().to_owned(),
+            card_id: params.card_id,
+            author: question.author.as_str().to_owned(),
+            notify: Some(pushed),
+        })
+    }
+
+    pub(crate) async fn run_question_answer(
+        &self,
+        params: QuestionAnswerParams,
+    ) -> Result<ReplyOutput, CardToolError> {
+        const TOOL: &str = "hylla_question_answer";
+        self.refuse_pinned(TOOL)?;
+        let work = self.work_for(TOOL)?;
+        let refuse = |source| CardToolError::refused_or_work(TOOL, source);
+        let author = Author::new(params.author).map_err(refuse)?;
+        let not_found = || CardToolError::QuestionNotFound {
+            tool: TOOL,
+            question_id: params.question_id.clone(),
+        };
+        let id = super::search::parse_node_id(params.question_id.clone());
+        let question = match work.node(&id).await {
+            Ok(node) if node.kind == WorkNodeKind::Question => node,
+            Ok(_) | Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {
+                return Err(not_found());
+            }
+            Err(source) => return Err(CardToolError::work(TOOL, source)),
+        };
+        let limits = self.limits_for(TOOL)?;
+        let (reply, pushed) = match params.follow_up {
+            None => {
+                limits.check_body("answer", &params.body).map_err(refuse)?;
+                let answer = work
+                    .answer(&question, author, params.body)
+                    .await
+                    .map_err(refuse)?;
+                (answer, None)
+            }
+            Some(follow_up) => {
+                let notify = self.notify_for(TOOL)?;
+                let refs = parse_refs(follow_up.refs).map_err(refuse)?;
+                let related = parse_work_refs(follow_up.work_refs);
+                let asked = work
+                    .follow_up(
+                        &question.id,
+                        NewQuestion {
+                            key: uuid::Uuid::new_v4().to_string(),
+                            author,
+                            title: follow_up.title,
+                            body: params.body,
+                            refs,
+                        },
+                        limits,
+                        &related,
+                    )
+                    .await
+                    .map_err(refuse)?;
+                let pushed =
+                    push_question(notify, asked.title.as_deref().unwrap_or_default()).await;
+                (asked, Some(pushed))
+            }
+        };
+        Ok(ReplyOutput {
+            node_id: reply.id.to_string(),
+            kind: reply.kind.as_str().to_owned(),
+            question_id: params.question_id,
+            author: reply.author.as_str().to_owned(),
+            notify: pushed,
+        })
+    }
+}
+
+fn parse_refs(refs: Vec<CorpusRefWire>) -> Result<Vec<CorpusRef>, WorkError> {
+    refs.into_iter().map(CorpusRefWire::parse).collect()
+}
+
+fn parse_work_refs(ids: Vec<String>) -> Vec<NodeId> {
+    ids.into_iter().map(super::search::parse_node_id).collect()
 }
 
 #[tool_router(router = card_tool_router, vis = "pub(crate)")]
@@ -554,6 +1090,51 @@ impl HyllaServer {
         Parameters(params): Parameters<BoardGetParams>,
     ) -> Result<Json<BoardOutput>, rmcp::ErrorData> {
         self.run_board_get(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Posts a card to a declared column.
+    #[tool(
+        name = "hylla_card_create",
+        description = "Orch-only: posts a kanban card to a declared column, with a title, full text, and optional refs to corpus nodes and work nodes."
+    )]
+    async fn hylla_card_create_tool(
+        &self,
+        Parameters(params): Parameters<CardCreateParams>,
+    ) -> Result<Json<CardWriteOutput>, rmcp::ErrorData> {
+        self.run_card_create(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Asks the developer a question on a card.
+    #[tool(
+        name = "hylla_question_ask",
+        description = "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes."
+    )]
+    async fn hylla_question_ask_tool(
+        &self,
+        Parameters(params): Parameters<QuestionAskParams>,
+    ) -> Result<Json<CardWriteOutput>, rmcp::ErrorData> {
+        self.run_question_ask(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Answers a question, or records a clarifying question as its reply.
+    #[tool(
+        name = "hylla_question_answer",
+        description = "Orch-only: answers a question (one answer each), or with follow_up records a clarifying question linked to it by caused_by; the original stays open."
+    )]
+    async fn hylla_question_answer_tool(
+        &self,
+        Parameters(params): Parameters<QuestionAnswerParams>,
+    ) -> Result<Json<ReplyOutput>, rmcp::ErrorData> {
+        self.run_question_answer(params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -783,6 +1364,49 @@ mod tests {
         let wire = serde_json::to_value(run_card).expect("json");
         for field in ["title", "column", "branch"] {
             assert!(wire.get(field).is_none(), "{field}: {wire}");
+        }
+    }
+
+    /// The handler refuses a pinned serve on its own, with no dispatcher in
+    /// front of it.
+    #[tokio::test]
+    async fn orchestrator_board_writes_refuse_a_pinned_serve_in_the_handler() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pinned = server(Some(work_graph(&dir).await), Some(pin())).await;
+        let create = pinned
+            .run_card_create(CardCreateParams {
+                card_id: None,
+                author: "orchestrator".into(),
+                column: "backlog".into(),
+                title: "t".into(),
+                body: "b".into(),
+                refs: Vec::new(),
+                work_refs: Vec::new(),
+            })
+            .await
+            .unwrap_err();
+        let ask = pinned
+            .run_question_ask(QuestionAskParams {
+                card_id: CARD.into(),
+                author: "orchestrator".into(),
+                title: "q".into(),
+                body: "b".into(),
+                refs: Vec::new(),
+                work_refs: Vec::new(),
+            })
+            .await
+            .unwrap_err();
+        let answer = pinned
+            .run_question_answer(QuestionAnswerParams {
+                question_id: "hylla.work@main/question/x".into(),
+                author: "orchestrator".into(),
+                body: "b".into(),
+                follow_up: None,
+            })
+            .await
+            .unwrap_err();
+        for err in [create, ask, answer] {
+            assert!(matches!(err, CardToolError::OrchOnly { .. }), "{err:?}");
         }
     }
 

@@ -15,6 +15,7 @@
 //! max_batch_items = 2048            # embedding algos only (optional)
 //! max_batch_bytes = 1200000         # embedding algos only (optional)
 //! embedding_dim = 1536              # embedding algos only (optional; vector index width)
+//! request_dimensions = true         # send `dimensions = embedding_dim` (optional)
 //! tokenizer = "cl100k_base"         # embedding algos only (optional)
 //! fallback_policy = "resummarize"   # resummarize|split|reject (optional)
 //! margin = 64                       # tokens; effective_cap = cap − margin (optional)
@@ -48,6 +49,8 @@
 //!   surfaces typed ([`ConfigError::MissingEmbeddingDim`]) rather than a silently
 //!   guessed default — the storage adapter is configured FROM this value (dim =
 //!   parameter, DL-88/89), it never hardcodes one.
+//! - `.request_dimensions = true` with no `.embedding_dim` =
+//!   [`ConfigError::RequestDimensionsWithoutWidth`]: nothing to ask for.
 //! - `.margin` &lt; 0 = [`ConfigError::InvalidModelMargin`]; absent = 0 (no buffer,
 //!   effective cap = hard cap — the hard cap still enforces, so absence is not a
 //!   silent cap). Read via [`ModelEntry::margin_tokens`].
@@ -276,6 +279,10 @@ pub struct ModelEntry {
     /// bound + nonzero-ness are enforced once at [`resolve_algo_model`]; read via
     /// [`Self::require_embedding_dim`] when the algo is known to embed.
     pub embedding_dim: Option<Resolved<NonZeroU32>>,
+    /// Whether the embedding request asks the model for
+    /// [`Self::embedding_dim`] (wire `dimensions`). Present only with a width:
+    /// `true` without one is [`ConfigError::RequestDimensionsWithoutWidth`].
+    pub request_dimensions: Option<Resolved<bool>>,
     /// Tokenizer name for the pre-flight guard, embedding algos only.
     pub tokenizer: Option<Resolved<String>>,
     /// Over-cap fallback policy, embedding algos only, if configured.
@@ -383,10 +390,25 @@ pub struct AlgoModelSetting {
     /// no compiled default lives on this path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_batch_tokens: Option<i64>,
+    /// Aggregate per-request item count; `<= 0` is a loud keyed
+    /// [`ConfigError::InvalidCap`]. Absent falls through to the shipped
+    /// `embeddings.batch` definition on the read side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_batch_items: Option<i64>,
+    /// Aggregate per-request UTF-8 byte total; `<= 0` is a loud keyed
+    /// [`ConfigError::InvalidCap`]. Absent falls through as `max_batch_items`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_batch_bytes: Option<i64>,
     /// Vector-index dimensionality; `i64` so `<= 0` is a loud
     /// [`ConfigError::InvalidEmbeddingDim`] (fixed width, no `0 = unset`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding_dim: Option<i64>,
+    /// Ask the model for [`Self::embedding_dim`] on the wire (`dimensions`).
+    /// Only shortening-capable models accept it, so it is declared, never
+    /// inferred; `true` without a width is a loud
+    /// [`ConfigError::RequestDimensionsWithoutWidth`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_dimensions: Option<bool>,
     /// Tokenizer name for the pre-flight guard; embedding algos only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokenizer: Option<String>,
@@ -451,6 +473,24 @@ impl AlgoModelSetting {
                 value: budget,
             });
         }
+        for (field, cap) in [
+            ("max_batch_items", self.max_batch_items),
+            ("max_batch_bytes", self.max_batch_bytes),
+        ] {
+            if let Some(cap) = cap
+                && cap <= 0
+            {
+                return Err(ConfigError::InvalidCap {
+                    key: format!("models.{algo_id}.{field}"),
+                    value: cap,
+                });
+            }
+        }
+        if self.request_dimensions == Some(true) && self.embedding_dim.is_none() {
+            return Err(ConfigError::RequestDimensionsWithoutWidth {
+                algo_id: algo_id.to_owned(),
+            });
+        }
         // Bound to `1..=u32::MAX`: the width is wired downstream as a
         // `NonZeroU32` (`configure_embedding_dim`), so a value ≤ 0 OR > u32::MAX
         // is unrepresentable — reject at the write boundary rather than persist a
@@ -487,7 +527,8 @@ impl AlgoModelSetting {
     ///
     /// Emits EXACTLY the leaf keys [`resolve_algo_model`] reads —
     /// `models.<algo_id>.{model,reasoning_effort,max_input_tokens,`
-    /// `max_batch_tokens,embedding_dim,tokenizer,fallback_policy,margin}` —
+    /// `max_batch_tokens,max_batch_items,max_batch_bytes,embedding_dim,`
+    /// `request_dimensions,tokenizer,fallback_policy,margin}` —
     /// encoded in the
     /// `HYLLA_MODELS__<ALGO>__<FIELD>` form (`__` = the dotted-key delimiter the
     /// reader lowercases + splits on). Unset optionals emit NOTHING (genuine
@@ -539,8 +580,26 @@ impl AlgoModelSetting {
                 PinnedLeaf::Inferred(budget.to_string()),
             ));
         }
+        if let Some(items) = self.max_batch_items {
+            pairs.push((
+                key("MAX_BATCH_ITEMS"),
+                PinnedLeaf::Inferred(items.to_string()),
+            ));
+        }
+        if let Some(bytes) = self.max_batch_bytes {
+            pairs.push((
+                key("MAX_BATCH_BYTES"),
+                PinnedLeaf::Inferred(bytes.to_string()),
+            ));
+        }
         if let Some(dim) = self.embedding_dim {
             pairs.push((key("EMBEDDING_DIM"), PinnedLeaf::Inferred(dim.to_string())));
+        }
+        if let Some(request) = self.request_dimensions {
+            pairs.push((
+                key("REQUEST_DIMENSIONS"),
+                PinnedLeaf::Inferred(request.to_string()),
+            ));
         }
         if let Some(tokenizer) = &self.tokenizer {
             pairs.push((key("TOKENIZER"), PinnedLeaf::Str(tokenizer.clone())));
@@ -711,6 +770,14 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
         })
         .transpose()?;
 
+    let request_dimensions =
+        cascade.resolve_optional::<bool>(&format!("models.{algo_id}.request_dimensions"))?;
+    if request_dimensions.as_ref().is_some_and(|r| r.value) && embedding_dim.is_none() {
+        return Err(ConfigError::RequestDimensionsWithoutWidth {
+            algo_id: algo_id.to_owned(),
+        });
+    }
+
     let tokenizer = cascade.resolve_optional::<String>(&format!("models.{algo_id}.tokenizer"))?;
 
     // Optional safety buffer; present ⇒ must be ≥ 0 (a value ≥ the cap is a live
@@ -756,13 +823,14 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
         max_batch_items,
         max_batch_bytes,
         embedding_dim,
+        request_dimensions,
         tokenizer,
         fallback_policy,
         margin,
     })
 }
 
-/// The TEN leaf fields a `models.<algo_id>` table can carry, in the exact
+/// The ELEVEN leaf fields a `models.<algo_id>` table can carry, in the exact
 /// order [`ModelEntry`] declares them.
 ///
 /// Single-sourced so every consumer that must NAME what it probed (the
@@ -770,7 +838,7 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
 /// the FE devserver) reports the SAME inventory this crate actually reads —
 /// a hand-copied list in a consumer would drift into a claim wider or narrower
 /// than the probe set (§1.1.22 no vaguer-than-provable reporting).
-pub const MODEL_ENTRY_LEAF_FIELDS: [&str; 10] = [
+pub const MODEL_ENTRY_LEAF_FIELDS: [&str; 11] = [
     "model",
     "reasoning_effort",
     "max_input_tokens",
@@ -778,15 +846,16 @@ pub const MODEL_ENTRY_LEAF_FIELDS: [&str; 10] = [
     "max_batch_items",
     "max_batch_bytes",
     "embedding_dim",
+    "request_dimensions",
     "tokenizer",
     "fallback_policy",
     "margin",
 ];
 
-/// The EXACT eleven cascade keys that decide whether `models.<algo_id>` is
+/// The EXACT twelve cascade keys that decide whether `models.<algo_id>` is
 /// configured AT ALL: the BARE key first (so a legacy scalar routes into
 /// [`resolve_algo_model`]'s loud migrate error rather than reading as absence)
-/// followed by the ten [`MODEL_ENTRY_LEAF_FIELDS`] leaves.
+/// followed by the eleven [`MODEL_ENTRY_LEAF_FIELDS`] leaves.
 ///
 /// Fails loud with [`ConfigError::InvalidAlgoId`] BEFORE constructing any
 /// keypath — a non-canonical id would address a different family than
@@ -1483,7 +1552,10 @@ mod tests {
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: None,
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
@@ -1570,7 +1642,10 @@ mod tests {
             reasoning_effort: Some("high".to_owned()),
             max_input_tokens: Some(8192),
             max_batch_tokens: Some(300_000),
+            max_batch_items: Some(96),
+            max_batch_bytes: Some(400_000),
             embedding_dim: Some(1536),
+            request_dimensions: Some(true),
             tokenizer: Some("cl100k_base".to_owned()),
             fallback_policy: Some("split".to_owned()),
             margin: Some(64),
@@ -1612,6 +1687,58 @@ mod tests {
             FallbackPolicy::from_normalized(s.fallback_policy.as_ref().unwrap()).unwrap()
         );
         assert_eq!(entry.margin.as_ref().unwrap().value, 64);
+        // A settings.db row is a declaration layer: its batch bounds must win
+        // over the shipped definition, with the row as provenance.
+        let items = entry.max_batch_items.as_ref().expect("declared items");
+        assert_eq!(items.value, 96);
+        assert_eq!(
+            items.provenance,
+            Provenance::Env("HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_ITEMS".to_owned())
+        );
+        assert_eq!(entry.max_batch_bytes.as_ref().unwrap().value, 400_000);
+        assert!(entry.request_dimensions.as_ref().unwrap().value);
+    }
+
+    #[test]
+    fn setting_non_positive_batch_items_or_bytes_is_a_loud_keyed_invalid_cap() {
+        for field in ["max_batch_items", "max_batch_bytes"] {
+            for bad in [0, -3] {
+                let s: AlgoModelSetting =
+                    serde_json::from_str(&format!(r#"{{"model":"a/b","{field}":{bad}}}"#)).unwrap();
+                let want = format!("models.embed_content.{field}");
+                assert!(
+                    matches!(
+                        s.validate("embed_content").unwrap_err(),
+                        ConfigError::InvalidCap { ref key, value } if *key == want && value == bad
+                    ),
+                    "validate must refuse `{field} = {bad}`"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn request_dimensions_without_a_width_is_refused_on_both_sides() {
+        let s: AlgoModelSetting =
+            serde_json::from_str(r#"{"model":"a/b","request_dimensions":true}"#).unwrap();
+        assert!(matches!(
+            s.validate("embed").unwrap_err(),
+            ConfigError::RequestDimensionsWithoutWidth { ref algo_id } if algo_id == "embed"
+        ));
+        let c = cascade_of("[models.embed]\nmodel = \"a/b\"\nrequest_dimensions = true\n");
+        assert!(matches!(
+            resolve_algo_model(&c, "embed").unwrap_err(),
+            ConfigError::RequestDimensionsWithoutWidth { ref algo_id } if algo_id == "embed"
+        ));
+        // `false` needs no width: it asks for nothing.
+        let off = cascade_of("[models.embed]\nmodel = \"a/b\"\nrequest_dimensions = false\n");
+        assert!(
+            !resolve_algo_model(&off, "embed")
+                .unwrap()
+                .request_dimensions
+                .unwrap()
+                .value
+        );
     }
 
     #[test]
@@ -1623,7 +1750,10 @@ mod tests {
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: None,
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
@@ -1654,7 +1784,10 @@ mod tests {
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: None,
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
@@ -1687,7 +1820,10 @@ mod tests {
                 reasoning_effort: None,
                 max_input_tokens: None,
                 max_batch_tokens: None,
+                max_batch_items: None,
+                max_batch_bytes: None,
                 embedding_dim: None,
+                request_dimensions: None,
                 tokenizer: Some(lookalike.to_owned()),
                 fallback_policy: None,
                 margin: None,
@@ -1718,7 +1854,10 @@ mod tests {
             reasoning_effort: None,
             max_input_tokens: Some(8192),
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: Some(1536),
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: Some(64),
@@ -1755,7 +1894,10 @@ mod tests {
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: None,
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
@@ -1796,11 +1938,11 @@ mod tests {
 
     // --- E4C-1B0F: the promoted shared optional-width resolver ---------------
 
-    /// The canonical inventory is the BARE key first, then the ten leaves in
+    /// The canonical inventory is the BARE key first, then the eleven leaves in
     /// [`ModelEntry`] order — the exact set [`resolve_optional_embedding_dim`]
     /// probes and every consumer names in its absence diagnostic.
     #[test]
-    fn algo_probe_keys_are_the_bare_key_plus_ten_leaves() {
+    fn algo_probe_keys_are_the_bare_key_plus_eleven_leaves() {
         let keys = algo_probe_keys("embed_content").unwrap();
         assert_eq!(
             keys,
@@ -1813,6 +1955,7 @@ mod tests {
                 "models.embed_content.max_batch_items",
                 "models.embed_content.max_batch_bytes",
                 "models.embed_content.embedding_dim",
+                "models.embed_content.request_dimensions",
                 "models.embed_content.tokenizer",
                 "models.embed_content.fallback_policy",
                 "models.embed_content.margin",

@@ -105,6 +105,10 @@ fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()> {
             .context("build the content-split defaults layer")?,
     );
     cascade.push(
+        Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+            .context("build the work-limits defaults layer")?,
+    );
+    cascade.push(
         Layer::defaults(hylla_config::NOTIFY_DEFAULTS_TOML)
             .context("build the question-notify defaults layer")?,
     );
@@ -956,7 +960,10 @@ mod tests {
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: Some(dim),
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,

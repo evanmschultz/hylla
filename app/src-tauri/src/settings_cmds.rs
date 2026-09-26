@@ -66,8 +66,9 @@ pub struct HarnessProfileWire {
     /// Environment overrides.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// Variable NAMES the spawn passes from its environment; absent reads as none.
-    #[serde(default)]
+    /// Variable NAMES the spawn passes from its environment. Required: the
+    /// write replaces the row, so an omitted field would silently clear the
+    /// pass-through.
     pub env_names: Vec<String>,
     /// Working dir; `None` = per-run tmp dir (INV-200 isolation).
     #[serde(default)]
@@ -1110,6 +1111,23 @@ mod tests {
         }
     }
 
+    /// An IPC payload omitting `env_names` is refused at deserialization, never
+    /// read as "none": the upsert replaces the row, so a default would silently
+    /// strip the stored pass-through and fail the next spawn.
+    #[test]
+    fn a_wire_without_env_names_is_refused() {
+        let mut value = serde_json::to_value(sample_wire("omit", 1000)).expect("to json");
+        serde_json::from_value::<HarnessProfileWire>(value.clone()).expect("control parses");
+        value
+            .as_object_mut()
+            .expect("object")
+            .remove("env_names")
+            .expect("wire carries env_names");
+        let err = serde_json::from_value::<HarnessProfileWire>(value)
+            .expect_err("an omitted env_names must refuse");
+        assert!(err.to_string().contains("env_names"), "{err}");
+    }
+
     /// `argv` crosses wire→profile→wire as a LIST, element-for-element. Locks
     /// the D2-β defect out: joining to a string and re-splitting would turn the
     /// space-bearing `"b c"` into two elements (4, not 3).
@@ -1402,7 +1420,10 @@ mod tests {
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: None,
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,

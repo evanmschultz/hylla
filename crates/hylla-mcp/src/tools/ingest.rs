@@ -392,6 +392,7 @@ impl From<IngestToolError> for rmcp::ErrorData {
                 stage.as_ref(),
                 EmbeddingLowerError::OverCapRefused { .. }
                     | EmbeddingLowerError::SplitDeferred { .. }
+                    | EmbeddingLowerError::CarriedSummaryOverCap { .. }
             )
         {
             return rmcp::ErrorData::invalid_params(message, None);
@@ -562,6 +563,132 @@ impl Storage for StorageAdapter {
         scope: Option<Scope>,
     ) -> Result<hylla_storage::GraphHead, StorageError> {
         self.0.graph_head(scope).await
+    }
+
+    async fn record_external_facts(
+        &self,
+        facts: &[hylla_storage::ExternalFact],
+    ) -> Result<(), StorageError> {
+        self.0.record_external_facts(facts).await
+    }
+
+    async fn list_external_facts(
+        &self,
+        doi: &str,
+    ) -> Result<Vec<hylla_storage::ExternalFact>, StorageError> {
+        self.0.list_external_facts(doi).await
+    }
+
+    async fn record_doi_binding(
+        &self,
+        doi: &str,
+        scope: &Scope,
+        node_id: &NodeId,
+    ) -> Result<(), StorageError> {
+        self.0.record_doi_binding(doi, scope, node_id).await
+    }
+
+    async fn doi_bindings(
+        &self,
+        doi: &str,
+    ) -> Result<Vec<hylla_storage::DoiBinding>, StorageError> {
+        self.0.doi_bindings(doi).await
+    }
+
+    async fn record_activation(
+        &self,
+        ids: &[NodeId],
+        snapshot: Snapshot,
+    ) -> Result<(), StorageError> {
+        self.0.record_activation(ids, snapshot).await
+    }
+
+    async fn activations(
+        &self,
+        ids: &[NodeId],
+    ) -> Result<std::collections::HashMap<NodeId, hylla_storage::Activation>, StorageError> {
+        self.0.activations(ids).await
+    }
+
+    async fn total_retrievals(&self) -> Result<u64, StorageError> {
+        self.0.total_retrievals().await
+    }
+
+    async fn apply_enrichment_submit(
+        &self,
+        changes: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+        summary_embedding: Vec<f32>,
+    ) -> Result<ApplyReport, StorageError> {
+        self.0
+            .apply_enrichment_submit(changes, expect, summary_embedding)
+            .await
+    }
+
+    async fn apply_concept_refine(
+        &self,
+        write: hylla_storage::ConceptRefineWrite,
+    ) -> Result<ApplyReport, StorageError> {
+        self.0.apply_concept_refine(write).await
+    }
+
+    async fn advance_working(
+        &self,
+        req: hylla_storage::WorkingAdvance,
+    ) -> Result<hylla_storage::WorkingAdvanceReport, StorageError> {
+        self.0.advance_working(req).await
+    }
+
+    async fn advance_working_set(
+        &self,
+        ops: Vec<hylla_storage::WorkingSetOp>,
+    ) -> Result<Vec<hylla_storage::WorkingAdvanceReport>, StorageError> {
+        self.0.advance_working_set(ops).await
+    }
+
+    async fn max_working_seq_in_band(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        band: i64,
+    ) -> Result<Option<i64>, StorageError> {
+        self.0.max_working_seq_in_band(scope, id, band).await
+    }
+
+    async fn promote_working(
+        &self,
+        req: hylla_storage::PromoteWorking,
+    ) -> Result<hylla_storage::PromoteReport, StorageError> {
+        self.0.promote_working(req).await
+    }
+
+    async fn reconcile_working_band(
+        &self,
+        r: &ArtifactRef,
+        head_band: i64,
+    ) -> Result<hylla_storage::ReconcileReport, StorageError> {
+        self.0.reconcile_working_band(r, head_band).await
+    }
+
+    async fn abandon_working_band(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<hylla_storage::AbandonReport, StorageError> {
+        self.0.abandon_working_band(r).await
+    }
+
+    async fn working_band_state(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Option<hylla_storage::WorkingBandState>, StorageError> {
+        // The pipeline's open-edit-session refusal reads this; the trait's
+        // default answers "no session", which would let ingest run over an
+        // agent's live edit.
+        self.0.working_band_state(r).await
+    }
+
+    fn node_ids(&self, q: NodeQuery) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        self.0.node_ids(q)
     }
 
     fn vector(&self) -> Option<&dyn VectorIndex> {
@@ -930,6 +1057,9 @@ pub struct IngestOutput {
     pub split_max_chars: Option<usize>,
     /// Every unit the split divided. Empty means nothing exceeded the size.
     pub content_splits: Vec<ContentSplitDto>,
+    /// Summary vectors written for summaries this ingest carried forward
+    /// unchanged; not counted in `content_embedded`.
+    pub carried_summary_vectors: u64,
     /// The prompt profile this artifact is summarized under after this ingest —
     /// declared here or recorded by an earlier one — normalized to the key the
     /// registry compares on. `None` means neither exists; never a profile this
@@ -980,6 +1110,7 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
                 .into_iter()
                 .map(ContentSplitDto::from)
                 .collect(),
+            carried_summary_vectors: r.carried_summary_vectors,
             // A report knows nothing about profiles; the tool sets this from
             // what the caller declared and this crate resolved.
             prompt_profile: None,
@@ -2053,6 +2184,22 @@ mod tests {
         );
     }
 
+    /// The caller fixes an over-cap carried summary by declaring a larger
+    /// model, so it renders as their input, never an opaque internal error.
+    #[test]
+    fn a_carried_summary_over_cap_refusal_is_invalid_params() {
+        let err = IngestToolError::from(IngestError::<DocLoadError>::EmbeddingAfterReconcile {
+            reconcile: Box::new(hylla_storage::ReconcileReport::empty()),
+            source: EmbeddingExecutionError::Preflight(Box::new(
+                EmbeddingLowerError::CarriedSummaryOverCap { events: Vec::new() },
+            )),
+        });
+        assert_eq!(
+            rmcp::ErrorData::from(err).code,
+            rmcp::model::ErrorCode::INVALID_PARAMS
+        );
+    }
+
     /// A refusal the caller cannot act on is as bad as a silent one: it must
     /// say WHICH node and WHY, on the wire error the MCP caller actually sees.
     ///
@@ -2393,6 +2540,110 @@ mod tests {
         assert_eq!(
             pre.core.content, original.core.content,
             "pre-edit committed content preserved"
+        );
+    }
+
+    /// GUARD: [`StorageAdapter`] overrides EVERY [`Storage`] method. It is the
+    /// only handle the MCP ingest path holds, so an inherited default is the
+    /// real adapter's behaviour silently replaced by the trait's — the method
+    /// set is ranged over from the trait's own bytes, never counted, so a NEW
+    /// trait method reddens this until it is forwarded.
+    #[test]
+    fn the_ingest_adapter_forwards_every_storage_method() {
+        let trait_methods = crate::testing::storage_trait_methods();
+        assert!(
+            !trait_methods.is_empty(),
+            "the trait scan found no methods, so it read the wrong bytes"
+        );
+        let forwarded = crate::testing::method_names_in_block(
+            include_str!("ingest.rs"),
+            "impl Storage for StorageAdapter",
+        );
+        assert_eq!(
+            trait_methods.difference(&forwarded).collect::<Vec<_>>(),
+            Vec::<&String>::new(),
+            "StorageAdapter inherits a Storage default instead of forwarding to the real adapter"
+        );
+        assert_eq!(
+            forwarded.difference(&trait_methods).collect::<Vec<_>>(),
+            Vec::<&String>::new(),
+            "StorageAdapter overrides a name the trait does not declare, so one scan is wrong"
+        );
+    }
+
+    /// An open GDD edit session refuses an MCP ingest before any write, exactly
+    /// as it refuses a CLI ingest: the refusal reads the working band THROUGH
+    /// [`StorageAdapter`].
+    #[tokio::test]
+    async fn mcp_ingest_refuses_over_an_open_edit_session() {
+        use hylla_model::{NodeQuery, Scope};
+        use hylla_storage::WorkingAdvance;
+        let (server, blob_dir) = server().await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-edit-session", "main").unwrap();
+        let params = |version: &str| IngestParams {
+            repo: repo_path.clone(),
+            artifact_id: "github.com/hylla-io/mcp-edit-session".into(),
+            branch: "main".into(),
+            version: version.into(),
+            blob_root: Some(blob_root.clone()),
+            mode: IngestMode::Embeddings,
+            prompt_profile: None,
+            split_max_chars: None,
+        };
+        server.run_ingest(params("0.0.1")).await.expect("ingest");
+
+        let nodes: Vec<_> =
+            futures::StreamExt::collect::<Vec<_>>(server.storage().nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            }))
+            .await;
+        let original = nodes
+            .into_iter()
+            .map(|r| r.expect("node row"))
+            .find(|n| n.core.locator.is_some())
+            .expect("a located ingested node");
+        let region = original.core.locator.as_ref().unwrap().region_hash.clone();
+        let mut edited = original.clone();
+        edited.core.content = Some("EDITED".to_string());
+        server
+            .storage()
+            .advance_working(WorkingAdvance {
+                node: edited,
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: region,
+            })
+            .await
+            .expect("open an edit session");
+
+        let err = server
+            .run_ingest(params("0.0.2"))
+            .await
+            .expect_err("an open edit session must refuse the ingest");
+        assert!(
+            matches!(
+                &err,
+                IngestToolError::Ingest(inner)
+                    if matches!(inner.as_ref(), IngestError::EditSessionOpen { .. })
+            ),
+            "{err:?}"
+        );
+        let head = server
+            .storage()
+            .get_node(&Scope::Artifact(artifact.clone()), &original.core.id)
+            .await
+            .expect("head node");
+        assert_eq!(
+            head.core.content.as_deref(),
+            Some("EDITED"),
+            "the agent's edit survives the refused ingest"
         );
     }
 

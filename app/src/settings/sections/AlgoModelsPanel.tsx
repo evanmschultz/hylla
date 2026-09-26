@@ -53,15 +53,29 @@ const UNSET = "__unset__";
  * left to refuse on. Raw text keeps the operator's declaration intact until the
  * panel can store it or say no to it.
  */
-const NUMERIC_FIELDS: readonly (readonly [keyof Draft, string])[] = [
+const NUMERIC_FIELDS: readonly (readonly [
+  Exclude<keyof Draft, "carried">,
+  string,
+])[] = [
   ["max_input_tokens", "Max input tokens"],
   ["max_batch_tokens", "Max batch tokens"],
   ["embedding_dim", "Embedding dim"],
   ["margin", "Margin"],
 ];
 
+/**
+ * Row fields this panel has no editor for. Save rebuilds the row from the
+ * draft, so they ride along untouched or an operator's MCP/TOML-declared
+ * value would be erased by an unrelated edit here.
+ */
+type Carried = Pick<
+  AlgoModelSetting,
+  "max_batch_items" | "max_batch_bytes" | "request_dimensions"
+>;
+
 /** Editable draft — all raw strings so "unset" (`""`) stays distinct from `0` and forwards verbatim. */
-interface Draft {
+export interface Draft {
+  carried: Carried;
   algo_id: string;
   model: string;
   reasoning_effort: string;
@@ -74,6 +88,7 @@ interface Draft {
 }
 
 const BLANK: Draft = {
+  carried: {},
   algo_id: "",
   model: "",
   reasoning_effort: "",
@@ -91,15 +106,18 @@ const BLANK: Draft = {
  * Carries the write type's fields: save rebuilds the row from the draft, so a
  * field missing here is ERASED from a setting an operator declared elsewhere and
  * the resolver silently falls back to the shipped definition.
- *
- * The read-side inventory (`MODEL_ENTRY_LEAF_FIELDS`, hylla-config `models.rs`)
- * lists a ninth leaf, `max_batch_items`, that {@link AlgoModelSetting} does not
- * declare — the settings row carries no such field, so this path has nothing to
- * erase and the layer that declares it answers unchanged.
  */
-function toDraft(w: ModelSettingWire): Draft {
+export function toDraft(w: ModelSettingWire): Draft {
   const s = w.setting;
+  const carried: Carried = {};
+  if (s.max_batch_items !== undefined)
+    carried.max_batch_items = s.max_batch_items;
+  if (s.max_batch_bytes !== undefined)
+    carried.max_batch_bytes = s.max_batch_bytes;
+  if (s.request_dimensions !== undefined)
+    carried.request_dimensions = s.request_dimensions;
   return {
+    carried,
     algo_id: w.algo_id,
     model: s.model,
     reasoning_effort: s.reasoning_effort ?? "",
@@ -113,8 +131,8 @@ function toDraft(w: ModelSettingWire): Draft {
 }
 
 /** Build the wire payload — omit `""` fields, forward numbers VERBATIM (backend owns the cap/margin domain). */
-function toWire(d: Draft): ModelSettingWire {
-  const setting: AlgoModelSetting = { model: d.model.trim() };
+export function toWire(d: Draft): ModelSettingWire {
+  const setting: AlgoModelSetting = { ...d.carried, model: d.model.trim() };
   if (d.reasoning_effort) setting.reasoning_effort = d.reasoning_effort;
   if (d.max_input_tokens.trim())
     setting.max_input_tokens = Number(d.max_input_tokens);

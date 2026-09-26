@@ -7,7 +7,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Hoisted so the mock factory (which runs at import time) and the tests share
 // ONE list — a plain `const` would still be in its TDZ when the factory runs.
-const stored = vi.hoisted(() => ({ rows: [] as unknown[] }));
+const stored = vi.hoisted(() => ({
+  rows: [] as unknown[],
+  upserts: [] as unknown[],
+}));
 
 vi.mock("@/lib/hylla", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/hylla")>();
@@ -16,7 +19,9 @@ vi.mock("@/lib/hylla", async (importOriginal) => {
     createHyllaClient: (): HyllaClient =>
       ({
         harnessList: vi.fn(async () => stored.rows),
-        harnessUpsert: vi.fn(async () => undefined),
+        harnessUpsert: vi.fn(async (profile: unknown) => {
+          stored.upserts.push(profile);
+        }),
         harnessDelete: vi.fn(async () => undefined),
       }) as unknown as HyllaClient,
   };
@@ -40,6 +45,7 @@ globalThis.ResizeObserver ??= class {
 afterEach(() => {
   cleanup();
   stored.rows = [];
+  stored.upserts = [];
 });
 
 /** Every OTHER required predicate satisfied, so only the seed can decide. */
@@ -184,6 +190,7 @@ describe("edit form — credential-less harness", () => {
     name: "ollama",
     argv: ["ollama", "run", "llama3"],
     env: {},
+    env_names: ["PATH", "HOME"],
     cwd: null,
     config_dir: "/tmp/cfg",
     mcp_seed: {},
@@ -211,5 +218,76 @@ describe("edit form — credential-less harness", () => {
     expect(screen.getByTestId("harness-auth-hint").textContent).toBe(
       "No key needed. For local endpoints like Ollama.",
     );
+  });
+
+  it("shows the stored env var names one per line", async () => {
+    stored.rows = [ollama];
+    await act(async () => {
+      render(<HarnessSection />);
+    });
+
+    fireEvent.click(screen.getByTestId("harness-edit-ollama"));
+
+    const names = screen.getByLabelText("Env vars to pass (one name per line)");
+    expect((names as HTMLTextAreaElement).value).toBe("PATH\nHOME");
+  });
+});
+
+describe("env var names", () => {
+  it("refuses a blank line, as argv does", () => {
+    expect(
+      validateHarnessDraft({
+        ...otherwiseValid("{}"),
+        env_names: ["PATH", ""],
+      }),
+    ).toMatch(/Env var names has a blank line/);
+  });
+
+  /** Opens the create form with every required field but the names filled. */
+  async function openFilledNewForm(): Promise<void> {
+    await act(async () => {
+      render(<HarnessSection />);
+    });
+    fireEvent.click(screen.getByTestId("harness-new"));
+    const type = (id: string, value: string) =>
+      fireEvent.change(screen.getByTestId(id), { target: { value } });
+    type("harness-field-name", "probe");
+    type("harness-field-config_dir", "/tmp/cfg");
+    type("harness-field-argv", "claude\n-p");
+    type("harness-field-mcp_seed", "{}");
+  }
+
+  async function save(): Promise<void> {
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("harness-save"));
+    });
+  }
+
+  it("sends the typed names on save", async () => {
+    await openFilledNewForm();
+    fireEvent.change(screen.getByTestId("harness-field-env_names"), {
+      target: { value: "PATH\nHOME" },
+    });
+    await save();
+
+    expect(stored.upserts).toHaveLength(1);
+    expect((stored.upserts[0] as HarnessProfile).env_names).toEqual([
+      "PATH",
+      "HOME",
+    ]);
+  });
+
+  it("sends an empty box as no names, never one blank name", async () => {
+    await openFilledNewForm();
+    fireEvent.change(screen.getByTestId("harness-field-env_names"), {
+      target: { value: "PATH" },
+    });
+    fireEvent.change(screen.getByTestId("harness-field-env_names"), {
+      target: { value: "" },
+    });
+    await save();
+
+    expect(stored.upserts).toHaveLength(1);
+    expect((stored.upserts[0] as HarnessProfile).env_names).toEqual([]);
   });
 });

@@ -475,6 +475,20 @@ mod tests {
         db
     }
 
+    /// A misspelled key in a shipped route refuses the seed rather than being
+    /// dropped. The control is the shipped file itself, so the refusal can only
+    /// come from the added key.
+    #[test]
+    fn seed_route_refuses_an_unknown_key() {
+        serde_json::from_str::<Vec<SeedRoute>>(SEED_AGENT_ROUTES).expect("control parses");
+        let mut doc: serde_json::Value = serde_json::from_str(SEED_AGENT_ROUTES).expect("json");
+        doc[0]["upstream_env_nmaes"] = serde_json::Value::Array(Vec::new());
+        let err = serde_json::from_value::<Vec<SeedRoute>>(doc)
+            .err()
+            .expect("a misspelled key must refuse");
+        assert!(err.to_string().contains("upstream_env_nmaes"), "{err}");
+    }
+
     /// Every link of an error chain rendered four ways, walked to exhaustion,
     /// with the link count.
     ///

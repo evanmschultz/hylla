@@ -14666,3 +14666,108 @@ licence and `WHY` rules of §2 and DL-357 are unchanged.
 Broken if: a dependency added, or a feature enabling new crates, with no recorded approval and
 justification; a justification with no maintenance or advisory evidence; a reimplementation of a
 maintained crate's job with no justification; "avoids a dependency" given as the reason for either.
+
+## DL-383 · PROOF BAR, PROMPT OVERLAP, ARTIFACT TYPE, GDD COPIES, CONCEPT AGENTS, FUSION, GIX, FIXTURES (dev-ruled 2026-09-25)
+
+Answers to the MVP status audit's blocking questions (audit run wf_41d675a6-941).
+
+1. **Proof bar.** Summaries and concepts count as proven only after a real, RECORDED model run by a
+   spawned Claude Code agent authenticated through the user's Claude Code OAuth login (subscription),
+   never an API key. Scripted placeholder text proves the loop, not the feature.
+2. **Prompt overlap.** Component and profile names are unique, checked at CREATION: a profile whose
+   components would give two bodies for the same kind is refused loudly at create or update, naming
+   both. After an edit or delete removes the clash, the same create is allowed. The simplest check
+   that prevents the state; never a resolution rule at ingest time.
+3. **Artifact type is a required ingest argument (refines DL-378 item 8).** Ingest takes an explicit
+   artifact TYPE (code, ebook, paper, …). Hylla checks the type against what the files actually are
+   and fails loudly on a mismatch. A prompt set declares which artifact types it serves; using one on
+   the wrong type (a code prompt set on an ebook) is refused. Several prompt sets may serve one type.
+   A user may declare their own default prompt set per type; nothing is an invisible default. Type,
+   prompt set and ingestion break points (splitting/chunking rules) are connected and checked
+   together: flexible, but secure. Clarified the same day:
+   - **The prompt set is ALWAYS a required argument**, never filled in by Hylla. In the app it is a
+     visible, pre-set field the user can see and change; over MCP or the CLI it is passed every call.
+   - **Artifact types are an open registry**, seeded with code, markdown/docs, paper and ebook as
+     editable rows; users declare their own. An undeclared type is refused loudly.
+   - **One rule decides every refusal:** Hylla programmatically finds every kind in the non-ignored
+     files (a code repo holds several languages plus TOML, YAML, Markdown…). Every kind found must be
+     covered by the declared type's rules AND by the prompt set's block types. Anything uncovered is
+     a loud refusal before any write, naming the files and kinds. The user then adds those
+     extensions to the call's ignore list (beyond .gitignore), switches to a built-in or their own
+     prompt set that covers them, and calls again.
+   - **Two separate refusals, both loud and whole-ingest, never "ingest what fits":**
+     (a) *Cannot parse:* a file Hylla cannot turn into nodes and a graph refuses the ingest. A
+     missing language server says which server to install and to try again; a format Hylla does not
+     support (e.g. Julia, an unknown doc format) says so and asks the user to open an issue.
+     Parsing is NOT user-configurable; prompts are. (b) *No rules for it:* a parsable kind with no
+     prompt-set body refuses until the user makes rules for it — they may reuse other components.
+   - **The prompt set arg** is pre-filled visibly in the app from the user's saved per-type choice.
+9. **Pairing (dev).** No import of the old toml address: the user picks it again, and the old
+   `[remote_terminal]` config leftovers are cleaned out of the code. Dev re-pairs every time until
+   pairing is solid. When pairing changes in a breaking way, stable removes the old pairing and
+   forces a re-pair the same way.
+10. **Model choice for the FIRST proof run only (2026-09-26). This is NOT a rule going forward and
+    is never hardcoded.**
+    - For tonight's run: summaries use Claude Code **Haiku** over the user's OAuth subscription, and
+      concept mapping uses **Sonnet** at low effort.
+    - **Opus** tests retrieval, and the orchestrator spot-checks the results, including against
+      graphify.
+    - Afterwards the orchestrator brings the developer the results, especially the agent failures in
+      summaries and concepts, and he decides whether to change anything. Keep enrichment spend small
+      until it is proven.
+11. **Lagom limits EVERY agent's MCP (2026-09-26).** This applies to every agent Hylla spawns, not
+    only concept agents. The defaults are user-configurable declarations; users can loosen them.
+    - **Summary agents:** no search, and write access to ONE node, the one they were given.
+    - **Concept agents:** read and write concept nodes and edges only, scoped to one artifact or
+      database.
+    - Cross-database concept indexes are roadmap (RM36).
+4. **GDD copies.** Made with the system `git` program (GDD repos are trusted), unless testing and
+   research show gix is simpler and safer — least code that can break wins. Merge back fast-forwards a
+   clean checkout and refuses a dirty one by name.
+5. **Concepts.** The concept judge runs as a spawned Claude agent on the same route shape as
+   summaries. `hylla_submit_concepts` goes through the embeddings prefilter and the LLM verdict.
+6. **Fusion.** The unused Rust fusion module is retired; naive and bage fusion ship as workflow
+   definitions.
+7. **Remote git ingest.** gix clone/network features are approved once the DL-382 dependency report
+   is written.
+8. **Fixtures.** The public fixture repos are published once their content is prepared locally.
+
+Broken if: a summary or concept feature called proven with no recorded OAuth Claude run; an overlap
+detected only at ingest; an ingest accepted without an artifact type, or with a prompt set declared
+for another type; an invisible default prompt set; an ingest that skips an unparseable file
+instead of refusing; a breaking pairing change that leaves a stale pairing silently in place.
+
+## DL-384 · AGENTS START WITH EVERYTHING OFF; OPENAI-COMPATIBLE MODELS RETURN FOR INGEST WORK (dev-ruled 2026-09-26)
+
+**Partly supersedes DL-193.** DL-193 said summary and concept generation run only as spawned harness
+agents. That is narrowed here.
+
+1. **Agents start with everything off, and only what the role needs is added.** Hylla's default
+   declaration for each spawned agent turns off every harness feature and tool the role does not
+   need, then adds back only what it does. These are shipped DEFAULTS, editable by the user. They are
+   never compiled in, and users may turn anything back on.
+2. **Claude Code is the only harness this is done for at MVP.** The same work for other harnesses is
+   roadmap. The docs say so, and they also say:
+   - when a harness adds a feature that is on by default, Hylla's defaults lag until we update them;
+   - every Hylla update that changes these defaults shows what changed and why.
+3. **OpenAI-compatible "thinking" models return as a first-class route** for ingestion work:
+   summaries, concept mapping and remapping, and database maintenance. They are declared exactly the
+   way embeddings are (an openai-compat endpoint and a model the user declares). The DEFAULT stays
+   Claude Code on the user's subscription. Harness-only routes remain for GDD and other agentic
+   work.
+4. **Proof.** Integration tests run each kind of work (summaries, concepts) at least twice through
+   the developer's OpenRouter key. The model is a recent open-weights model served by a provider
+   headquartered in California (e.g. Together AI). The orchestrator picks it and reports the choice.
+
+Broken if: a spawned agent whose default carries a harness feature its role does not use; a
+default change shipped with no stated what and why; ingestion work that cannot be declared onto an
+openai-compat route; the openai-compat route shipped without the integration runs recorded.
+
+## DL-385 · A CODEX ROUTE ALWAYS DECLARES ITS MODEL (dev-ruled 2026-09-26)
+
+1. **A route that spawns Codex must name a model.** A Codex declaration with no model is refused
+   before spawn, naming the missing field. Hylla never lets Codex fall back to its own default.
+2. **Why:** Codex's own default model moves with its releases and the user's config. An unnamed model
+   means a run whose model nobody chose and nobody can reproduce, which is a silent default (§1).
+
+Broken if: a Codex route that spawns with no declared model; a refusal that does not name the field.

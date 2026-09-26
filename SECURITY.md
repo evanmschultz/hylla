@@ -96,10 +96,10 @@ Pre-1.0: only the latest release receives security fixes.
   re-evaluation trigger in `docs/MVP_DECISIONS_LOG.md`. Which of the workspace's current pins
   actually carry that record has not been audited — a named gap, not a claim.
 
-## Phone link
+## Pairing
 
-The phone app reaches the desktop over one WebSocket port: the listen address in Settings > Phone
-link, stored in settings.db (`phone_link`). After the
+The phone app reaches the desktop over one WebSocket port: the listen address in Settings > Pairing,
+stored in settings.db (`phone_link`). After the
 handshake, every message is a Noise transport record: `Noise_IK_25519_ChaChaPoly_BLAKE2s` to resume,
 `Noise_IKpsk1_…` to pair with the one-time secret in the pairing QR code or link
 (`crates/hylla-remote-link`). The Noise library is `snow`, pinned exactly. Its README says it is
