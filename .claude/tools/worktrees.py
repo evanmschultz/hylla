@@ -103,7 +103,7 @@ def _locked(repo):
 
 
 def _check_job(job):
-    if not _JOB.match(job):
+    if not isinstance(job, str) or not _JOB.fullmatch(job):
         raise WorktreeError(f"job name {job!r} is not a safe branch/path component")
 
 

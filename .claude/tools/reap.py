@@ -46,6 +46,10 @@ every keep with its reason:
                                            is never answered by a timer
     hylla-gate-mut-<unit>[-<suffix>], mut<N>-<unit>[<suffix>] (and legacy mut copies under the
     session root's claude-<uid>/)          when the unit is not in the live registry AND idle
+    hylla-lanetest-<job>                   when no registered lane worktree owns <job>, through
+                                           `lanetest.release`: recorded processes stopped by exact
+                                           pid + identity, `cas-sim-<job>-*` simulators deleted
+    hylla-seeds                            NEVER: lanes.py's warm seeds, idle by design
     hylla-* / cas-* / bage-gate-* dirs under the scratch root, and
     <session root>/claude-<uid>/<project>/<session-uuid>/ other than the current session
                                            when idle
@@ -145,6 +149,13 @@ LANE_BUILD_SUFFIXES = ("", TAURI, "-mobile", "-rel", "-doclint", "-docwarn")
 # Runs the developer's Hylla Dev app. lsof sees that only while the app runs; cleaning it between
 # runs deletes the app he launches. Read ONLY through `protected_refusal`.
 NEVER_CLEAN = frozenset({"hylla-gate-lane-dev-phone-tauri"})
+# `lanes.py`'s warm seeds. Kept by the sweep: a seed is idle BY DESIGN between lane creations, and
+# an idle-timer delete would turn the next lane cold. `lanes.py seed refresh` owns its contents.
+SEEDS_DIR = "hylla-seeds"
+# `lanetest.py`'s per-lane test runtime: data dir + recorded pids. Swept like a lane build dir —
+# when no registered lane owns the job — but through `lanetest.release`, which stops the processes
+# and simulators first.
+TESTDIR_PREFIX = "hylla-lanetest-"
 CACHEDIR_TAG = "CACHEDIR.TAG"
 CACHEDIR_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55"
 # Line 2 of the tag cargo writes. The signature alone is every cache tool's, not cargo's.
@@ -207,7 +218,7 @@ def _confine(path):
 
 def _check_id(kind, ident):
     # A trailing -tauri would make `<x>-tauri`'s main target dir the tauri dir of `<x>`.
-    if not isinstance(ident, str) or not _ID.match(ident) or ident.endswith(TAURI):
+    if not isinstance(ident, str) or not _ID.fullmatch(ident) or ident.endswith(TAURI):
         raise ReapError(f"{kind} id {ident!r} is not a safe, unambiguous name component")
     return ident
 
@@ -287,7 +298,8 @@ def _at_or_above(path, other):
 
 def _init_recognised(name):
     return (name in STANDING or name in VOLUME_METADATA or name in (MARKER, SESSION_MARKER)
-            or _matches(name))
+            or name == SEEDS_DIR or _matches(name)
+            or (name.startswith(TESTDIR_PREFIX) and bool(_ID.fullmatch(name[len(TESTDIR_PREFIX):]))))
 
 
 def init_refusal(path, repo=REPO, home=None):
@@ -443,9 +455,9 @@ def _matches(name):
     if name.startswith(LANE_PREFIX) or name.startswith(MUT_PREFIX):
         ident = name[len(LANE_PREFIX if name.startswith(LANE_PREFIX) else MUT_PREFIX):]
         ident = ident[: -len(TAURI)] if ident.endswith(TAURI) else ident
-        return bool(_ID.match(ident)) and not ident.endswith(TAURI)
-    m = _MUT_COPY.match(name)
-    return bool(m and _ID.match(m.group(2)) and not m.group(2).endswith(TAURI))
+        return bool(_ID.fullmatch(ident)) and not ident.endswith(TAURI)
+    m = _MUT_COPY.fullmatch(name)
+    return bool(m and _ID.fullmatch(m.group(2)) and not m.group(2).endswith(TAURI))
 
 
 def protected_refusal(path):
@@ -660,7 +672,7 @@ def reap_unit(unit_id, root=None, lsof=None):
                   root_real, held)
     with contextlib.suppress(FileNotFoundError):
         for name in sorted(os.listdir(root)):
-            m = _MUT_COPY.match(name)
+            m = _MUT_COPY.fullmatch(name)
             if m and m.group(2) == unit_id:
                 _delete(os.path.join(root, name), root, report, root_real, held)
     return report
@@ -778,8 +790,8 @@ def list_orphans(repo=REPO, root=None):
             unit = _strip_tauri(name[len(MUT_PREFIX):])
             if not _unit_live(unit, worktrees):
                 consider("unit", unit, path, root)
-        elif _MUT_COPY.match(name):
-            unit = _MUT_COPY.match(name).group(2)
+        elif _MUT_COPY.fullmatch(name):
+            unit = _MUT_COPY.fullmatch(name).group(2)
             if not _unit_live(unit, worktrees):
                 consider("unit", unit, path, root)
     return sorted(found)
@@ -900,7 +912,7 @@ def live_units(path):
         return []
     except (OSError, ValueError) as e:
         raise ReapError(f"live registry {path} is unreadable ({e}); refusing") from None
-    if not isinstance(units, list) or not all(isinstance(u, str) and _ID.match(u) for u in units):
+    if not isinstance(units, list) or not all(isinstance(u, str) and _ID.fullmatch(u) for u in units):
         raise ReapError(f"live registry {path} is not a list of unit ids; refusing")
     return units
 
@@ -969,7 +981,7 @@ def _held_paths(text, root_real):
                 # stands for has a non-verbatim name, which `_lsof_undecidable` already keeps.
                 clean = []
                 for part in p[len(pre):].split(os.sep):
-                    if not _LSOF_VERBATIM.match(part):
+                    if not _LSOF_VERBATIM.fullmatch(part):
                         break
                     clean.append(part)
                 p = os.path.join(root_real, *clean)
@@ -982,7 +994,7 @@ def _held_paths(text, root_real):
 
 def _lsof_undecidable(path, root_real):
     """True when lsof could list `path` only escaped, so a held path could never match it."""
-    return not _LSOF_VERBATIM.match(os.path.relpath(path, root_real))
+    return not _LSOF_VERBATIM.fullmatch(os.path.relpath(path, root_real))
 
 
 def _newest_mtime(path):
@@ -1130,6 +1142,9 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
             report["notes"].append(f"lane liveness undecidable, keeping every lane dir: {e}")
         names = sorted(os.listdir(root_real))
         for name in names:
+            if name.startswith(TESTDIR_PREFIX):
+                _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report)
+                continue
             if not name.startswith(LANE_PREFIX):
                 continue
             path = os.path.join(root_real, name)
@@ -1144,14 +1159,16 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
 
     for name in names:
         path = os.path.join(root_real, name)
-        m = _MUT_COPY.match(name)
+        m = _MUT_COPY.fullmatch(name)
         if name in STANDING:
             if trim_standing:
                 _trim_standing(path, held, report, dry_run, du, declared)
             else:
                 keep(path, "standing gate dir")
-        elif name.startswith(LANE_PREFIX):
+        elif name.startswith(LANE_PREFIX) or name.startswith(TESTDIR_PREFIX):
             continue
+        elif name == SEEDS_DIR:
+            keep(path, "warm lane seeds: refreshed by lanes.py, never swept")
         elif name.startswith(MUT_PREFIX):
             unit_scratch(path, name[len(MUT_PREFIX):], root_real)
         elif m:
@@ -1170,11 +1187,11 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
     elif os.path.isdir(copies):
         for name in sorted(os.listdir(copies)):
             path = os.path.join(copies, name)
-            m = _MUT_COPY.match(name)
+            m = _MUT_COPY.fullmatch(name)
             if m:
                 unit_scratch(path, m.group(2), copies, sess_real)
             elif os.path.isdir(path) and not os.path.islink(path):
-                for sid in sorted(s for s in os.listdir(path) if _SESSION.match(s)):
+                for sid in sorted(s for s in os.listdir(path) if _SESSION.fullmatch(s)):
                     spath = os.path.join(path, sid)
                     if not session:
                         keep(spath, "current session undetermined")
@@ -1183,6 +1200,44 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
                     else:
                         consider(spath, path, "old session scratch, idle", True, sess_real)
     return report
+
+
+def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report):
+    """A killed lane's test runtime: stop its recorded processes and simulators, delete its data.
+
+    Same ownership rule as a lane build dir — a registered lane owning the job keeps it, an
+    undecidable listing keeps it — then `lanetest.release`, which refuses a dir it did not mint.
+    """
+    import lanetest
+    path = os.path.join(root_real, name)
+    job = name[len(TESTDIR_PREFIX):]
+    if not lanetest.valid_job(job):
+        report["kept"].append((path, "name is not a lane test dir this tooling mints"))
+        return
+    if lanes is None:
+        report["kept"].append((path, "git worktree list failed"))
+        return
+    if _owned_by(job, lanes):
+        report["kept"].append((path, f"owned by a registered {WORKTREE_PREFIX}* lane worktree"))
+        return
+    if not _still_unowned(repo, job, report):
+        report["kept"].append((path, "a lane worktree claimed it between the listing and the delete"))
+        return
+    size = du(path) if os.path.isdir(path) and not os.path.islink(path) else -1
+    try:
+        # The listing, not the snapshot: the processes release stops held the dir a moment ago.
+        rel = lanetest.release(job, root_real, dry_run=dry_run, lsof=lsof or lsof_snapshot)
+    except (ReapError, lanetest.LaneTestError, OSError) as e:
+        report["failed"].append((path, str(e)))
+        return
+    for label in rel["killed"]:
+        report["notes"].append(f"{'would stop' if dry_run else 'stopped'} {label} of dead lane {job}")
+    for label in rel["sims"]:
+        report["notes"].append(f"{'would delete' if dry_run else 'deleted'} simulator {label}")
+    for p in rel["deleted"]:
+        report["deleted"].append((p, size, "no registered lane worktree owns it"))
+    report["kept"] += rel["kept"]
+    report["failed"] += rel["failed"]
 
 
 def _unknown_entry(path, root_real, held, du):
@@ -1293,7 +1348,7 @@ def cargo_clean(target, repo=REPO):
 
 def _clean_candidate(name):
     return name in STANDING or (name.startswith(LANE_PREFIX)
-                                and bool(_ID.match(name[len(LANE_PREFIX):])))
+                                and bool(_ID.fullmatch(name[len(LANE_PREFIX):])))
 
 
 def clean_targets(root=None, repo=REPO, lsof=None, dry_run=False, standing=False, du=None):

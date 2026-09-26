@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 TOOL = Path(__file__).with_name("land.py")
@@ -19,10 +20,21 @@ from land import subject_problem  # noqa: E402
 # inherits this env: without a box of its own, this suite would reach the real scratch root.
 BOX = tempfile.mkdtemp(dir="/private/tmp", prefix="land-test-box-")
 atexit.register(shutil.rmtree, BOX, True)
+# The scratch root sits one level inside the box: confinement admits paths strictly INSIDE it.
+SCRATCH = os.path.join(BOX, "scratch")
+os.mkdir(SCRATCH)
 os.environ[reap.CONFINE_VAR] = BOX
-os.environ[reap.SCRATCH_VAR] = BOX
+os.environ[reap.SCRATCH_VAR] = SCRATCH
 os.environ.pop(reap.REQUIRE_MOUNT_VAR, None)
-reap.init_root(BOX)
+os.environ.pop(reap.SESSION_ROOT_VAR, None)
+reap.init_root(SCRATCH)
+import lanetest  # noqa: E402
+
+# No case creates a simulator; an empty listing keeps every release off the real simctl.
+lanetest.SIM_RUNNER = lambda argv: ((0, '{"devices": {}}', "") if argv[:3] == ["xcrun", "simctl", "list"]
+                                    else (1, "", f"unexpected {argv}"))
+# A settle that waited the production bound would hold a failing case for minutes.
+land.SETTLE_S = 20.0
 
 
 def git(*args, cwd):
@@ -75,13 +87,228 @@ def reap_guard_failures() -> list[str]:
             bad.append("--reap accepted a lane holding uncommitted work")
 
         (lane / "c.txt").unlink()
+        # The lane launched a test app: reaping it must stop exactly that process.
+        app = lanetest.spawn("probe", ["/bin/sleep", "300"], "app", SCRATCH)
         # Positive control: with both conditions cleared it must actually reap,
         # or the two refusals above prove nothing about the guard.
         if reap() != 0:
             bad.append("--reap refused a merged, clean lane")
         elif lane.exists():
             bad.append("--reap returned ok but left the lane directory")
+        if lanetest.identity(app) is not None:
+            os.kill(app, 9)
+            bad.append("--reap left the lane's recorded test app running")
+        if os.path.lexists(lanetest.testdir("probe", SCRATCH)):
+            bad.append("--reap left the lane's test data dir")
     return bad
+
+
+def make_lane(root: Path, name: str, merged: bool = True) -> tuple[Path, Path, Path, str]:
+    """(repo, lanes, lane, branch): a crate repo with one committed lane, merged or not."""
+    repo, lanes = root / "main", root / "lanes"
+    (repo / "src").mkdir(parents=True)
+    lanes.mkdir()
+    git("init", "-q", "-b", "main", cwd=repo)
+    git("config", "user.email", "t@t", cwd=repo)
+    git("config", "user.name", "t", cwd=repo)
+    (repo / "Cargo.toml").write_text('[package]\nname = "probe"\nversion = "0.0.0"\nedition = "2021"\n')
+    (repo / "src" / "lib.rs").write_text("pub fn f() {}\n")
+    (repo / ".gitignore").write_text("/target\ngraphify-out/\n")
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "feat(x): crate", cwd=repo)
+    lane, branch = lanes / f"{land.PREFIX}{name}", f"{land.BRANCH_PREFIX}{name}"
+    git("worktree", "add", "-q", "-b", branch, str(lane), cwd=repo)
+    (lane / "b.txt").write_text("two\n")
+    if merged:
+        git("add", "-A", cwd=lane)
+        git("commit", "-q", "-m", "feat(x): two", cwd=lane)
+        git("merge", "--no-ff", "-q", branch, "-m", "merge: two", cwd=repo)
+    land.REPO, land.LANES = repo, lanes
+    return repo, lanes, lane, branch
+
+
+def land_main(*argv) -> int:
+    saved = sys.argv
+    sys.argv = ["land.py", *argv]
+    try:
+        return land.main()
+    finally:
+        sys.argv = saved
+
+
+# Writes `<lane>/graphify-out` by ABSOLUTE path, as graphify's detached rebuild does, so it
+# recreates the folder after the lane is deleted. The literal "graphify" in its argv is what
+# `land.settle` waits on.
+WRITER = (
+    "import os, sys, time\n"
+    "lane, delay, span = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])\n"
+    "time.sleep(delay)\n"
+    "end = time.monotonic() + span\n"
+    "while time.monotonic() < end:\n"
+    "    try:\n"
+    "        os.makedirs(os.path.join(lane, 'graphify-out'), exist_ok=True)\n"
+    "        open(os.path.join(lane, 'graphify-out', 'graph.json'), 'w').close()\n"
+    "    except OSError:\n"
+    "        pass\n"
+    "    time.sleep(0.02)\n"
+)
+
+
+def retry_after_deregister_failures() -> list[str]:
+    """The reported bug: a racing writer makes the first remove fail "Directory not empty" AFTER git
+    deregistered the lane, so the retry reads "is not a working tree" — which was printed as a
+    failure, skipping the branch and build-dir cleanup.
+
+    The race is injected deterministically: the first remove runs for real and then the writer's
+    file lands, with git's own stderr for that state. The retry and everything after are real.
+    """
+    bad = []
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        repo, _, lane, branch = make_lane(Path(tmp), "race")
+        real_run, fired = land.run, []
+
+        def racing(args, cwd, *rest):
+            done = real_run(args, cwd, *rest)
+            if args[:3] == ["git", "worktree", "remove"] and not fired:
+                fired.append(True)
+                (lane / "graphify-out").mkdir(parents=True, exist_ok=True)
+                return subprocess.CompletedProcess(
+                    args, 255, "", f"error: failed to delete '{lane}': Directory not empty\n")
+            return done
+
+        land.run = racing
+        try:
+            rc = land_main("race", "--reap")
+        finally:
+            land.run = real_run
+        if not fired:
+            bad.append("control: the injected race never fired")
+        if rc != 0:
+            bad.append("a lane git deregistered mid-remove was reported as a failure")
+        if lane.exists():
+            bad.append("the deregistered lane's folder was left behind")
+        if git("branch", "--list", branch, cwd=repo).stdout.strip():
+            bad.append("the branch was left behind after the deregistered-lane path")
+    return bad
+
+
+def hook_rebuild_failures() -> list[str]:
+    """The full commit+merge path must not start graphify's rebuild of a lane it is deleting.
+
+    The hook's writer runs OUTSIDE the lane, so `settle` cannot see it: only the skip variable on
+    the commit keeps the folder from coming back.
+    """
+    bad = []
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        repo, _, lane, branch = make_lane(Path(tmp), "hook", merged=False)
+        writer = Path(tmp) / "writer.py"
+        writer.write_text(WRITER)
+        hook = Path(git("rev-parse", "--git-common-dir", cwd=repo).stdout.strip())
+        hook = (repo / hook if not hook.is_absolute() else hook) / "hooks" / "post-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text(
+            "#!/bin/sh\n"
+            '[ "${GRAPHIFY_SKIP_HOOK:-0}" = "1" ] && exit 0\n'
+            'LANE="$(pwd)"\n'
+            f'( cd / && exec "{sys.executable}" -B "{writer}" "$LANE" 0.5 3 ) >/dev/null 2>&1 &\n')
+        hook.chmod(0o755)
+        rc = land_main("hook", "-m", "feat(x): land it")
+        time.sleep(4.5)
+        if rc != 0:
+            bad.append("the full land path failed")
+        if lane.exists():
+            bad.append(f"a graphify rebuild recreated the landed lane: {sorted(os.listdir(lane))}")
+        if git("branch", "--list", branch, cwd=repo).stdout.strip():
+            bad.append("the full land path left the branch")
+    return bad
+
+
+def settle_failures() -> list[str]:
+    """A graphify rebuild already working in the lane is waited for before the lane is deleted."""
+    bad = []
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        _, _, lane, _ = make_lane(Path(tmp), "settle")
+        writer = Path(tmp) / "graphify-writer.py"
+        writer.write_text(WRITER)
+        proc = subprocess.Popen([sys.executable, "-B", str(writer), str(lane), "1.5", "0.2"],
+                                cwd=lane, start_new_session=True)
+        time.sleep(0.3)
+        rc = land_main("settle", "--reap")
+        proc.wait(timeout=30)
+        time.sleep(0.5)
+        if rc != 0:
+            bad.append("--reap failed while a rebuild worked in the lane")
+        if lane.exists():
+            bad.append(f"a rebuild running in the lane recreated it after --reap: "
+                       f"{sorted(os.listdir(lane))}")
+    return bad
+
+def corrupt_index_failures() -> list[str]:
+    """F3: a `git status` that fails is a refusal, never a clean lane."""
+    bad = []
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        _, _, lane, _ = make_lane(Path(tmp), "corrupt")
+        (lane / "work.txt").write_text("uncommitted\n")
+        index = git("rev-parse", "--git-path", "index", cwd=lane).stdout.strip()
+        index = Path(index) if os.path.isabs(index) else lane / index
+        index.write_bytes(b"not an index at all")
+        if git("status", "--porcelain", cwd=lane).returncode == 0:
+            return ["control: a corrupt index did not make git status fail"]
+        rc = land_main("corrupt", "--reap")
+        if rc == 0:
+            bad.append("--reap accepted a lane whose git status failed")
+        if not (lane / "work.txt").is_file():
+            bad.append("--reap deleted work in a lane it could not read")
+    return bad
+
+
+def deregistered(root: Path, name: str) -> Path:
+    """A merged lane git has already deregistered, its folder re-created empty."""
+    _, _, lane, _ = make_lane(root, name)
+    git("worktree", "remove", "--force", str(lane), cwd=land.REPO)
+    lane.mkdir()
+    return lane
+
+
+def refill_failures() -> list[str]:
+    """M18: work written after the leftovers check and before the delete survives."""
+    bad = []
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        lane = deregistered(Path(tmp), "refill")
+        (lane / "work.txt").write_text("landed in the window\n")
+        real = land._only_generated
+        land._only_generated = lambda p: True  # the check already passed; the refill came after
+        try:
+            rc = land_main("refill", "--reap")
+        finally:
+            land._only_generated = real
+        if not (lane / "work.txt").is_file():
+            bad.append("work written after the check was deleted with the lane")
+        if rc == 0:
+            bad.append("--reap reported success over a lane it could not remove")
+    return bad
+
+
+def unremovable_failures() -> list[str]:
+    """F4: a lane that did not actually go is a loud failure, never "ok ... already deregistered"."""
+    import stat
+    bad = []
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        lane = deregistered(Path(tmp), "stuck")
+        stuck = lane / land.GENERATED / "pinned"
+        stuck.parent.mkdir()
+        stuck.write_text("x")
+        os.chflags(stuck, stat.UF_IMMUTABLE)
+        try:
+            rc = land_main("stuck", "--reap")
+            if rc == 0:
+                bad.append("--reap reported success while the lane is still on disk")
+            if not lane.exists():
+                bad.append("control: the immutable file did not keep the lane on disk")
+        finally:
+            os.chflags(stuck, 0)
+    return bad
+
 
 def orphan_lane_failures() -> list[str]:
     """A lane git already deregistered is reaped when it holds only generated
@@ -135,6 +362,10 @@ def orphan_lane_failures() -> list[str]:
             else:
                 if rc == 0:
                     bad.append("--reap deleted a deregistered lane holding real work")
+                # Refused at the worktree step, before anything else goes: the branch still names
+                # the work a reader must look at.
+                if not git("branch", "--list", branch, cwd=repo).stdout.strip():
+                    bad.append("--reap deleted the branch of a lane it then refused to remove")
                 if not target.exists():
                     bad.append("--reap destroyed work in a deregistered lane")
     return bad
@@ -309,6 +540,12 @@ def main() -> int:
         failures.append("land.py passes --no-verify as an argument")
 
     failures.extend(reap_guard_failures())
+    failures.extend(retry_after_deregister_failures())
+    failures.extend(hook_rebuild_failures())
+    failures.extend(settle_failures())
+    failures.extend(corrupt_index_failures())
+    failures.extend(refill_failures())
+    failures.extend(unremovable_failures())
     failures.extend(orphan_lane_failures())
     failures.extend(build_dir_failures())
     failures.extend(scratch_guard_failures())

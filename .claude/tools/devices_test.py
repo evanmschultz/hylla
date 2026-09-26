@@ -115,11 +115,18 @@ check("--dry-run still names what it would delete", len(rep["deleted"]) == 1, st
 
 rel = Fake({("xcrun", "simctl", "shutdown"): (0, "", ""), ("xcrun", "simctl", "delete"): (0, "", "")})
 rep = dv.sim_sweep(runner=rel, live=live, devices=FLEET, only_job="phoneui")
-check("`sim release <job>` reaps its OWN live device", any("U-LIVE" in d for d, _ in rep["deleted"]),
-      str(rep["deleted"]))
-check("`sim release <job>` touches no other job's device",
-      rel.issued("xcrun", "simctl", "delete") == [["xcrun", "simctl", "delete", "U-LIVE"]],
+check("`sim release <job>` KEEPS its own device while the owner pid lives",
+      not rep["deleted"] and rel.issued("xcrun", "simctl", "delete") == [], str(rep["deleted"]))
+rel = Fake({("xcrun", "simctl", "shutdown"): (0, "", ""), ("xcrun", "simctl", "delete"): (0, "", "")})
+rep = dv.sim_sweep(runner=rel, live=live, devices=FLEET, only_job="killed-job")
+check("`sim release <job>` reaps its own device once the owner is gone, and no other",
+      rel.issued("xcrun", "simctl", "delete") == [["xcrun", "simctl", "delete", "U-DEAD"]],
       str(rel.issued("xcrun", "simctl", "delete")))
+for bad in ("phoneui\n", "a\n"):
+    check(f"a job name with a trailing newline {bad!r} is refused",
+          isinstance(attempt(lambda b=bad: dv.check_job(b))[1], dv.DeviceError))
+check("a simulator name with a trailing newline does not parse",
+      dv.parse_sim("cas-sim-job-7\n") is None, repr(dv.parse_sim("cas-sim-job-7\n")))
 
 fail = Fake({("xcrun", "simctl", "shutdown"): (0, "", ""),
              ("xcrun", "simctl", "delete"): (1, "", "device busy")})
