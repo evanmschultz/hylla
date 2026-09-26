@@ -11,7 +11,7 @@ use thiserror::Error;
 
 use crate::report::{
     ContentSplitReport, EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError,
-    IngestReport, SkippedFile, UnservedLanguage,
+    ImplementsGap, IngestReport, SkippedFile, UnservedLanguage,
 };
 use crate::skiplist::SkipListReport;
 use crate::surfaces::lockfile::LockfileDependencyReport;
@@ -33,6 +33,9 @@ pub(crate) struct ReceiptSeed {
     /// the binary that wrote it reported.
     #[serde(default)]
     pub(crate) unserved_languages: Vec<UnservedLanguage>,
+    /// Defaulted for the same reason as `unserved_languages`.
+    #[serde(default)]
+    pub(crate) implements_gaps: Vec<ImplementsGap>,
     pub(crate) lockfile_dependencies: Vec<LockfileDependencyReport>,
     /// Defaulted for the same reason as `unserved_languages`.
     #[serde(default)]
@@ -121,6 +124,7 @@ pub(crate) fn assemble_report(
         windows_closed: applied.windows_closed,
         reconcile: seed.reconcile,
         unserved_languages: seed.unserved_languages,
+        implements_gaps: seed.implements_gaps,
         lockfile_dependencies: seed.lockfile_dependencies,
         skip_list: seed.skip_list,
         embedding: seed.embedding.finish(content_applied)?,
@@ -210,7 +214,26 @@ mod tests {
             seed.unserved_languages.is_empty(),
             "the binary that wrote it reported none: {seed:?}"
         );
+        assert!(seed.implements_gaps.is_empty(), "{seed:?}");
         assert_eq!(seed.carried_summary_vectors, 0);
+    }
+
+    /// A resumed ingest reports the same `implements` gap the interrupted one
+    /// found: the seed is the only place that fact survives the crash.
+    #[test]
+    fn an_implements_gap_survives_the_checkpoint_into_the_report() {
+        let gap = ImplementsGap {
+            language: "go".into(),
+            reason: crate::report::ImplementsGapReason::NothingDeclaredImplementable,
+        };
+        let seed = ReceiptSeed {
+            implements_gaps: vec![gap.clone()],
+            ..seed_carrying(0)
+        };
+        let decoded = decode_seed(&encode_seed(&seed).expect("encode")).expect("decode");
+        let report =
+            assemble_report(decoded, ApplyReport::default(), applied(0)).expect("assemble");
+        assert_eq!(report.implements_gaps, [gap]);
     }
 
     fn seed_carrying(carried_summary_vectors: u64) -> ReceiptSeed {
@@ -222,6 +245,7 @@ mod tests {
             blobs_stored: 0,
             reconcile: ReconcileReport::default(),
             unserved_languages: Vec::new(),
+            implements_gaps: Vec::new(),
             lockfile_dependencies: Vec::new(),
             skip_list: SkipListReport::default(),
             embedding: EmbeddingReceiptSeed::vectorless(0),

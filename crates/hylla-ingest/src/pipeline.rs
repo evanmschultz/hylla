@@ -1772,6 +1772,7 @@ where
         // After every local refusal, so a server query is never spent on a
         // candidate that would be refused anyway; before the request digest,
         // so the edges are part of what a checkpoint authenticates.
+        let mut implements_gaps = Vec::new();
         if let Some(lease) = lease.as_mut() {
             let root = lease.checkout_root().to_owned();
             let parallelism = lease.policy().query_parallelism;
@@ -1878,6 +1879,7 @@ where
                      queried"
                 );
             }
+            implements_gaps = implements.gaps();
             cs.edges.extend(implements.edges);
         }
 
@@ -2077,6 +2079,7 @@ where
             blobs_stored,
             reconcile,
             unserved_languages,
+            implements_gaps,
             lockfile_dependencies,
             skip_list: SkipListReport {
                 declared: Some(Box::new(self.skip_list.clone())),
@@ -4884,6 +4887,80 @@ mod tests {
                  {implementors:?}"
             );
         }
+    }
+
+    /// A real Go ingest under gopls names Go in the report as never asked for
+    /// `implements`, because its shipped rules class no declaration
+    /// implementable. Zero `implements` edges alone cannot tell that from a
+    /// server that found nothing; the report line is what does.
+    ///
+    /// Functions only: the call pass asks gopls about every Go `unit`, and
+    /// gopls refuses a type declaration as "not a function".
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_served_language_never_asked_for_implements_is_named_in_the_report() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        for (path, text) in [
+            ("go.mod", "module example.com/shapes\n\ngo 1.22\n"),
+            (
+                "shapes.go",
+                "package shapes\n\nfunc Area(side int) int {\n\treturn side * side\n}\n\nfunc Total(sides []int) int {\n\tsum := 0\n\tfor _, s := range sides {\n\t\tsum += Area(s)\n\t}\n\treturn sum\n}\n",
+            ),
+        ] {
+            std::fs::write(root.join(path), text).expect("write fixture");
+        }
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/go-implements-gap", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+        bounds.ready_deadline = std::time::Duration::from_secs(120);
+        let gopls = LanguageServers::new([(
+            "go".to_owned(),
+            vec![crate::lsp::detect::ServerCandidate::new(
+                "gopls",
+                Vec::new(),
+            )],
+        )]);
+        let report = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(
+                gopls
+                    .in_workspace_root(workspace)
+                    .with_session_bounds(bounds)
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+            )
+            .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"))
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("ingest with gopls");
+
+        assert_eq!(report.files_ingested, 1, "shapes.go: {report:?}");
+        assert_eq!(
+            report.implements_gaps,
+            [crate::report::ImplementsGap {
+                language: "go".to_owned(),
+                reason: crate::report::ImplementsGapReason::NothingDeclaredImplementable,
+            }],
+            "{report:?}"
+        );
+
+        let mut implements = Vec::new();
+        let mut rows = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        });
+        while let Some(edge) = rows.next().await {
+            let edge = edge.expect("edge row");
+            if edge.relation_kind.as_deref() == Some("implements") {
+                implements.push(edge);
+            }
+        }
+        assert!(
+            implements.is_empty(),
+            "Go is never asked, so no implements edge can exist: {implements:?}"
+        );
     }
 
     /// Everything a refused ingest could have written, read back: no node, no

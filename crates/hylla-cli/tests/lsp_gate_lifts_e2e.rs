@@ -59,6 +59,29 @@ fn run_cli(config: &str, args: &[&str]) {
     );
 }
 
+/// Writes the `artifact_roots` row an ingest would, into the settings.db the
+/// served gate reads. The settings file must already exist, so a wrong path
+/// fails here rather than silently creating a store serve never opens.
+fn record_artifact_root(settings: &Path, artifact: &str, repo: &Path) {
+    assert!(
+        settings.exists(),
+        "precondition: `trust add` created {settings:?}"
+    );
+    let settings = camino::Utf8Path::new(settings.to_str().expect("utf8 settings"));
+    let root = std::fs::canonicalize(repo).expect("canonicalize repo");
+    let root = camino::Utf8PathBuf::from_path_buf(root).expect("utf8 repo");
+    tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(async {
+            hylla_settings::SettingsDb::open(settings)
+                .await
+                .expect("open settings.db")
+                .artifact_root_set(artifact, "main", &root)
+                .await
+                .expect("record artifact root");
+        });
+}
+
 /// Drives one unbound `hylla serve` stdio session: handshake, one `tools/call
 /// hylla_graph_edit` create_file leg on `path`, stdin EOF, then the id=2
 /// response.
@@ -127,18 +150,21 @@ fn hylla_lsp_add_lifts_the_code_language_gdd_gate() {
     std::fs::create_dir_all(&repo).expect("create repo dir");
     let repo_str = repo.to_str().expect("utf8 repo").to_string();
     let target = repo.join("GateProbe.java");
-    let target_str = target.to_str().expect("utf8 target").to_string();
+    let target_str = "GateProbe.java";
     let artifact = "github.com/hylla/lsp-gate-probe";
     let content = "class GateProbe {}\n";
 
     // The gate under test sits AFTER the trust gate, so trust must already pass
     // in BOTH sessions or the refusal would be the wrong one.
     run_cli(&config, &["trust", "add", &repo_str, "--dir"]);
+    // File legs take root-relative paths and resolve them against the checkout
+    // ingest records; this test runs no ingest, so it writes that one row.
+    record_artifact_root(&tmp.path().join("state/settings.db"), artifact, &repo);
     // Java ships a declaration, so the undeclared half of the gate only exists
     // once that row is gone.
     run_cli(&config, &["lsp", "remove", "java"]);
 
-    let refused = graph_edit_create(&config, artifact, &target_str, content);
+    let refused = graph_edit_create(&config, artifact, target_str, content);
     let tag = refused
         .pointer("/error/data/hylla_error")
         .unwrap_or_else(|| panic!("refusal carries no machine tag: {refused}"));
@@ -166,7 +192,7 @@ fn hylla_lsp_add_lifts_the_code_language_gdd_gate() {
         ],
     );
 
-    let landed = graph_edit_create(&config, artifact, &target_str, content);
+    let landed = graph_edit_create(&config, artifact, target_str, content);
     assert!(
         landed.get("error").is_none(),
         "gate did not lift after `hylla lsp add java`: {landed}"
