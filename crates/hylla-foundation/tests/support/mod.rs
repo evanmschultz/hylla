@@ -365,6 +365,7 @@ impl Foundation {
                 release_label: None,
                 allow_dirty,
                 doi: None,
+                prompt_profile: None,
             },
         )
         .await

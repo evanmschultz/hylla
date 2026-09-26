@@ -152,6 +152,26 @@ pub enum FeError {
     /// The host's per-language embedding-unit declarations could not be read.
     #[error("read the declared per-language embedding units: {0}")]
     UnitDeclarations(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The profile this artifact is summarized under cannot serve it — an
+    /// undeclared profile, or one holding no body at a coordinate the taxonomy
+    /// requires. Raised BEFORE any write, because a body discovered missing
+    /// after publication leaves a graph only partly summarizable and nothing to
+    /// say which nodes those are.
+    ///
+    /// The OPERATOR'S own declaration, and their edit to make: see
+    /// [`Self::PromptProfileFault`] for the other half of the same gate.
+    #[error("the prompt profile this artifact is summarized under cannot serve it: {0}")]
+    PromptProfile(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The same gate could not REACH an answer: `settings.db` refused, the
+    /// driver errored, or the node-type declaration did not read.
+    ///
+    /// Split from [`Self::PromptProfile`] because the two take different
+    /// statuses. A locked store reported as the caller's refused declaration
+    /// sends an operator editing prompt bodies against a fault no edit reaches,
+    /// and the sibling `UnitDeclarations` in the same function already answers
+    /// a store fault correctly.
+    #[error("the prompt profile this artifact is summarized under could not be checked: {0}")]
+    PromptProfileFault(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The checkout this ingest's root-relative path ids resolve against could
     /// not be recorded. LOUD, not best-effort: without the row every later GDD
     /// leg on the artifact refuses, so a success returned here would tell the

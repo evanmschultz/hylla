@@ -14,9 +14,58 @@
 //!
 //! Reduces the injection surface; it does not close it.
 
-use crate::fence::{CLAUSE_MARKER, HYLLA_DATA_CLOSE, HYLLA_DATA_OPEN, UNTRUSTED_SLOT, render_body};
+use crate::fence::{
+    CLAUSE_MARKER, HYLLA_DATA_CLOSE, HYLLA_DATA_OPEN, UNTRUSTED_SLOT, fence_untrusted, render_body,
+    rendered_region,
+};
 
 use super::PromptError;
+
+/// The prompt an agent receives for one node: `body` as the directive, and
+/// `grounding` — the node's content and its children's and dependencies'
+/// summaries — as fenced untrusted data.
+///
+/// Two body shapes, told apart by the content slot. A body declaring the slot
+/// interpolates, so its own fence must enclose the slot or the body is refused,
+/// never repaired. A body with no slot is a directive, and the fence is composed
+/// after it around the data, so no corpus byte can reach the instruction side
+/// either way.
+///
+/// Both shapes drop the editor-facing WHY: deleting the slot from a fenced body
+/// is an ordinary edit, and it must not turn a paragraph addressed to the editor
+/// into one the model reads as instruction.
+///
+/// # Errors
+/// [`PromptError::UnfencedContent`] for a slot-bearing body whose fence does not
+/// enclose every slot.
+pub fn render_node_prompt(body: &str, grounding: &str) -> Result<String, PromptError> {
+    if body.contains(UNTRUSTED_SLOT) {
+        checked_render(body, grounding)
+    } else {
+        Ok(fence_untrusted(rendered_region(body), grounding))
+    }
+}
+
+/// Whether `body` can be served at all, judged by the SAME arrangement rule
+/// [`render_node_prompt`] applies.
+///
+/// The store calls this so it refuses exactly what the reader refuses: a body
+/// accepted at the edit and rejected at the ingest that consumes it strands the
+/// operator with a row nothing explains. Probed against empty content, because
+/// the fault is in the ARRANGEMENT and no corpus text can move a marker.
+///
+/// ```
+/// use hylla_llm::prompts::render::check_body;
+///
+/// assert!(check_body("summarize it.").is_ok());
+/// assert!(check_body("summarize ⟦HYLLA_CONTENT⟧").is_err());
+/// ```
+///
+/// # Errors
+/// As [`render_node_prompt`].
+pub fn check_body(body: &str) -> Result<(), PromptError> {
+    render_node_prompt(body, "").map(drop)
+}
 
 /// Renders `body` with `content` ONLY if every untrusted-slot occurrence is
 /// enclosed: an opening marker before it, a closing marker after it, no closing
