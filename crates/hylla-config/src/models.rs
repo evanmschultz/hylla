@@ -918,6 +918,31 @@ mod tests {
     use crate::layers::Layer;
     use crate::provenance::Provenance;
 
+    #[test]
+    fn the_leaf_list_is_exactly_what_a_model_row_serializes() {
+        let full = AlgoModelSetting {
+            model: String::new(),
+            reasoning_effort: Some(String::new()),
+            max_input_tokens: Some(1),
+            max_batch_tokens: Some(1),
+            max_batch_items: Some(1),
+            max_batch_bytes: Some(1),
+            embedding_dim: Some(1),
+            request_dimensions: Some(true),
+            tokenizer: Some(String::new()),
+            fallback_policy: Some(String::new()),
+            margin: Some(1),
+        };
+        let serde_json::Value::Object(row) = serde_json::to_value(full).expect("serialize") else {
+            panic!("a model row is an object");
+        };
+        let mut got: Vec<&str> = row.keys().map(String::as_str).collect();
+        let mut want = MODEL_ENTRY_LEAF_FIELDS.to_vec();
+        got.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(got, want);
+    }
+
     fn cascade_of(toml: &str) -> Cascade {
         let mut c = Cascade::new();
         c.push(Layer::defaults(toml).expect("valid toml"));

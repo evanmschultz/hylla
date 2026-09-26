@@ -274,12 +274,15 @@ async fn reset(db: &SettingsDb, key: &str, field: Option<&str>) -> anyhow::Resul
     let Some(field) = field else {
         return Ok(db.setting_delete(&storage).await?);
     };
-    if let RowKey::Component(c) = classify(key)?
-        && !c.fields.contains(&field)
-    {
+    let fields: &[&str] = match classify(key)? {
+        RowKey::Component(c) => c.fields,
+        RowKey::Model(_) => &hylla_config::models::MODEL_ENTRY_LEAF_FIELDS,
+        RowKey::Provider(_) => &hylla_config::providers::PROVIDER_SETTING_FIELDS,
+    };
+    if !fields.contains(&field) {
         bail!(
             "`{field}` is not a field of `{key}`; its fields are {}",
-            c.fields.join(", ")
+            fields.join(", ")
         );
     }
     let Some(Json::Object(mut row)) = stored_row(db, &storage).await? else {

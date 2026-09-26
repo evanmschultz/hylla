@@ -42,7 +42,8 @@ pub mod workflow_run;
 
 pub use batch_budget::{EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens};
 pub use board_channel::{
-    BOARD_CHANNEL_POLL_INTERVAL_MS_KEY, BOARD_CHANNEL_ROW, resolve_board_channel_interval,
+    BOARD_CHANNEL_POLL_INTERVAL_MS_KEY, BOARD_CHANNEL_ROW, RETIRED_BOARD_CHANNEL_KEYS,
+    refuse_retired_board_channel_keys, resolve_board_channel_interval,
     validate_board_channel_author,
 };
 pub use cascade::Cascade;
@@ -276,6 +277,14 @@ pub enum ConfigError {
     /// A board-channel author that is blank or padded names no one who can ask.
     #[error("board channel author {value:?} must be non-blank and unpadded")]
     InvalidBoardChannelAuthor { value: String },
+
+    /// A board-channel key serve no longer reads. Refused, never ignored: an
+    /// ignored `enabled = true` is a channel the operator believes is on.
+    #[error(
+        "`{key}` is declared ({provenance}) but no longer read: turn the board channel on with \
+         `hylla serve --board-channel <author>` and remove this declaration"
+    )]
+    RetiredBoardChannelKey { key: String, provenance: String },
 
     /// The git commit identity was PARTIALLY configured — exactly one of
     /// `gdd.commit_name` / `gdd.commit_email` was set. The GDD-commit signature

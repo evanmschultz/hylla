@@ -18,6 +18,29 @@ pub const BOARD_CHANNEL_ROW: &str = "board.channel";
 /// Cascade key for how often `work.db` is checked for new answers.
 pub const BOARD_CHANNEL_POLL_INTERVAL_MS_KEY: &str = "board.channel.poll_interval_ms";
 
+/// Keys the `--board-channel` flag replaced.
+pub const RETIRED_BOARD_CHANNEL_KEYS: &[&str] = &["board.channel.enabled", "board.channel.author"];
+
+/// Refuses a declaration of any [`RETIRED_BOARD_CHANNEL_KEYS`] in any layer.
+///
+/// # Errors
+/// [`ConfigError::RetiredBoardChannelKey`] naming the key and its layer.
+pub fn refuse_retired_board_channel_keys(cascade: &Cascade) -> Result<(), ConfigError> {
+    for key in RETIRED_BOARD_CHANNEL_KEYS {
+        match cascade.resolve_raw(key) {
+            Ok(found) => {
+                return Err(ConfigError::RetiredBoardChannelKey {
+                    key: (*key).to_owned(),
+                    provenance: found.provenance.to_string(),
+                });
+            }
+            Err(ConfigError::MissingKey(_)) => {}
+            Err(other) => return Err(other),
+        }
+    }
+    Ok(())
+}
+
 /// The declared time between two `work.db` checks.
 ///
 /// Read only when a serve turns the channel on, so a row nobody uses is not an
@@ -106,6 +129,50 @@ mod tests {
                 "{bad}: {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_retired_key_in_a_file_layer_is_refused() {
+        for key in ["enabled = true", "author = \"orchestrator\""] {
+            let err = refuse_retired_board_channel_keys(&cascade(&format!(
+                "[board.channel]\npoll_interval_ms = 2000\n{key}\n"
+            )))
+            .unwrap_err();
+            assert!(
+                matches!(&err, ConfigError::RetiredBoardChannelKey { .. }),
+                "{key}: {err:?}"
+            );
+            assert!(
+                err.to_string().contains("--board-channel <author>"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_retired_key_in_env_is_refused_naming_the_variable() {
+        for (var, value) in [
+            ("HYLLA_BOARD__CHANNEL__ENABLED", "true"),
+            ("HYLLA_BOARD__CHANNEL__AUTHOR", "orchestrator"),
+        ] {
+            let mut c = Cascade::new();
+            c.push(Layer::from_pairs(std::iter::once((
+                var.to_owned(),
+                value.to_owned(),
+            ))));
+            let err = refuse_retired_board_channel_keys(&c).unwrap_err();
+            assert!(err.to_string().contains(var), "{var}: {err}");
+            assert!(
+                err.to_string().contains("--board-channel <author>"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_interval_is_not_refused() {
+        refuse_retired_board_channel_keys(&cascade("[board.channel]\npoll_interval_ms = 2000\n"))
+            .expect("the cadence row stays");
     }
 
     #[test]

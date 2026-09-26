@@ -255,6 +255,8 @@ async fn build_server(
     if let Some(author) = &args.board_channel {
         hylla_config::validate_board_channel_author(author).context("bind --board-channel")?;
     }
+    hylla_config::refuse_retired_board_channel_keys(&common::build_cascade(config_path)?)
+        .context("check for board-channel keys serve no longer reads")?;
 
     // ONE cascade for BOTH the corpus width and the embedding declaration
     // resolved against it: a second cascade could answer differently after a

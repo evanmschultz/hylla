@@ -76,6 +76,40 @@ fn list_on_a_fresh_root_reads_shipped_and_mints_nothing() {
     );
 }
 
+#[test]
+fn get_on_a_fresh_root_reads_shipped_and_mints_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let got = json_out(dir.path(), &["get", "notify"]);
+    assert_eq!(field(&got, "notify.enabled")["source"], json!("shipped"));
+    assert!(
+        !settings_db(dir.path()).exists(),
+        "a read verb created settings.db"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reset_refuses_a_field_the_row_cannot_hold() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    settings_rows::declare_embedding(data);
+    for (key, bad) in [
+        ("models.embed_content", "embedding_dimm"),
+        ("providers.fixture", "base_urll"),
+        ("notify", "urll"),
+    ] {
+        let before = stored(data, key).await;
+        let out = hylla(data)
+            .args(["settings", "reset", key, bad])
+            .output()
+            .expect("run hylla settings reset");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{key} {bad} must refuse");
+        assert!(stderr.contains("is not a field of"), "{key}: {stderr}");
+        assert_eq!(stored(data, key).await, before, "{key}: a refusal wrote");
+    }
+    json_out(data, &["reset", "models.embed_content", "margin"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn set_get_refuse_and_reset_notify() {
     let dir = tempfile::tempdir().expect("tempdir");

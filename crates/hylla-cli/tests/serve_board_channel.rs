@@ -332,7 +332,11 @@ async fn the_capability_and_the_event_cross_lagom() {
 /// `hylla serve <args>` against `data_dir` with stdin closed: it must refuse
 /// before serving a byte. Returns stderr.
 fn refused_serve(data_dir: &Path, args: &[&str]) -> String {
-    let output = settings_rows::hylla(data_dir)
+    refused_serve_with(settings_rows::hylla(data_dir), args)
+}
+
+fn refused_serve_with(mut command: Command, args: &[&str]) -> String {
+    let output = command
         .arg("serve")
         .args(args)
         .stdin(Stdio::null())
@@ -372,6 +376,46 @@ fn a_flag_contradicting_the_card_pin_refuses() {
         ],
     );
     assert!(stderr.contains("contradicts"), "{stderr}");
+}
+
+#[test]
+fn a_retired_key_in_a_config_file_refuses_naming_the_flag() {
+    for line in ["enabled = true", "author = \"orchestrator\""] {
+        let fixture = Fixture::new();
+        let file = fixture.data_dir.join("old-board.toml");
+        std::fs::write(
+            &file,
+            format!("[board.channel]\npoll_interval_ms = 2000\n{line}\n"),
+        )
+        .expect("write config");
+        let stderr = refused_serve(
+            &fixture.data_dir,
+            &["--config", file.to_str().expect("utf8")],
+        );
+        assert!(
+            stderr.contains("--board-channel <author>"),
+            "{line}: {stderr}"
+        );
+        assert!(stderr.contains("old-board.toml"), "{line}: {stderr}");
+    }
+}
+
+#[test]
+fn a_retired_key_in_env_refuses_naming_the_variable() {
+    for (var, value) in [
+        ("HYLLA_BOARD__CHANNEL__ENABLED", "true"),
+        ("HYLLA_BOARD__CHANNEL__AUTHOR", "orchestrator"),
+    ] {
+        let fixture = Fixture::new();
+        let mut command = settings_rows::hylla(&fixture.data_dir);
+        command.env(var, value);
+        let stderr = refused_serve_with(command, &["--board-channel", ASKER]);
+        assert!(
+            stderr.contains("--board-channel <author>"),
+            "{var}: {stderr}"
+        );
+        assert!(stderr.contains(var), "{var}: {stderr}");
+    }
 }
 
 #[test]
