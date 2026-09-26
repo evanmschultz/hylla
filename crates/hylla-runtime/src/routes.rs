@@ -259,7 +259,7 @@ impl DeclaredRoute {
     }
 
     /// The adapter this route's declared `kind` resolved to — read by the spawner to pick the
-    /// file each harness auto-reads from its cwd when seeding the agent-protocol skill.
+    /// RunDir destination that harness reaches the seeded agent protocol through.
     pub fn kind(&self) -> HarnessKind {
         self.kind
     }

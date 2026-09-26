@@ -126,15 +126,7 @@ impl LockDeclaration {
 /// is the user's declaration and gets nothing, so a partial one fails loud instead of being
 /// completed behind the user's back.
 pub fn seed(get: impl Fn(&str) -> Option<Value>) -> Vec<(&'static str, Value)> {
-    if KEYS.iter().any(|key| get(key).is_some()) {
-        return Vec::new();
-    }
-    let Ok(Value::Object(shipped)) = serde_json::from_str::<Value>(SHIPPED_DEFAULT) else {
-        return Vec::new();
-    };
-    KEYS.iter()
-        .filter_map(|key| shipped.get(*key).map(|v| (*key, v.clone())))
-        .collect()
+    crate::declaration::seed(&KEYS, SHIPPED_DEFAULT, get)
 }
 
 enum Gate {

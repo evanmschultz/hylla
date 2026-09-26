@@ -331,9 +331,9 @@ pub fn collect_owned_deps(workspace_root: &Path) -> Result<Vec<GitDep>> {
     Ok(out)
 }
 
-/// The manifests worth scanning: the workspace root, every member crate, and the
-/// workspace-EXCLUDED Tauri shell — which ships the same owned code and no workspace
-/// command reaches.
+/// The manifests worth scanning: the workspace root, every member crate, and both
+/// workspace-EXCLUDED Tauri shells — they ship the same owned code and no workspace
+/// command reaches them.
 fn manifests(workspace_root: &Path) -> Vec<PathBuf> {
     let mut out = vec![workspace_root.join("Cargo.toml")];
     if let Ok(entries) = std::fs::read_dir(workspace_root.join("crates")) {
@@ -346,11 +346,10 @@ fn manifests(workspace_root: &Path) -> Vec<PathBuf> {
         out.extend(members);
     }
     out.push(workspace_root.join("xtask").join("Cargo.toml"));
-    out.push(
-        workspace_root
-            .join("app")
-            .join("src-tauri")
-            .join("Cargo.toml"),
+    out.extend(
+        crate::ci_job::TAURI_MANIFESTS
+            .iter()
+            .map(|(m, _)| workspace_root.join(m)),
     );
     out
 }
@@ -470,6 +469,19 @@ pub fn parse_ls_remote(stdout: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A workspace-excluded shell reaches the owned packages through its own manifest, and no
+    /// `--workspace` command reads one.
+    #[test]
+    fn the_scan_names_every_workspace_excluded_manifest() {
+        let root = crate::workspace_root().unwrap();
+        let scanned = manifests(&root);
+        for (m, _) in crate::ci_job::TAURI_MANIFESTS {
+            let want = root.join(m);
+            assert!(want.is_file(), "{m}");
+            assert!(scanned.contains(&want), "{m}: {scanned:?}");
+        }
+    }
 
     /// The real lagom tag list, which mixes two series and a prerelease.
     fn lagom_tags() -> Vec<String> {

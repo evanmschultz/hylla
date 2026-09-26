@@ -9,7 +9,7 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// A bind with a zero expiry recheck is refused by `RemoteHost::new`, which runs
+/// An unreadable phone-link row is refused by `RemoteHost::start`, which runs
 /// in setup. The config windows are `visible: false` and setup destroys them
 /// before any paint, so the spawn opens nothing on the machine running it.
 #[test]
@@ -18,11 +18,24 @@ fn a_setup_refusal_exits_one_with_the_dialog_shown_the_refusal() {
     let record = tempfile::tempdir().expect("a temp record dir");
     let record_file = record.path().join("dialog.txt");
 
+    let settings_db = camino::Utf8PathBuf::from_path_buf(data_root.path().join("settings.db"))
+        .expect("a utf-8 temp dir");
+    tauri::async_runtime::block_on(async {
+        let db = hylla_settings::SettingsDb::open(&settings_db)
+            .await
+            .expect("settings.db opens");
+        // Missing every bound: a row no save could have written.
+        db.setting_set(
+            hylla_settings::PHONE_LINK_KEY,
+            &serde_json::json!({ "enabled": true }),
+        )
+        .await
+        .expect("the raw row is written");
+    });
+
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla-app"))
         .env_remove("RUST_LOG")
         .env("HYLLA_DATA_DIR", data_root.path())
-        .env("HYLLA_REMOTE_TERMINAL__BIND", "127.0.0.1:0")
-        .env("HYLLA_REMOTE_TERMINAL__EXPIRY_RECHECK_SECS", "0")
         .env("HYLLA_DESKTOP__REFUSAL_DIALOG", "record")
         .env("HYLLA_DESKTOP__REFUSAL_DIALOG_RECORD", &record_file)
         .stdin(Stdio::null())
@@ -55,10 +68,11 @@ fn a_setup_refusal_exits_one_with_the_dialog_shown_the_refusal() {
         (
             out.status.code(),
             shown.starts_with("Hylla could not start"),
+            shown.contains(hylla_settings::PHONE_LINK_KEY),
             shown == written,
             stderr.contains("panicked at"),
         ),
-        (Some(1), true, true, false),
+        (Some(1), true, true, true, false),
         "dialog: {shown:?}\nstderr: {stderr}"
     );
 }

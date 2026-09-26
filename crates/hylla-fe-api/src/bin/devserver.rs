@@ -314,7 +314,16 @@ fn resolve_addr(cascade: &Cascade) -> Result<SocketAddr, BoxError> {
 /// retracted node (veracity 0.0) suppressed on one surface and surfaced on the
 /// other. A malformed declaration is the typed `hylla-config` refusal — the
 /// server never starts on defaults it silently substituted.
-fn live_api(cascade: &Cascade, storage: Arc<dyn Storage>) -> Result<LiveFeApi, BoxError> {
+///
+/// THE ONE ROUTE to this host's api, ingest seams included. `main` opens four
+/// stores and binds a socket, so nothing spelled there is test-reachable and a
+/// seam chained there is one whose deletion leaves every suite green; wiring
+/// them here puts them inside what the tests below already drive.
+fn live_api(
+    cascade: &Cascade,
+    storage: Arc<dyn Storage>,
+    settings: &SettingsDb,
+) -> Result<LiveFeApi, BoxError> {
     let w = hylla_config::resolve_weights_config(cascade)?;
     // The vector mode comes from the SAME cascade the MCP server reads, so one
     // corpus cannot answer exact on one surface and approximate on the other.
@@ -326,8 +335,17 @@ fn live_api(cascade: &Cascade, storage: Arc<dyn Storage>) -> Result<LiveFeApi, B
             ucb_c: w.ucb_c.value,
             decay_half_life_snapshots: w.decay_half_life_snapshots.value,
             decay_floor: w.decay_floor.value,
+            base_scale: w.base_scale.value,
+            relevance_half_saturation: w.relevance_half_saturation.value,
+            explore_tail_fraction: w.explore_tail_fraction.value,
+            retrieve_depth: w.retrieve_depth.value,
         })
-        .with_vector_search(vector.mode))
+        .with_vector_search(vector.mode)
+        .with_language_server_source(Arc::new(settings.clone()))
+        .with_artifact_root_sink(Arc::new(settings.clone()))
+        // The SAME gate the MCP and CLI ingest hosts run: a profile that can no
+        // longer serve this artifact refuses before a node is published.
+        .with_prompt_profile_gate(Arc::new(settings.clone())))
 }
 
 /// The ONE algorithm id whose configured vector width bootstraps the devserver
@@ -609,10 +627,7 @@ async fn main() -> Result<(), BoxError> {
     hylla_workflow::seed_shipped_defaults(&settings).await?;
     settings.seed_default_ingest_declarations().await?;
 
-    let api = live_api(&cascade, storage)?
-        .with_content_embedding(Ok(content_embedding))
-        .with_language_server_source(Arc::new(settings.clone()))
-        .with_artifact_root_sink(Arc::new(settings.clone()));
+    let api = live_api(&cascade, storage, &settings)?.with_content_embedding(Ok(content_embedding));
     // Servers are rooted at a copy under this host's resolved data dir, never
     // at the repository: a server writes into the tree it is rooted at, and
     // ingest must leave the checkout exactly as it found it. Undeclared dirs
@@ -696,6 +711,54 @@ mod tests {
     use super::*;
     use hylla_fe_api::SearchRequest;
     use hylla_model::{Page, Scope, SearchHit};
+
+    /// THIS HOST'S WIRING, not the seams' behaviour. Each seam is proven in
+    /// `hylla_fe_api::api`; what no test could see is whether THIS host hands
+    /// them to the api at all. ALL THREE, because deleting all three left
+    /// 146/147 green — the gate was the only one locked, and the e2e tier
+    /// catching one of the others indirectly is not a cargo-level lock.
+    ///
+    /// What each absence costs: no gate publishes graphs a later enrichment
+    /// refuses node by node; no language-server source leaves every language
+    /// undeclared, so no cross-file edge comes from a server; no artifact-root
+    /// sink leaves every GDD disk leg on a freshly ingested artifact refusing.
+    ///
+    /// Driven through [`live_api`], the host's ONLY route to an api, so a
+    /// deletion reddens this whether it is inside that function or is `main`
+    /// reaching around it.
+    ///
+    /// The control is an api built WITHOUT the wiring, which must carry none of
+    /// the three — without it accessors answering `Some` unconditionally would
+    /// pass.
+    #[tokio::test]
+    async fn the_devserver_wires_every_ingest_seam_onto_its_api() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let storage: Arc<dyn Storage> =
+            Arc::new(LibsqlStorage::open_in_memory().await.expect("open"));
+
+        let bare = LiveFeApi::new(Arc::clone(&storage));
+        assert!(
+            bare.prompt_profile_gate().is_none()
+                && bare.language_server_source().is_none()
+                && bare.artifact_root_sink().is_none(),
+            "an unwired api already carries a seam, so the assertions below prove nothing"
+        );
+
+        let wired = live_api(&weights_cascade(""), storage, &settings)
+            .expect("the shipped cascade resolves");
+        assert!(
+            wired.prompt_profile_gate().is_some(),
+            "this host starts ingests with no profile gate"
+        );
+        assert!(
+            wired.language_server_source().is_some(),
+            "this host starts ingests with no declared language servers"
+        );
+        assert!(
+            wired.artifact_root_sink().is_some(),
+            "this host ingests artifacts no GDD leg can then edit"
+        );
+    }
 
     // --- --project-logged-runs ------------------------------------------------
 
@@ -922,7 +985,9 @@ mod tests {
             page.items[0].score
         };
 
-        let shipped = live_api(&weights_cascade(""), storage.clone()).expect("shipped weights");
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let shipped =
+            live_api(&weights_cascade(""), storage.clone(), &settings).expect("shipped weights");
         assert_eq!(
             score(shipped.search(query()).await.expect("search")),
             0.0,
@@ -932,6 +997,7 @@ mod tests {
         let declared = live_api(
             &weights_cascade("[weights]\nveracity_weight = 0.0\n"),
             storage,
+            &settings,
         )
         .expect("declared weights");
         assert_ne!(

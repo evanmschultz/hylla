@@ -30,8 +30,19 @@ fn is_blocked_host_name(host: &str) -> bool {
     )
 }
 
+/// `host_str` wraps an IPv6 literal in brackets, which a bare parse rejects.
+fn literal_ip(host: &str) -> Option<IpAddr> {
+    host.strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host)
+        .parse()
+        .ok()
+}
+
+/// Canonical first: `::ffff:169.254.169.254` connects to the IPv4 address it
+/// embeds, so it must be judged as that address.
 fn ip_kind(ip: IpAddr) -> IpKind {
-    match ip {
+    match ip.to_canonical() {
         IpAddr::V4(v) => {
             let o = v.octets();
             // Cloud metadata IPv4: 169.254.169.254
@@ -87,7 +98,7 @@ enum IpKind {
 /// DNS rebinding (where a second lookup returns a different address).
 async fn resolve_and_classify(host: &str) -> Result<(IpKind, Vec<IpAddr>), String> {
     // Direct literal? Skip DNS.
-    if let Ok(ip) = host.parse::<IpAddr>() {
+    if let Some(ip) = literal_ip(host) {
         return Ok((ip_kind(ip), vec![ip]));
     }
     let host_owned = host.to_string();
@@ -263,39 +274,44 @@ fn build_safe_client(
             if attempt.previous().len() > 10 {
                 return attempt.error("too many redirects");
             }
-            let next = attempt.url();
-            match next.scheme() {
-                "http" | "https" => {}
-                _ => return attempt.stop(),
+            if redirect_allowed(attempt.url(), attempt.previous().last(), allow_private) {
+                attempt.follow()
+            } else {
+                attempt.stop()
             }
-            if next.username() != "" || next.password().is_some() {
-                return attempt.stop();
-            }
-            let Some(host) = next.host_str() else {
-                return attempt.stop();
-            };
-            if is_blocked_host_name(host) {
-                return attempt.stop();
-            }
-            if let Ok(ip) = host.parse::<IpAddr>() {
-                let k = ip_kind(ip);
-                if k == IpKind::BlockedMetadata {
-                    return attempt.stop();
-                }
-                if !allow_private && matches!(k, IpKind::Loopback | IpKind::Private) {
-                    return attempt.stop();
-                }
-            } else if !allow_private {
-                if let Some(prev) = attempt.previous().last() {
-                    if prev.host_str() != Some(host) {
-                        return attempt.stop();
-                    }
-                }
-            }
-            attempt.follow()
         }))
         .build()
         .map_err(|e| e.to_string())
+}
+
+/// A redirect is a new request the caller never classified, so it gets the
+/// same host checks the first request did.
+fn redirect_allowed(
+    next: &reqwest::Url,
+    previous: Option<&reqwest::Url>,
+    allow_private: bool,
+) -> bool {
+    match next.scheme() {
+        "http" | "https" => {}
+        _ => return false,
+    }
+    if next.username() != "" || next.password().is_some() {
+        return false;
+    }
+    let Some(host) = next.host_str() else {
+        return false;
+    };
+    if is_blocked_host_name(host) {
+        return false;
+    }
+    if let Some(ip) = literal_ip(host) {
+        return match ip_kind(ip) {
+            IpKind::BlockedMetadata => false,
+            IpKind::Loopback | IpKind::Private => allow_private,
+            IpKind::Public => true,
+        };
+    }
+    allow_private || previous.is_none_or(|prev| prev.host_str() == Some(host))
 }
 
 fn header_map_to_strings(headers: &HeaderMap) -> HashMap<String, String> {
@@ -499,6 +515,70 @@ mod tests {
             ip_kind(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))),
             IpKind::Public
         );
+    }
+
+    /// An IPv4 address spelled as IPv4-mapped IPv6 reaches the same host.
+    #[test]
+    fn mapped_ipv4_is_judged_as_the_ipv4_it_embeds() {
+        let kinds = [
+            "::ffff:169.254.169.254",
+            "::ffff:10.0.0.1",
+            "::ffff:127.0.0.1",
+            "::ffff:8.8.8.8",
+        ]
+        .map(|ip| ip_kind(ip.parse().unwrap()));
+        assert_eq!(
+            kinds,
+            [
+                IpKind::BlockedMetadata,
+                IpKind::Private,
+                IpKind::Loopback,
+                IpKind::Public
+            ]
+        );
+    }
+
+    /// A URL's IPv6 literal arrives bracketed; it must be classified as the
+    /// address, never handed to DNS as a name.
+    #[tokio::test]
+    async fn a_bracketed_ipv6_literal_is_classified_without_dns() {
+        let host = |url: &str| {
+            validate_url(url, true)
+                .unwrap()
+                .host_str()
+                .unwrap()
+                .to_string()
+        };
+        let metadata = resolve_and_classify(&host("http://[::ffff:169.254.169.254]/")).await;
+        let public = resolve_and_classify(&host("http://[2606:4700:4700::1111]/")).await;
+        assert_eq!(
+            (metadata, public),
+            (
+                Ok((
+                    IpKind::BlockedMetadata,
+                    vec!["::ffff:169.254.169.254".parse().unwrap()]
+                )),
+                Ok((
+                    IpKind::Public,
+                    vec!["2606:4700:4700::1111".parse().unwrap()]
+                ))
+            )
+        );
+    }
+
+    /// Even with private networks allowed, a redirect never reaches metadata,
+    /// however the address is spelled.
+    #[test]
+    fn a_redirect_to_metadata_is_refused_in_every_spelling() {
+        let from = reqwest::Url::parse("http://model.example/").unwrap();
+        let followed = [
+            "http://169.254.169.254/",
+            "http://[::ffff:169.254.169.254]/",
+            "http://[fd00:ec2::254]/",
+            "http://[::ffff:10.0.0.1]/",
+        ]
+        .map(|to| redirect_allowed(&reqwest::Url::parse(to).unwrap(), Some(&from), true));
+        assert_eq!(followed, [false, false, false, true]);
     }
 
     #[test]

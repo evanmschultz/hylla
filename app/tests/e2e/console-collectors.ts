@@ -85,6 +85,19 @@ export function collectConsoleErrors(
   return errors;
 }
 
+/**
+ * Console messages of type `warning`, by text. Unranged by the controls in
+ * `console-errors.spec.ts`; its consumers assert a warning IS present, so a
+ * silent listener reddens them rather than passing.
+ */
+export function collectConsoleWarnings(page: Page): string[] {
+  const warnings: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "warning") warnings.push(message.text());
+  });
+  return warnings;
+}
+
 /** Uncaught page exceptions, by message. */
 export function collectPageErrors(page: Page): string[] {
   const errors: string[] = [];

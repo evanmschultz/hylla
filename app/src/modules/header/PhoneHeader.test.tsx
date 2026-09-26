@@ -88,7 +88,7 @@ describe("the phone header is not the desktop header", () => {
     );
     // The space switcher and the tab strip's own new-tab control are desktop.
     expect(screen.queryByTestId("space-switcher")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Graph" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open the graph" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
   });
 
@@ -100,7 +100,7 @@ describe("the phone header is not the desktop header", () => {
     expect(p.onToggleSidebar).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: "More" }));
-    fireEvent.click(screen.getByRole("button", { name: "Graph" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open the graph" }));
     expect(p.onOpenGraph).toHaveBeenCalledTimes(1);
     expect(p.onOpenCommandPalette).not.toHaveBeenCalled();
   });
@@ -110,7 +110,7 @@ describe("the phone header is not the desktop header", () => {
     render(<Header {...p} />);
 
     expect(screen.getByTestId("space-switcher")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Graph" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open the graph" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
   });
 });

@@ -96,17 +96,17 @@ async fn prefilter_ranks_real_embeddings_from_live_ollama() {
     let embedder = live("http://localhost:11434/v1", "qwen3-embedding:8b", None);
     let concepts = vec![
         PrefilterConcept {
-            slug: "binary-search",
+            id: "binary-search",
             domain: "rust-source",
             summary: "A search algorithm that repeatedly halves a sorted range.",
         },
         PrefilterConcept {
-            slug: "bisection-method",
+            id: "bisection-method",
             domain: "paper-pdf",
             summary: "A root-finding method that repeatedly halves a bracketing interval.",
         },
         PrefilterConcept {
-            slug: "unrelated-topic",
+            id: "unrelated-topic",
             domain: "paper-pdf",
             summary: "A discussion of 18th century maritime trade routes.",
         },
@@ -209,17 +209,17 @@ async fn guarded_prefilter_reports_over_cap_concept_against_real_openai() {
     let long = "word ".repeat(500); // >> 100 cl100k tokens
     let concepts = vec![
         PrefilterConcept {
-            slug: "keep-a",
+            id: "keep-a",
             domain: "rust-source",
             summary: "A search algorithm that repeatedly halves a sorted range.",
         },
         PrefilterConcept {
-            slug: "too-long",
+            id: "too-long",
             domain: "paper-pdf",
             summary: long.as_str(),
         },
         PrefilterConcept {
-            slug: "keep-b",
+            id: "keep-b",
             domain: "paper-pdf",
             summary: "A root-finding method that repeatedly halves an interval.",
         },

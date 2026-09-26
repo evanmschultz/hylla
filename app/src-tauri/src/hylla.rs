@@ -535,6 +535,71 @@ async fn build_state_with(
 /// The author of every answer typed into this shell: the desktop is the developer's own process.
 const DEVELOPER: &str = "developer";
 
+/// THE ONE ROUTE to this host's api, every seam included.
+///
+/// Named rather than chained inside [`build_state_from`], which opens four
+/// stores and resolves a data root: nothing spelled there is test-reachable, so
+/// a seam chained there is one whose deletion leaves every suite green. The
+/// devserver's `live_api` is the same shape for the same reason.
+///
+/// Rank tuning and the vector mode come from the SAME cascade an MCP server over
+/// this corpus reads: an FE leg blending on compiled defaults while MCP blends
+/// on the declaration makes one corpus answer two ways. Malformed = the typed
+/// refusal, never a silent default.
+///
+/// A content-embedding route that does not resolve is CARRIED, never fatal:
+/// `init_state` refuses the launch on that result, so aborting here would take
+/// terax's unrelated terminal, editor and git surfaces down and print the cause
+/// only to stderr. The typed error surfaces at the ingest that needs it.
+fn desktop_api(
+    cascade: &Cascade,
+    storage: Arc<dyn Storage>,
+    settings: &SettingsDb,
+    lsp_workspace_root: Utf8PathBuf,
+    embedding_dim: Option<&hylla_config::Resolved<std::num::NonZeroU32>>,
+) -> Result<LiveFeApi, Box<dyn std::error::Error>> {
+    let w = hylla_config::resolve_weights_config(cascade)?;
+    let vector = hylla_config::resolve_vector_search(cascade)?;
+    let api = LiveFeApi::new(storage)
+        .with_blend_weights(hylla_search::BlendWeights {
+            veracity_weight: w.veracity_weight.value,
+            activation_weight: w.activation_weight.value,
+            ucb_c: w.ucb_c.value,
+            decay_half_life_snapshots: w.decay_half_life_snapshots.value,
+            decay_floor: w.decay_floor.value,
+            base_scale: w.base_scale.value,
+            relevance_half_saturation: w.relevance_half_saturation.value,
+            explore_tail_fraction: w.explore_tail_fraction.value,
+            retrieve_depth: w.retrieve_depth.value,
+        })
+        .with_vector_search(vector.mode)
+        // Read per ingest from the same settings.db, so a server the user
+        // declares while the app runs is honoured without a relaunch.
+        .with_language_server_source(Arc::new(settings.clone()))
+        // Where GDD later finds the checkout these path ids are relative to;
+        // without it every disk leg on a freshly ingested artifact refuses.
+        .with_artifact_root_sink(Arc::new(settings.clone()))
+        // The SAME gate the MCP and CLI ingest hosts run: a profile that can no
+        // longer serve this artifact refuses before a node is published.
+        .with_prompt_profile_gate(Arc::new(settings.clone()))
+        // Servers are rooted at a copy under this host's resolved data dir,
+        // never at the repository: a server writes into the tree it is rooted
+        // at, and ingest must leave the checkout exactly as it found it.
+        .with_lsp_workspace_root(lsp_workspace_root);
+    Ok(match embedding_dim {
+        Some(dim) => {
+            let resolved = resolve_content_embedding_runtime(cascade, dim);
+            if let Err(err) = &resolved {
+                log::error!(
+                    "hylla: models.{EMBED_CONTENT_ALGO} is declared but its route did not resolve: {err}; ingest will refuse with this cause"
+                );
+            }
+            api.with_content_embedding(resolved)
+        }
+        None => api,
+    })
+}
+
 /// [`build_state_with`] with the governing [`Cascade`] INJECTED — the seam that
 /// makes path + width resolution testable against an explicit layer stack
 /// without ever mutating the process environment.
@@ -595,51 +660,13 @@ async fn build_state_from(
     // Same cascade, same width the index was rendered at, and the SHARED
     // resolver reached through the fe-api seam — this shell never gains a
     // second definition of the embedding declaration.
-    //
-    // A route that does not resolve is CARRIED, never fatal here: `init_state`
-    // refuses the launch on this result, so an abort would take terax's unrelated terminal,
-    // editor and git surfaces down and print the cause only to stderr. The
-    // typed error surfaces at the ingest that needs it.
-    //
-    // Rank tuning comes from the SAME cascade: an FE leg blending on compiled
-    // defaults while MCP blends on the declaration makes one corpus answer two
-    // ways. Malformed = the typed refusal, never a silent default.
-    let w = hylla_config::resolve_weights_config(cascade)?;
-    // Vector retrieval mode comes from that same cascade, so a declared
-    // approximate index is not honoured on MCP and silently exact here.
-    let vector = hylla_config::resolve_vector_search(cascade)?;
-    let api = LiveFeApi::new(storage)
-        .with_blend_weights(hylla_search::BlendWeights {
-            veracity_weight: w.veracity_weight.value,
-            activation_weight: w.activation_weight.value,
-            ucb_c: w.ucb_c.value,
-            decay_half_life_snapshots: w.decay_half_life_snapshots.value,
-            decay_floor: w.decay_floor.value,
-        })
-        .with_vector_search(vector.mode)
-        // Read per ingest from the same settings.db, so a server the user
-        // declares while the app runs is honoured without a relaunch.
-        .with_language_server_source(Arc::new(settings.clone()))
-        // Where GDD later finds the checkout these path ids are relative to;
-        // without it every disk leg on a freshly ingested artifact refuses.
-        .with_artifact_root_sink(Arc::new(settings.clone()))
-        // Servers are rooted at a copy under this host's resolved data dir,
-        // never at the repository: a server writes into the tree it is rooted
-        // at, and ingest must leave the checkout exactly as it found it.
-        .with_lsp_workspace_root(dirs.lsp_workspaces().path);
-    let api = match &embedding_dim {
-        Some(dim) => {
-            let resolved = resolve_content_embedding_runtime(cascade, dim);
-            if let Err(err) = &resolved {
-                log::error!(
-                    "hylla: models.{EMBED_CONTENT_ALGO} is declared but its route did not resolve: {err}; ingest will refuse with this cause"
-                );
-            }
-            api.with_content_embedding(resolved)
-        }
-        None => api,
-    };
-    let api: Arc<dyn FeApi> = Arc::new(api);
+    let api: Arc<dyn FeApi> = Arc::new(desktop_api(
+        cascade,
+        storage,
+        &settings,
+        dirs.lsp_workspaces().path,
+        embedding_dim.as_ref(),
+    )?);
     let audit_path = dirs.audit_db().path;
     let audit = AuditDb::open(&audit_path)
         .await
@@ -871,6 +898,57 @@ mod tests {
     use hylla_storage_libsql::LibsqlError;
 
     use super::*;
+
+    /// THIS HOST'S WIRING, not the seams' behaviour. Each seam is proven in
+    /// `hylla_fe_api::api`; what no test could see is whether the desktop shell
+    /// hands them to the api at all. ALL THREE, and driven through
+    /// [`desktop_api`] — the shell's ONLY route to an api — because a lock on a
+    /// helper `build_state_from` could reach around survived the deletion of the
+    /// whole call.
+    ///
+    /// What each absence costs: no gate publishes graphs a later enrichment
+    /// refuses node by node; no language-server source leaves every language
+    /// undeclared, so no cross-file edge comes from a server; no artifact-root
+    /// sink leaves every GDD disk leg on a freshly ingested artifact refusing.
+    ///
+    /// The control is an api built WITHOUT the wiring, which must carry none of
+    /// the three — without it accessors answering `Some` unconditionally would
+    /// pass.
+    #[tokio::test]
+    async fn the_desktop_shell_wires_every_ingest_seam_onto_its_api() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let storage: Arc<dyn Storage> =
+            Arc::new(LibsqlStorage::open_in_memory().await.expect("corpus"));
+
+        let bare = LiveFeApi::new(Arc::clone(&storage));
+        assert!(
+            bare.prompt_profile_gate().is_none()
+                && bare.language_server_source().is_none()
+                && bare.artifact_root_sink().is_none(),
+            "an unwired api already carries a seam, so the assertions below prove nothing"
+        );
+
+        let wired = desktop_api(
+            &explicit_cascade(""),
+            storage,
+            &settings,
+            Utf8PathBuf::from("/tmp/hylla-desktop-seams"),
+            None,
+        )
+        .expect("the shipped cascade resolves");
+        assert!(
+            wired.prompt_profile_gate().is_some(),
+            "this host starts ingests with no profile gate"
+        );
+        assert!(
+            wired.language_server_source().is_some(),
+            "this host starts ingests with no declared language servers"
+        );
+        assert!(
+            wired.artifact_root_sink().is_some(),
+            "this host ingests artifacts no GDD leg can then edit"
+        );
+    }
 
     /// Loaded through the production path from a root that holds no file, so
     /// these stacks stay exactly the environment they always were.

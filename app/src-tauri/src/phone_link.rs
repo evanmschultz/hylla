@@ -125,7 +125,10 @@ impl FanoutBounds {
                 ),
             ]));
         }
-        *self.0.write().unwrap_or_else(std::sync::PoisonError::into_inner) = cascade;
+        *self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = cascade;
     }
 
     /// What a spawn reads its fanout from.
@@ -177,8 +180,16 @@ mod tests {
     fn an_empty_command_list_grants_viewing_and_typing_and_nothing_that_starts_a_process() {
         let cascade = cascade(&on("127.0.0.1:4960"), root()).expect("valid");
         assert_eq!(commands(&cascade), VIEW_AND_TYPE.join(","));
-        for starts in ["pty_open", "shell_run_command", "shell_bg_spawn", "lsp_spawn"] {
-            assert!(!commands(&cascade).split(',').any(|c| c == starts), "{starts}");
+        for starts in [
+            "pty_open",
+            "shell_run_command",
+            "shell_bg_spawn",
+            "lsp_spawn",
+        ] {
+            assert!(
+                !commands(&cascade).split(',').any(|c| c == starts),
+                "{starts}"
+            );
         }
     }
 
@@ -213,7 +224,11 @@ mod tests {
         assert_eq!(
             (
                 ["pty_open", "remote_pty_attach", "plugin:event|listen"].map(admits),
-                kept_out.iter().copied().filter(|c| admits(c)).collect::<Vec<_>>(),
+                kept_out
+                    .iter()
+                    .copied()
+                    .filter(|c| admits(c))
+                    .collect::<Vec<_>>(),
             ),
             ([true, true, true], Vec::<&str>::new())
         );
@@ -231,7 +246,11 @@ mod tests {
             .expect("valid")
             .expect("declared");
         assert_eq!(
-            (before.expect("valid"), after.ring_bytes, after.broadcast_chunks),
+            (
+                before.expect("valid"),
+                after.ring_bytes,
+                after.broadcast_chunks
+            ),
             (None, 262_144, 256)
         );
     }

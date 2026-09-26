@@ -1614,9 +1614,9 @@ mod tests {
     #[test]
     fn resolve_weights_resolves_the_shipped_defaults_with_no_config() {
         let w = resolve_weights(None).expect("weights resolve from defaults alone");
-        assert_eq!(w.veracity_weight.value, 1.0);
-        assert_eq!(w.activation_weight.value, 0.5);
-        assert_eq!(w.decay_floor.value, 0.1);
+        assert_eq!(w.veracity_weight.value.get(), 1.0);
+        assert_eq!(w.activation_weight.value.get(), 0.5);
+        assert_eq!(w.decay_floor.value.get(), 0.1);
     }
 
     /// Both arms of the run-bounds contract, over the cascade the shipped binary
@@ -1726,11 +1726,12 @@ mod tests {
 
         let w = resolve_weights(Some(&path)).expect("weights resolve with file override");
         assert_eq!(
-            w.activation_weight.value, 0.75,
+            w.activation_weight.value.get(),
+            0.75,
             "the file layer must beat the folded default"
         );
         // Unspecified keys still fall through to the shipped defaults.
-        assert_eq!(w.veracity_weight.value, 1.0);
+        assert_eq!(w.veracity_weight.value.get(), 1.0);
     }
 
     /// An out-of-domain `[weights]` value is a typed fail-loud

@@ -364,14 +364,15 @@ async fn declare_route_with(
         policies.join("enrichment.toml"),
     )
     .expect("copy the sealed ceiling into the policy root");
-    // The route's deny-set asset resolves under the same root. The SHIPPED default is copied so
-    // this fixture cannot drift from the policy the product actually stamps.
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
+    // The route's deny-set asset resolves under the same root. The SHIPPED default is taken so
+    // this fixture cannot drift from the policy the product actually stamps, with `argv_allow`
+    // pointed at the stub this probe runs instead of a real `claude`.
+    hylla_test_support::vouching_the_stub(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../packaging/lagom/deny/claude-default.toml"),
-        policies.join("claude-default.toml"),
-    )
-    .expect("copy the shipped deny set into the policy root");
+        &policies.join("claude-default.toml"),
+        harness.to_str().expect("utf8 tempdir"),
+    );
 
     settings
         .seed_default_harness_profiles()

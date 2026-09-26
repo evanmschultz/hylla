@@ -203,7 +203,7 @@ mod tests {
     use tauri::Manager;
 
     use super::super::frames::{DesktopFrame, PhoneFrame};
-    use super::super::{Table, COMMANDS_KEY};
+    use super::super::Table;
     use crate::hylla::{self, HyllaState};
     use crate::modules::remote::mock_app_handle;
     use crate::modules::remote::testing::{self, Served};

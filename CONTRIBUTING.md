@@ -103,10 +103,11 @@ command, so a local green is the CI result without spending runner minutes. Run 
   uncommitted files never reach it, so they cannot make a push look green.
 - Linux-only changes also run the Linux jobs (`lint`, `test`, `frontend-static`) in
   [act](https://nektos.github.io/act/) from the hook: any change under `.github/`, any path with a
-  `linux` directory component, and any file containing `target_os = "linux"`. Each job runs as
-  `act push -j <job> -W .github/workflows/ci.yml --container-architecture linux/amd64
-  -P ubuntu-latest=catthehacker/ubuntu:act-latest`; the architecture flag matches the x86_64
-  hosted runners on an Apple silicon Mac. If act or a running Docker daemon is missing, the hook
+  `linux` directory component, and any file containing `target_os = "linux"`. The exact act
+  arguments are `act_args` in `xtask/src/act.rs`: the host's own container architecture
+  (`HYLLA_ACT_ARCH` overrides it), and a container that mirrors a hosted runner — non-root user
+  `runner` with sudo (`catthehacker/ubuntu:runner-latest`) under a real init (`--init`). If act or
+  a running Docker daemon is missing, the hook
   STOPS and says so — it never skips. The hook uses a standalone `act` on PATH, else the GitHub CLI
   extension `gh act` with the same arguments. Install either: `brew install act` (other hosts: the
   act installation page) or `gh extension install nektos/gh-act`.

@@ -14099,3 +14099,570 @@ answer it).
 *Falsifiable: ownership moving on a click outside the terminal; a TUI not resized to the new owner; a
 blur shown on a side not showing that terminal; any setting read from a TOML file; a phone setting that
 does not reach the desktop; an empty command list that yields a shell; a 0.0.0.0 bind accepted.*
+
+## DL-362 · THE PHONE AND CHILD APPS KEEP THEIR OWN SETTINGS; THE CONNECTED HOST WINS FOR CORE LOGIC (dev-ruled 2026-09-22)
+
+**Supersedes DL-361 item 2's "a change on either side changes the other, theme included" and its
+falsifier "a phone setting that does not reach the desktop".** The rest of DL-361 item 2 stands:
+every setting lives in a settings.db, and TOML is removed.
+
+His words: "the phone should have its own settings... the phone needs its own settings.db... and the
+phone needs is own theme and other things. BUT the desktop, or whatever remote it connects to wins for
+the lare largic... we make what we do simple and flixible, most most of all built shit for the kids apps
+are secure and type safe... the settings are different!"
+
+1. **The phone has its own settings.db** holding its own settings — theme and other things local to it.
+2. **Core logic belongs to the host it is connected to.** The desktop, or whatever remote it connects
+   to, holds and wins for everything that runs there; the phone does not override it.
+3. **Child apps (applets and the other smaller surfaces) have settings of their own, different from
+   full Hylla's.** What we build for them must be secure and type-safe first; simple and flexible
+   second.
+4. Which settings are phone-local and which are host-owned is a declared split, never guessed at
+   runtime; a phone write to a host-owned setting goes to the host and the host's answer is final.
+
+*Falsifiable: a phone theme change that alters the desktop; a phone value overriding a host-owned
+setting; a child app reading or writing settings through an untyped or unchecked path; a setting
+whose phone-vs-host ownership is decided by a runtime guess.*
+
+**Clarified the same turn:** child apps get different settings "as they wou;nd get all the settings!"
+— a child app receives only the settings declared for it, never the full set. Least privilege is the
+default; a child reading a setting it was not given is refused. *Falsifiable: a child app able to read
+or write a setting outside its declared set.*
+
+## DL-363 · STOCK SQLITE ONLY — THE LIBSQL CONVERSION IS COMPLETE BEFORE MVP (dev-ruled 2026-09-22)
+
+**Supersedes HYLLA §1's "ONE adapter: embedded libsql" and the 2026-09-20 working position to ship the
+beta on libsql.** Asked through his other session (hylla-deps) and confirmed directly: "Convert fully,
+before MVP". His requirement, as that session relayed it: the conversion must be COMPLETE — no fragments
+of libsql or Turso anywhere, ONLY SQLite.
+
+- Every Hylla database (corpus, settings, audit, work) runs on stock SQLite.
+- No libsql or Turso crate, type, name, SQL function or index kind remains in any manifest, lockfile,
+  source file or doc, other than this log's history.
+- Everything the libsql adapter does today must survive the move, with the same port contract suite
+  green: FTS5, exact and approximate vector search (DL-348 item 8), temporal windows, CAS, the
+  validate-all-before-any-write apply, and crash recovery.
+- Vector search needs a replacement for `libsql_vector_idx` / `vector_top_k` / `F32_BLOB`. Which one is
+  a planning decision, recorded with its licence (§2: no strong copyleft), pin and evidence.
+- State at ruling: not started. No lane or branch; libsql appears in 191 source files and 20 manifests.
+
+*Falsifiable: `rg -i 'libsql|turso'` over manifests, lockfiles, crates/, app/src-tauri, mobile/src-tauri
+returning any hit at MVP; a storage behaviour the libsql adapter had that the SQLite adapter lacks.*
+
+## DL-364 · SPEND LESS PER AGENT WITHOUT LOSING SPEED: MODEL AND EFFORT ARE CHOSEN PER AGENT (dev-ruled 2026-09-23)
+
+**Amends DL-355's "model choice belongs to the workflow that spawns the agent" with a default rule;
+the never-haiku-or-luna floor stands.** Context: a 2026-09-21/22 wave spent ~45% of a weekly allowance
+in hours. MEASURED from this session's own agent logs: 382 agents since 09-21 14:00 UTC, 6.5M output
+tokens, 5.1B cache reads, and 37.2M of 37.2M session output tokens on the most expensive model — 0.06%
+on anything cheaper. ~28% of that wave's units stopped at "already done" or "premise wrong" AFTER a
+full build agent had started. Cache-write spikes line up with agents reading whole build logs.
+
+**THE RULE.**
+1. **Read-only agents run on Sonnet** — premise checks, doc and evidence checks, log reading, probes,
+   inventories, recovery sweeps. **UNLESS the agent must dig and reason about digging**: an open-ended
+   hunt whose next search depends on what the last one found stays on the strongest model.
+2. **Building and break-it review run on the strongest model.** Writing code, and trying to break it,
+   are where capability pays.
+3. **A cheap read-only premise check runs FIRST**, before any build agent: is this already done, is the
+   evidence still true, is a developer decision needed.
+4. **Effort matches the stage** — low or medium for mechanical work, high for building and review.
+   Lower effort is also faster.
+5. **Two review rounds, not three.**
+6. **Build output goes to a file; agents read back the verdict line**, never whole logs into context.
+7. **NO HOME-GROWN ORCHESTRATION FRAMEWORK.** Model and effort are set per agent through what the
+   harness already provides, in the dispatch itself. Cascade's Python machinery is the precedent this
+   forbids: it encoded process in code, drifted from what the developer wanted, and made everything
+   worse. If the harness cannot express something, ask — do not build a system.
+
+**WHY.** The cost was never one expensive feature; it was every agent running at maximum on work that
+did not need it. *Falsifiable: a read-only agent on the strongest model with no stated digging reason;
+a build agent dispatched before a premise check; a third review round; a whole build log pasted into an
+agent's context; process encoded in new orchestration code instead of the dispatch.*
+
+## DL-365 · ONE WORKFLOW UNTIL THE ALLOWANCE RESETS; MOBILE SETTINGS SYNC; E2E NEVER INGESTS HYLLA (dev-ruled 2026-09-23)
+
+**1. ONE WORKFLOW AT A TIME UNTIL FRIDAY 2026-09-25 01:00 PST.** One thing at a time, so the remaining
+allowance is not spent before the reset. A timer wakes the orchestrator at 01:00 PST and hourly until
+10:00 to check whether the allowance reset; on reset the throttle lifts and wide parallelism resumes,
+still choosing models and effort per DL-364. The timer dies with the session by design — restart the
+session and a new one must be started.
+
+**2. THE PHONE HOLDS ITS OWN settings.db, AND SYNC IS THE USER'S CHOICE (extends DL-362).**
+- Mobile-only settings never sync.
+- Everything else is syncable, and the user chooses: all of it, or a selected set.
+- **Direction, for now: mobile changes propagate TO the desktop only.** Two-way is an open question to
+  settle with the developer when the work is scheduled, not by an implementer.
+- The connected host still wins for core logic (DL-362).
+
+**3. E2E RUNS ON SMALL FIXTURE CORPORA, AND NEVER INGESTS HYLLA ITSELF.** Small code and document
+fixtures, git-tracked so contributors get the same inputs — their own fixtures repository if that is
+cleaner. **Ingesting the Hylla repo in a test is forbidden**: it is large, it costs tokens every run,
+and it proves nothing a fixture cannot. Hylla's self-ingest happens from the STABLE app once the
+product is stable enough for the database to persist between runs — a dogfooding act, not a test tier.
+
+**4. A REPOSITORY CLEAN-UP IS OWED BEFORE RELEASE.** The tree has grown large; the clean-up is its own
+unit before release, not a background chore.
+
+**5. PRIORITY ORDER, until MVP is feature-complete:**
+   1. The three defects from `docs/evidence/PROMPT_AUDIT_2026-09-23.md` — the compiled audit prompt
+      nothing delivers, the closed effort enum nothing reads, and JSON asked for in prose only.
+   2. **Mobile and stable, proven working**: Hylla dev confirmed first with agents driving the
+      simulator and dev binaries on this machine, then the developer tests it himself.
+   3. Merge and clean up the lanes the usage limit killed, one at a time.
+   4. The rest of MVP feature-completeness.
+   5. The SQLite rewrite (DL-363) — not started; it is scheduled work, never assumed done.
+
+*Falsifiable: two workflows in flight before the reset; a phone-only setting propagating to the
+desktop; a desktop change overwriting a phone setting the user did not choose to sync; any test that
+ingests the Hylla repository; a claim that the SQLite conversion is complete without the falsifier in
+DL-363 passing.*
+
+## DL-366 · THE SHORTEST PATH THAT ALREADY EXISTS, AND THE LIVENESS BAR FOR A DEPENDENCY (dev-ruled 2026-09-23)
+
+**Extends HYLLA §3's simplest-solution rule and §2's dependency policy.** Occasion: a scheduler was
+researched and hand-built as a sleep script while the harness's own scheduler sat disabled by one deny
+entry in `.claude/settings.json`. His words: "ALWAYS look for the simplest solution instead of
+building something new ... STOP inventing shit when tools exist!"
+
+1. **Before building anything, find what already does it** — in the harness, in a tool already
+   installed, in a setting already present. A disabled feature is a setting to change, not a reason to
+   write code.
+2. **The obvious shortest path wins.** Not a clever workaround, not a new abstraction.
+3. **When the existing thing does not fit, ASK** rather than inventing around it.
+4. **LIVENESS BAR for taking a dependency**, on top of §2's exact pinning and 72h freshness: it must
+   be actively maintained and widely used. **No dependency whose repository has been untouched for
+   three months.** A **four-week** gap is acceptable only for a small, stable, widely trusted package
+   with no open vulnerabilities, and only after reading its issue tracker to confirm the maintainers
+   are still answering.
+
+*Falsifiable: code written to do what an installed tool or a settings change already does; a
+dependency taken whose upstream has been silent three months; a four-week-silent dependency taken
+with no issue-tracker check recorded.*
+
+## DL-367 · WHICH MODEL, AND HOW MUCH EFFORT, PER AGENT (dev-ruled 2026-09-23)
+
+**Sharpens DL-364 item 1; the never-haiku-or-luna floor from DL-355 stands.**
+
+1. **Opus 5.5 is the only Opus.** `claude-opus-5-5`. No other Opus model, ever. It is also the
+   fallback whenever the right choice is unclear.
+2. **Opus for anything that builds, reviews, plans, or has to DIG AND THINK.** Builders, break-it
+   reviewers, planners, and open-ended hunts whose next step depends on what the last one found.
+3. **Sonnet for read-only work that does not need to dig** — premise checks, inventories, doc and
+   evidence checks, log reading, mechanical probes.
+4. **EFFORT IS CHOSEN PER TASK on both models**, by size, complexity and risk. A small Opus job runs
+   at low or medium effort; a hard Sonnet job runs high. Effort is not a property of the model.
+5. **These are the harness's own per-agent settings in the dispatch** — never a compiled routing
+   table, never new orchestration code (DL-364 item 7, DL-366).
+
+*Falsifiable: any Opus model other than Opus 5.5 named in a dispatch; a builder or break-it reviewer
+on Sonnet; a read-only non-digging agent on Opus with no stated reason; a wave where every agent
+carries the same effort regardless of task size.*
+
+## DL-368 · LAST-FAULT IS PER DEVICE; THE DOCS RESET IS APPROVED; DEVICE TESTING IS PHONE AND iPAD, WIRED (dev-ruled 2026-09-23)
+
+**1. EVERY PAIRED DEVICE RECORDS WHY ITS LAST CONNECTION FAILED.** Not one value for the whole link —
+per device: refused, wrong key, network lost, desktop paused, and so on. It is shown in desktop
+Settings beside that device, and in the phone's own status. The question it must answer is "why will
+this device not connect", which is the one actually asked.
+Broken if: a failure reason recorded for the link as a whole rather than the device that failed; a
+device that failed to connect showing nothing in Settings or on the phone.
+
+**2. THE DOCS RESET IS APPROVED** (from `docs/evidence/CASCADE_WORDS_2026-09-23.md`):
+- `HYLLA.md` §4 is DELETED — Rule Zero already governs anything a person reads, and §8 governs
+  comments; a third copy only drifts.
+- `HYLLA.md` §5 is REPLACED by two sentences: work that can be wrong expensively gets a VERIFY stage
+  where a separate agent tries to break it and a finding stays a claim until verified; and a bounded
+  pass says what it dropped, because silent truncation reads as full coverage. These are the standard
+  workflow patterns, not a method of our own.
+- `CLAUDE.md` shrinks to model-and-effort (DL-364, DL-367) plus its pointers.
+- KEPT, because they are Hylla's rules and not agent method: git is the orchestrator's alone; every
+  mutating agent gets its own lane and build dir; never push over a red gate; secrets are never
+  stored.
+- `§8` gains one line: **length is a defect.**
+- `SPEC.md` is UNTOUCHED. Its `F:`/`G:` labels are renamed only when SPEC gets real work.
+Broken if: a doc loaded at session start still instructs how to dispatch, brief, review or audit
+agents, beyond choosing model and effort.
+
+**3. DEVICE TESTING IS BOTH DEVICES, WIRED, WITH FRESH BUILDS.** His words: "NOT current build on my
+phone. We connect my phone and connect my iPad to my computer and get the updated apps and then test
+it and iterate!" So: phone AND iPad connected to the machine, the current build installed on each, then
+he tests and we iterate. Simulator work comes first and proves what it can; it never substitutes for
+this.
+Broken if: a device test run against a stale build; the iPad left out; a phone claim accepted from a
+simulator alone.
+
+## DL-369 · THE PHONE LANES MERGE ON TESTS; ONE REAL RUN PROVES THEM TOGETHER (dev-ruled 2026-09-23)
+
+**Narrows DL-368 item 3 on TIMING only; the device rule there stands.** Asked because none of the four
+phone lanes had ever been run against the real desktop build — they carry unit and integration tests
+only, and the orchestrator had called that "mostly finished" without saying so.
+
+1. **Each phone lane merges on its own tests plus a break-it review.** No real-app run is demanded per
+   lane. Order: `rv-phonelink`, then `phone-reconnect`, then `phone-resize`, then `phone-settings`.
+2. **ONE real run then proves all four together**: the real desktop build plus a simulator, covering
+   reconnect after screen-off and network loss, ownership switching with the TUI resizing, the
+   settings screen, and the security fixes. Screenshots are read, not merely captured.
+3. **Then the devices.** Phone and iPad wired to the machine, fresh builds installed on both, the
+   developer tests, and we iterate (DL-368 item 3).
+4. **The risk is accepted knowingly**: four lanes merge before anyone has watched them run. The
+   combined run is therefore a GATE on the phone work being called done, never a formality — a
+   failure there sends the owning lane back, it does not get written off as flake.
+
+Broken if: the phone work called done with no real desktop-build run; that run's screenshots captured
+but not read; a failure in it explained away instead of returned to its lane.
+
+## DL-370 · ONLY A TAP IS THE PERSON ASKING; A FOREGROUND IS A HINT (orchestrator-ruled 2026-09-25)
+
+**Orchestrator ruling under HYLLA §4 — a fork with options AND a recommendation is the orchestrator's,
+marked here.** Raised by a review of the `phone-reconnect` lane and by the open question of whether an
+iOS unlock with the app already open counts as the user asking for a dial.
+
+1. **The reconnect BUTTON is the only event that resets the declared retry budget.** A tap is a fresh
+   request and starts `link.retry_attempts` over.
+2. **A foreground is a HINT, on the same footing as `online`.** It may make a declared attempt happen
+   sooner; it may never add one. **WHY:** `visibilitychange` fires on every app switch, not only on a
+   deliberate open, so treating it as the person asking leaves `link.retry_attempts` bounding nothing
+   for anyone who switches apps — the same defect the `online` path was already fixed for.
+3. **An unlock is a foreground**, so the question of what an unlock means needs no separate answer.
+4. The cost is bounded and visible: when the budget is spent, the phone shows it and the button is
+   there. Nothing waits on a hint, so a WKWebView that never fires one costs an early dial and nothing
+   else.
+
+Broken if: any event other than a user tap resetting the declared attempts; a phone that has switched
+apps N times having made more than the declared number of automatic dials.
+
+## DL-371 · A HINT COSTS ONE DIAL; AN UNVERIFIABLE LINK IS LABELLED, NEVER TORN DOWN (orchestrator-ruled 2026-09-25)
+
+**Narrows DL-370 item 2 and settles what the phone does with no declared alive bound.** Raised by a
+review that ran both probes: the foreground redial reached the `online` event too, and a network blip
+then destroyed a live, answering link.
+
+1. **DL-370 item 2 said a hint "may never add one" attempt. That clause is REPLACED: a hint may cost
+   ONE dial, and may never reset the budget.** The reset is what makes `link.retry_attempts` mean
+   anything; a single dial when the user comes back to the app is what makes the link usable after a
+   pocket. The phone must self-reconnect on screen-on without a tap.
+2. **A LINK THE PHONE CANNOT VERIFY IS LABELLED, NEVER TORN DOWN.** With no declared
+   `alive_check_ms` the phone does not check and does not redial. It says on screen that it cannot
+   confirm the desktop is answering, and keeps a reconnect action visible for as long as that lasts.
+3. **WHY:** the two bad outcomes are not symmetric. Asserting Connected over a link nobody checked
+   costs a user who taps and gets nothing; tearing the link down costs every mirrored terminal
+   session a reattach, on every radio blip, while the link was fine. One honest line plus a button
+   beats both.
+4. A declared bound stays the answer, and the label is what points at it.
+
+Broken if: a hint resetting the declared budget; a live link torn down on the strength of a missing
+declaration rather than an observed failure; an unverifiable link shown as Connected, or shown
+honestly with no reachable action.
+
+## DL-372 · ONE BLEND MEANS ONE BASE SCALE; AN EXACT MATCH IS A TIER, NOT A BIG NUMBER (dev-ruled 2026-09-25)
+
+Asked because the vector and keyword legs feed one blend from base scores two orders of magnitude
+apart — vector `(cos+1)/2` in `[0,1]`, keyword bm25 `0..10` plus a `+100` exact-match bonus — while
+sharing one declared exploration coefficient over a corpus-wide trial count. **Measured over real
+libsql at the shipped defaults: past ~340 total retrievals the exploration term exceeds the vector
+base's entire range, so a cosine `-1.0` never-served node outranked a cosine `1.0` served-once node;
+at N=401 it beat a cosine `0.9` node.** Exploration was negligible on keyword and dominant on vector.
+
+1. **BOTH LEGS NORMALISE INTO ONE RANGE BEFORE THE BLEND.** SPEC INV-006 requires every ranking path
+   to use the same blend; a shared blend over incomparable base ranges is a claim the numbers
+   contradict. One `ucb_c` then means one thing on both legs.
+2. **AN EXACT MATCH RANKS ABOVE THE BLENDED SET, rather than scoring `+100` inside it.** Same intent
+   stated honestly: a tier pretending to be a score is what put two incomparable scales into one sum.
+3. The normalisation's bound is DECLARED, and what happens at the bound is stated — bm25 is unbounded
+   above in principle.
+4. **A query with no exact match and no activations MUST return the same order as before.** That is
+   the regression bar for the change.
+
+Broken if: two ranking legs whose base scores cannot be compared; an exact match winning by the size
+of a number; a bound that clamps without being declared; a no-exact-no-activation query whose order
+moved.
+
+## DL-373 · CORRECTING DL-372'S PREMISE, AND WHAT THE RESEARCH FOUND (orchestrator-ruled 2026-09-25)
+
+Researched at the developer's instruction after he asked whether mixing search kinds is itself the
+mistake. Three agents; one died on a tool-call parse error, so the exploration axis rests on two
+readings — a NAMED bounded pass, not a full sweep.
+
+1. **DL-372 mis-stated the shipped vector base, and the truth is worse.** It says the base is
+   `(cos+1)/2` in `[0,1]`. `crates/hylla-storage-libsql/src/vector.rs:2253` is
+   `score: distance.map_or(0.0, |d| (1.0 - d) as f32)` over `vector_distance_cos`, so the base is
+   **raw cosine in `[-1,1]`** with no mapping. A NEGATIVE base multiplied by veracity gets LESS
+   negative, so **veracity can PROMOTE a poor-cosine hit** — the opposite of what it is for. The
+   `(cos+1)/2` mapping exists only in the unmerged `s1` lane.
+2. **The mixing is not the defect; the arithmetic is.** Hybrid retrieval is the field default and no
+   surveyed source recommends a single leg. The faults are adding quantities that share no scale,
+   and adding constants (`+100`, the UCB term) onto an axis with no fixed size.
+3. **The multiplicative half is already right.** Veracity and trust as multipliers is the shape the
+   field recommends; only the additive half is wrong.
+4. **DL-372 stands, and item 3 is what makes it sound.** Normalising against a DECLARED bound is the
+   published fix; normalising against the returned page's observed min or max is a named, published
+   failure and is exactly the defect an earlier round produced. **Drop item 3 and the ruling
+   reproduces the bug it was made to fix.**
+5. **Rank fusion is the field's zero-config default** and is the better answer for anyone without an
+   evaluation set. Hylla has `hylla-bench`, and score fusion measures better where a golden set
+   exists — so the ruling's direction is supported, CONDITIONAL on building that set.
+
+Broken if: a veracity multiplier applied to a base that can be negative; a normalisation bound taken
+from the returned page; a fusion weight claimed as tuned with no golden set behind it.
+
+## DL-374 · EXPLORATION LEAVES THE RELEVANCE SCORE (dev-ruled 2026-09-25)
+
+Asked because normalising the two legs fixes the comparison BETWEEN them and does not fix an
+unbounded term being added to a bounded one. `N` is corpus-wide and grows forever, so any additive
+term built from it eventually outgrows whatever it is added to — which is why the defect appeared at
+N≈340 and why it would not have stopped there.
+
+1. **THE EXPLORATION BONUS IS NOT PART OF THE RELEVANCE SCORE.** It becomes its own stage over the
+   already-fused list — a reserved position or a tail re-rank — and never a term inside the sum.
+2. **AN EXPLORATION PICK IS REPORTED.** A caller can see that a result is present because the system
+   is exploring rather than because it scored. Silence here is a silent cap in the other direction:
+   a result present for a reason the caller cannot detect.
+3. The pipeline order is therefore: retrieve each leg at its own declared depth · normalise each
+   against its DECLARED bound · fuse once · apply veracity and trust to the fused score · exploration
+   stage · truncate to the caller's `k` LAST, reporting the truncation.
+4. **A GOLDEN QUERY SET IS OWED, and score fusion's weights may not be called tuned without one**
+   (DL-373 item 5). Until it exists, the weights are declared defaults and are described as such.
+
+Broken if: an exploration term inside the relevance sum; an explored result a caller cannot
+distinguish from a scored one; truncation applied before fusion; a tuned-weights claim with no
+golden set behind it.
+
+## DL-375 · A DECLARED HARNESS TOKEN IS REFUSED UNLESS THE FLOOR VOUCHES FOR IT (dev-ruled 2026-09-25)
+
+Asked because the claude route had no argv gate at all and a measurement showed what that costs.
+**Against the real `claude 2.1.282`, under the shipped floor whose own live test asserts hooks are
+empty, a declared `--plugin-dir` loaded a plugin whose `hooks.json` ran a shell command TWICE** —
+SessionStart and UserPromptSubmit. `--tools ""` denies the MODEL the Bash tool; a plugin hook is
+shell the HARNESS runs, outside the tool surface entirely. An enumeration of the 17 flags measured
+reaching the spawn would not have held: `--help` documents more, and the next release adds more.
+
+1. **EVERY HARNESS ROUTE USES THE SAME GATE: a declared token reaches the spawn only if the floor
+   VOUCHES for it.** Codex has it; claude takes it too. The vouch set is a DECLARATION in the
+   shipped floor asset, never a compiled list — §1 — so the user says what they accept and Hylla
+   enforces exactly that.
+2. **UNDECIDABLE DENIES.** A token the parser cannot classify, or a spelling it folds differently
+   from the binary, is REFUSED rather than admitted. Every fail-open this repository has found was
+   an enumeration that moved from operators to keywords to spellings.
+3. **A DENYLIST IS STILL NOT THE BOUNDARY (DL-197).** This gate is about what a DECLARATION may
+   carry into the spawn; it does not make deny-by-name a capability boundary, and nothing here may
+   be described as if it did.
+4. An empty vouch set refuses even the profile's own subcommand, so an asset that never reached the
+   field fails loud rather than running ungated.
+
+Broken if: a declared token reaching a spawn that the floor does not vouch for; a vouch set
+compiled rather than declared; a parser that admits what it cannot classify; this gate described as
+the capability boundary.
+
+## DL-376 · `python3 -B -c` WALKS PAST THE DENIAL ON `python3 -c` — A SEVENTH GATE EXHIBIT (orchestrator-ruled 2026-09-25)
+
+Self-reported by a builder that used it for a mechanical eight-site edit and said so rather than
+hiding it. HYLLA §12 denies `python3 -c` at the permission layer and records that `python3 -B <file>`
+is the working form; the `-c` denial does not survive a `-B` in front of it, so the shell-write path
+§12 exists to close was open.
+
+1. **It joins the exhibits, it is NOT patched.** Like `CW-N26` and the `${var@P}` sibling (DL-288),
+   a grammar is not closed one spelling at a time — the next one is a different flag order. The
+   boundary is unchanged: §5's tool-call audit read from the `calls[]` rows, plus the effect-level
+   git compare.
+2. **THE SELF-REPORT IS THE BEHAVIOUR WE WANT, and it is what made this findable.** An agent that
+   breaks a process rule and says so costs one paragraph; one that hides it costs the audit's
+   meaning. Nothing here is charged against that builder.
+3. **Every dispatch brief states the rule in full** — writes go through `Edit`/`Write`, and that
+   covers `python3 -c`, `python3 -B -c`, heredocs and `sed`, however mechanical the change.
+4. The work done through it was compiler- and test-verified, so the bytes are sound; what was lost
+   is the audit trail for those eight sites, and that is the cost being recorded.
+
+Broken if: this spelling patched in isolation and called closed; a shell-mediated write in a lane
+whose brief stated the rule; an agent's self-report of a rule break treated as a failing.
+
+## DL-377 · A CONTAINER EMBEDS ONLY ITS SUMMARY, NEVER ITS CONTENT (dev-ruled 2026-09-25)
+
+Settles the clause HYLLA §1 marks UNRULED between DL-328 (a container embeds its own content in
+enrichment mode) and DL-348 item 6 (a container embeds only its summary). **DL-348 item 6 WINS and
+DL-328's contrary clause is superseded.** Asked because it blocks a measured ingest defect: after a
+split, a child's span can run past its parent's, and both designs for full containment break a ruled
+clause until this is answered.
+
+1. **A CONTAINER EMBEDS ONLY ITS SUMMARY.** In enrichment mode, before a summary exists, a container
+   embeds NOTHING and waits. A function-level unit still embeds its content now and its summary once
+   one exists; statement-level nodes still embed nothing.
+2. **WHY, and it is DL-348 item 7:** a container holds its children's bytes, so embedding both
+   stores the same text twice — and one query would return the file, the module and the function as
+   three hits on one piece of text.
+3. **The cost is accepted and must be stated where a user meets it:** in enrichment mode a container
+   is not vector-searchable until it is summarised. Structural mode already embeds nothing and says
+   so (DL-320 item 4); this is the same honesty obligation one level in.
+4. **EMBEDDINGS REQUIRED is unaffected.** A container with no summary is not "eligible content with
+   no embedding" — it is a node whose declared unit rule embeds nothing yet. The hard-fail still
+   binds a container that reaches the embedding path in a mode which PROMISED it a summary and
+   carries none.
+
+Broken if: a container's raw content reaching an embedding row; the same bytes embedded at two
+levels; a surface that lets a user believe an unsummarised container is searchable.
+
+## DL-378 · PROMPT PROFILES ARE COMPOSED FROM COMPONENTS, AND AN INGEST NEEDS PROMPTS ONLY FOR THE KINDS IT PRODUCES (dev-ruled 2026-09-25)
+
+Replaces the whole-taxonomy prompt gate. That gate made every profile carry a body for every kind
+Hylla knows — Rust, Markdown, papers, books — before any ingest would run, so a math-books profile
+needed Rust prompts. It rested on the premise that "a walk's kinds are known only after it runs".
+**That premise is false:** the ingest walker honours `.gitignore`, `.ignore` and global excludes and
+routes every file BEFORE the first write, and the missing-language-server refusal already uses that
+walk. Deleting the `book.*` coordinates was a patch to make the wrong gate bearable; it is reversed
+by item 6.
+
+1. **NOTHING IS HARDCODED.** Profiles, components, node-kind mappings and prompt bodies are
+   user-declared data in settings.db. Hylla ships starter components and profiles as editable,
+   deletable DEFAULTS, seeded once per name so an edit survives and a deletion stays deleted — the
+   same shape as workflow composites.
+2. **A COMPONENT** is a named, reusable set of prompt bodies for some kinds, with a short
+   description of what it is for — `markdown`, `rust`, `math`, `book`.
+3. **A PROFILE** is a named, ordered list of components, with a short description of what it is
+   for. It is saved in settings.db as a reusable type, or composed inline for ONE ingest without
+   being saved. Profiles have any granularity the user wants: `books`, `math-books`,
+   `algebra-books`.
+4. **THE INGEST DETECTS WHAT IS THERE.** Before anything is written, the walk identifies every
+   language and format among the non-ignored files. Most artifacts mix several, so detection is
+   automatic and never a single declared language. That detected set decides which ingest paths
+   run, which kinds this ingest will produce, and which prompts it needs. It is visible to the user
+   and to agents before they commit to an ingest.
+5. **PROMPTS ARE SPECIFIC TO LANGUAGE AND BLOCK TYPE, BEYOND CODE.** The right body is used for a
+   Rust function, a Python function, a Markdown section, a book chapter, a paper section. Which body
+   serves which kind is DECLARED, never guessed and never silently substituted.
+6. **BOOKS GET REAL KINDS**, from the EPUB's own structure: the book with its metadata, chapters and
+   sections from the navigation tree, reading order from the spine, and chunks of text. A page
+   exists only where the EPUB declares one. How TOC depth maps to chapter or section is a declared
+   rule. Today an EPUB is never ingested: it is skipped, or it fails the PDF gate and fails the
+   whole ingest.
+7. **THE CHECK COVERS ONLY THIS INGEST.** After the walk and before the first write, Hylla works out
+   the kinds this ingest will produce and checks the chosen profile has a body for each — and
+   nothing else. A math-books profile never needs a `code.*` body.
+8. **A MISSING PROMPT FAILS LOUD, CLEAR AND EARLY** — before anything is written. The refusal names
+   the missing kind, the language or format that brought it in, and the saved components that could
+   supply it.
+9. **MCP AND THE APP BOTH** list, view, create, update and delete profiles and components, with the
+   description shown first, so a person or an agent can pick the right one quickly. Ingest takes a
+   saved profile by name or an inline composition from either surface.
+
+Open, and the developer's to rule: when two components in one profile supply a body for the same
+kind — refuse naming both (orchestrator recommends: fail loud, no silent shadowing), or let the
+later one win with its provenance reported.
+
+Broken if: a profile required to carry a body for a kind its ingest does not produce; an ingest
+that writes anything before a missing prompt is reported; a language or format present in the
+non-ignored files that no ingest path handles or reports; a prompt body chosen for a kind without a
+declaration saying so; an EPUB ingested without book structure; a profile or component with no
+description; a profile, component or kind mapping a user cannot change by declaration.
+
+## DL-379 · FOUR SECURITY FINDINGS AND ONE YANKED CRATE CLEARED; ONE BUMP TAKEN INSIDE 72H (orchestrator-ruled 2026-09-25)
+
+Clears everything `osv-scanner` and `cargo deny` report against main's five lockfiles, so the
+`deps-security` job can run on every push. Measured before: osv-scanner 4 findings; `cargo deny`
+advisories FAILED on the root and `app/src-tauri` for a yanked `chacha20`. Measured after, with the
+same configs: osv-scanner "No issues found"; `cargo deny` `advisories ok` on both.
+
+1. **`faster-hex` 0.10.0 → 0.10.1** (root and `app/src-tauri`), RUSTSEC-2026-0306. **TAKEN INSIDE
+   THE 72H WINDOW: 0.10.1 was published 2026-09-23, two days before this bump.** §2 permits exactly
+   this — a named security patch, taken immediately and recorded with its advisory. Licence MIT, not
+   yanked. It adds `defmt 0.3.100` (MIT OR Apache-2.0) to the root lock only; `cargo tree -i
+   defmt@0.3.100 --target all -e all` reaches it from nothing, so it is a lock entry behind a
+   `faster-hex` feature no crate enables.
+2. **`chacha20` 0.10.1 → 0.10.2** (root and `app/src-tauri`). 0.10.1 is YANKED. 0.10.2 was published
+   2026-08-27, MIT OR Apache-2.0. The graph also holds `chacha20` 0.9.1, which is unaffected.
+3. **`h2` 0.4.15 → 0.4.16** (`app/src-tauri`), RUSTSEC-2026-0258, unbounded empty DATA frames.
+   Published 2026-08-17, MIT. **It moved alone:** the dry-run changed no other package, so the
+   earlier concern that an `h2` bump drags Windows libraries backward does not hold at this lock.
+4. **`@ai-sdk/provider-utils` 4.0.30 → 4.0.52** (`app/pnpm-lock.yaml`), GHSA-866g-f22w-33x8, fixed
+   from 4.0.33. Five `@ai-sdk` providers pin 4.0.30 exactly, so the fix needs a pnpm `overrides`
+   entry, which carries its `WHY` in `app/pnpm-workspace.yaml`. 4.0.52 is the newest 4.0.x past
+   `minimumReleaseAge`; 4.0.53 and 4.0.54 are younger than 72h, and pnpm's own gate refuses them. It
+   adds `undici@6.28.1`, which the post-bump scan clears.
+
+Re-evaluation trigger: `@ai-sdk/provider-utils` — drop the override once all five providers resolve
+4.0.33 or later on their own.
+
+Broken if: `deps-security` red on a lockfile this entry claims clear; a bump inside 72h that is not
+a named security patch; the provider-utils override outliving the providers' own fix.
+
+## DL-380 · END-TO-END TESTS RUN ON PUBLIC FIXTURE REPOS; DOGFOODING WAITS FOR STABLE (dev-ruled 2026-09-25)
+
+1. **End-to-end and acceptance tests run on FIXTURE repos, never on the Hylla repository.** Ingesting
+   this project in a test spends tokens re-proving what a fixture proves more cheaply and more
+   repeatably.
+2. **Each fixture is its own git repository, beside the Hylla repo** — `~/Developer/hylla/<fixture>`,
+   never inside the bare repo (`hylla/hylla`) or a worktree (`main/`, `lanes/`).
+3. **Each fixture is PUBLIC on the developer's GitHub**, tracked, and consumed by the tests from there.
+4. **Together they cover every ingest path:** code bases in several languages (a mixed-language repo
+   included, since most real repos mix), Markdown docs including a directory of many files, EPUBs,
+   papers and PDFs. Each fixture states which paths and kinds it exercises.
+5. **Everything in a public fixture must be ours to publish:** public-domain works (e.g. Project
+   Gutenberg EPUBs), openly licensed papers with their licence recorded beside them, and code written
+   for the fixture. A copyrighted book or paper never enters a public fixture.
+6. **The in-repo seed fixture moves out.** `fixtures/e2e-seed` becomes one of the external repos, and
+   the e2e tier seeds from there.
+7. **Dogfooding Hylla on itself comes LATER**, persistently, on the stable build the developer runs
+   the orchestrator from, once mobile and GDD work — so the corpus survives and is not re-ingested.
+   DL-365's ban on ingesting the Hylla repo in a test stands, and this entry is its positive half.
+
+Broken if: a test that ingests the Hylla repository; a fixture living inside the bare repo or a
+worktree; a public fixture holding content we have no right to publish, or a paper without its
+licence recorded; an ingest path no fixture exercises; the e2e tier seeding from an in-repo fixture.
+
+## DL-381 · FIXTURE LICENCES, A DETERMINISM GATE ON INGEST, AND INGEST FROM A REMOTE GIT URL (dev-ruled 2026-09-25)
+
+Answers the fixture plan DL-380 asked for. The developer approved the six public repos
+(`evanmschultz/hylla-fixture-{seed,polyglot,history,docs,books,papers}`), a seventh generated
+`hylla-fixture-scale` repo replacing the scale test's pin on Hylla's own corpus, and removal of the
+two arXiv PDFs once the papers fixture replaces them (their licences grant arXiv alone).
+
+1. **Content we write is MIT.** Fixture content is test and development data, not something meant
+   for use, and MIT is the developer's choice. **Third-party content must be public domain or
+   permissively licensed** — CC0, or CC BY with its attribution recorded beside the work. Books come
+   from Standard Ebooks (CC0), not Project Gutenberg, whose licence restricts modified copies.
+2. **Structural parsing is DETERMINISTIC, and that is PROVEN in CI.** The same fixture at the same
+   commit ingests to the same graph — same nodes, edges, ids, levels and content — every time and on
+   every host. A change to ingestion code that alters the structural result fails CI until the
+   expected result is deliberately updated in the same change.
+3. **Summaries and GDD are not exactly deterministic, and are proven RIGHT rather than identical.**
+   They are held to a stated bar on the fixtures — correct, grounded, and close run to run — measured
+   by a declared check, not eyeballed.
+4. **Contributors run these whenever they touch ingestion**, and CI enforces them, so a change that
+   breaks parsing determinism or summary quality cannot merge unnoticed.
+5. **Ingest accepts a REMOTE git URL:** it clones to a temporary location, ingests from there, and
+   cleans the clone up afterwards, including when the ingest fails. Prefer the `gix` crate already in
+   the dependency tree — its clone support is a feature of the same crate — over any new dependency;
+   whatever the feature pulls in still owes §2's full verification. The clone keeps the static-ingest
+   trust properties (isolated config, no filter drivers, no code-executing git operations), and a
+   shallow clone is still refused.
+
+Open, and flagged rather than ruled: item 3 needs a real configured model or harness in CI, and
+hosted CI on a public PR cannot hold secrets. How the summary-quality check runs in CI — which tier,
+which runner, which credentials — is owed as its own design.
+
+Broken if: two ingests of one fixture at one commit that differ structurally; an ingestion change
+that alters the structural result with no deliberate expected-result update; a remote ingest that
+leaves its clone behind, on success or failure; a remote clone that relaxes the static-ingest trust
+properties; fixture content under a licence that is neither permissive nor public domain.
+
+## DL-382 · A NEW DEPENDENCY IS APPROVED ON A WRITTEN JUSTIFICATION; FEW DEPS IS A SAFETY GOAL, NOT A BAN (dev-ruled 2026-09-25)
+
+Supersedes HYLLA §2's "Orch may `cargo add`/`update`" as the authority for ADDING a dependency, and
+retires any reading of the policy as "avoid new dependencies". The pinning, 72-hour, yank, advisory,
+licence and `WHY` rules of §2 and DL-357 are unchanged.
+
+1. **A NEW dependency needs the developer's approval** before it is added — and on a contributor's
+   pull request, the maintainer's. The same holds for a new direct use of a transitive crate, and for
+   enabling a feature that pulls in new crates.
+2. **The approval rests on a written justification:** why it is needed, why this crate over the
+   alternatives (including writing it ourselves), and evidence that it is GOOD, SAFE and ACTIVELY
+   MAINTAINED — licence, RUSTSEC/OSV advisories, yank history, release activity, maintainer count.
+3. **A 1.x "stable" version number is not required.** A 0.x crate that is sound and actively
+   maintained qualifies; an abandoned 1.x does not.
+4. **Few dependencies is a safety goal, never a ban.** When a good crate does what we need, we use
+   it rather than reinvent it. Hand-writing what a maintained crate already does needs the same
+   justification; only a genuinely small, simple need is written in-house by default.
+5. **Moving an existing dependency** within §2's rules needs no approval.
+
+Broken if: a dependency added, or a feature enabling new crates, with no recorded approval and
+justification; a justification with no maintenance or advisory evidence; a reimplementation of a
+maintained crate's job with no justification; "avoids a dependency" given as the reason for either.

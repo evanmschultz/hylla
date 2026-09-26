@@ -348,7 +348,9 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         };
         slot.poll = (link.tuning.expiry_recheck_secs > 0)
             .then(|| std::time::Duration::from_secs(link.tuning.expiry_recheck_secs));
-        let outcome = self.serve_locked(&mut slot, link, &declared.data_root).await;
+        let outcome = self
+            .serve_locked(&mut slot, link, &declared.data_root)
+            .await;
         if let Err(e) = &outcome {
             if !e.is_state() {
                 slot.server = None;
@@ -637,6 +639,26 @@ struct DeviceView {
     enrolled_at: u64,
     expires_at: u64,
     fingerprint: String,
+    /// Why this phone's last attempt did not land; absent once it connects.
+    last_fault: Option<FaultView>,
+}
+
+/// The kind travels as a name, never as prose: the wording a user reads is the
+/// panel's, where it can be written for the screen it appears on.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FaultView {
+    kind: &'static str,
+    at_unix: u64,
+}
+
+impl FaultView {
+    fn of(fault: remote::DeviceFault) -> Result<Self, String> {
+        Ok(Self {
+            kind: fault.kind.name(),
+            at_unix: unix_secs(fault.at)?,
+        })
+    }
 }
 
 /// One phone the desktop unpaired on its own, so the panel can say so rather
@@ -667,6 +689,7 @@ impl DeviceView {
             enrolled_at: unix_secs(device.enrolled_at)?,
             expires_at: unix_secs(device.expires_at)?,
             fingerprint: device.fingerprint.clone(),
+            last_fault: device.last_fault.map(FaultView::of).transpose()?,
         })
     }
 }
@@ -734,11 +757,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
     async fn settings_view(&self) -> Result<PhoneLinkSettingsView, SaveRefused> {
         let declared = self.declared_db()?;
         Ok(PhoneLinkSettingsView {
-            settings: declared
-                .db
-                .phone_link()
-                .await
-                .map_err(SaveRefused::one)?,
+            settings: declared.db.phone_link().await.map_err(SaveRefused::one)?,
             shipped: hylla_settings::shipped_phone_link().map_err(SaveRefused::one)?,
             full_app_commands: hylla_settings::shipped_full_app_commands()
                 .map_err(SaveRefused::one)?,
@@ -1314,6 +1333,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_workflow_get,
         settings_cmds::hylla_routes_set,
         settings_cmds::hylla_routes_list,
+        settings_cmds::hylla_enrichment_claim_policy_get,
+        settings_cmds::hylla_enrichment_claim_policy_set,
     ]
 }
 
@@ -2317,8 +2338,13 @@ mod phone_link_host_tests {
             .expect("saved");
         let on = host.view().await;
         let key = match &on {
-            Ok(PairingView::On { link, fingerprint, .. }) => {
-                assert!(link.starts_with(&format!("http://127.0.0.1:{port}/")), "{link}");
+            Ok(PairingView::On {
+                link, fingerprint, ..
+            }) => {
+                assert!(
+                    link.starts_with(&format!("http://127.0.0.1:{port}/")),
+                    "{link}"
+                );
                 fingerprint.clone()
             }
             other => panic!("not on: {other:?}"),
@@ -2341,7 +2367,13 @@ mod phone_link_host_tests {
 
         assert_eq!(
             (before, bound, released, off, again),
-            (("off".to_owned(), false), true, true, "off".to_owned(), true)
+            (
+                ("off".to_owned(), false),
+                true,
+                true,
+                "off".to_owned(),
+                true
+            )
         );
     }
 
@@ -2378,18 +2410,17 @@ mod phone_link_host_tests {
         let row_after_save = db.phone_link().await.expect("read");
 
         // Written around the validation, as an outside editor of settings.db could.
-        db.setting_set(
-            PHONE_LINK_KEY,
-            &serde_json::to_value(&every).expect("json"),
-        )
-        .await
-        .expect("raw write");
+        db.setting_set(PHONE_LINK_KEY, &serde_json::to_value(&every).expect("json"))
+            .await
+            .expect("raw write");
         let loaded = host.load().await.map_err(|e| e.to_string());
         let view = state(&host.view().await);
 
         assert_eq!(
             (
-                saved.map(drop).map_err(|r| r.errors.join("\n").contains("every network")),
+                saved
+                    .map(drop)
+                    .map_err(|r| r.errors.join("\n").contains("every network")),
                 row_after_save,
                 loaded.is_err_and(|e| e.contains("every network")),
                 view.contains("every network"),
