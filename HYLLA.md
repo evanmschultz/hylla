@@ -116,8 +116,13 @@ Decided, load-bearing every wave:
   language server, and non-code formats (ebooks, PDF, docx), follow their own DECLARED rules (DL-348
   item 1). **WHAT HYLLA CANNOT PARSE, IT REFUSES — THE WHOLE INGEST, LOUDLY, BEFORE ANY WRITE
   (DL-383 item 3).** A missing server says which to install and to try again; a format Hylla does not
-  support says so and asks for an issue. Never "ingest what fits", never a plain-text fallback for an
-  unsupported format. Parsing is not user-configurable; prompts are — a parsable kind with no
+  support says so and asks for an issue. Never "ingest what fits", never a SILENT plain-text fallback.
+  **THE ONE WAY OUT IS DECLARED, OPT-IN AND LOUD (DL-386):** the refusal names a flag; re-run with it
+  and text files go through the generic plain-text splitter (zero overlap, declared size), the
+  ingest report warns that the result is weaker, and every such node is labelled `plain-text` with
+  the splitter version and size. Files with a real structure get a real route, chosen by declared
+  file rules and never by a model: lock files are dependency data, `.jsonl` splits one record per
+  line. `.env` is never ingested. Beyond that, parsing is not user-configurable; prompts are — a parsable kind with no
   prompt-set body is a separate loud refusal the user fixes by declaring rules or ignoring files.
   Every ingest names an artifact TYPE and a prompt set, both required. (2) **LEVEL MEANS DEPENDENCY LEVEL, never nesting**: level 0 relies on no code defined
   inside the artifact (stdlib and third-party do not count), and level n is ALWAYS the artifact
