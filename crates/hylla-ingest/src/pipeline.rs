@@ -60,17 +60,16 @@ use crate::lsp::implements::{self as lsp_implements, ImplementsEdgeError};
 use crate::lsp::imports::{self as lsp_imports, ImportEdgeError};
 use crate::lsp::pool::{LspSessionPool, SessionKey, SessionLease, warn_close_failures};
 use crate::lsp::session::LanguageServerSessionError;
-use crate::lsp::symbols::first_import_uses;
+use crate::lsp::symbols::{ContainmentDepth, first_import_uses};
 use crate::parser::{FileFacts, FileParser};
 use crate::report::{
-    EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError, IngestReport,
-    SkippedFile, UnservedLanguage,
+    ContentSplitReport, EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError,
+    IngestReport, SkippedFile, UnservedLanguage,
 };
 use crate::runner::{
     self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file,
 };
 use crate::source::SourceTree;
-use crate::split::SplitSize;
 use crate::surfaces::dockerfile::{DockerfileError, DockerfileWalker};
 use crate::surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
 use crate::surfaces::lockfile::{LockfileError, LockfileWalker};
@@ -444,6 +443,10 @@ where
     /// units, so the graph's `calls` edges cannot be built.
     #[error("build `calls` edges from the language servers: {0}")]
     CallEdges(#[from] CallEdgeError),
+    /// An over-size unit's `_N` piece id is one another node already carries.
+    /// Raised before the candidate apply, so the refusal writes nothing.
+    #[error(transparent)]
+    SplitIdCollision(#[from] crate::split::SplitIdCollision),
     /// A ready server could not say where a used imported name is defined, so
     /// the graph's `imports` edges cannot be built.
     #[error("build `imports` edges from the language servers: {0}")]
@@ -587,7 +590,6 @@ where
     language_containers: LanguageContainers,
     session_pool: Arc<LspSessionPool>,
     embedding_units: EmbeddingUnits,
-    split_size: Option<SplitSize>,
     #[cfg(test)]
     stop_after_candidate_apply_once: AtomicBool,
 }
@@ -625,7 +627,6 @@ where
             language_containers: LanguageContainers::default(),
             session_pool: LspSessionPool::new(),
             embedding_units: EmbeddingUnits::default(),
-            split_size: None,
             #[cfg(test)]
             stop_after_candidate_apply_once: AtomicBool::new(false),
         }
@@ -667,18 +668,6 @@ where
     #[must_use]
     pub fn with_language_containers(mut self, containers: LanguageContainers) -> Self {
         self.language_containers = containers;
-        self
-    }
-
-    /// THIS ingest's content-split size, overriding the global one the
-    /// content-embedding runtime carries (settable globally AND per ingest).
-    ///
-    /// Without either, nothing splits, and an over-size unit reaches the
-    /// embedding guard, which refuses loudly. That is the honest state for a
-    /// caller that declared no size — never a compiled one chosen here.
-    #[must_use]
-    pub fn with_split_size(mut self, size: SplitSize) -> Self {
-        self.split_size = Some(size);
         self
     }
 
@@ -1446,14 +1435,26 @@ where
         nodes.extend(containers.nodes);
         edges.extend(containers.edges);
 
+        // Content is stored ONCE, and this runs BEFORE the split: a container
+        // that reached the split still carrying its bytes would hand them to
+        // pieces, and a piece that gained no child would then keep bytes a
+        // child of another piece already holds (DL-348 item 7). Stripped first,
+        // such a unit splits as a locator-only one instead.
+        crate::builder::code::strip_container_content(&mut nodes, &edges);
+
         // Split size IS node parsing size, so this is the last point an edge
         // can be re-pointed: past the ChangeSet an edge would name an id the
         // split removed (DL-319, DL-320).
-        let split_size = self.split_size.or_else(|| {
-            self.content_embedding
-                .as_ref()
-                .and_then(ContentEmbeddingRuntime::split_size)
-        });
+        //
+        // ONE source, the content-embedding runtime, because that is the only
+        // constructor that checks a size against the model's cap. A second
+        // builder-level entry point would be a route on which a size no piece
+        // could ever be embedded at reaches the walk unchecked.
+        let split_size = self
+            .content_embedding
+            .as_ref()
+            .and_then(ContentEmbeddingRuntime::split_size);
+        let mut content_splits = ContentSplitReport::default();
         if let Some(size) = split_size {
             // What splits is what the embedding plan below would embed. A kind
             // the declaration cannot speak for is left whole, and the plan
@@ -1482,7 +1483,7 @@ where
                 size,
                 &is_content_unit,
                 &region_text,
-            );
+            )?;
             for unit in &split.units {
                 tracing::info!(
                     node = %unit.original,
@@ -1492,12 +1493,14 @@ where
                     "content over the declared split size; split into enumerated pieces"
                 );
             }
+            // The user declared a size and the system acted on it, so the
+            // report says so: a unit that silently became eleven nodes is the
+            // class NO SILENT CAPS exists for (SPEC §1.1.22).
+            content_splits = ContentSplitReport {
+                limit_chars: Some(size.chars()),
+                units: split.units,
+            };
         }
-
-        // Content is stored ONCE, and this is the first point every piece of
-        // every file exists — including the pieces the split just minted, which
-        // turn the unit above them into a container (DL-348 item 7).
-        crate::builder::code::strip_container_content(&mut nodes, &edges);
 
         let mut cs = ChangeSet {
             scope,
@@ -1590,6 +1593,9 @@ where
             let root = lease.checkout_root().to_owned();
             let parallelism = lease.policy().query_parallelism;
             let import_uses = first_import_uses(per_file_facts.iter().flatten());
+            // Read once, before the passes add edges of their own: only
+            // `contains` feeds it, and no pass emits one.
+            let depth = ContainmentDepth::of(&cs.edges);
             let calls = lsp_calls::build(
                 lease.sessions(),
                 &root,
@@ -1600,6 +1606,7 @@ where
                 &artifact,
                 version,
                 &cs.nodes,
+                &depth,
             )
             .await?;
             if !calls.unnamed_units.is_empty() {
@@ -1632,6 +1639,7 @@ where
                 &artifact,
                 version,
                 &cs.nodes,
+                &depth,
             )
             .await?;
             if !imports.external.is_empty() {
@@ -1653,6 +1661,7 @@ where
                 &artifact,
                 version,
                 &cs.nodes,
+                &depth,
             )
             .await?;
             if !implements.unsupported_languages.is_empty() {
@@ -1822,6 +1831,7 @@ where
             unserved_languages,
             lockfile_dependencies,
             embedding: embedding_seed,
+            content_splits,
         };
         let receipt_seed = encode_seed(&seed).map_err(|source| IngestError::CheckpointReceipt {
             detail: source.to_string(),
@@ -3896,5 +3906,415 @@ mod tests {
                 "a std callee's declaration lies outside the ingested tree: {call:?}"
             );
         }
+    }
+
+    /// A function whose body calls a helper throughout, split by a declared
+    /// size: EVERY piece holding a call gets the `calls` edge, not just the
+    /// head the server was queried at. Pieces that depended on nothing would
+    /// compute dependency level 0 and never re-summarise when the callee
+    /// changed (DL-348 items 2, 3).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_split_unit_gets_calls_edges_on_every_piece_that_holds_a_call() {
+        let calls_per_line: String = (0..12)
+            .map(|i| format!("    total += area_sum(&[{i}.0]);\n"))
+            .collect();
+        // `drain` first, so the readiness probe is its STD import: an in-crate
+        // probe answers while the workspace is still loading, and the call
+        // hierarchy then answers EMPTY — indistinguishable from "calls nothing".
+        let lib = format!(
+            "mod shapes;\n\nuse shapes::area_sum;\nuse std::mem::take;\n\npub fn drain(values: &mut Vec<f64>) -> Vec<f64> {{\n    take(values)\n}}\n\npub fn wide() -> f64 {{\n    let mut total = 0.0;\n{calls_per_line}    total\n}}\n"
+        );
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        std::fs::create_dir_all(root.join("src")).expect("src dir");
+        for (path, body) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"split_calls\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n"
+                    .to_owned(),
+            ),
+            ("src/lib.rs", lib),
+            ("src/shapes.rs", CALLS_SHAPES.to_owned()),
+        ] {
+            std::fs::write(root.join(path), body).expect("write fixture");
+        }
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/split-calls", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+        bounds.ready_deadline = std::time::Duration::from_secs(120);
+        // Small enough that the body becomes several pieces, each holding calls.
+        let runtime = crate::testing::split_content_embedding_runtime(90);
+        IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_content_embedding(runtime)
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(
+                server("rust-analyzer", &[])
+                    .in_workspace_root(workspace)
+                    .with_session_bounds(bounds)
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+            )
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("ingest with rust-analyzer");
+
+        let scope = Scope::Artifact(artifact);
+        let mut nodes = Vec::new();
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            nodes.push(node.expect("node row"));
+        }
+        let mut edges = Vec::new();
+        let mut rows = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(scope),
+            ..Default::default()
+        });
+        while let Some(edge) = rows.next().await {
+            edges.push(edge.expect("edge row"));
+        }
+
+        let pieces: Vec<&Node> = nodes
+            .iter()
+            .filter(|n| {
+                n.core.name == "wide"
+                    && n.core
+                        .locator
+                        .as_ref()
+                        .is_some_and(|l| l.file_path == "src/lib.rs")
+            })
+            .collect();
+        assert!(
+            pieces.len() >= 3,
+            "the fixture must split into several pieces: {:?}",
+            pieces
+                .iter()
+                .map(|n| n.core.id.as_str())
+                .collect::<Vec<_>>()
+        );
+        let area_sum = nodes
+            .iter()
+            .find(|n| {
+                n.core.name == "area_sum"
+                    && n.core
+                        .locator
+                        .as_ref()
+                        .is_some_and(|l| l.file_path == "src/shapes.rs")
+            })
+            .expect("callee node")
+            .core
+            .id
+            .clone();
+        let callers: std::collections::BTreeSet<&str> = edges
+            .iter()
+            .filter(|e| e.relation_kind.as_deref() == Some("calls") && e.to == area_sum)
+            .map(|e| e.from.as_str())
+            .collect();
+        assert!(
+            callers.len() >= 2,
+            "only {callers:?} call area_sum; the pieces below the head depend on nothing"
+        );
+        for caller in &callers {
+            let piece = pieces
+                .iter()
+                .find(|n| n.core.id.as_str() == *caller)
+                .unwrap_or_else(|| panic!("{caller} is not a piece of wide"));
+            let locator = piece.core.locator.as_ref().expect("piece has a locator");
+            let bytes = std::fs::read(root.join("src/lib.rs")).expect("fixture bytes");
+            let span = &bytes[locator.start_byte as usize..locator.end_byte as usize];
+            assert!(
+                std::str::from_utf8(span)
+                    .expect("utf8")
+                    .contains("area_sum"),
+                "{caller} carries a call edge but no call in its own bytes"
+            );
+        }
+    }
+
+    /// Every piece inherits the unit's NAME, so a piece whose bytes merely
+    /// mention that name is not a declaration to ask a server about. Here a
+    /// later piece calls a DIFFERENT `wide` declared in another file: asked at
+    /// that use, the server answers about the other `wide`, whose own callees
+    /// are sited in that other file — and an edge built from that answer is one
+    /// the piece does not make. A wrong edge mis-levels a node and
+    /// re-summarises the wrong thing (DL-348 items 2, 3).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_piece_naming_a_symbol_it_does_not_declare_builds_no_call_edge() {
+        let padding: String = (0..12).map(|_| "    total += 1.0;\n".to_owned()).collect();
+        // `drain` first, so the readiness probe is its STD import: an in-crate
+        // probe answers while the workspace is still loading, and the call
+        // hierarchy then answers EMPTY — indistinguishable from "calls nothing".
+        let lib = format!(
+            "mod shapes;\n\nuse shapes::area_sum;\nuse std::mem::take;\n\npub fn drain(values: &mut Vec<f64>) -> Vec<f64> {{\n    take(values)\n}}\n\npub fn narrow() -> f64 {{\n    area_sum(&[1.0])\n}}\n\npub fn wide() -> f64 {{\n    let mut total = 0.0;\n{padding}    total += shapes::wide(2.0);\n    total\n}}\n"
+        );
+        let shapes = format!(
+            "{CALLS_SHAPES}\npub fn wide(value: f64) -> f64 {{\n    area_sum(&[value])\n}}\n"
+        );
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        std::fs::create_dir_all(root.join("src")).expect("src dir");
+        for (path, body) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"homonym_calls\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n"
+                    .to_owned(),
+            ),
+            ("src/lib.rs", lib),
+            ("src/shapes.rs", shapes),
+        ] {
+            std::fs::write(root.join(path), body).expect("write fixture");
+        }
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/homonym-calls", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+        bounds.ready_deadline = std::time::Duration::from_secs(120);
+        IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(
+                server("rust-analyzer", &[])
+                    .in_workspace_root(workspace)
+                    .with_session_bounds(bounds)
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+            )
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("ingest with rust-analyzer");
+
+        let scope = Scope::Artifact(artifact);
+        let mut nodes = Vec::new();
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            nodes.push(node.expect("node row"));
+        }
+        let mut edges = Vec::new();
+        let mut rows = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(scope),
+            ..Default::default()
+        });
+        while let Some(edge) = rows.next().await {
+            edges.push(edge.expect("edge row"));
+        }
+
+        let in_file = |file: &str, name: &str| -> Vec<NodeId> {
+            nodes
+                .iter()
+                .filter(|n| {
+                    n.core.name == name
+                        && n.core.locator.as_ref().is_some_and(|l| l.file_path == file)
+                })
+                .map(|n| n.core.id.clone())
+                .collect()
+        };
+        let pieces = in_file("src/lib.rs", "wide");
+        assert!(
+            pieces.len() >= 3,
+            "the fixture must split into several pieces: {pieces:?}"
+        );
+        let only = |file: &str, name: &str| -> NodeId {
+            let hits = in_file(file, name);
+            assert_eq!(hits.len(), 1, "one `{name}` in {file}: {hits:?}");
+            hits[0].clone()
+        };
+        let callees_of_pieces = |to: &NodeId| -> Vec<&str> {
+            edges
+                .iter()
+                .filter(|e| {
+                    e.relation_kind.as_deref() == Some("calls")
+                        && &e.to == to
+                        && pieces.contains(&e.from)
+                })
+                .map(|e| e.from.as_str())
+                .collect()
+        };
+
+        // A green assertion on the real edge alone would pass on an
+        // implementation that emits both.
+        let real = callees_of_pieces(&only("src/shapes.rs", "wide"));
+        assert!(
+            !real.is_empty(),
+            "the call the fixture really makes is missing; pieces: {pieces:?}"
+        );
+        let fabricated = callees_of_pieces(&only("src/shapes.rs", "area_sum"));
+        assert!(
+            fabricated.is_empty(),
+            "{fabricated:?} carry a `calls` edge to area_sum, which no piece of lib.rs `wide` calls"
+        );
+    }
+
+    /// A unit and the unit NESTED inside it are cut INDEPENDENTLY, so the outer
+    /// piece holding a call can be narrower than the inner piece holding the
+    /// same call. The call is the inner one's, which only the containment
+    /// relation can say — width reads the outer piece as innermost and leaves
+    /// the inner one depending on nothing (DL-348 items 2, 3).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_in_a_nested_piece_narrower_than_no_outer_piece_is_the_nested_one_s() {
+        // Uneven line lengths and several call sites: both tilings are greedy
+        // over the SAME lines, so a run of equal-length lines keeps them in
+        // lockstep and no single site would discriminate.
+        let body: String = (0..15)
+            .map(|i| match i % 3 {
+                0 => format!("        let a{i} = area_sum(&[seed]);\n"),
+                1 => format!("        let b{i} = seed + {i}.0;\n"),
+                _ => format!("        let c{i} = seed * {i}.0 + 1.0 + 2.0 + 3.0 + 4.0;\n"),
+            })
+            .collect();
+        let lib = format!(
+            "mod shapes;\n\nuse shapes::area_sum;\nuse std::mem::take;\n\npub fn drain(values: &mut Vec<f64>) -> Vec<f64> {{\n    take(values)\n}}\n\npub fn wide() -> f64 {{\n    let mut total = 0.0;\n    total += 1.0;\n    fn inner() -> f64 {{\n        let seed = 2.0;\n{body}        seed\n    }}\n    total + inner()\n}}\n"
+        );
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        std::fs::create_dir_all(root.join("src")).expect("src dir");
+        for (path, text) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"nested_calls\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n"
+                    .to_owned(),
+            ),
+            ("src/lib.rs", lib),
+            ("src/shapes.rs", CALLS_SHAPES.to_owned()),
+        ] {
+            std::fs::write(root.join(path), text).expect("write fixture");
+        }
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/nested-calls", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+        bounds.ready_deadline = std::time::Duration::from_secs(120);
+        IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(
+                server("rust-analyzer", &[])
+                    .in_workspace_root(workspace)
+                    .with_session_bounds(bounds)
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+            )
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("ingest with rust-analyzer");
+
+        let scope = Scope::Artifact(artifact);
+        let mut nodes = Vec::new();
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            nodes.push(node.expect("node row"));
+        }
+        let mut edges = Vec::new();
+        let mut rows = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(scope),
+            ..Default::default()
+        });
+        while let Some(edge) = rows.next().await {
+            edges.push(edge.expect("edge row"));
+        }
+
+        let in_lib = |name: &str| -> Vec<&Node> {
+            nodes
+                .iter()
+                .filter(|n| {
+                    n.core.name == name
+                        && n.core
+                            .locator
+                            .as_ref()
+                            .is_some_and(|l| l.file_path == "src/lib.rs")
+                })
+                .collect()
+        };
+        let outer: Vec<&Node> = in_lib("wide");
+        let inner = in_lib("inner");
+        assert!(outer.len() >= 2 && inner.len() >= 2, "both must split");
+
+        let source = std::fs::read_to_string(root.join("src/lib.rs")).expect("fixture bytes");
+        let sites: Vec<u64> = source
+            .match_indices("area_sum(&[seed])")
+            .map(|(at, _)| u64::try_from(at).expect("fits"))
+            .collect();
+        assert!(sites.len() > 3, "several call sites: {sites:?}");
+        let width_at = |pieces: &[&Node], site: u64| -> Option<u64> {
+            pieces.iter().find_map(|p| {
+                let l = p.core.locator.as_ref().expect("a piece has a locator");
+                (l.start_byte..l.end_byte)
+                    .contains(&site)
+                    .then(|| l.end_byte - l.start_byte)
+            })
+        };
+        // The precondition the fix exists for, asserted rather than assumed: at
+        // a site where the outer piece is no narrower, width answers correctly
+        // too and proves nothing.
+        assert!(
+            sites.iter().any(|site| {
+                matches!(
+                    (width_at(&outer, *site), width_at(&inner, *site)),
+                    (Some(out), Some(within)) if out < within
+                )
+            }),
+            "no site has an outer piece narrower than its inner one, so this discriminates \
+             nothing: outer {:?}, inner {:?}",
+            sites
+                .iter()
+                .map(|s| width_at(&outer, *s))
+                .collect::<Vec<_>>(),
+            sites
+                .iter()
+                .map(|s| width_at(&inner, *s))
+                .collect::<Vec<_>>()
+        );
+
+        let area_sum = nodes
+            .iter()
+            .find(|n| {
+                n.core.name == "area_sum"
+                    && n.core
+                        .locator
+                        .as_ref()
+                        .is_some_and(|l| l.file_path == "src/shapes.rs")
+            })
+            .expect("callee node");
+        use std::collections::HashSet;
+        let outer_ids: HashSet<&str> = outer.iter().map(|n| n.core.id.as_str()).collect();
+        let inner_ids: HashSet<&str> = inner.iter().map(|n| n.core.id.as_str()).collect();
+        let callers: HashSet<&str> = edges
+            .iter()
+            .filter(|e| e.relation_kind.as_deref() == Some("calls") && e.to == area_sum.core.id)
+            .map(|e| e.from.as_str())
+            .collect();
+        assert!(!callers.is_empty(), "the fixture's calls are missing");
+        assert!(
+            callers.is_subset(&inner_ids),
+            "every call sits in the nested unit's bytes, so every one is its: {callers:?} \
+             against outer {outer_ids:?}"
+        );
+
+        // `area_sum` is an IMPORTED name, so the imports pass resolves the same
+        // sites by the same containment. Asserted here because no other
+        // executed ingest reads that pass's depth: flattening it leaves every
+        // other test green.
+        let importers: HashSet<&str> = edges
+            .iter()
+            .filter(|e| e.relation_kind.as_deref() == Some("imports") && e.to == area_sum.core.id)
+            .map(|e| e.from.as_str())
+            .collect();
+        assert!(
+            !importers.is_empty(),
+            "the fixture's uses of the imported name are missing"
+        );
+        assert!(
+            importers.is_subset(&inner_ids),
+            "every use of the imported name sits in the nested unit's bytes: {importers:?} \
+             against outer {outer_ids:?}"
+        );
     }
 }

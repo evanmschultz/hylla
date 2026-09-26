@@ -790,8 +790,14 @@ pub enum EmbeddingLowerError {
     /// Under `split`, content still over the token cap after the declared
     /// split: a character size is not a token count, so a dense piece can
     /// overflow, and the only honest answer is a smaller declared size.
+    ///
+    /// Both routes to that size are named, per-ingest first, because the
+    /// per-ingest one OVERRIDES the global: an operator sent only to the TOML
+    /// would edit a value this run never read. The per-ingest knob is named as
+    /// the DECLARATION spells it — a CLI flag sends an MCP caller to a switch
+    /// its route has no way to set.
     #[error(
-        "content embedding under fallback `split` still over cap; declare a smaller ingest.split.max_chars: {}",
+        "content embedding under fallback `split` still over cap; declare a smaller size — `split_max_chars` for this ingest, or `ingest.split.max_chars` globally: {}",
         over_cap_summary(.events)
     )]
     SplitDeferred {
@@ -3004,6 +3010,20 @@ mod tests {
             }]
         );
         assert!(matches!(error, EmbeddingLowerError::SplitDeferred { .. }));
+        // The refusal must name the knob the operator would actually change,
+        // per-ingest first because it OVERRIDES the global one.
+        let message = error.to_string();
+        let flag = message
+            .find("split_max_chars")
+            .expect("the per-ingest route is named");
+        assert!(
+            !message.contains("--split-max-chars"),
+            "a CLI flag names a knob the MCP route cannot set: {message}"
+        );
+        let key = message
+            .find("ingest.split.max_chars")
+            .expect("the global route is named");
+        assert!(flag < key, "per-ingest is named first: {message}");
     }
 
     #[test]
