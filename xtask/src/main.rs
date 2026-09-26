@@ -46,6 +46,8 @@
 //!   setup      install-hooks, then doctor
 
 mod act;
+mod action_pins;
+mod advisory_ignores;
 mod bench;
 mod case_guard;
 mod ci_job;
@@ -54,6 +56,7 @@ mod doc_foundation;
 mod doctor;
 mod env_guard;
 mod exact_pins;
+mod fmt_gate;
 mod foundation;
 mod hooks;
 mod owned_pins;
@@ -140,9 +143,7 @@ fn ci() -> Result<()> {
     step("exact-pins", || exact_pins::check(&root))?;
     step("doc-counts", || doc_counts::check(&root))?;
     step("doc-foundation", || doc_foundation::check(&root))?;
-    step("fmt --check", || {
-        run("cargo", &["fmt", "--all", "--", "--check"])
-    })?;
+    step("fmt --check", || fmt_gate::check(&root))?;
     step("clippy -D warnings", || {
         run(
             "cargo",
@@ -165,7 +166,7 @@ fn ci() -> Result<()> {
 }
 
 fn fmt() -> Result<()> {
-    run("cargo", &["fmt", "--all"])
+    fmt_gate::format(&workspace_root()?)
 }
 
 fn lint() -> Result<()> {
@@ -336,15 +337,17 @@ fn workspace_root_from(start: &Path) -> Result<PathBuf> {
 }
 
 /// Probe whether a `cargo <sub>` subcommand is available without running the suite.
+///
+/// The version must be PRINTED, not merely exited-zero: a cargo shim whose real binary dies on
+/// load reports success with empty stdout, and treating that as present hands the gate a tool that
+/// cannot run.
 fn have_cargo_subcommand(sub: &str) -> bool {
     Command::new("cargo")
         .arg(sub)
         .arg("--version")
-        .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .output()
+        .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
 }
 
 #[cfg(test)]
