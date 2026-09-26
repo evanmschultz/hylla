@@ -218,8 +218,9 @@ with tempfile.TemporaryDirectory() as tmp, \
     check("the lane is on its own branch",
           git(path, "rev-parse", "--abbrev-ref", "HEAD").strip() == wt.BRANCH_PREFIX + "job1")
     lanes = wt.list_lanes(repo)
-    check("the lane is locked with a pid reason",
-          any("pid=" in lane.get("locked", "") for lane in lanes), str(lanes))
+    check("the lane is locked with a `lane pid=` reason",
+          any(lane.get("locked", "").startswith("lane pid=") for lane in lanes), str(lanes))
+    check("the lane prefix has one owner, reap", wt.PREFIX == wt.reap.WORKTREE_PREFIX, wt.PREFIX)
     _, err = attempt(lambda: wt.create(repo, "job1"))
     check("a live job name is never reused", isinstance(err, wt.WorktreeError), repr(err))
     _, err = attempt(lambda: wt.create(repo, "../escape"))
@@ -281,8 +282,15 @@ with tempfile.TemporaryDirectory() as tmp, \
     dirty = wt.create(repo, "dirtycrash", pid=999996)
     with open(os.path.join(dirty, "unsaved.txt"), "w") as fh:
         fh.write("work nobody committed\n")
+    # A lane minted under the older `cascade pid=` stamp is still this tooling's, so a crashed one
+    # is still recovered.
+    legacy = wt.create(repo, "legacystamp", pid=999992)
+    git(repo, "worktree", "unlock", legacy)
+    git(repo, "worktree", "lock", "--reason", "cascade pid=999992 job=legacystamp", legacy)
 
     report = wt.recover(repo, remove=True)
+    check("recover still removes a crashed lane carrying the older `cascade pid=` stamp",
+          not os.path.exists(legacy), str(report))
     check("recover keeps a lane whose lock reason names no pid",
           os.path.isdir(unstamped) and unstamped in report["kept_unstamped"], str(report))
     check("recover keeps a crashed lane with uncommitted changes",
