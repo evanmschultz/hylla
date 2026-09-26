@@ -133,8 +133,10 @@ import sys
 import tempfile
 import time
 
-SKILL = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.dirname(os.path.dirname(os.path.dirname(SKILL)))
+# The working tree holding this file (`<tree>/.claude/tools/reap.py`). Its parent is not a repository
+# in a checkout placed outside the bare root — the pre-push clean checkout, act, hosted CI — and a
+# git that cannot run there makes every lane undecidable.
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 SCRATCH_VAR = "CASCADE_SCRATCH_ROOT"
 SESSION_ROOT_VAR = "CASCADE_SESSION_SCRATCH_ROOT"
@@ -316,6 +318,15 @@ def init_refusal(path, repo=REPO, home=None):
     repo_real = os.path.realpath(repo)
     if _at_or_above(real, repo_real) or _at_or_above(repo_real, real):
         return f"{path!r} is the repository ({repo_real}), one of its ancestors, or inside it"
+    # A linked worktree's git dir is the bare root beside it: refs, objects, every sibling lane.
+    try:
+        common = _common_dir(repo_real)
+    except (ReapError, OSError) as e:
+        print(f"init-root: git dir of {repo_real} unresolved ({e}); refusing the checkout only",
+              file=sys.stderr)
+    else:
+        if _at_or_above(real, common) or _at_or_above(common, real):
+            return f"{path!r} is the git dir ({common}), one of its ancestors, or inside it"
     if not os.path.isdir(real) or os.path.islink(path.rstrip(os.sep) or os.sep):
         return f"{path!r} is not an existing directory (or is a symlink)"
     if os.path.lexists(os.path.join(real, ".git")):

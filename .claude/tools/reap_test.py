@@ -113,6 +113,18 @@ def fresh_repo(tmp):
     return repo
 
 
+# reap_lane asks a repository which lanes are live. The cases hand it this throwaway one: the
+# repository the suite runs in is not the test's to own, and git cannot run in every checkout (act).
+_LANE_REPO_TMP = tempfile.mkdtemp(dir="/private/tmp", prefix="reap-test-repo-")
+atexit.register(shutil.rmtree, _LANE_REPO_TMP, True)
+LANE_REPO = fresh_repo(_LANE_REPO_TMP)
+
+check("REPO is the working tree holding reap.py, which holds the workspace manifest",
+      os.path.isfile(os.path.join(reap.REPO, "Cargo.toml"))
+      and os.path.samefile(os.path.join(reap.REPO, ".claude", "tools", "reap.py"), reap.__file__),
+      reap.REPO)
+
+
 def unit_world(root):
     """Scratch for U1 plus look-alikes that must survive a reap of U1."""
     c = root
@@ -150,7 +162,7 @@ def run_cases(label):
         own, keep = unit_world(root)
         rep = reap.reap_unit("u1", root=root)
         mk(os.path.join(root, "hylla-gate-lane-AB"))
-        rep_l = reap.reap_lane("ab", root=root)
+        rep_l = reap.reap_lane("ab", root=root, repo=LANE_REPO)
         res["case-variant ids never reach each other's dirs"] = (
             not rep["deleted"] and not rep_l["deleted"]
             and all(os.path.exists(p) for p in own + keep)
@@ -161,7 +173,7 @@ def run_cases(label):
         other = [os.path.join(root, n) for n in ("hylla-gate-lane-abc", "hylla-gate-lane-a",
                                                  "hylla-gate-lane", "hylla-gate-mut-ab")]
         mk(*lane, *other)
-        rep = reap.reap_lane("ab", root=root)
+        rep = reap.reap_lane("ab", root=root, repo=LANE_REPO)
         res["reap_lane deletes the lane and its tauri twin"] = (
             all(not os.path.exists(p) for p in lane) and sorted(rep["deleted"]) == sorted(lane))
         res["reap_lane leaves look-alike lanes"] = all(os.path.isdir(p) for p in other)
@@ -179,7 +191,7 @@ def run_cases(label):
             mk(lane, twin)
             held_snap = (f"p1\nn{os.path.realpath(lane)}/deps/libsql.rlib\n"
                          if snap is None else snap)
-            rep = reap.reap_lane("ab", root=root, lsof=lambda s=held_snap: s)
+            rep = reap.reap_lane("ab", root=root, repo=LANE_REPO, lsof=lambda s=held_snap: s)
             gone = not os.path.exists(lane)
             res[f"reap_lane: {label} -> {'deletes' if want_deleted else 'refuses'}"] = (
                 gone == want_deleted
@@ -189,7 +201,7 @@ def run_cases(label):
         lane = os.path.join(root, "hylla-gate-lane-ab")
         twin = lane + "-tauri"
         mk(lane, twin)
-        rep = reap.reap_lane("ab", root=root,
+        rep = reap.reap_lane("ab", root=root, repo=LANE_REPO,
                              lsof=lambda: f"p1\nn{os.path.realpath(twin)}/app/Hylla\n")
         # THE REFUSING FUNCTION MAY NOT DEFAULT TO NOT REFUSING. A caller that supplies no in-use
         # evidence has proved nothing about the dir, so the deleter must fail to run at all rather
@@ -329,7 +341,7 @@ with tempfile.TemporaryDirectory() as tmp, \
           ("lane", "u7-live") not in orphans and ("unit", "U7") not in orphans, str(orphans))
     ok = True
     for kind, ident in orphans:
-        rep = (reap.reap_lane(ident, root=root) if kind == "lane"
+        rep = (reap.reap_lane(ident, root=root, repo=repo) if kind == "lane"
                else reap.reap_unit(ident, root=root))
         ok = ok and rep["deleted"] and not rep["refused"]
     check("every reported orphan reaps cleanly", ok, str(orphans))
@@ -1109,7 +1121,52 @@ with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root:
         check(f"init-root refuses {label}, for that reason, writing no marker",
               isinstance(err, reap.ReapError) and why in str(err)
               and not os.path.lexists(os.path.join(path, reap.MARKER)), repr(err))
-    scratchy = os.path.join(root, "scratchy")
+    # The real layout: a bare root holding refs/ and objects/, with the checkout as a linked worktree
+    # inside it. The checkout alone does not cover the bare root's own dirs.
+    bare = os.path.join(root, "anc", "bare")
+    subprocess.run(["git", "clone", "-q", "--bare", fresh_repo(os.path.join(root, "seed")), bare],
+                   check=True, capture_output=True)
+    wt = os.path.join(bare, "main")
+    git(bare, "worktree", "add", "-q", wt, "main")
+    sibling = os.path.join(bare, "lanes")
+    os.makedirs(os.path.join(bare, "refs", "tags"), exist_ok=True)
+    os.makedirs(sibling)
+
+    def bare_cases():
+        out = {}
+        # The bare root and its ancestors are also the checkout's ancestors, so either reason serves.
+        for label, path, reason in (
+                ("refs/tags in the bare git dir", os.path.join(bare, "refs", "tags"), "git dir"),
+                ("the bare git dir", bare, ""),
+                ("an ancestor of the bare git dir", os.path.dirname(bare), ""),
+                ("an empty sibling of the worktree inside the bare root", sibling, "git dir")):
+            why = reap.init_refusal(path, repo=wt, home=home)
+            out[label] = why is not None and reason in why and not os.path.lexists(
+                os.path.join(path, reap.MARKER))
+        return out
+
+    for label, ok in bare_cases().items():
+        check(f"init-root refuses {label} from a linked worktree", ok)
+    nogit = os.path.join(root, "nogit")
+    os.makedirs(nogit)
+    target = os.path.join(root, "free")
+    os.makedirs(target)
+    check("init-root with an unresolvable git dir still refuses the checkout and accepts elsewhere",
+          reap.init_refusal(target, repo=nogit, home=home) is None
+          and "repository" in (reap.init_refusal(nogit, repo=nogit, home=home) or ""))
+    saved_common = reap._common_dir
+
+    def _unresolved(_repo):
+        raise reap.ReapError("knocked out")
+
+    reap._common_dir = _unresolved
+    try:
+        knocked = bare_cases()
+    finally:
+        reap._common_dir = saved_common
+    check("FALSIFIER git-dir check removed turns the refs/tags case RED",
+          not knocked["refs/tags in the bare git dir"], str(knocked))
+    scratchy =os.path.join(root, "scratchy")
     mk(*(os.path.join(scratchy, n) for n in ("hylla-gate", "hylla-gate-lane-x", "hylla-gate-mut-U1-tauri",
                                               "mut3-U1")))
     with open(os.path.join(scratchy, ".DS_Store"), "w") as fh:
