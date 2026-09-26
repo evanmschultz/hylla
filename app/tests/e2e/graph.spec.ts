@@ -1,11 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { collectBrowserErrors } from "./console-collectors";
-import {
-  grantSweepBudget,
-  pickCandidateNode,
-  sweepForNode,
-} from "./hover-sweep";
+import { pickCandidateNode } from "./hover-sweep";
 import { CODE_DECLARATION, makeStandaloneRepo } from "./standalone-repo";
 
 /**
@@ -175,7 +171,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     if (!rootBox) return;
     // A container node (hasChildren) guarantees `contains` outgoing edges → the
     // edge-row nav sub-assertion has rows to click.
-    const pick = await sweepForNode(page, rootBox, grantSweepBudget(), true);
+    const pick = await pickCandidateNode(page, "foldable");
     expect(
       pick,
       "corpus must expose a hoverable container node",
