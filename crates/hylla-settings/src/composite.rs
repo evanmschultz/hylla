@@ -28,6 +28,7 @@ use time::OffsetDateTime;
 
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::execute_with_lock_retry;
+use crate::seed::{Conffile, canonical_hash, conffile_verdict};
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
 
@@ -115,10 +116,19 @@ impl SettingsDb {
         for (name, body) in composites {
             let shipped_text = serde_json::to_string(body)?;
             let shipped_hash = canonical_hash(body)?;
-            let record = seed_record(&tx, name).await?;
             let current = current_body_hash(&tx, name).await?;
-            match (record, current) {
-                (None, None) => {
+            let verdict = conffile_verdict(
+                &tx,
+                SEED_SET,
+                name,
+                &shipped_hash,
+                &[],
+                current.as_deref(),
+                &now,
+            )
+            .await?;
+            match verdict {
+                Conffile::Insert => {
                     tx.execute(
                         "INSERT INTO workflow_composites (name, body, created_at, updated_at)
                          VALUES (?1, ?2, ?3, ?3)",
@@ -130,41 +140,24 @@ impl SettingsDb {
                     )
                     .await
                     .seal()?;
-                    insert_record(&tx, name, Some(&shipped_hash), &now).await?;
                     report.inserted += 1;
                 }
-                (None, Some(current)) => {
-                    let matches = current == shipped_hash;
-                    let hash = matches.then_some(shipped_hash.as_str());
-                    insert_record(&tx, name, hash, &now).await?;
-                    if !matches {
-                        report.edited_kept.push(name.clone());
-                    }
+                Conffile::Replace => {
+                    tx.execute(
+                        "UPDATE workflow_composites SET body = ?2, updated_at = ?3
+                         WHERE name = ?1",
+                        [
+                            Value::Text(name.clone()),
+                            Value::Text(shipped_text),
+                            Value::Text(now.clone()),
+                        ],
+                    )
+                    .await
+                    .seal()?;
+                    report.updated.push(name.clone());
                 }
-                (Some(_), None) => {}
-                (Some(recorded), Some(current)) => {
-                    if current == shipped_hash {
-                        if recorded.as_deref() != Some(shipped_hash.as_str()) {
-                            update_record(&tx, name, &shipped_hash, &now).await?;
-                        }
-                    } else if recorded.as_deref() == Some(current.as_str()) {
-                        tx.execute(
-                            "UPDATE workflow_composites SET body = ?2, updated_at = ?3
-                             WHERE name = ?1",
-                            [
-                                Value::Text(name.clone()),
-                                Value::Text(shipped_text),
-                                Value::Text(now.clone()),
-                            ],
-                        )
-                        .await
-                        .seal()?;
-                        update_record(&tx, name, &shipped_hash, &now).await?;
-                        report.updated.push(name.clone());
-                    } else {
-                        report.edited_kept.push(name.clone());
-                    }
-                }
+                Conffile::EditedKept => report.edited_kept.push(name.clone()),
+                Conffile::Current | Conffile::Deleted => {}
             }
         }
         commit_migration_tx(tx).await?;
@@ -263,63 +256,6 @@ pub struct CompositeSeedReport {
 
 const SEED_SET: &str = "workflow_composites";
 
-/// FNV-1a 64 over a JSON text. Change detection against the user's
-/// own edits, not an adversary, so a non-cryptographic hash is enough; the
-/// prefix names the algorithm so a later change of it reads as "unknown",
-/// never as an edit.
-fn body_hash(text: &str) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in text.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("fnv1a64:{h:016x}")
-}
-
-/// `None` = never seeded; `Some(None)` = seeded with no recorded hash.
-async fn seed_record(
-    tx: &libsql::Transaction,
-    name: &str,
-) -> Result<Option<Option<String>>, SettingsError> {
-    let mut rows = tx
-        .query(
-            "SELECT seeded_hash FROM shipped_seed_rows WHERE seed_set = ?1 AND seed_key = ?2",
-            [Value::Text(SEED_SET.into()), Value::Text(name.to_string())],
-        )
-        .await
-        .seal()?;
-    match rows.next().await.seal()? {
-        Some(row) => Ok(Some(row.get::<Option<String>>(0).seal()?)),
-        None => Ok(None),
-    }
-}
-
-/// `v` with every object's keys in sorted order, at every depth. `serde_json`
-/// keeps insertion order here, so without this a row re-saved with the same
-/// content in another key order would hash as an edit.
-fn canonical(v: &Json) -> Json {
-    match v {
-        Json::Object(map) => {
-            let mut entries: Vec<(&String, &Json)> = map.iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(b.0));
-            Json::Object(
-                entries
-                    .into_iter()
-                    .map(|(k, v)| (k.clone(), canonical(v)))
-                    .collect(),
-            )
-        }
-        Json::Array(items) => Json::Array(items.iter().map(canonical).collect()),
-        other => other.clone(),
-    }
-}
-
-/// The hash of `body`'s canonical form: key order and whitespace do not
-/// change it; any change to a key or value does, `1` vs `1.0` included.
-fn canonical_hash(body: &Json) -> Result<String, SettingsError> {
-    Ok(body_hash(&serde_json::to_string(&canonical(body))?))
-}
-
 /// The [`canonical_hash`] of the row's current body.
 async fn current_body_hash(
     tx: &libsql::Transaction,
@@ -340,49 +276,6 @@ async fn current_body_hash(
         }
         None => Ok(None),
     }
-}
-
-async fn insert_record(
-    tx: &libsql::Transaction,
-    name: &str,
-    hash: Option<&str>,
-    now: &str,
-) -> Result<(), SettingsError> {
-    let hash = hash.map_or(Value::Null, |h| Value::Text(h.to_string()));
-    tx.execute(
-        "INSERT INTO shipped_seed_rows (seed_set, seed_key, seeded_at, seeded_hash)
-         VALUES (?1, ?2, ?3, ?4)",
-        [
-            Value::Text(SEED_SET.into()),
-            Value::Text(name.to_string()),
-            Value::Text(now.to_string()),
-            hash,
-        ],
-    )
-    .await
-    .seal()?;
-    Ok(())
-}
-
-async fn update_record(
-    tx: &libsql::Transaction,
-    name: &str,
-    hash: &str,
-    now: &str,
-) -> Result<(), SettingsError> {
-    tx.execute(
-        "UPDATE shipped_seed_rows SET seeded_hash = ?3, seeded_at = ?4
-         WHERE seed_set = ?1 AND seed_key = ?2",
-        [
-            Value::Text(SEED_SET.into()),
-            Value::Text(name.to_string()),
-            Value::Text(hash.to_string()),
-            Value::Text(now.to_string()),
-        ],
-    )
-    .await
-    .seal()?;
-    Ok(())
 }
 
 /// Reconstructs a [`CompositeRow`] from a full-column row.
@@ -660,14 +553,6 @@ mod tests {
             db.composite_get("judge").await.expect("g").expect("s").body,
             json!({ "v": 1 })
         );
-    }
-
-    /// Published FNV-1a 64 vectors: a stored hash must mean the same thing on
-    /// every build that reads it.
-    #[test]
-    fn body_hash_is_fnv1a_64() {
-        assert_eq!(body_hash(""), "fnv1a64:cbf29ce484222325");
-        assert_eq!(body_hash("a"), "fnv1a64:af63dc4c8601ec8c");
     }
 
     async fn recorded_hash(db: &SettingsDb, name: &str) -> Option<Option<String>> {

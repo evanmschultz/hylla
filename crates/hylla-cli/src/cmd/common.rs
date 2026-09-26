@@ -83,7 +83,7 @@ pub fn build_cascade(config_path: Option<&Utf8Path>) -> anyhow::Result<Cascade> 
 
 /// The folded shipped-definitions layer group, least specific in every cascade
 /// this crate builds.
-fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()> {
+pub(crate) fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()> {
     cascade
         .push(Layer::defaults(DEFAULT_CONFIG_TOML).context("build the built-in defaults layer")?);
     cascade
@@ -299,22 +299,36 @@ async fn compose_with_settings(
     let dirs = resolve_data_dirs(&bootstrap, None).context("resolve hylla data directories")?;
     let path = &dirs.settings_db.path;
 
-    let (settings_layer, provider_layer) = if path.is_file() {
+    let (settings_layer, provider_layer, component_layer) = if path.is_file() {
         let db = open_settings_at(&bootstrap, path).await?;
         (
             settings_model_layer(&db).await?,
             settings_provider_layer(&db).await?,
+            settings_component_layer(&db).await?,
         )
     } else {
-        (Layer::default(), Layer::default())
+        (Layer::default(), Layer::default(), Layer::default())
     };
 
     let mut cascade = Cascade::new();
     push_shipped_defaults(&mut cascade)?;
     cascade.push(settings_layer);
     cascade.push(provider_layer);
+    cascade.push(component_layer);
     push_operator_overrides(&mut cascade, config_path, env)?;
     Ok(cascade)
+}
+
+/// Projects every registered component row (`notify`, `board.channel`) of an
+/// open `settings.db`. Fails LOUD naming the row, for the reason the model
+/// layer does.
+async fn settings_component_layer(db: &SettingsDb) -> anyhow::Result<Layer> {
+    let rows = db
+        .setting_list(None)
+        .await
+        .context("list settings.db rows for the component config layer")?;
+    hylla_config::component_layer(rows.items.into_iter().map(|e| (e.key, e.value)))
+        .context("project settings.db component rows onto their config keypaths")
 }
 
 /// Resolves the five weighted-graph rerank tuning parameters (INV-117) from
@@ -1157,6 +1171,72 @@ mod tests {
         );
         assert_eq!(provider.timeout_ms.value.get(), 30_000);
         assert_eq!(provider.connect_timeout_ms.value.get(), 5_000);
+    }
+
+    /// A component row sits above the shipped definition and below env: the row
+    /// turns notify on, and an env declaration of one field still wins it.
+    #[tokio::test]
+    async fn a_component_row_beats_shipped_and_loses_to_env() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let db_path = dir.path().join("nested").join("db.sqlite3");
+        let config = write_pinned_config(dir.path(), &db_path, "");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(root.join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open(&path).await.expect("open settings.db");
+        db.setting_set(
+            hylla_config::NOTIFY_ROW,
+            &serde_json::json!({"enabled": true, "kind": "ntfy",
+                "url": "https://ntfy.example/t", "timeout_ms": 5000, "connect_timeout_ms": 3000}),
+        )
+        .await
+        .expect("write the notify row");
+
+        let env_var = "HYLLA_NOTIFY__TIMEOUT_MS";
+        let cascade = compose_with_settings(
+            Some(&config),
+            Layer::from_pairs(std::iter::once((env_var.to_owned(), "7".to_owned()))),
+        )
+        .await
+        .expect("composes");
+        let hylla_config::NotifyConfig::Enabled(sink) =
+            hylla_config::resolve_notify_config(&cascade).expect("resolves")
+        else {
+            panic!("the row turned notify on");
+        };
+        assert_eq!(
+            sink.url.provenance,
+            Provenance::Settings("notify".to_owned())
+        );
+        assert_eq!(sink.timeout_ms.value.get(), 7, "env must outrank the row");
+        assert_eq!(
+            sink.timeout_ms.provenance,
+            Provenance::Env(env_var.to_owned())
+        );
+    }
+
+    /// A component row that cannot be read back fails startup naming the row.
+    #[tokio::test]
+    async fn a_malformed_component_row_fails_loud_naming_the_row() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let db_path = dir.path().join("nested").join("db.sqlite3");
+        let config = write_pinned_config(dir.path(), &db_path, "");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(root.join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open(&path).await.expect("open settings.db");
+        db.setting_set(
+            hylla_config::BOARD_CHANNEL_ROW,
+            &serde_json::json!({"enabled": true}),
+        )
+        .await
+        .expect("write a stale row");
+        let err = compose_with_settings(Some(&config), Layer::default())
+            .await
+            .expect_err("a malformed row must refuse");
+        assert!(format!("{err:#}").contains("board.channel"), "{err:#}");
     }
 
     /// A stored row that cannot be read back FAILS LOUD naming the row —

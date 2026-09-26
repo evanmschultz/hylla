@@ -204,6 +204,8 @@ mod tests {
             .seed_default_harness_profiles()
             .await
             .expect("seed the default profiles")
+            .inserted
+            .len()
     }
 
     /// A rival's EXCLUSIVE lock outlasting the budget must reach a list caller

@@ -160,7 +160,10 @@ async fn declare(dir: &Path, dirs: &DataDirs) {
         .expect("read shipped profile")
         .expect("the claude default ships");
     profile.name = "run-projects-stub".to_owned();
-    profile.argv = vec![harness.to_str().expect("utf8").to_owned()];
+    profile.argv = vec![
+        harness.to_str().expect("utf8").to_owned(),
+        format!("--model={}", hylla_settings::MODEL_PLACEHOLDER),
+    ];
     profile.output_mode = OutputMode::Text;
     profile.mcp_seed = Some(serde_json::json!({"mcpServers": {}}));
     profile.api_auth_mode = ApiAuthMode::Subscription;

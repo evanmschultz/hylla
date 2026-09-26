@@ -702,7 +702,7 @@ mod tests {
         let silent = hylla_test_support::fixture_server::spawn_silent_server();
         let chat = OpenAiCompat::new(
             silent,
-            "qwen3:30b",
+            "z-ai/glm-5.3-flash",
             None,
             Duration::from_millis(150),
             Duration::from_millis(150),
@@ -750,7 +750,7 @@ mod tests {
         let fixture = include_str!("../tests/fixtures/chat_completions_response.json");
         let base_url = spawn_fixture_server(200, fixture.as_bytes().to_vec());
 
-        let adapter = timed(base_url, "qwen3:30b");
+        let adapter = timed(base_url, "z-ai/glm-5.3-flash");
         let reply = adapter
             .generate("Say OK")
             .await
@@ -764,7 +764,7 @@ mod tests {
     #[tokio::test]
     async fn generate_maps_non_success_status_to_status_error() {
         let base_url = spawn_fixture_server(503, b"unavailable".to_vec());
-        let adapter = timed(base_url, "qwen3:30b");
+        let adapter = timed(base_url, "z-ai/glm-5.3-flash");
 
         let err = adapter
             .generate("Say OK")
@@ -786,7 +786,7 @@ mod tests {
     #[tokio::test]
     async fn generate_maps_zero_choices_to_empty_result_error() {
         let base_url = spawn_fixture_server(200, br#"{"choices":[]}"#.to_vec());
-        let adapter = timed(base_url, "qwen3:30b");
+        let adapter = timed(base_url, "z-ai/glm-5.3-flash");
 
         let err = adapter
             .generate("Say OK")
@@ -952,7 +952,7 @@ mod tests {
             content: "Say OK",
         }];
         let req = ChatCompletionsRequest {
-            model: "qwen3:30b",
+            model: "z-ai/glm-5.3-flash",
             messages: &messages,
             stream: false,
             response_format: None,
@@ -960,7 +960,7 @@ mod tests {
             extra: &serde_json::Map::new(),
         };
         let json = serde_json::to_value(&req).expect("serialize");
-        assert_eq!(json["model"], "qwen3:30b");
+        assert_eq!(json["model"], "z-ai/glm-5.3-flash");
         assert_eq!(json["stream"], false);
         assert_eq!(json["messages"][0]["role"], "user");
         assert_eq!(json["messages"][0]["content"], "Say OK");

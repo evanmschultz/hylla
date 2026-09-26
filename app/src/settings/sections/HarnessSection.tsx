@@ -51,6 +51,7 @@ export const BLANK: HarnessDraft = {
   name: "",
   argv: [],
   env: {},
+  env_names: [],
   cwd: null,
   config_dir: "",
   mcp_seed: "",
@@ -144,6 +145,10 @@ export function validateHarnessDraft(d: HarnessDraft): string | null {
     return "argv is required — one argument per line, argv[0] = program.";
   if (d.argv.some((a) => a.trim().length === 0))
     return "argv has a blank line — one argument per line, no empties.";
+  if (d.env_names.some((n) => n.trim().length === 0))
+    return "Env vars to pass: remove the blank line.";
+  const twice = d.env_names.find((n, i) => d.env_names.indexOf(n) !== i);
+  if (twice !== undefined) return `Env vars to pass: ${twice} is listed twice.`;
   if (!d.config_dir.trim()) return "Config dir is required.";
   if (!d.mcp_seed.trim()) return SEED_REQUIRED;
   const seed = parseMcpSeed(d.mcp_seed);
@@ -170,6 +175,15 @@ export function validateHarnessDraft(d: HarnessDraft): string | null {
  */
 function parseArgv(text: string): string[] {
   return text.split(/\r?\n/);
+}
+
+/**
+ * Textarea text → `env_names`, one name per line. An empty box is no names, so
+ * it cannot become `[""]`; a blank line inside is kept for the validator to
+ * refuse, as with argv.
+ */
+function parseEnvNames(text: string): string[] {
+  return text.length === 0 ? [] : text.split(/\r?\n/);
 }
 
 /** Normalizes an optional text field: trimmed-empty → `null` (never sends `""`). */
@@ -393,6 +407,40 @@ export function HarnessSection() {
                 value={draft.argv.join("\n")}
                 onChange={(e) => set("argv", parseArgv(e.target.value))}
               />
+            </Field>
+            <Field
+              label="Env vars to pass (one name per line)"
+              htmlFor="harness-env-names"
+            >
+              <Textarea
+                id="harness-env-names"
+                rows={4}
+                spellCheck={false}
+                data-testid="harness-field-env_names"
+                aria-describedby="harness-env-names-hint"
+                placeholder={"PATH\nHOME"}
+                value={draft.env_names.join("\n")}
+                onChange={(e) =>
+                  set("env_names", parseEnvNames(e.target.value))
+                }
+              />
+              <p
+                id="harness-env-names-hint"
+                className="text-xs text-muted-foreground"
+                data-testid="harness-env-names-hint"
+              >
+                <span className="block">
+                  Names only. Values come from your environment.
+                </span>
+                <span className="block">
+                  Most harnesses need PATH and HOME.
+                </span>
+                {draft.api_auth_mode === "api_key" ? (
+                  <span className="block">
+                    The API key variable is added for you.
+                  </span>
+                ) : null}
+              </p>
             </Field>
             <Field label="MCP seed (JSON)" htmlFor="harness-mcp-seed">
               <Textarea

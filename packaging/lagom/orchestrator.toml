@@ -1,5 +1,6 @@
 # lagom projection: "orchestrator" — a hand-launched session that reads the kanban
-# board and the corpus on ONE artifact+branch, and writes nothing.
+# board and the corpus on ONE artifact+branch, and moves, archives and unarchives board
+# cards. It writes nothing to the corpus.
 #
 # Never wire this file directly: mint it with `hylla policy mint --serve unbound`, which
 # pins artifact_id + branch + version_pin on every kept read below. A kept tool that takes
@@ -10,10 +11,15 @@
 # boundary is lagom's pin alone — the pinned args are removed from the advertised schema
 # and overwritten on every call.
 #
-# Every tool kept here either carries the full authority triple or reads no corpus.
+# Every tool kept here either carries the full authority triple or touches no corpus.
 # Anything else is dropped: GDD edits, shadows, ingest, summary/concept writes, admin,
-# settings, workflow run/resume, and the card tools (they need a card pin; the board
-# already returns every card).
+# settings, workflow run/resume, and the pinned card tools (they need a card pin; the
+# board already returns every card). The board writes name their card `card_key`, not
+# `card_id`, so they need no card pin.
+#
+# Agents never reach the board writes: they are orchestrator-only, so a card-pinned
+# serve refuses them for every card, its own included, and `workflow-step.toml` drops
+# them.
 #
 # Narrow-only: an overlay may drop more or tighten, never re-add (packaging/lagom/README.md).
 default-presence = "drop"
@@ -22,7 +28,19 @@ default-presence = "drop"
 
 [tools.hylla_board_get]
 presence = "keep"
-description = "Every kanban card with its comments, questions (and answers) and outcomes."
+description = "Every kanban card with its comments, questions (and answers) and outcomes. Archived cards only with include_archived."
+
+[tools.hylla_card_move]
+presence = "keep"
+description = "Moves a board card to a declared column."
+
+[tools.hylla_card_archive]
+presence = "keep"
+description = "Archives a board card: hidden from the board, never deleted."
+
+[tools.hylla_card_unarchive]
+presence = "keep"
+description = "Returns an archived board card to the board."
 
 # --- search / navigation ----------------------------------------------------
 

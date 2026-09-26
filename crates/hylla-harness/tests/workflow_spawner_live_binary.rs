@@ -69,6 +69,10 @@ use hylla_workflow::{
     AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, SpawnAuthority,
 };
 
+mod support {
+    pub mod shipped;
+}
+
 /// Parent-config leak sentinel — must never surface in the child's audited action
 /// stream (shares the value with `isolation_live.rs` for grep-parity across the
 /// live tier).
@@ -157,7 +161,7 @@ fn claude_route(home: &Utf8PathBuf, api_key: String) -> AgentRoute {
             config_dir: Utf8PathBuf::from("/placeholder"),
             mcp_seed: json!({ "mcpServers": {} }),
         },
-        ..hylla_harness::default_claude()
+        ..support::shipped::shipped("claude", &support::shipped::seeded_model("enrichment"))
     };
 
     AgentRoute {
