@@ -135,6 +135,9 @@ pub enum Decided {
     Denied,
     /// Denied, but the new code could not be written, so the old one still pairs.
     DeniedCodeStillWorks,
+    /// Allowed, but the phone hung up first: nothing enrolled and the code is
+    /// unspent, so the same code still works.
+    PhoneLeft,
 }
 
 /// Allow or Deny. Either one ends EVERY waiting request: one code pairs one
@@ -162,13 +165,18 @@ pub async fn decide(id: &str, allow: bool) -> Result<Decided, NotWaiting> {
     } else {
         Answer::Deny(landed)
     });
-    // A phone that hung up has no connection left to retire its code on.
-    let done = sent.is_ok() && outcome.await.unwrap_or(false);
+    // A phone that hung up drops its end unanswered: no connection is left to
+    // enroll on or to retire its code on.
+    let done = match sent {
+        Ok(()) => outcome.await.ok(),
+        Err(_) => None,
+    };
     Ok(match (allow, done) {
-        (true, true) => Decided::Paired,
-        (true, false) => Decided::NotPaired,
-        (false, true) => Decided::Denied,
-        (false, false) => Decided::DeniedCodeStillWorks,
+        (true, Some(true)) => Decided::Paired,
+        (true, Some(false)) => Decided::NotPaired,
+        (true, None) => Decided::PhoneLeft,
+        (false, Some(true)) => Decided::Denied,
+        (false, _) => Decided::DeniedCodeStillWorks,
     })
 }
 
@@ -269,6 +277,38 @@ mod tests {
         assert_eq!(
             (denied, owner_told, decided.await.expect("decide ran"),),
             (Ok(Decided::Denied), true, Ok(Decided::NotPaired)),
+        );
+    }
+
+    /// A phone that hangs up as Allow lands was never told its code is spent,
+    /// because it is not: the answer says the phone left, not that the code died.
+    #[tokio::test]
+    async fn an_allow_for_a_phone_that_hung_up_says_the_phone_left() {
+        let gone = ask_for("iphone");
+        let id = gone.id.clone();
+        // Listed, then its connection drops before the answer reaches it.
+        let chosen = waiting_now()
+            .iter()
+            .position(|w| w.request.id == id)
+            .expect("listed");
+        let hung_up = std::mem::replace(&mut waiting_now()[chosen].decide, oneshot::channel().0);
+        drop(hung_up);
+        let allowed = decide(&id, true).await;
+
+        let mut left = ask_for("iphone");
+        let taken = tokio::spawn({
+            let id = left.id.clone();
+            async move { decide(&id, true).await }
+        });
+        let Answer::Allow(landed) = left.answer().await else {
+            panic!("the phone was not allowed");
+        };
+        drop(landed);
+        drop(gone);
+
+        assert_eq!(
+            (allowed, taken.await.expect("decide ran")),
+            (Ok(Decided::PhoneLeft), Ok(Decided::PhoneLeft)),
         );
     }
 }

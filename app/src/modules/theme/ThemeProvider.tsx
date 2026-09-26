@@ -430,7 +430,8 @@ export function ThemeProvider({
       {themeAuthorityError ? (
         <div
           role="alert"
-          className="fixed inset-x-3 top-3 z-[100] rounded-md border border-destructive/40 bg-background/95 px-3 py-2 text-xs text-destructive shadow-lg backdrop-blur"
+          // Below a phone's status bar, which draws over the page.
+          className="fixed inset-x-3 top-[calc(env(safe-area-inset-top)+0.75rem)] z-[100] rounded-md border border-destructive/40 bg-background/95 px-3 py-2 text-xs text-destructive shadow-lg backdrop-blur"
         >
           {themeAuthorityError}
         </div>

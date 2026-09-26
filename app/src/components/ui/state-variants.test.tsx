@@ -136,6 +136,39 @@ describe("on and off styles select what Radix renders", () => {
     ).toBeGreaterThanOrEqual(4);
   });
 
+  // On must read as on at a glance in both themes: a filled accent track and a
+  // light knob. A dark knob on the accent reads as off.
+  it("paints on as an accent track with a light knob, in light and dark", () => {
+    const painted = (wrap: string, checked: boolean) => {
+      const c = render(
+        <div className={wrap}>
+          <Switch checked={checked} onCheckedChange={() => {}} />
+        </div>,
+      ).container;
+      const lands = (el: Element) =>
+        [...el.classList].filter(
+          (t) =>
+            /^bg-(?!clip-)/.test(t.slice(t.lastIndexOf(":") + 1)) &&
+            selects(el, t),
+        );
+      return {
+        track: lands(slot(c, "switch")),
+        thumb: lands(slot(c, "switch-thumb")),
+      };
+    };
+    const on = {
+      track: ["data-checked:bg-primary"],
+      thumb: ["data-checked:bg-white"],
+    };
+
+    expect({
+      lightOn: painted("", true),
+      darkOn: painted("dark", true),
+      lightOff: painted("", false).thumb.includes("data-checked:bg-white"),
+      darkOff: painted("dark", false).thumb.includes("data-checked:bg-white"),
+    }).toEqual({ lightOn: on, darkOn: on, lightOff: false, darkOff: false });
+  });
+
   it("paints the chosen radio differently from the others", () => {
     const c = inDark(
       <RadioGroup value="a">

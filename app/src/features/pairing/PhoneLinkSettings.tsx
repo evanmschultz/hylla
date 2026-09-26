@@ -311,7 +311,7 @@ export function PhoneLinkSettingsForm({
   };
 
   /** `keep` leaves on/off as the row has it now, wherever it was last set.
-   * `picked` is an address chosen from the list, saved with no second step. */
+   * `picked` is an address chosen from the list, saved alone with no second step. */
   const save = async (
     enabled: boolean | "keep",
     via: "switch" | "save",
@@ -345,17 +345,20 @@ export function PhoneLinkSettingsForm({
           return;
         }
       }
+      // Only Save changes what the phone may start: the switch and an address
+      // pick leave an unsaved list unsaved, and still on screen.
+      const carry = via === "save" && picked === undefined;
+      const pending = commands === edited.commands ? null : commands;
       adopt(
         await client.saveSettings({
           ...row,
           enabled: enabled === "keep" ? row.enabled : enabled,
           listen: address,
           commands:
-            commands === edited.commands
-              ? row.commands
-              : parseCommands(commands),
+            carry && pending !== null ? parseCommands(pending) : row.commands,
         }),
       );
+      if (!carry && pending !== null) setCommands(pending);
       setSaved(message);
       onSaved?.();
     } catch (e) {

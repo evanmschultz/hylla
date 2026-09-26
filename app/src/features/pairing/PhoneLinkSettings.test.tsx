@@ -240,6 +240,56 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
     });
   });
 
+  // What the phone may start widens only on Save: a pick or the switch sends
+  // the stored list, and the unsaved edit stays on screen, still unsaved.
+  it("picking an address or flipping the switch never saves an unsaved list", async () => {
+    const client = accepting(
+      { ...SHIPPED, listen: "10.0.0.9:4960", commands: [] },
+      FOUND,
+    );
+    await mount(client);
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Allow the whole app" }),
+      );
+    });
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Use Home network address 192.168.1.20:4960",
+        }),
+      );
+    });
+    const afterPick = {
+      field: (
+        screen.getByLabelText("Commands, one per line") as HTMLTextAreaElement
+      ).value,
+      unsaved: screen.queryByTestId("phone-link-unsaved") !== null,
+    };
+    await flip();
+    await flip();
+    const afterSwitch = screen.queryByTestId("phone-link-unsaved") !== null;
+
+    expect({
+      sent: client.saveSettings.mock.calls.map(([s]) => [
+        s.enabled,
+        s.listen,
+        s.commands,
+      ]),
+      afterPick,
+      afterSwitch,
+    }).toEqual({
+      sent: [
+        [false, "192.168.1.20:4960", []],
+        [true, "192.168.1.20:4960", []],
+        [false, "192.168.1.20:4960", []],
+      ],
+      afterPick: { field: "pty_open\nshell_run_command", unsaved: true },
+      afterSwitch: true,
+    });
+  });
+
   it("'Saved.' goes at the next edit, and never sits beside a link that failed", async () => {
     let problem: string | null = null;
     let row: PhoneLinkSettings = {
@@ -631,7 +681,9 @@ describe("PhoneLinkSettingsForm", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Allow nothing" }));
     });
-    await flip();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
 
     expect({
       listed,

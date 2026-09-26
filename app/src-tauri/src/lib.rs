@@ -902,6 +902,9 @@ async fn remote_pairing_decide(
     {
         PairDecided::Paired | PairDecided::Denied => host.view().await,
         PairDecided::NotPaired => Err("That code no longer works. Scan the new one.".to_owned()),
+        PairDecided::PhoneLeft => {
+            Err("Your phone left before it was allowed. Scan the code again.".to_owned())
+        }
         PairDecided::DeniedCodeStillWorks => Err(
             "Denied, but the code could not be replaced and still works. Turn Pairing off and on."
                 .to_owned(),

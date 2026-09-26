@@ -328,6 +328,7 @@ export function PairingPanel({
   const [another, setAnother] = useState(false);
   /** The phone that paired while this panel was open, named until it leaves. */
   const [justPaired, setJustPaired] = useState<PairedDevice | null>(null);
+  const [denied, setDenied] = useState(false);
   const [refresh, setRefresh] = useState(0);
   /** Already shown under the switch; repeating it lower down is noise. */
   const [switchProblem, setSwitchProblem] = useState<string | null>(null);
@@ -353,6 +354,8 @@ export function PairingPanel({
       const ids = new Set(view.devices.map((d) => d.id));
       setJustPaired((was) => (was !== null && !ids.has(was.id) ? null : was));
       known.current = ids;
+      // The next scan is a new question; the last Deny is not news any more.
+      if (view.requests.length > 0) setDenied(false);
     } else {
       setJustPaired(null);
     }
@@ -413,15 +416,30 @@ export function PairingPanel({
     };
   }, [client, onLink]);
 
+  /** `true` once the action landed. */
   const perform = async (run: () => Promise<PairingView>) => {
     setBusy(true);
     setActionError(null);
+    setDenied(false);
     try {
       adopt(await run());
+      return true;
     } catch (e) {
       setActionError(message(e));
+      return false;
     } finally {
       setBusy(false);
+    }
+  };
+
+  /** A Deny leaves nothing behind to show it worked, so it says so, and the
+   * new code it minted is put in front even with a phone paired. */
+  const answer = async (id: string, allow: boolean) => {
+    const landed = await perform(() => client.decide(id, allow));
+    if (landed && !allow) {
+      setAnother(true);
+      setJustPaired(null);
+      setDenied(true);
     }
   };
 
@@ -586,18 +604,27 @@ export function PairingPanel({
                     key={request.id}
                     request={request}
                     busy={busy}
-                    onAnswer={(allow) =>
-                      void perform(() => client.decide(request.id, allow))
-                    }
+                    onAnswer={(allow) => void answer(request.id, allow)}
                   />
                 ))}
               </>
             ) : showCode ? (
-              <ScanCode
-                qrSvg={on.qrSvg}
-                copied={copiedLink === on.link}
-                onCopy={() => void onCopy()}
-              />
+              <>
+                {denied && (
+                  <p
+                    role="status"
+                    data-testid="pairing-denied"
+                    className="text-[13px] font-medium"
+                  >
+                    Denied. New code shown.
+                  </p>
+                )}
+                <ScanCode
+                  qrSvg={on.qrSvg}
+                  copied={copiedLink === on.link}
+                  onCopy={() => void onCopy()}
+                />
+              </>
             ) : (
               <div>
                 <Button

@@ -12,13 +12,23 @@ export interface PhoneWaitingClient {
   onChange(listener: (count: number) => void): Promise<() => void>;
 }
 
+/** A host with no runtime behind the command answers nothing: none waiting.
+ * A refusal is not nothing, and is shown. */
+function count(answer: unknown): number {
+  return Array.isArray(answer) ? answer.length : 0;
+}
+
 export const tauriPhoneWaitingClient: PhoneWaitingClient = {
-  waiting: async () => (await invoke<unknown[]>("remote_pair_requests")).length,
+  waiting: async () => count(await invoke<unknown>("remote_pair_requests")),
   onChange: (listener) =>
-    listen<unknown[]>(REMOTE_PAIR_REQUESTS_EVENT, (event) =>
-      listener(event.payload.length),
+    listen<unknown>(REMOTE_PAIR_REQUESTS_EVENT, (event) =>
+      listener(count(event.payload)),
     ),
 };
+
+function message(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
 
 /**
  * A phone that scanned the code waits on an answer only the Pairing page can
@@ -33,16 +43,28 @@ export function PhoneWaiting({
   onOpen: () => void;
 }): JSX.Element | null {
   const [count, setCount] = useState(0);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
-    // A host with no runtime behind the command answers nothing: none waiting.
+    /** An event is newer than the first read, whichever lands last. */
+    let heard = false;
     client.waiting().then(
-      (now) => live && setCount(now),
-      () => {},
+      (now) => {
+        if (live && !heard) setCount(now);
+      },
+      (e: unknown) => {
+        if (live && !heard) setError(message(e));
+      },
     );
     const stop = client.onChange((next) => {
-      if (live) setCount(next);
+      if (!live) return;
+      heard = true;
+      setError(null);
+      setCount(next);
+    });
+    stop.catch((e: unknown) => {
+      if (live) setError(message(e));
     });
     return () => {
       live = false;
@@ -53,6 +75,24 @@ export function PhoneWaiting({
     };
   }, [client]);
 
+  if (error !== null) {
+    return (
+      <button
+        type="button"
+        data-testid="phone-waiting-error"
+        data-tone="error"
+        title={error}
+        onClick={onOpen}
+        className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium text-destructive hover:bg-muted/60"
+      >
+        <span
+          aria-hidden="true"
+          className="size-1.5 shrink-0 rounded-full bg-destructive"
+        />
+        <span role="alert">Can't check for waiting phones</span>
+      </button>
+    );
+  }
   if (count === 0) return null;
   return (
     <button

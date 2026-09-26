@@ -415,6 +415,46 @@ describe("PairingPanel: a phone that scanned", () => {
     }).toEqual({ sent: [[ASKING.id, false]], qr: true, paired: [] });
   });
 
+  // With a phone paired the code sits behind "Pair another phone", so a Deny
+  // would leave nothing on screen to show it worked.
+  it("Deny says it worked and shows the new code, even with a phone paired", async () => {
+    const onLink = [{ connection: 1, deviceId: IPHONE.id, label: "iphone" }];
+    const fake = client(on([IPHONE], [], [ASKING]), onLink);
+    vi.mocked(fake.decide).mockResolvedValue(on([IPHONE]));
+    await mount(fake);
+
+    await click("Deny");
+    const after = {
+      said: screen.queryByTestId("pairing-denied")?.textContent ?? null,
+      role: screen.queryByTestId("pairing-denied")?.getAttribute("role"),
+      qr: screen.queryByTestId("pairing-qr") !== null,
+    };
+    vi.mocked(fake.show).mockResolvedValue(on([IPHONE], [], [ASKING]));
+    await act(async () => {
+      fake.pushRequests();
+    });
+
+    expect({
+      after,
+      nextScan: screen.queryByTestId("pairing-denied"),
+    }).toEqual({
+      after: { said: "Denied. New code shown.", role: "status", qr: true },
+      nextScan: null,
+    });
+  });
+
+  it("a Deny that did not land claims nothing", async () => {
+    const fake = client(on([], [], [ASKING]));
+    vi.mocked(fake.decide).mockRejectedValue(
+      "Denied, but the code could not be replaced and still works. Turn Pairing off and on.",
+    );
+    await mount(fake);
+
+    await click("Deny");
+
+    expect(screen.queryByTestId("pairing-denied")).toBe(null);
+  });
+
   it("Pair another phone shows a fresh code", async () => {
     const fake = client(on([IPHONE]), [
       { connection: 1, deviceId: IPHONE.id, label: "iphone" },
@@ -572,7 +612,7 @@ describe("PairingPanel: paired phones", () => {
     const fake = client(on([held]));
     await mount(fake);
 
-    await click("No phone connected");
+    await click("Waiting for your phone");
     await click("Pause");
     const during = faults();
     await click("Phones paused");
@@ -762,12 +802,15 @@ describe("PairingPanel: faults", () => {
     await act(async () => {
       answer(shipped);
     });
-    const tone = screen
+    const name = screen
       .getByTestId("phone-link")
-      .querySelector("[data-testid=link-dot]")
-      ?.getAttribute("data-tone");
+      .querySelector("button")
+      ?.getAttribute("aria-label");
 
-    expect({ before, tone }).toEqual({ before: null, tone: "live" });
+    expect({ before, name }).toEqual({
+      before: null,
+      name: "Waiting for your phone",
+    });
   });
 
   it("the header dot is green only while Pairing listens", async () => {
@@ -819,7 +862,7 @@ describe("PairingPanel: faults", () => {
     expect({ off, failing, on: dot() }).toEqual({
       off: { name: "Pairing off", tone: "off" },
       failing: { name: "Pairing error", tone: "fault" },
-      on: { name: "No phone connected", tone: "live" },
+      on: { name: "Waiting for your phone", tone: "off" },
     });
   });
 

@@ -10,12 +10,14 @@ use hylla_settings::{
 };
 
 /// What a paired phone may always do, whatever `commands` holds: list the
-/// desktop's own terminals, watch them, and type into them. None of these
-/// starts a process — a PTY the phone did not open is written only by
-/// attaching, and an attached PTY's size stays the desktop's — so an empty
-/// `commands` is a phone with no shell of its own.
-pub const VIEW_AND_TYPE: [&str; 8] = [
+/// desktop's own terminals, watch them, type into them, and paint them in the
+/// desktop's theme. None of these starts a process — a PTY the phone did not
+/// open is written only by attaching, and an attached PTY's size stays the
+/// desktop's — so an empty `commands` is a phone with no shell of its own. The
+/// theme is read only; changing it stays a declared command.
+pub const VIEW_AND_TYPE: [&str; 9] = [
     "remote_sessions",
+    "theme_authority_snapshot",
     "remote_pty_attach",
     "terminal_owner",
     "terminal_take",
@@ -341,6 +343,22 @@ mod tests {
                 "{starts}"
             );
         }
+    }
+
+    /// A fresh phone paints the desktop's terminals in the desktop's theme,
+    /// so reading it needs no declaration; changing it still does.
+    #[test]
+    fn an_empty_command_list_reads_the_theme_and_never_changes_it() {
+        let cascade = cascade(&on("127.0.0.1:4960"), root()).expect("valid");
+        let granted = commands(&cascade);
+        let has = |c: &str| granted.split(',').any(|g| g == c);
+        assert_eq!(
+            (
+                has("theme_authority_snapshot"),
+                has("theme_authority_mutate")
+            ),
+            (true, false)
+        );
     }
 
     /// "Allow the whole app" is one click, so it must still keep out what no

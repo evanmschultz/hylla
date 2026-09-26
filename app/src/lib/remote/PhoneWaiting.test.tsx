@@ -59,4 +59,86 @@ describe("PhoneWaiting", () => {
       "Phone waiting — open Pairing",
     );
   });
+
+  it("a first read that lands after a newer event never overwrites it", async () => {
+    let answer: (n: number) => void = () => {};
+    let push: (n: number) => void = () => {};
+    const client: PhoneWaitingClient = {
+      waiting: () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      onChange: async (next) => {
+        push = next;
+        return () => {};
+      },
+    };
+    await act(async () => {
+      render(<PhoneWaiting client={client} onOpen={() => {}} />);
+    });
+
+    await act(async () => push(2));
+    await act(async () => answer(0));
+
+    expect(screen.queryByRole("status")?.textContent).toBe(
+      "2 phones waiting — open Pairing",
+    );
+  });
+
+  it("says it cannot check when the read is refused, and clears on the next event", async () => {
+    let push: (n: number) => void = () => {};
+    const onOpen = vi.fn();
+    const client: PhoneWaitingClient = {
+      waiting: async () => {
+        throw "remote_pair_requests: not allowed";
+      },
+      onChange: async (next) => {
+        push = next;
+        return () => {};
+      },
+    };
+    await act(async () => {
+      render(<PhoneWaiting client={client} onOpen={onOpen} />);
+    });
+    const shown = screen.getByTestId("phone-waiting-error");
+    const refused = {
+      alert: screen.getByRole("alert").textContent,
+      why: shown.getAttribute("title"),
+      tone: shown.getAttribute("data-tone"),
+    };
+    fireEvent.click(shown);
+    await act(async () => push(1));
+
+    expect({
+      refused,
+      opened: onOpen.mock.calls.length,
+      after: screen.queryByRole("status")?.textContent,
+      gone: screen.queryByTestId("phone-waiting-error"),
+    }).toEqual({
+      refused: {
+        alert: "Can't check for waiting phones",
+        why: "remote_pair_requests: not allowed",
+        tone: "error",
+      },
+      opened: 1,
+      after: "Phone waiting — open Pairing",
+      gone: null,
+    });
+  });
+
+  it("says it cannot check when it cannot listen for changes", async () => {
+    const client: PhoneWaitingClient = {
+      waiting: async () => 0,
+      onChange: async () => {
+        throw new Error("event.listen not allowed");
+      },
+    };
+    await act(async () => {
+      render(<PhoneWaiting client={client} onOpen={() => {}} />);
+    });
+
+    expect(
+      screen.getByTestId("phone-waiting-error").getAttribute("title"),
+    ).toBe("event.listen not allowed");
+  });
 });
