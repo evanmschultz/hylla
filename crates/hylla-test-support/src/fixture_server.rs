@@ -11,15 +11,15 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Drains request line, headers and body off `stream`, returning the request
-/// line and the body bytes.
+/// Drains request line, headers and body off `stream`.
 ///
 /// The body must leave the socket even where the reply ignores it: leftover
 /// bytes wedge clients that reuse a connection. The request line comes back so
 /// an endpoint can refuse a method or path it does not serve.
-fn read_request(stream: &TcpStream) -> (String, Vec<u8>) {
+fn read_request(stream: &TcpStream) -> (String, Vec<(String, String)>, Vec<u8>) {
     let mut reader = BufReader::new(stream.try_clone().expect("clone stream for read"));
     let mut request_line = String::new();
+    let mut headers = Vec::new();
     let mut content_length = 0usize;
     loop {
         let mut line = String::new();
@@ -31,15 +31,19 @@ fn read_request(stream: &TcpStream) -> (String, Vec<u8>) {
             request_line = line.trim_end().to_string();
             continue;
         }
-        if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-            content_length = rest.trim().parse().unwrap_or(0);
+        if let Some((name, value)) = line.trim_end().split_once(':') {
+            let name = name.trim().to_ascii_lowercase();
+            if name == "content-length" {
+                content_length = value.trim().parse().unwrap_or(0);
+            }
+            headers.push((name, value.trim().to_owned()));
         }
     }
     let mut body = vec![0u8; content_length];
     // A short read means the peer hung up mid-body; the caller answers on the
     // truncated bytes rather than killing this detached thread.
     let _ = reader.read_exact(&mut body);
-    (request_line, body)
+    (request_line, headers, body)
 }
 
 /// Reason phrase for `status`.
@@ -148,11 +152,24 @@ pub fn spawn_repeating_fixture_server(status: u16, body: Vec<u8>) -> String {
 pub struct RecordedRequest {
     /// The HTTP request line, e.g. `POST /v1/chat/completions HTTP/1.1`.
     pub request_line: String,
+    /// Every header in arrival order, names lowercased, values trimmed.
+    pub headers: Vec<(String, String)>,
     /// The request body bytes, undecoded.
     pub body: Vec<u8>,
 }
 
 impl RecordedRequest {
+    /// Every value sent under `name`, matched case-insensitively.
+    #[must_use]
+    pub fn header_values(&self, name: &str) -> Vec<&str> {
+        let name = name.to_ascii_lowercase();
+        self.headers
+            .iter()
+            .filter(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
+            .collect()
+    }
+
     /// The body decoded as JSON.
     ///
     /// # Panics
@@ -188,12 +205,13 @@ pub fn spawn_recording_fixture_server(
 
     std::thread::spawn(move || {
         while let Ok((mut stream, _)) = listener.accept() {
-            let (request_line, request_body) = read_request(&stream);
+            let (request_line, headers, request_body) = read_request(&stream);
             // A poisoned log means an asserting test already panicked; there is
             // nowhere to surface that from this detached thread.
             if let Ok(mut entries) = log.lock() {
                 entries.push(RecordedRequest {
                     request_line,
+                    headers,
                     body: request_body,
                 });
             }
@@ -278,7 +296,7 @@ pub fn spawn_counting_echo_embeddings_server(dim: usize) -> (String, Arc<AtomicU
     std::thread::spawn(move || {
         while let Ok((mut stream, _)) = listener.accept() {
             counter.fetch_add(1, Ordering::SeqCst);
-            let (request_line, request) = read_request(&stream);
+            let (request_line, _headers, request) = read_request(&stream);
             let mut target = request_line.split_whitespace();
             let on_route = target.next() == Some("POST") && target.next() == Some("/v1/embeddings");
             let count = serde_json::from_slice::<serde_json::Value>(&request)

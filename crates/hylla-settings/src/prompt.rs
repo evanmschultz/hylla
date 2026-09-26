@@ -65,7 +65,7 @@ impl PromptTemplate {
 ///
 /// The resolver keeps its own arms for a row this guard never saw: `settings.db`
 /// is a file, and a hand-edited row is still a row.
-fn checked_body(
+pub(crate) fn checked_body(
     group: &ProfileName,
     node_type: &str,
     action: &str,
@@ -132,47 +132,6 @@ impl SettingsDb {
         )
         .await?;
         Ok(())
-    }
-
-    /// Inserts the template for `(group, node_type, action)` only when that key
-    /// holds no row; returns `true` when a row was written.
-    ///
-    /// The seeding write: an existing body — shipped or user-edited — is left
-    /// byte-identical, so re-seeding can never revert a user's edit.
-    ///
-    /// # Errors
-    /// [`SettingsError::BlankPromptTemplate`] for a body that instructs nothing;
-    /// timestamp formatting or driver failures.
-    pub async fn prompt_insert_if_absent(
-        &self,
-        group: &ProfileName,
-        node_type: &str,
-        action: &str,
-        template: &str,
-    ) -> Result<bool, SettingsError> {
-        checked_body(group, node_type, action, template)?;
-        let now = util::now_rfc3339()?;
-        let params = vec![
-            Value::Text(group.as_str().to_string()),
-            Value::Text(node_type.to_string()),
-            Value::Text(action.to_string()),
-            Value::Text(template.to_string()),
-            Value::Text(now),
-        ];
-        let affected = execute_with_lock_retry(
-            || {
-                self.conn().execute(
-                    "INSERT INTO prompt_templates
-                     (prompt_group, node_type, action, template, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(prompt_group, node_type, action) DO NOTHING",
-                    params.clone(),
-                )
-            },
-            |_| std::future::ready(()),
-        )
-        .await?;
-        Ok(affected > 0)
     }
 
     /// Fetches the template for `(group, node_type, action)`. A miss is the
@@ -384,31 +343,22 @@ mod tests {
         );
     }
 
-    /// A seeding insert writes an absent key once and never overwrites a body
-    /// that already exists, whatever its bytes.
-    #[tokio::test]
-    async fn insert_if_absent_never_overwrites() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
-        assert!(
-            db.prompt_insert_if_absent(&math(), "plan", "draft", "shipped")
-                .await
-                .expect("first insert")
-        );
-        db.prompt_upsert(&math(), "plan", "draft", "edited")
-            .await
-            .expect("user edit");
-        assert!(
-            !db.prompt_insert_if_absent(&math(), "plan", "draft", "shipped")
-                .await
-                .expect("re-seed")
-        );
-        assert_eq!(
-            db.prompt_get(&math(), "plan", "draft")
-                .await
-                .expect("get")
-                .template,
-            "edited"
-        );
+    /// Seeds one component holding one body — the seeding write path.
+    async fn seed_one(db: &SettingsDb, template: &str) -> Result<(), SettingsError> {
+        db.seed_prompt_defaults(
+            &[crate::ComponentSeed {
+                name: math(),
+                description: crate::Description::parse("math books").expect("description"),
+                bodies: vec![crate::BodySeed {
+                    node_type: "function".into(),
+                    action: "summarize".into(),
+                    template: template.into(),
+                }],
+            }],
+            &[],
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Both write paths refuse a body that instructs nothing, under the rule the
@@ -437,13 +387,12 @@ mod tests {
             assert!(rendered.contains("math-books"), "{rendered}");
             assert!(rendered.contains("function/summarize"), "{rendered}");
 
-            let seeded = db
-                .prompt_insert_if_absent(&math(), "function", "summarize", &body)
+            let seeded = seed_one(&db, &body)
                 .await
                 .expect_err("the seeding write owes the same rule");
             assert!(
                 matches!(seeded, SettingsError::BlankPromptTemplate { .. }),
-                "{body:?} was accepted by insert_if_absent: {seeded:?}"
+                "{body:?} was accepted by the seed: {seeded:?}"
             );
         }
         assert!(
@@ -495,8 +444,7 @@ mod tests {
         assert!(rendered.contains("math-books"), "{rendered}");
         assert!(rendered.contains("function/summarize"), "{rendered}");
 
-        let seeded = db
-            .prompt_insert_if_absent(&math(), "function", "summarize", &unfenced)
+        let seeded = seed_one(&db, &unfenced)
             .await
             .expect_err("the seeding write owes the same rule");
         assert!(

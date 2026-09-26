@@ -49,9 +49,13 @@
 //! the server rather than to a timing bound, v30 `artifact_roots`, the checkout
 //! an artifact was last ingested from — the machine-local anchor a root-relative
 //! path id resolves against, v31 a `uuid` on every row of every table created
-//! before `uuid` was part of each new table's shape, [`PHONE_LINK_RECHECK_STEP`]
-//! writes the shipped `tuning.settings_recheck_ms` into a `phone_link` row that
-//! predates it). Each
+//! before `uuid` was part of each new table's shape, then [`SEEDED_HASH_STEP`]
+//! `shipped_seed_rows.seeded_hash`, the hash of the body a seed last wrote, so
+//! an unedited shipped row can take a newer shipped body, then the
+//! prompt-profiles step ([`PROMPT_PROFILES_STEP_FROM`]) a `description` on
+//! every prompt group (component) and `prompt_profiles`, the named ordered
+//! lists of components, then [`PHONE_LINK_RECHECK_STEP`] writes the shipped
+//! `tuning.settings_recheck_ms` into a `phone_link` row that predates it). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -68,10 +72,17 @@ use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retr
 /// The schema version this build produces. Bumped once per shipped migration.
 pub const SCHEMA_VERSION: i64 = PHONE_LINK_RECHECK_STEP;
 
+/// The version the `seeded_hash` step produces. The ONE place its number
+/// lives: the step arm, the DDL and the tests all derive from it.
+pub(crate) const SEEDED_HASH_STEP: i64 = 32;
+
+/// The pre-step version of the prompt-profiles step: the ONE place its number
+/// lives, so a renumber at landing edits this line alone.
+const PROMPT_PROFILES_STEP_FROM: i64 = 32;
+
 /// The version the `phone_link` `settings_recheck_ms` step stamps. ONE constant,
 /// so its place in the sequence moves in one place.
-pub(crate) const PHONE_LINK_RECHECK_STEP: i64 = 32;
-
+pub(crate) const PHONE_LINK_RECHECK_STEP: i64 = 34;
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
 /// `user_version` stamp, so schema and version land together or not at all.
@@ -1049,6 +1060,19 @@ UPDATE settings
    AND json_type(value, '$.tuning.settings_recheck_ms') IS NULL
 "#;
 
+/// The [`SEEDED_HASH_STEP`] column: `shipped_seed_rows.seeded_hash`, the hash
+/// of the body a seed last wrote under a key.
+///
+/// A later seed compares it with the row's CURRENT body: equal means the user
+/// never edited the row, so a newer shipped body may replace it; different
+/// means the edit is theirs and is kept. NULLABLE with no backfill: a key
+/// seeded before this column existed has no record of what was written, and
+/// guessing one would let a later seed overwrite a user's edit. FROZEN once
+/// shipped.
+const DDL_SEEDED_HASH: &str = r#"
+ALTER TABLE shipped_seed_rows ADD COLUMN seeded_hash TEXT;
+"#;
+
 /// An RFC 4122 v4 uuid minted in SQL — the expression every `uuid DEFAULT`
 /// from v18 on spells inline, so a row gets one on every write path, raw
 /// inserts included, without a dependency this crate does not have.
@@ -1097,6 +1121,45 @@ CREATE TRIGGER IF NOT EXISTS {table}_uuid_required BEFORE UPDATE OF uuid ON {tab
 "
     )
 }
+
+/// The prompt-profiles step's column: `prompt_groups.description`, what a
+/// component is for.
+///
+/// DEFAULT `''` rather than NULL: a row that predates the column has no
+/// description, and the repo reads the empty string as MISSING and says so
+/// rather than hiding the row. No `CHECK` on length or wording — a description
+/// is the user's text.
+///
+/// `ALTER ADD COLUMN` is not self-idempotent, so [`apply_step`] guards it with
+/// [`column_exists`]. FROZEN once shipped.
+const DDL_PROMPT_GROUP_DESCRIPTION: &str = r#"
+ALTER TABLE prompt_groups ADD COLUMN description TEXT NOT NULL DEFAULT '';
+"#;
+
+/// The prompt-profiles step's table: `prompt_profiles`, a named, ordered list
+/// of prompt components (DL-378 item 3).
+///
+/// `components` is a JSON array of component names in the user's order: one
+/// row per profile, so a profile carries one uuid and its order is the array's.
+/// Which component supplies a body when two supply the same kind is NOT decided
+/// here — the list is stored as declared.
+///
+/// A profile with no description, or with no components — it could serve no
+/// kind — is refused by a `CHECK`, so no write path, raw inserts and seeding
+/// included, can store one. No `CHECK` enumerating names.
+///
+/// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent. FROZEN once shipped.
+const DDL_PROMPT_PROFILES: &str = r#"
+CREATE TABLE IF NOT EXISTS prompt_profiles (
+    name        TEXT PRIMARY KEY NOT NULL,
+    description TEXT NOT NULL CHECK (length(trim(description)) > 0),
+    components  TEXT NOT NULL CHECK (json_valid(components) AND json_type(components) = 'array'
+                                     AND json_array_length(components) > 0),
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    uuid        TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))))
+);
+"#;
 
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
@@ -1791,6 +1854,25 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                 }
                 tx.execute_batch(&v31_uuid_ddl(table)).await.seal()?;
             }
+        }
+        from if from == SEEDED_HASH_STEP - 1 => {
+            // Guarded as on the `4` arm: `ALTER ADD COLUMN` is not
+            // self-idempotent. The table exists wherever the `22` arm ran.
+            if !column_exists(tx, "shipped_seed_rows", "seeded_hash").await? {
+                tx.execute_batch(DDL_SEEDED_HASH).await.seal()?;
+            }
+        }
+        PROMPT_PROFILES_STEP_FROM => {
+            // TABLE guard as on the `15` arm, then the column probe as on the
+            // `4` arm, so a part-applied file re-enters cleanly.
+            if table_exists(tx, "prompt_groups").await?
+                && !column_exists(tx, "prompt_groups", "description").await?
+            {
+                tx.execute_batch(DDL_PROMPT_GROUP_DESCRIPTION)
+                    .await
+                    .seal()?;
+            }
+            tx.execute_batch(DDL_PROMPT_PROFILES).await.seal()?;
         }
         from if from == PHONE_LINK_RECHECK_STEP - 1 => {
             // TABLE guard as on the `15` arm: a file without `settings` has no
@@ -4199,7 +4281,8 @@ mod tests {
             vec![
                 ("name".to_owned(), 1),
                 ("updated_at".to_owned(), 0),
-                ("uuid".to_owned(), 0)
+                ("uuid".to_owned(), 0),
+                ("description".to_owned(), 0)
             ],
             "the live table must key on the group NAME alone"
         );
@@ -5032,6 +5115,216 @@ mod tests {
                 "a replay re-minted {table}'s uuid"
             );
         }
+    }
+
+    /// THE ORACLE for the prompt-profiles step on an OLD file: a real file at
+    /// the step's pre-version — every earlier step applied, nothing newer —
+    /// holding groups and their templates migrates to groups with a MISSING
+    /// description, templates byte-identical, and a working profile table whose
+    /// rows carry uuids. A replayed step is a no-op.
+    #[tokio::test]
+    async fn prompt_profiles_step_describes_nothing_it_was_not_told_and_keeps_every_template() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        {
+            let raw = Builder::new_local(path.as_std_path())
+                .build()
+                .await
+                .expect("build");
+            let conn = raw.connect().expect("connect");
+            for from in 0..PROMPT_PROFILES_STEP_FROM {
+                let tx = begin_migration_tx(&conn).await.expect("tx");
+                apply_step(&tx, from).await.expect("shipped step");
+                tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+                commit_migration_tx(tx).await.expect("commit");
+            }
+            assert_eq!(
+                user_version(&conn).await.expect("uv"),
+                PROMPT_PROFILES_STEP_FROM
+            );
+            assert!(
+                !column_exists(&conn, "prompt_groups", "description")
+                    .await
+                    .expect("probe")
+            );
+            conn.execute_batch(
+                "INSERT INTO prompt_groups (name, updated_at) VALUES ('rust', '2020-01-01T00:00:00Z');
+                 INSERT INTO prompt_groups (name, updated_at) VALUES ('math-books', '2020-01-02T00:00:00Z');
+                 INSERT INTO prompt_templates (prompt_group, node_type, action, template, updated_at)
+                     VALUES ('rust', 'code.function', 'summarize', 'rust body', '2020-01-01T00:00:00Z');
+                 INSERT INTO prompt_templates (prompt_group, node_type, action, template, updated_at)
+                     VALUES ('math-books', 'book.chapter', 'summarize', 'math body', '2020-01-02T00:00:00Z');
+                 INSERT INTO workflow_composites (name, body, created_at, updated_at)
+                     VALUES ('judge', '{\"k\":1}', '2020-01-03T00:00:00Z', '2020-01-03T00:00:00Z');
+                 INSERT INTO shipped_seed_rows (seed_set, seed_key, seeded_at, seeded_hash)
+                     VALUES ('workflow_composites', 'judge', '2020-01-03T00:00:00Z', 'abc123');
+                 INSERT INTO shipped_seed_rows (seed_set, seed_key, seeded_at)
+                     VALUES ('lsp_servers', 'rust', '2020-01-03T00:00:00Z');",
+            )
+            .await
+            .expect("pre-step rows");
+        }
+        let before = template_rows(&path).await;
+        assert_eq!(before.len(), 5, "two templates, one composite, two records");
+
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("migrate across the prompt-profiles step");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let groups = db.group_list(None).await.expect("groups").items;
+        assert_eq!(
+            groups
+                .iter()
+                .map(|g| (g.name.as_str(), g.description.is_none()))
+                .collect::<Vec<_>>(),
+            vec![("math-books", true), ("rust", true)],
+            "every pre-existing group must list, marked missing"
+        );
+        assert_eq!(template_rows(&path).await, before, "a template moved");
+
+        let rust = crate::ProfileName::parse("rust").expect("name");
+        let described = crate::Description::parse("Rust code.").expect("description");
+        db.profile_create(&rust, &described, std::slice::from_ref(&rust))
+            .await
+            .expect("the new table works on a migrated file");
+        assert!(
+            uuid_where(db.conn(), "prompt_profiles", "name = 'rust'")
+                .await
+                .is_some()
+        );
+        assert!(assert_every_row_has_a_unique_uuid(db.conn()).await >= 5);
+
+        let tx = begin_migration_tx(db.conn()).await.expect("tx");
+        apply_step(&tx, PROMPT_PROFILES_STEP_FROM)
+            .await
+            .expect("replayed prompt-profiles step");
+        tx.commit().await.expect("commit");
+        assert_eq!(template_rows(&path).await, before);
+        assert_eq!(db.profile_list(None).await.expect("list").items.len(), 1);
+    }
+
+    /// A file at the phone-link step's pre-version — every earlier step applied,
+    /// prompt profiles and seed hashes included — holding a phone_link row saved
+    /// before `settings_recheck_ms`, plus a template, a composite and a seed
+    /// record: the step completes the phone_link row and touches nothing else.
+    #[tokio::test]
+    async fn phone_link_step_completes_the_row_and_keeps_every_template_and_composite() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let saved = crate::PhoneLink {
+            enabled: true,
+            listen: Some("100.64.0.1:4960".to_owned()),
+            ..crate::shipped_phone_link().expect("seed parses")
+        };
+        let mut old_shape = serde_json::to_value(&saved).expect("json");
+        old_shape["tuning"]
+            .as_object_mut()
+            .expect("an object")
+            .remove("settings_recheck_ms");
+        {
+            let raw = Builder::new_local(path.as_std_path())
+                .build()
+                .await
+                .expect("build");
+            let conn = raw.connect().expect("connect");
+            for from in 0..PHONE_LINK_RECHECK_STEP - 1 {
+                let tx = begin_migration_tx(&conn).await.expect("tx");
+                apply_step(&tx, from).await.expect("shipped step");
+                tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+                commit_migration_tx(tx).await.expect("commit");
+            }
+            assert_eq!(
+                user_version(&conn).await.expect("uv"),
+                PHONE_LINK_RECHECK_STEP - 1
+            );
+            conn.execute_batch(
+                "INSERT INTO prompt_groups (name, updated_at) VALUES ('rust', '2020-01-01T00:00:00Z');
+                 INSERT INTO prompt_templates (prompt_group, node_type, action, template, updated_at)
+                     VALUES ('rust', 'code.function', 'summarize', 'rust body', '2020-01-01T00:00:00Z');
+                 INSERT INTO workflow_composites (name, body, created_at, updated_at)
+                     VALUES ('judge', '{\"k\":1}', '2020-01-03T00:00:00Z', '2020-01-03T00:00:00Z');
+                 INSERT INTO shipped_seed_rows (seed_set, seed_key, seeded_at, seeded_hash)
+                     VALUES ('workflow_composites', 'judge', '2020-01-03T00:00:00Z', 'abc123');",
+            )
+            .await
+            .expect("pre-step rows");
+            conn.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('phone_link', ?1, '2020-01-04T00:00:00Z')",
+                [Value::Text(old_shape.to_string())],
+            )
+            .await
+            .expect("the pre-step phone_link row");
+        }
+        let before = template_rows(&path).await;
+        assert_eq!(before.len(), 3, "one template, one composite, one record");
+
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("migrate across the phone-link step");
+        let shipped = crate::shipped_phone_link()
+            .expect("seed parses")
+            .tuning
+            .settings_recheck_ms;
+
+        assert_eq!(
+            (
+                user_version(db.conn()).await.expect("uv"),
+                db.phone_link().await.expect("reads cleanly"),
+                template_rows(&path).await == before,
+            ),
+            (
+                SCHEMA_VERSION,
+                Some(crate::PhoneLink {
+                    tuning: crate::PhoneLinkTuning {
+                        settings_recheck_ms: shipped,
+                        ..saved.tuning.clone()
+                    },
+                    ..saved
+                }),
+                true,
+            )
+        );
+    }
+
+    /// Every template, composite and seed-record row, whole, in key order —
+    /// read from a second connection so nothing the repo caches can stand in
+    /// for the bytes.
+    async fn template_rows(path: &camino::Utf8Path) -> Vec<Vec<String>> {
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let conn = raw.connect().expect("connect");
+        let mut out = Vec::new();
+        for (sql, width) in [
+            (
+                "SELECT prompt_group, node_type, action, template, updated_at, uuid
+                 FROM prompt_templates ORDER BY prompt_group, node_type, action",
+                6,
+            ),
+            (
+                "SELECT name, body, created_at, updated_at, uuid
+                 FROM workflow_composites ORDER BY name",
+                5,
+            ),
+            (
+                "SELECT seed_set, seed_key, seeded_at, coalesce(seeded_hash, '<null>'), uuid
+                 FROM shipped_seed_rows ORDER BY seed_set, seed_key",
+                5,
+            ),
+        ] {
+            let mut rows = conn.query(sql, ()).await.expect("read rows");
+            while let Some(row) = rows.next().await.expect("next") {
+                out.push(
+                    (0..width)
+                        .map(|i| row.get::<String>(i).expect("text cell"))
+                        .collect(),
+                );
+            }
+        }
+        out
     }
 
     /// THE ORACLE for the v31 step on FRESH writes: rows the typed write paths

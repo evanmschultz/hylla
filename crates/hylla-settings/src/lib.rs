@@ -44,6 +44,8 @@ mod phone_link;
 mod profile_name;
 mod prompt;
 mod prompt_group;
+mod prompt_profile;
+mod prompt_seed;
 mod retry;
 mod routes;
 mod seed;
@@ -57,7 +59,7 @@ mod vocab;
 mod workflow;
 
 pub use artifact_profile::{ARTIFACT_PROMPT_PROFILE_KEY_PREFIX, artifact_prompt_profile_key};
-pub use composite::CompositeRow;
+pub use composite::{CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
     InvalidClaimCaller, shipped_enrichment_claim_policy,
@@ -81,7 +83,11 @@ pub use phone_link::{
 };
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
-pub use prompt_group::{PromptGroup, PromptGroupError, ReferencingTemplate};
+pub use prompt_group::{GroupDeleteError, PromptGroup, PromptGroupError, ReferencingTemplate};
+pub use prompt_profile::{Description, DescriptionError, PromptProfile, PromptProfileError};
+pub use prompt_seed::{
+    BodySeed, ComponentSeed, ProfileSeed, PromptSeedReport, SkippedBody, SkippedProfile,
+};
 pub use retry::OpenLockBudget;
 pub use routes::AgentRouteRow;
 pub use session::SessionBind;
@@ -265,7 +271,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 32);
+        assert_eq!(v, 34);
 
         for table in [
             "settings",
@@ -280,6 +286,7 @@ mod tests {
             "agent_routes",
             "summary_granularity",
             "prompt_groups",
+            "prompt_profiles",
             "workflow_composites",
             "workflow_board_columns",
             "workflow_event_names",

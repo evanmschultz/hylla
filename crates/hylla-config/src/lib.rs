@@ -25,6 +25,7 @@ pub mod layered;
 pub mod layers;
 pub mod log_directive;
 pub mod models;
+pub mod notify;
 pub mod pdf_gate;
 pub mod prompts;
 pub mod provenance;
@@ -49,6 +50,11 @@ pub use layers::{ENV_PREFIX, Layer, PinnedLeaf};
 pub use log_directive::{RUST_LOG, resolve_log_directive};
 pub use models::{
     AlgoModelSetting, FallbackPolicy, ModelEntry, ReasoningEffort, resolve_algo_model,
+};
+pub use notify::{
+    NOTIFY_CONNECT_TIMEOUT_MS_KEY, NOTIFY_DEFAULTS_TOML, NOTIFY_ENABLED_KEY, NOTIFY_KIND_KEY,
+    NOTIFY_TIMEOUT_MS_KEY, NOTIFY_TOKEN_ENV_VAR_KEY, NOTIFY_URL_KEY, NotifyConfig, NotifyKind,
+    NotifySink, resolve_notify_config,
 };
 pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML, PdfGateCaps, resolve_pdf_gate_caps};
 pub use prompts::{
@@ -511,6 +517,15 @@ pub enum ConfigError {
          fix the declaration (its value is never rendered here)"
     )]
     NonUtf8EnvVar { var: String },
+
+    /// `notify.url` has the wrong shape. The URL is never rendered: an ntfy
+    /// topic name is itself a credential on a public server.
+    #[error("notify.url is invalid: {reason}")]
+    InvalidNotifyUrl { reason: &'static str },
+
+    /// `notify.kind` names a sink Hylla cannot speak.
+    #[error("notify.kind `{value}` is not a supported sink (supported: ntfy)")]
+    UnsupportedNotifyKind { value: String },
 }
 
 /// The ONE lock every env-touching test in this crate takes — readers as well

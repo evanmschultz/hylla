@@ -71,5 +71,6 @@ describe("self-pair.sh", () => {
     expect(run.status).not.toBe(0);
     expect(run.stderr).toContain("the signed phone build failed or refused");
     expect(run.stdout).not.toContain("turning the phone link on");
-  });
-});
+    // Spawns real processes — bash and three stubs. Their launch time scales
+    // with machine load, not with this code, so 5 s is too tight to bound it.
+  }, 30_000);});

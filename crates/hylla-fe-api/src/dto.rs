@@ -866,8 +866,12 @@ pub struct KanbanQuestion {
     pub id: String,
     /// Who asked.
     pub author: String,
+    /// One-line title; `None` for a question written without one.
+    pub title: Option<String>,
     /// The question.
     pub body: String,
+    /// Id of the question this one follows up, when it is a follow-up.
+    pub caused_by: Option<String>,
     /// Answers, in id order; empty while the question is open.
     pub answers: Vec<KanbanEntry>,
 }
@@ -879,21 +883,22 @@ pub struct CardAnswerRequest {
     pub card_id: String,
     /// Work-graph node id of the question on that card.
     pub question_id: String,
-    /// The answer; it is also the value the waiting gate resumes with.
+    /// The answer; on a run's card it is also the value the waiting gate resumes with.
     pub text: String,
 }
 
-/// What an accepted answer wrote and how the resumed run ended.
+/// What an accepted answer wrote and how the resumed run ended. The run fields are all `None` for
+/// an answer on a board card, which resumes nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardAnswerOutcome {
     /// Work-graph node id of the answer.
     pub answer_id: String,
     /// The run the answer resumed.
-    pub run_id: String,
+    pub run_id: Option<String>,
     /// The gated step the answer settled.
-    pub step_key: String,
+    pub step_key: Option<String>,
     /// The resumed run's disposition: `completed`, `failed`, `cancelled` or `suspended`.
-    pub run_status: String,
+    pub run_status: Option<String>,
 }
 
 /// What the developer presents to start one DECLARED workflow at one corpus scope.

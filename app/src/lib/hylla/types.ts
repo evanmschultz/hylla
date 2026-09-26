@@ -757,18 +757,23 @@ export interface KanbanQuestion {
   /** Work-graph node id, the `question_id` an answer names. */
   id: string;
   author: string;
+  /** One-line title; `null` for a question written without one. */
+  title: string | null;
   body: string;
+  /** Id of the question this one follows up, when it is a follow-up. */
+  caused_by: string | null;
   answers: KanbanEntry[];
 }
 
 /** What an accepted answer wrote and how the resumed run ended — mirror of
- * `hylla_fe_api::CardAnswerOutcome`. */
+ * `hylla_fe_api::CardAnswerOutcome`. The run fields are all `null` for a
+ * board card, which resumes no run. */
 export interface CardAnswerOutcome {
   answer_id: string;
-  run_id: string;
-  step_key: string;
+  run_id: string | null;
+  step_key: string | null;
   /** `completed`, `failed`, `cancelled` or `suspended`. */
-  run_status: string;
+  run_status: string | null;
 }
 
 /**

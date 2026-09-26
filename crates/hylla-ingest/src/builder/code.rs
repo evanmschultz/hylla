@@ -865,9 +865,11 @@ pub(crate) fn contains_edge(
 /// A container is not left without a way to reach its bytes — it keeps the
 /// `contains` edges that address them, and its own `locator`.
 ///
-/// Runs over the WHOLE ingest output, after the split has re-pointed pieces:
-/// whether a node is a container is only known once every piece exists, and a
-/// unit the split divided becomes one only there.
+/// Runs over the WHOLE ingest output, BEFORE the split: a container still
+/// carrying its bytes there would copy them into pieces that the children
+/// below it already hold. Stripped first, it splits as a locator-only unit.
+/// The split creates no new container — a piece's parent contained the unit it
+/// replaced, with a span, so it was already one.
 pub fn strip_container_content(nodes: &mut [Node], edges: &[Edge]) {
     let containers: HashSet<&NodeId> = edges
         .iter()

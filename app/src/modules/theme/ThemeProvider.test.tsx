@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ThemeAuthoritySnapshot } from "./customThemes";
 
 vi.mock("@/modules/settings/store", () => ({
-  DEFAULT_THEME_ID: "terax-default",
+  DEFAULT_THEME_ID: "catppuccin",
   loadPreferences: vi.fn(),
   onPreferencesChange: vi.fn(),
   setTheme: vi.fn(),

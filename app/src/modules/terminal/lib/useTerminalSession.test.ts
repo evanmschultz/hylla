@@ -6,6 +6,9 @@ import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RemoteTarget } from "./remote-bridge";
 import { type FakeConnection, fakeConnection } from "./remoteFake.test-support";
+// Static, so its cold transform lands in collection rather than inside the
+// first spec's 5 s, where it costs seconds under load.
+import * as session from "./useTerminalSession";
 
 // Models xterm's WriteBuffer: write() only queues, parsing and each write's
 // callback run later in queue order, while reset()/resize() act at once. A
@@ -202,11 +205,10 @@ beforeEach(() => {
   });
 });
 
-afterEach(async () => {
+afterEach(() => {
   cleanup();
-  const mod = await import("./useTerminalSession");
-  for (const s of mod.terminalDebugStats().sessions)
-    mod.disposeSession(s.leafId);
+  for (const s of session.terminalDebugStats().sessions)
+    session.disposeSession(s.leafId);
   clearMocks();
   pool.state.bound.clear();
   pool.state.ownsSize.clear();
@@ -217,7 +219,7 @@ afterEach(async () => {
 let nextLeaf = 1000;
 
 async function mount(remote?: RemoteTarget) {
-  const mod = await import("./useTerminalSession");
+  const mod = session;
   const leafId = nextLeaf++;
   const container = { current: document.createElement("div") };
   const hook = renderHook(() =>
@@ -330,7 +332,7 @@ describe("useTerminalSession remote leaf", () => {
   });
 
   it("a failed attach reports the detach and offers no local-shell retry", async () => {
-    const mod = await import("./useTerminalSession");
+    const mod = session;
     const conn = fakeConnection();
     conn.attach.mockImplementation(() => {
       throw new Error("cannot ATTACH in state connecting");
@@ -392,7 +394,7 @@ describe("useTerminalSession remote leaf", () => {
   });
 
   it("the detach banner carries the whole reason, uncut", async () => {
-    const mod = await import("./useTerminalSession");
+    const mod = session;
     const conn = fakeConnection();
     const long = `${"x".repeat(400)}END`;
     conn.attach.mockImplementation(() => {

@@ -33,8 +33,6 @@ bundle=io.hylla.mobile.dev
 app="$repo/mobile/src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app"
 
 free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()'; }
-wd_port=$(free_port)
-link_port=$(free_port)
 
 desktop_pid=""
 udid=""
@@ -68,6 +66,11 @@ say "building the phone app"
   { echo "self-pair: the signed phone build failed or refused; not pairing against a previous build" >&2; exit 1; }
 [[ -d "$app" ]] || { echo "self-pair: no app bundle at $app" >&2; exit 1; }
 codesign --verify --strict "$app"
+
+# Taken only now: a port found free before minutes of building is a port
+# something else may hold by the time the desktop binds it.
+wd_port=$(free_port)
+link_port=$(free_port)
 
 say "starting the desktop (webdriver $wd_port)"
 HYLLA_DATA_DIR="$data" TAURI_WEBDRIVER_PORT="$wd_port" "$bin" >"$work/desktop.log" 2>&1 &

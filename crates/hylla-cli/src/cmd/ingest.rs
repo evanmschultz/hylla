@@ -30,7 +30,7 @@
 //! rather than failing the whole ingest — the same behavior this command
 //! had before the key existed.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use anyhow::Context;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -266,6 +266,21 @@ pub struct IngestArgs {
     /// silent partial binding to an arbitrary root.
     #[arg(long)]
     pub doi: Option<String>,
+    /// Content-split size in characters for THIS ingest, overriding whatever
+    /// `ingest.split.max_chars` the cascade declares globally (DL-319: settable
+    /// globally AND per ingest).
+    ///
+    /// Checked against the declared embedding model's cap on the SAME
+    /// constructor the global value goes through, so a size no piece could ever
+    /// be embedded at refuses before any write rather than reaching the walk.
+    ///
+    /// A run that splits nothing — `--mode structural`, an undeclared embedding
+    /// route, or `fallback_policy = "reject"` — REFUSES this flag instead of
+    /// dropping it. An ambient global may sit inert under such a declaration;
+    /// a size typed for this one call and silently ignored is the quiet degrade
+    /// splitting exists to prevent.
+    #[arg(long)]
+    pub split_max_chars: Option<NonZeroUsize>,
     /// The prompt profile this corpus is summarized under (DL-253) — a
     /// user-named set such as `math-books` or `rust-project`. Resolved BEFORE
     /// any write: a profile that is undeclared, or that holds no body for a
@@ -275,6 +290,41 @@ pub struct IngestArgs {
     #[arg(long)]
     pub prompt_profile: Option<String>,
 }
+
+/// A per-ingest `--split-max-chars` this run has nowhere to apply.
+///
+/// Typed so an operator branches the two shapes rather than substring-matching,
+/// and raised BEFORE any write so a refused flag leaves zero nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitSizeUnusable {
+    /// The run writes no embeddings, so no unit is an embedding unit to split.
+    NoEmbeddingRoute,
+    /// The declared fallback is `reject`: the operator asked for refusal of an
+    /// over-cap unit, and a per-call size cannot quietly convert that to a
+    /// split.
+    FallbackRejects,
+}
+
+impl std::fmt::Display for SplitSizeUnusable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SplitSizeUnusable::NoEmbeddingRoute => f.write_str(
+                "--split-max-chars declares the size content is EMBEDDED in, but this ingest \
+                 writes no embeddings (`--mode structural`, or no models.embed_content \
+                 declaration resolved), so nothing was ingested. Drop the flag, or ingest with \
+                 `--mode embeddings` and a declared embedding route.",
+            ),
+            SplitSizeUnusable::FallbackRejects => f.write_str(
+                "--split-max-chars needs models.embed_content.fallback_policy = \"split\"; this \
+                 declaration says \"reject\", which refuses an over-cap unit rather than \
+                 splitting it, so nothing was ingested. Declare `split` to split at the size you \
+                 asked for.",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SplitSizeUnusable {}
 
 /// The CLI-side result of `hylla ingest repo`: the committed [`IngestReport`]
 /// PLUS an optional post-ingest `--doi` bind failure.
@@ -317,6 +367,10 @@ pub async fn run(
         IngestMode::Embeddings => true,
         IngestMode::Structural => false,
     };
+    // Beside the mode it contradicts, so the refusal costs no corpus open.
+    if !embed_content && args.split_max_chars.is_some() {
+        return Err(SplitSizeUnusable::NoEmbeddingRoute.into());
+    }
 
     // Validate + bit-pack `--release-version` FIRST, before ANY write (before
     // `pipeline.ingest` consumes a committed band). The mapping row is recorded
@@ -431,9 +485,28 @@ pub async fn run(
         Some(corpus_dim) => {
             let runtime = hylla_ingest::resolve_content_embedding_runtime(&cascade, corpus_dim)
                 .context("resolve the content-embedding runtime this ingest writes through")?;
+            // The per-ingest half of DL-319, rebound on the SAME cap-checking
+            // constructor the global declaration goes through, so one route
+            // decides every split size and none of them can skip the check.
+            let runtime = match args.split_max_chars {
+                None => runtime,
+                Some(chars) => {
+                    if runtime.fallback() != hylla_ingest::embedding::ContentFallback::Split {
+                        return Err(SplitSizeUnusable::FallbackRejects.into());
+                    }
+                    runtime
+                        .with_split_size(chars)
+                        .context("bind the --split-max-chars size this ingest splits content at")?
+                }
+            };
             pipeline.with_content_embedding(runtime)
         }
-        None => pipeline,
+        None => {
+            if args.split_max_chars.is_some() {
+                return Err(SplitSizeUnusable::NoEmbeddingRoute.into());
+            }
+            pipeline
+        }
     };
     // Dirty-tree default-reject flows through the pipeline (ratified): a dirty
     // work tree without `--allow-dirty` errors BEFORE any write, so
@@ -888,6 +961,7 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
                 prompt_profile: None,
             },
         )
@@ -948,6 +1022,7 @@ mod tests {
             release_label: None,
             allow_dirty: false,
             doi: None,
+            split_max_chars: None,
             prompt_profile: None,
         }
     }
@@ -1127,6 +1202,7 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
                 prompt_profile: None,
             },
         )
@@ -1189,6 +1265,7 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
                 prompt_profile: None,
             },
         )
@@ -1255,6 +1332,7 @@ mod tests {
             release_label: None,
             allow_dirty: false,
             doi: None,
+            split_max_chars: None,
             prompt_profile: None,
         };
         let artifact = ArtifactRef::new("github.com/hylla-io/monotonic", "main").unwrap();
@@ -1304,6 +1382,7 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
                 prompt_profile: None,
             },
         )
@@ -1347,6 +1426,7 @@ mod tests {
                 release_label: Some("rc.1".to_string()),
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
                 prompt_profile: None,
             },
         )
@@ -1385,6 +1465,7 @@ mod tests {
                 release_label: Some("rc.1".to_string()),
                 allow_dirty: true,
                 doi: None,
+                split_max_chars: None,
                 prompt_profile: None,
             },
         )
@@ -1424,6 +1505,7 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
                 prompt_profile: None,
             },
         )
@@ -1481,6 +1563,7 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
                 prompt_profile: None,
             },
         )
@@ -1969,6 +2052,7 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: Some("10.5/z".to_string()),
+                split_max_chars: None,
                 prompt_profile: None,
             },
         )

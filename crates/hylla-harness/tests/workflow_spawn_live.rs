@@ -380,6 +380,150 @@ async fn success_promotes_then_returns_parsed_output_and_gcs_rundir() {
     assert!(!rundir.exists(), "rundir GC'd only after promotion");
 }
 
+/// What one floor spawn left behind: the child's generated claude settings, the
+/// argv it received, the vouch list the floor carried, and the audit row's value.
+struct FloorSpawn {
+    settings: serde_json::Value,
+    argv: Vec<String>,
+    argv_allow: Vec<String>,
+    recorded: Option<String>,
+}
+
+/// Spawns the probe route with a floor declaring `deny`, `allow` and `settings`
+/// on top of the route's own vouch set, which the probe's `sh -c` argv needs.
+async fn spawn_with_floor(
+    deny: Vec<String>,
+    allow: Vec<String>,
+    settings: serde_json::Map<String, serde_json::Value>,
+) -> FloorSpawn {
+    let capture_dir = tempfile::tempdir().expect("capture tempdir");
+    let settings_cap = capture_dir.path().join("settings.json");
+    let argv_cap = capture_dir.path().join("argv");
+    let script = format!(
+        "cat ../claude/settings.json > {}; printf '%s\\n' \"$@\" > {}; {}",
+        sh_quote(settings_cap.to_str().unwrap()),
+        sh_quote(argv_cap.to_str().unwrap()),
+        emit_script(&[INIT_LINE, RESULT_OK], None)
+    );
+    let mut r = route(claude_wrapper_profile(&script, 30_000), authority_base());
+    let argv_allow = r.deny_tools.argv_allow().to_vec();
+    r.deny_tools = hylla_harness::DenySetDocument {
+        deny,
+        allow,
+        args: Vec::new(),
+        settings,
+        argv_allow: argv_allow.clone(),
+        config_allow: Vec::new(),
+    }
+    .into();
+    let mut routes = HashMap::new();
+    routes.insert("enrichment".to_string(), r);
+    let (_tmp, _base, audit, spawner) = harness(routes, 1).await;
+
+    let out = spawner
+        .spawn(req("enrichment", "root/deny"), CancelToken::new())
+        .await
+        .expect("spawn ok");
+    let audit_id = out.audit_run_id.expect("promoted child audit id");
+    let row = audit.run(&audit_id).await.unwrap().expect("promoted");
+
+    FloorSpawn {
+        settings: serde_json::from_str(
+            &std::fs::read_to_string(&settings_cap).expect("captured settings"),
+        )
+        .expect("settings json"),
+        argv: std::fs::read_to_string(&argv_cap)
+            .expect("captured argv")
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+        argv_allow,
+        recorded: row.applied_deny_json,
+    }
+}
+
+fn recorded_floor(spawn: &FloorSpawn) -> serde_json::Value {
+    let recorded = spawn
+        .recorded
+        .as_deref()
+        .expect("a spawn that applied a floor records it");
+    serde_json::from_str(recorded).expect("recorded json")
+}
+
+/// The audit row records the WHOLE floor the harness was handed, and its deny
+/// list equals the one read back from the child's own generated settings.
+#[tokio::test]
+async fn audit_row_records_the_floor_the_harness_applied() {
+    let declared = vec!["Bash".to_string(), "Edit".to_string()];
+    let spawn = spawn_with_floor(declared.clone(), Vec::new(), serde_json::Map::new()).await;
+
+    assert_eq!(
+        spawn.settings["permissions"]["deny"],
+        json!(declared),
+        "precondition: the harness got the set"
+    );
+    assert_eq!(
+        recorded_floor(&spawn),
+        json!({
+            "deny": declared,
+            "allow": [],
+            "args": [],
+            "settings": {},
+            "argv_allow": spawn.argv_allow,
+            "config_allow": [],
+        }),
+        "audit row must be the whole floor the harness applied"
+    );
+}
+
+/// An allowlist-mode floor records its allow list and its settings: under a
+/// refuse-unless-allowed mode that list IS the floor, and a deny-only record
+/// would call the spawn a full-shell one.
+#[tokio::test]
+async fn audit_row_records_an_allowlist_floor_with_its_allow_list() {
+    let allow = vec!["mcp__hylla__*".to_string()];
+    let mut settings = serde_json::Map::new();
+    settings.insert(
+        "permissions".to_string(),
+        json!({ "defaultMode": "dontAsk" }),
+    );
+    let spawn = spawn_with_floor(Vec::new(), allow.clone(), settings).await;
+
+    let at = spawn
+        .argv
+        .iter()
+        .position(|a| a == "--allowed-tools")
+        .expect("precondition: the harness got the allow list on argv");
+    assert_eq!(spawn.argv[at + 1], allow[0]);
+    assert_eq!(
+        spawn.settings["permissions"]["defaultMode"],
+        json!("dontAsk"),
+        "precondition: the harness got the declared settings"
+    );
+
+    let recorded = recorded_floor(&spawn);
+    assert_eq!(recorded["allow"], json!(allow));
+    assert_eq!(
+        recorded["settings"],
+        json!({ "permissions": { "defaultMode": "dontAsk" } })
+    );
+    assert_eq!(recorded["deny"], json!([]));
+}
+
+/// An EMPTY deny list is recorded as an empty list inside the floor, never as
+/// `None` — the audit model keeps those two facts distinct.
+#[tokio::test]
+async fn audit_row_records_an_empty_deny_set_as_empty_not_absent() {
+    let spawn = spawn_with_floor(Vec::new(), Vec::new(), serde_json::Map::new()).await;
+
+    assert_eq!(
+        spawn.settings["permissions"]["deny"],
+        json!([]),
+        "precondition: the harness got an empty set"
+    );
+    assert_eq!(recorded_floor(&spawn)["deny"], json!([]));
+}
+
 /// AC6/AC7/AC9/AC10: an IN-FLIGHT cancel tree-kills the running process, still
 /// promotes the (cancelled) terminal outcome, returns `FailedAudited`, GCs the
 /// rundir, and leaves ZERO surviving process tree.

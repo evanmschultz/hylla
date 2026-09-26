@@ -435,7 +435,10 @@ fn an_ingest_declared_profile_is_served_by_a_later_unpinned_serve() {
     // covers, then an ingest naming it. Copying the default's KEYS is what makes
     // the cover total without this test restating the taxonomy.
     let mut declaring = Serve::open(&config_path, &[]);
-    declaring.call("hylla_admin_group_create", json!({"name": PROFILE}));
+    declaring.call(
+        "hylla_admin_group_create",
+        json!({"name": PROFILE, "description": "Every shipped coordinate, declared anew."}),
+    );
     let shipped = declaring.call(
         "hylla_admin_prompt_list",
         json!({"prompt_group": "default"}),

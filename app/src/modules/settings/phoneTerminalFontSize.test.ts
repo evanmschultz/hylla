@@ -81,8 +81,10 @@ describe("the phone's terminal size is its own", () => {
   // pref renders the desktop's size beside a phone-sized terminal. Ranging
   // over the whole source tree catches the next one too, which a list of files
   // cannot — and the settings UI that edits the size lives outside `modules/`.
+  // Rooted at `src/`, never `app/`: that adds node_modules — ~20x the files,
+  // no source — and a walk slow enough to time out under load.
   it("no surface renders from the raw desktop pref", () => {
-    const src = fileURLToPath(new URL("../../../", import.meta.url));
+    const src = fileURLToPath(new URL("../../", import.meta.url));
     const offenders: string[] = [];
     const walk = (dir: string): void => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {

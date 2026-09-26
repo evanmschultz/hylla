@@ -31,6 +31,9 @@
 //! without an extraction run dialling a model. See [`concept_seed`] for what
 //! that does and does not represent.
 //!
+//! `--seed-board <path>` writes the board cards and questions a declared file
+//! names into the work graph; see [`board_seed`].
+//!
 //! `--db <path>` opens a persistent on-disk corpus at `path` instead of
 //! the default in-memory store, mirroring the Tauri shell's
 //! `build_state_from` (`app/src-tauri/src/hylla.rs`) sequence —
@@ -42,6 +45,9 @@
 // `src/bin/concept_seed.rs` is auto-discovered by cargo as a SECOND binary.
 #[path = "devserver/concept_seed.rs"]
 mod concept_seed;
+
+#[path = "devserver/board_seed.rs"]
+mod board_seed;
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -83,12 +89,14 @@ const DEFAULT_ADDR_TOML: &str = "fe_api_addr = \"127.0.0.1:4952\"\n";
 /// the environment both outrank it by construction.
 fn shipped_defaults_toml() -> String {
     format!(
-        "{DEFAULT_ADDR_TOML}{}{}{}{}",
+        "{DEFAULT_ADDR_TOML}{}{}{}{}{}",
         hylla_config::WEIGHTS_DEFAULTS_TOML,
         hylla_config::EMBED_BATCH_DEFAULTS_TOML,
         hylla_config::STORAGE_WRITE_DEFAULTS_TOML,
         // A run an answer resumes is driven under these, and they compile no fallback.
-        hylla_config::WORKFLOW_RUN_DEFAULTS_TOML
+        hylla_config::WORKFLOW_RUN_DEFAULTS_TOML,
+        // Fallback `split` splits at this size and compiles none of its own.
+        hylla_config::SPLIT_DEFAULTS_TOML
     )
 }
 
@@ -660,6 +668,9 @@ async fn main() -> Result<(), BoxError> {
     }
 
     let work = open_work(dirs.as_ref(), &cascade).await?;
+    if let Some(path) = board_seed::seed_board_arg()? {
+        board_seed::seed_board(&work, &settings, &path).await?;
+    }
 
     let state = hylla_fe_api::router::RouterState::new(api, settings.clone(), work).await?;
     // The policy root and run bounds are NOT required here: the runner refuses an answer naming

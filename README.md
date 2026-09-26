@@ -220,6 +220,44 @@ loudly. The one case that does not stop is an input over the model's cap with `f
 `reject`: that item is left unembedded and reported, and the rest continue. Put your key in the environment, never in the
 config file: `key_env_var` holds a variable name, not a key.
 
+### Phone alerts for questions
+
+When the orchestrator asks you a question, Hylla can push an alert to your phone. Off by default.
+
+Today the sink is [ntfy](https://docs.ntfy.sh): Hylla POSTs to a topic URL, and the ntfy iPhone app
+shows the alert. The alert carries only the question's one-line title and a tap link — never the
+full explanation.
+
+```toml
+[notify]
+enabled = true
+kind = "ntfy"
+url = "https://ntfy.your-tailnet.ts.net/hylla-questions"
+token_env_var = "NTFY_TOKEN"   # optional
+timeout_ms = 5000
+connect_timeout_ms = 2000
+```
+
+| Key | What it does | Default |
+| --- | --- | --- |
+| `notify.enabled` | Send an alert per question | `false` |
+| `notify.kind` | Sink format. Only `ntfy`. | none — required when enabled |
+| `notify.url` | Topic URL. No user, password or query — put a token in the env var instead. | none — required when enabled |
+| `notify.token_env_var` | The **name** of the env var holding a bearer token | none |
+| `notify.timeout_ms` | Total request timeout, milliseconds | none — required when enabled |
+| `notify.connect_timeout_ms` | Connection timeout, milliseconds | none — required when enabled |
+
+**A failed alert is an error you see.** The question stays on the board.
+
+**Pick where the text goes:**
+
+- **Self-hosted over Tailscale — text stays yours.** Run ntfy on your machine and expose it with
+  `tailscale serve`, which gives it HTTPS. Set `upstream-base-url: "https://ntfy.sh"` in ntfy's
+  `server.yml` so iOS wakes promptly. ntfy.sh then sees only a message ID and a hash of the topic;
+  the phone fetches the text from your server over Tailscale.
+- **Public ntfy.sh — simplest.** Use `https://ntfy.sh/<long-random-topic>`. The text passes through
+  ntfy.sh, and anyone who knows the topic can read it.
+
 ## Ingest
 
 **Do not ingest untrusted code.** Hylla's design uses language servers during ingest, and language
