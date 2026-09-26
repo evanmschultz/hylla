@@ -53,7 +53,7 @@ mod util;
 mod vocab;
 mod workflow;
 
-pub use composite::CompositeRow;
+pub use composite::{CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
     InvalidClaimCaller, shipped_enrichment_claim_policy,
@@ -239,7 +239,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 30);
+        assert_eq!(v, 31);
 
         for table in [
             "settings",
