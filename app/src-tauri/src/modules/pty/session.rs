@@ -22,9 +22,10 @@ const AGENT_EVENT: &str = "terax:agent-signal";
 const FLUSH_COALESCE: Duration = Duration::from_millis(4);
 const FLUSH_MAX_IDLE: Duration = Duration::from_millis(50);
 const READ_BUF: usize = 16 * 1024;
-/// Any ring keeps the newest output, however large one flush is; this floor
-/// makes a reload bring back at least 16 KiB of it, several full screens,
-/// rather than a fragment of the last line. `REPLAY_RING_MIN` in
+/// A ring of `cap` bytes replays everything written while that fits, and
+/// otherwise its newest bytes up to the last one written, less at most 1 KiB
+/// at the front skipped to open on a line start. At this floor that is at
+/// least 15 KiB, several full screens. `REPLAY_RING_MIN` in
 /// `app/src/modules/settings/replayRing.ts` must match.
 pub(crate) const MIN_RELOAD_RING_BYTES: usize = 16 * 1024;
 // Cap on buffered-but-not-yet-flushed bytes. On overflow we discard the
@@ -97,7 +98,7 @@ impl Sink {
     /// session keeps running, and the ring keeps its output for a reattach.
     fn send(&mut self, chunk: Vec<u8>) {
         if let Some(reload) = &mut self.reload {
-            reload.push(Arc::from(chunk.as_slice()));
+            reload.push(&chunk);
         }
         let Some(data) = &self.data else { return };
         if let Err(e) = data.send(Response::new(chunk)) {
@@ -487,10 +488,12 @@ mod ring_tests {
         let line = b"\x1b[32mok\x1b[0m build step \xe2\x9c\x93\n";
         let big: Vec<u8> = line.iter().copied().cycle().take(MAX_PENDING).collect();
         sink.send(big.clone());
+        let prompt = b"\x1b[1;32m~\x1b[0m $ ";
+        sink.send(prompt.to_vec());
         let got = sink.reload.as_ref().expect("ring").snapshot();
         assert!(got.truncated);
         assert!(!got.bytes.is_empty() && got.bytes.len() <= MIN_RELOAD_RING_BYTES);
-        assert!(big.ends_with(&got.bytes));
+        assert!([&big[..], &prompt[..]].concat().ends_with(&got.bytes));
         assert!(got.bytes.starts_with(b"\x1b[32mok"), "cut at a line start");
         assert!(MIN_RELOAD_RING_BYTES - got.bytes.len() < line.len());
     }

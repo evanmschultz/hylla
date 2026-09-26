@@ -1041,9 +1041,8 @@ mod tests {
             false,
             Some(session::MIN_RELOAD_RING_BYTES),
         );
-        // Separate writes, so the reader flushes them as separate chunks the
-        // ring evicts whole. One short line per write stays under
-        // the tty's input limits; echo plus cat's copy overflows the ring.
+        // One short line per write stays under the tty's input limits; echo
+        // plus cat's copy overflows the ring.
         let line = format!("{}\n", "x".repeat(500));
         for _ in 0..40 {
             type_into(&map, 74, &line);
