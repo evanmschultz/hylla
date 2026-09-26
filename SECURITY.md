@@ -38,7 +38,7 @@ Pre-1.0: only the latest release receives security fixes.
 
 - `cargo xtask ci` merge gate: clippy `-D warnings`, full test suite against real storage.
   The 70% coverage floor is NOT a hard gate locally: when `cargo-llvm-cov` is absent it degrades
-  to a reported SKIP (`xtask/src/main.rs:138-145`). The nightly `.github/workflows/coverage.yml`
+  to a reported SKIP (`coverage()` in `xtask/src/main.rs`). The nightly `.github/workflows/coverage.yml`
   IS blocking where it runs.
 - No behavioral mocks in storage tests — real embedded libsql, real parsing.
 - Workflow hooks run in a capability-scoped, no-JIT JS sandbox (no fs/net/env; ops, memory, and

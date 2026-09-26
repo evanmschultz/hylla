@@ -38,8 +38,8 @@ Normative detail for Hylla. Ratified intent = `docs/MVP_DECISIONS_LOG.md` (resol
 
 ## B. Configuration
 
-**INV-010 — One config reader, one path authority.** `hylla-config` is the sole reader of the environment and the sole resolver of on-disk paths. Precedence is a single fail-loud provenance-tracked cascade: built-in defaults < TOML < env. Every resolved value records its layer.
-*F:* a `std::env` read outside `hylla-config`; a second config reader; a resolved value with no provenance. *G:* `cargo xtask env-guard` (`xtask/src/main.rs:18,23`).
+**INV-010 — One config reader, one path authority.** `hylla-config` is the sole reader of the environment and the sole resolver of on-disk paths. Precedence is a single fail-loud provenance-tracked cascade: built-in defaults < env. Every resolved value records its layer. **There is no TOML layer and no config file of any kind: every setting is a settings.db row, and env carries only what cannot live in a database — the data dir, secret VALUES, the log level, test switches (DL-361, DL-390).** Each TOML read still in `crates/hylla-config` or a host is a conformance defect against this line; the code, not this line, says which remain.
+*F:* a `std::env` read outside `hylla-config`; a second config reader; a resolved value with no provenance; a setting read from a TOML or other config file; an ordinary setting overridable from env. *G:* `cargo xtask env-guard` (`xtask/src/main.rs:18,23`).
 
 **INV-011 — Storage location can never be sourced from storage.** Path resolution completes before any store opens.
 *F:* a config key required to open a store that is only readable from that store. *G:* `hylla-config` data-dir tests.
