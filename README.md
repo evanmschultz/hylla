@@ -202,6 +202,7 @@ connect_timeout_ms = 5000
 | `providers.<p>.timeout_ms` | Total request timeout, milliseconds | none — required |
 | `providers.<p>.connect_timeout_ms` | Connection timeout, milliseconds | none — required |
 | `providers.<p>.response_format` | Your structured-output constraint as JSON text. Hylla picks no schema; a value that is not a JSON object is refused when the client is built. See the note under this table for where it is read. | none — the request carries no schema |
+| `providers.<p>.request_extra` | Extra JSON fields for a chat request body, such as OpenRouter's `provider` pin. Must be a JSON object and may not set a key Hylla sets itself. See the note under this table. | none — the body carries nothing extra |
 
 Algorithm ids use lowercase ASCII letters, digits and single underscores. The desktop app's model
 settings and the operator-only MCP tools `hylla_settings_model_set` / `_get` / `_list` edit every
@@ -214,6 +215,32 @@ inside `hylla_link_corpus` — and that tool takes its own `models_toml` argumen
 it. A value declared here, or in the desktop app, or through `hylla_settings_model_set`, is stored
 and goes no further today. Every other key above is read from this file. Where a declared tier
 should reach a spawned CLI agent is still open (`docs/DEFERRED.md` AF59).
+
+**`request_extra` is validated but not yet sent by `hylla_link_corpus`.** A declared value is parsed
+and checked, and the judge's request goes out without it.
+
+**The chat route Hylla's own dev and live test tiers declare** is GLM 5.3 Flash through OpenRouter,
+pinned to Together AI. It is our choice for our own runs, never a default Hylla picks for you:
+
+```toml
+[models.analogy_judge]
+model = "openrouter/z-ai/glm-5.3-flash"
+
+[providers.openrouter]
+base_url = "https://openrouter.ai/api/v1"
+auth_mode = "api_key"
+key_env_var = "OPENROUTER_API_KEY"
+timeout_ms = 30000
+connect_timeout_ms = 5000
+request_extra = '{"provider":{"only":["together"],"allow_fallbacks":false,"require_parameters":true}}'
+```
+
+The live chat tiers read the same values from `hylla_test_support::dev_route`. They are ignored by
+default and spend money; run them with `OPENROUTER_API_KEY` set:
+
+```sh
+cargo nextest run -p hylla-llm -p hylla-concept --run-ignored ignored-only declared_dev_route
+```
 
 **A provider failure stops the run.** A provider that errors or times out fails the ingest or query
 loudly. The one case that does not stop is an input over the model's cap with `fallback_policy`
@@ -430,7 +457,9 @@ the scientific literature.
 **Harness profiles** (desktop app, stored in `settings.db`) describe how to launch your own agent
 CLI: a name, one `argv` list, working directory, config directory, MCP seed, output mode (`json`,
 `jsonl` or `text`), timeout, and API settings. Seed profiles exist for Claude Code and Codex
-(subscription) and omp (API key via OpenRouter), with a 120,000 ms timeout; edit or replace them.
+(subscription) and omp (API key via OpenRouter, `--model=z-ai/glm-5.3-flash@together`), with a
+120,000 ms timeout; edit or replace them. The omp seed applies to a new `settings.db`; an existing
+omp row keeps what it has.
 **Store environment-variable names, never secret values** — a declared value is refused. `argv` is
 stored exactly as you write it, so a secret typed into `argv` is stored in plain text.
 
