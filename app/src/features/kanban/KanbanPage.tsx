@@ -23,9 +23,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { createHyllaClient, type HyllaClient } from "@/lib/hylla";
+import {
+  createHyllaClient,
+  type HyllaClient,
+  type KanbanBoard,
+} from "@/lib/hylla";
+import { settleQuestion, useLinkedQuestion } from "@/lib/questionLink";
 import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
-import type { RunStatus, RunSummary } from "./board";
+import { isBoardCard, type RunStatus, type RunSummary } from "./board";
 import { KanbanBoardView } from "./KanbanBoardView";
 import { type DetailCard, KanbanCardDetail } from "./KanbanCardDetail";
 import { useKanbanBoard } from "./useKanbanBoard";
@@ -128,6 +133,14 @@ export default function KanbanPage({
   // By id, so each poll's fresh card replaces the one shown.
   const [openCardId, setOpenCardId] = useState<string | null>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
+  // The question a tapped push named: its card opens on it.
+  const [focusQuestionId, setFocusQuestionId] = useState<string | null>(null);
+  const [linkMissed, setLinkMissed] = useState(false);
+  const linked = useLinkedQuestion();
+  // The board on screen when the tap arrived, which may predate the question.
+  const boardAtTap = useRef<{ seq: number; board: KanbanBoard | null } | null>(
+    null,
+  );
   const openCard: DetailCard | null =
     openCardId === null || board === null
       ? null
@@ -163,6 +176,32 @@ export default function KanbanPage({
   }, [sortedRuns, selectedRunId]);
 
   const selectedRun = sortedRuns.find((r) => r.runId === selectedRunId) ?? null;
+
+  // A board read before the tap may lack the question, so that one is refreshed
+  // and only a read taken after the tap can say the question is gone.
+  useEffect(() => {
+    if (linked === null) return;
+    if (boardAtTap.current?.seq !== linked.seq) {
+      boardAtTap.current = { seq: linked.seq, board };
+      refresh();
+    }
+    if (board === null) return;
+    const holder = [...board.cards, ...board.free_cards].find((c) =>
+      c.questions.some((q) => q.id === linked.id),
+    );
+    if (holder === undefined) {
+      if (board === boardAtTap.current.board) return;
+      settleQuestion(linked);
+      setLinkMissed(true);
+      return;
+    }
+    settleQuestion(linked);
+    setLinkMissed(false);
+    if (!isBoardCard(holder)) setSelectedRunId(holder.run_id);
+    opener.current = null;
+    setFocusQuestionId(linked.id);
+    setOpenCardId(holder.id);
+  }, [linked, board, refresh]);
 
   const runCards =
     board === null || selectedRun === null
@@ -243,6 +282,26 @@ export default function KanbanPage({
         </Alert>
       )}
 
+      {linkMissed && (
+        <Alert
+          variant="destructive"
+          data-tone="error"
+          data-testid="kanban-link-missed"
+          className="flex items-center gap-2"
+        >
+          <AlertTitle className="flex-1">
+            That question isn't on the board.
+          </AlertTitle>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setLinkMissed(false)}
+          >
+            Dismiss
+          </Button>
+        </Alert>
+      )}
+
       {feedError !== null && (
         <Alert
           variant="destructive"
@@ -284,6 +343,7 @@ export default function KanbanPage({
                   aria-label={`Answer ${card.title}, ${open} open`}
                   onClick={(e) => {
                     opener.current = e.currentTarget;
+                    setFocusQuestionId(null);
                     setOpenCardId(card.id);
                   }}
                   className="h-auto max-w-full whitespace-normal text-left"
@@ -314,13 +374,18 @@ export default function KanbanPage({
             runId={selectedRun?.runId ?? null}
             onOpenCard={(cardId, button) => {
               opener.current = button;
+              setFocusQuestionId(null);
               setOpenCardId(cardId);
             }}
           />
           <KanbanCardDetail
             card={openCard}
             client={seam}
-            onClose={() => setOpenCardId(null)}
+            focusQuestionId={focusQuestionId}
+            onClose={() => {
+              setOpenCardId(null);
+              setFocusQuestionId(null);
+            }}
             onAnswered={refresh}
             onCloseAutoFocus={(e) => {
               // No Radix Trigger opened it, so return focus to the card itself.

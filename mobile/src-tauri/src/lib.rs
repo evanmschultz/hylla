@@ -7,6 +7,7 @@ pub mod link_commands;
 pub mod link_identity;
 pub mod link_retry;
 pub mod phone_lock;
+pub mod question_link;
 
 /// Every shipped declaration into a store holding none of it, then the lock that
 /// store declares. `file` is a parameter so a test drives the real boot against
@@ -47,6 +48,7 @@ fn shipped<R: tauri::Runtime>(
             link_identity::Keychain,
         )))
         .manage(link_commands::LinkSession::default())
+        .manage(question_link::Pending::default())
         .invoke_handler(tauri::generate_handler![
             link_identity::link_device_public_key,
             link_commands::link_pair,
@@ -57,7 +59,8 @@ fn shipped<R: tauri::Runtime>(
             link_commands::link_forget,
             link_commands::link_status,
             phone_lock::phone_unlock,
-            phone_lock::phone_lock_state
+            phone_lock::phone_lock_state,
+            question_link::question_link_take
         ])
         .build(context)
 }
@@ -75,7 +78,17 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
     shipped(builder, tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_, _| {});
+        .run(on_event);
+}
+
+/// The loop's only listener: a URL iOS opened the app with.
+fn on_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: tauri::RunEvent) {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if let tauri::RunEvent::Opened { urls } = &event {
+        question_link::on_opened(app, urls);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    let _ = (app, event);
 }
 
 #[cfg(test)]
@@ -253,11 +266,43 @@ mod tests {
         app.state::<link_commands::LinkSession>();
     }
 
+    /// A cold start opens the URL before the webview listens: the shipped
+    /// composition holds it until the webview takes it, once, parsed against
+    /// the scheme this build's config declares.
+    #[test]
+    fn an_opened_link_waits_for_the_webview_and_is_taken_once() {
+        let home = ScratchHome::new();
+        std::env::set_var("HOME", &home.0);
+
+        let mut context = mock_context(noop_assets());
+        context.config_mut().identifier = "io.hylla.mobile.link-test".into();
+        context
+            .config_mut()
+            .plugins
+            .0
+            .insert(question_link::CONFIG_KEY.into(), json!({"scheme": "hylla"}));
+        let app = shipped(mock_builder(), context).expect("mock app");
+
+        let opened: tauri::Url = "hylla://question?id=hylla-work%40main%2Fquestion%2Fq1"
+            .parse()
+            .unwrap();
+        on_event(app.handle(), tauri::RunEvent::Opened { urls: vec![opened] });
+
+        let take = || question_link::question_link_take(app.state());
+        assert_eq!(
+            take(),
+            Some(question_link::OpenedLink::Question {
+                id: "hylla-work@main/question/q1".into()
+            })
+        );
+        assert_eq!(take(), None, "a link is taken once");
+    }
+
     /// Every command name the webview calls. Restated here on purpose: the
     /// handler list is a macro, so a name can only be checked against a second
     /// copy — which at least makes dropping one a two-site edit rather than the
     /// silent deletion of a screen's only route to the phone.
-    const COMMANDS: [&str; 10] = [
+    const COMMANDS: [&str; 11] = [
         "link_device_public_key",
         "link_pair",
         "link_pair_cancel",
@@ -268,6 +313,7 @@ mod tests {
         "link_status",
         "phone_unlock",
         "phone_lock_state",
+        "question_link_take",
     ];
 
     fn invoke(webview: &tauri::WebviewWindow<MockRuntime>, cmd: &str) -> String {

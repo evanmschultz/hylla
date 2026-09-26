@@ -43,6 +43,8 @@ const LOCAL_COMMANDS = new Set([
   // The phone's own lock: sent to the desktop, an unlock would answer for the wrong device.
   "phone_unlock",
   "phone_lock_state",
+  // The link iOS opened THIS app with; the desktop never saw it.
+  "question_link_take",
 ]);
 // `emit` and `emit_to` reach phone-side listeners; `listen` rides the desktop.
 const LOCAL_PREFIXES = [
@@ -55,6 +57,7 @@ const LOCAL_PREFIXES = [
 const PHONE_EMITTED_EVENTS: ReadonlySet<string> = new Set([
   "store://change",
   "terax://prefs-changed",
+  "hylla://question-link",
 ]);
 const LISTEN_COMMANDS = new Set([
   "plugin:event|listen",

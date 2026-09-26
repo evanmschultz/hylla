@@ -1,6 +1,7 @@
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { getLaunchDir } from "@/lib/launchDir";
+import { useOpenBoardOnLinkedQuestion } from "@/lib/questionLink";
 import { quoteShellArg } from "@/lib/shellQuote";
 import { usePresence } from "@/lib/usePresence";
 import { useZoom } from "@/lib/useZoom";
@@ -395,6 +396,11 @@ export default function App() {
   const isBlockTab = activeTerminalTab?.blocks === true;
   const isEditorTab = activeTab?.kind === "editor";
   const isGitHistoryTab = activeTab?.kind === "git-history";
+  // A tapped question push lands on the board; the board opens the question.
+  useOpenBoardOnLinkedQuestion(
+    () => openHyllaFeature("kanban"),
+    activeTab?.kind === "kanban",
+  );
 
   useEditorFileSync({ tabs, tabsRef, editorRefs });
   useDraftNotice(isPhoneBuild(), (path) => {

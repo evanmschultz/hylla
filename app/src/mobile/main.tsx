@@ -6,6 +6,7 @@ import * as React from "react";
 import ReactDOM from "react-dom/client";
 import { MobileApp } from "./MobileApp";
 import { MobileShell } from "./MobileShell";
+import { QuestionLinks } from "./QuestionLinks";
 import { applyMobileTheme } from "./mobileTheme";
 import { trackVisualViewport } from "./viewport";
 
@@ -24,6 +25,7 @@ if (!mobileRoot) {
 ReactDOM.createRoot(mobileRoot).render(
   <React.StrictMode>
     <MobileShell>
+      <QuestionLinks />
       <MobileApp />
     </MobileShell>
   </React.StrictMode>,
