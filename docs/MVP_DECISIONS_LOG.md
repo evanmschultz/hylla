@@ -14890,3 +14890,21 @@ settings db!" No TOML, no `.hylla/` config files, no per-host config file of any
 
 Broken if: any Hylla host reading a setting from a TOML or other config file; a `.hylla/` config
 file any host needs; an ordinary setting overridable from env; a default copied into a row on read.
+
+## DL-391 · WE TALK THROUGH THE BOARD; THE ORCHESTRATOR RUNS IN TMUX IN A HYLLA TAB; SELF-HOSTED PUSH (dev-ruled 2026-09-26)
+
+1. **The board is how the developer and the orchestrator talk, and it comes first.** Questions,
+   decisions and findings are board nodes (work.db), asked through MCP and answered in the desktop
+   app or the phone. A node can be archived or deleted in one clear, consistent way, so nothing is
+   lost the way prose notes get lost. Decisions found in old chat are NOT treated as rulings until
+   they are raised as board questions and answered.
+2. **The orchestrator runs in tmux inside a Hylla (stable) terminal tab.** The developer reaches it
+   from the Mac, and from the phone through its terminal mirror. An app restart or update must not
+   end the session; Hylla re-attaches to tmux. rmux, zellij and herdr are researched later as
+   options. Supersedes the 2026-09-25 "Ghostty only, no tmux" working rule and amends DL-347's
+   "rmux-style" wording to this.
+3. **Phone push is ntfy SELF-HOSTED on the developer's Mac, reached over Tailscale** (ruled
+   2026-09-25), never the public ntfy.sh. The notify target is a setting in settings.db.
+
+Broken if: a decision recorded only in prose with no board node; an app update that kills the
+orchestrator's session; a push sent through a public ntfy server.
