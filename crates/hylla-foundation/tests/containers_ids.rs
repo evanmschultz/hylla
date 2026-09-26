@@ -98,7 +98,7 @@ async fn no_file_node_is_a_code_node() {
     let by_id: BTreeSet<&hylla_model::NodeId> = nodes.iter().map(|n| &n.core.id).collect();
     let mut code_kinded = Vec::new();
     let mut missing = Vec::new();
-    for path in world.git.files(BRANCH).keys() {
+    for path in world.git.ingested_files(BRANCH).keys() {
         let id = hylla_model::NodeIdBuilder::new(&artifact())
             .segment(path.clone())
             .build();

@@ -10,7 +10,14 @@ import { test, type Page } from "@playwright/test";
 interface SweepSeam {
   readonly hoveredNodeId: string | null;
   hasChildren(id: string): boolean;
+  hasVisibleNeighbor(id: string): boolean;
+  getVisiblePointCandidates(
+    requirement: CandidateRequirement,
+  ): readonly { id: string; x: number; y: number }[];
 }
+
+/** What a picked node must satisfy. */
+export type CandidateRequirement = "connected" | "foldable";
 type SweepWindow = Window & { __hyllaCosmos?: SweepSeam };
 
 /** Screen rect the sweep walks, in Playwright page coordinates. */
@@ -65,6 +72,45 @@ export async function awaitHoverPick(page: Page): Promise<void> {
       );
     }
   });
+}
+
+/**
+ * Walks the renderer's own drawn points and confirms one through Cosmos's real
+ * hover picker. Preferred over {@link sweepForNode}: a blind grid pays a
+ * throttled picker round trip per empty point, so on a slow frame clock it
+ * outruns any budget, and its hit rate on few-pixel nodes depends on layout.
+ */
+export async function pickCandidateNode(
+  page: Page,
+  requirement: CandidateRequirement,
+): Promise<SweepHit | null> {
+  const candidates = await page.evaluate(
+    (needed) =>
+      (
+        window as unknown as SweepWindow
+      ).__hyllaCosmos?.getVisiblePointCandidates(needed) ?? [],
+    requirement,
+  );
+  for (const target of candidates) {
+    await page.mouse.move(target.x, target.y);
+    await awaitHoverPick(page);
+    const hovered = await page.evaluate(
+      () =>
+        (window as unknown as SweepWindow).__hyllaCosmos?.hoveredNodeId ?? null,
+    );
+    if (hovered === null) continue;
+    const matches = await page.evaluate(
+      ({ id, needed }) => {
+        const seam = (window as unknown as SweepWindow).__hyllaCosmos;
+        return needed === "foldable"
+          ? (seam?.hasChildren(id) ?? false)
+          : (seam?.hasVisibleNeighbor(id) ?? false);
+      },
+      { id: hovered, needed: requirement },
+    );
+    if (matches) return { id: hovered, sx: target.x, sy: target.y };
+  }
+  return null;
 }
 
 /**

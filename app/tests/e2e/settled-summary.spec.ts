@@ -164,6 +164,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "a11y.spec.ts": "not-readiness",
   "artifacts.spec.ts": "not-readiness",
   "backend.ts": "not-readiness",
+  "board-card.spec.ts": "not-readiness",
   "concept-groups.spec.ts": "not-readiness",
   "concept-pane.spec.ts": "not-readiness",
   "console-collectors.ts": "not-readiness",
@@ -185,6 +186,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   ]),
   "graph.spec.ts": claimant(1),
   "hover-sweep.ts": "not-readiness",
+  "ingest-refuse.spec.ts": "not-readiness",
   // A manual look script, not a tier spec; its wait still reads readiness.
   "hud-look.mjs": claimant(1),
   "kanban-reachable.spec.ts": "not-readiness",
