@@ -13,6 +13,7 @@
 //! diagnostic goes to stderr.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -21,11 +22,11 @@ use clap::builder::NonEmptyStringValueParser;
 use clap::{Args, ValueEnum};
 use hylla_harness::{
     CapabilityGap, RunDir, SnapshotPin, SpawnScope, UpstreamCommand, compile_authority_overlay,
-    load_mint, materialize_authority_upstream, mint_and_seed, verify_authority_pins,
+    kept_tools, load_mint, materialize_authority_upstream, mint_and_seed, verify_authority_pins,
     verify_narrows, verify_upstream_authority,
 };
 use hylla_mcp::VersionPin;
-use hylla_model::SnapshotPredicate;
+use hylla_model::{ArtifactRef, NodeQuery, Scope, SnapshotPredicate};
 use serde_json::{Map, Value, json};
 
 use crate::cmd::common;
@@ -66,7 +67,7 @@ pub struct PolicyMintArgs {
     #[arg(long, value_parser = NonEmptyStringValueParser::new())]
     pub session: String,
     /// Key of the printed `mcpServers` entry.
-    #[arg(long, default_value = "hylla")]
+    #[arg(long, default_value = "hylla", value_parser = NonEmptyStringValueParser::new())]
     pub server_name: String,
     /// Env var NAME the upstream needs. Its value is read for the probe only and never
     /// written; the entry carries `${NAME}` for the harness to expand.
@@ -91,6 +92,9 @@ fn check_session(session: &str) -> anyhow::Result<()> {
 
 /// The concrete snapshot `pin` names on `artifact_id@branch`, resolved through the same gate
 /// every bounded read uses, so a pin the served tools would refuse is refused here first.
+///
+/// A pin that sees no node is refused: a mistyped branch otherwise resolves to an empty
+/// snapshot and mints a session that answers every read with nothing.
 async fn resolve_snapshot(
     config_path: Option<&Utf8Path>,
     args: &PolicyMintArgs,
@@ -111,10 +115,58 @@ async fn resolve_snapshot(
             args.artifact_id, args.branch
         )
     })?;
-    match read.at {
-        SnapshotPredicate::At(snapshot) => Ok(snapshot.value()),
+    let snapshot = match read.at {
+        SnapshotPredicate::At(snapshot) => snapshot.value(),
         other => bail!("the version pin resolved to {other:?}, not one snapshot"),
+    };
+    let artifact = ArtifactRef::new(args.artifact_id.clone(), args.branch.clone())
+        .with_context(|| format!("name {}@{}", args.artifact_id, args.branch))?;
+    // A membership probe, not a read: one row answers "is anything there".
+    let probe = storage
+        .nodes_page(
+            NodeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                snapshot: Some(read.at),
+                ..NodeQuery::default()
+            },
+            NonZeroU32::MIN,
+            None,
+        )
+        .await
+        .with_context(|| format!("read {}@{}", args.artifact_id, args.branch))?;
+    if probe.items.is_empty() {
+        bail!(
+            "{}@{} holds nothing at snapshot {snapshot}. Check the artifact id and branch; \
+             nothing was minted.",
+            args.artifact_id,
+            args.branch
+        );
     }
+    Ok(snapshot)
+}
+
+/// Kept tools a bound serve refuses on every call: the orchestrator-only class.
+fn orchestrator_only(kept: &std::collections::BTreeSet<String>) -> Vec<&str> {
+    kept.iter()
+        .map(String::as_str)
+        .filter(|name| {
+            hylla_mcp::registry::find(name)
+                .is_some_and(|spec| spec.authority == hylla_mcp::AuthorityClass::Sm)
+        })
+        .collect()
+}
+
+/// Parses one `--upstream-env` NAME, naming the flag in the refusal. The rejected text is
+/// never echoed: a pasted secret value lands here as readily as a name.
+fn upstream_env_name(name: &str) -> anyhow::Result<hylla_config::EnvVarName> {
+    hylla_config::EnvVarName::parse(UPSTREAM_ENV_DECLARED_BY, name.to_owned()).map_err(|err| {
+        match err {
+            hylla_config::ConfigError::InvalidProviderKeyEnvVar { reason, .. } => {
+                anyhow::anyhow!("--upstream-env: the name {reason}")
+            }
+            other => anyhow::Error::new(other).context("--upstream-env"),
+        }
+    })
 }
 
 /// One stderr line per distinct gap, naming every tool it covers. A line per tool buries
@@ -160,7 +212,8 @@ fn static_upstream(config_path: Option<&Utf8Path>) -> anyhow::Result<UpstreamCom
 /// stdout, and returns it.
 ///
 /// # Errors
-/// An unsealed or unreadable ceiling, an unresolvable pin, a failed probe, any gate refusal
+/// An unsealed or unreadable ceiling, an unresolvable pin or one that sees no node, a bound
+/// serve over a ceiling keeping orchestrator-only tools, a failed probe, any gate refusal
 /// (partial authority tool, card tool with no card, drift), or a reused session name.
 pub async fn run(config_path: Option<&Utf8Path>, args: PolicyMintArgs) -> anyhow::Result<Value> {
     check_session(&args.session)?;
@@ -171,7 +224,7 @@ pub async fn run(config_path: Option<&Utf8Path>, args: PolicyMintArgs) -> anyhow
     let upstream = static_upstream(config_path)?;
     let mut probed = upstream.clone();
     for name in &args.upstream_env {
-        let var = hylla_config::EnvVarName::parse(UPSTREAM_ENV_DECLARED_BY, name.clone())?;
+        let var = upstream_env_name(name)?;
         let value = hylla_config::resolve_secret_from_env(&var)?;
         probed.env.push((var.as_str().to_owned(), value));
     }
@@ -187,6 +240,18 @@ pub async fn run(config_path: Option<&Utf8Path>, args: PolicyMintArgs) -> anyhow
         snapshot: SnapshotPin::Concrete(snapshot),
         card: None,
     };
+    if args.serve == ServeBinding::Bound {
+        let kept = kept_tools(&tools, &base);
+        let refused = orchestrator_only(&kept);
+        if !refused.is_empty() {
+            bail!(
+                "--serve bound cannot serve this ceiling: it keeps orchestrator-only tools ({}), \
+                 and a bound serve refuses them on every call. Use --serve unbound, or a ceiling \
+                 without them. Nothing was minted.",
+                refused.join(", ")
+            );
+        }
+    }
     let compiled = compile_authority_overlay(&scope, &base, &tools)?;
     report_gaps(&compiled.capability_gaps);
     let served = match args.serve {
@@ -304,5 +369,36 @@ mod tests {
             assert!(check_session(bad).is_err(), "{bad:?} accepted");
         }
         assert!(check_session("orch-2026.1_a").is_ok());
+    }
+
+    #[test]
+    fn an_empty_server_name_is_refused() {
+        let argv: Vec<&str> = FULL.iter().copied().chain(["--server-name", ""]).collect();
+        let err = Harness::try_parse_from(argv).expect_err("empty server name accepted");
+        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
+    }
+
+    #[test]
+    fn a_reserved_upstream_env_name_is_refused_naming_the_flag() {
+        let err = upstream_env_name("HYLLA_TOKEN").expect_err("reserved name accepted");
+        let text = err.to_string();
+        assert!(
+            text.starts_with("--upstream-env:") && text.contains("HYLLA_"),
+            "{text}"
+        );
+        assert!(!text.contains("provider"), "{text}");
+        assert!(
+            !text.contains("HYLLA_TOKEN"),
+            "the rejected name is echoed: {text}"
+        );
+    }
+
+    #[test]
+    fn only_orchestrator_only_tools_block_a_bound_serve() {
+        let kept: std::collections::BTreeSet<String> =
+            ["hylla_board_get", "hylla_search", "hylla_node_full"]
+                .map(String::from)
+                .into();
+        assert_eq!(orchestrator_only(&kept), ["hylla_board_get"]);
     }
 }

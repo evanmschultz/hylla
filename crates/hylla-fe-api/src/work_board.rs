@@ -210,6 +210,7 @@ fn step_of_card(card: &NodeId, key: &str, run_key: &str) -> Result<String, Kanba
 ///
 /// # Errors
 /// A card with no run, a key the projection did not write, or storage failure.
+#[cfg(feature = "card-answer")]
 pub(crate) async fn card_run_step(
     work: &WorkGraph,
     card: &NodeId,
