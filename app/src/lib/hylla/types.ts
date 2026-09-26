@@ -762,13 +762,14 @@ export interface KanbanQuestion {
 }
 
 /** What an accepted answer wrote and how the resumed run ended — mirror of
- * `hylla_fe_api::CardAnswerOutcome`. */
+ * `hylla_fe_api::CardAnswerOutcome`. The run fields are all `null` for a
+ * board card, which resumes no run. */
 export interface CardAnswerOutcome {
   answer_id: string;
-  run_id: string;
-  step_key: string;
+  run_id: string | null;
+  step_key: string | null;
   /** `completed`, `failed`, `cancelled` or `suspended`. */
-  run_status: string;
+  run_status: string | null;
 }
 
 /**
