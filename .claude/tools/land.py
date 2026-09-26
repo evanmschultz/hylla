@@ -22,6 +22,7 @@ Never passes --no-verify: the hooks are the point.
 """
 
 import argparse
+import os
 import re
 import shutil
 import subprocess
@@ -199,6 +200,39 @@ def reap(lane: Path, branch: str) -> int:
         shutil.rmtree(lane, ignore_errors=True)
         run(["git", "worktree", "prune"], REPO)
         print("ok prune leftover")
+    return clean_build_dirs(lane.name[len(PREFIX):])
+
+
+# One lane owns one dir per package set. `app/src-tauri` and `mobile/src-tauri`
+# resolve different packages from the workspace, so each gets its own, and a
+# reap that cleans one strands the others — measured at 9.7 GiB on one lane.
+BUILD_DIR_SUFFIXES = ("", "-tauri", "-mobile", "-rel", "-doclint", "-docwarn")
+
+
+def clean_build_dirs(job: str, root: Path | None = None) -> int:
+    """`cargo clean` every build dir this lane owned.
+
+    `cargo clean` rather than a delete: it takes cargo's own build lock, so it
+    waits behind a build still using the dir instead of pulling files out from
+    under it, and it can only remove cargo's own artifacts.
+    """
+    if root is None:
+        found = run([sys.executable, "-B", str(Path(__file__).with_name("reap.py")), "root"], REPO)
+        if found.returncode != 0:
+            print(f"FAILED at clean build dirs: no declared scratch root: {found.stderr.strip()}", file=sys.stderr)
+            return 1
+        root = Path(found.stdout.strip())
+    for suffix in BUILD_DIR_SUFFIXES:
+        target = root / f"hylla-gate-lane-{job}{suffix}"
+        if not target.is_dir():
+            continue
+        env = {**os.environ, "CARGO_TARGET_DIR": str(target)}
+        done = subprocess.run(["cargo", "clean"], cwd=REPO, env=env, capture_output=True, text=True)
+        if done.returncode != 0:
+            print(f"FAILED at clean {target.name}: {done.stderr.strip()}", file=sys.stderr)
+            return 1
+        freed = (done.stderr.strip().splitlines() or ["cleaned"])[-1].strip()
+        print(f"ok clean {target.name} ({freed})")
     return 0
 
 
