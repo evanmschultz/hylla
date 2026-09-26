@@ -14613,3 +14613,26 @@ Broken if: two ingests of one fixture at one commit that differ structurally; an
 that alters the structural result with no deliberate expected-result update; a remote ingest that
 leaves its clone behind, on success or failure; a remote clone that relaxes the static-ingest trust
 properties; fixture content under a licence that is neither permissive nor public domain.
+
+## DL-382 · A NEW DEPENDENCY IS APPROVED ON A WRITTEN JUSTIFICATION; FEW DEPS IS A SAFETY GOAL, NOT A BAN (dev-ruled 2026-09-25)
+
+Supersedes HYLLA §2's "Orch may `cargo add`/`update`" as the authority for ADDING a dependency, and
+retires any reading of the policy as "avoid new dependencies". The pinning, 72-hour, yank, advisory,
+licence and `WHY` rules of §2 and DL-357 are unchanged.
+
+1. **A NEW dependency needs the developer's approval** before it is added — and on a contributor's
+   pull request, the maintainer's. The same holds for a new direct use of a transitive crate, and for
+   enabling a feature that pulls in new crates.
+2. **The approval rests on a written justification:** why it is needed, why this crate over the
+   alternatives (including writing it ourselves), and evidence that it is GOOD, SAFE and ACTIVELY
+   MAINTAINED — licence, RUSTSEC/OSV advisories, yank history, release activity, maintainer count.
+3. **A 1.x "stable" version number is not required.** A 0.x crate that is sound and actively
+   maintained qualifies; an abandoned 1.x does not.
+4. **Few dependencies is a safety goal, never a ban.** When a good crate does what we need, we use
+   it rather than reinvent it. Hand-writing what a maintained crate already does needs the same
+   justification; only a genuinely small, simple need is written in-house by default.
+5. **Moving an existing dependency** within §2's rules needs no approval.
+
+Broken if: a dependency added, or a feature enabling new crates, with no recorded approval and
+justification; a justification with no maintenance or advisory evidence; a reimplementation of a
+maintained crate's job with no justification; "avoids a dependency" given as the reason for either.
