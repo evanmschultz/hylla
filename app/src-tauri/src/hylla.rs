@@ -763,6 +763,7 @@ async fn seed_and_capture_donor(
     // Insert-if-absent: a user's edit to a shipped default survives every launch.
     hylla_workflow::seed_shipped_defaults(settings).await?;
     settings.seed_default_ingest_declarations().await?;
+    settings.seed_default_phone_link().await?;
     settings
         .harness_list(Some(1))
         .await?

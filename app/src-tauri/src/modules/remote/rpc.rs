@@ -731,15 +731,12 @@ mod tests {
         );
     }
 
-    /// The example is what operators copy, so its list must parse and must keep
-    /// out what the plan excludes.
+    /// "Allow the whole app" is one click, so the gate itself, reading the
+    /// shipped list, must keep out what no phone should hold.
     #[test]
-    fn the_documented_example_list_parses_and_keeps_out_secrets_and_close_all() {
-        let example = camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/examples/desktop-settings.toml");
-        let mut declared = Cascade::new();
-        declared.push(Layer::from_file(&example).expect("the example parses"));
-        let allow = super::Allowlist::declared(&declared).expect("the example list is valid");
+    fn the_shipped_full_app_list_parses_and_keeps_out_secrets_and_close_all() {
+        let declared = crate::phone_link::full_app_declaration();
+        let allow = super::Allowlist::declared(&declared).expect("the shipped list is valid");
         let admitted = |cmd: &str| allow.admits(cmd);
 
         assert_eq!(
@@ -978,24 +975,16 @@ mod tests {
 
     /// What `pty_open` reads from the app: PTY state, a workspace registry, and
     /// settings declaring the fanout, all under `root`.
-    fn pty_app(root: &std::path::Path) -> tauri::App<tauri::test::MockRuntime> {
-        let root = camino::Utf8Path::from_path(root).expect("a utf-8 temp dir");
-        std::fs::write(
-            root.join("desktop-settings.toml"),
-            "[remote_terminal]\nreplay_ring_bytes = 1048576\nbroadcast_chunks = 256\n",
-        )
-        .expect("the settings file");
-        let mut locate = Cascade::new();
-        locate.push(Layer::from_pairs(std::iter::once((
-            "HYLLA_DATA_DIR".to_owned(),
-            root.to_string(),
-        ))));
-        let settings = crate::desktop_settings::DesktopSettings::load(&locate)
-            .expect("the temp settings load");
+    fn pty_app(_root: &std::path::Path) -> tauri::App<tauri::test::MockRuntime> {
+        let mut link = hylla_settings::shipped_phone_link().expect("the seed parses");
+        link.tuning.replay_ring_bytes = 1_048_576;
+        link.tuning.broadcast_chunks = 256;
+        let bounds = crate::phone_link::FanoutBounds::default();
+        bounds.follow(Some(&link));
         tauri::test::mock_builder()
             .manage(crate::modules::pty::PtyState::default())
             .manage(crate::modules::workspace::WorkspaceRegistry::default())
-            .manage(settings)
+            .manage(bounds)
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .expect("the mock app builds")
     }
@@ -2095,6 +2084,54 @@ mod tests {
             ),
             (true, true, true, true, true),
             "{absent}\n{empty_entry}\n{inner_star}\n{bare_star}\n{whole:?}"
+        );
+    }
+
+    /// The shipped row, turned on with its command list left empty, is served
+    /// and a paired phone asks it for a shell. The same row listing `pty_open`
+    /// is the control: it proves the refusal comes from the empty list.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_empty_command_list_serves_a_phone_that_cannot_start_a_shell() {
+        let ask = |commands: Vec<String>| async move {
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .and_then(|l| l.local_addr())
+                .expect("a free port")
+                .port();
+            let link = hylla_settings::PhoneLink {
+                enabled: true,
+                listen: Some(format!("127.0.0.1:{port}")),
+                commands,
+                ..hylla_settings::shipped_phone_link().expect("the seed parses")
+            };
+            let root = camino::Utf8Path::new("/nonexistent/hylla-phone-link-test");
+            let cascade = crate::phone_link::cascade(&link, root).expect("a valid row");
+            let server = testing::serve(&cascade, &mock_app_handle())
+                .await
+                .expect("the row starts")
+                .expect("an enabled row binds");
+            let mut ws = phone(&server).await;
+            let mut answers = Vec::new();
+            for (id, cmd) in [
+                (1, "pty_open"),
+                (2, "shell_run_command"),
+                (3, "remote_sessions"),
+            ] {
+                let answer = call(&mut ws, plain(id, cmd)).await;
+                answers.push(err_naming(
+                    &answer,
+                    id,
+                    &["is not declared in", COMMANDS_KEY],
+                ));
+            }
+            answers
+        };
+
+        let empty = ask(Vec::new()).await;
+        let listed = ask(vec!["pty_open".to_owned()]).await;
+
+        assert_eq!(
+            (empty, listed),
+            (vec![true, true, false], vec![false, true, false])
         );
     }
 }

@@ -203,7 +203,7 @@ mod tests {
     use tauri::Manager;
 
     use super::super::frames::{DesktopFrame, PhoneFrame};
-    use super::super::{Table, COMMANDS_KEY};
+    use super::super::Table;
     use crate::hylla::{self, HyllaState};
     use crate::modules::remote::mock_app_handle;
     use crate::modules::remote::testing::{self, Served};
@@ -213,16 +213,10 @@ mod tests {
 
     const ORIGIN: &str = "tauri://localhost";
 
-    /// This group's slice of the example allowlist: every `hylla_*` entry.
+    /// This group's slice of the full-app list: every `hylla_*` entry.
     fn example_hylla_commands() -> BTreeSet<String> {
-        let path = camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/examples/desktop-settings.toml");
-        let mut example = Cascade::new();
-        example.push(Layer::from_file(&path).expect("the example parses"));
-        example
-            .resolve::<Vec<String>>(COMMANDS_KEY)
-            .expect("the example lists its commands")
-            .value
+        hylla_settings::shipped_full_app_commands()
+            .expect("the full-app list parses")
             .into_iter()
             .filter(|c| c.starts_with("hylla_"))
             .collect()

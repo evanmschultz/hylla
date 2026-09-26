@@ -150,18 +150,11 @@ impl fmt::Display for RemoteError {
                     "remote terminal could not bind {addr} ({BIND_KEY}): {source}"
                 )
             }
-            // The line to paste, not just the name: this refusal is what an
-            // operator meets after an upgrade adds a key their file predates,
-            // and a name alone leaves them hunting for a value.
             Self::Undeclared { key } => {
                 write!(
                     f,
                     "{BIND_KEY} is declared but {key} is not; every shared session needs it"
-                )?;
-                match crate::desktop_settings::shipped_line(key) {
-                    Some(line) => write!(f, "\n\nAdd this under [remote_terminal]:\n{line}"),
-                    None => Ok(()),
-                }
+                )
             }
             Self::InvalidLimit { key, value, reason } => {
                 write!(f, "{key} = {value:?} is invalid: {reason}")
