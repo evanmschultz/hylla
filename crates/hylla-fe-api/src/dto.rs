@@ -866,8 +866,12 @@ pub struct KanbanQuestion {
     pub id: String,
     /// Who asked.
     pub author: String,
+    /// One-line title; `None` for a question written without one.
+    pub title: Option<String>,
     /// The question.
     pub body: String,
+    /// Id of the question this one follows up, when it is a follow-up.
+    pub caused_by: Option<String>,
     /// Answers, in id order; empty while the question is open.
     pub answers: Vec<KanbanEntry>,
 }

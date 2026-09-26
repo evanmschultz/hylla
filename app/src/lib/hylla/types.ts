@@ -757,7 +757,11 @@ export interface KanbanQuestion {
   /** Work-graph node id, the `question_id` an answer names. */
   id: string;
   author: string;
+  /** One-line title; `null` for a question written without one. */
+  title: string | null;
   body: string;
+  /** Id of the question this one follows up, when it is a follow-up. */
+  caused_by: string | null;
   answers: KanbanEntry[];
 }
 
