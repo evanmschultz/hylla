@@ -14666,3 +14666,58 @@ licence and `WHY` rules of §2 and DL-357 are unchanged.
 Broken if: a dependency added, or a feature enabling new crates, with no recorded approval and
 justification; a justification with no maintenance or advisory evidence; a reimplementation of a
 maintained crate's job with no justification; "avoids a dependency" given as the reason for either.
+
+## DL-383 · PROOF BAR, PROMPT OVERLAP, ARTIFACT TYPE, GDD COPIES, CONCEPT AGENTS, FUSION, GIX, FIXTURES (dev-ruled 2026-09-25)
+
+Answers to the MVP status audit's blocking questions (audit run wf_41d675a6-941).
+
+1. **Proof bar.** Summaries and concepts count as proven only after a real, RECORDED model run by a
+   spawned Claude Code agent authenticated through the user's Claude Code OAuth login (subscription),
+   never an API key. Scripted placeholder text proves the loop, not the feature.
+2. **Prompt overlap.** Component and profile names are unique, checked at CREATION: a profile whose
+   components would give two bodies for the same kind is refused loudly at create or update, naming
+   both. After an edit or delete removes the clash, the same create is allowed. The simplest check
+   that prevents the state; never a resolution rule at ingest time.
+3. **Artifact type is a required ingest argument (refines DL-378 item 8).** Ingest takes an explicit
+   artifact TYPE (code, ebook, paper, …). Hylla checks the type against what the files actually are
+   and fails loudly on a mismatch. A prompt set declares which artifact types it serves; using one on
+   the wrong type (a code prompt set on an ebook) is refused. Several prompt sets may serve one type.
+   A user may declare their own default prompt set per type; nothing is an invisible default. Type,
+   prompt set and ingestion break points (splitting/chunking rules) are connected and checked
+   together: flexible, but secure. Clarified the same day:
+   - **The prompt set is ALWAYS a required argument**, never filled in by Hylla. In the app it is a
+     visible, pre-set field the user can see and change; over MCP or the CLI it is passed every call.
+   - **Artifact types are an open registry**, seeded with code, markdown/docs, paper and ebook as
+     editable rows; users declare their own. An undeclared type is refused loudly.
+   - **One rule decides every refusal:** Hylla programmatically finds every kind in the non-ignored
+     files (a code repo holds several languages plus TOML, YAML, Markdown…). Every kind found must be
+     covered by the declared type's rules AND by the prompt set's block types. Anything uncovered is
+     a loud refusal before any write, naming the files and kinds. The user then adds those
+     extensions to the call's ignore list (beyond .gitignore), switches to a built-in or their own
+     prompt set that covers them, and calls again.
+   - **Two separate refusals, both loud and whole-ingest, never "ingest what fits":**
+     (a) *Cannot parse:* a file Hylla cannot turn into nodes and a graph refuses the ingest. A
+     missing language server says which server to install and to try again; a format Hylla does not
+     support (e.g. Julia, an unknown doc format) says so and asks the user to open an issue.
+     Parsing is NOT user-configurable; prompts are. (b) *No rules for it:* a parsable kind with no
+     prompt-set body refuses until the user makes rules for it — they may reuse other components.
+   - **The prompt set arg** is pre-filled visibly in the app from the user's saved per-type choice.
+9. **Pairing (dev).** No import of the old toml address: the user picks it again, and the old
+   `[remote_terminal]` config leftovers are cleaned out of the code. Dev re-pairs every time until
+   pairing is solid. When pairing changes in a breaking way, stable removes the old pairing and
+   forces a re-pair the same way.
+4. **GDD copies.** Made with the system `git` program (GDD repos are trusted), unless testing and
+   research show gix is simpler and safer — least code that can break wins. Merge back fast-forwards a
+   clean checkout and refuses a dirty one by name.
+5. **Concepts.** The concept judge runs as a spawned Claude agent on the same route shape as
+   summaries. `hylla_submit_concepts` goes through the embeddings prefilter and the LLM verdict.
+6. **Fusion.** The unused Rust fusion module is retired; naive and bage fusion ship as workflow
+   definitions.
+7. **Remote git ingest.** gix clone/network features are approved once the DL-382 dependency report
+   is written.
+8. **Fixtures.** The public fixture repos are published once their content is prepared locally.
+
+Broken if: a summary or concept feature called proven with no recorded OAuth Claude run; an overlap
+detected only at ingest; an ingest accepted without an artifact type, or with a prompt set declared
+for another type; an invisible default prompt set; an ingest that skips an unparseable file
+instead of refusing; a breaking pairing change that leaves a stale pairing silently in place.

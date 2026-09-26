@@ -341,6 +341,23 @@ g_units[3]{id,unit,wave,detail}:
 Every merge to main: the `HYLLA.md` §11 pre-push gate green + Graphify refresh + the active runtime's audit
 artifacts reviewed.
 
+### Unit PARSE-REFUSE + TYPE-ARG (DL-383 items 3, 9; SPEC INV-218) — MVP, owed
+
+- **Parse-or-refuse:** the ingest router today routes unrecognized extensions to `Lang::Text`
+  (`crates/hylla-ingest/src/router.rs`, "unrecognized extensions silently fall back"). That
+  fallback is REMOVED. Before any write, every non-ignored file must have a supported parse route
+  (grammar, plus its language server for code). Otherwise a typed, whole-ingest refusal: a missing
+  server names it and says install and retry; an unsupported format names the file and format and
+  asks for an issue. This covers CLI, MCP, fe-api and the app.
+- **Required `--type`** (an open registry seeded with code, docs/markdown, paper and ebook, editable)
+  and a **required prompt set** declared for that type. A set on the wrong type is refused. The app
+  pre-fills the field visibly from the user's saved per-type choice.
+- **The prompt coverage refusal** (DL-378 gate) names uncovered kinds; the fix is declaring rules
+  or a per-call ignore list beyond `.gitignore`.
+- **Proof:** three-host tests. An unsupported file (e.g. `.jl`) refuses with zero writes. A missing
+  server names it. A wrong-type prompt set refuses. A per-call ignore makes the same call pass.
+  Mutating the fallback back in fails the tests.
+
 ## 4. E2E / battle-testing strategy
 
 - FE: Playwright vs REAL Tauri backend (never bindingless Vite), real dogfood corpus (thousands
