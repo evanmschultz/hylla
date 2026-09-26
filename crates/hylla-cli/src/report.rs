@@ -305,8 +305,15 @@ impl Report {
                     ));
                 }
                 for hit in r.hits.iter().take(shown) {
+                    // An exploration pick is served because the ranker is
+                    // exploring; unmarked, the score printed beside it reads as
+                    // the reason it is here.
+                    let why = match hit.explored {
+                        Some(true) => "  (explored)",
+                        _ => "",
+                    };
                     out.push_str(&format!(
-                        "\n  {:.3}  {}  {}  {}",
+                        "\n  {:.3}  {}  {}  {}{why}",
                         hit.score, hit.kind, hit.name, hit.id
                     ));
                 }
@@ -628,6 +635,7 @@ mod tests {
                     name: format!("hit{i}"),
                     language: None,
                     score: 1.0,
+                    explored: None,
                 })
                 .collect::<Vec<_>>()
         };
@@ -664,6 +672,47 @@ mod tests {
         assert!(
             !whole.contains("showing top"),
             "the notice tracks the cut, not the cap: {whole}"
+        );
+    }
+
+    /// An exploration pick is served because the ranker is EXPLORING, not
+    /// because it scored. The human line prints a score beside every row, so an
+    /// unmarked pick reads as the score that put it there — a row present for a
+    /// reason the operator cannot see.
+    #[test]
+    fn the_human_line_marks_an_exploration_pick_and_leaves_scored_hits_alone() {
+        use crate::cmd::search::{SearchCliReport, SearchHitEntry};
+
+        let hit = |name: &str, explored| SearchHitEntry {
+            id: format!("id-{name}"),
+            kind: "code.Function".to_string(),
+            name: name.to_string(),
+            language: None,
+            score: 1.0,
+            explored,
+        };
+        let human = Report::Search(SearchCliReport {
+            hits: vec![hit("scored", None), hit("lifted", Some(true))],
+            total_drained: 12,
+            truncated: true,
+            snapshot: None,
+        })
+        .human();
+
+        let line = |name: &str| {
+            human
+                .lines()
+                .find(|l| l.contains(name))
+                .unwrap_or_else(|| panic!("no line for {name}: {human}"))
+                .to_string()
+        };
+        assert!(
+            line("lifted").contains("explored"),
+            "the lifted row must say why it is here: {human}"
+        );
+        assert!(
+            !line("scored").contains("explored"),
+            "and a scored row must not claim it was: {human}"
         );
     }
 

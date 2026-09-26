@@ -309,7 +309,9 @@ pub enum NodeError {
     /// `veracity`, when present, is a durable external-fact weight defined on
     /// `[0.0, 1.0]` (DL-33 OQ1) — mirrors [`crate::edge::EdgeError`]'s
     /// `ConfidenceOutOfRange`. `None` (no external fact) is always valid;
-    /// out-of-band `Some` fails loud, never clamped.
+    /// out-of-band `Some` fails loud, never clamped. The interval itself is
+    /// [`crate::Veracity`]'s, so this arm and [`crate::SearchHit`]'s field
+    /// cannot come to disagree about it.
     #[error("node veracity must be within [0.0, 1.0], got {value}")]
     VeracityOutOfRange {
         /// The offending out-of-range value.
@@ -582,10 +584,10 @@ impl Validate for NodeCore {
         if let Some(locator) = &self.locator {
             locator.validate()?;
         }
-        if let Some(v) = self.veracity
-            && !(0.0..=1.0).contains(&v)
-        {
-            return Err(NodeError::VeracityOutOfRange { value: v });
+        if let Some(v) = self.veracity {
+            crate::Veracity::new(v).map_err(|refused| NodeError::VeracityOutOfRange {
+                value: refused.value,
+            })?;
         }
         // AF8 id↔scope coherence (NODES only): the id must EQUAL the scope's
         // prefix or sit strictly UNDER it. The `/` boundary is load-bearing —

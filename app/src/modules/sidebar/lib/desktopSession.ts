@@ -28,6 +28,19 @@ export function heldBy(refusal: string): string | null {
 }
 
 /**
+ * The holder as the READER can honestly be told, or null where it cannot be
+ * named. The refusal carries the DESKTOP's label for the holder, and two
+ * connections can carry one label — a phone that reconnected, a second view
+ * from this one. Telling a reader their own phone is holding the terminal is
+ * worse than not naming it at all, so a name this device also answers to is
+ * never said back.
+ */
+export function heldByOther(refusal: string): string | null {
+  const who = heldBy(refusal);
+  return who === null || who === thisDevice() ? null : who;
+}
+
+/**
  * Milliseconds the desktop says the other side keeps the session, or null for
  * a refusal that is not a wait. This is what makes a hold self-clearing:
  * nothing is shown and nothing is pressed, the same bytes go again.
@@ -333,7 +346,7 @@ export function desktopSession(device: string): {
         const waited = waitedMs;
         if (wait !== null) {
           dropWaiting(
-            `${heldBy(refusal)} has been typing for ${Math.round(waited / 1000)}s`,
+            `${heldByOther(refusal) ?? "someone else"} has been typing for ${Math.round(waited / 1000)}s`,
           );
           return;
         }

@@ -47,12 +47,75 @@
 
 use std::collections::BTreeSet;
 
+use libsql::{Transaction, TransactionBehavior};
+
 use crate::{LibsqlError, LibsqlStorage};
+
+/// Column names of `table` in declaration order.
+async fn table_columns(tx: &Transaction, table: &str) -> Result<Vec<String>, LibsqlError> {
+    let mut rows = tx
+        .query(
+            &format!("SELECT name FROM pragma_table_info('{table}')"),
+            (),
+        )
+        .await?;
+    let mut columns = Vec::new();
+    while let Some(row) = rows.next().await? {
+        columns.push(row.get::<String>(0)?);
+    }
+    Ok(columns)
+}
+
+/// One piece placement is all three span values or none.
+macro_rules! edge_span_rule {
+    () => {
+        "(span_ordinal IS NULL) = (span_start IS NULL) AND (span_start IS NULL) = (span_end IS NULL)"
+    };
+}
+
+/// The `edges` column list and constraints, shared by the fresh CREATE and the
+/// legacy rebuild so the two can never describe different tables.
+macro_rules! edges_columns {
+    () => {
+        concat!(
+            r#"(
+    scope_kind TEXT NOT NULL,
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    from_id TEXT NOT NULL,
+    to_id TEXT NOT NULL,
+    edge_family TEXT NOT NULL,
+    relation_kind TEXT NOT NULL DEFAULT '',
+    algo_provenance TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    confidence_tier TEXT NOT NULL,
+    veracity REAL,
+    version_start INTEGER NOT NULL,
+    version_end INTEGER,
+    span_ordinal INTEGER,
+    span_start INTEGER,
+    span_end INTEGER,
+    CHECK ("#,
+            edge_span_rule!(),
+            r#"),
+    PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
+)"#
+        )
+    };
+}
+
+/// The span clause as stored in `sqlite_master`; its absence marks an `edges`
+/// table created before the rule existed.
+const EDGE_SPAN_CHECK_SQL: &str = concat!("CHECK (", edge_span_rule!(), ")");
+
+/// Scratch name for the checked `edges` table while it is filled.
+const EDGE_REBUILD_TABLE: &str = "edges_span_rebuild";
 
 /// The full schema DDL, run as one `execute_batch` call so table + index
 /// creation is atomic with respect to any concurrent reader (SQLite/libsql
 /// runs `execute_batch` as an implicit transaction).
-const SCHEMA_SQL: &str = r#"
+const SCHEMA_SQL: &str = concat!(
+    r#"
 CREATE TABLE IF NOT EXISTS artifacts (
     artifact_id TEXT NOT NULL,
     branch TEXT NOT NULL,
@@ -99,26 +162,9 @@ CREATE INDEX IF NOT EXISTS idx_nodes_open_by_file
     ON nodes (scope_kind, artifact_id, branch, file_path)
     WHERE version_end IS NULL;
 
-CREATE TABLE IF NOT EXISTS edges (
-    scope_kind TEXT NOT NULL,
-    artifact_id TEXT NOT NULL,
-    branch TEXT NOT NULL,
-    from_id TEXT NOT NULL,
-    to_id TEXT NOT NULL,
-    edge_family TEXT NOT NULL,
-    relation_kind TEXT NOT NULL DEFAULT '',
-    algo_provenance TEXT NOT NULL,
-    confidence REAL NOT NULL,
-    confidence_tier TEXT NOT NULL,
-    veracity REAL,
-    version_start INTEGER NOT NULL,
-    version_end INTEGER,
-    span_ordinal INTEGER,
-    span_start INTEGER,
-    span_end INTEGER,
-    CHECK ((span_ordinal IS NULL) = (span_start IS NULL) AND (span_start IS NULL) = (span_end IS NULL)),
-    PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
-);
+CREATE TABLE IF NOT EXISTS edges "#,
+    edges_columns!(),
+    r#";
 
 CREATE INDEX IF NOT EXISTS idx_edges_identity
     ON edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind);
@@ -292,7 +338,8 @@ CREATE TABLE IF NOT EXISTS ingest_checkpoints (
         )
     )
 );
-"#;
+"#
+);
 
 /// The three promoted enrichment columns, `(name, sql_type, json_path)`,
 /// added additively to a pre-existing `nodes` table by
@@ -387,6 +434,7 @@ impl LibsqlStorage {
         self.ensure_ingest_checkpoint_publication_columns().await?;
         self.ensure_veracity_columns().await?;
         self.ensure_edge_span_columns().await?;
+        self.ensure_edge_span_check().await?;
         self.ensure_embedding_rejected_column().await?;
         self.ensure_external_calls_column().await?;
         self.conn.execute_batch(ENRICHMENT_INDEX_SQL).await?;
@@ -526,9 +574,9 @@ impl LibsqlStorage {
 
     /// Additively grows a pre-existing `edges` table with the nullable
     /// `span_ordinal` / `span_start` / `span_end` columns. Touches zero rows:
-    /// a legacy edge placed no piece, and NULL is exactly that. The fresh
-    /// table's all-or-none CHECK cannot be added by `ALTER TABLE`, so
-    /// `row_to_edge` refuses a partial triple on read instead.
+    /// a legacy edge placed no piece, and NULL is exactly that. `ALTER TABLE`
+    /// cannot add the all-or-none CHECK; [`Self::ensure_edge_span_check`]
+    /// rebuilds the table to carry it.
     ///
     /// # Errors
     /// [`LibsqlError::Backend`] if a `pragma_table_info` query or an
@@ -552,6 +600,120 @@ impl LibsqlStorage {
                     .await?;
             }
         }
+        Ok(())
+    }
+
+    /// Rebuilds an `edges` table that lacks the span all-or-none CHECK, so a
+    /// database created before the rule enforces it on write like a fresh one.
+    ///
+    /// One immediate transaction: scan, create, copy, drop, rename, and replay
+    /// of the old table's own indexes and triggers. Any failure rolls back to
+    /// the untouched legacy table, and the next open retries from scratch.
+    /// Nothing else depends on `edges`: no foreign key, view, FTS or vector
+    /// index names it.
+    ///
+    /// # Errors
+    /// [`LibsqlError::CorruptRow`] naming the first row that breaks the rule,
+    /// or a column the checked table has no place for — the table is left
+    /// unchanged, never copied lossily. [`LibsqlError::Backend`] on any SQL
+    /// failure.
+    async fn ensure_edge_span_check(&self) -> Result<(), LibsqlError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let table_sql: String = {
+            let mut rows = tx
+                .query(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'edges'",
+                    (),
+                )
+                .await?;
+            match rows.next().await? {
+                Some(row) => row.get(0)?,
+                None => return Err(LibsqlError::CorruptRow("edges table is missing".into())),
+            }
+        };
+        if table_sql.contains(EDGE_SPAN_CHECK_SQL) {
+            return Ok(());
+        }
+
+        {
+            let mut rows = tx
+                .query(
+                    concat!(
+                        "SELECT scope_kind, artifact_id, branch, from_id, to_id, edge_family,
+                            relation_kind, version_start, span_ordinal, span_start, span_end
+                         FROM edges WHERE NOT (",
+                        edge_span_rule!(),
+                        ") LIMIT 1"
+                    ),
+                    (),
+                )
+                .await?;
+            if let Some(row) = rows.next().await? {
+                return Err(LibsqlError::CorruptRow(format!(
+                    "edges row has a partial span, so the span CHECK cannot be added: \
+                     scope_kind={} artifact_id={} branch={} from_id={} to_id={} \
+                     edge_family={} relation_kind={} version_start={} \
+                     ordinal={:?} start={:?} end={:?}",
+                    row.get::<String>(0)?,
+                    row.get::<String>(1)?,
+                    row.get::<String>(2)?,
+                    row.get::<String>(3)?,
+                    row.get::<String>(4)?,
+                    row.get::<String>(5)?,
+                    row.get::<String>(6)?,
+                    row.get::<i64>(7)?,
+                    row.get::<Option<i64>>(8)?,
+                    row.get::<Option<i64>>(9)?,
+                    row.get::<Option<i64>>(10)?,
+                )));
+            }
+        }
+
+        let mut dependents = Vec::new();
+        {
+            let mut rows = tx
+                .query(
+                    "SELECT sql FROM sqlite_master
+                     WHERE tbl_name = 'edges' AND type IN ('index', 'trigger') AND sql IS NOT NULL",
+                    (),
+                )
+                .await?;
+            while let Some(row) = rows.next().await? {
+                dependents.push(row.get::<String>(0)?);
+            }
+        }
+
+        tx.execute(
+            &format!("CREATE TABLE {EDGE_REBUILD_TABLE} {}", edges_columns!()),
+            (),
+        )
+        .await?;
+        let checked = table_columns(&tx, EDGE_REBUILD_TABLE).await?;
+        let legacy = table_columns(&tx, "edges").await?;
+        if let Some(stray) = legacy.iter().find(|column| !checked.contains(*column)) {
+            return Err(LibsqlError::CorruptRow(format!(
+                "edges column {stray} has no place in the checked table; nothing was copied"
+            )));
+        }
+        let columns = legacy.join(", ");
+        tx.execute(
+            &format!("INSERT INTO {EDGE_REBUILD_TABLE} ({columns}) SELECT {columns} FROM edges"),
+            (),
+        )
+        .await?;
+        tx.execute("DROP TABLE edges", ()).await?;
+        tx.execute(
+            &format!("ALTER TABLE {EDGE_REBUILD_TABLE} RENAME TO edges"),
+            (),
+        )
+        .await?;
+        for sql in dependents {
+            tx.execute(&sql, ()).await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -1328,5 +1490,378 @@ mod tests {
             node.core.external_calls.is_empty(),
             "a legacy row recorded no external call"
         );
+    }
+
+    /// `edges` and its indexes exactly as a database created before the span
+    /// columns carried them.
+    const PRE_SPAN_EDGES_SQL: &str = r#"
+        CREATE TABLE edges (
+            scope_kind TEXT NOT NULL,
+            artifact_id TEXT NOT NULL,
+            branch TEXT NOT NULL,
+            from_id TEXT NOT NULL,
+            to_id TEXT NOT NULL,
+            edge_family TEXT NOT NULL,
+            relation_kind TEXT NOT NULL DEFAULT '',
+            algo_provenance TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            confidence_tier TEXT NOT NULL,
+            veracity REAL,
+            version_start INTEGER NOT NULL,
+            version_end INTEGER,
+            PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
+        );
+        CREATE INDEX idx_edges_identity
+            ON edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind);
+        CREATE INDEX idx_edges_open_by_to
+            ON edges (scope_kind, artifact_id, branch, to_id)
+            WHERE version_end IS NULL;
+    "#;
+
+    /// The span columns as the additive migration left them on such a table.
+    const SPAN_COLUMNS_ALTER_SQL: &str = r#"
+        ALTER TABLE edges ADD COLUMN span_ordinal INTEGER;
+        ALTER TABLE edges ADD COLUMN span_start INTEGER;
+        ALTER TABLE edges ADD COLUMN span_end INTEGER;
+    "#;
+
+    struct LegacyEdge {
+        artifact: hylla_model::ArtifactRef,
+        from_id: String,
+        to_id: String,
+    }
+
+    async fn seed_legacy_edge(storage: &LibsqlStorage, with_span_columns: bool) -> LegacyEdge {
+        use hylla_model::{ArtifactRef, NodeIdBuilder};
+
+        storage
+            .conn
+            .execute_batch(PRE_SPAN_EDGES_SQL)
+            .await
+            .expect("seed pre-span edges");
+        if with_span_columns {
+            storage
+                .conn
+                .execute_batch(SPAN_COLUMNS_ALTER_SQL)
+                .await
+                .expect("add span columns the additive way");
+        }
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").expect("valid ref");
+        let from_id = NodeIdBuilder::new(&artifact).segment("n1").build();
+        let to_id = NodeIdBuilder::new(&artifact).segment("n2").build();
+        storage
+            .conn
+            .execute(
+                "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
+                    relation_kind, algo_provenance, confidence, confidence_tier, version_start)
+                 VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9, 'EXTRACTED', 1)",
+                ("github.com/me/foo", from_id.as_str(), to_id.as_str()),
+            )
+            .await
+            .expect("seed legacy edge");
+        LegacyEdge {
+            artifact,
+            from_id: from_id.as_str().to_owned(),
+            to_id: to_id.as_str().to_owned(),
+        }
+    }
+
+    async fn edges_table_sql(storage: &LibsqlStorage) -> String {
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'edges'",
+                (),
+            )
+            .await
+            .expect("query sqlite_master");
+        rows.next()
+            .await
+            .expect("row fetch")
+            .expect("edges table")
+            .get(0)
+            .expect("sql")
+    }
+
+    async fn edge_index_names(storage: &LibsqlStorage) -> Vec<String> {
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT name FROM sqlite_master
+                 WHERE type = 'index' AND tbl_name = 'edges' AND sql IS NOT NULL ORDER BY name",
+                (),
+            )
+            .await
+            .expect("query indexes");
+        let mut names = Vec::new();
+        while let Some(row) = rows.next().await.expect("index row") {
+            names.push(row.get::<String>(0).expect("index name"));
+        }
+        names
+    }
+
+    /// Every `edges` object in `sqlite_master`, plus anything named after the
+    /// rebuild scratch table, so "left as it was" covers indexes, triggers and
+    /// a leaked scratch table rather than one table's SQL.
+    async fn edges_schema(storage: &LibsqlStorage) -> Vec<(String, String, String)> {
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT type, name, COALESCE(sql, '') FROM sqlite_master
+                 WHERE name IN ('edges', ?1) OR tbl_name IN ('edges', ?1)
+                 ORDER BY type, name",
+                [EDGE_REBUILD_TABLE],
+            )
+            .await
+            .expect("query sqlite_master");
+        let mut objects = Vec::new();
+        while let Some(row) = rows.next().await.expect("schema row") {
+            objects.push((
+                row.get::<String>(0).expect("type"),
+                row.get::<String>(1).expect("name"),
+                row.get::<String>(2).expect("sql"),
+            ));
+        }
+        objects
+    }
+
+    /// A partial span with the legacy edge's endpoints, differing only in
+    /// `version_start` so no key collides.
+    async fn insert_partial_span(
+        storage: &LibsqlStorage,
+        edge: &LegacyEdge,
+    ) -> Result<u64, libsql::Error> {
+        storage
+            .conn
+            .execute(
+                "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
+                    relation_kind, algo_provenance, confidence, confidence_tier, version_start,
+                    span_ordinal, span_start, span_end)
+                 VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9,
+                    'EXTRACTED', 2, 0, 0, NULL)",
+                (
+                    "github.com/me/foo",
+                    edge.from_id.as_str(),
+                    edge.to_id.as_str(),
+                ),
+            )
+            .await
+    }
+
+    async fn hydrated_edges(storage: &LibsqlStorage, edge: &LegacyEdge) -> Vec<hylla_model::Edge> {
+        use hylla_model::{EdgeQuery, Scope};
+        storage
+            .edges_page(
+                EdgeQuery {
+                    scope: Some(Scope::Artifact(edge.artifact.clone())),
+                    ..Default::default()
+                },
+                std::num::NonZeroU32::new(16).expect("non-zero"),
+                None,
+            )
+            .await
+            .expect("read edges")
+            .items
+    }
+
+    /// A pre-span database gains the span CHECK on open: its edge survives with
+    /// its indexes, a partial span is refused on write, and reopening is a no-op.
+    #[tokio::test]
+    async fn pre_span_edges_table_is_rebuilt_with_the_span_check() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let edge = seed_legacy_edge(&storage, false).await;
+        assert!(
+            !edges_table_sql(&storage)
+                .await
+                .contains(EDGE_SPAN_CHECK_SQL)
+        );
+
+        storage.ensure_schema().await.expect("upgrade");
+
+        assert!(
+            edges_table_sql(&storage)
+                .await
+                .contains(EDGE_SPAN_CHECK_SQL)
+        );
+        assert_eq!(
+            edge_index_names(&storage).await,
+            ["idx_edges_identity", "idx_edges_open_by_to"]
+        );
+        let edges = hydrated_edges(&storage, &edge).await;
+        assert_eq!(edges.len(), 1, "legacy edge survives the rebuild");
+        // Every value lands in the column it came from: the copy names its
+        // columns, so a positional copy would reverse the edge in silence.
+        assert_eq!(edges[0].from.as_str(), edge.from_id);
+        assert_eq!(edges[0].to.as_str(), edge.to_id);
+        assert_eq!(edges[0].relation_kind.as_deref(), Some("imports"));
+        assert_eq!(edges[0].algo_provenance.as_str(), "ts@0.1.0");
+        assert_eq!(edges[0].span, None);
+        assert!(
+            insert_partial_span(&storage, &edge).await.is_err(),
+            "rebuilt table refuses a partial span"
+        );
+        let rebuilt = edges_schema(&storage).await;
+
+        storage.ensure_schema().await.expect("idempotent reopen");
+        assert_eq!(
+            edges_schema(&storage).await,
+            rebuilt,
+            "a second open rebuilds nothing"
+        );
+        assert_eq!(hydrated_edges(&storage, &edge).await.len(), 1);
+    }
+
+    /// A partial span already stored cannot be carried into the checked table:
+    /// the open fails naming the row, and the legacy table is left as it was.
+    #[tokio::test]
+    async fn pre_span_edges_rebuild_refuses_a_stored_partial_span() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let edge = seed_legacy_edge(&storage, true).await;
+        insert_partial_span(&storage, &edge)
+            .await
+            .expect("legacy table has no CHECK to stop it");
+        let before = edges_schema(&storage).await;
+
+        let err = storage
+            .ensure_schema()
+            .await
+            .expect_err("partial span must refuse the rebuild");
+        let LibsqlError::CorruptRow(detail) = &err else {
+            panic!("expected CorruptRow, got {err:?}");
+        };
+        assert!(detail.contains(&edge.from_id), "names the row: {detail}");
+        assert!(
+            detail.contains("version_start=2"),
+            "names the row: {detail}"
+        );
+
+        assert_eq!(edges_schema(&storage).await, before, "schema untouched");
+        let mut rows = storage
+            .conn
+            .query("SELECT COUNT(*) FROM edges", ())
+            .await
+            .expect("count");
+        let count: i64 = rows
+            .next()
+            .await
+            .expect("row")
+            .expect("count row")
+            .get(0)
+            .expect("count");
+        assert_eq!(count, 2, "no row lost");
+    }
+
+    /// A column the checked table does not declare would be lost by the copy,
+    /// so the rebuild refuses naming it and leaves the table as it was.
+    #[tokio::test]
+    async fn pre_span_edges_rebuild_refuses_an_undeclared_column() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        seed_legacy_edge(&storage, true).await;
+        storage
+            .conn
+            .execute("ALTER TABLE edges ADD COLUMN stray_note TEXT", ())
+            .await
+            .expect("add stray column");
+        let before = edges_schema(&storage).await;
+
+        let err = storage
+            .ensure_schema()
+            .await
+            .expect_err("stray column must refuse the rebuild");
+        let LibsqlError::CorruptRow(detail) = &err else {
+            panic!("expected CorruptRow, got {err:?}");
+        };
+        assert!(detail.contains("stray_note"), "names the column: {detail}");
+        assert_eq!(
+            edges_schema(&storage).await,
+            before,
+            "schema untouched, scratch table rolled back"
+        );
+    }
+
+    /// A fault after the old table is dropped rolls the whole rebuild back, and
+    /// the next open of the same file completes it.
+    #[tokio::test]
+    async fn pre_span_edges_rebuild_survives_a_fault_mid_rebuild() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let edge = {
+            let storage = LibsqlStorage::open_local(&path).await.expect("open");
+            let edge = seed_legacy_edge(&storage, true).await;
+            // RENAME re-parses every view, so one naming a missing table fails
+            // the rebuild after DROP TABLE has already run.
+            storage
+                .conn
+                .execute(
+                    "CREATE VIEW rebuild_fault AS SELECT * FROM no_such_table",
+                    (),
+                )
+                .await
+                .expect("plant fault");
+            // Control on the instrument: the planted view lets DROP TABLE through
+            // and fails RENAME, so the rebuild faults after its DROP.
+            storage
+                .conn
+                .execute_batch("CREATE TABLE fault_probe (x); DROP TABLE fault_probe;")
+                .await
+                .expect("DROP TABLE is not stopped by the view");
+            storage
+                .conn
+                .execute("CREATE TABLE fault_probe (x)", ())
+                .await
+                .expect("probe table");
+            let rename = storage
+                .conn
+                .execute("ALTER TABLE fault_probe RENAME TO fault_probe2", ())
+                .await
+                .expect_err("RENAME is stopped by the view");
+            assert!(rename.to_string().contains("rebuild_fault"), "{rename}");
+            storage
+                .conn
+                .execute("DROP TABLE fault_probe", ())
+                .await
+                .expect("drop probe");
+            // Schema AND rows, because "rolled back" is both: an error returned
+            // over a half-copied table would satisfy neither.
+            let before_schema = edges_schema(&storage).await;
+            let before_rows = hydrated_edges(&storage, &edge).await;
+
+            let err = storage
+                .ensure_schema()
+                .await
+                .expect_err("planted fault must fail the rebuild");
+            assert!(
+                matches!(&err, LibsqlError::Backend(_))
+                    && err.to_string().contains("rebuild_fault"),
+                "expected the planted view to fail the rebuild, got {err:?}"
+            );
+            assert_eq!(
+                edges_schema(&storage).await,
+                before_schema,
+                "legacy table, its indexes and no scratch table"
+            );
+            assert_eq!(
+                hydrated_edges(&storage, &edge).await,
+                before_rows,
+                "every row exactly as it was"
+            );
+            assert_eq!(before_rows.len(), 1, "the comparison above is not vacuous");
+            storage
+                .conn
+                .execute("DROP VIEW rebuild_fault", ())
+                .await
+                .expect("clear fault");
+            edge
+        };
+
+        let storage = LibsqlStorage::open_local(&path).await.expect("reopen");
+        storage.ensure_schema().await.expect("next open completes");
+        assert!(
+            edges_table_sql(&storage)
+                .await
+                .contains(EDGE_SPAN_CHECK_SQL)
+        );
+        assert_eq!(hydrated_edges(&storage, &edge).await.len(), 1);
+        assert!(insert_partial_span(&storage, &edge).await.is_err());
     }
 }

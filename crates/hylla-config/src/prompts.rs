@@ -9,8 +9,9 @@
 //! Key resolution only. WHERE a template BODY comes from is a separate axis;
 //! nothing here resolves a body.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use camino::Utf8Path;
 use serde::Deserialize;
 
 use crate::ConfigError;
@@ -26,11 +27,13 @@ use crate::provenance::Resolved;
 /// whose parser mints other raw kinds redeclares `prompts.node_types` in TOML
 /// and wins over this layer, kind by kind.
 ///
-/// A book form takes its OWN `book.*` raw namespace rather than reusing a
-/// `doc.*` kind: one raw kind admits exactly one entry, so sharing a raw
-/// spelling would force books onto the paper semantic kind. The raw kinds are
-/// declared ahead of any emitter — an undeclared kind is a hard failure at
-/// enrichment, and a declared kind nothing mints costs nothing.
+/// AN ENTRY DECLARED AHEAD OF ITS EMITTER IS NOT FREE, which is why no `book.*`
+/// kind is declared here while the book builders are unbuilt. A `required` entry
+/// is a body the INGEST GATE demands of every operator profile, so declaring a
+/// kind nothing mints obliges a body for a node that cannot exist, and the
+/// operator has no way to tell which of their bodies are load-bearing. The
+/// reverse guard in `hylla-prompt` ranges over every demanded key for this
+/// reason. Declare a kind in the same change that mints it.
 ///
 /// The required entries carry the EXPECTED registry key rather than leaving a
 /// consumer to derive one. A gate that authors its own pair-to-key table can
@@ -42,9 +45,9 @@ use crate::provenance::Resolved;
 /// interstitial run, a `let`, a struct field — which are never summarized and so
 /// owe no template. That is why it requires none, and why requiring one of it
 /// would demand a prompt for a node no agent is ever offered. A namespace
-/// declaring NO fallback keeps the loud refusal: `doc.*` and `book.*` are minted
-/// by our own builders and are closed sets, so an unexpected kind there is a
-/// defect to surface rather than a kind to absorb.
+/// declaring NO fallback keeps the loud refusal: `doc.*` is minted by our own
+/// builders and is a closed set, so an unexpected kind there is a defect to
+/// surface rather than a kind to absorb.
 ///
 /// A SUMMARIZED kind therefore needs its own exact entry, and the spelling that
 /// counts is the one the code builder mints — `code.<grammar node kind>`, which
@@ -52,8 +55,10 @@ use crate::provenance::Resolved;
 /// semantic one. The per-language entries below are the units and containers the
 /// shipped unit declaration names, kind for kind. The per-file holder
 /// (`file.Source`) sits outside that namespace: a file is not a language unit,
-/// so no grammar spelling reaches it. The `code.<Capitalized>` entries sit above
-/// a file, where the emitter is still owed, and are declared ahead of it.
+/// so no grammar spelling reaches it. Above the file the builder mints
+/// `container.artifact` and `container.<declared label>`; the label is the
+/// user's word for the grouping, so it takes a namespace fallback rather than an
+/// exact entry no declaration can be enumerated ahead of.
 ///
 /// Several grammars spell one job differently and several spell different jobs
 /// alike, so the mapping is MANY-TO-ONE onto a language-neutral semantic set: a
@@ -72,7 +77,6 @@ node_types = [
   { raw = "file.Source", semantic = "file", required = [{ action = "summarize", key = "code.file" }] },
   { raw = "code.Package", semantic = "package", required = [{ action = "summarize", key = "code.package" }] },
   { raw = "code.Project", semantic = "project", required = [{ action = "summarize", key = "code.project" }] },
-  { raw = "code.Test", semantic = "test", required = [{ action = "summarize", key = "code.test" }] },
 
   { raw = "code.const_item", semantic = "const_or_static", required = [{ action = "summarize", key = "code.const_or_static" }] },
   { raw = "code.static_item", semantic = "const_or_static", required = [{ action = "summarize", key = "code.const_or_static" }] },
@@ -138,16 +142,14 @@ node_types = [
 
   { raw = "code.*", semantic = "code_block", required = [] },
 
+  { raw = "container.artifact", semantic = "project", required = [{ action = "summarize", key = "code.project" }] },
+  { raw = "container.*", semantic = "package", required = [{ action = "summarize", key = "code.package" }] },
+
   { raw = "doc.File", semantic = "markdown_document", required = [{ action = "summarize", key = "markdown.document" }] },
   { raw = "doc.Section", semantic = "markdown_section", required = [{ action = "summarize", key = "markdown.section" }] },
   { raw = "doc.Chunk", semantic = "paper_chunk", required = [{ action = "summarize", key = "paper.chunk" }] },
   { raw = "doc.Page", semantic = "paper_page", required = [{ action = "summarize", key = "paper.page" }] },
   { raw = "doc.Doc", semantic = "paper", required = [{ action = "summarize", key = "paper.paper" }] },
-  { raw = "book.Doc", semantic = "book", required = [{ action = "summarize", key = "book.book" }] },
-  { raw = "book.Chapter", semantic = "book_chapter", required = [{ action = "summarize", key = "book.chapter" }] },
-  { raw = "book.Section", semantic = "book_section", required = [{ action = "summarize", key = "book.section" }] },
-  { raw = "book.Chunk", semantic = "book_chunk", required = [{ action = "summarize", key = "book.chunk" }] },
-  { raw = "book.Page", semantic = "book_page", required = [{ action = "summarize", key = "book.page" }] },
 ]
 "#;
 
@@ -266,10 +268,133 @@ pub fn resolve_declared_node_types(
 
 /// The shipped defaults read through the SAME reader, so a malformed default
 /// declaration fails exactly where an operator's would.
-fn builtin_node_types() -> Result<BTreeMap<String, NodeType>, ConfigError> {
+///
+/// Memoized because the input is a compiled constant: a second parse can only
+/// produce the same table, and this is read once per KIND by a resolver the
+/// enrichment path runs once per node. A parse failure caches nothing, so the
+/// error still surfaces on every call.
+fn builtin_node_types() -> Result<&'static BTreeMap<String, NodeType>, ConfigError> {
+    static BUILTIN: std::sync::OnceLock<BTreeMap<String, NodeType>> = std::sync::OnceLock::new();
+    if let Some(built) = BUILTIN.get() {
+        return Ok(built);
+    }
+    let built = resolve_declared_node_types(&defaults_only_cascade()?)?.value;
+    Ok(BUILTIN.get_or_init(|| built))
+}
+
+/// The shipped declaration PARSED, memoized on the same grounds as
+/// [`builtin_node_types`]: the input is a `&'static str` compiled into the
+/// binary, so no edit can reach it and a second parse can only agree with the
+/// first.
+fn defaults_layer() -> Result<&'static Layer, ConfigError> {
+    static PARSED: std::sync::OnceLock<Layer> = std::sync::OnceLock::new();
+    if let Some(layer) = PARSED.get() {
+        return Ok(layer);
+    }
+    let layer = Layer::defaults(PROMPT_TAXONOMY_DEFAULTS_TOML)?;
+    Ok(PARSED.get_or_init(|| layer))
+}
+
+/// A cascade carrying the shipped taxonomy declaration alone.
+fn defaults_only_cascade() -> Result<Cascade, ConfigError> {
     let mut cascade = Cascade::new();
-    cascade.push(Layer::defaults(PROMPT_TAXONOMY_DEFAULTS_TOML)?);
-    Ok(resolve_declared_node_types(&cascade)?.value)
+    cascade.push(defaults_layer()?.clone());
+    Ok(cascade)
+}
+
+/// The taxonomy's RESTART-SCOPED layers, read once: the shipped declaration,
+/// `file_path` and the process environment.
+///
+/// Split from the stored layer because the two have different LIFETIMES. A
+/// config file and the process environment are fixed for the life of a process
+/// — reaching either needs a restart — while a stored row is honoured on the
+/// next resolution. Re-reading the file per resolution put a blocking
+/// `read_to_string` and a TOML parse on a path that runs once per NODE and could
+/// not observe an edit anyway.
+#[derive(Debug, Clone)]
+pub struct DeclaredTaxonomy {
+    declared: Resolved<BTreeMap<String, NodeType>>,
+    /// Whether no layer above the compiled defaults supplied the key, which is
+    /// what makes a stored-row-free union answerable from the memo.
+    shipped_only: bool,
+}
+
+impl DeclaredTaxonomy {
+    /// Reads the shipped declaration, `file_path` and the environment.
+    ///
+    /// # Errors
+    /// [`ConfigError`] when any of those layers does not read.
+    pub fn resolve(file_path: Option<&Utf8Path>) -> Result<Self, ConfigError> {
+        let env = Layer::from_env();
+        let shipped_only = file_path.is_none() && !env.entries.contains_key(NODE_TYPES_KEY);
+        let mut cascade = defaults_only_cascade()?;
+        if let Some(path) = file_path {
+            cascade.push(Layer::from_file(path)?);
+        }
+        cascade.push(env);
+        Ok(Self {
+            declared: resolve_declared_node_types(&cascade)?,
+            shipped_only,
+        })
+    }
+
+    /// The union over these layers plus `settings`, the one layer that may have
+    /// changed since [`Self::resolve`].
+    ///
+    /// # Errors
+    /// [`ConfigError`] when a kind does not layer.
+    pub fn union(
+        &self,
+        settings: &BTreeMap<String, NodeType>,
+    ) -> Result<BTreeMap<String, Resolved<NodeType>>, ConfigError> {
+        if self.shipped_only && settings.is_empty() {
+            return Ok(builtin_union()?.clone());
+        }
+        layered_node_type_union(&self.declared, settings)
+    }
+}
+
+/// The node-type union over every layer that can carry one: the shipped
+/// declaration, `file_path`, the environment and the stored rows.
+///
+/// For a caller resolving ONCE. A caller that resolves repeatedly holds a
+/// [`DeclaredTaxonomy`] instead, so the file and the environment are read once
+/// and only the stored layer is re-read.
+///
+/// The shipped declaration is a `&'static str` compiled into the binary, so when
+/// NO live layer supplies the key the answer is a constant and comes from the
+/// memo; the moment one does — a file, an env entry, a stored row — the full
+/// cascade runs, including its fail-loud refusal of a malformed declaration.
+///
+/// # Errors
+/// [`ConfigError`] when the shipped declaration or any live layer does not read.
+pub fn resolve_prompt_taxonomy(
+    file_path: Option<&Utf8Path>,
+    settings: &BTreeMap<String, NodeType>,
+) -> Result<BTreeMap<String, Resolved<NodeType>>, ConfigError> {
+    if file_path.is_none()
+        && settings.is_empty()
+        && !Layer::from_env().entries.contains_key(NODE_TYPES_KEY)
+    {
+        return Ok(builtin_union()?.clone());
+    }
+    DeclaredTaxonomy::resolve(file_path)?.union(settings)
+}
+
+/// The union over the shipped declaration alone, memoized: with no layer above
+/// it and no stored row, [`resolve_all_node_types`] is a function of a compiled
+/// constant and re-deriving it per node re-derives the same table.
+fn builtin_union() -> Result<&'static BTreeMap<String, Resolved<NodeType>>, ConfigError> {
+    static UNION: std::sync::OnceLock<BTreeMap<String, Resolved<NodeType>>> =
+        std::sync::OnceLock::new();
+    if let Some(built) = UNION.get() {
+        return Ok(built);
+    }
+    let built = layered_node_type_union(
+        &resolve_declared_node_types(&defaults_only_cascade()?)?,
+        &BTreeMap::new(),
+    )?;
+    Ok(UNION.get_or_init(|| built))
 }
 
 /// Resolve one RAW ingest kind to its declared semantic type, badged with the
@@ -299,7 +424,20 @@ pub fn resolve_node_type(
     cascade: &Cascade,
     settings: &BTreeMap<String, NodeType>,
 ) -> Result<Resolved<NodeType>, ConfigError> {
-    let declared = resolve_declared_node_types(cascade)?;
+    layer_one_kind(raw, &resolve_declared_node_types(cascade)?, settings)
+}
+
+/// The per-key layering of [`resolve_node_type`], over a declaration table the
+/// caller already resolved.
+///
+/// Split out so an enumerating caller resolves the cascade ONCE rather than once
+/// per kind: the declaration read is the whole cost, and there are as many kinds
+/// as the taxonomy declares.
+fn layer_one_kind(
+    raw: &str,
+    declared: &Resolved<BTreeMap<String, NodeType>>,
+    settings: &BTreeMap<String, NodeType>,
+) -> Result<Resolved<NodeType>, ConfigError> {
     let builtin = builtin_node_types()?;
 
     let mut keys = vec![raw.to_owned()];
@@ -329,6 +467,79 @@ pub fn resolve_node_type(
 
     // Names the RAW kind, never the fallback key it reached for: the caller
     // holds the former and would have to guess the latter.
+    Err(ConfigError::MissingKey(format!("{NODE_TYPES_KEY}.{raw}")))
+}
+
+/// Every raw kind ANY layer declares, each resolved through the same per-kind
+/// layering [`resolve_node_type`] applies.
+///
+/// The UNION, never one layer's table. `prompts.node_types` resolves whole-table
+/// from the cascade, so a file declaring one kind would answer for the whole key
+/// — an enumerating consumer would then see one kind while a per-kind lookup
+/// still answered for every shipped one, and the two readers would disagree
+/// about what the taxonomy contains.
+///
+/// TAKES THE CASCADE IT IS GIVEN. No memo lives here: a caller's cascade can
+/// carry a DEFAULTS layer of its own, which badges `Default` exactly as the
+/// shipped one does, so a provenance test cannot tell the two apart and
+/// answering from the shipped memo drops the caller's declaration — while
+/// [`resolve_node_type`] reads it. The memo belongs to
+/// [`resolve_prompt_taxonomy`], which BUILDS its own cascade and therefore knows
+/// when the answer is a function of the compiled constant alone.
+///
+/// # Errors
+///
+/// As [`resolve_declared_node_types`]; a key drawn from the union always
+/// resolves, so no [`ConfigError::MissingKey`] can arise here.
+pub fn resolve_all_node_types(
+    cascade: &Cascade,
+    settings: &BTreeMap<String, NodeType>,
+) -> Result<BTreeMap<String, Resolved<NodeType>>, ConfigError> {
+    layered_node_type_union(&resolve_declared_node_types(cascade)?, settings)
+}
+
+/// [`resolve_all_node_types`] over a declaration table the caller resolved.
+fn layered_node_type_union(
+    declared: &Resolved<BTreeMap<String, NodeType>>,
+    settings: &BTreeMap<String, NodeType>,
+) -> Result<BTreeMap<String, Resolved<NodeType>>, ConfigError> {
+    let mut raws: BTreeSet<String> = builtin_node_types()?.keys().cloned().collect();
+    raws.extend(declared.value.keys().cloned());
+    raws.extend(settings.keys().cloned());
+
+    let mut out = BTreeMap::new();
+    for raw in raws {
+        let resolved = layer_one_kind(&raw, declared, settings)?;
+        out.insert(raw, resolved);
+    }
+    Ok(out)
+}
+
+/// One RAW kind's answer out of an already-resolved union — EXACT before the
+/// namespace fallback, the same order [`resolve_node_type`] applies.
+///
+/// For a caller holding the union: re-resolving every layer per lookup costs a
+/// full declaration read per kind, and the enrichment path does that once per
+/// node. A union built by [`resolve_all_node_types`] has the per-key layering
+/// already applied, so the only rule left is which key to read.
+///
+/// # Errors
+///
+/// [`ConfigError::MissingKey`] naming the RAW kind when the union carries
+/// neither it nor its namespace fallback — the caller holds the former and would
+/// have to guess the latter.
+pub fn node_type_from_union<'a>(
+    raw: &str,
+    union: &'a BTreeMap<String, Resolved<NodeType>>,
+) -> Result<&'a Resolved<NodeType>, ConfigError> {
+    if let Some(exact) = union.get(raw) {
+        return Ok(exact);
+    }
+    if let Some(fallback) = namespace_fallback_key(raw)
+        && let Some(resolved) = union.get(&fallback)
+    {
+        return Ok(resolved);
+    }
     Err(ConfigError::MissingKey(format!("{NODE_TYPES_KEY}.{raw}")))
 }
 
@@ -373,24 +584,79 @@ mod tests {
         cascade
     }
 
+    /// THE MEMO'S BOUNDARY. `resolve_prompt_taxonomy` answers from a memo only
+    /// while NO live layer supplies the key; the environment is one such layer,
+    /// and it is the one no other test covers.
+    ///
+    /// An env declaration reaches the cascade and is REFUSED there — the
+    /// environment carries scalars and this key is an array of tables — so the
+    /// property asserted is that it is SEEN, never that it works. The control is
+    /// the identical call with the variable unset, which must resolve.
+    #[test]
+    fn an_env_declaration_is_seen_rather_than_answered_from_the_memo() {
+        let _guard = crate::lock_env();
+        let settings = BTreeMap::new();
+        assert!(
+            resolve_prompt_taxonomy(None, &settings).is_ok(),
+            "the control must resolve, or the refusal below proves nothing"
+        );
+
+        let _restore = crate::RestoreVar::set("HYLLA_PROMPTS__NODE_TYPES", "not-an-array");
+        assert!(
+            resolve_prompt_taxonomy(None, &settings).is_err(),
+            "an env declaration was answered from the memo instead of being read"
+        );
+    }
+
+    /// A stored row is the other live layer, and it must reach the union rather
+    /// than be dropped by the memo's fast path.
+    #[test]
+    fn a_stored_row_is_seen_rather_than_answered_from_the_memo() {
+        let _guard = crate::lock_env();
+        let raw = "widget.Thing";
+        assert!(
+            !resolve_prompt_taxonomy(None, &BTreeMap::new())
+                .expect("the shipped union resolves")
+                .contains_key(raw),
+            "{raw} already ships, so declaring it proves nothing"
+        );
+
+        let stored = BTreeMap::from([(
+            raw.to_owned(),
+            NodeType {
+                semantic: "widget".to_owned(),
+                required: vec![RequiredPrompt {
+                    action: "summarize".to_owned(),
+                    key: "widget.thing".to_owned(),
+                }],
+            },
+        )]);
+        assert!(
+            resolve_prompt_taxonomy(None, &stored)
+                .expect("the stored layer resolves")
+                .contains_key(raw),
+            "a stored row was dropped by the memo's fast path"
+        );
+    }
+
     /// ENUMERATES, and says so. The universal counterpart — that every declared
     /// key reaches a seeded body — cannot be written in this crate at all: it
     /// has zero `hylla-*` dependencies and so cannot reach the declared registry
-    /// those bodies live in. A presence check over the container and book kinds
-    /// is what is honestly available here; the ranging property lives where the
-    /// registry does, over a seeded `settings.db`.
+    /// those bodies live in. A presence check over the container and document
+    /// kinds is what is honestly available here; the ranging property lives
+    /// where the registry does, over a seeded `settings.db`.
     #[test]
-    fn prompts_taxonomy_declares_the_code_container_and_book_raw_kinds() {
+    fn prompts_taxonomy_declares_the_code_container_and_document_raw_kinds() {
         let cascade = defaults_cascade();
 
         for raw in [
             "code.Package",
             "code.Project",
-            "book.Doc",
-            "book.Chapter",
-            "book.Section",
-            "book.Chunk",
-            "book.Page",
+            "doc.File",
+            "doc.Section",
+            "doc.Doc",
+            "doc.Page",
+            "doc.Chunk",
         ] {
             let got = resolve_node_type(raw, &cascade, &BTreeMap::new())
                 .unwrap_or_else(|err| panic!("{raw} has no declaration route: {err:?}"));
@@ -605,7 +871,7 @@ mod tests {
         let stored = node_type("stored-kind", "summarize", "code.function");
         let settings = BTreeMap::from([(overridden.to_owned(), stored.clone())]);
 
-        for (raw, builtin_value) in &builtin {
+        for (raw, builtin_value) in builtin {
             let got = resolve_node_type(raw, &cascade, &settings)
                 .unwrap_or_else(|err| panic!("overriding {overridden} deleted {raw}: {err:?}"));
 
@@ -640,7 +906,7 @@ mod tests {
     /// exercised on the widened population rather than only the old one.
     #[test]
     fn prompts_taxonomy_settings_override_of_a_newly_declared_kind_isolates_every_other_kind() {
-        assert_override_of_one_kind_isolates_every_other("book.Chapter");
+        assert_override_of_one_kind_isolates_every_other("container.artifact");
     }
 
     /// Layering exercised over the ADDED population: redeclaring the fallback
@@ -812,6 +1078,103 @@ mod tests {
             ),
             "got {err:?}"
         );
+    }
+
+    /// A caller's OWN defaults layer is a layer like any other. It badges
+    /// `Default`, which is exactly what the shipped declaration badges, so a
+    /// memo keyed on provenance answered the union from the shipped table while
+    /// the per-kind resolver read the caller's — two paths disagreeing about one
+    /// key. The control is the same call with the caller's layer absent, which
+    /// must keep the shipped answer.
+    #[test]
+    fn a_caller_supplied_defaults_layer_reaches_the_union_and_the_per_kind_resolver_alike() {
+        let mut cascade = Cascade::new();
+        cascade.push(
+            Layer::defaults(
+                "[prompts]\nnode_types = [{ raw = \"code.function_item\", \
+                 semantic = \"caller-fn\", required = [{ action = \"summarize\", \
+                 key = \"caller.function\" }] }]\n",
+            )
+            .expect("valid defaults toml"),
+        );
+        let none = BTreeMap::new();
+        assert_ne!(
+            builtin_node_types().expect("the shipped declaration parses")[RAW].semantic,
+            "caller-fn",
+            "the caller's value must differ from the shipped one, or this proves nothing"
+        );
+
+        let direct = resolve_node_type(RAW, &cascade, &none).expect("the per-kind path resolves");
+        let union = resolve_all_node_types(&cascade, &none).expect("the union resolves");
+        let via_union = node_type_from_union(RAW, &union).expect("the union carries the kind");
+
+        assert_eq!(direct.value.semantic, "caller-fn");
+        assert_eq!(
+            via_union.value, direct.value,
+            "the union dropped the caller's defaults layer"
+        );
+        assert_eq!(
+            node_type_from_union(
+                RAW,
+                &resolve_all_node_types(&defaults_cascade(), &none).expect("the union resolves")
+            )
+            .expect("the union carries the kind")
+            .value,
+            builtin_node_types().expect("the shipped declaration parses")[RAW],
+            "the shipped cascade stopped answering with the shipped table"
+        );
+    }
+
+    /// THE DRIFT LOCK: the union lookup answers exactly what the per-layer
+    /// resolver answers, over every shipped kind, a kind reaching a namespace
+    /// fallback, a declared override, a stored override and an undeclared kind.
+    /// Two lookup paths that disagree would serve one body to an enumerating
+    /// consumer and another to the node in hand.
+    #[test]
+    fn the_union_lookup_answers_exactly_what_the_per_layer_resolver_answers() {
+        let (_dir, _path, cascade) = file_cascade(
+            "[prompts]\nnode_types = [{ raw = \"code.mod_item\", semantic = \"file-mod\", \
+             required = [{ action = \"summarize\", key = \"file.module\" }] }]\n",
+        );
+        let settings = BTreeMap::from([(
+            RAW.to_owned(),
+            NodeType {
+                semantic: "stored-fn".to_owned(),
+                required: vec![RequiredPrompt {
+                    action: "summarize".to_owned(),
+                    key: "stored.function".to_owned(),
+                }],
+            },
+        )]);
+        let union = resolve_all_node_types(&cascade, &settings).expect("union resolves");
+
+        let mut probes: Vec<String> = builtin_node_types()
+            .expect("the shipped declaration parses")
+            .keys()
+            .cloned()
+            .collect();
+        // A kind NO layer names exactly: it must reach the same namespace
+        // fallback by both paths, which an exact-only union would miss.
+        probes.push("code.a_kind_no_grammar_spells".to_owned());
+        probes.push("widget.Thing".to_owned());
+        assert!(probes.len() > 1, "the probe set collapsed");
+
+        let mut refused = 0usize;
+        for raw in &probes {
+            let direct = resolve_node_type(raw, &cascade, &settings);
+            let via_union = node_type_from_union(raw, &union);
+            match (direct, via_union) {
+                (Ok(direct), Ok(via_union)) => assert_eq!(
+                    direct.value, via_union.value,
+                    "{raw} resolves differently through the union"
+                ),
+                (Err(_), Err(_)) => refused += 1,
+                (direct, via_union) => {
+                    panic!("{raw}: direct={direct:?} union={via_union:?}")
+                }
+            }
+        }
+        assert!(refused > 0, "no probe exercised the refusal arm");
     }
 
     #[test]

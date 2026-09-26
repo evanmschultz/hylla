@@ -167,8 +167,8 @@ function DesktopHeader({
           size="icon-sm"
           variant="ghost"
           onClick={onOpenGraph}
-          title="Graph"
-          aria-label="Graph"
+          title="Open the graph"
+          aria-label="Open the graph"
           data-testid="open-graph"
           className="shrink-0 gap-1.5 rounded-md px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
         >

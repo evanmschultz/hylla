@@ -52,8 +52,9 @@ pub use models::{
 };
 pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML, PdfGateCaps, resolve_pdf_gate_caps};
 pub use prompts::{
-    NodeType, PROMPT_TAXONOMY_DEFAULTS_TOML, RequiredPrompt, resolve_declared_node_types,
-    resolve_node_type,
+    DeclaredTaxonomy, NodeType, PROMPT_TAXONOMY_DEFAULTS_TOML, RequiredPrompt,
+    node_type_from_union, resolve_all_node_types, resolve_declared_node_types, resolve_node_type,
+    resolve_prompt_taxonomy,
 };
 pub use provenance::{Provenance, Resolved};
 pub use providers::{

@@ -304,16 +304,17 @@ fn re_splitting_already_split_pieces_changes_nothing() {
     );
 }
 
-/// An over-size function holding ONE large nested declaration: its children
-/// already tile it, so its bytes live in them, and a child spanning several
-/// split boundaries is the shape where a piece can end up holding bytes a
-/// child of another piece already carries. DL-348 item 7 — content is stored
-/// ONCE and the raw file is reproducible from the graph alone — read off rows.
+/// An over-size function holding an `impl` block that spans several of its
+/// cuts. An `impl` is a container and never splits, so the function pieces
+/// lying wholly inside it start no child of their own: a piece like that keeps
+/// whatever content it was handed, while the method below the `impl` already
+/// carries the same bytes. DL-348 item 7 — content is stored ONCE and the raw
+/// file is reproducible from the graph alone — read off rows.
 fn nested_repo() -> TempDir {
     let dir = TempDir::new().expect("repo tempdir");
-    let body: String = (0..40).map(|_| "        + 1\n".to_owned()).collect();
+    let body: String = (0..40).map(|_| "            + 1\n".to_owned()).collect();
     let source = format!(
-        "pub fn wide() -> u32 {{\n    fn inner() -> u32 {{\n        0\n{body}    }}\n    inner()\n}}\n"
+        "pub fn wide() -> u32 {{\n    struct Holder;\n    impl Holder {{\n        fn inner() -> u32 {{\n            0\n{body}        }}\n    }}\n    Holder::inner()\n}}\n"
     );
     std::fs::write(dir.path().join("lib.rs"), source).expect("write fixture source");
     dir

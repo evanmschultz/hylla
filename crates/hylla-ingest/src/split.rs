@@ -1194,6 +1194,52 @@ mod tests {
         }
     }
 
+    /// Both sides split and the target is NESTED in the source: the edge leaves
+    /// from the source piece holding the target's bytes. The target's own id is
+    /// gone by then, so only its first piece can place it; landing on the head
+    /// instead leaves the piece that really uses it depending on nothing.
+    #[test]
+    fn an_edge_to_a_nested_unit_that_also_split_leaves_the_piece_holding_it() {
+        let file = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi";
+        let unit = id(&["lib.rs", "wide"]);
+        let child = id(&["lib.rs", "wide", "inner"]);
+        let mut container = node(unit.clone(), None, 0);
+        container.core.locator = Some(locator(0, file.len() as u64));
+        let mut nodes = vec![container, node(child.clone(), Some(&file[20..]), 20)];
+        let mut edges = vec![depends(unit.clone(), child.clone())];
+
+        let report = split_oversized_units(&mut nodes, &mut edges, size(18), &unit_rule(), &|n| {
+            let l = n.core.locator.as_ref()?;
+            Some(file[l.start_byte as usize..l.end_byte as usize].to_owned())
+        })
+        .expect("no piece id collision");
+
+        assert!(
+            [&unit, &child]
+                .iter()
+                .all(|split| report.units.iter().any(|u| &u.original == *split)),
+            "precondition: both endpoints split: {:?}",
+            report.units
+        );
+        let [edge] = edges.as_slice() else {
+            panic!("one dependency in, one out: {edges:?}");
+        };
+        assert_eq!(edge.to, child.piece(0), "a reference names the head");
+        let holder = nodes
+            .iter()
+            .find(|n| n.core.id == edge.from)
+            .expect("the source is a live node");
+        let l = holder.core.locator.as_ref().expect("piece keeps a locator");
+        assert!(
+            (l.start_byte..l.end_byte).contains(&20),
+            "the target opens at byte 20, outside {}'s {}..{}",
+            edge.from,
+            l.start_byte,
+            l.end_byte
+        );
+        assert_ne!(edge.from, unit.piece(0), "the head ends before byte 20");
+    }
+
     /// `_N` is the ruled spelling, so a sibling genuinely named `wide_0` leaves
     /// no collision-free enumeration: refuse, naming both, rather than let two
     /// nodes clobber each other under one id.

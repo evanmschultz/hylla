@@ -808,7 +808,25 @@ export interface WorkflowStartOutcome {
 export interface KanbanBoard {
   columns: KanbanColumn[];
   runs: KanbanRun[];
+  /** Cards that are steps of a run. */
   cards: KanbanCard[];
+  /** Cards tied to no run, in id order. */
+  free_cards: KanbanFreeCard[];
+}
+
+/** One card tied to no run — mirror of `hylla_fe_api::KanbanFreeCard`. */
+export interface KanbanFreeCard {
+  /** Work-graph node id. */
+  id: string;
+  title: string;
+  /** The column the card's open window records; may be undeclared. */
+  column: string;
+  /** The branch its work happens on, once linked. */
+  branch: string | null;
+  body: string;
+  comments: KanbanEntry[];
+  questions: KanbanQuestion[];
+  outcomes: KanbanEntry[];
 }
 
 /**

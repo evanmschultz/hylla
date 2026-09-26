@@ -30,6 +30,17 @@ pub enum AuditError {
     #[error("run_id must be non-empty (caller supplies the UUIDv7 primary key)")]
     EmptyRunId,
 
+    /// An [`crate::AdmissionRecord`]'s `workflow_run_id` arrived padded with
+    /// whitespace. The id is composed into a work-card key, and the work graph
+    /// refuses a padded name MID-RUN, naming a key nobody wrote; refused here it
+    /// names the id as the caller gave it. `" r "` and `"r"` would also be two
+    /// runs.
+    #[error("workflow_run_id {run_id:?} has leading or trailing whitespace")]
+    PaddedRunId {
+        /// The refused id, as given.
+        run_id: String,
+    },
+
     /// A live run start reused an identity already present in `runs`.
     #[error("live audit run {run_id} already exists")]
     RunAlreadyExists {

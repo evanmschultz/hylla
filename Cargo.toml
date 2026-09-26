@@ -56,9 +56,7 @@ uuid = { version = "1.23", features = ["v4", "serde"] }
 # WHY not below 0.9.3: earlier releases cast a face-name buffer to `*const i8`,
 # which only type-checks where `c_char` is signed — the aarch64-linux CI tier
 # cannot compile them at all.
-# NOT EXACT — see EXEMPT in xtask/src/exact_pins.rs. app/src-tauri's lock resolves 0.9.2,
-# BELOW the floor this comment states, so an `=` pin here fails that build's --locked.
-pdfium-render = "0.9.3"
+pdfium-render = "=0.9.4"
 image = "=0.25.10"
 # findings interchange (SARIF 2.1.0)
 serde-sarif = "=0.8.0"

@@ -350,6 +350,12 @@ async fn build_server(
         // spawn is structurally refused regardless, so wiring it unconditionally
         // is safe.
         .with_settings(settings);
+    // The file an operator redeclares `prompts.node_types` in. Without it the
+    // prompt taxonomy is whatever ships, which a user cannot override.
+    let server = match config_path {
+        Some(path) => server.with_config_path(path.to_owned()),
+        None => server,
+    };
     let server = match commit_identity {
         Some(identity) => server.with_commit_identity(identity),
         None => server,

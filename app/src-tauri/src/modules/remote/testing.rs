@@ -229,6 +229,34 @@ pub(crate) async fn answer_to(addr: SocketAddr, path: &str, first: Message) -> R
     first_answer(&mut ws).await
 }
 
+/// `first` and then `filler` the desktop will never read, so its socket still
+/// holds unread bytes when it lets go. A socket dropped in that state closes
+/// ABORTIVELY on macOS, and the RST discards whatever the peer had buffered —
+/// including the refusal this returns.
+pub(crate) async fn answer_to_still_talking(
+    addr: SocketAddr,
+    path: &str,
+    first: Message,
+    filler: usize,
+) -> Result<(), Ended> {
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}{path}"))
+        .await
+        .expect("the upgrade");
+    ws.send(first).await.expect("the first message");
+    // A send that fails is the peer having gone already; what matters is what
+    // this end can still READ, which is what the phone's user is told.
+    for _ in 0..filler {
+        if ws
+            .send(Message::Binary(vec![0u8; 4096].into()))
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+    first_answer(&mut ws).await
+}
+
 /// A connection that sends nothing: what the desktop does at its bound.
 pub(crate) async fn answer_to_silence(addr: SocketAddr, path: &str) -> Result<(), Ended> {
     let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}{path}"))

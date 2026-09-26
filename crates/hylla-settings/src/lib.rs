@@ -27,6 +27,7 @@
 //!   at all: it is stored exactly as declared, so a literal typed there is
 //!   persisted in plaintext (HYLLA.md §12).
 
+mod artifact_profile;
 mod artifact_root;
 mod composite;
 mod enrich_claim;
@@ -38,6 +39,7 @@ mod harness;
 mod lsp;
 mod lsp_session;
 mod migrate;
+mod node_type;
 mod profile_name;
 mod prompt;
 mod prompt_group;
@@ -53,6 +55,7 @@ mod util;
 mod vocab;
 mod workflow;
 
+pub use artifact_profile::{ARTIFACT_PROMPT_PROFILE_KEY_PREFIX, artifact_prompt_profile_key};
 pub use composite::CompositeRow;
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
@@ -70,6 +73,7 @@ pub use lsp_session::{
     shipped_lsp_session_bounds, shipped_lsp_session_pool,
 };
 pub use migrate::SCHEMA_VERSION;
+pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
 pub use prompt_group::{PromptGroup, PromptGroupError, ReferencingTemplate};

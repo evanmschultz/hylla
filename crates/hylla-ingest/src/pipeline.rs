@@ -4317,4 +4317,157 @@ mod tests {
              against outer {outer_ids:?}"
         );
     }
+
+    /// A class declared INSIDE a split function implements an interface: the
+    /// `implements` edge leaves the class, never the function piece around it.
+    /// A class is a container, so it never splits and its span crosses the
+    /// function's cuts; the function piece holding its name is then narrower
+    /// than the class, so only containment says which is innermost. Width hands
+    /// the interface dependency to the function and leaves the class depending
+    /// on nothing (DL-348 items 2, 3).
+    ///
+    /// TypeScript, because rust-analyzer reports no implementation declared
+    /// inside a function body, so a Rust fixture never reaches this placement.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_nested_type_straddling_a_cut_implements_from_its_own_node() {
+        let class = |n: usize| -> String {
+            let fields: String = (0..6)
+                .map(|i| format!("    field{i}: number = seed + {i};\n"))
+                .collect();
+            format!(
+                "  const pad{n} = seed * 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11 + 12 + 13;\n  class Tile{n} implements Shape {{\n{fields}    area(): number {{\n      return this.field0;\n    }}\n  }}\n  total += new Tile{n}().area() + pad{n};\n"
+            )
+        };
+        let body: String = (0..3).map(class).collect();
+        let lib = format!(
+            "import {{ Shape }} from \"./shapes\";\n\nexport function wide(seed: number): number {{\n  let total = 0;\n{body}  return total;\n}}\n"
+        );
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        std::fs::create_dir_all(root.join("src")).expect("src dir");
+        for (path, text) in [
+            (
+                "tsconfig.json",
+                "{\n  \"compilerOptions\": { \"strict\": true, \"target\": \"es2022\" },\n  \"include\": [\"src\"]\n}\n"
+                    .to_owned(),
+            ),
+            (
+                "src/shapes.ts",
+                "export interface Shape {\n  area(): number;\n}\n".to_owned(),
+            ),
+            ("src/lib.ts", lib),
+        ] {
+            std::fs::write(root.join(path), text).expect("write fixture");
+        }
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/nested-implements", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+        bounds.ready_deadline = std::time::Duration::from_secs(120);
+        let tsc = LanguageServers::new([(
+            "typescript".to_owned(),
+            vec![crate::lsp::detect::ServerCandidate::new(
+                "tsc",
+                vec!["--lsp".to_owned(), "--stdio".to_owned()],
+            )],
+        )]);
+        IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(
+                tsc.in_workspace_root(workspace)
+                    .with_session_bounds(bounds)
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+            )
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("ingest with the TypeScript server");
+
+        let scope = Scope::Artifact(artifact);
+        let mut nodes = Vec::new();
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            nodes.push(node.expect("node row"));
+        }
+        let mut edges = Vec::new();
+        let mut rows = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(scope),
+            ..Default::default()
+        });
+        while let Some(edge) = rows.next().await {
+            edges.push(edge.expect("edge row"));
+        }
+
+        let in_file = |file: &str, name: &str| -> Vec<&Node> {
+            nodes
+                .iter()
+                .filter(|n| {
+                    n.core.name == name
+                        && n.core.locator.as_ref().is_some_and(|l| l.file_path == file)
+                })
+                .collect()
+        };
+        let outer = in_file("src/lib.ts", "wide");
+        assert!(outer.len() >= 2, "the outer function must split");
+        let source = std::fs::read_to_string(root.join("src/lib.ts")).expect("fixture bytes");
+        let width_at = |pieces: &[&Node], byte: u64| -> Option<u64> {
+            pieces.iter().find_map(|p| {
+                let l = p.core.locator.as_ref().expect("a node here has a locator");
+                (l.start_byte..l.end_byte)
+                    .contains(&byte)
+                    .then(|| l.end_byte - l.start_byte)
+            })
+        };
+        let tiles: Vec<(String, Vec<&Node>, u64)> = (0..3)
+            .map(|n| {
+                let name = format!("Tile{n}");
+                let header = format!("class {name} implements");
+                let at = source.find(&header).expect("header in the fixture") + "class ".len();
+                let nodes = in_file("src/lib.ts", &name);
+                assert!(!nodes.is_empty(), "{name} has no node");
+                (name, nodes, u64::try_from(at).expect("fits"))
+            })
+            .collect();
+        // Asserted, not assumed: where the outer piece is no narrower, width
+        // picks the type too and this proves nothing.
+        assert!(
+            tiles.iter().any(|(_, own, at)| matches!(
+                (width_at(&outer, *at), width_at(own, *at)),
+                (Some(out), Some(within)) if out < within
+            )),
+            "no class name sits in an outer piece narrower than its own node: {:?}",
+            tiles
+                .iter()
+                .map(|(name, own, at)| (name, width_at(&outer, *at), width_at(own, *at)))
+                .collect::<Vec<_>>()
+        );
+
+        let shape = in_file("src/shapes.ts", "Shape");
+        let [shape] = shape.as_slice() else {
+            panic!("one interface `Shape`: {shape:?}");
+        };
+        let implementors: std::collections::HashSet<&str> = edges
+            .iter()
+            .filter(|e| e.relation_kind.as_deref() == Some("implements") && e.to == shape.core.id)
+            .map(|e| e.from.as_str())
+            .collect();
+        let outer_ids: std::collections::HashSet<&str> =
+            outer.iter().map(|n| n.core.id.as_str()).collect();
+        assert!(
+            implementors.is_disjoint(&outer_ids),
+            "a function piece implements `Shape`: {implementors:?}"
+        );
+        for (name, own, _) in &tiles {
+            assert!(
+                own.iter()
+                    .any(|n| implementors.contains(n.core.id.as_str())),
+                "{name} implements `Shape` in the fixture, but no node of it carries the edge: \
+                 {implementors:?}"
+            );
+        }
+    }
 }

@@ -57,7 +57,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::HyllaServer;
-use crate::prompt_profile::{ProfileResolveError, resolve_declared_profile};
+use crate::prompt_profile::{ProfileResolveError, SUMMARIZE_ACTION};
 
 /// Every `hylla_ingest` failure mode.
 #[derive(Debug, thiserror::Error)]
@@ -136,6 +136,11 @@ pub(crate) enum IngestToolError {
     /// an artifact is editable when it is not.
     #[error("record the checkout this artifact's path ids are relative to: {0}")]
     ArtifactRoot(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The declared profile could not be recorded against the artifact. LOUD:
+    /// enrichment reads the profile from that row, so a success returned here
+    /// would summarize this corpus with no profile at all.
+    #[error("record the prompt profile this artifact is summarized under: {0}")]
+    ArtifactProfile(#[source] hylla_settings::SettingsError),
     /// A profile was declared to a server holding no settings.db, which is
     /// where profiles and their bodies live. Refused rather than ignored: a
     /// declaration nobody can read is not a declaration that was honoured.
@@ -347,14 +352,24 @@ impl From<IngestToolError> for rmcp::ErrorData {
         if matches!(err, IngestToolError::EnrichmentUnavailable) {
             return rmcp::ErrorData::invalid_params(message, None);
         }
-        // An unresolved profile is fixed by the caller — create the profile,
-        // write the missing body, or correct the spelling — and the message
-        // already names which.
-        if matches!(
-            err,
-            IngestToolError::PromptProfile(_) | IngestToolError::PromptProfileUnresolvable { .. }
-        ) {
-            return rmcp::ErrorData::invalid_params(message, None);
+        // A refused profile is fixed by the caller — create the profile, write
+        // the missing body, or correct the spelling — and the message already
+        // names which. A store or taxonomy fault under the same gate is not.
+        match &err {
+            IngestToolError::PromptProfile(inner) if inner.is_declaration_refusal() => {
+                return rmcp::ErrorData::invalid_params(message, None);
+            }
+            IngestToolError::PromptProfileUnresolvable { .. } => {
+                return rmcp::ErrorData::invalid_params(message, None);
+            }
+            // A per-call split size is the caller's declaration, and each
+            // message names the declaration that makes it apply.
+            IngestToolError::SplitSizeWithoutEmbeddings
+            | IngestToolError::SplitSizeUnderRejectFallback
+            | IngestToolError::SplitSizeAboveModelCap(_) => {
+                return rmcp::ErrorData::invalid_params(message, None);
+            }
+            _ => {}
         }
         // An absent server is fixed by installing it, which the caller does.
         if let IngestToolError::Ingest(inner) = &err
@@ -608,10 +623,11 @@ pub struct IngestParams {
     /// The user-named prompt profile this corpus's summaries resolve under —
     /// `math-books`, `rust-project`, whatever the user created. No vocabulary
     /// is compiled in. Declared, it is resolved against settings.db BEFORE any
-    /// write, and a profile holding no body for a node type the taxonomy
-    /// requires refuses naming both; omitted, NOTHING is substituted, because
-    /// the reserved `default` profile holds no summarize body for any node type
-    /// and selecting it would refuse every ingest.
+    /// write, a profile holding no body for a node type the taxonomy requires
+    /// refuses naming both, and a success records it against this
+    /// artifact@branch so every later enrichment is asked under it. Omitted,
+    /// the profile recorded for this artifact@branch applies; with none
+    /// recorded, nothing is substituted.
     #[serde(default)]
     pub prompt_profile: Option<String>,
     /// Content-split size in characters for THIS ingest, overriding the size
@@ -913,9 +929,10 @@ pub struct IngestOutput {
     pub split_max_chars: Option<usize>,
     /// Every unit the split divided. Empty means nothing exceeded the size.
     pub content_splits: Vec<ContentSplitDto>,
-    /// The prompt profile this ingest declared, normalized to the key the
-    /// registry compares on. `None` means none was declared — never a profile
-    /// this surface picked.
+    /// The prompt profile this artifact is summarized under after this ingest —
+    /// declared here or recorded by an earlier one — normalized to the key the
+    /// registry compares on. `None` means neither exists; never a profile this
+    /// surface picked.
     pub prompt_profile: Option<String>,
 }
 
@@ -1001,7 +1018,10 @@ impl HyllaServer {
 }
 
 impl HyllaServer {
-    async fn run_ingest(&self, params: IngestParams) -> Result<IngestOutput, IngestToolError> {
+    pub(crate) async fn run_ingest(
+        &self,
+        params: IngestParams,
+    ) -> Result<IngestOutput, IngestToolError> {
         // FIRST, ahead of every read and every write: a mode this surface
         // cannot serve must leave the corpus byte-identical, or the refusal is
         // indistinguishable from the silent partial ingest it exists to prevent.
@@ -1044,16 +1064,43 @@ impl HyllaServer {
         // that cannot serve this corpus must leave the graph byte-identical,
         // because a body discovered missing after publication leaves a graph
         // only partly summarizable and nothing to tell which nodes those are.
-        let prompt_profile = match &params.prompt_profile {
-            None => None,
-            Some(declared) => match &self.settings {
-                Some(settings) => Some(resolve_declared_profile(settings, declared).await?),
-                None => {
-                    return Err(IngestToolError::PromptProfileUnresolvable {
-                        profile: declared.clone(),
-                    });
-                }
-            },
+        // An omitted declaration keeps the profile this artifact was last
+        // ingested under: the choice belongs to the corpus, not to one call.
+        // The declared container above the file, read ONCE: the gate below
+        // enforces a prompt for every container the pipeline will mint, so a
+        // second read could enforce against a declaration the pipeline never
+        // sees.
+        let language_containers = match &self.settings {
+            Some(settings) => settings
+                .unit_language_containers()
+                .await
+                .map_err(|e| IngestToolError::UnitDeclarations(e.into()))?,
+            None => Default::default(),
+        };
+        let prompt_profile = match (&params.prompt_profile, &self.settings) {
+            (None, None) => None,
+            (Some(declared), None) => {
+                return Err(IngestToolError::PromptProfileUnresolvable {
+                    profile: declared.clone(),
+                });
+            }
+            (declared, Some(settings)) => {
+                let taxonomy = self.prompt_taxonomy().await?;
+                let rules = settings
+                    .unit_rules_all()
+                    .await
+                    .map_err(|e| IngestToolError::UnitDeclarations(e.into()))?;
+                hylla_prompt::resolve_ingest_profile(
+                    &taxonomy,
+                    settings,
+                    &artifact,
+                    declared.as_deref(),
+                    &rules,
+                    &language_containers,
+                    SUMMARIZE_ACTION,
+                )
+                .await?
+            }
         };
 
         let storage = self.storage_arc();
@@ -1094,6 +1141,7 @@ impl HyllaServer {
         let mut pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(adapter, doc_loader, blobs)
             .with_language_servers(language_servers)
             .with_session_pool(self.lsp_session_pool.clone())
+            .with_language_containers(language_containers)
             .with_embedding_units(embedding_units);
         // Withholding the embedder is what makes `structural` structural; the
         // pipeline still fail-louds on eligible content rather than publishing
@@ -1145,6 +1193,20 @@ impl HyllaServer {
                 )
                 .await
                 .map_err(|e| IngestToolError::ArtifactRoot(Box::new(e)))?;
+            // ACCEPTED RESIDUAL: the pin lands AFTER publication and cannot join
+            // the corpus transaction, because the corpus and settings are
+            // separate databases by ruling. A failure here is loud and a
+            // re-ingest re-records it.
+            if let Some(resolved) = &prompt_profile {
+                settings
+                    .artifact_prompt_profile_set(
+                        artifact.artifact_id.as_str(),
+                        artifact.branch.as_str(),
+                        resolved.group(),
+                    )
+                    .await
+                    .map_err(IngestToolError::ArtifactProfile)?;
+            }
         }
 
         let mut output: IngestOutput = report.into();
@@ -1423,6 +1485,52 @@ mod tests {
         );
     }
 
+    /// The split reaches the MCP caller: which unit, its size, and the ids that
+    /// replaced it. An agent holding the original id finds nothing, so a report
+    /// silent about the split hides where its node went.
+    #[tokio::test]
+    async fn mcp_ingest_output_reports_the_split_unit_and_its_piece_ids() {
+        let (server, storage, blob_dir) = splitting_server(4_096).await;
+        let repo = oversized_fixture_repo();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-split-per-ingest", "main")
+            .expect("artifact ref");
+
+        let output = server
+            .run_ingest(IngestParams {
+                split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
+                ..split_params(&repo, &blob_dir)
+            })
+            .await
+            .expect("a per-ingest split size must publish");
+
+        assert_eq!(output.split_max_chars, Some(60));
+        let whole = format!("{artifact}/lib.rs/wide");
+        let [split] = output.content_splits.as_slice() else {
+            panic!(
+                "exactly one unit exceeds 60 chars; got {:?}",
+                output.content_splits
+            );
+        };
+        assert_eq!(split.node, whole);
+        assert!(split.chars > 60, "reported {} chars", split.chars);
+        let mut stored: Vec<String> = open_node_ids(&storage, &artifact)
+            .await
+            .into_iter()
+            .filter(|id| {
+                id.strip_prefix(&format!("{whole}_"))
+                    .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .collect();
+        stored.sort();
+        let mut reported = split.pieces.clone();
+        reported.sort();
+        assert!(reported.len() > 1, "pieces = {reported:?}");
+        assert_eq!(
+            reported, stored,
+            "the reported piece ids must be the ids the store holds"
+        );
+    }
+
     /// The same field with NO per-ingest size leaves the unit whole: the
     /// positive control on the test above, without which a surface that always
     /// split would pass it.
@@ -1464,6 +1572,11 @@ mod tests {
         assert!(
             matches!(err, IngestToolError::SplitSizeAboveModelCap(_)),
             "expected the cap refusal, got {err:?}"
+        );
+        assert_eq!(
+            rmcp::ErrorData::from(err).code,
+            rmcp::model::ErrorCode::INVALID_PARAMS,
+            "a size the caller declared is the caller's to fix"
         );
         assert!(
             open_node_ids(&storage, &artifact).await.is_empty(),
@@ -1507,6 +1620,13 @@ mod tests {
             matches!(reject_err, IngestToolError::SplitSizeUnderRejectFallback),
             "expected the reject-policy refusal, got {reject_err:?}"
         );
+        for refusal in [err, reject_err] {
+            assert_eq!(
+                rmcp::ErrorData::from(refusal).code,
+                rmcp::model::ErrorCode::INVALID_PARAMS,
+                "a size the caller declared is the caller's to fix"
+            );
+        }
 
         for store in [&storage, &rejecting_storage] {
             assert!(
@@ -2891,8 +3011,9 @@ mod tests {
         group: &hylla_settings::ProfileName,
     ) {
         settings.group_create(group).await.expect("create profile");
-        for (node_type, action) in
-            crate::prompt_profile::required_coordinates().expect("the shipped taxonomy reads")
+        for (node_type, action) in crate::prompt_profile::Taxonomy::shipped()
+            .expect("the shipped taxonomy reads")
+            .required_coordinates()
         {
             settings
                 .prompt_upsert(group, &node_type, &action, "declared body")
@@ -2930,6 +3051,112 @@ mod tests {
 
         assert_eq!(out.prompt_profile.as_deref(), Some("math-books"));
         assert!(out.nodes_written > 0, "the ingest still publishes: {out:?}");
+    }
+
+    /// A kind the unit declaration SUMMARIZES but the taxonomy maps to no
+    /// prompt — absorbed by the `code.*` fallback — refuses before any write,
+    /// naming the kind. The control is the covered-profile test above: the
+    /// same profile and repo ingest once the extra unit row is absent.
+    #[tokio::test]
+    async fn ingest_refuses_a_summarized_unit_kind_the_taxonomy_leaves_unprompted() {
+        let settings = crate::testing::unit_declared_settings().await;
+        settings
+            .unit_rule_set("rust", "zqv_summarized_item", hylla_model::UnitClass::Unit)
+            .await
+            .expect("declare an unmapped unit kind");
+        let group = hylla_settings::ProfileName::parse("math-books").expect("profile name");
+        seed_covered_profile(&settings, &group).await;
+        let (server, storage, blob_dir) = server_over_settings(settings.clone()).await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let artifact_id = "github.com/hylla-io/mcp-profile-unprompted";
+        let artifact = ArtifactRef::new(artifact_id, "main").expect("artifact ref");
+
+        let err = server
+            .run_ingest(declared_profile_params(
+                &repo_path,
+                artifact_id,
+                &blob_root,
+                "math-books",
+            ))
+            .await
+            .expect_err("a summarized kind with no prompt must refuse");
+
+        assert!(
+            matches!(
+                &err,
+                IngestToolError::PromptProfile(ProfileResolveError::UnpromptedUnitKinds { kinds })
+                    if kinds == &vec!["code.zqv_summarized_item".to_owned()]
+            ),
+            "{err:?}"
+        );
+        assert!(
+            published_nodes(&storage, &artifact).await.is_empty(),
+            "a refused ingest writes nothing"
+        );
+        assert_eq!(
+            settings
+                .artifact_prompt_profile_get(artifact_id, "main")
+                .await
+                .expect("read"),
+            None,
+            "a refused ingest records no profile"
+        );
+    }
+
+    /// The profile belongs to the artifact: a later ingest that declares none
+    /// keeps the recorded one rather than dropping to no profile.
+    #[tokio::test]
+    async fn a_reingest_declaring_no_profile_keeps_the_recorded_one() {
+        let settings = crate::testing::unit_declared_settings().await;
+        let group = hylla_settings::ProfileName::parse("math-books").expect("profile name");
+        seed_covered_profile(&settings, &group).await;
+        let (server, _storage, blob_dir) = server_over_settings(settings.clone()).await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let artifact_id = "github.com/hylla-io/mcp-profile-kept";
+
+        server
+            .run_ingest(declared_profile_params(
+                &repo_path,
+                artifact_id,
+                &blob_root,
+                "math-books",
+            ))
+            .await
+            .expect("first ingest");
+        assert_eq!(
+            settings
+                .artifact_prompt_profile_get(artifact_id, "main")
+                .await
+                .expect("read"),
+            Some(group.clone())
+        );
+
+        let again = server
+            .run_ingest(IngestParams {
+                repo: repo_path,
+                artifact_id: artifact_id.into(),
+                branch: "main".into(),
+                version: "0.0.2".into(),
+                blob_root: Some(blob_root),
+                mode: IngestMode::Embeddings,
+                split_max_chars: None,
+                prompt_profile: None,
+            })
+            .await
+            .expect("a re-ingest declaring nothing runs");
+        assert_eq!(again.prompt_profile.as_deref(), Some("math-books"));
     }
 
     /// A declared profile missing a body the taxonomy requires REFUSES, names
@@ -2976,5 +3203,81 @@ mod tests {
             published_nodes(&storage, &artifact).await.is_empty(),
             "a refused ingest writes nothing"
         );
+    }
+
+    /// THE TOOL'S WIRE CODE splits the profile gate's two classes. A profile
+    /// holding no body is the caller's to fix (-32602); a pin row the store
+    /// cannot read is not, and -32602 there sends them editing bodies against a
+    /// fault no edit reaches (-32603). Both through the tool entry point, so the
+    /// conversion is the one a client meets.
+    #[tokio::test]
+    async fn the_ingest_tool_answers_a_refused_profile_and_a_store_fault_apart() {
+        let settings = crate::testing::unit_declared_settings().await;
+        let group = hylla_settings::ProfileName::parse("math-books").expect("profile name");
+        settings.group_create(&group).await.expect("create group");
+        let faulted = "github.com/hylla-io/mcp-profile-corrupt-pin";
+        settings
+            .setting_set(
+                &hylla_settings::artifact_prompt_profile_key(faulted, "main").expect("key"),
+                &serde_json::json!({"artifact_id": "elsewhere", "branch": "main", "profile": "x"}),
+            )
+            .await
+            .expect("plant a pin row naming another pair");
+        let (server, storage, blob_dir) = server_over_settings(settings).await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+
+        let refused = "github.com/hylla-io/mcp-profile-refused";
+        let wire = server
+            .hylla_ingest_tool(Parameters(declared_profile_params(
+                &repo_path,
+                refused,
+                &blob_root,
+                "math-books",
+            )))
+            .await
+            .map(|_| ())
+            .expect_err("a profile holding no body refuses");
+        assert_eq!(
+            wire.code,
+            rmcp::model::ErrorCode::INVALID_PARAMS,
+            "{}",
+            wire.message
+        );
+
+        let params: IngestParams = serde_json::from_value(serde_json::json!({
+            "repo": repo_path,
+            "artifact_id": faulted,
+            "branch": "main",
+            "version": "0.0.1",
+            "blob_root": blob_root,
+            "mode": "embeddings",
+        }))
+        .expect("params");
+        let wire = server
+            .hylla_ingest_tool(Parameters(params))
+            .await
+            .map(|_| ())
+            .expect_err("an unreadable pin row faults");
+        assert!(wire.message.contains("settings"), "{}", wire.message);
+        assert_eq!(
+            wire.code,
+            rmcp::model::ErrorCode::INTERNAL_ERROR,
+            "{}",
+            wire.message
+        );
+
+        for artifact_id in [refused, faulted] {
+            let artifact = ArtifactRef::new(artifact_id, "main").expect("artifact ref");
+            assert!(
+                published_nodes(&storage, &artifact).await.is_empty(),
+                "{artifact_id}: a gated ingest writes nothing"
+            );
+        }
     }
 }

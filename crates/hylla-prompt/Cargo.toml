@@ -1,0 +1,30 @@
+# hylla-prompt — the declared ingest profile resolved against the bodies it holds.
+# Below every ingest host, because all three must reach ONE rule.
+[package]
+name = "hylla-prompt"
+description = "The prompt profile an ingest declares, resolved against settings.db bodies and the declared node-type taxonomy — one rule for every ingest host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+hylla-model = { path = "../hylla-model" }
+hylla-config = { path = "../hylla-config" }
+hylla-settings = { path = "../hylla-settings" }
+hylla-llm = { path = "../hylla-llm" }
+# The builder's own kinds — the artifact node and the declared container above
+# the file — are half the coverage check's universe and no parser mints them.
+hylla-ingest = { path = "../hylla-ingest" }
+camino = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile = { workspace = true }
+pretty_assertions = { workspace = true }
+
+[lints]
+workspace = true

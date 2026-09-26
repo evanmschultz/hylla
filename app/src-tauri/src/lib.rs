@@ -1054,6 +1054,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_workflow_get,
         settings_cmds::hylla_routes_set,
         settings_cmds::hylla_routes_list,
+        settings_cmds::hylla_enrichment_claim_policy_get,
+        settings_cmds::hylla_enrichment_claim_policy_set,
     ]
 }
 

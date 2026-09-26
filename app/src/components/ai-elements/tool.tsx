@@ -172,6 +172,7 @@ const ToolImpl = ({
         )}
       >
         <span
+          role="img"
           className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT[state])}
           aria-label={STATUS_LABEL[state]}
         />

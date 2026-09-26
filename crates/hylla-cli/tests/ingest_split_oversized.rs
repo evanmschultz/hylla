@@ -138,6 +138,7 @@ async fn ingest_declaring(
             doi: None,
             split_max_chars: split_max_chars
                 .map(|c| NonZeroUsize::new(c).expect("a positive per-ingest size")),
+            prompt_profile: None,
         },
     )
     .await
@@ -710,15 +711,14 @@ async fn a_split_unit_calling_itself_lands_a_calls_edge_on_its_own_head() {
 /// A split unit's children are redistributed across its pieces, so every child
 /// must OPEN inside the parent it now hangs from. Placed once for the whole
 /// fan, a child's later pieces land on a parent whose bytes end before they
-/// begin — one measured here at 258..322 under a parent ending at 228.
+/// begin.
 ///
 /// **Opens inside, not lies inside.** A child wider than the declared size is
 /// still crossed by a piece boundary, so its span can run past the parent's
-/// end. Cutting the parent clear of such a child instead was measured and
-/// rejected: it makes a piece as over-size as the child (an ingest that
-/// published now aborts over cap), and cutting on the child's own pieces makes
-/// parent and child pieces byte-identical, which the LSP pass then resolves to
-/// the wrong one of the two.
+/// end. The parent is not cut clear of such a child, because that makes a piece
+/// as over-size as the child and the ingest aborts over cap; nor on the child's
+/// own cuts, because byte-identical parent and child pieces leave the LSP pass
+/// no way to tell which one holds a site.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_contains_span_opens_inside_the_parent_it_hangs_from() {
     let world = nested_world();

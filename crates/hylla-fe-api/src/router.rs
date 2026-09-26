@@ -515,9 +515,9 @@ impl From<CardAnswerError> for SettingsHttpError {
             | CardAnswerError::QuestionNotOnCard { .. } => {
                 SettingsHttpError::NotFound(e.to_string())
             }
-            CardAnswerError::GateNotWaiting { .. } | CardAnswerError::GateExpired { .. } => {
-                SettingsHttpError::Conflict(e.to_string())
-            }
+            CardAnswerError::NoRun { .. }
+            | CardAnswerError::GateNotWaiting { .. }
+            | CardAnswerError::GateExpired { .. } => SettingsHttpError::Conflict(e.to_string()),
             // Settings here is only the gate read, so none of its 4xx variants is the caller's.
             CardAnswerError::Settings(_)
             | CardAnswerError::Board(_)
@@ -600,7 +600,18 @@ impl IntoResponse for SettingsHttpError {
                     // variant and its ConfigError source render the column, the
                     // position and the rule only — the rejected element may BE
                     // the pasted secret, so `e.to_string()` cannot echo it.
-                    | SettingsError::InvalidRouteEnvName { .. } => StatusCode::BAD_REQUEST,
+                    | SettingsError::InvalidRouteEnvName { .. }
+                    // The caller declared a node type with a blank half, which
+                    // only the caller can correct. The variant carries the raw
+                    // kind the caller itself sent and a `&'static str` naming
+                    // which half, so `e.to_string()` echoes nothing else.
+                    | SettingsError::BlankNodeTypeDeclaration { .. }
+                    // The caller sent a body that instructs nothing, or one
+                    // whose fence does not enclose its content slot — both the
+                    // caller's to correct. Each variant carries the key the
+                    // caller itself sent and never the rejected body.
+                    | SettingsError::BlankPromptTemplate { .. }
+                    | SettingsError::UnservablePromptTemplate { .. } => StatusCode::BAD_REQUEST,
                     SettingsError::PromptNotFound { .. }
                     | SettingsError::LspNotRegistered { .. } => StatusCode::NOT_FOUND,
                     // This group's criterion: a well-formed request the CURRENT
@@ -1905,6 +1916,13 @@ mod tests {
                     card_id: "c".into(),
                 },
                 StatusCode::NOT_FOUND,
+            ),
+            (
+                "no run",
+                CardAnswerError::NoRun {
+                    card_id: "c".into(),
+                },
+                StatusCode::CONFLICT,
             ),
             (
                 "answered",

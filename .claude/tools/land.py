@@ -22,6 +22,7 @@ Never passes --no-verify: the hooks are the point.
 """
 
 import argparse
+import os
 import re
 import shutil
 import subprocess
@@ -93,6 +94,8 @@ SCRATCH_MARKER = re.compile(
     re.MULTILINE | re.IGNORECASE,
 )
 
+SCRATCH_MARKER_SOURCES = frozenset({".claude/tools/land.py", ".claude/tools/land_test.py"})
+
 
 def self_declared_scratch(lane: Path, paths: set[str]) -> set[str]:
     """Paths whose own comments say they are not meant to be kept.
@@ -104,6 +107,10 @@ def self_declared_scratch(lane: Path, paths: set[str]) -> set[str]:
     """
     found = set()
     for rel in paths:
+        # The two files that DEFINE the marker quote every spelling it hunts,
+        # so a content scan can never land an edit to either of them.
+        if rel in SCRATCH_MARKER_SOURCES:
+            continue
         target = lane / rel
         if not target.is_file():
             continue
@@ -164,8 +171,24 @@ def reap(lane: Path, branch: str) -> int:
             # A lane already deregistered by a half-failed remove is the case
             # this tool exists to clean up, not a reason to stop.
             if step == "reap worktree" and "is not a working tree" in err:
+                # A half-failed earlier remove leaves the folder behind holding
+                # nothing but regenerated output. Anything else in it is work.
+                leftovers = sorted(p.name for p in lane.iterdir()) if lane.is_dir() else []
+                if leftovers and leftovers != ["graphify-out"]:
+                    print(f"FAILED at {step}: deregistered but holds {leftovers}")
+                    return 1
+                shutil.rmtree(lane, ignore_errors=True)
                 print("ok reap worktree (already deregistered)")
                 continue
+            # The commit hook's graphify rebuild runs in the BACKGROUND, so it can
+            # recreate the directory between the clear above and this removal.
+            if step == "reap worktree" and "not empty" in err:
+                shutil.rmtree(generated, ignore_errors=True)
+                done = run(cmd, REPO)
+                if done.returncode == 0:
+                    print("ok reap worktree (after regenerated output)")
+                    continue
+                err = done.stderr.strip() or done.stdout.strip()
             if step == "reap branch" and "not found" in err:
                 print("ok reap branch (already gone)")
                 continue
@@ -177,6 +200,39 @@ def reap(lane: Path, branch: str) -> int:
         shutil.rmtree(lane, ignore_errors=True)
         run(["git", "worktree", "prune"], REPO)
         print("ok prune leftover")
+    return clean_build_dirs(lane.name[len(PREFIX):])
+
+
+# One lane owns one dir per package set. `app/src-tauri` and `mobile/src-tauri`
+# resolve different packages from the workspace, so each gets its own, and a
+# reap that cleans one strands the others — measured at 9.7 GiB on one lane.
+BUILD_DIR_SUFFIXES = ("", "-tauri", "-mobile", "-rel", "-doclint", "-docwarn")
+
+
+def clean_build_dirs(job: str, root: Path | None = None) -> int:
+    """`cargo clean` every build dir this lane owned.
+
+    `cargo clean` rather than a delete: it takes cargo's own build lock, so it
+    waits behind a build still using the dir instead of pulling files out from
+    under it, and it can only remove cargo's own artifacts.
+    """
+    if root is None:
+        found = run([sys.executable, "-B", str(Path(__file__).with_name("reap.py")), "root"], REPO)
+        if found.returncode != 0:
+            print(f"FAILED at clean build dirs: no declared scratch root: {found.stderr.strip()}", file=sys.stderr)
+            return 1
+        root = Path(found.stdout.strip())
+    for suffix in BUILD_DIR_SUFFIXES:
+        target = root / f"hylla-gate-lane-{job}{suffix}"
+        if not target.is_dir():
+            continue
+        env = {**os.environ, "CARGO_TARGET_DIR": str(target)}
+        done = subprocess.run(["cargo", "clean"], cwd=REPO, env=env, capture_output=True, text=True)
+        if done.returncode != 0:
+            print(f"FAILED at clean {target.name}: {done.stderr.strip()}", file=sys.stderr)
+            return 1
+        freed = (done.stderr.strip().splitlines() or ["cleaned"])[-1].strip()
+        print(f"ok clean {target.name} ({freed})")
     return 0
 
 

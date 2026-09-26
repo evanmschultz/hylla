@@ -6,8 +6,9 @@
 //! signal decays with recency and how strongly repeat-use pulls a node up —
 //! are owned HERE, kept a pure function so the rerank blend (Wt4) and property
 //! tests exercise it in isolation. Parameters (`half_life`, `floor`) are the
-//! GLOBAL, config-validated weights knobs (OQ7, `hylla-config` `weights.rs`);
-//! this module never reads config itself.
+//! GLOBAL weights knobs (OQ7), carried as `hylla_model::weights` DOMAIN TYPES
+//! so their domains hold in every profile; this module never reads config
+//! itself.
 //!
 //! The curve, deliberately anti "rich-get-richer":
 //!
@@ -41,6 +42,7 @@
 //!   cannot run away from the pack on usage alone.
 
 use hylla_model::Snapshot;
+use hylla_model::weights::{PositiveWeight, UnitWeight};
 
 /// Computes a node's activation multiplier `r ∈ [floor, 1]` from its raw usage
 /// counters, decayed by recency (INV-117's `r(activation)` factor).
@@ -62,11 +64,13 @@ use hylla_model::Snapshot;
 /// [`i64::checked_sub`] so an adversarially corrupt `last = i64::MIN` clamps to
 /// distance `0` rather than overflowing (debug panic / release wrap).
 ///
-/// Preconditions (guaranteed by `hylla-config`'s `WeightsConfig` domain
-/// validation, so a violation is a config/build bug caught at resolve time, not
-/// runtime data — hence `debug_assert`, not a `Result`): `half_life > 0.0` and
-/// `floor ∈ [0.0, 1.0]`. Under them the output is always finite in `[floor, 1]`
-/// (it reaches `1.0` only once `0.5^usage_count` underflows f64 at `distance 0`).
+/// The output is always finite in `[floor, 1]` (it reaches `1.0` only once
+/// `0.5^usage_count` underflows f64 at `distance 0`), and that holds in EVERY
+/// build profile because the preconditions are the argument TYPES:
+/// [`PositiveWeight`] cannot be `0` (the divisor), [`UnitWeight`] cannot leave
+/// `[0, 1]`, and neither can be NaN. **A `debug_assert` cannot carry this**: it
+/// is compiled out of the binary a user runs, where `half_life = -1.0` with
+/// `floor = 5.0` yields `1.5` and `half_life = 0.0` yields `NaN`, silently.
 ///
 /// Returned `f32`: the blend (Wt4) multiplies rank scores by it; `f32` is ample
 /// precision for a rank weight and keeps the hit-vector compact. The `[floor, 1]`
@@ -76,17 +80,10 @@ pub fn decayed(
     usage_count: u64,
     last_used_snapshot: Snapshot,
     now_snapshot: Snapshot,
-    half_life: f64,
-    floor: f64,
+    half_life: PositiveWeight,
+    floor: UnitWeight,
 ) -> f32 {
-    debug_assert!(
-        half_life > 0.0,
-        "half_life must be > 0 (WeightsConfig-validated)"
-    );
-    debug_assert!(
-        (0.0..=1.0).contains(&floor),
-        "floor must be in [0, 1] (WeightsConfig-validated)"
-    );
+    let (half_life, floor) = (half_life.get(), floor.get());
 
     // Forward-only + overflow-safe: a last_used ahead of now (or an
     // adversarially corrupt last = i64::MIN whose subtraction would overflow)
@@ -123,6 +120,14 @@ mod tests {
     const HALF_LIFE: f64 = 30.0;
     const FLOOR: f64 = 0.1;
 
+    fn half_life() -> PositiveWeight {
+        PositiveWeight::new(HALF_LIFE).unwrap()
+    }
+
+    fn floor() -> UnitWeight {
+        UnitWeight::new(FLOOR).unwrap()
+    }
+
     /// `last`/`now` are SNAPSHOT (band) indices, minted via the production
     /// [`Snapshot::committed`] scaled encoding — the same values real ingest
     /// records, so the test exercises the raw→band conversion instead of
@@ -132,9 +137,23 @@ mod tests {
             count,
             Snapshot::committed(last).unwrap(),
             Snapshot::committed(now).unwrap(),
-            HALF_LIFE,
-            FLOOR,
+            half_life(),
+            floor(),
         )
+    }
+
+    /// The curve's preconditions, which a `debug_assert` can only check in a
+    /// dev build — in release the same arguments yield `1.5` and `NaN`
+    /// silently. No value reaches the curve to produce either, so the REFUSAL
+    /// is what there is to test.
+    #[test]
+    fn a_half_life_or_floor_that_breaks_the_curve_cannot_be_constructed() {
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(PositiveWeight::new(bad).is_err(), "half_life took {bad}");
+        }
+        for bad in [5.0, -0.5, f64::NAN, f64::INFINITY] {
+            assert!(UnitWeight::new(bad).is_err(), "floor took {bad}");
+        }
     }
 
     #[test]
@@ -214,8 +233,8 @@ mod tests {
             1,
             Snapshot::committed(1).unwrap(),
             Snapshot::committed(2).unwrap(),
-            HALF_LIFE,
-            FLOOR,
+            half_life(),
+            floor(),
         ) as f64;
         // usage_factor(1) = 0.5; recency = 0.5^(1/30).
         let expected = FLOOR + (1.0 - FLOOR) * 0.5 * 0.5_f64.powf(1.0 / HALF_LIFE);
@@ -237,15 +256,15 @@ mod tests {
         // a FRACTION of a band, strictly less than a full one-band step.
         let last = Snapshot::committed(5).unwrap();
         let now = Snapshot::working(5, Snapshot::SCALE / 2).unwrap(); // +0.5 band
-        let half_band = decayed(4, last, now, HALF_LIFE, FLOOR) as f64;
+        let half_band = decayed(4, last, now, half_life(), floor()) as f64;
         let full_band = decayed(
             4,
             Snapshot::committed(5).unwrap(),
             Snapshot::committed(6).unwrap(),
-            HALF_LIFE,
-            FLOOR,
+            half_life(),
+            floor(),
         ) as f64;
-        let zero = decayed(4, last, last, HALF_LIFE, FLOOR) as f64;
+        let zero = decayed(4, last, last, half_life(), floor()) as f64;
         assert!(
             zero > half_band && half_band > full_band,
             "half-band decay {half_band} must sit between distance-0 {zero} and one-band {full_band}"
