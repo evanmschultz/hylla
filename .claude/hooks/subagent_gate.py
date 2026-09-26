@@ -12,12 +12,11 @@ with a subcommand outside the read-only set is
 denied via permissionDecision=deny with a reason the agent can act on
 (report BLOCKED to the orchestrator — never work around).
 
-Two questions, asked separately. REGION: which paths a write-confined persona
-may touch (DL-211). MECHANISM: whether a repo file is written through the shell
-at all — asked of EVERY other subagent, because a shell write leaves no
+Beside git, ONE question, asked of every subagent — the MECHANISM: whether a
+repo file is written through the shell at all, because a shell write leaves no
 auditable tool call. Command execution, reads, and writes outside the repo are
-untouched by the mechanism arm, so cargo/pnpm/node.py/rg stay usable.
-Main-session calls (no agent_id) pass through untouched.
+untouched by it, so cargo/pnpm/rg stay usable. Main-session calls (no agent_id)
+pass through untouched.
 
 Fail-CLOSED: once the payload names a subagent, ANY unexpected exception DENIES
 with the real error in the reason — a crash inside the gate is not evidence the
@@ -124,8 +123,8 @@ def split_segments(command: str):
 
     A quote-blind split invents segments no shell ever sees: it cuts a quoted
     argument in half and leaves an unbalanced fragment that shlex cannot parse,
-    so the fail-closed branch fires on prose. That refused a cascade record whose
-    acceptance clause contained a semicolon, and the clause is the whole contract.
+    so the fail-closed branch would refuse prose — any quoted argument carrying
+    a semicolon — for a cause that is not a real execution boundary.
 
     Narrowing, not widening: a separator that cannot reach the shell as an
     operator was never an execution boundary. What a quoted separator CAN hide is
@@ -133,7 +132,7 @@ def split_segments(command: str):
 
     The `|` of the clobber operator `>|` is likewise not a separator — it is the
     second half of one token. Cutting there deletes the redirection target, so
-    the write reaches the confinement check with nothing to judge and is refused
+    the write reaches the repo check with nothing to judge and is refused
     for a cause that is not the real one. `prev_gt` is set only by a `>` that
     OPENS an operator: after `>>`, `<>` or `&>` the pipe is a pipe again.
 
@@ -380,7 +379,7 @@ def _mask_substitutions(command: str):
     command word `cat`. Double quotes DO suppress these two, unlike `$(`.
     The sigil is consumed with the body: leaving the `>` behind would name no
     target and deny as a dangling redirect, which is the wrong reason and makes
-    `diff <(git status) x` — a read the persona may run — unusable.
+    `diff <(git status) x` — a read any subagent may run — unusable.
     """
     out, bodies, i, n, dq = [], [], 0, len(command), False
     while i < n:
@@ -679,64 +678,17 @@ GIT_FLAG_WITH_ARG = frozenset({"-C", "-c", "--git-dir", "--work-tree",
                                "--namespace", "--exec-path"})
 
 
-# ---------------------------------------------------------------- DL-211 ----
-# Planner and QA personas hold no Write/Edit tool but DO hold Bash, so before
-# this gate the absent tool was a RULE, not a boundary: the pdfcaps planner
-# wrote all 11 node records through the shell. They legitimately need to write
-# node records, so the boundary is a PATH one — writes are confined to
-# docs/cascades/.
-#
-# NOT a verb denylist. HYLLA.md §1 records why deny-by-name is not a capability
-# boundary, and a `>`/`tee` blocklist is exactly that. Two allowlists instead:
-# every mutation must NAME its target and the target must be inside
-# docs/cascades/, and the command word itself must be on CONFINED_TOOLS. An
-# agent therefore cannot author a script that writes elsewhere — authoring it is
-# itself a gated write, and running one is refused whatever it is called.
-WRITE_CONFINED_AGENTS = frozenset({
-    "cas_rs_plan", "cas_fe_plan",
-    "cas_rs_qa_proof", "cas_rs_qa_falsification",
-    "cas_fe_qa_proof", "cas_fe_qa_falsification",
-})
-
-# The file-writing TOOLS, as distinct from a shell write. A confined persona holding one of
-# these may use it ONLY outside the repository — see the handler. Named here so the set is
-# one list rather than a condition repeated at each call site.
-FILE_WRITE_TOOLS = frozenset({"Write", "Edit", "NotebookEdit"})
-
-
-def _under(p, root) -> bool:
-    """True when `p` is inside `root`, decided on RESOLVED paths.
-
-    A lexical compare is defeated by `..` and by a symlink pointing back into the tree, and
-    both are spellings a confined persona controls.
-    """
-    try:
-        return Path(os.path.realpath(str(p))) == Path(os.path.realpath(str(root))) or \
-            Path(os.path.realpath(str(root))) in Path(os.path.realpath(str(p))).parents
-    except OSError:
-        return True  # unreadable target -> treat as inside, so the refusal is the safe answer
-
-# The `cas_` personas that are deliberately NOT confined. Confinement is the
-# DEFAULT for the `cas_` namespace, so a persona added later is gated until it
-# is listed here rather than silently unrestricted. Scoped to the prefix: types
-# outside it belong to the harness, not to us, and keep their own behaviour.
-KNOWN_UNCONFINED_AGENTS = frozenset({
-    "cas_rs_build", "cas_fe_build", "cas_audit", "cas_closeout",
-    "cas_probe", "cas_research", "cas_retro",
-})
-WRITE_ROOT = "docs/cascades"
-# Anchor for the write root. Taken from the hook's OWN location: the payload
-# `cwd` is client-supplied, so it cannot be the authority for a boundary the
-# client is being held to.
+# The repository whose files a shell write may not touch. Taken from the hook's
+# OWN location: the payload `cwd` is client-supplied, so it cannot be the
+# authority for a boundary the client is being held to.
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# The repo itself, as a root. Confining a persona to the WHOLE repo confines
-# nothing, so this root cannot mean containment — it asks the other question:
-# is the shell writing repo files at all. Empty because REPO_ROOT joined with
-# no subpath IS the repo.
-MECHANISM_ROOT = ""
-# Answer to that question. Names the mechanism rather than the region, and
-# offers no shell retry: a shorter shell write is still a shell write, and it
+# NOT a verb denylist. HYLLA.md §1 records why deny-by-name is not a capability
+# boundary. Every mutation must NAME its target, and a target inside REPO_ROOT
+# is refused: the actor holds Edit/Write, so the shell is never how it reaches a
+# repo file, and the MECHANISM is the boundary.
+#
+# Offers no shell retry: a shorter shell write is still a shell write, and it
 # is the missing tool call — not the command's shape — that is refused.
 MECHANISM_DENY = (
     "shell write into the repo denied: make this edit with the Edit or Write "
@@ -748,7 +700,7 @@ MECHANISM_DENY = (
 # Commands that mutate the filesystem, mapped to which argv positions are
 # targets. `ALL` = every non-flag token is a target.
 #
-# ON THE MECHANISM ARM THIS WHOLE SET IS REFUSED ON A REPO PATH, deliberately
+# THIS WHOLE SET IS REFUSED ON A REPO PATH, deliberately
 # and not as a side effect. `rm`, `truncate`, `shred`, `dd`, `patch`, `unlink`,
 # `tee`, `cp`, `mv`, `install` and `ln` change tracked bytes; `chmod` and
 # `chown` change the mode git tracks alongside them. None leaves a tool call to
@@ -766,38 +718,8 @@ MUTATING_CMDS = {
     "truncate": "ALL", "chmod": "ALL", "chown": "ALL", "shred": "ALL",
     "dd": "ALL", "patch": "ALL", "tee": "ALL", "unlink": "ALL",
 }
-# The command words a write-confined persona may run. An ALLOWLIST because the
-# complement cannot be enumerated: `python3.13` is not the string `python3`,
-# `perl5.34` is not `perl`, and every version bump mints a new spelling that a
-# name denylist has never heard of. Membership means the command's writes are
-# visible in argv or in a redirection `_redirections` resolves, so `_confined`
-# can decide them; anything unlisted — an interpreter under any spelling, a
-# shell, an unknown binary — is refused whether or not it can write, because
-# proving it cannot is the thing that is impossible.
-#
-# `awk` and `find` are absent deliberately: `print > file` and `-exec`/`-delete`
-# put the write outside the argv positions this gate reads.
-#
-# RESIDUAL, not rounded up to confinement: `cargo` and `pnpm` run project code,
-# so they are arbitrary execution. QA lenses re-run the gates, so refusing them
-# makes those nodes unexecutable by the persona the node assigns them to — the
-# same trade the validator exemption records.
-CONFINED_TOOLS = frozenset({
-    "cat", "head", "tail", "wc", "ls", "rg", "grep", "egrep", "fgrep",
-    "diff", "cmp", "sort", "uniq", "cut", "tr", "nl", "column", "fold",
-    "basename", "dirname", "realpath", "readlink", "stat", "file", "du",
-    "df", "tree", "seq", "date", "pwd", "echo", "printf", "true", "false",
-    "test", "jq", "yq", "shasum", "sha256sum", "md5sum", "od", "xxd",
-    "strings", "sed", "which", "hexdump", "sleep",
-    # git verbs are gated separately, by git_segment_verdict.
-    "git", "gh",
-    "graphify", "cargo", "rustc", "rustup", "pnpm",
-    # Their targets are argv positions, path-checked below.
-}) | frozenset(MUTATING_CMDS)
 # `mv` REMOVES its source, so a source inside the repo is mutated however the
-# destination reads. Consulted only where the question is whether the repo is
-# mutated at all; where the question is where a WRITE LANDS, the destination
-# stands alone.
+# destination reads.
 REMOVES_SOURCE = frozenset({"mv"})
 
 # In-place editors — they mutate without a redirection token, so the edited path
@@ -1139,8 +1061,8 @@ def _argv_write_targets(cmd: str, args):
     """(write targets only this command's OWN grammar reveals, unprovable).
 
     The paths here are written exactly as a redirection target is, so they face
-    the same confinement question. Without them an allowlisted, read-only-looking
-    command word writes wherever it likes.
+    the same question. Without them a read-only-looking command word writes
+    wherever it likes.
     """
     targets, unprovable = [], False
     opts = VALUE_WRITE_OPTS.get(cmd)
@@ -1168,157 +1090,8 @@ def _argv_write_targets(cmd: str, args):
     return targets, unprovable
 
 
-# The ONE interpreter exemption. QA and planner nodes carry
-# `check_nodes.py <cascade-dir>` in their own `validation_plan`, so a blanket
-# python3 refusal made those nodes unexecutable BY THE PERSONA THE NODE ASSIGNS
-# THEM TO — found by the T0 plan-QA proof lens, which reported BLOCKED rather
-# than working around it. The validator only reads and prints.
-#
-# Narrow by construction: the script token must BE this exact path, `-c` is
-# still refused (it is code, not a path), and no other `.py` may appear — so
-# this cannot be widened into "python3 is allowed".
-VALIDATOR = ".claude/skills/cascade/check_nodes.py"
-# The ONLY write path for confined personas. Field-level by construction: a field
-# its subcommands do not expose is unreachable, not merely forbidden. Stands in for
-# the Hylla MCP + kanban surface; delete with its tool once Hylla writes nodes (RM25).
-NODE_WRITER = ".claude/skills/cascade/node.py"
-# Read-and-print, like the validator: renders a dispatch from a record's own bytes to stdout.
-# Without it a persona cannot obtain the brief it was dispatched with, and the methodology's
-# rendered-brief rule inverts — the orchestrator's typed prose becomes the only brief, which is
-# the ungraded layer that rule exists to prevent.
-RENDERER = ".claude/skills/cascade/brief.py"
-# The suites of those two scripts, plus this gate's own. A QA lens whose
-# `validation_plan` IS a suite cannot execute its own node without them.
-#
-# STRICTLY MORE authority than the validator exemption: these WRITE. Each
-# builds its fixtures under its own mkdtemp root — nothing any of them creates
-# lives in the repo — but none is read-and-print. The narrowing is an EXACT
-# STRING match against the pinned spelling, so a planted copy, a link and every
-# other spelling of the same file are outside it.
-EXEMPT_SUITES = (
-    ".claude/skills/cascade/check_nodes_test.py",
-    ".claude/skills/cascade/node_test.py",
-    ".claude/hooks/subagent_gate_test.py",
-    ".claude/hooks/agent_audit_test.py",
-    # LOWER authority than the four above, not more: pure in-process assertions over
-    # `supervise`'s crate-conflict predicates, with no write vector of any kind. Absent the
-    # pin, only the orchestrator can run it — the gate exempts every subagent from a suite it
-    # cannot name, so a QA lens whose validation_plan is this file is denied its own oracle.
-    ".claude/skills/cascade/supervise_test.py",
-    # Same authority as the line above: in-process assertions over `advance`'s seal predicate.
-    ".claude/skills/cascade/advance_test.py",
-    # In-process assertions over role routing and the RunDir gate's write profiles.
-    ".claude/skills/cascade/routing_test.py",
-    ".claude/skills/cascade/rundir_gate_test.py",
-    # Writes only under a TemporaryDirectory it creates and deletes.
-    ".claude/skills/cascade/copies_test.py",
-)
-EXEMPT_SCRIPTS = (VALIDATOR, NODE_WRITER, RENDERER) + EXEMPT_SUITES
-# The command's own directory, from the hook payload. Set in main(). Resolves
-# the CANDIDATE only — it is where the shell will look — never the pinned set,
-# which answers to REPO_ROOT.
-REPO_CWD = ""
-
-
-# From CPython's own option table, restricted to the options that leave the
-# interpreter running THIS script and nothing else: warnings, bytecode, import
-# path, buffering, verbosity. Everything else costs the exemption, including
-# `-O` (drops asserts from the pinned script), `-x` (drops its first source
-# line), and the value-taking `-W`/`-X` whose values this gate cannot read.
-# No LONG option qualifies — `--help`, `--version` and `--help-all` all exit
-# before the script runs.
-PY_SAFE_OPTS = "bBdEIPqsSuv"
-
-
-def _python_script_operand(args):
-    """The path python will RUN, or None when it may run anything else.
-
-    An ALLOWLIST because the complement is open. `-c`/`-m` replace the program,
-    `-i` runs stdin AFTER the script and forces that even off a pipe, `--help`
-    and `-V` never run it at all — and in every case the pinned path rides along
-    as an inert operand that still satisfies the pinned equality. A denylist of
-    the options known to do this fails OPEN on the next one; an allowlist of the
-    options known to be inert fails closed on it. Spelling cannot be matched
-    either: `-Bc` is `-c`, `-iB` is `-i`.
-
-    Unknown option, long option, or misparse loses the operand and the caller
-    denies, so the exemption can only ever shrink.
-    """
-    for a in args:
-        if not a.startswith("-") or len(a) < 2:
-            # A bare `-` is stdin: code arriving off a pipe, never a path.
-            return None if a == "-" else a
-        if a.startswith("--") or any(c not in PY_SAFE_OPTS for c in a[1:]):
-            return None
-    return None
-
-
-def _is_validator_run(cmd: str, args) -> bool:
-    """True only when python RUNS a pinned exempt script, matched AS A STRING.
-
-    THE OPERAND IS NEVER RESOLVED. This gate judges a whole command string
-    BEFORE the shell runs any of it, so every filesystem question asked of the
-    operand is answered at a moment the persona picks and can move: a link onto
-    the pinned file, a directory link repointed after the verdict, a `..` that
-    a resolver collapses lexically past a component that does not exist yet and
-    an `ln` in the same string then creates. The persona may legally write
-    under docs/cascades/, so it supplies those components. A string comparison
-    has no such moment in it, and `_string_mutates` refuses the exemption when
-    the same string could create anything at all.
-
-    A SUFFIX or BASENAME match is exploitable for the same reason — the persona
-    can plant docs/cascades/z/.claude/skills/cascade/check_nodes.py — so the
-    match is on the WHOLE operand.
-
-    TWO SPELLINGS, both anchored to REPO_ROOT, which is the gate's OWN location:
-    the payload cwd is client-supplied and cannot be the authority for the one
-    file this grants arbitrary execution to. The physical absolute spelling is
-    accepted from anywhere, so a persona outside the root keeps the exemption.
-    The pinned relative spelling is accepted ONLY when the shell's cwd IS that
-    root, because from any other directory that same string names whatever the
-    persona planted under its own.
-
-    A leading `./` is stripped: every shell reads it as the same word, and the
-    exempt runs are spelled both ways. Everything else FAILS CLOSED — an
-    interior `/./`, any `..`, a doubled or trailing separator, a link, a copy —
-    because each names the pinned file only by asking something outside the
-    string. The refusal says how to spell it, so nothing legitimate is stranded.
-
-    A lone extra script stays refused even though it is only an argument to the
-    pinned one, because nothing here can know what that script does with it.
-
-    THE INTERPRETER IS ANCHORED THE SAME WAY, and it must be: a BASENAME match
-    reads `docs/cascades/python3` as python, and that path is one the persona may
-    legally write — so the pinned script rode along while the shell executed the
-    persona's own file. `cmd` is therefore the word AS WRITTEN, and only a bare
-    name qualifies, because a bare name is resolved by the shell through PATH,
-    which is not a region this persona writes. Any spelling carrying a directory
-    is undecidable here and fails closed; an assignment that could redirect PATH
-    is refused by the caller.
-    """
-    if cmd not in ("python", "python3"):
-        return False
-    # VERBATIM, quote characters included. shlex has already removed every quote
-    # the shell removes, so one surviving inside a token is a character of the
-    # FILENAME — stripping it compared a string the shell will never open.
-    if len([a for a in args if a.endswith(".py")]) != 1:
-        return False
-    script = _python_script_operand(args)
-    if script is None:
-        return False
-    if script.startswith("./"):
-        script = script[2:]
-    # The ONE path this function consults the filesystem for, and it is the
-    # gate's own: the pinned spellings must be PHYSICAL, or the operand could
-    # match a spelling of the root that a link decides.
-    root = os.path.realpath(REPO_ROOT)
-    at_root = REPO_CWD.rstrip("/") == root
-    return any(script == f"{root}/{s}" or (at_root and script == s)
-               for s in EXEMPT_SCRIPTS)
-
-
 # Narrow by construction: every other /dev entry stays a FILE and faces the
-# confinement check, so a device write is refused rather than waved through.
+# repo check, so a device write is judged rather than waved through.
 DEVICES = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
 # A redirection target word ends at whitespace or the next operator.
 WORD_END = " \t\n<>|;&"
@@ -1327,10 +1100,10 @@ WORD_END = " \t\n<>|;&"
 def _redirections(segment: str):
     """Yield (kind, target) for every write-capable redirection in a RAW segment.
 
-    Kinds: FILE — a path the caller must confine; DEVICE — a standard-stream
+    Kinds: FILE — a path the caller must place; DEVICE — a standard-stream
     sink, so no repo file is written; FD-DUP / FD-CLOSE — fd-table only, no
     write target exists; DANGLING — the target is not visible in this segment,
-    so confinement cannot be proven.
+    so where it lands cannot be proven.
 
     WHY the raw segment rather than shlex tokens: an operator is an operator
     only in a TOKEN position. shlex erases quoting, so a quoted `&>` ARGUMENT
@@ -1388,7 +1161,8 @@ def _redirections(segment: str):
                 target += segment[i]
             i += 1
         # A substitution names the file no more provably than a missing word
-        # does — both leave confinement undecidable, so they share one verdict.
+        # does — both leave the landing place undecidable, so they share one
+        # verdict.
         if not target or _opaque(target):
             yield ("DANGLING", "")
         elif fd_form and target == "-":
@@ -1400,65 +1174,30 @@ def _redirections(segment: str):
             yield ("DEVICE" if target in DEVICES else "FILE", target)
 
 
-def _reaches_json(path: str) -> bool:
-    """True if `path` OPENS a `.json` file, whatever it is spelled.
-
-    The suffix is asked of the RESOLVED path, case-folded, because neither the
-    literal nor its case is what decides which bytes get truncated. This volume
-    is case-insensitive, so `.JSON` opens the `.json` file; and a symlink named
-    without the suffix opens one through a name that never carries it.
-    """
-    p = path.strip().strip("'\"")
-    if not p:
-        return False
-    real = os.path.realpath(p if os.path.isabs(p) else REPO_ROOT / p)
-    return real.lower().endswith(".json")
-
-
-def _confined(path: str, root: str = WRITE_ROOT) -> bool:
-    """True if `path` resolves inside `root`.
-
-    Node records are EXCLUDED even though they live under WRITE_ROOT: they are
-    written only through NODE_WRITER, so field authority is structural rather
-    than advisory. A shell that can rewrite the whole file can set any field.
-    That rule is a property of the cascade root — node records exist nowhere
-    else — so it is asked only of that root, never of an arbitrary one.
+def _in_repo(path: str) -> bool:
+    """True if `path` resolves inside REPO_ROOT.
 
     Ancestry is decided on RESOLVED path COMPONENTS, so a prefix sibling and a
-    link that leaves the root both fail the test.
+    link that leaves the root both fail the test, and a link INTO the root
+    passes it.
 
-    ONE resolved target, at parse time: this is not filesystem confinement, and
-    a segment that changes directory first is a different problem (AF37).
+    ONE resolved target, at parse time: a segment that changes directory first
+    is `_placeable`'s question, not this one.
 
     EVERY argument is a PATH here — flagness is positional and belongs to the
     caller. In redirection position bash has no flags at all, so `> -x` writes a
     file named `-x`; in argument position the caller drops dash-words before
-    asking. A dash test inside this function cannot see position, so it can only
-    wave through writes the caller already meant to confine.
+    asking.
     """
     p = path.strip().strip("'\"")
     if not p:
         return True
-    if root == WRITE_ROOT and _reaches_json(p):
-        return False
-    root = Path(os.path.realpath(REPO_ROOT / root))
+    root = Path(os.path.realpath(REPO_ROOT))
     target = Path(os.path.realpath(p if os.path.isabs(p) else REPO_ROOT / p))
     return target == root or root in target.parents
 
 
-def _deny_write(target: str) -> str:
-    """Name the ACTUAL reason. A node record inside WRITE_ROOT is denied for a
-    different reason than a path outside it, and saying `outside` for an inside
-    path sends the agent hunting a path bug it does not have."""
-    if _reaches_json(target):
-        return (f"direct write to a node record ('{target}') denied: records are "
-                f"written ONLY through `python3 -B {NODE_WRITER}` so field "
-                "authority is structural. Run it with --help for subcommands.")
-    return (f"write outside {WRITE_ROOT}/ denied: '{target}'. Planner and QA "
-            f"personas may write ONLY under {WRITE_ROOT}/ (DL-211).")
-
-
-# Commands that move the shell's cwd. `_confined` places a relative target
+# Commands that move the shell's cwd. `_in_repo` places a relative target
 # against REPO_ROOT, which IS the shell's base only until one of these runs.
 DIR_CHANGERS = frozenset({"cd", "pushd", "popd", "chdir"})
 
@@ -1468,10 +1207,8 @@ def _placeable(target: str, dir_changed: bool) -> bool:
 
     A relative path is placeable only while the shell still stands at
     REPO_ROOT. Past a directory change the gate's base and the shell's differ,
-    and the SAME resolution that merely over-denies on the region arm (where
-    outside-the-root means deny) under-denies on the mechanism arm (where
-    inside-the-root means deny) — a fail-closed weakness inverted into a
-    fail-open one. So the mechanism arm refuses rather than answering against a
+    and resolving against REPO_ROOT would read a repo write as landing outside
+    it — a fail-open answer. So the gate refuses rather than answering against a
     root it cannot show is the shell's.
     """
     if not dir_changed:
@@ -1480,16 +1217,13 @@ def _placeable(target: str, dir_changed: bool) -> bool:
     return not p or os.path.isabs(p)
 
 
-def write_segment_verdict(tokens, segment: str, root: str = WRITE_ROOT,
-                          dir_changed: bool = False,
-                          sibling_mutation: bool = True) -> str | None:
-    """Deny reason for a write this persona may not make, or None if allowed.
+def write_segment_verdict(tokens, segment: str,
+                          dir_changed: bool = False) -> str | None:
+    """Deny reason for a shell write into the repo, or None if allowed.
 
-    `root` selects the QUESTION, not merely the boundary. WRITE_ROOT asks
-    whether a write stays inside the cascade root. MECHANISM_ROOT asks whether
-    the shell writes repo files at all, so the verdict inverts and the command
-    allowlist drops out: the personas that arm serves legitimately run any
-    toolchain, and refusing them by NAME is the boundary HYLLA.md §1 rules out.
+    No command allowlist: subagents legitimately run any toolchain, and refusing
+    them by NAME is the boundary HYLLA.md §1 rules out. What is refused is a
+    WRITE whose target lands in the repo, whatever command makes it.
 
     A segment may run SEVERAL commands — a compound construct is not a
     separator, so `then tee <path>` survives `split_segments` intact and every
@@ -1498,60 +1232,35 @@ def write_segment_verdict(tokens, segment: str, root: str = WRITE_ROOT,
 
     Tokens are NOT paren-re-split here, unlike the git arm. shlex has already
     dropped the quotes, so `rg 'fn foo()'` is indistinguishable from a real
-    subshell — and this arm, which refuses an unrecognised command word, would
-    turn that ambiguity into a refusal of an ordinary read.
-
-    `sibling_mutation` belongs to the whole command string, which one segment
-    cannot see, so it arrives from the caller — defaulting to the refusing
-    value, since a caller that forgets it must not hand out the exemption.
+    subshell.
     """
-    mechanism = root == MECHANISM_ROOT
-
     # Redirections first, and once for the whole segment: a redirection belongs
-    # to the segment's text, not to any one command word. An operator with no
-    # target is refused for THAT reason.
+    # to the segment's text, not to any one command word.
     #
     # A segment that is ONLY a redirection is DECIDED HERE, by its target alone.
     # Bash truncates the file and runs nothing, so there is no command word to
     # ask about — and a command word never decided a redirection's verdict
-    # anyway. The mechanism arm refuses any repo target; the confined arm
-    # refuses a node record and anything outside the write root, and allows an
-    # ordinary in-scope file. That is the TARGET half of the confined rule
-    # alone: a segment carrying a command word must clear its allowlist as
-    # well, so the two verdicts are not equal and this one is weaker.
+    # anyway.
     for kind, target in _redirections(segment):
         if kind in ("FD-DUP", "FD-CLOSE", "DEVICE"):
             continue  # no repo file is written
-        if kind == "DANGLING":
-            # No target word follows the operator (`printf x 3>`, `printf x > ;`).
-            # Confinement is unprovable, so FAIL CLOSED — and say THAT, never the
-            # confinement reason, or the two causes collapse into one.
-            if mechanism:
-                return MECHANISM_DENY
-            return (f"redirection with no visible target — denied for "
-                    f"planner/QA personas, whose writes must be provably "
-                    f"confined to {WRITE_ROOT}/ (DL-211). Simplify the "
-                    "command.")
-        if mechanism:
-            if not _placeable(target, dir_changed) or _confined(target, root):
-                return MECHANISM_DENY
-        elif not _confined(target):
-            return (_deny_write(target) + " Report BLOCKED with what you "
-                    "needed written.")
+        # DANGLING: no target word follows the operator (`printf x 3>`,
+        # `printf x > ;`), so where it lands is unprovable and the gate FAILS
+        # CLOSED.
+        if (kind == "DANGLING" or not _placeable(target, dir_changed)
+                or _in_repo(target)):
+            return MECHANISM_DENY
 
     for i in command_word_indices(tokens):
         if i is None:
             return UNNAMEABLE_CMD_DENY
-        reason = _write_command_verdict(tokens, i, root, mechanism, dir_changed,
-                                        sibling_mutation)
+        reason = _write_command_verdict(tokens, i, dir_changed)
         if reason:
             return reason
     return None
 
 
-def _write_command_verdict(tokens, i: int, root: str, mechanism: bool,
-                           dir_changed: bool,
-                           sibling_mutation: bool = True) -> str | None:
+def _write_command_verdict(tokens, i: int, dir_changed: bool) -> str | None:
     """Deny reason for the single command word at `i`, or None."""
     cmd = os.path.basename(tokens[i])
     # A paren ENDS the simple command, so words past it are not this command's
@@ -1565,105 +1274,28 @@ def _write_command_verdict(tokens, i: int, root: str, mechanism: bool,
             args = args[:k]
             break
 
-    if mechanism:
-        in_place, edited = _inplace_scan(cmd, args)[:2]
-        # No operand means the edited path is not visible in argv — a glob or a
-        # variable — so containment is unprovable and the arm FAILS CLOSED.
-        if in_place and (not edited
-                         or any(_opaque(t) or not _placeable(t, dir_changed)
-                                or _confined(t, root) for t in edited)):
-            return MECHANISM_DENY
-    elif cmd not in CONFINED_TOOLS:
-        # The word AS WRITTEN, not `cmd`: the basename is what the exemption is
-        # anchored against, so handing it the basename hands it the bypass.
-        if not _is_validator_run(tokens[i], args):
-            return (f"`{cmd}` is not on the planner/QA allowlist, so it is "
-                    "refused. Only commands whose writes are visible in argv "
-                    "or in a redirection may run; an interpreter cannot be "
-                    "shown to be one, under any spelling. Exempt, exactly: "
-                    f"`python3 -B {NODE_WRITER} <subcommand> <dir> ...` to "
-                    f"write node records, `python3 -B {VALIDATOR} <dir>` to "
-                    "validate them, and their suites plus this gate's: "
-                    + ", ".join(f"`python3 -B {s}`" for s in EXEMPT_SUITES)
-                    + ". TWO SPELLINGS ARE ACCEPTED, AS TEXT — the path is "
-                    "compared, never resolved. Either exactly as pinned above "
-                    f"with this command running from {REPO_ROOT}, or that "
-                    "same path absolute: "
-                    f"`python3 -B {REPO_ROOT}/{VALIDATOR} <dir>`. A leading "
-                    "`./` is ignored; everything else is refused, including an "
-                    "interior `/./`, any `..`, a doubled or trailing `/`, a "
-                    "copy, and a link — each of those names the pinned file "
-                    "only if something outside this command decides it. The "
-                    "interpreter must be the bare word `python3`, since a path "
-                    "spelling can name a file the persona wrote. "
-                    "Run `node.py --help` for the subcommands. Report BLOCKED "
-                    "to the orchestrator if none of these covers what you "
-                    "need.")
-        # The exemption is granted to a STRING, before any of that string runs.
-        # A `ln`, `mkdir`, `cp` or redirection elsewhere in it can therefore
-        # create the very path the exemption was just granted for.
-        if sibling_mutation:
-            return ("an exempt script sharing a command string with a "
-                    "filesystem change is refused. This gate decides the whole "
-                    "string before its first segment runs, so another segment "
-                    "can create the path the exemption was granted for. Run "
-                    "the exempt script as a command of its own — a pipe into a "
-                    "reader (`| tail`, `| rg`) is fine. Report BLOCKED to the "
-                    "orchestrator if you genuinely need both in one call.")
-        # The exemption's whole warrant is that the path is pinned. An
-        # assignment can change what that pinned path IMPORTS, so it defeats
-        # the pin without touching it: the persona may legally write a .py
-        # under WRITE_ROOT, and PYTHONPATH puts WRITE_ROOT ahead of the stdlib
-        # the exempt scripts import from.
-        #
-        # ANY assignment, never a set of variable names: PYTHONPATH is one of
-        # several with this power and the dangerous complement is open, which
-        # is the boundary HYLLA.md §1 rules out. The exempt runs their
-        # validation_plans name carry no assignment, so nothing legitimate is
-        # inside what this refuses.
-        if any(ENV_ASSIGN.match(t) for t in tokens[:i]):
-            return ("environment assignment before an exempt script denied: "
-                    "the exemption is an exact-string PIN, and an assignment can "
-                    "change what the pinned script imports — defeating the pin "
-                    "without touching the path. Run it with no `VAR=val` "
-                    "prefix. Report BLOCKED to the orchestrator if the "
-                    "variable is genuinely needed.")
-
-    # Confined-arm rule, and it names its own persona: the mechanism arm decides
-    # in-place edits above, on the operand, and must not answer with a root the
-    # personas it serves have no business under.
-    if not mechanism and cmd == "sed" and _inplace_scan(cmd, args).in_place:
-        return (f"in-place edit (`{cmd} -i`) denied for planner/QA personas "
-                f"(DL-211). Writes are confined to {WRITE_ROOT}/.")
+    in_place, edited = _inplace_scan(cmd, args)[:2]
+    # No operand means the edited path is not visible in argv — a glob or a
+    # variable — so containment is unprovable and the gate FAILS CLOSED.
+    if in_place and (not edited
+                     or any(_opaque(t) or not _placeable(t, dir_changed)
+                            or _in_repo(t) for t in edited)):
+        return MECHANISM_DENY
 
     targets, unprovable = _argv_write_targets(cmd, args)
     if unprovable:
-        return MECHANISM_DENY if mechanism else (
-            f"`{cmd}` names a write this gate cannot read out of the command, "
-            f"so confinement to {WRITE_ROOT}/ cannot be proven — denied "
-            "(DL-211). Spell the target out literally, and keep the script in "
-            "the command rather than in a file.")
+        return MECHANISM_DENY
     spec = MUTATING_CMDS.get(cmd)
     if spec:
         mutated = [a for a in args if a == "-" or not a.startswith("-")]
-        if spec == "LAST" and not (mechanism and cmd in REMOVES_SOURCE):
+        if spec == "LAST" and cmd not in REMOVES_SOURCE:
             mutated = mutated[-1:]
         targets += mutated
     for t in targets:
         # An expanded target is no more provable than an absent one, and
         # `tee $(echo /x)` left this loop with zero targets to judge.
-        if _opaque(t):
-            return MECHANISM_DENY if mechanism else (
-                f"`{cmd}` writes a target supplied by a command "
-                "substitution, so confinement to "
-                f"{WRITE_ROOT}/ cannot be proven — denied (DL-211). "
-                "Spell the path out literally.")
-        if mechanism:
-            if not _placeable(t, dir_changed) or _confined(t, root):
-                return MECHANISM_DENY
-        elif not _confined(t):
-            return (f"`{cmd}`: " + _deny_write(t) + " Report BLOCKED to "
-                    "the orchestrator.")
+        if _opaque(t) or not _placeable(t, dir_changed) or _in_repo(t):
+            return MECHANISM_DENY
     return None
 
 
@@ -1708,9 +1340,9 @@ class _Wrapper(NamedTuple):
 
 _DURATION = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
 
-# ALLOWLIST, the same shape as PY_SAFE_OPTS and for the same reason: an option
-# nobody anticipated must SHRINK authority. An unmodelled option is UNPROVABLE,
-# so the chain resolves to no command word and the segment is refused rather
+# ALLOWLIST, because an option nobody anticipated must SHRINK authority. An
+# unmodelled option is UNPROVABLE, so the chain resolves to no command word and
+# the segment is refused rather
 # than resolved to whichever word happened to land in that slot.
 WRAPPER_GRAMMARS = {
     "command": _Wrapper("pvV", "", frozenset(), frozenset()),
@@ -2187,81 +1819,6 @@ def _git_command_verdict(tokens, i: int) -> str | None:
             "orchestrator with what you needed.")
 
 
-def _paren_words(tokens):
-    """Re-split tokens on EVERY paren, not only a leading or trailing one.
-
-    Stronger than `_word_break`, and deliberately so: an interior `)` is a
-    metacharacter that opens a command position shlex glued shut, so
-    `case x in x)cp a b;; esac` hid its command word from a leading/trailing
-    break. The git and write arms cannot break there — inventing a command word
-    out of ordinary text would deny work the persona may do, which teaches
-    route-around — but a GUARD that can only cost an exemption can.
-
-    QUOTING DOES NOT PROTECT A BARE MUTATING NAME. The caller gates on the
-    SEGMENT, and shlex has already dropped the quotes by the time the tokens
-    arrive, so inside a segment carrying an unquoted paren anywhere a quoted
-    `(cp)` splits exactly like a bare one and costs the exemption on inert text.
-    That is the CHEAP direction: a lost exemption costs a re-run, a missed
-    mutation costs the boundary.
-    WHITESPACE INSIDE THE GROUP defeats that: `(cp )` and `(cp a b)` survive
-    shlex as one token whose word carries the space, and no mutating name
-    carries one — so this guard sees nothing there.
-    """
-    return [p for t in tokens for p in re.split(r"([()])", t) if p]
-
-
-def _string_mutates(command: str) -> bool:
-    """True if a mutation is READABLE in this command string.
-
-    The exemption is decided for a STRING, and the whole string is decided
-    before its first segment runs. So a segment that CREATES the path another
-    segment names is not a race the operand check can win: at decision time the
-    operand is innocent. Refusing the exemption whenever a mutation is readable
-    closes that by construction, and costs nothing legitimate — an exempt suite
-    run alone, or piped into a reader, still runs.
-
-    NOT a whole-string oracle, and the name must not be read as one. A CARRIER
-    payload — `eval`, `bash -c`, `sh -c` — spells its mutation in an argument
-    this guard can only read as inert text, and the exemption is already decided
-    by the time that payload runs. The ALLOWLIST is what stops those segments on
-    the CONFINED arm: it refuses a command word that is neither on it nor one of
-    the pinned exempt runs, and no shell and no `eval` is either.
-    `command_verdict` also re-enters whatever payload it can read out of a
-    segment, but that recursion stands AFTER the confined refusal, so the
-    MECHANISM arm — which drops the allowlist — is what reaches it. Reaching
-    them from here would mean guessing at text no tokenizer owns.
-
-    A SUBSTITUTION is the case that IS reachable, because its body is
-    part of the string that runs, so it is asked the same question. The masked
-    text carries none of it — the body is erased from what the segment loop
-    reads — so `suite $(cp a b)` had no mutation anywhere in view.
-    Backticks and `>(`/`<(` mask into the same body list, so all three are
-    asked it.
-
-    FAIL CLOSED on anything unreadable: a segment no tokenizer resolves, and a
-    command word with no nameable position — which is what a substitution
-    standing in command position leaves — both hide whatever they would do.
-    """
-    masked, bodies = _mask_substitutions(command)
-    if any(_string_mutates(body) for body in bodies):
-        return True
-    for segment in split_segments(masked):
-        tokens = split_tokens(segment)
-        if tokens is None:
-            return True
-        # DEVICE, FD-DUP and FD-CLOSE write no path; FILE and DANGLING either
-        # name one or hide it.
-        if any(kind in ("FILE", "DANGLING")
-               for kind, _target in _redirections(segment)):
-            return True
-        if _has_unquoted_paren(segment):
-            tokens = _paren_words(tokens)
-        for i in command_word_indices(tokens):
-            if i is None or os.path.basename(tokens[i]) in MUTATING_CMDS:
-                return True
-    return False
-
-
 # `${parameter@operator}` transforms. The operator is one char before the `}`.
 # The closed, documented bash set — ranged, not sampled, because unlike the Rust
 # attribute grammar it is FINITE:
@@ -2338,24 +1895,13 @@ PROMPT_EXPANSION_DENY = (
 )
 
 
-def command_verdict(command: str, write_confined: bool, depth: int = 0,
-                    mechanism: bool = True,
-                    dir_changed: bool = False,
-                    sibling_mutation: bool = False) -> str | None:
+def command_verdict(command: str, depth: int = 0,
+                    dir_changed: bool = False) -> str | None:
     """Deny reason for a whole command string, or None — recursing into shell payloads.
-
-    `write_confined` and `mechanism` select the two INDEPENDENT questions of the
-    module docstring, and a persona may face both: an unnameable one is confined
-    by REGION and still owes the MECHANISM answer. Defaulting `mechanism` on
-    keeps a caller that forgets it fail-closed.
 
     `dir_changed` is carried FORWARD across segments because that is where a
     directory change acts: `cd x` and the write that follows it are separated by
     `&&`, so no single segment can see both.
-
-    `sibling_mutation` is answered for the WHOLE string, once, and only ever
-    grows: a nested payload's own mutations are its own, but an outer one still
-    reaches whatever the payload names.
     """
     command, substitutions = _mask_substitutions(_prerender(command))
     # A re-evaluating prompt expansion runs a command the mask never saw — the
@@ -2365,17 +1911,13 @@ def command_verdict(command: str, write_confined: bool, depth: int = 0,
     if _reevaluating_param_ops(command):
         return PROMPT_EXPANSION_DENY
     # The bodies are asked SEPARATELY because `command` no longer holds them:
-    # masking is what lets the outer segment stay honest, and it is also what
-    # hid a mutating body from the guard. The body's mutation is the string's.
-    sibling_mutation = (sibling_mutation or _string_mutates(command)
-                        or any(_string_mutates(b) for b in substitutions))
+    # masking is what lets the outer segment stay honest.
     for body in substitutions:
         if depth >= MAX_SHELL_DEPTH:
             return (f"nested command substitution past depth "
                     f"{MAX_SHELL_DEPTH} — denied, because what it runs cannot "
                     "be shown permitted. Report BLOCKED to the orchestrator.")
-        reason = command_verdict(body, write_confined, depth + 1, mechanism,
-                                 False, sibling_mutation)
+        reason = command_verdict(body, depth + 1, False)
         if reason:
             return reason
     for segment in split_segments(command):
@@ -2387,17 +1929,9 @@ def command_verdict(command: str, write_confined: bool, depth: int = 0,
             if re.search(r"\b(git|gh)\b", segment):
                 return ("unparseable shell segment mentioning git/gh — denied "
                         "(read-only git for subagents). Simplify the command.")
-            if write_confined:
-                # Fail CLOSED: an unparseable segment from a write-confined
-                # persona cannot be shown to stay inside docs/cascades/.
-                return ("unparseable shell segment — denied for planner/QA "
-                        "personas, whose writes must be provably confined to "
-                        f"{WRITE_ROOT}/ (DL-211). Simplify the command.")
-            if mechanism:
-                # Same fail-closed reason, other question: a segment no
-                # tokenizer resolves cannot be shown to write no repo file.
-                return MECHANISM_DENY
-            continue
+            # Fail CLOSED: a segment no tokenizer resolves cannot be shown to
+            # write no repo file.
+            return MECHANISM_DENY
         # A paren is the ONE command-position opener `split_segments` cannot
         # see, so it is re-split here — once, for every arm plus `_changes_dir`,
         # since a subshell hides a directory change as readily as a write.
@@ -2406,32 +1940,21 @@ def command_verdict(command: str, write_confined: bool, depth: int = 0,
         reason = git_segment_verdict(tokens)
         if reason:
             return reason
-        # Mechanism first: it names the missing tool call, which is the
-        # actionable cause for every persona that holds Edit/Write.
-        if mechanism:
-            reason = write_segment_verdict(tokens, segment, MECHANISM_ROOT,
-                                           dir_changed, sibling_mutation)
-            if reason:
-                return reason
-        if write_confined:
-            reason = write_segment_verdict(tokens, segment, WRITE_ROOT,
-                                           dir_changed, sibling_mutation)
-            if reason:
-                return reason
+        reason = write_segment_verdict(tokens, segment, dir_changed)
+        if reason:
+            return reason
         payloads, closed_script = _carrier_payloads(tokens)
         for payload in payloads:
             if depth >= MAX_SHELL_DEPTH:
                 return (f"nested shell payload past depth {MAX_SHELL_DEPTH} — "
                         "denied, because what it runs cannot be shown "
                         "permitted. Report BLOCKED to the orchestrator.")
-            reason = command_verdict(payload, write_confined, depth + 1,
-                                     mechanism, dir_changed, sibling_mutation)
+            reason = command_verdict(payload, depth + 1, dir_changed)
             if reason:
                 return reason
         # After the payloads: a readable one names an actionable cause, and this
-        # answers only where nothing was readable. Mechanism-only — the confined
-        # arm refuses a shell by allowlist non-membership before reaching here.
-        if closed_script and mechanism:
+        # answers only where nothing was readable.
+        if closed_script:
             return CLOSED_SCRIPT_DENY
         # AFTER the segment is judged: a cd binds what FOLLOWS it, and asking
         # first would refuse the very segment that names its own base.
@@ -2464,14 +1987,13 @@ def main() -> int:
     # raises: an unbound local would escape main() as a traceback instead of a
     # verdict.
     subagent = False
-    write_confined = False
     cwd = ""
     try:
         try:
             cwd = os.getcwd()
         except OSError:
             # A vanished process cwd must not preempt identity resolution — the
-            # handler can only fail closed for a persona it can name.
+            # handler can only fail closed for a caller it can identify.
             cwd = ""
         try:
             raw = sys.stdin.read()
@@ -2488,85 +2010,29 @@ def main() -> int:
             return deny(_unidentified(
                 "stdin is valid JSON but not an object: "
                 f"{type(hook_input).__name__}"))
-        # Where the shell will resolve a relative path. Not an authority: the
-        # exempt scripts are pinned against REPO_ROOT.
+        # Where the error log lands. Not an authority: the boundary answers to
+        # REPO_ROOT.
         cwd = hook_input.get("cwd") or cwd
         if hook_input.get("hook_event_name") != "PreToolUse":
             return 0
         tool_name = str(hook_input.get("tool_name") or "")
-        if tool_name in FILE_WRITE_TOOLS:
-            # A LENS MUST BE ABLE TO HAND OVER ITS OWN WORDS. Its verdict is long, multi-line
-            # and full of backticked `file:line`, and the only route it had was a shell pipe —
-            # where the shell, not the lens, decides what survives quoting. That put the
-            # fidelity of a verdict at the mercy of an apostrophe. So these personas now hold
-            # `Write`, confined HERE to a scratch path: they compose the file with a tool that
-            # traverses no shell, then hand the path to `node.py --evidence-file`.
-            # THE REPO STAYS CLOSED TO THEM. A lens that could write under the repo could edit
-            # the contract it grades or author a record it must not author (DL-291), so this
-            # allows exactly one thing — a temp file outside the tree — and denies the rest.
-            if not (hook_input.get("agent_id") or hook_input.get("agent_type")):
-                return 0
-            atype = str(hook_input.get("agent_type") or "")
-            if atype not in WRITE_CONFINED_AGENTS:
-                return 0
-            target = str((hook_input.get("tool_input") or {}).get("file_path", ""))
-            if not target:
-                return deny(f"{tool_name} with no file_path: a write whose target this gate "
-                            f"cannot read is a write it cannot confine.")
-            p = Path(target)
-            if not p.is_absolute():
-                return deny(f"{tool_name} target {target!r} is relative, so where it lands "
-                            f"depends on a cwd this gate does not own. Pass an absolute path "
-                            f"under your scratch directory.")
-            resolved = Path(os.path.realpath(str(p.parent))) / p.name
-            if _under(resolved, REPO_ROOT):
-                return deny(
-                    f"{tool_name} into the repository is denied for a QA lens: you grade this "
-                    f"tree and must not be able to edit it, and a record is written only by "
-                    f"`node.py` (DL-291). Write your verdict to a file under your SCRATCH "
-                    f"directory instead, then land it with "
-                    f"`node.py outcome <dir> --id <your node> --verdict ... --status ... "
-                    f"--ts ... --evidence-file <that path>`.")
-            return 0
         if tool_name != "Bash":
             return 0
         # Subagent detection: agent_id/agent_type present ONLY for subagents.
         if not (hook_input.get("agent_id") or hook_input.get("agent_type")):
             return 0  # main session (orchestrator) — unrestricted
-        # From here every exception is the confined actor's, so the handler can
-        # fail closed on it.
+        # From here every exception is a subagent's, so the handler can fail
+        # closed on it.
         subagent = True
-        # Identity must be known before anything else in the decision path can
-        # raise: the handler can only fail closed for a persona it can name.
-        # An unnameable subagent is confined — a missing or empty type carries
-        # no evidence of write authority.
-        agent_type = str(hook_input.get("agent_type") or "")
-        write_confined = (
-            agent_type in WRITE_CONFINED_AGENTS
-            or agent_type == ""
-            or (agent_type.startswith("cas_")
-                and agent_type not in KNOWN_UNCONFINED_AGENTS)
-        )
-        # The other question, and its population is the COMPLEMENT of the one
-        # above rather than a second list: DL-211's personas hold no Write tool,
-        # so a shell write under docs/cascades/ is their sanctioned path and the
-        # region rule is the whole boundary they get. Everyone else — builders,
-        # audit, closeout, probe, research, retro, a harness type this repo
-        # never named, a payload carrying no type at all — holds Edit/Write, so
-        # a shell write is an unauditable one. Independent of the confinement
-        # lists by construction: a persona added to neither still faces this.
-        mechanism = agent_type not in WRITE_CONFINED_AGENTS
         command = str((hook_input.get("tool_input") or {}).get("command", ""))
         if not command:
             return 0
-        global REPO_CWD
-        REPO_CWD = cwd
-        # EVERY command faces the verdict, whatever persona sent it. Which
+        # EVERY command faces the verdict, whatever agent sent it. Which
         # program a string RUNS is not readable from the string: `g\it`,
         # `env -u X git` and `xargs git` all reach git and none of them spells
         # it where a word test can see it. So a cheap pre-test of the raw text
         # would decide authority on text the shell never executes.
-        reason = command_verdict(command, write_confined, mechanism=mechanism)
+        reason = command_verdict(command)
         return deny(reason) if reason else 0
     except Exception:
         detail = traceback.format_exc()
@@ -2585,10 +2051,8 @@ def main() -> int:
             # An error class the gate does not understand is not evidence the
             # command was permitted, and the reason carries the real error so
             # the escalation names the actual cause.
-            scope = (f"stay inside {WRITE_ROOT}/" if write_confined
-                     else "be shown permitted")
             return deny(f"the subagent gate failed internally, so this command "
-                        f"cannot {scope} — denied. Real error: "
+                        f"cannot be shown permitted — denied. Real error: "
                         f"{detail.strip().splitlines()[-1]}. Full traceback: "
                         f"{where}. Report BLOCKED to the orchestrator.")
         # No actor is identified, so this payload cannot be shown to be the main

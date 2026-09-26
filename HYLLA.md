@@ -960,7 +960,7 @@ not a method this file restates** (DL-355, DL-368). What belongs here is only wh
 Orchestrator = SOLE actor for history/state-mutating git (commit, push, add/stage, merge,
 rebase, reset, checkout, branch, tag, stash, restore, mv). Subagents: read-only git
 (diff/status/log/show) — unconditional, overrides any spawn instruction. Enforcement lives in
-`.claude/hooks/subagent_gate.py` (best-effort — DL-288, below), persona allowlists, spawn clauses,
+`.claude/hooks/subagent_gate.py` (best-effort — DL-288, below), spawn clauses,
 the orchestrator's complete tool-call stream audit, and the effect-level compare defined below.
 **PUSH IS STANDING-AUTHORIZED (dev-ruled 2026-08-27).** The orchestrator pushes and watches
 hosted CI without asking each time. The gate is what gates a push, not a permission prompt:
@@ -979,10 +979,12 @@ stale branch is not a resource, it is a question nobody can answer. Minting a fr
 worktree costs two commands; leaving trash costs every future reader. *Broken if: a branch surviving
 its cascade's completion; a `git branch` listing an entry no live cascade claims.*
 
-**`.claude/hooks/commit_fmt_guard.py` DENIES `git commit` on a rustfmt-dirty tree**, so the miss
-lands next to its cause instead of surfacing at the wave gate attributed to whichever commit is
-under review. **It denies ONLY on parsed rustfmt diffs**; every other cargo failure — no manifest,
-missing component, broken toolchain — ALLOWS and prints the real error, because denying on an
+**`.claude/hooks/commit_fmt_guard.py` DENIES `git commit` on a rustfmt-dirty tree, or when a changed
+file under a directory declaring a biome config is biome-format-dirty** (the same check
+`frontend-static` runs), so the miss lands next to its cause instead of surfacing at the wave gate
+attributed to whichever commit is under review. **It denies ONLY on parsed rustfmt and biome format
+diffs**; every other failure — no manifest, missing component, no biome binary, a file biome cannot
+parse, broken toolchain — ALLOWS and prints the real error, because denying on an
 unrecognised cause would hard-stop the only actor permitted to commit and would name a cause that is
 not the real one. It is a convenience, NOT a capability boundary. **Neither is `subagent_gate.py`
 (DL-288): both read a command string, so a shell alias, a function wrapping git, or a glued

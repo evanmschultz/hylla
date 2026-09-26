@@ -1,7 +1,7 @@
 """Per-job git worktrees for builders: create, remove, and recover after a crash.
 
-A builder works on its OWN branch in its OWN worktree, never in `main/` (HYLLA §6: each cascade gets its
-own branch and worktree, merged then deleted). Lenses keep their no-`.git` clones (`copies.py`): they
+A builder works on its OWN branch in its OWN worktree, never in `main/` (HYLLA §6: each unit of work
+gets its own branch and worktree, merged then deleted). Lenses keep their no-`.git` clones (`copies.py`): they
 need no branch, and a clone has no git reach at all.
 
 WHY THESE FLAGS, each measured or documented (docs/evidence/AGENT_ISOLATION_RESEARCH_2026-09-17.md):
@@ -52,12 +52,15 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import reap  # noqa: E402
 
-# Hylla's own naming. `cas-` was cascade's, and cascade is retired (DL-355); a tool that keeps
-# minting the old prefix is how a retired process stays alive after its docs are deleted.
-PREFIX = "wt-"
+# ONE spelling, owned by reap: the sweep decides lane ownership by this prefix, so a second copy
+# here could drift and let the sweep delete a live lane's build dir.
+PREFIX = reap.WORKTREE_PREFIX
 BRANCH_PREFIX = "work/"
 _JOB = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
-_PID = re.compile(r"pid=(\d+)")
+# Stamped `lane pid=N`; lanes minted earlier carry `cascade pid=N`, and a crashed one of those must
+# still be recoverable, so only the `pid=` field is matched.
+LOCK_LABEL = "lane"
+_PID = re.compile(r"\bpid=(\d+)")
 
 
 class WorktreeError(RuntimeError):
@@ -157,7 +160,7 @@ def create(repo, job, base="HEAD", pid=None, tmp_root=None, env=None, free=None,
     path = os.path.join(root, PREFIX + job)
     if os.path.exists(path):
         raise WorktreeError(f"{path} already exists; a job name is never reused while its lane lives")
-    reason = f"cascade pid={pid or os.getpid()} job={job}"
+    reason = f"{LOCK_LABEL} pid={pid or os.getpid()} job={job}"
     with _locked(repo):
         try:
             _ensure_free(repo, [scratch, common_dir(repo)], env, tmp_root,

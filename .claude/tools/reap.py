@@ -33,10 +33,14 @@ U1b and `mut20-U1-base.log` never match. The standing dirs are excluded by name 
 so neither guard alone can reach them. Nothing outside the declared roots is ever a candidate,
 symlinks are refused rather than followed, and a missing dir is simply not reported.
 
-WHY AN ENV VAR FOR THE DISK MINIMUM: every cascade knob a run declares is already a `CASCADE_*`
-variable in the launching environment (`CASCADE_ROUTE`, `CASCADE_FABLE_SHARE`), which is read at the
-moment of the check with no file to locate, parse, or let drift from the shell that launches lanes.
-No value is compiled in: an absent declaration refuses and names the variable.
+WHY AN ENV VAR FOR THE DISK MINIMUM: the scratch root is already declared as a variable in the
+launching environment, which is read at the moment of the check with no file to locate, parse, or let
+drift from the shell that launches lanes. No value is compiled in: an absent declaration refuses and
+names the variable.
+
+WHY THE VARIABLES KEEP THE `CASCADE_` NAME: they are declared outside this tree, in the launching
+shell and the untracked `.claude/settings.local.json`; renaming them here alone would make every
+declared root read as undeclared.
 
 SWEEP deletes without asking, but only what is provably finished, and prints every deletion and
 every keep with its reason:
