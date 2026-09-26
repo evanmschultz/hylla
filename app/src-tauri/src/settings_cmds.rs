@@ -2061,6 +2061,29 @@ mod tests {
         );
     }
 
+    /// A blank or whitespace effort is refused at the IPC write, naming the column, and no row
+    /// lands.
+    #[tokio::test]
+    async fn a_blank_or_whitespace_route_effort_is_refused() {
+        let db = db().await;
+        let donor = seeded_with_donor(&db).await;
+        for bad in ["", " ", "lo w"] {
+            let mut wire = route_wire("enricher");
+            wire.effort = Some(bad.into());
+            let refusal = routes_set_impl(&db, &donor, wire)
+                .await
+                .expect_err("a malformed effort must be refused");
+            assert!(
+                refusal.contains("agent_routes.effort"),
+                "{bad:?}: {refusal}"
+            );
+            assert!(
+                routes_list_impl(&db).await.expect("list").is_empty(),
+                "{bad:?} left a row"
+            );
+        }
+    }
+
     /// An IPC route payload omitting any declared column is refused at
     /// deserialization, never read as "none": the set replaces the row, so a
     /// default would silently strip what is stored.

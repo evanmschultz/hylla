@@ -557,7 +557,10 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 9] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 12] = [
+    ("artifact-type-not-found", "name"),
+    ("invalid-covers", "name"),
+    ("prompt-set-not-found", "name"),
     ("card-not-found", "card_id"),
     ("column-undeclared", "column"),
     ("question-not-found", "question_id"),
@@ -801,7 +804,8 @@ fn write_cli_config(root: &tempfile::TempDir) -> std::path::PathBuf {
     std::fs::write(
         &config_path,
         format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
+            // The corpus stays under the root: a workflow run refuses an overridden one.
+            "data_dir = {:?}\n\n{}",
             data_dir.to_str().expect("utf8 data dir"),
             hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
         ),

@@ -1,0 +1,10 @@
+{
+  "name": "fixture-yarn-berry",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "yarn@4.9.2",
+  "dependencies": {
+    "chalk": "2.4.2",
+    "debug": "4.3.4"
+  }
+}

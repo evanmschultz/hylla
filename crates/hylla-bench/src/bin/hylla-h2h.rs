@@ -58,6 +58,15 @@ struct Args {
     /// Artifact id the tree is ingested under.
     #[arg(long)]
     artifact_id: String,
+    /// Artifact type the Hylla ingest declares.
+    #[arg(long = "hylla-type")]
+    hylla_type: String,
+    /// Prompt set the Hylla ingest declares.
+    #[arg(long)]
+    hylla_prompt_profile: String,
+    /// Patterns the Hylla ingest leaves out; repeat for more.
+    #[arg(long)]
+    hylla_ignore: Vec<String>,
 }
 
 fn main() -> Result<()> {
@@ -79,6 +88,9 @@ fn main() -> Result<()> {
         hylla_bin: a.hylla_bin,
         hylla_embed_config: a.hylla_embed_config,
         artifact_id: a.artifact_id,
+        hylla_type: a.hylla_type,
+        hylla_prompt_profile: a.hylla_prompt_profile,
+        hylla_ignore: a.hylla_ignore,
     };
     let outcome = run(&config).context("head-to-head")?;
     println!("run: {}\n\n{}", outcome.run_dir.display(), outcome.table);

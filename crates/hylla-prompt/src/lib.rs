@@ -44,8 +44,10 @@ use std::fmt;
 
 use camino::Utf8Path;
 use hylla_config::{ConfigError, NodeType};
-use hylla_ingest::{IngestPlan, KindSource, PlanGate, PlanRefusal};
-use hylla_settings::{ProfileName, ProfileNameError, PromptGroupError, SettingsDb, SettingsError};
+use hylla_ingest::{ArtifactTypeCover, IngestPlan, KindSource, PlanGate, PlanRefusal};
+use hylla_settings::{
+    ArtifactTypeError, ProfileName, ProfileNameError, PromptGroupError, SettingsDb, SettingsError,
+};
 
 /// The action half of the coordinate every summary prompt is filed under.
 ///
@@ -243,6 +245,31 @@ pub enum ProfileResolveError {
         /// Every raw kind that missed, sorted.
         kinds: Vec<String>,
     },
+    /// The ingest named an artifact type the registry does not hold.
+    #[error(
+        "Artifact type \"{name}\" is not declared.\nDeclared types: {}.",
+        declared.join(", ")
+    )]
+    UndeclaredArtifactType {
+        /// The type as the caller spelled it.
+        name: String,
+        /// Every declared type, ascending.
+        declared: Vec<String>,
+    },
+    /// The prompt set does not declare the artifact type as one it serves.
+    #[error(
+        "Prompt set \"{set}\" does not serve type \"{artifact_type}\".\nIt serves: {}.\nPick a set \
+         that serves {artifact_type}, or add {artifact_type} to what this set serves.",
+        if serves.is_empty() { "nothing".to_owned() } else { serves.join(", ") }
+    )]
+    PromptSetWrongType {
+        /// The prompt set, normalized.
+        set: String,
+        /// The declared type.
+        artifact_type: String,
+        /// Every type the set serves.
+        serves: Vec<String>,
+    },
     /// The node-type taxonomy itself could not be read.
     #[error("the prompt node-type taxonomy could not be read: {0}")]
     Taxonomy(#[from] ConfigError),
@@ -275,7 +302,9 @@ impl ProfileResolveError {
             | Self::BlankTemplate { .. }
             | Self::UnservableTemplate { .. }
             | Self::UndeclaredKind { .. }
-            | Self::UnpromptedUnitKinds { .. } => true,
+            | Self::UnpromptedUnitKinds { .. }
+            | Self::UndeclaredArtifactType { .. }
+            | Self::PromptSetWrongType { .. } => true,
             Self::Taxonomy(_) | Self::Settings(_) | Self::Group(_) => false,
         }
     }
@@ -507,7 +536,7 @@ impl Taxonomy {
 /// kind it will summarize, and nothing else (DL-378 item 7).
 ///
 /// ONE implementation, installed by every ingest host through
-/// [`resolve_ingest_profile`]. The pipeline runs it after the walk and before
+/// [`resolve_ingest_declaration`]. The pipeline runs it after the walk and before
 /// the first write, on a plan built from the pipeline's OWN unit rules and
 /// containers, so the gate and the builders judge one declaration.
 #[derive(Debug, Clone)]
@@ -740,47 +769,120 @@ pub async fn resolve_declared_profile(
     })
 }
 
-/// The prompt gate an ingest of `artifact` runs, or `None` when the corpus
-/// names no profile.
+/// What one ingest DECLARED (DL-383 item 3): its artifact type, and the prompt
+/// set it is summarized under, checked against each other.
 ///
-/// The ONE entry point every ingest host calls, and the gate it returns is the
-/// one check every host installs on its pipeline
-/// ([`hylla_ingest::IngestPipeline::with_plan_gate`]). A host that assembled
-/// these steps itself would be a second copy of the rule.
+/// Both halves are required. There is no recorded pin read, no per-type
+/// default and no `None`: a caller that has not named both has not declared
+/// an ingest.
+#[derive(Debug, Clone)]
+pub struct IngestDeclaration {
+    artifact_type: ArtifactTypeCover,
+    gate: IngestPromptGate,
+}
+
+impl IngestDeclaration {
+    /// The declared type and the kinds it covers.
+    #[must_use]
+    pub fn artifact_type(&self) -> &ArtifactTypeCover {
+        &self.artifact_type
+    }
+
+    /// The prompt check this ingest runs on its plan.
+    #[must_use]
+    pub fn gate(&self) -> &IngestPromptGate {
+        &self.gate
+    }
+
+    /// The normalized prompt set, for recording against the artifact.
+    #[must_use]
+    pub fn group(&self) -> &ProfileName {
+        self.gate.group()
+    }
+
+    /// Installs both checks on `pipeline`: the type's coverage and the prompt
+    /// gate, each run after the walk and before the first write.
+    #[must_use]
+    pub fn install<S, L, B>(
+        &self,
+        pipeline: hylla_ingest::IngestPipeline<S, L, B>,
+    ) -> hylla_ingest::IngestPipeline<S, L, B>
+    where
+        S: hylla_storage::Storage + ?Sized,
+        L: hylla_doc::DocLoader,
+        B: hylla_storage::BlobStore,
+    {
+        pipeline
+            .with_artifact_type(self.artifact_type.clone())
+            .with_plan_gate(std::sync::Arc::new(self.gate.clone()))
+    }
+}
+
+/// Resolves one ingest's declaration: the ONE entry point every ingest host
+/// calls, so all three accept the same declarations.
 ///
-/// Reads the store HERE, before the ingest starts, so the gate itself runs on
-/// memory after the walk and cannot fault mid-ingest.
-///
-/// `declared` omitted keeps the profile this artifact@branch was last ingested
-/// under — the choice belongs to the corpus, not to one call. `Ok(None)` = the
-/// corpus names none, which leaves enrichment with no prompt rather than
-/// reaching for a profile nobody chose.
+/// Reads the store HERE, before the ingest starts, so the checks run on memory
+/// after the walk and cannot fault mid-ingest. The cheap refusals come first
+/// and cost no walk: an undeclared type, then a prompt set that does not serve
+/// it.
 ///
 /// # Errors
-/// Every refusal [`resolve_declared_profile`] raises, plus
-/// [`ProfileResolveError::Settings`] when the recorded pin does not read.
-pub async fn resolve_ingest_profile(
+/// [`ProfileResolveError::UndeclaredArtifactType`],
+/// [`ProfileResolveError::Name`], [`ProfileResolveError::MissingGroup`],
+/// [`ProfileResolveError::PromptSetWrongType`], or a store fault.
+pub async fn resolve_ingest_declaration(
     taxonomy: &Taxonomy,
     settings: &SettingsDb,
-    artifact: &hylla_model::ArtifactRef,
-    declared: Option<&str>,
+    artifact_type: &str,
+    prompt_set: &str,
     action: &str,
-) -> Result<Option<IngestPromptGate>, ProfileResolveError> {
-    let recorded = settings
-        .artifact_prompt_profile_get(artifact.artifact_id.as_str(), artifact.branch.as_str())
-        .await
-        .map_err(ProfileResolveError::Settings)?;
-    let Some(name) = declared
-        .map(str::to_owned)
-        .or_else(|| recorded.map(|r| r.as_str().to_owned()))
-    else {
-        return Ok(None);
+) -> Result<IngestDeclaration, ProfileResolveError> {
+    let undeclared = || async {
+        let declared = settings
+            .artifact_type_list(None)
+            .await?
+            .items
+            .into_iter()
+            .map(|t| t.name.as_str().to_owned())
+            .collect();
+        Ok::<_, ProfileResolveError>(ProfileResolveError::UndeclaredArtifactType {
+            name: artifact_type.to_owned(),
+            declared,
+        })
     };
-    Ok(Some(IngestPromptGate {
-        taxonomy: taxonomy.clone(),
-        profile: resolve_declared_profile(settings, &name).await?,
-        action: action.to_owned(),
-    }))
+    let Ok(type_name) = ProfileName::parse(artifact_type) else {
+        return Err(undeclared().await?);
+    };
+    let declared_type = match settings.artifact_type_get(&type_name).await {
+        Ok(t) => t,
+        Err(ArtifactTypeError::NotFound { .. }) => return Err(undeclared().await?),
+        Err(ArtifactTypeError::Settings(e)) => return Err(ProfileResolveError::Settings(e)),
+        Err(other) => {
+            return Err(ProfileResolveError::Settings(SettingsError::CorruptRow(
+                other.to_string(),
+            )));
+        }
+    };
+    let group = declared_group(settings, prompt_set).await?;
+    let serves = settings.prompt_group_types(&group).await?;
+    if !serves.contains(&declared_type.name) {
+        return Err(ProfileResolveError::PromptSetWrongType {
+            set: group.as_str().to_owned(),
+            artifact_type: declared_type.name.as_str().to_owned(),
+            serves: serves.iter().map(|s| s.as_str().to_owned()).collect(),
+        });
+    }
+    Ok(IngestDeclaration {
+        artifact_type: ArtifactTypeCover {
+            name: declared_type.name.as_str().to_owned(),
+            covers: declared_type.covers.into_iter().collect(),
+        },
+        gate: IngestPromptGate {
+            taxonomy: taxonomy.clone(),
+            profile: resolve_declared_profile(settings, group.as_str()).await?,
+            action: action.to_owned(),
+        },
+    })
 }
 
 #[cfg(test)]
@@ -854,6 +956,21 @@ mod tests {
                 true,
             ),
             (
+                ProfileResolveError::UndeclaredArtifactType {
+                    name: "novel".into(),
+                    declared: vec!["code".into()],
+                },
+                true,
+            ),
+            (
+                ProfileResolveError::PromptSetWrongType {
+                    set: "books".into(),
+                    artifact_type: "code".into(),
+                    serves: vec!["ebook".into()],
+                },
+                true,
+            ),
+            (
                 ProfileResolveError::Taxonomy(ConfigError::MissingKey("prompts.node_types".into())),
                 false,
             ),
@@ -885,6 +1002,8 @@ mod tests {
             ProfileResolveError::Taxonomy(_) => 7,
             ProfileResolveError::Settings(_) => 8,
             ProfileResolveError::Group(_) => 9,
+            ProfileResolveError::UndeclaredArtifactType { .. } => 10,
+            ProfileResolveError::PromptSetWrongType { .. } => 11,
         }
     }
 
@@ -894,7 +1013,7 @@ mod tests {
         let covered: BTreeSet<usize> = cases.iter().map(|(e, _)| variant_index(e)).collect();
         assert_eq!(
             covered,
-            (0..10).collect::<BTreeSet<_>>(),
+            (0..12).collect::<BTreeSet<_>>(),
             "the table must hold exactly one row per variant"
         );
         for (err, refusal) in &cases {
@@ -956,7 +1075,7 @@ mod tests {
             .map(|(p, _)| {
                 let path = camino::Utf8PathBuf::from(*p);
                 hylla_ingest::WalkedFile {
-                    route: hylla_ingest::router::route(&path),
+                    route: hylla_ingest::router::route(&path).expect("a parseable fixture"),
                     path,
                 }
             })
@@ -1570,52 +1689,95 @@ mod tests {
         );
     }
 
-    /// THE SHARED ENTRY POINT: an omitted declaration resolves the profile the
-    /// artifact was last ingested under, and a declaration names its own. The
-    /// control is a SECOND artifact with no recorded pin, which must resolve to
-    /// nothing under the same call — without it "recorded" and "any profile at
-    /// all" are indistinguishable.
-    #[tokio::test]
-    async fn the_shared_entry_point_keeps_a_recorded_profile_and_takes_a_declared_one() {
+    /// A settings.db holding the shipped types, a `books` set serving only
+    /// `ebook`, and a `math-books` set serving `code`.
+    async fn typed_settings() -> SettingsDb {
         let db = settings().await;
-        let group = name("math-books");
-        seed_full_profile(&db, &group, "accept").await;
-        let pinned = hylla_model::ArtifactRef::new("github.com/hylla-io/pinned", "main")
-            .expect("artifact ref");
-        let unpinned = hylla_model::ArtifactRef::new("github.com/hylla-io/unpinned", "main")
-            .expect("artifact ref");
-        db.artifact_prompt_profile_set(pinned.artifact_id.as_str(), pinned.branch.as_str(), &group)
+        db.seed_default_artifact_types().await.expect("seed types");
+        seed_full_profile(&db, &name("math-books"), "accept").await;
+        db.prompt_group_types_set(&name("math-books"), &[name("code")])
             .await
-            .expect("record the pin");
+            .expect("serve code");
+        db.group_create(&name("books")).await.expect("books");
+        db.prompt_group_types_set(&name("books"), &[name("ebook")])
+            .await
+            .expect("serve ebook");
+        db
+    }
 
-        let resolve = async |artifact: &hylla_model::ArtifactRef, declared: Option<&str>| {
-            resolve_ingest_profile(&shipped(), &db, artifact, declared, SUMMARIZE).await
-        };
+    async fn declare(
+        db: &SettingsDb,
+        artifact_type: &str,
+        set: &str,
+    ) -> Result<IngestDeclaration, ProfileResolveError> {
+        resolve_ingest_declaration(&shipped(), db, artifact_type, set, SUMMARIZE).await
+    }
 
+    /// A set declared for another type refuses before a single body is read:
+    /// `books` holds no body at all, and the refusal is still the type one.
+    #[tokio::test]
+    async fn wrong_type_refuses_before_reading_bodies() {
+        let db = typed_settings().await;
+        let err = declare(&db, "code", "books")
+            .await
+            .expect_err("books serves ebook");
+        match &err {
+            ProfileResolveError::PromptSetWrongType {
+                set,
+                artifact_type,
+                serves,
+            } => {
+                assert_eq!((set.as_str(), artifact_type.as_str()), ("books", "code"));
+                assert_eq!(serves, &["ebook"]);
+            }
+            other => panic!("expected PromptSetWrongType, got {other:?}"),
+        }
+        assert!(err.is_declaration_refusal());
+        let text = err.to_string();
+        for part in ["books", "code", "ebook"] {
+            assert!(text.contains(part), "{part:?} missing: {text}");
+        }
+        let ok = declare(&db, "code", "math-books").await.expect("served");
+        assert_eq!(ok.group().as_str(), "math-books");
+        assert_eq!(ok.artifact_type().name, "code");
+        assert!(ok.artifact_type().covers.contains("rust"));
+    }
+
+    #[tokio::test]
+    async fn an_undeclared_type_refuses_naming_the_declared_ones() {
+        let db = typed_settings().await;
+        for bad in ["novel", "   "] {
+            match declare(&db, bad, "math-books").await {
+                Err(ProfileResolveError::UndeclaredArtifactType { name, declared }) => {
+                    assert_eq!(name, bad);
+                    assert_eq!(declared, ["code", "docs", "ebook", "paper"]);
+                }
+                other => panic!("expected UndeclaredArtifactType, got {other:?}"),
+            }
+        }
+    }
+
+    /// No recorded pin and no per-type default is ever read: both are set to
+    /// a DIFFERENT set, and the declaration still names the set it was given.
+    #[tokio::test]
+    async fn no_recorded_pin_is_ever_a_default() {
+        let db = typed_settings().await;
+        seed_full_profile(&db, &name("rust-project"), "control").await;
+        db.prompt_group_types_set(&name("rust-project"), &[name("code")])
+            .await
+            .expect("serve code");
+        db.artifact_prompt_profile_set("github.com/hylla-io/pinned", "main", &name("rust-project"))
+            .await
+            .expect("pin");
+        db.artifact_type_default_prompt_set(&name("code"), &name("rust-project"))
+            .await
+            .expect("per-type default");
+        let declared = declare(&db, "code", "math-books").await.expect("declared");
+        assert_eq!(declared.group().as_str(), "math-books");
+        let (key, action) = shipped_coordinate();
         assert_eq!(
-            resolve(&pinned, None)
-                .await
-                .expect("the recorded profile resolves")
-                .map(|p| p.group().as_str().to_owned()),
-            Some("math-books".to_owned())
-        );
-        assert!(
-            resolve(&unpinned, None)
-                .await
-                .expect("an unpinned artifact resolves")
-                .is_none(),
-            "an artifact nobody pinned reached for a profile"
-        );
-        assert_eq!(
-            resolve(&unpinned, Some("math-books"))
-                .await
-                .expect("a declared profile resolves")
-                .map(|p| p.group().as_str().to_owned()),
-            Some("math-books".to_owned())
-        );
-        assert!(
-            resolve(&unpinned, Some("no-such-profile")).await.is_err(),
-            "an undeclared profile was accepted"
+            declared.gate().profile().body(&key, &action),
+            Some(format!("accept: {key}/{action}").as_str())
         );
     }
 }

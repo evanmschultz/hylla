@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use hylla_config::{DATA_DIR_VAR, DataDirs};
+use hylla_config::{DATA_DIR_VAR, DataDirs, PathProvenance};
 use hylla_settings::{ProfileName, SettingsDb};
 
 use crate::RuntimeError;
@@ -41,13 +41,15 @@ impl RunServe {
     /// pair was ingested under.
     ///
     /// # Errors
-    /// [`RuntimeError::Settings`] on the read, including a corrupt recorded profile.
+    /// [`RuntimeError::CorpusDbOverridden`] when `dirs`' corpus db is not the one under the
+    /// root; [`RuntimeError::Settings`] on the read, including a corrupt recorded profile.
     pub async fn resolve(
         settings: &SettingsDb,
         dirs: &DataDirs,
         artifact_id: &str,
         branch: &str,
     ) -> Result<Self, RuntimeError> {
+        refuse_corpus_override(dirs)?;
         let prompt_profile = settings
             .artifact_prompt_profile_get(artifact_id, branch)
             .await?;
@@ -86,6 +88,21 @@ impl RunServe {
     }
 }
 
+/// Refuses a corpus db resolved anywhere but under the root: the root is all a server is handed,
+/// so any other corpus splits the run from its agents.
+///
+/// # Errors
+/// [`RuntimeError::CorpusDbOverridden`], naming where the override came from.
+pub fn refuse_corpus_override(dirs: &DataDirs) -> Result<(), RuntimeError> {
+    let source_layer = match &dirs.corpus_db.provenance {
+        PathProvenance::UnderRoot => return Ok(()),
+        PathProvenance::DbPathOverride(layer) => layer.to_string(),
+        PathProvenance::Memory => ":memory:".to_owned(),
+        other => format!("{other:?}"),
+    };
+    Err(RuntimeError::CorpusDbOverridden { source_layer })
+}
+
 /// Refuses route-declared upstream `args` naming a flag the run binds, in either spelling.
 ///
 /// # Errors
@@ -107,6 +124,53 @@ pub(crate) fn refuse_run_bindings(agent_type: &str, args: &[String]) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dirs_with_corpus(provenance: PathProvenance) -> DataDirs {
+        let at = |path: &str, provenance: PathProvenance| hylla_config::ResolvedPath {
+            path: path.to_owned().into(),
+            provenance,
+        };
+        DataDirs {
+            root: at("/r", PathProvenance::PlatformDefault),
+            corpus_db: at("/corpus.db", provenance),
+            settings_db: at("/r/settings.db", PathProvenance::UnderRoot),
+            blobs: at("/r/blobs", PathProvenance::UnderRoot),
+        }
+    }
+
+    /// Only the corpus under the root passes; every override is refused naming its source.
+    #[test]
+    fn only_the_corpus_under_the_root_is_accepted() {
+        refuse_corpus_override(&dirs_with_corpus(PathProvenance::UnderRoot))
+            .expect("the root's own corpus");
+        for (provenance, named) in [
+            (
+                PathProvenance::DbPathOverride(hylla_config::Provenance::Env(
+                    "HYLLA_STORAGE__DB_PATH".to_owned(),
+                )),
+                "env:HYLLA_STORAGE__DB_PATH",
+            ),
+            (
+                PathProvenance::DbPathOverride(hylla_config::Provenance::File(
+                    "/etc/hylla.toml".to_owned().into(),
+                )),
+                "file:/etc/hylla.toml",
+            ),
+            (PathProvenance::Memory, ":memory:"),
+        ] {
+            let err = refuse_corpus_override(&dirs_with_corpus(provenance))
+                .expect_err("an override must refuse");
+            assert!(
+                matches!(&err, RuntimeError::CorpusDbOverridden { source_layer } if source_layer == named),
+                "{err:?}"
+            );
+            let shown = err.to_string();
+            assert!(
+                shown.contains("storage.db_path") && shown.contains(named),
+                "{shown}"
+            );
+        }
+    }
 
     #[test]
     fn a_route_naming_the_prompt_profile_flag_is_refused_in_both_spellings() {

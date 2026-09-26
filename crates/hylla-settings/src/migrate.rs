@@ -58,7 +58,8 @@
 //! `tuning.settings_recheck_ms` into a `phone_link` row that predates it, then
 //! [`UUID_MINT_TOTAL_STEP`] makes every stored uuid mint total, then
 //! [`PROFILE_ENV_NAMES_STEP`] `harness_profiles.env_names`, the variable NAMES
-//! a profile passes from the spawning environment, then [`ROUTE_EFFORT_STEP`]
+//! a profile passes from the spawning environment, then [`ARTIFACT_TYPES_STEP`]
+//! the declared artifact-type registry, then [`ROUTE_EFFORT_STEP`]
 //! `agent_routes.effort`, the reasoning effort a route declares). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
@@ -76,11 +77,15 @@ use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retr
 /// The schema version this build produces. Bumped once per shipped migration.
 pub const SCHEMA_VERSION: i64 = ROUTE_EFFORT_STEP;
 
-/// The version the `harness_profiles.env_names` step stamps.
+/// The version the `harness_profiles.env_names` step stamps. Shipped; frozen.
 pub(crate) const PROFILE_ENV_NAMES_STEP: i64 = 36;
 
-/// The version the `agent_routes.effort` step stamps.
-pub(crate) const ROUTE_EFFORT_STEP: i64 = 37;
+/// The version the artifact-type registry step stamps. Shipped; frozen.
+pub(crate) const ARTIFACT_TYPES_STEP: i64 = PROFILE_ENV_NAMES_STEP + 1;
+
+/// The version the `agent_routes.effort` step stamps. ONE constant, so its
+/// place in the sequence moves in one place.
+pub(crate) const ROUTE_EFFORT_STEP: i64 = ARTIFACT_TYPES_STEP + 1;
 
 /// The version the `seeded_hash` step produces. The ONE place its number
 /// lives: the step arm, the DDL and the tests all derive from it.
@@ -1133,6 +1138,44 @@ ALTER TABLE shipped_seed_rows ADD COLUMN seeded_hash TEXT;
 /// inserts included, without a dependency this crate does not have.
 const UUID_V4_SQL: &str = "(lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))))";
 
+/// The [`ARTIFACT_TYPES_STEP`] tables (DL-383 item 3): the open artifact-type
+/// registry, which types each prompt set serves, and the user's declared
+/// per-type prompt set.
+///
+/// `prompt_group_types` names the group by TEXT with no foreign key: shipped
+/// served-type rows seed before the shipped group does, and a group delete
+/// clears its rows itself. The type side is keyed, so a type a set serves
+/// cannot vanish under it.
+fn artifact_types_ddl() -> String {
+    // The total mint: `abs(random())` overflows on `i64::MIN` (see
+    // [`DDL_UUID_MINT_TOTAL`]).
+    let uuid = UUID_V4_SQL.replace("abs(random()) % 4", "random() & 3");
+    format!(
+        "CREATE TABLE IF NOT EXISTS artifact_types (
+    name        TEXT PRIMARY KEY NOT NULL,
+    description TEXT NOT NULL CHECK (length(trim(description)) > 0),
+    covers      TEXT NOT NULL CHECK (json_valid(covers) AND json_type(covers) = 'array'
+                                     AND json_array_length(covers) > 0),
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    uuid        TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+CREATE TABLE IF NOT EXISTS prompt_group_types (
+    prompt_group  TEXT NOT NULL,
+    artifact_type TEXT NOT NULL REFERENCES artifact_types(name) ON DELETE RESTRICT,
+    uuid          TEXT NOT NULL UNIQUE DEFAULT {uuid},
+    PRIMARY KEY (prompt_group, artifact_type)
+);
+CREATE TABLE IF NOT EXISTS artifact_type_default_prompt (
+    artifact_type TEXT PRIMARY KEY NOT NULL REFERENCES artifact_types(name) ON DELETE CASCADE,
+    prompt_group  TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    uuid          TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+"
+    )
+}
+
 /// The v31 tables: every settings.db table created before `uuid` became part
 /// of each new table's shape. Every row in every Hylla database carries a uuid.
 const V31_UUID_TABLES: [&str; 14] = [
@@ -1974,6 +2017,10 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             {
                 tx.execute_batch(DDL_PROFILE_ENV_NAMES).await.seal()?;
             }
+        }
+        from if from == ARTIFACT_TYPES_STEP - 1 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(&artifact_types_ddl()).await.seal()?;
         }
         from if from == ROUTE_EFFORT_STEP - 1 => {
             // Guarded as on the `4` arm: `ALTER ADD COLUMN` is not self-idempotent.
@@ -5705,14 +5752,96 @@ mod tests {
         );
     }
 
-    /// A file a released build left at the env-names step gains `agent_routes.effort`, and a
-    /// route it already held reads back declaring no effort.
+    /// Step numbers ship, so their ORDER is locked by value: swapping two steps
+    /// would skip a column on every file a released build left between them.
+    #[test]
+    fn shipped_step_order_is_locked() {
+        assert_eq!(
+            [
+                UUID_MINT_TOTAL_STEP,
+                PROFILE_ENV_NAMES_STEP,
+                ARTIFACT_TYPES_STEP,
+                ROUTE_EFFORT_STEP,
+                SCHEMA_VERSION,
+            ],
+            [35, 36, 37, 38, 38],
+            "a shipped step number never moves; a new step appends"
+        );
+    }
+
+    /// A file a released build left at the artifact-types step gains
+    /// `agent_routes.effort`, and a route it already held reads back declaring
+    /// no effort.
     #[tokio::test]
     async fn route_effort_step_upgrades_a_shipped_file_to_no_declared_effort() {
+        assert_eq!(ARTIFACT_TYPES_STEP, 37, "a shipped step number never moves");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..ARTIFACT_TYPES_STEP {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        assert_eq!(user_version(&early).await.expect("uv"), 37);
+        assert!(
+            column_exists(&early, "artifact_types", "uuid")
+                .await
+                .expect("probe"),
+            "a file the shipped build left at 37 carries artifact_types"
+        );
+        assert!(
+            !column_exists(&early, "agent_routes", "effort")
+                .await
+                .expect("probe"),
+            "a file the shipped build left at 37 carries no effort column"
+        );
+        // The route's profile referent is not what this step reads; keys off keeps the fixture
+        // to the one row the step must carry.
+        early
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .await
+            .expect("keys off");
+        early
+            .execute(
+                "INSERT INTO agent_routes (agent_type, kind, profile_name, model, base_policy_ref, \
+                 upstream_command, upstream_args, upstream_env_names, updated_at) \
+                 VALUES ('carried', 'claude', 'claude', 'sonnet', 'summary.toml', 'hylla', \
+                 '[\"serve\"]', '[]', '2020-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("a route the shipped build held");
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(
+            user_version(db.conn()).await.expect("uv"),
+            ROUTE_EFFORT_STEP
+        );
+        let route = db
+            .routes_get("carried")
+            .await
+            .expect("get")
+            .expect("the carried route survives the step");
+        assert_eq!(route.effort, None);
+    }
+
+    /// Installed builds carry files stamped 36 by the `env_names` step, so the
+    /// artifact-type registry must come AFTER it or those files never get it.
+    #[tokio::test]
+    async fn artifact_types_step_runs_after_the_shipped_env_names_step() {
         assert_eq!(
             PROFILE_ENV_NAMES_STEP, 36,
             "a shipped step number never moves"
         );
+        assert_eq!(ARTIFACT_TYPES_STEP, 37);
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
@@ -5727,26 +5856,35 @@ mod tests {
             tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
             commit_migration_tx(tx).await.expect("commit");
         }
+        assert_eq!(user_version(&early).await.expect("uv"), 36);
         assert!(
-            !column_exists(&early, "agent_routes", "effort")
+            column_exists(&early, "harness_profiles", "env_names")
                 .await
                 .expect("probe"),
-            "a file the shipped build left at 36 carries no effort column"
+            "a file the shipped build left at 36 carries env_names"
+        );
+        assert!(
+            !column_exists(&early, "artifact_types", "uuid")
+                .await
+                .expect("probe"),
+            "a file the shipped build left at 36 carries no artifact_types table"
         );
         drop(early);
 
         let db = crate::SettingsDb::open(&path).await.expect("migrate");
-        assert_eq!(
-            user_version(db.conn()).await.expect("uv"),
-            ROUTE_EFFORT_STEP
-        );
-        db.seed_default_agent_routes().await.expect("seed");
-        let route = db
-            .routes_get("enrichment")
-            .await
-            .expect("get")
-            .expect("shipped route");
-        assert_eq!(route.effort, None);
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        for table in [
+            "artifact_types",
+            "prompt_group_types",
+            "artifact_type_default_prompt",
+        ] {
+            assert!(
+                column_exists(db.conn(), table, "uuid")
+                    .await
+                    .expect("probe"),
+                "upgrading a 36 file must add {table}"
+            );
+        }
     }
 
     /// Every schema object's stored SQL, in name order.

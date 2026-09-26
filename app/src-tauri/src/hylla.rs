@@ -23,8 +23,8 @@ use hylla_fe_api::workflow_start::WorkflowStarter;
 use hylla_fe_api::{
     resolve_content_embedding_runtime, ArtifactSummary, AuditDb, Author, CardAnswerOutcome,
     CardAnswerRequest, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery,
-    IngestRequest, IngestSummary, LiveFeApi, NodeDetail, SearchRequest, WorkGraph,
-    WorkflowStartOutcome, WorkflowStartRequest, EMBED_CONTENT_ALGO,
+    IngestChoices, IngestRequest, IngestSummary, IngestTypeDefaultRequest, LiveFeApi, NodeDetail,
+    SearchRequest, WorkGraph, WorkflowStartOutcome, WorkflowStartRequest, EMBED_CONTENT_ALGO,
 };
 use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit};
 use hylla_search::analytics::GraphStats;
@@ -284,13 +284,40 @@ async fn ingest_start_impl(
 /// Runs a code-only ingest SYNCHRONOUSLY, returning its terminal
 /// [`IngestSummary`] — the call resolves only once the batch `apply` has landed
 /// (U7 killed the fake-async run-handle/`ingest_status` polling seam), so a
-/// failure can never present as a silently-stuck run.
+/// failure can never present as a silently-stuck run. A refusal crosses as
+/// [`FeError::wire_body`], the devserver's shape, so the form reads its data
+/// rather than its prose.
 #[tauri::command]
 pub async fn hylla_ingest_start(
     state: State<'_, HyllaState>,
     request: IngestRequest,
-) -> Result<IngestSummary, String> {
+) -> Result<IngestSummary, serde_json::Value> {
     ingest_start_impl(&state, request)
+        .await
+        .map_err(|err| err.wire_body())
+}
+
+async fn ingest_choices_impl(state: &HyllaState) -> Result<IngestChoices, String> {
+    state.api.ingest_choices().await.map_err(to_wire_err)
+}
+
+/// Every artifact type and prompt set an ingest may declare, with the user's
+/// saved prompt set per type — what the ingest form offers and pre-fills.
+#[tauri::command]
+pub async fn hylla_ingest_choices(state: State<'_, HyllaState>) -> Result<IngestChoices, String> {
+    ingest_choices_impl(&state).await
+}
+
+/// Saves (or clears) the user's prompt set for one type. No ingest reads it;
+/// the form shows it, pre-filled and visible.
+#[tauri::command]
+pub async fn hylla_ingest_type_default_set(
+    state: State<'_, HyllaState>,
+    request: IngestTypeDefaultRequest,
+) -> Result<(), String> {
+    state
+        .api
+        .ingest_type_default_set(request)
         .await
         .map_err(to_wire_err)
 }
@@ -786,6 +813,7 @@ async fn seed_and_capture_donor(
     }
     settings.seed_default_ingest_declarations().await?;
     settings.seed_default_phone_link().await?;
+    settings.seed_default_address_order().await?;
     settings
         .harness_list(Some(1))
         .await?
@@ -911,13 +939,17 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Libsq
         .await
         .expect("ensure_schema");
     let storage = Arc::new(storage);
+    let settings = SettingsDb::open_in_memory().await.expect("settings");
+    let harness_ts_donor = seed_and_capture_donor(&settings).await.expect("donor");
     let api: Arc<dyn FeApi> = Arc::new(
         LiveFeApi::new(storage.clone())
             .with_content_embedding(Ok(testing::content_embedding_runtime()))
-            .with_language_server_source(Arc::new(serverless_unit_declarations().await)),
+            .with_language_server_source(Arc::new(serverless_unit_declarations().await))
+            .with_prompt_profile_gate(Arc::new(hylla_fe_api::SettingsPromptGate::new(
+                settings.clone(),
+                None,
+            ))),
     );
-    let settings = SettingsDb::open_in_memory().await.expect("settings");
-    let harness_ts_donor = seed_and_capture_donor(&settings).await.expect("donor");
     let cascade = test_cascade(root);
     let answers = answer_readiness(&cascade);
     assert_eq!(answers, AnswerReadiness::Configured);
@@ -1699,6 +1731,9 @@ mod tests {
                 repo,
                 artifact,
                 version: "0.0.1".into(),
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await
@@ -1781,6 +1816,9 @@ mod tests {
                 artifact: ArtifactRef::new("github.com/hylla-io/desktop-no-server", "main")
                     .unwrap(),
                 version: "0.0.1".into(),
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await
@@ -1802,6 +1840,77 @@ mod tests {
             list_artifacts_impl(&state).await.expect("list").is_empty(),
             "a refused ingest wrote an artifact"
         );
+    }
+
+    /// A file Hylla cannot parse refuses the desktop ingest whole, and the IPC
+    /// text names the file, its format and the ignore fix; the same call with
+    /// the file ignored ingests.
+    #[tokio::test]
+    async fn desktop_ingest_of_an_unsupported_file_refuses_naming_it() {
+        let (state, _storage, _dir) = state().await;
+        let repo_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(repo_dir.path().join("README.md"), "# Notes\n\nIntro.\n")
+            .expect("write markdown");
+        std::fs::write(repo_dir.path().join("solver.jl"), "solve(x) = x\n").expect("write jl");
+        std::fs::write(repo_dir.path().join(".env"), "KEY=secret\n").expect("write env");
+        let repo = Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).expect("utf8");
+        let request = |ignore: Vec<String>| IngestRequest {
+            repo: repo.clone(),
+            artifact: ArtifactRef::new("github.com/hylla-io/desktop-julia", "main").unwrap(),
+            version: "0.0.1".into(),
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore,
+        };
+        let error = ingest_start_impl(&state, request(Vec::new()))
+            .await
+            .expect_err("a .jl file has no parse route");
+        assert!(matches!(error, FeError::Unparseable(_)), "{error:?}");
+        // The IPC error the form reads: the refusal as data, `.env` named.
+        let body = error.wire_body();
+        assert_eq!(body["unparseable"]["formats"][0]["format"], "jl", "{body}");
+        assert_eq!(
+            body["unparseable"]["not_read"]["groups"][0]["files"][0], ".env",
+            "{body}"
+        );
+        let wire = body["error"].as_str().expect("message").to_owned();
+        for part in ["solver.jl", ".jl", "Not supported", "*.jl", "`.env`"] {
+            assert!(wire.contains(part), "{part:?} unnamed in {wire}");
+        }
+        assert!(
+            list_artifacts_impl(&state).await.expect("list").is_empty(),
+            "a refused ingest wrote an artifact"
+        );
+
+        let summary = ingest_start_impl(&state, request(vec!["*.jl".into()]))
+            .await
+            .expect("the same call with the file ignored ingests");
+        assert_eq!(summary.files_ignored_by_call, 1);
+        let not_read = serde_json::to_value(&summary.not_read).expect("serializes");
+        assert_eq!(
+            not_read["groups"][0]["reason"], "never_ingested",
+            "{not_read}"
+        );
+        assert_eq!(summary.not_read.total(), 1, "{not_read}");
+    }
+
+    /// The form's choices come from the same settings.db the ingest checks.
+    #[tokio::test]
+    async fn ingest_choices_offer_the_seeded_types_and_what_each_set_serves() {
+        let (state, _storage, _dir) = state().await;
+        let choices = ingest_choices_impl(&state).await.expect("choices");
+        let types: Vec<&str> = choices
+            .artifact_types
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(types, ["code", "docs", "ebook", "paper"]);
+        let default = choices
+            .prompt_sets
+            .iter()
+            .find(|s| s.name == "default")
+            .expect("the shipped prompt set");
+        assert!(default.serves.iter().any(|t| t == "code"), "{default:?}");
     }
 
     /// The IPC leg reaches the hosted runner and surfaces its typed refusal: an answer to a card

@@ -146,17 +146,25 @@ wait_tap() { # wait_tap <label>
   idb ui tap --udid "$udid" $at
 }
 
-# 6. Pair. The link goes straight into the field: it is a one-time secret and
-#    the field masks it, so nothing else on the phone ever holds it.
-wait_tap "Pairing link"
+# 6. Pair. The link goes straight into the field under More: it is a one-time
+#    secret and the field masks it, so nothing else on the phone ever holds it.
+wait_tap More
+wait_tap "No camera? Paste the pairing link"
 idb ui text --udid "$udid" "$link"
 # The first tap can land inside iOS's own keyboard tutorial sheet; dismissing it
 # costs one tap and leaves the field filled.
 find_label Continue >/dev/null && wait_tap Continue || true
 wait_tap Pair
-wait_tap "It matches"
 
-# 7. Past the lock. The simulator answers the prompt with a notification.
+# 7. The owner's Allow, on the desktop: the code alone pairs nothing.
+deadline=$(( SECONDS + 90 ))
+until id=$(invoke remote_pairing_show | jq -er '.value.view.requests[0].id'); do
+  (( SECONDS < deadline )) || { echo "self-pair: the phone never asked the desktop" >&2; exit 1; }
+  sleep 1
+done
+invoke remote_pairing_decide "{\"id\":\"$id\",\"allow\":true}" >/dev/null
+
+# 8. Past the lock. The simulator answers the prompt with a notification.
 xcrun simctl spawn "$udid" notifyutil -s com.apple.BiometricKit.enrollmentChanged 1
 xcrun simctl spawn "$udid" notifyutil -p com.apple.BiometricKit.enrollmentChanged
 wait_tap Unlock

@@ -266,7 +266,7 @@ impl fmt::Display for Candidates<'_> {
             return write!(
                 f,
                 "none is declared; declare one with `hylla lsp add {} --command <server> --arg \
-                 --root-marker`",
+                 --root-marker`, then run the ingest again",
                 self.0
             );
         }
@@ -285,7 +285,7 @@ impl fmt::Display for Candidates<'_> {
                 )?,
             }
         }
-        Ok(())
+        f.write_str(". Then run the ingest again.")
     }
 }
 

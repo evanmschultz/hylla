@@ -358,6 +358,31 @@ mod tests {
         assert_eq!(db.routes_list(None).await.expect("list").items.len(), 1);
     }
 
+    /// A blank or whitespace effort is refused at the write, naming the column, and writes
+    /// nothing; the control lands a well-formed level straight afterwards.
+    #[tokio::test]
+    async fn a_blank_or_whitespace_effort_is_refused_and_writes_nothing() {
+        let db = open_seeded().await;
+        for bad in ["", " ", "lo w", "low\n"] {
+            let mut action = set("enrichment", "claude");
+            if let RoutesAction::Set { effort, .. } = &mut action {
+                *effort = Some(bad.to_owned());
+            }
+            let err = dispatch(&db, action).await.expect_err("must refuse");
+            assert!(
+                format!("{err:#}").contains("agent_routes.effort"),
+                "{bad:?}: {err:#}"
+            );
+            assert!(
+                db.routes_list(None).await.expect("list").items.is_empty(),
+                "{bad:?} left a row"
+            );
+        }
+        dispatch(&db, set("enrichment", "claude"))
+            .await
+            .expect("control");
+    }
+
     /// ABSENT and EMPTY stay different declarations across the CLI seam: omitted
     /// `--deny-set-ref` reads back `null`, `--deny-set-ref ''` reads back `""`.
     #[tokio::test]

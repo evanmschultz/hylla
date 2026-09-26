@@ -924,6 +924,7 @@ pub mod run {
         snapshot: i64,
         hook_seed: u64,
     ) -> Result<RunReport, DeclaredRunError> {
+        crate::serve_binding::refuse_corpus_override(&host.dirs)?;
         admit(
             &host.audit,
             token,
@@ -1028,6 +1029,7 @@ pub mod run {
         answer: serde_json::Value,
         authority: ResumeAuthority<'_>,
     ) -> Result<RunReport, DeclaredRunError> {
+        crate::serve_binding::refuse_corpus_override(&host.dirs)?;
         let (grant, presented_seed) = match &authority {
             ResumeAuthority::Capability { token, hook_seed } => (
                 lineage_of_run(&host.audit, token, run_id).await?,
@@ -1594,6 +1596,17 @@ pub enum RuntimeError {
     MalformedEffort {
         /// `agent_routes` primary key of the offending declaration.
         agent_type: String,
+    },
+    /// The run's corpus db is overridden by `storage.db_path`. Every server the run starts is
+    /// handed only the data root, so an agent would open `<root>/hylla.db` while the run reads
+    /// the override: two corpora, and nothing would fail. Refused before any process starts.
+    #[error(
+        "this run's corpus db is overridden by storage.db_path ({source_layer}), so its agents \
+         would open a different corpus under the data dir; unset storage.db_path to run a workflow"
+    )]
+    CorpusDbOverridden {
+        /// Where the override came from: `env:<NAME>`, `file:<path>`, or `:memory:`.
+        source_layer: String,
     },
     /// A route's upstream argv names a flag the RUN binds for every server it starts. Refused
     /// rather than let the route's value and the run's race on argv order.

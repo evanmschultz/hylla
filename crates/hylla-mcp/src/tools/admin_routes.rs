@@ -35,6 +35,12 @@ pub(crate) enum AdminRouteToolError {
         /// The offending element's index. The element itself is never carried.
         position: usize,
     },
+    /// The declared `effort` is blank or holds whitespace.
+    #[error("effort is not a usable level: {reason}")]
+    InvalidEffort {
+        /// Which property the level failed.
+        reason: &'static str,
+    },
     /// The route names a harness profile that is not declared. The column is a
     /// live foreign key, so without this the driver's constraint failure would
     /// reach the caller as an untyped server fault for what is caller input.
@@ -48,7 +54,7 @@ pub(crate) enum AdminRouteToolError {
     Settings(#[from] crate::tools::settings::SettingsModelToolError),
 }
 
-/// Intercepts the two route-specific refusals so they stay branchable at the
+/// Intercepts the route-specific refusals so they stay branchable at the
 /// wire rather than collapsing into the generic settings arm.
 impl From<hylla_settings::SettingsError> for AdminRouteToolError {
     fn from(err: hylla_settings::SettingsError) -> Self {
@@ -59,6 +65,9 @@ impl From<hylla_settings::SettingsError> for AdminRouteToolError {
             hylla_settings::SettingsError::InvalidRouteEnvName {
                 column, position, ..
             } => Self::InvalidEnvName { column, position },
+            hylla_settings::SettingsError::InvalidRouteEffort { reason } => {
+                Self::InvalidEffort { reason }
+            }
             other => Self::Settings(other.into()),
         }
     }
@@ -85,6 +94,13 @@ impl From<AdminRouteToolError> for rmcp::ErrorData {
                     })),
                 )
             }
+            AdminRouteToolError::InvalidEffort { reason } => rmcp::ErrorData::invalid_params(
+                message,
+                Some(serde_json::json!({
+                    "hylla_error": "invalid-route-effort",
+                    "reason": reason,
+                })),
+            ),
             AdminRouteToolError::UnknownProfile { profile_name } => {
                 rmcp::ErrorData::invalid_params(
                     message,
@@ -386,6 +402,31 @@ mod tests {
             .lower();
         assert_eq!(absent.deny_set_ref, None);
         assert_eq!(absent.effort, None);
+    }
+
+    /// A blank or whitespace effort refused by the store reaches the wire as invalid params,
+    /// branchable by its own tag.
+    #[tokio::test]
+    async fn a_blank_effort_is_an_invalid_params_refusal() {
+        let db = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open");
+        db.seed_default_harness_profiles().await.expect("seed");
+        for bad in ["", "lo w"] {
+            let mut value = declaration();
+            value["effort"] = serde_json::Value::from(bad);
+            let route = serde_json::from_value::<AgentRouteDeclarationWire>(value)
+                .expect("parses")
+                .lower();
+            let err = db.routes_set(&route).await.expect_err("must refuse");
+            let wire = rmcp::ErrorData::from(AdminRouteToolError::from(err));
+            assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS, "{bad:?}");
+            assert_eq!(
+                wire.data.as_ref().and_then(|d| d.get("hylla_error")),
+                Some(&serde_json::json!("invalid-route-effort")),
+                "{bad:?}: {wire:?}"
+            );
+        }
     }
 
     /// The advertised schema must agree with the parser, or a caller reading

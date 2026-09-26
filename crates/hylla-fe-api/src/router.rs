@@ -180,6 +180,8 @@ pub fn router(state: RouterState) -> Router {
         .route("/graph_head", get(graph_head))
         .route("/enrichment_coverage", get(enrichment_coverage))
         .route("/ingest", post(ingest_start))
+        .route("/ingest_choices", get(ingest_choices))
+        .route("/ingest_type_default", post(ingest_type_default_set))
         .route("/trust_check", post(trust_check))
         .route("/trust_set", post(trust_set))
         .route("/trust_list", get(trust_list))
@@ -451,6 +453,25 @@ async fn ingest_start(
     Ok(Json(state.api.ingest_start(req).await?))
 }
 
+/// `GET /ingest_choices`: every artifact type and prompt set an ingest may
+/// declare, with the user's saved prompt set per type.
+async fn ingest_choices(
+    State(state): State<RouterState>,
+) -> Result<Json<crate::dto::IngestChoices>, FeError> {
+    Ok(Json(state.api.ingest_choices().await?))
+}
+
+/// `POST /ingest_type_default`: saves or clears the user's prompt set for one
+/// type.
+async fn ingest_type_default_set(
+    State(state): State<RouterState>,
+    Json(req): Json<crate::dto::IngestTypeDefaultRequest>,
+) -> Result<StatusCode, FeError> {
+    let _write = state.write_lock.lock().await;
+    state.api.ingest_type_default_set(req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 // ---------------------------------------------------------------------------
 // Trust / harness / prompt HTTP shims: `hylla-settings`' typed CRUD over JSON,
 // so a browser-context FE reaches the same doors the desktop IPC does.
@@ -607,6 +628,8 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::InvalidRouteEnvName { .. }
                     // The same refusal for a profile's passed variable NAMES.
                     | SettingsError::InvalidProfileEnvName { .. }
+                    // A blank or whitespace effort: the caller's level to fix.
+                    | SettingsError::InvalidRouteEffort { .. }
                     // The caller declared a node type with a blank half, which
                     // only the caller can correct. The variant carries the raw
                     // kind the caller itself sent and a `&'static str` naming
@@ -2539,6 +2562,35 @@ mod tests {
             !text.contains(placeholder),
             "400 body echoed the rejected element: {text}"
         );
+    }
+
+    /// A blank or whitespace effort is the caller's to fix: a 400 naming the column, and the
+    /// stored row keeps its declared effort.
+    #[tokio::test]
+    async fn route_blank_effort_is_a_400_and_keeps_the_row() {
+        for bad in ["", "lo w"] {
+            let (app, db) = harness_app().await;
+            let stored = seeded_route(&db).await;
+            let mut body =
+                serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("json");
+            body["effort"] = serde_json::Value::from(bad);
+            let response = oneshot(app, route_post(&body)).await.expect("infallible");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad:?}");
+            let text = String::from_utf8(
+                axum::body::to_bytes(response.into_body(), 64 * 1024)
+                    .await
+                    .expect("body")
+                    .to_vec(),
+            )
+            .expect("utf8");
+            assert!(text.contains("agent_routes.effort"), "{bad:?}: {text}");
+            let after = db
+                .routes_get(&stored.agent_type)
+                .await
+                .expect("get")
+                .expect("row");
+            assert_eq!(after.effort, stored.effort, "{bad:?}");
+        }
     }
 
     /// A router over a seeded settings db, plus a handle to read that db back.

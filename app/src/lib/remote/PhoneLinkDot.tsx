@@ -67,7 +67,9 @@ export function PhoneLinkDot({
   const label = paused
     ? "Phones paused"
     : live.length === 0
-      ? "No phone connected"
+      ? pairing === "on"
+        ? "Waiting for your phone"
+        : "No phone connected"
       : live.length === 1
         ? `${names[0]} connected`
         : `${live.length} phones connected`;
@@ -75,7 +77,8 @@ export function PhoneLinkDot({
   return (
     <span className="flex shrink-0 items-center" data-testid="phone-link">
       <LinkDot
-        tone={paused ? "off" : "live"}
+        // Green means a phone is on the link; an empty link is not news.
+        tone={paused || live.length === 0 ? "off" : "live"}
         label={label}
         detail={[
           // The hold is process state, not a stored setting: it is the mic-mute

@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { collectBrowserErrors } from "./console-collectors";
 import { grantSweepBudget, sweepForNode } from "./hover-sweep";
-import { makeStandaloneRepo } from "./standalone-repo";
+import { CODE_DECLARATION, makeStandaloneRepo } from "./standalone-repo";
 
 /**
  * FE1e — the DURABLE graph e2e suite: locks the full FE1a–d lifecycle end to
@@ -315,6 +315,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     async function ingestGrowth(): Promise<number> {
       const res = await request.post(`http://${BACKEND}/ingest`, {
         data: {
+          ...CODE_DECLARATION,
           repo: growthRepo.path,
           artifact: GROWTH_ARTIFACT,
           version: `0.1.${Date.now() % 100_000}`,

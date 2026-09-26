@@ -29,6 +29,7 @@
 
 mod artifact_profile;
 mod artifact_root;
+mod artifact_type;
 mod composite;
 mod enrich_claim;
 mod error;
@@ -41,6 +42,7 @@ mod lsp_session;
 mod migrate;
 mod node_type;
 mod phone_link;
+mod phone_link_addresses;
 mod profile_name;
 mod prompt;
 mod prompt_group;
@@ -52,6 +54,7 @@ mod seed;
 mod session;
 mod settings;
 mod skills;
+mod skip_list;
 mod trust;
 mod unit_rules;
 mod util;
@@ -59,6 +62,9 @@ mod vocab;
 mod workflow;
 
 pub use artifact_profile::{ARTIFACT_PROMPT_PROFILE_KEY_PREFIX, artifact_prompt_profile_key};
+pub use artifact_type::{
+    ArtifactType, ArtifactTypeError, ArtifactTypeSeed, shipped_artifact_types,
+};
 pub use composite::{CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
@@ -85,6 +91,9 @@ pub use phone_link::{
     is_unspecified_host, shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
     shipped_tailscale_lookup,
 };
+pub use phone_link_addresses::{
+    AddressOrder, AddressPreference, PHONE_LINK_ADDRESS_ORDER_KEY, shipped_address_order,
+};
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
 pub use prompt_group::{GroupDeleteError, PromptGroup, PromptGroupError, ReferencingTemplate};
@@ -98,6 +107,7 @@ pub use seed::ShippedSeedReport;
 pub use session::SessionBind;
 pub use settings::SettingEntry;
 pub use skills::UsageSkill;
+pub use skip_list::SkipListReadError;
 pub use trust::{Acquired, TrustBinding, TrustDecision, TrustKind, TrustedPath};
 pub use unit_rules::{shipped_language_requirements, shipped_unit_rules};
 pub use util::Listing;
@@ -219,13 +229,17 @@ impl SettingsDb {
             .seal()?;
         // A fresh connection per attempt: a refused attempt's connection may
         // still carry the step transaction its failure rolled back.
+        // No SQLite wait during the open: it blocks the calling thread, so a
+        // same-task rival cannot release, and it multiplies the declared budget
+        // by `max_attempts`. The open waits only through the budget's own sleeps.
         let conn = retry::open_with_lock_budget(&budget, || async {
             let conn = db.connect().seal()?;
-            conn.busy_timeout(budget.busy_timeout()).seal()?;
+            conn.busy_timeout(std::time::Duration::ZERO).seal()?;
             migrate::migrate(&conn).await?;
             Ok(conn)
         })
         .await?;
+        conn.busy_timeout(budget.busy_timeout()).seal()?;
         Ok(Self {
             conn,
             lock_budget: Some(budget),
@@ -277,7 +291,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 37);
+        assert_eq!(v, 38);
 
         for table in [
             "settings",
@@ -303,6 +317,9 @@ mod tests {
             "unit_language_rules",
             "enrichment_claims",
             "artifact_roots",
+            "artifact_types",
+            "prompt_group_types",
+            "artifact_type_default_prompt",
         ] {
             let mut rows = db
                 .conn()

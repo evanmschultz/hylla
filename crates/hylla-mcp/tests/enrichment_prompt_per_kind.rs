@@ -16,7 +16,7 @@ use hylla_config::cascade::Cascade;
 use hylla_config::layers::Layer;
 use hylla_config::prompts::{PROMPT_TAXONOMY_DEFAULTS_TOML, resolve_declared_node_types};
 use hylla_mcp::prompt_profile::{
-    ProfileResolveError, Taxonomy, resolve_declared_profile, resolve_ingest_profile,
+    ProfileResolveError, Taxonomy, resolve_declared_profile, resolve_ingest_declaration,
     resolve_node_body,
 };
 use hylla_model::UnitClass;
@@ -75,7 +75,7 @@ async fn rust_walk_gate(db: &SettingsDb) -> Result<(), ProfileResolveError> {
         .expect("read the declared containers");
     let path = camino::Utf8PathBuf::from("src/lib.rs");
     let walked = [hylla_ingest::WalkedFile {
-        route: hylla_ingest::router::route(&path),
+        route: hylla_ingest::router::route(&path).expect("rust routes"),
         path,
     }];
     let plan = hylla_ingest::plan_kinds(
@@ -86,17 +86,15 @@ async fn rust_walk_gate(db: &SettingsDb) -> Result<(), ProfileResolveError> {
         &containers,
     )
     .expect("the walk parses");
-    let artifact = hylla_model::ArtifactRef::new("github.com/hylla-io/rust-walk", "main")
-        .expect("artifact ref");
-    resolve_ingest_profile(
+    resolve_ingest_declaration(
         &shipped_taxonomy(),
         db,
-        &artifact,
-        Some(DEFAULT_PROFILE.as_str()),
+        "code",
+        DEFAULT_PROFILE.as_str(),
         SUMMARIZE,
     )
     .await?
-    .expect("a declared profile yields a gate")
+    .gate()
     .check_plan(&plan)
 }
 

@@ -316,6 +316,41 @@ export interface IngestRequest {
   repo: string;
   artifact: ArtifactRef;
   version: string;
+  /** What the artifact is (`code`, `docs`, …). Required. */
+  artifact_type: string;
+  /** The prompt set, declared to serve `artifact_type`. Required. */
+  prompt_profile: string;
+  /** Gitignore-style patterns left out of THIS ingest. Not saved. */
+  ignore?: string[];
+}
+
+/** One artifact type the form offers — `hylla_fe_api::ArtifactTypeChoice`. */
+export interface ArtifactTypeChoice {
+  name: string;
+  description: string;
+  covers: string[];
+  /** The prompt set the user saved for this type; the form pre-fills it. */
+  default_prompt_set: string | null;
+}
+
+/** One prompt set the form offers — `hylla_fe_api::PromptSetChoice`. */
+export interface PromptSetChoice {
+  name: string;
+  description: string | null;
+  /** Every type this set serves. */
+  serves: string[];
+}
+
+/** What an ingest may declare — `hylla_fe_api::IngestChoices`. */
+export interface IngestChoices {
+  artifact_types: ArtifactTypeChoice[];
+  prompt_sets: PromptSetChoice[];
+}
+
+/** Saves or clears the user's prompt set for one type. */
+export interface IngestTypeDefaultRequest {
+  artifact_type: string;
+  prompt_set: string | null;
 }
 
 /** Terminal counts from one completed ingest — `hylla_fe_api::IngestSummary`. */
@@ -332,6 +367,54 @@ export interface IngestSummary {
    * language was served.
    */
   unserved_languages: UnservedLanguage[];
+  /** The ignore patterns this call declared. */
+  ignore_patterns: string[];
+  /** Files those patterns left out; not counted in `files_walked`. */
+  files_ignored_by_call: number;
+  /**
+   * Files the main walk left out, each named: not read, or read another way.
+   * The skip list's drops are here, under `skip_list`.
+   */
+  not_read: NotRead;
+  /** The skip list applied; the files it dropped are in `not_read`. */
+  skip_list: SkipListReport;
+}
+
+/** Why the main walk left a file out — `hylla_ingest::NotReadReason`. */
+export type NotReadReason =
+  | "never_ingested"
+  | "skip_list"
+  | "hidden"
+  | "build_surface"
+  | "dependency_data";
+
+/** Files under one top-level entry left out for one reason. */
+export interface NotReadGroup {
+  reason: NotReadReason;
+  /** `vendor/` for a directory, the name for a file. */
+  group: string;
+  files: string[];
+}
+
+/** Every file one walk left out before routing — `hylla_ingest::NotRead`. */
+export interface NotRead {
+  groups: NotReadGroup[];
+}
+
+/** One declared skip list and the layer that set it — `hylla_ingest::skiplist::DeclaredList`. */
+export interface DeclaredSkipList {
+  literals: string[];
+  /** `built-in default`, or `settings:ingest.skip` when a row changed it. */
+  provenance: string;
+}
+
+/** `hylla_ingest::skiplist::SkipListReport`; `declared` is null only on an old report. */
+export interface SkipListReport {
+  declared: {
+    filenames: DeclaredSkipList;
+    dirs: DeclaredSkipList;
+    extensions: DeclaredSkipList;
+  } | null;
 }
 
 /** One walked code language no server reached — `hylla_fe_api::UnservedLanguage`. */

@@ -490,7 +490,8 @@ impl SettingsDb {
         Ok(self.seed_default_unit_rules().await?
             + self.seed_default_lsp_servers().await?
             + self.seed_default_lsp_session_bounds().await?
-            + self.seed_default_lsp_session_pool().await?)
+            + self.seed_default_lsp_session_pool().await?
+            + self.seed_default_artifact_types().await?)
     }
 }
 

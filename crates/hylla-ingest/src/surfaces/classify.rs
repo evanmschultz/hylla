@@ -12,16 +12,16 @@
 //! predicates through [`is_surface_owned`], so include/exclude agree
 //! one-for-one — no drift, no double-mint, no silent drop.
 //!
-//! Lockfiles are deliberately NOT handled here: they are already exclusively
-//! routed by [`crate::skiplist`] (a superset of the surfaced lockfile set —
-//! derived machine noise the main walk drops outright), so no bage node is
-//! ever minted at a lockfile id. Dockerfiles/workflows are otherwise ordinary
-//! text bage WOULD parse, which is exactly why they need explicit routing.
+//! A recognized lockfile is owned the same way by [`super::lockfile`]: it is
+//! dependency data, and parsing it as text too would mint a second node at
+//! its id. Owning it here, rather than skipping it, keeps it out of the
+//! user's skip list, where an override could otherwise drop it unread.
 
 use camino::Utf8Path;
 
 use super::dockerfile::is_dockerfile_name;
 use super::gh_actions::is_workflow_yaml_ext;
+use super::lockfile::is_lockfile_name;
 
 /// True when root-relative `path` is owned by a build-surface walker and MUST
 /// therefore be skipped by the main structural walk.
@@ -32,7 +32,10 @@ use super::gh_actions::is_workflow_yaml_ext;
 /// `.github/workflows` (which the walker does NOT claim) is left to the main
 /// walk, minting a single ordinary node (no collision).
 pub(crate) fn is_surface_owned(path: &Utf8Path) -> bool {
-    if path.file_name().is_some_and(is_dockerfile_name) {
+    if path
+        .file_name()
+        .is_some_and(|name| is_dockerfile_name(name) || is_lockfile_name(name))
+    {
         return true;
     }
     path.parent() == Some(Utf8Path::new(".github/workflows")) && is_workflow_yaml_ext(path)
@@ -52,6 +55,21 @@ mod tests {
         assert!(owned("frontend.Dockerfile"));
         assert!(owned(".github/workflows/ci.yml"));
         assert!(owned(".github/workflows/release.yaml"));
+    }
+
+    #[test]
+    fn every_recognized_lockfile_is_surface_owned_at_any_depth() {
+        for path in [
+            "Cargo.lock",
+            "web/package-lock.json",
+            "pnpm-lock.yaml",
+            "yarn.lock",
+            "svc/go.sum",
+            "py/poetry.lock",
+        ] {
+            assert!(owned(path), "{path}");
+        }
+        assert!(!owned("go.mod"));
     }
 
     #[test]

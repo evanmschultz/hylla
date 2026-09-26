@@ -6,6 +6,7 @@
     "model": "sonnet",
     "base_policy_ref": "summary.toml",
     "deny_set_ref": "deny/claude-summary.toml",
+    "effort": "low",
     "upstream_command": "hylla",
     "upstream_args": ["serve"],
     "upstream_env_names": ["PATH", "HOME"]

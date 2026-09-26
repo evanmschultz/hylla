@@ -269,7 +269,6 @@ impl HarnessAdapter for ClaudeAdapter {
         // Segments are pushed in the order they reach the CLI, and `ArgvPlan` reads both argv
         // properties off that one order — no flag named twice, and no bare value crossing a
         // declaration boundary into the variadic before it.
-
         let mut plan = ArgvPlan::for_profile(HarnessKind::Claude, profile);
         plan.push(ArgOrigin::Floor, head);
         plan.push(ArgOrigin::Generated, allowed);

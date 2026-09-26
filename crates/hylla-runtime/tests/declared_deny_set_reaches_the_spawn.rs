@@ -435,7 +435,6 @@ fn every_shipped_floor_is_exactly_this_document() {
         "--tools",
         "",
         "--no-session-persistence",
-        "--effort=low",
         "--max-turns=4",
     ];
     let table = [

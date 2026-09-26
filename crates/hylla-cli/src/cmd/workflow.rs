@@ -182,6 +182,8 @@ pub async fn run(
         .context("construct ArtifactRef from --artifact-id/--branch")?;
     let id = args.workflow_id;
     let dirs = common::resolve_dirs(config_path)?;
+    // First, so a split corpus spends no grant and mints no state.
+    hylla_runtime::serve_binding::refuse_corpus_override(&dirs)?;
     let audit_path = dirs.audit_db().path;
     let audit = AuditDb::open(&audit_path)
         .await

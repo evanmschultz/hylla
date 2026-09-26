@@ -315,7 +315,8 @@ async fn workflow_suspends_at_its_gate_and_a_second_serve_resumes_it_from_disk()
     std::fs::write(
         &config,
         format!(
-            "[storage]\ndb_path = \":memory:\"\n\n[lagom]\npolicy_root = {:?}\n\n{}",
+            // The corpus stays under the root: a workflow run refuses an overridden one.
+            "[lagom]\npolicy_root = {:?}\n\n{}",
             tmp.path().join("policies").to_str().expect("utf8"),
             // No call here embeds; the declaration only lets serve start.
             hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),

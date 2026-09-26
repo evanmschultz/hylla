@@ -34,6 +34,10 @@ pub mod view;
 /// block itself lives in, so this needs no `tools/mod.rs` beyond the
 /// per-tool files and this declaration.
 pub mod tools {
+    /// `hylla_admin_artifact_type_{list,get,create,update,delete,default_set}`
+    /// and `hylla_admin_prompt_set_types_set` — orch-only artifact-type
+    /// registry administration.
+    pub mod admin_artifact_types;
     /// `hylla_admin_group_{create,get,list,delete}` — construction-stage
     /// orch-only prompt-group administration.
     pub mod admin_groups;
@@ -901,10 +905,11 @@ impl HyllaServer {
         prompt_profile::Taxonomy::over(declaration, self.settings.as_ref()).await
     }
 
-    /// Replays any GDD edit-session WAL intent a prior process left dangling
-    /// (crash between a prepare and its commit), converging every affected
-    /// file + the graph and clearing the WAL. A no-op on a clean/empty home,
-    /// so it is always safe to call once on startup.
+    /// Replays any GDD edit-session WAL intent a prior process left, keeping
+    /// landed changes, undoing unfinished ones, and clearing the WAL. A no-op
+    /// on a clean/empty home, so it is always safe to call once on startup.
+    /// A path recovery left as found fails it with
+    /// [`hylla_gdd::CoordinatorError::RecoverLeftPaths`], the only record of it.
     pub fn recover_gdd(&self) -> Result<(), hylla_gdd::CoordinatorError> {
         self.gdd.recover()
     }
@@ -975,6 +980,7 @@ impl HyllaServer {
             + Self::admin_prompts_tool_router()
             + Self::admin_node_types_tool_router()
             + Self::admin_groups_tool_router()
+            + Self::admin_artifact_types_tool_router()
             + Self::admin_workflows_tool_router()
             + Self::admin_harnesses_tool_router()
             + Self::admin_routes_tool_router()
@@ -3598,6 +3604,10 @@ mod tests {
     #[test]
     fn every_tools_module_header_states_exactly_the_wire_surface_that_file_routes() {
         const HEADERS: &[(&str, &str)] = &[
+            (
+                "tools/admin_artifact_types.rs",
+                include_str!("tools/admin_artifact_types.rs"),
+            ),
             (
                 "tools/admin_groups.rs",
                 include_str!("tools/admin_groups.rs"),

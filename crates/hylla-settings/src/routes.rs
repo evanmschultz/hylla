@@ -119,6 +119,7 @@ impl SettingsDb {
     pub async fn routes_set(&self, route: &AgentRouteRow) -> Result<(), SettingsError> {
         check_route_key(&route.agent_type)?;
         reject_non_name_env_names(&route.upstream_env_names)?;
+        check_route_effort(route.effort.as_deref())?;
         let now = util::now_rfc3339()?;
         // Bound once and cloned per attempt: the retry re-executes the same
         // statement, so the values must outlive a single call.
@@ -269,6 +270,20 @@ fn check_route_key(agent_type: &str) -> Result<(), SettingsError> {
     Ok(())
 }
 
+/// Refuses a declared effort that is empty or holds whitespace. Nothing narrower: which levels
+/// exist is the harness's vocabulary, never a compiled list (HYLLA.md §1).
+fn check_route_effort(effort: Option<&str>) -> Result<(), SettingsError> {
+    match effort {
+        Some("") => Err(SettingsError::InvalidRouteEffort { reason: "empty" }),
+        Some(level) if level.chars().any(char::is_whitespace) => {
+            Err(SettingsError::InvalidRouteEffort {
+                reason: "holds whitespace",
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Refuses an `upstream_env_names` element that is not a canonical variable
 /// NAME, through the SAME [`EnvVarName::parse`] the config cascade resolves a
 /// declared key through — one definition, so this persistence door and the
@@ -337,6 +352,7 @@ pub fn shipped_agent_routes() -> Result<Vec<AgentRouteRow>, SettingsError> {
         .map(|s| {
             check_route_key(&s.agent_type)?;
             reject_non_name_env_names(&s.upstream_env_names)?;
+            check_route_effort(s.effort.as_deref())?;
             Ok(AgentRouteRow {
                 agent_type: s.agent_type,
                 kind: s.kind,
@@ -567,6 +583,45 @@ mod tests {
             route_declared_json(&absent).get("effort").is_none(),
             "an undeclared effort must not move the conffile hash"
         );
+    }
+
+    /// A blank or whitespace effort is refused at the write door, typed and as caller input, and
+    /// writes nothing; a well-formed level in the same slot lands.
+    #[tokio::test]
+    async fn routes_set_refuses_a_blank_or_whitespace_effort() {
+        let db = open_seeded().await;
+        for (bad, reason) in [
+            ("", "empty"),
+            (" ", "holds whitespace"),
+            ("lo w", "holds whitespace"),
+            ("low\t", "holds whitespace"),
+        ] {
+            let mut route = sample("enricher");
+            route.effort = Some(bad.to_owned());
+            let err = db.routes_set(&route).await.expect_err("must refuse");
+            assert!(
+                matches!(&err, SettingsError::InvalidRouteEffort { reason: r } if *r == reason),
+                "{bad:?}: {err:?}"
+            );
+            assert!(err.is_declaration_refusal(), "{err:?}");
+            assert_eq!(
+                db.routes_get("enricher").await.expect("get"),
+                None,
+                "{bad:?}"
+            );
+        }
+        db.routes_set(&sample("enricher")).await.expect("control");
+    }
+
+    /// Every shipped route declares a well-formed effort or none.
+    #[test]
+    fn shipped_routes_carry_a_usable_effort() {
+        let shipped = shipped_agent_routes().expect("shipped routes parse");
+        let enrichment = shipped
+            .iter()
+            .find(|r| r.agent_type == "enrichment")
+            .expect("the enrichment route ships");
+        assert_eq!(enrichment.effort.as_deref(), Some("low"));
     }
 
     /// A written route reads back column-for-column, and `updated_at` is the
