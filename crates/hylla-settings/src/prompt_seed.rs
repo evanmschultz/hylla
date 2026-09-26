@@ -6,13 +6,19 @@
 //! is never written again, so an edit survives and a deletion stays deleted,
 //! while a key a later release adds still lands.
 //!
+//! A file that predates these records holds none of them, so its first open
+//! seeds every shipped key once: a shipped COMPONENT the user deleted comes
+//! back, with every shipped body under it, not only a deleted body. From then
+//! on a deletion holds.
+//!
 //! The shipped data is the caller's; this module owns only how it lands.
 
-use libsql::Value;
+use libsql::{Transaction, Value};
 
+use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::prompt::checked_body;
 use crate::prompt_profile::components_json;
-use crate::seed::{SeedRow, seed_set};
+use crate::seed::{SeedRow, recorded, seed_rows};
 use crate::{Description, ProfileName, SealDriverError, SettingsDb, SettingsError, util};
 
 /// One shipped body inside a component.
@@ -126,6 +132,11 @@ impl SettingsDb {
         }
         let now = util::now_rfc3339()?;
         let mut report = PromptSeedReport::default();
+        // ONE `IMMEDIATE` transaction for every read and write below: a
+        // component a rival deletes between the presence read and the insert
+        // would otherwise gain a dangling body or profile that is then
+        // recorded and never repaired.
+        let tx = begin_migration_tx(self.conn()).await?;
 
         let group_rows = components
             .iter()
@@ -138,8 +149,8 @@ impl SettingsDb {
                 ],
             })
             .collect();
-        report.components_inserted = seed_set(
-            self.conn(),
+        report.components_inserted = seed_rows(
+            &tx,
             "prompt_groups",
             // Fills ONLY a missing description: a row that predates the
             // record keeps any text a user gave it.
@@ -153,11 +164,11 @@ impl SettingsDb {
 
         let mut body_rows = Vec::new();
         for c in components {
-            let present = self.group_present(&c.name).await?;
+            let present = group_present(&tx, &c.name).await?;
             for body in &c.bodies {
                 let key = body_key(&c.name, body)?;
                 if !present {
-                    if !self.recorded("prompt_templates", &key).await? {
+                    if !recorded(&tx, "prompt_templates", &key).await? {
                         report.bodies_skipped.push(SkippedBody {
                             component: c.name.clone(),
                             node_type: body.node_type.clone(),
@@ -178,8 +189,8 @@ impl SettingsDb {
                 });
             }
         }
-        report.bodies_inserted = seed_set(
-            self.conn(),
+        report.bodies_inserted = seed_rows(
+            &tx,
             "prompt_templates",
             "INSERT INTO prompt_templates (prompt_group, node_type, action, template, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5)
@@ -193,12 +204,12 @@ impl SettingsDb {
         for p in profiles {
             // A recorded profile is the user's to have deleted; its components
             // being gone is no skip to report.
-            if self.recorded("prompt_profiles", p.name.as_str()).await? {
+            if recorded(&tx, "prompt_profiles", p.name.as_str()).await? {
                 continue;
             }
             let mut missing = Vec::new();
             for component in &p.components {
-                if !self.group_present(component).await? {
+                if !group_present(&tx, component).await? {
                     missing.push(component.clone());
                 }
             }
@@ -219,8 +230,8 @@ impl SettingsDb {
                 ],
             });
         }
-        report.profiles_inserted = seed_set(
-            self.conn(),
+        report.profiles_inserted = seed_rows(
+            &tx,
             "prompt_profiles",
             "INSERT INTO prompt_profiles (name, description, components, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?4)
@@ -229,32 +240,21 @@ impl SettingsDb {
             &now,
         )
         .await?;
+        commit_migration_tx(tx).await?;
         Ok(report)
     }
+}
 
-    async fn group_present(&self, name: &ProfileName) -> Result<bool, SettingsError> {
-        let mut rows = self
-            .conn()
-            .query(
-                "SELECT 1 FROM prompt_groups WHERE name = ?1",
-                [Value::Text(name.as_str().to_owned())],
-            )
-            .await
-            .seal()?;
-        Ok(rows.next().await.seal()?.is_some())
-    }
-
-    async fn recorded(&self, set: &str, key: &str) -> Result<bool, SettingsError> {
-        let mut rows = self
-            .conn()
-            .query(
-                "SELECT 1 FROM shipped_seed_rows WHERE seed_set = ?1 AND seed_key = ?2",
-                [Value::Text(set.to_owned()), Value::Text(key.to_owned())],
-            )
-            .await
-            .seal()?;
-        Ok(rows.next().await.seal()?.is_some())
-    }
+async fn group_present(tx: &Transaction, name: &ProfileName) -> Result<bool, SettingsError> {
+    let mut rows = tx
+        .query(
+            "SELECT 1 FROM prompt_groups WHERE name = ?1",
+            [Value::Text(name.as_str().to_owned())],
+        )
+        .await
+        .seal()?;
+    // The cursor drops on return: an open one locks the caller's next write.
+    Ok(rows.next().await.seal()?.is_some())
 }
 
 #[cfg(test)]
@@ -546,6 +546,28 @@ mod tests {
             db.group_get(&name("mine")).await.expect("mine").description,
             Some(describe("user text"))
         );
+    }
+
+    /// A shipped profile with no components is refused, and the ONE seed
+    /// transaction rolls back everything listed ahead of it.
+    #[tokio::test]
+    async fn an_empty_shipped_profile_refuses_the_whole_seed() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_prompt_defaults(
+            &[component("good", vec![body("a", "fine")])],
+            &[profile("empty", &[])],
+        )
+        .await
+        .expect_err("an empty profile must refuse");
+        assert!(db.group_list(None).await.expect("list").items.is_empty());
+        assert!(
+            db.prompt_list(None, None)
+                .await
+                .expect("list")
+                .items
+                .is_empty()
+        );
+        assert!(db.profile_list(None).await.expect("list").items.is_empty());
     }
 
     /// A body the write path refuses stops the seed before ANY row lands,

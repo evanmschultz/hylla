@@ -64,14 +64,21 @@ impl std::fmt::Display for Description {
 }
 
 /// Reads a stored description; the empty string is a row that predates the
-/// column, so it is MISSING rather than corrupt.
-pub(crate) fn stored_description(raw: &str) -> Result<Option<Description>, SettingsError> {
+/// column, so it is MISSING rather than corrupt. `row` names the row in the
+/// refusal, so a hand-edited one can be found and fixed.
+pub(crate) fn stored_description(
+    table: &str,
+    row: &str,
+    raw: &str,
+) -> Result<Option<Description>, SettingsError> {
     if raw.is_empty() {
         return Ok(None);
     }
-    Description::parse(raw)
-        .map(Some)
-        .map_err(|_| SettingsError::CorruptRow("a stored description shows nothing".to_owned()))
+    Description::parse(raw).map(Some).map_err(|_| {
+        SettingsError::CorruptRow(format!(
+            "{table} row {row:?}: stored description {raw:?} shows nothing"
+        ))
+    })
 }
 
 /// One `prompt_profiles` row.
@@ -114,6 +121,12 @@ pub enum PromptProfileError {
         /// Every missing component, in list order.
         missing: Vec<ProfileName>,
     },
+    /// The list is empty, so the profile could serve no kind.
+    #[error("profile {name:?} names no components; add at least one")]
+    NoComponents {
+        /// The profile being written.
+        name: ProfileName,
+    },
     /// The list names one component twice.
     #[error("profile {name:?} names component {component:?} more than once")]
     DuplicateComponent {
@@ -129,12 +142,16 @@ pub enum PromptProfileError {
 
 const PROFILE_COLUMNS: &str = "uuid, name, description, components, created_at, updated_at";
 
-/// Refuses a repeated name, then any name `prompt_groups` does not hold.
+/// Refuses an empty list, a repeated name, then any name `prompt_groups` does
+/// not hold.
 async fn check_components(
     tx: &Transaction,
     name: &ProfileName,
     components: &[ProfileName],
 ) -> Result<(), PromptProfileError> {
+    if components.is_empty() {
+        return Err(PromptProfileError::NoComponents { name: name.clone() });
+    }
     let mut seen = std::collections::BTreeSet::new();
     for component in components {
         if !seen.insert(component) {
@@ -199,7 +216,8 @@ impl SettingsDb {
     /// Stores a new profile.
     ///
     /// # Errors
-    /// [`PromptProfileError::AlreadyExists`], [`PromptProfileError::DuplicateComponent`],
+    /// [`PromptProfileError::AlreadyExists`], [`PromptProfileError::NoComponents`],
+    /// [`PromptProfileError::DuplicateComponent`],
     /// [`PromptProfileError::UnknownComponents`], or storage failures.
     pub async fn profile_create(
         &self,
@@ -276,7 +294,8 @@ impl SettingsDb {
     /// and `created_at`.
     ///
     /// # Errors
-    /// [`PromptProfileError::NotFound`], [`PromptProfileError::DuplicateComponent`],
+    /// [`PromptProfileError::NotFound`], [`PromptProfileError::NoComponents`],
+    /// [`PromptProfileError::DuplicateComponent`],
     /// [`PromptProfileError::UnknownComponents`], or storage failures.
     pub async fn profile_update(
         &self,
@@ -355,9 +374,10 @@ pub(crate) async fn profiles_naming(
 }
 
 fn row_to_profile(row: &Row) -> Result<PromptProfile, SettingsError> {
-    let corrupt = |what: &str| SettingsError::CorruptRow(format!("prompt_profiles row: {what}"));
     let uuid: String = row.get(0).seal()?;
     let name: String = row.get(1).seal()?;
+    let corrupt =
+        |what: &str| SettingsError::CorruptRow(format!("prompt_profiles row {name:?}: {what}"));
     let description: String = row.get(2).seal()?;
     let components: String = row.get(3).seal()?;
     let created_at: String = row.get(4).seal()?;
@@ -492,6 +512,63 @@ mod tests {
 
         let listing = db.profile_list(None).await.expect("list");
         assert_eq!(listing.items, vec![first], "a refusal changed the store");
+    }
+
+    /// A profile with no components serves no kind: refused on create and on
+    /// update, and by the table for a raw insert. The one-component control on
+    /// the same name proves the refusal is the emptiness, not the name.
+    #[tokio::test]
+    async fn a_profile_with_no_components_is_refused() {
+        let db = with_components(&["rust"]).await;
+        match db
+            .profile_create(&name("empty"), &describe("nothing"), &[])
+            .await
+        {
+            Err(PromptProfileError::NoComponents { name: n }) => assert_eq!(n, name("empty")),
+            other => panic!("an empty profile must refuse, got {other:?}"),
+        }
+        assert!(db.profile_list(None).await.expect("list").items.is_empty());
+
+        let kept = db
+            .profile_create(&name("empty"), &describe("one"), &[name("rust")])
+            .await
+            .expect("one component is enough");
+        match db
+            .profile_update(&name("empty"), &describe("emptied"), &[])
+            .await
+        {
+            Err(PromptProfileError::NoComponents { name: n }) => assert_eq!(n, name("empty")),
+            other => panic!("emptying a profile must refuse, got {other:?}"),
+        }
+        assert_eq!(db.profile_get(&name("empty")).await.expect("get"), kept);
+
+        db.conn()
+            .execute(
+                "INSERT INTO prompt_profiles (name, description, components, created_at, updated_at)
+                 VALUES ('raw', 'ok', '[]', 't', 't')",
+                (),
+            )
+            .await
+            .expect_err("the table must refuse an empty component list");
+    }
+
+    /// A hand-edited profile row fails loud NAMING the row.
+    #[tokio::test]
+    async fn a_corrupt_profile_row_is_named() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.conn()
+            .execute(
+                "INSERT INTO prompt_profiles (name, description, components, created_at, updated_at)
+                 VALUES ('hand-edited', 'ok', '[\"   \"]', 't', 't')",
+                (),
+            )
+            .await
+            .expect("raw row");
+        let err = db.profile_list(None).await.expect_err("corrupt row");
+        assert!(
+            matches!(&err, SettingsError::CorruptRow(m) if m.contains("\"hand-edited\"")),
+            "{err:?}"
+        );
     }
 
     /// Descriptions must show something, at the type AND at the table: a raw

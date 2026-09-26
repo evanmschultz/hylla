@@ -8,7 +8,9 @@
 //! surface must tell an UNKNOWN group from a KNOWN EMPTY one before it offers to
 //! write a body, and a blank success collapses the two.
 
-use hylla_settings::{GroupDeleteError, ProfileName, PromptGroupError, ReferencingTemplate};
+use hylla_settings::{
+    Description, GroupDeleteError, ProfileName, PromptGroupError, ReferencingTemplate,
+};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -46,6 +48,9 @@ pub(crate) enum AdminGroupToolError {
     /// The caller's group name is not a usable [`ProfileName`].
     #[error(transparent)]
     InvalidName(#[from] hylla_settings::ProfileNameError),
+    /// A create carried a description that shows nothing.
+    #[error("add a description: say what this component is for")]
+    InvalidDescription(#[from] hylla_settings::DescriptionError),
     /// No `settings.db` is wired, or it refused the operation.
     #[error(transparent)]
     Settings(#[from] crate::tools::settings::SettingsModelToolError),
@@ -125,6 +130,10 @@ impl From<AdminGroupToolError> for rmcp::ErrorData {
                 message,
                 Some(serde_json::json!({ "hylla_error": "invalid-prompt-group" })),
             ),
+            AdminGroupToolError::InvalidDescription(_) => rmcp::ErrorData::invalid_params(
+                message,
+                Some(serde_json::json!({ "hylla_error": "invalid-description" })),
+            ),
             AdminGroupToolError::Settings(inner) => inner.into(),
         }
     }
@@ -136,6 +145,17 @@ impl From<AdminGroupToolError> for rmcp::ErrorData {
 pub struct AdminGroupNameParams {
     /// Group name supplied by the caller.
     pub name: String,
+}
+
+/// Creates one prompt group (component). The description is REQUIRED: a
+/// component nobody can tell apart from another cannot be chosen (DL-378).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdminGroupCreateParams {
+    /// Group name supplied by the caller.
+    pub name: String,
+    /// What the component is for, in one short plain line.
+    pub description: String,
 }
 
 /// Requests a prompt-group listing; omission means fully drained.
@@ -174,10 +194,13 @@ pub struct AdminGroupListOutput {
 impl HyllaServer {
     async fn run_admin_group_create(
         &self,
-        params: AdminGroupNameParams,
+        params: AdminGroupCreateParams,
     ) -> Result<AdminGroupNameOutput, AdminGroupToolError> {
         let name = ProfileName::parse(&params.name)?;
-        self.settings_db()?.group_create(&name).await?;
+        let description = Description::parse(&params.description)?;
+        self.settings_db()?
+            .group_create_described(&name, &description)
+            .await?;
         Ok(AdminGroupNameOutput {
             name: name.as_str().to_string(),
         })
@@ -226,14 +249,14 @@ impl HyllaServer {
 
 #[tool_router(router = admin_groups_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
-    /// Registers a group, refreshing the stamp when it already exists.
+    /// Registers a described group, replacing the description when it exists.
     #[tool(
         name = "hylla_admin_group_create",
-        description = "Orch-only: creates or refreshes one declared prompt group."
+        description = "Orch-only: creates one prompt component with a required description, or replaces an existing one's description."
     )]
     async fn hylla_admin_group_create_tool(
         &self,
-        Parameters(params): Parameters<AdminGroupNameParams>,
+        Parameters(params): Parameters<AdminGroupCreateParams>,
     ) -> Result<Json<AdminGroupNameOutput>, rmcp::ErrorData> {
         self.run_admin_group_create(params)
             .await

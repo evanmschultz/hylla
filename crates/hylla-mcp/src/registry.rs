@@ -339,7 +339,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_group_create",
-        summary: "Orch-only: creates or refreshes one declared prompt group.",
+        summary: "Orch-only: creates one prompt component with a required description, or replaces an existing one's description.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,

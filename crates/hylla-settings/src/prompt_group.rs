@@ -342,15 +342,18 @@ impl SettingsDb {
 /// The stored name is re-parsed rather than wrapped: every write normalizes
 /// through [`ProfileName::parse`], so a value that fails here was inserted
 /// around the repo and is a corrupt row, not a new spelling to accept silently.
+///
+/// A corrupt row fails the whole read, naming the row: a listing that skipped
+/// it would hide a component from the user choosing between them.
 fn row_to_group(row: &Row) -> Result<PromptGroup, SettingsError> {
     let name: String = row.get(0).seal()?;
     let updated_at: String = row.get(1).seal()?;
     let description: String = row.get(2).seal()?;
     Ok(PromptGroup {
         name: ProfileName::parse(&name).map_err(|_| {
-            SettingsError::CorruptRow("prompt_groups row has an unusable name".to_owned())
+            SettingsError::CorruptRow(format!("prompt_groups row {name:?}: unusable name"))
         })?,
-        description: stored_description(&description)?,
+        description: stored_description("prompt_groups", &name, &description)?,
         updated_at: util::parse_rfc3339(&updated_at)?,
     })
 }
@@ -619,6 +622,37 @@ mod tests {
             db.group_get(&absent).await.is_err(),
             "a refused describe must not create the group"
         );
+    }
+
+    /// A hand-edited description that shows nothing fails the listing LOUD,
+    /// and the error names the row so it can be found. Its sibling is valid,
+    /// so a message naming the wrong row fails here too.
+    #[tokio::test]
+    async fn a_hand_edited_blank_description_fails_the_list_naming_the_row() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.group_create_described(
+            &ProfileName::parse("aaa-fine").expect("name"),
+            &describe("ok"),
+        )
+        .await
+        .expect("valid sibling");
+        db.conn()
+            .execute(
+                "INSERT INTO prompt_groups (name, description, updated_at)
+                 VALUES ('hand-edited', ' ', '2020-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("raw row");
+
+        let err = db.group_list(None).await.expect_err("corrupt row");
+        match &err {
+            SettingsError::CorruptRow(message) => {
+                assert!(message.contains("\"hand-edited\""), "{message}");
+                assert!(!message.contains("aaa-fine"), "{message}");
+            }
+            other => panic!("expected a corrupt-row error, got {other:?}"),
+        }
     }
 
     /// A component a saved profile names cannot be deleted, and the refusal

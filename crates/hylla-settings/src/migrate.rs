@@ -49,9 +49,10 @@
 //! the server rather than to a timing bound, v30 `artifact_roots`, the checkout
 //! an artifact was last ingested from — the machine-local anchor a root-relative
 //! path id resolves against, v31 a `uuid` on every row of every table created
-//! before `uuid` was part of each new table's shape, v32 a `description` on
-//! every prompt group (component) and `prompt_profiles`, the named ordered
-//! lists of components). Each
+//! before `uuid` was part of each new table's shape, and the prompt-profiles
+//! step ([`PROMPT_PROFILES_STEP_FROM`]) a `description` on every prompt group
+//! (component) and `prompt_profiles`, the named ordered lists of components).
+//! Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -66,7 +67,11 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 32;
+pub const SCHEMA_VERSION: i64 = PROMPT_PROFILES_STEP_FROM + 1;
+
+/// The pre-step version of the prompt-profiles step: the ONE place its number
+/// lives, so a renumber at landing edits this line alone.
+const PROMPT_PROFILES_STEP_FROM: i64 = 31;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -1079,7 +1084,8 @@ CREATE TRIGGER IF NOT EXISTS {table}_uuid_required BEFORE UPDATE OF uuid ON {tab
     )
 }
 
-/// The first v32 column: `prompt_groups.description`, what a component is for.
+/// The prompt-profiles step's column: `prompt_groups.description`, what a
+/// component is for.
 ///
 /// DEFAULT `''` rather than NULL: a row that predates the column has no
 /// description, and the repo reads the empty string as MISSING and says so
@@ -1088,27 +1094,29 @@ CREATE TRIGGER IF NOT EXISTS {table}_uuid_required BEFORE UPDATE OF uuid ON {tab
 ///
 /// `ALTER ADD COLUMN` is not self-idempotent, so [`apply_step`] guards it with
 /// [`column_exists`]. FROZEN once shipped.
-const DDL_V32_GROUP_DESCRIPTION: &str = r#"
+const DDL_PROMPT_GROUP_DESCRIPTION: &str = r#"
 ALTER TABLE prompt_groups ADD COLUMN description TEXT NOT NULL DEFAULT '';
 "#;
 
-/// The second v32 table: `prompt_profiles`, a named, ordered list of prompt
-/// components (DL-378 item 3).
+/// The prompt-profiles step's table: `prompt_profiles`, a named, ordered list
+/// of prompt components (DL-378 item 3).
 ///
 /// `components` is a JSON array of component names in the user's order: one
 /// row per profile, so a profile carries one uuid and its order is the array's.
 /// Which component supplies a body when two supply the same kind is NOT decided
 /// here — the list is stored as declared.
 ///
-/// A profile with no description is refused by the `CHECK`, so no write path,
-/// raw inserts included, can store one. No `CHECK` enumerating names.
+/// A profile with no description, or with no components — it could serve no
+/// kind — is refused by a `CHECK`, so no write path, raw inserts and seeding
+/// included, can store one. No `CHECK` enumerating names.
 ///
 /// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent. FROZEN once shipped.
-const DDL_V32_PROFILES: &str = r#"
+const DDL_PROMPT_PROFILES: &str = r#"
 CREATE TABLE IF NOT EXISTS prompt_profiles (
     name        TEXT PRIMARY KEY NOT NULL,
     description TEXT NOT NULL CHECK (length(trim(description)) > 0),
-    components  TEXT NOT NULL CHECK (json_valid(components) AND json_type(components) = 'array'),
+    components  TEXT NOT NULL CHECK (json_valid(components) AND json_type(components) = 'array'
+                                     AND json_array_length(components) > 0),
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
     uuid        TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))))
@@ -1809,17 +1817,19 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                 tx.execute_batch(&v31_uuid_ddl(table)).await.seal()?;
             }
         }
-        31 => {
+        PROMPT_PROFILES_STEP_FROM => {
             // TABLE guard as on the `15` arm, then the column probe as on the
             // `4` arm, so a part-applied file re-enters cleanly.
             if table_exists(tx, "prompt_groups").await?
                 && !column_exists(tx, "prompt_groups", "description").await?
             {
-                tx.execute_batch(DDL_V32_GROUP_DESCRIPTION).await.seal()?;
+                tx.execute_batch(DDL_PROMPT_GROUP_DESCRIPTION)
+                    .await
+                    .seal()?;
             }
-            tx.execute_batch(DDL_V32_PROFILES).await.seal()?;
+            tx.execute_batch(DDL_PROMPT_PROFILES).await.seal()?;
         }
-        // Unreachable while SCHEMA_VERSION == 32: every gap has a step above.
+        // Unreachable: every gap below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
@@ -5044,12 +5054,13 @@ mod tests {
         }
     }
 
-    /// THE ORACLE for v32 on an OLD file: a real v31 file — every shipped step
-    /// applied, nothing newer — holding groups and their templates migrates to
-    /// groups with a MISSING description, templates byte-identical, and a
-    /// working profile table whose rows carry uuids. A replayed step is a no-op.
+    /// THE ORACLE for the prompt-profiles step on an OLD file: a real file at
+    /// the step's pre-version — every earlier step applied, nothing newer —
+    /// holding groups and their templates migrates to groups with a MISSING
+    /// description, templates byte-identical, and a working profile table whose
+    /// rows carry uuids. A replayed step is a no-op.
     #[tokio::test]
-    async fn v32_describes_nothing_it_was_not_told_and_keeps_every_template() {
+    async fn prompt_profiles_step_describes_nothing_it_was_not_told_and_keeps_every_template() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
@@ -5059,13 +5070,16 @@ mod tests {
                 .await
                 .expect("build");
             let conn = raw.connect().expect("connect");
-            for from in 0..31 {
+            for from in 0..PROMPT_PROFILES_STEP_FROM {
                 let tx = begin_migration_tx(&conn).await.expect("tx");
                 apply_step(&tx, from).await.expect("shipped step");
                 tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
                 commit_migration_tx(tx).await.expect("commit");
             }
-            assert_eq!(user_version(&conn).await.expect("uv"), 31);
+            assert_eq!(
+                user_version(&conn).await.expect("uv"),
+                PROMPT_PROFILES_STEP_FROM
+            );
             assert!(
                 !column_exists(&conn, "prompt_groups", "description")
                     .await
@@ -5080,14 +5094,14 @@ mod tests {
                      VALUES ('math-books', 'book.chapter', 'summarize', 'math body', '2020-01-02T00:00:00Z');",
             )
             .await
-            .expect("v31 rows");
+            .expect("pre-step rows");
         }
         let before = template_rows(&path).await;
         assert_eq!(before.len(), 2);
 
         let db = crate::SettingsDb::open(&path)
             .await
-            .expect("migrate 31 -> 32");
+            .expect("migrate across the prompt-profiles step");
         assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
         let groups = db.group_list(None).await.expect("groups").items;
         assert_eq!(
@@ -5113,7 +5127,9 @@ mod tests {
         assert!(assert_every_row_has_a_unique_uuid(db.conn()).await >= 5);
 
         let tx = begin_migration_tx(db.conn()).await.expect("tx");
-        apply_step(&tx, 31).await.expect("replayed v32 step");
+        apply_step(&tx, PROMPT_PROFILES_STEP_FROM)
+            .await
+            .expect("replayed prompt-profiles step");
         tx.commit().await.expect("commit");
         assert_eq!(template_rows(&path).await, before);
         assert_eq!(db.profile_list(None).await.expect("list").items.len(), 1);
