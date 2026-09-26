@@ -14812,3 +14812,27 @@ and whether yarn.lock, go.sum and poetry.lock get lockfile routes now.
 Broken if: a plain-text split with no flag declared; a `plain-text` node without its label; stored
 overlap between nodes; a model choosing a file's route; an ingested `.env`; an owned-package fix
 released upstream while Hylla main still pins the old tag.
+
+## DL-387 · A SUMMARY AGENT SEES ONLY ITS PROMPT AND WRITES ONLY ITS NODE; SAVED OPT-IN; LOCKFILES; ENV SWITCHES (dev-ruled 2026-09-26)
+
+1. **A summary agent does ONE thing: summarise ONE node.**
+   - Everything it needs is IN ITS PROMPT: the node's own content, plus the summaries of its
+     immediate children and dependencies (DL-348 item 2). Nothing else.
+   - It can read nothing else: no search, no node reads, no ready feed, no other context tool.
+   - It can write to exactly ONE node, its own. A write to any other node is refused.
+   - This holds the same on BOTH routes: a Claude Code harness agent and a raw openai-compat model,
+     which by nature can only return its summary. Both must work.
+   - Lagom exists to enforce this. If an agent can do more, first check how Hylla USES lagom; if
+     lagom itself cannot express the limit, fix lagom (DL-307).
+2. **The plain-text opt-in (DL-386) can also be SAVED** per project and file pattern in settings. It
+   is still the user's declaration, and the loud warning still shows on every ingest.
+3. **yarn.lock, go.sum and poetry.lock get lockfile routes now**, as dependency data like
+   Cargo.lock. The compiled skip list that held them goes; whatever is still skipped is a declared,
+   reported list.
+4. **Known non-secret env switches may carry values, from a fixed allow-list, in role default
+   files only** (amends DL-164 for these names only). Example: `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+   Every other declared env value is still refused.
+
+Broken if: a summary agent that can read beyond its prompt or write beyond its node, on either
+route; a saved opt-in applied with no warning; a lockfile of those three formats skipped silently;
+an env value stored for a name off the allow-list.
