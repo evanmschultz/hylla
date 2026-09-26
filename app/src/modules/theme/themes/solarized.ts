@@ -23,6 +23,8 @@ export const solarized: Theme = {
         accent: "#0a4754",
         accentForeground: "#93a1a1",
         destructive: "#dc322f",
+        // Neither base03 nor base3 clears AA on red; plain white does.
+        destructiveForeground: "#ffffff",
         border: "rgba(131,148,150,0.12)",
         input: "rgba(131,148,150,0.16)",
         ring: "#268bd2",
@@ -76,6 +78,8 @@ export const solarized: Theme = {
         accent: "#e3ddca",
         accentForeground: "#586e75",
         destructive: "#dc322f",
+        // Neither base03 nor base3 clears AA on red; plain white does.
+        destructiveForeground: "#ffffff",
         border: "rgba(101,123,131,0.14)",
         input: "rgba(101,123,131,0.2)",
         ring: "#268bd2",

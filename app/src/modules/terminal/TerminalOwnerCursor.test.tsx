@@ -244,3 +244,105 @@ describe("the terminal ownership cursor", () => {
     ]).toEqual([null, []]);
   });
 });
+
+/**
+ * The blur is read by a screen reader and by a dyslexic reader, and it must
+ * never take focus: on iOS a focus made during the tap raises the keyboard,
+ * and the keyboard belongs to the terminal beneath.
+ */
+describe("the ownership blur, for assistive tech", () => {
+  // jsdom computes no layout or colour, so these cannot be judged here: the
+  // e2e axe run in a real browser owns them.
+  const NEEDS_A_BROWSER = ["color-contrast", "link-in-text-block"];
+
+  async function blurShown(onTap?: () => void): Promise<HTMLElement> {
+    await shown(onTap);
+    emit({ payload: word(3) });
+    return screen.findByTestId("terminal-owner-blur");
+  }
+
+  it("is announced politely, saying who has it and how to take it", async () => {
+    const blur = await blurShown();
+    const lines = Array.from(blur.children, (c) => c.textContent ?? "");
+
+    expect([
+      blur.getAttribute("role"),
+      blur.getAttribute("aria-live"),
+      lines,
+      lines.every((l) => l.split(" ").length <= 6),
+    ]).toEqual([
+      "status",
+      "polite",
+      ["iPhone has control.", "Click or type to take control."],
+      true,
+    ]);
+  });
+
+  it("tells a phone reader to tap, not to click", async () => {
+    vi.stubEnv("MODE", "mobile");
+    try {
+      const blur = await blurShown();
+      expect(blur.textContent).toBe("iPhone has control.Tap to take control.");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("cannot take focus, by keyboard, by script, or by a press", async () => {
+    const blur = await blurShown();
+    const input = screen.getByTestId("terminal-input");
+    input.focus();
+
+    blur.focus();
+    const afterScript = document.activeElement === input;
+    const pointer = fireEvent.pointerDown(blur);
+    const mouse = fireEvent.mouseDown(blur);
+
+    expect([
+      afterScript,
+      blur.hasAttribute("tabindex"),
+      blur.querySelector("button, a[href], input, [tabindex]"),
+      pointer,
+      mouse,
+      document.activeElement === input,
+    ]).toEqual([true, false, null, false, false, true]);
+  });
+
+  it("leaves the terminal beneath reachable, and a tap hands it focus", async () => {
+    const blur = await blurShown(() =>
+      screen.getByTestId("terminal-input").focus(),
+    );
+    const terminal = screen.getByTestId("terminal-input");
+
+    fireEvent.pointerDown(blur);
+
+    expect([
+      terminal.closest("[aria-hidden='true'], [inert]"),
+      document.querySelector("[aria-modal='true']"),
+      document.activeElement === terminal,
+    ]).toEqual([null, null, true]);
+  });
+
+  it("passes every axe rule jsdom can judge, including a refusal", async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "terminal_take") throw "terminal_take: not attached";
+      return null;
+    });
+    const blur = await blurShown();
+    fireEvent.pointerDown(blur);
+    await screen.findByTestId("terminal-owner-refused");
+    const axe = (await import("axe-core")).default;
+
+    const result = await axe.run(blur, {
+      rules: Object.fromEntries(
+        NEEDS_A_BROWSER.map((id) => [id, { enabled: false }]),
+      ),
+    });
+
+    expect({
+      violations: result.violations.map((v) => `${v.id}: ${v.help}`),
+      incomplete: result.incomplete.map((v) => v.id),
+      judged: result.passes.map((p) => p.id).includes("aria-allowed-role"),
+    }).toEqual({ violations: [], incomplete: [], judged: true });
+  });
+});

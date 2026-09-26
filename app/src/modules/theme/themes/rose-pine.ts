@@ -23,6 +23,7 @@ export const rosePine: Theme = {
         accent: "#26233a",
         accentForeground: "#e0def4",
         destructive: "#eb6f92",
+        destructiveForeground: "#191724",
         border: "rgba(224,222,244,0.10)",
         input: "rgba(224,222,244,0.14)",
         ring: "#c4a7e7",
@@ -76,6 +77,8 @@ export const rosePine: Theme = {
         accent: "#f2e9e1",
         accentForeground: "#575279",
         destructive: "#b4637a",
+        // No Dawn swatch clears AA on love; a near-black in base's hue does.
+        destructiveForeground: "#0b0a10",
         border: "rgba(87,82,121,0.12)",
         input: "rgba(87,82,121,0.16)",
         ring: "#907aa9",
