@@ -1212,26 +1212,8 @@ impl EmbeddingUnits {
     /// whose units live inside the file declare it a `container` — never a
     /// class compiled here.
     fn class_of(&self, node: &NodeCore) -> Result<Option<UnitClass>, EmbeddingPlanError> {
-        let kind = node.kind.as_str();
-        let (spelling, language) = if kind == SOURCE_FILE_KIND {
-            let language = file_holder_language(node).ok_or_else(|| {
-                EmbeddingPlanError::UnroutableUnitKind {
-                    node_id: node.id.clone(),
-                    kind: node.kind.clone(),
-                }
-            })?;
-            (SOURCE_FILE_KIND.to_string(), language)
-        } else {
-            let Some(parser_kind) = kind.strip_prefix("code.") else {
-                return Ok(None);
-            };
-            let language = crate::router::node_language(node).ok_or_else(|| {
-                EmbeddingPlanError::UnroutableUnitKind {
-                    node_id: node.id.clone(),
-                    kind: node.kind.clone(),
-                }
-            })?;
-            (declared_spelling(parser_kind), language)
+        let Some((spelling, language)) = declared_name(node)? else {
+            return Ok(None);
         };
         let found = match self.rules.get(language) {
             Some(rules) => rules.classify(&spelling),
@@ -1248,6 +1230,48 @@ impl EmbeddingUnits {
                 source,
             })
     }
+
+    /// Whether `node` is a `unit` of a kind its language declares a language
+    /// server's call hierarchy is asked about.
+    ///
+    /// # Errors
+    /// The refusals of [`Self::class_of`].
+    pub(crate) fn asks_call_hierarchy(&self, node: &NodeCore) -> Result<bool, EmbeddingPlanError> {
+        if !self.is_unit(node)? {
+            return Ok(false);
+        }
+        Ok(declared_name(node)?.is_some_and(|(spelling, language)| {
+            self.rules
+                .get(language)
+                .is_some_and(|rules| rules.asks_call_hierarchy(&spelling))
+        }))
+    }
+
+    /// Whether `language` declares any kind its call hierarchy is asked about.
+    pub(crate) fn declares_call_hierarchy(&self, language: &str) -> bool {
+        self.rules
+            .get(language)
+            .is_some_and(|rules| rules.call_hierarchy_kinds().next().is_some())
+    }
+}
+
+/// The spelling a declaration names `node`'s kind by, and the language whose
+/// declaration speaks for it; `None` for a kind no language declares.
+fn declared_name(node: &NodeCore) -> Result<Option<(String, &'static str)>, EmbeddingPlanError> {
+    let kind = node.kind.as_str();
+    let unroutable = || EmbeddingPlanError::UnroutableUnitKind {
+        node_id: node.id.clone(),
+        kind: node.kind.clone(),
+    };
+    if kind == SOURCE_FILE_KIND {
+        let language = file_holder_language(node).ok_or_else(unroutable)?;
+        return Ok(Some((SOURCE_FILE_KIND.to_string(), language)));
+    }
+    let Some(parser_kind) = kind.strip_prefix("code.") else {
+        return Ok(None);
+    };
+    let language = crate::router::node_language(node).ok_or_else(unroutable)?;
+    Ok(Some((declared_spelling(parser_kind), language)))
 }
 
 /// The parser language a file holder was ingested as. The holder carries no
