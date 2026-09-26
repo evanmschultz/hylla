@@ -33,6 +33,7 @@ import {
 import type {
   AlgoModelSetting,
   ModelSettingWire,
+  ProviderSetting,
   ProviderSettingWire,
 } from "@/lib/hylla";
 import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
@@ -44,6 +45,17 @@ const ALGO_ID = "embed_content";
 /** Draft fields are raw strings so an entry survives to the backend verbatim. */
 interface Draft {
   model: string;
+  /**
+   * The DECLARED provider whose stored row the connection fields below were
+   * loaded from — `""` when they describe no stored row.
+   *
+   * The model names the row a save WRITES, and it is editable, so without this
+   * the five connection fields go on describing whichever provider was paired
+   * when the form opened while the write lands on another one. That is not a
+   * stale display: it REPLACES a second provider's endpoint, key name and
+   * timeouts with a first provider's, and nothing on screen said so.
+   */
+  provider_id: string;
   base_url: string;
   auth_mode: string;
   key_env_var: string;
@@ -53,20 +65,110 @@ interface Draft {
   fallback_policy: string;
   timeout_ms: string;
   connect_timeout_ms: string;
+  /**
+   * What the spoken note says, WRITTEN WHEN THE LOAD HAPPENED.
+   *
+   * A load is an EVENT, and a sentence derived from state cannot report one: a
+   * person who repoints away from the declared provider and back lands on a
+   * draft that matches the declaration again, so a derived note goes silent
+   * exactly when five fields have just moved for the second time. Recording the
+   * words at the load also freezes what they NAME — a row with no key loads no
+   * key field, and a later keystroke cannot turn that sentence false.
+   *
+   * Lives with the draft because the announcement is about THIS editing
+   * session: cancelling or saving clears both together.
+   */
+  switch_note: string;
 }
 
-const BLANK: Draft = {
-  model: "",
-  base_url: "",
-  auth_mode: "api_key",
-  key_env_var: "",
-  embedding_dim: "",
-  max_input_tokens: "",
-  tokenizer: "",
-  fallback_policy: "",
-  timeout_ms: "",
-  connect_timeout_ms: "",
+/**
+ * The five connection fields as a STORED provider row spells them.
+ *
+ * Shared by the two places a row reaches the form — retyping the model at a
+ * declared provider, and a row that arrived since the form opened — so the two
+ * cannot drift into showing different subsets of the same row.
+ */
+function connectionOf(
+  providerId: string,
+  row: ProviderSetting,
+): Pick<
+  Draft,
+  | "provider_id"
+  | "base_url"
+  | "auth_mode"
+  | "key_env_var"
+  | "timeout_ms"
+  | "connect_timeout_ms"
+> {
+  return {
+    provider_id: providerId,
+    base_url: row.base_url,
+    auth_mode: row.auth_mode,
+    key_env_var: row.key_env_var ?? "",
+    timeout_ms: row.timeout_ms.toString(),
+    connect_timeout_ms: row.connect_timeout_ms.toString(),
+  };
+}
+
+/**
+ * The connection fields a row actually PUTS ON SCREEN.
+ *
+ * The key field exists only in `api_key` mode, so a sentence naming a key at an
+ * open endpoint points at a control that is not there — and the note is the one
+ * thing a screen-reader user hears about the switch.
+ */
+function loadedFields(row: ProviderSetting): string {
+  return row.auth_mode === "api_key"
+    ? "endpoint, key and timeouts"
+    : "endpoint and timeouts";
+}
+
+/** The label each connection field is known by on screen. */
+type ConnectionField = Exclude<
+  keyof ReturnType<typeof connectionOf>,
+  "provider_id"
+>;
+
+/**
+ * A `Record` rather than a list, so a field added to [`connectionOf`] is a
+ * missing key `tsc` refuses — a message naming four of five replaced fields is
+ * a quieter lie than no message at all.
+ */
+const CONNECTION_LABELS: Readonly<Record<ConnectionField, string>> = {
+  base_url: "Endpoint",
+  auth_mode: "Sign in with",
+  key_env_var: "Key variable name",
+  timeout_ms: "Request timeout",
+  connect_timeout_ms: "Connect timeout",
 };
+
+/** `a`, `a and b`, `a, b and c` — the labels read aloud as a sentence. */
+function andList(items: readonly string[]): string {
+  if (items.length < 2) return items.join("");
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/**
+ * Has the stored row moved away from the one this form was opened over?
+ *
+ * Compared against the OPEN SNAPSHOT, never the draft: the person's own typing
+ * must reach the row, so only a change nobody here saw may refuse a save. A row
+ * ABSENT at open counts as moved — the fields on screen describe some other
+ * provider entirely. Only the fields this form WRITES are compared, because a
+ * leaf it carries through untouched is not a leaf it can revert.
+ */
+function connectionMoved(
+  providerId: string,
+  opened: ProviderSetting | undefined,
+  arrived: ProviderSetting,
+): boolean {
+  if (!opened) return true;
+  const was = connectionOf(providerId, opened);
+  const now = connectionOf(providerId, arrived);
+  return (Object.keys(was) as (keyof typeof was)[]).some(
+    (field) => was[field] !== now[field],
+  );
+}
 
 /** The part of `<provider>/<rest>` before the first slash; `""` when absent. */
 function providerIdOf(model: string): string {
@@ -99,6 +201,13 @@ const REQUIRED: readonly (readonly [keyof Draft, string])[] = [
 interface Declared {
   model: ModelSettingWire | null;
   provider: ProviderSettingWire | null;
+  /**
+   * EVERY declared provider row, not just the paired one. A save may repoint
+   * the route at a provider that is already declared, and that row's leaves are
+   * as loseable as the paired row's — keeping only the pair is what made them
+   * loseable.
+   */
+  providers: ProviderSettingWire[];
 }
 
 function toDraft(d: Declared): Draft {
@@ -106,6 +215,7 @@ function toDraft(d: Declared): Draft {
   const p = d.provider?.setting;
   return {
     model: m?.model ?? "",
+    provider_id: d.provider?.provider_id ?? "",
     base_url: p?.base_url ?? "",
     auth_mode: p?.auth_mode ?? "api_key",
     key_env_var: p?.key_env_var ?? "",
@@ -115,6 +225,7 @@ function toDraft(d: Declared): Draft {
     fallback_policy: m?.fallback_policy ?? "",
     timeout_ms: p?.timeout_ms?.toString() ?? "",
     connect_timeout_ms: p?.connect_timeout_ms?.toString() ?? "",
+    switch_note: "",
   };
 }
 
@@ -136,6 +247,7 @@ async function readDeclaration(
   return {
     model,
     provider: providers.find((p) => p.provider_id === wanted) ?? null,
+    providers,
   };
 }
 
@@ -181,7 +293,76 @@ export function EmbeddingRoutePanel() {
     setDraft((d) => (d ? { ...d, [key]: value } : d));
   }
 
-  async function save(): Promise<void> {
+  /**
+   * Editing the model REPOINTS the write, so the connection fields follow it.
+   *
+   * When the typed prefix names a provider that is ALREADY DECLARED, this loads
+   * that provider's own stored row into the five fields. Otherwise the write
+   * would carry the previously-paired provider's endpoint and key name onto it
+   * — a silent overwrite of a row the person never opened, and one this form
+   * cannot show them.
+   *
+   * This reads the snapshot the form opened over, which a concurrent declaring
+   * writer can outrun; `save` re-reads and refuses on exactly that gap, so the
+   * two together are what make everything a save writes on screen first.
+   *
+   * A prefix NO row declares leaves the fields alone: there is nothing to load,
+   * and what is on screen becomes the new row, visible and editable. And
+   * reloading only on a CHANGE of declared id is what keeps retyping the model
+   * over the same provider from reverting the person's own edits.
+   *
+   * The note is written HERE, on the same branch that moves the fields, so the
+   * two cannot disagree about whether a load happened.
+   */
+  function setModel(value: string): void {
+    const rows = declared?.providers ?? [];
+    setDraft((d) => {
+      if (!d) return d;
+      const next = providerIdOf(value);
+      const row = rows.find((p) => p.provider_id === next)?.setting;
+      if (!row || next === d.provider_id) return { ...d, model: value };
+      return {
+        ...d,
+        model: value,
+        ...connectionOf(next, row),
+        switch_note: `Loaded the ${loadedFields(row)} saved for ${next}.`,
+      };
+    });
+  }
+
+  /**
+   * Choosing an open endpoint CLEARS the key name with it.
+   *
+   * The key field is hidden in that mode, so a name carried over from `api_key`
+   * is one nobody can see or delete — and the save guard refuses on it, naming a
+   * field that is not on the screen. That is a dead end, not a correction.
+   */
+  function setAuthMode(mode: string): void {
+    setDraft((d) =>
+      d
+        ? {
+            ...d,
+            auth_mode: mode,
+            key_env_var: mode === "none" ? "" : d.key_env_var,
+          }
+        : d,
+    );
+  }
+
+  /**
+   * `from` is the SUCCESSFUL read this form was OPENED over — what the person
+   * has actually seen — and it is a PARAMETER because that is what makes a save
+   * without one unrepresentable. A write REPLACES two rows whole while this
+   * form edits a slice of each, so with no snapshot the remaining leaves are
+   * erased by a form that never showed them, and a component-state read could
+   * be `null` exactly when the read failed.
+   *
+   * The unshown leaves are carried out of a FRESH read taken at the write, not
+   * out of `from`: `from` answers "was this on screen", the fresh read answers
+   * "what is in the row", and conflating them is how a row declared while this
+   * form sat open gets rebuilt from fields describing a different provider.
+   */
+  async function save(from: Declared): Promise<void> {
     if (!draft) return;
     for (const [key, label] of REQUIRED) {
       if (!draft[key].trim()) return setFormError(`${label} is required.`);
@@ -226,11 +407,80 @@ export function EmbeddingRoutePanel() {
 
     setBusy(true);
     try {
+      // The row this save writes is re-read HERE, at the irreversible step. The
+      // same settings db is written by another window, the Tauri command and
+      // the operator MCP tool, and the five fields were loaded from a list read
+      // when this form opened. So a destination can have moved underneath them
+      // two ways: DECLARED since — `setModel` never loaded it and the fields
+      // still describe whichever provider was paired at open — or CHANGED since
+      // — loaded, then rewritten elsewhere, so a save would put the aged values
+      // back. Both replace a real endpoint, key name and timeouts nobody here
+      // ever saw, and neither is visible to a form-open list, which is a
+      // preflight and can never authorize an overwrite (HYLLA.md §9). A FAILED
+      // read lands in the catch below, so a save over an unreadable route
+      // writes nothing rather than guessing.
+      const fresh = await readDeclaration(client);
+      const arrived = fresh.providers.find((p) => p.provider_id === providerId);
+      const opened = from.providers.find((p) => p.provider_id === providerId);
+      if (
+        arrived &&
+        connectionMoved(providerId, opened?.setting, arrived.setting)
+      ) {
+        // Refuse ONCE and show what arrived, rather than merging silently: the
+        // person asked to write a row that turned out to hold something else,
+        // and the only honest next screen is that row's own values under their
+        // eyes.
+        //
+        // Putting them there OVERWRITES whatever the person had typed into the
+        // same five fields — the same last-read-wins loss this guard exists to
+        // prevent, pointed the other way. It is still the right screen: a form
+        // cannot show two values in one box. So the fields that MOVED are named
+        // rather than left for someone to spot, and "save again" no longer
+        // reads as an instruction to commit values nobody has looked at.
+        //
+        // Which of them the person TYPED is not asked, because the form keeps
+        // no record of what it last put on screen and a guess either way would
+        // be a claim about their work. What changed is observable; who authored
+        // it is not.
+        const now = connectionOf(providerId, arrived.setting);
+        const replaced = (Object.keys(CONNECTION_LABELS) as ConnectionField[])
+          .filter((field) => draft[field] !== now[field])
+          .map((field) => CONNECTION_LABELS[field]);
+        setDeclared(fresh);
+        setDraft((d) => (d ? { ...d, ...now } : d));
+        return setFormError(
+          replaced.length
+            ? `${providerId} was saved somewhere else while this was open. Replaced on screen with its saved values: ${andList(replaced)}. Check them, then save again.`
+            : `${providerId} was saved somewhere else while this was open. Nothing on screen changed. Save again.`,
+        );
+      }
+
+      // A settings write REPLACES the whole row, and this form edits a SLICE of
+      // both rows. The provider's `response_format` is declarable in TOML alone;
+      // the model's `reasoning_effort` and batch leaves are declarable in TOML,
+      // through `hylla_settings_model_set`, and in the algo-models panel. None
+      // has a field here, so rebuilding from the draft erases them silently when
+      // someone opens this form to change a timeout. Carry the stored row and
+      // overwrite only what was edited.
+      //
+      // Carried from the row THIS SAVE WRITES, found by the id being written —
+      // never from the pair that was loaded. Retyping the model at an
+      // ALREADY-DECLARED provider writes that row, so reading the loaded pair
+      // would carry nothing and rebuild it from this form's fields alone. A
+      // provider id no row declares genuinely has no leaves to keep. The leaves
+      // this form DOES show are kept in step by `setModel`, which loads that
+      // row the moment the model repoints at it.
+      const priorProvider: Partial<ProviderSetting> = arrived?.setting ?? {};
+      // The key NAME is the one exception — CLEARING it must reach the row, and
+      // a carried value would outlive the switch to `auth_mode: "none"`.
+      const { key_env_var: _cleared, ...carriedProvider } = priorProvider;
+
       // The provider FIRST: a model row naming a provider table that does not
       // exist is the state this panel exists to prevent.
       const provider: ProviderSettingWire = {
         provider_id: providerId,
         setting: {
+          ...carriedProvider,
           base_url: draft.base_url.trim(),
           auth_mode: draft.auth_mode,
           ...(keyName ? { key_env_var: keyName } : {}),
@@ -242,6 +492,7 @@ export function EmbeddingRoutePanel() {
       await client.providerSettingsUpsert(provider);
 
       const setting: AlgoModelSetting = {
+        ...(fresh.model?.setting ?? {}),
         model: draft.model.trim(),
         embedding_dim: Number(draft.embedding_dim),
         max_input_tokens: Number(draft.max_input_tokens),
@@ -281,8 +532,14 @@ export function EmbeddingRoutePanel() {
           variant="outline"
           size="sm"
           data-testid="embed-route-edit"
+          // A form can only be opened over a snapshot `save` can carry from, so
+          // the destructive write is unreachable rather than refused. A fresh
+          // install still reaches it: nothing declared reads back as an EMPTY
+          // `Declared`, which `toDraft` renders as the blank form.
+          disabled={declared === null}
           onClick={() => {
-            setDraft(declared ? toDraft(declared) : { ...BLANK });
+            if (!declared) return;
+            setDraft(toDraft(declared));
             setFormError(null);
           }}
         >
@@ -297,7 +554,24 @@ export function EmbeddingRoutePanel() {
           data-testid="embed-route-load-error"
         >
           <AlertTitle>Could not read the embedding route</AlertTitle>
-          <AlertDescription>{loadError}</AlertDescription>
+          <AlertDescription className="flex flex-col items-start gap-2">
+            {/* Only said where it is TRUE: a later reload can fail over a
+                snapshot already in hand, and editing stays open there. */}
+            {declared === null ? (
+              <span>Editing is off until this loads.</span>
+            ) : (
+              <span>Showing the last route that loaded.</span>
+            )}
+            <span className="text-xs opacity-90">{loadError}</span>
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="embed-route-retry"
+              onClick={() => void reload()}
+            >
+              Try again
+            </Button>
+          </AlertDescription>
         </Alert>
       ) : null}
 
@@ -337,13 +611,17 @@ export function EmbeddingRoutePanel() {
         </dl>
       ) : null}
 
-      {draft ? (
+      {/* BOTH, and `declared` is the load-bearing half: it is the snapshot
+          `save` carries the unshown leaves out of, and passing it in from here
+          is what makes a save without one unrepresentable rather than
+          refused. */}
+      {draft && declared ? (
         <form
           data-testid="embed-route-form"
           className="flex flex-col gap-4 rounded-2xl border border-border/60 bg-card/40 p-4"
           onSubmit={(e) => {
             e.preventDefault();
-            void save();
+            void save(declared);
           }}
         >
           {formError ? (
@@ -361,13 +639,24 @@ export function EmbeddingRoutePanel() {
               label="Model"
               id="embed-field-model"
               hint="Provider, then the model. Example: openrouter/openai/text-embedding-3-small"
+              // Five fields changing under someone who typed in a sixth is a
+              // surprise unless it is said — and said where a screen reader
+              // hears it, since the person doing the typing may never see the
+              // line. PAST tense, and recorded at the load rather than derived
+              // from the draft: a present-tense claim about what the fields
+              // hold goes false on the next keystroke, and a derived one goes
+              // SILENT on a load that lands back where it started.
+              note={{
+                testId: "embed-route-provider-switched",
+                text: draft.switch_note,
+              }}
             >
               <Input
                 id="embed-field-model"
                 aria-describedby="embed-field-model-hint"
                 value={draft.model}
                 placeholder="openrouter/openai/text-embedding-3-small"
-                onChange={(e) => set("model", e.target.value)}
+                onChange={(e) => setModel(e.target.value)}
               />
             </Field>
             <Field
@@ -384,10 +673,7 @@ export function EmbeddingRoutePanel() {
               />
             </Field>
             <Field label="Sign in with" id="embed-field-auth_mode">
-              <Select
-                value={draft.auth_mode}
-                onValueChange={(v) => set("auth_mode", v)}
-              >
+              <Select value={draft.auth_mode} onValueChange={setAuthMode}>
                 <SelectTrigger id="embed-field-auth_mode">
                   <SelectValue />
                 </SelectTrigger>
@@ -558,11 +844,26 @@ function Field({
   label,
   id,
   hint,
+  note,
   children,
 }: {
   label: string;
   id: string;
   hint?: string;
+  /**
+   * A spoken slot for something that HAPPENED to this field, mounted for as
+   * long as the field is — empty text included.
+   *
+   * `role="status"` carries an implicit `aria-live="polite"`, so the words are
+   * announced at the next quiet moment rather than cutting across the typing
+   * that caused them. The region is kept MOUNTED and only its contents change,
+   * because one that arrives together with its words is announced unevenly
+   * across screen readers (ARIA APG, live-region practice: the region is the
+   * container, the change is its content). `aria-describedby` is the wrong
+   * instrument here — a description is spoken when the control takes focus,
+   * and focus is already in the field that triggered this.
+   */
+  note?: { testId: string; text: string };
   children: React.ReactNode;
 }) {
   return (
@@ -574,6 +875,19 @@ function Field({
       {hint ? (
         <p id={`${id}-hint`} className="text-[11px] text-muted-foreground">
           {hint}
+        </p>
+      ) : null}
+      {/* UNDER the hint: how to fill the field is what a first read needs, and
+          an event that has not happened yet must not come first. `empty:` keeps
+          the silent region out of the layout without taking it out of the
+          accessibility tree, which `hidden` would. */}
+      {note ? (
+        <p
+          role="status"
+          data-testid={note.testId}
+          className="text-[11px] text-foreground empty:sr-only"
+        >
+          {note.text}
         </p>
       ) : null}
     </div>

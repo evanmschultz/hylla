@@ -1,18 +1,64 @@
 import { Button } from "@/components/ui/button";
 import { LinkDot } from "@/lib/remote/LinkDot";
 import { PhoneLinkDot } from "@/lib/remote/PhoneLinkDot";
+import { REMOTE_FAULT_EVENT } from "@/lib/remote/PhoneLinkFault";
 import {
+  type PairingStatus,
   type PhoneLinkClient,
   tauriPhoneLinkClient,
   usePhoneLink,
 } from "@/lib/remote/phoneLink";
 import { SectionHeader } from "@/settings/components/SectionHeader";
+import {
+  type PhoneLinkSettingsClient,
+  PhoneLinkSettingsForm,
+  ProblemDetails,
+  problemHeadline,
+  tauriPhoneLinkSettingsClient,
+} from "./PhoneLinkSettings";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { type JSX, useEffect, useState } from "react";
 
-/** `REMOTE_FAULT_EVENT` in `src-tauri/src/lib.rs`. */
-const REMOTE_FAULT_EVENT = "hylla:remote-terminal-fault";
+/** `FaultKind::name` in `src-tauri/src/modules/remote/pairing.rs`. */
+export type FaultKind = "wrongKey" | "desktopPaused";
+
+/** `FaultView` in `src-tauri/src/lib.rs`; `atUnix` is unix seconds. */
+export interface LastFault {
+  kind: FaultKind;
+  atUnix: number;
+}
+
+/** What is still true, then the one act that clears it. */
+interface Reason {
+  what: string;
+  fix: string;
+}
+
+/**
+ * Two short lines per reason. The backend sends a kind and never prose, so the
+ * wording lives here, next to the screen it is read on.
+ */
+const FAULT: Record<FaultKind, Reason> = {
+  wrongKey: {
+    what: "Couldn't prove it was this phone.",
+    fix: "Pair it again with the pairing link.",
+  },
+  desktopPaused: {
+    what: "You had phones held off.",
+    fix: "Open Hylla on the phone to reconnect.",
+  },
+};
+
+/**
+ * A hold still ON makes `desktopPaused`'s past tense false and its advice
+ * useless: the desktop goes on refusing whatever the phone does. That is the
+ * state this row is read in most often, so it gets its own wording.
+ */
+const HELD_OFF_NOW: Reason = {
+  what: "Phones are held off right now.",
+  fix: "Choose Resume to let this phone back on.",
+};
 
 /** `DeviceView` in `src-tauri/src/lib.rs`; both instants are unix seconds. */
 export interface PairedDevice {
@@ -22,6 +68,8 @@ export interface PairedDevice {
   expiresAt: number;
   /** The fingerprint the phone shows for its own key. */
   fingerprint: string;
+  /** Why its last attempt did not land; absent once it connects. */
+  lastFault?: LastFault | null;
 }
 
 /** `AutoRevokedView` in `src-tauri/src/lib.rs`. */
@@ -48,11 +96,8 @@ export type PairingView =
       autoRevoked: AutoRevoked[];
     }
   | {
-      /** Nothing declares a bind: a state to explain, not a fault. */
+      /** The link is off in settings: a state, not a fault. */
       state: "off";
-      settingsFile: string;
-      key: string;
-      envVar: string;
     };
 
 export type { LiveConnection } from "@/lib/remote/phoneLink";
@@ -93,10 +138,39 @@ function when(unix: number): string {
   return new Date(unix * 1000).toLocaleString();
 }
 
+/** Beside the phone it belongs to, never once for the link: a reason on the
+ * wrong row answers a question nobody asked about that phone. */
+function DeviceFault({
+  fault,
+  paused,
+}: {
+  fault: LastFault;
+  paused: boolean;
+}): JSX.Element {
+  const { what, fix } =
+    paused && fault.kind === "desktopPaused" ? HELD_OFF_NOW : FAULT[fault.kind];
+  return (
+    <span
+      role="alert"
+      data-tone="error"
+      data-testid="pairing-device-fault"
+      className="mt-1 flex flex-col text-[12px] text-destructive"
+    >
+      <span>{what}</span>
+      <span>{fix}</span>
+      <span className="text-[11px] text-muted-foreground">
+        Last tried {when(fault.atUnix)}
+      </span>
+    </span>
+  );
+}
+
 export function PairingPanel({
   client = tauriPairingClient,
+  settingsClient = tauriPhoneLinkSettingsClient,
 }: {
   client?: PairingClient;
+  settingsClient?: PhoneLinkSettingsClient;
 }): JSX.Element {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [busy, setBusy] = useState(false);
@@ -105,8 +179,14 @@ export function PairingPanel({
   const [actionError, setActionError] = useState<string | null>(null);
   /** Keyed by link so a fresh offer starts hidden again: the QR is the secret, readable from across a room. */
   const [revealedLink, setRevealedLink] = useState<string | null>(null);
-  // Holding the link is the indicator's; this list only marks who is on it.
-  const { live } = usePhoneLink(client);
+  const [refresh, setRefresh] = useState(0);
+  /** Already shown under the switch; repeating it lower down is noise. */
+  const [switchProblem, setSwitchProblem] = useState<string | null>(null);
+  /** `null` until the row is read, so the dot never guesses. */
+  const [pairing, setPairing] = useState<PairingStatus | null>(null);
+  // Holding the link is the indicator's; this list only marks who is on it,
+  // and reads the hold so a stale reason cannot claim a phone may reconnect.
+  const { live, paused } = usePhoneLink(client);
 
   useEffect(() => {
     let live = true;
@@ -120,6 +200,8 @@ export function PairingPanel({
     // the recovery minted rather than restoring a stale one.
     const unlisten = client.onFault((fault) => {
       if (!live) return;
+      // A fault or its clearing can start or stop the listener.
+      setRefresh((n) => n + 1);
       if (fault === null) void show();
       else setState({ kind: "error", message: fault });
     });
@@ -141,6 +223,12 @@ export function PairingPanel({
     }
   };
 
+  const reshow = () =>
+    client.show().then(
+      (view) => setState({ kind: "ready", view }),
+      (e) => setState({ kind: "error", message: message(e) }),
+    );
+
   const rotate = async () => {
     setConfirming(false);
     await perform(() => client.rotate());
@@ -156,55 +244,60 @@ export function PairingPanel({
     <div className="flex flex-col gap-5">
       <div className="flex items-start justify-between gap-3">
         <SectionHeader
-          title="Pair a phone"
-          description="Open this link in the phone app to reach this desktop's terminals."
+          title="Pairing"
+          description="Use this computer's terminals from your phone."
         />
-        <PhoneLinkDot client={client} always />
+        {pairing !== null && (
+          <PhoneLinkDot client={client} always pairing={pairing} />
+        )}
       </div>
+      <PhoneLinkSettingsForm
+        client={settingsClient}
+        onSaved={() => {
+          // A saved row supersedes whatever the last action failed on.
+          setActionError(null);
+          void reshow();
+        }}
+        refresh={refresh}
+        onProblem={setSwitchProblem}
+        onStatus={setPairing}
+      />
       {state.kind === "loading" && (
         <div role="status" className="text-sm text-muted-foreground">
           Loading pairing code…
         </div>
       )}
-      {state.kind === "error" && (
-        <div
-          role="alert"
-          data-tone="error"
-          className="text-[12px] text-destructive"
-        >
-          {state.message}
+      {state.kind === "error" && state.message !== switchProblem && (
+        <div className="flex flex-col gap-1">
+          <div
+            role="alert"
+            data-tone="error"
+            className="text-[12px] text-destructive"
+          >
+            {problemHeadline(state.message)}
+          </div>
+          <ProblemDetails problem={state.message} />
         </div>
       )}
-      {actionError !== null && (
-        <div
-          role="alert"
-          data-tone="error"
-          className="text-[12px] text-destructive"
-        >
-          {actionError}
+      {actionError !== null && actionError !== switchProblem && (
+        <div className="flex flex-col gap-1">
+          <div
+            role="alert"
+            data-tone="error"
+            className="text-[12px] text-destructive"
+          >
+            {problemHeadline(actionError)}
+          </div>
+          <ProblemDetails problem={actionError} />
         </div>
       )}
       {state.kind === "ready" && state.view.state === "off" && (
         <div
           role="status"
           data-testid="pairing-off"
-          className="flex flex-col gap-2 text-[12px] text-muted-foreground"
+          className="text-[12px] text-muted-foreground"
         >
-          <span>
-            The remote terminal is off: nothing declares{" "}
-            <code className="font-mono">{state.view.key}</code>.
-          </span>
-          <span>
-            Uncomment <code className="font-mono">bind</code> in{" "}
-            <code
-              data-testid="pairing-settings-file"
-              className="select-text break-all font-mono"
-            >
-              {state.view.settingsFile}
-            </code>{" "}
-            (or set <code className="font-mono">{state.view.envVar}</code> in
-            the launch environment), then relaunch Hylla.
-          </span>
+          Turn Pairing on to get a pairing code.
         </div>
       )}
       {state.kind === "ready" &&
@@ -338,6 +431,9 @@ export function PairingPanel({
                         Paired {when(device.enrolledAt)}; expires{" "}
                         {when(device.expiresAt)}
                       </span>
+                      {device.lastFault ? (
+                        <DeviceFault fault={device.lastFault} paused={paused} />
+                      ) : null}
                     </div>
                     <Button
                       variant="outline"

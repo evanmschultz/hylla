@@ -45,3 +45,17 @@ export function terminalDeleteSequence(
   if (event.ctrlKey && !event.altKey && !event.metaKey) return "\x17";
   return null;
 }
+
+/** Readline rewrite for a shell prompt. A TUI on the alternate screen (vim,
+ * less, Claude Code) reads the native keys itself, so it gets none. */
+export function terminalShellRewrite(
+  event: TerminalKeyEvent,
+  opts: PlatformOpts & { altScreen: boolean },
+): string | null {
+  if (opts.altScreen) return null;
+  return (
+    terminalLineNavigationSequence(event, opts) ??
+    terminalWordNavigationSequence(event) ??
+    terminalDeleteSequence(event, opts)
+  );
+}

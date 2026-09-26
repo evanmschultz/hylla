@@ -1,17 +1,18 @@
-//! Real-Ollama integration tier for the `OpenAiCompat` adapter.
+//! Real-Ollama embeddings tier for the `OpenAiCompat` adapter. The chat tier
+//! runs against the declared dev route in `openrouter_live.rs`.
 //!
 //! Gated behind `HYLLA_TEST_OLLAMA=1` (never run by default — a skipped tier
 //! must report SKIP, never a false PASS) because it needs a live `ollama
-//! serve` on `localhost:11434` with an embedding-capable and a chat-capable
-//! model pulled. Run explicitly:
+//! serve` on `localhost:11434` with an embedding-capable model pulled. Run
+//! explicitly:
 //!
 //! ```text
-//! HYLLA_TEST_OLLAMA=1 cargo nextest run -p hylla-llm --run-ignored ignored-only
+//! HYLLA_TEST_OLLAMA=1 cargo nextest run -p hylla-llm --run-ignored ignored-only ollama
 //! ```
 
 use std::time::Duration;
 
-use hylla_llm::{ChatModel, Embedder, OpenAiCompat};
+use hylla_llm::{Embedder, OpenAiCompat};
 
 /// A cold local model load can take minutes; the bound only has to end a hang.
 const LIVE_BOUND: Duration = Duration::from_secs(600);
@@ -36,7 +37,7 @@ fn require_ollama_opt_in() {
         std::env::var("HYLLA_TEST_OLLAMA").as_deref(),
         Ok("1"),
         "HYLLA_TEST_OLLAMA=1 must be set to run the real-Ollama tier (needs `ollama serve` on \
-         localhost:11434 with qwen3-embedding:8b and qwen3:30b pulled)"
+         localhost:11434 with qwen3-embedding:8b pulled)"
     );
 }
 
@@ -57,21 +58,4 @@ async fn embed_round_trips_against_real_ollama() {
         assert!(!v.is_empty(), "embedding vector must not be empty");
     }
     assert_eq!(Embedder::model_id(&adapter), "qwen3-embedding:8b");
-}
-
-#[tokio::test]
-#[ignore = "needs a live `ollama serve` on localhost:11434; set HYLLA_TEST_OLLAMA=1 to run"]
-async fn generate_round_trips_against_real_ollama() {
-    require_ollama_opt_in();
-
-    let adapter = local("qwen3:30b");
-    let reply = adapter
-        .generate("Reply with exactly the single word: OK")
-        .await
-        .expect("generate against live ollama");
-
-    assert!(
-        !reply.trim().is_empty(),
-        "generate must return non-empty text"
-    );
 }

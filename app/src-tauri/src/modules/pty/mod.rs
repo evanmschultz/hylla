@@ -179,7 +179,9 @@ fn write_by_id(sessions: &Sessions, id: u32, bytes: &[u8]) -> Result<(), String>
     // Recorded, never checked: a phone attached to this session must not
     // interleave into the burst, and nothing may delay the keyboard the user
     // is sitting at.
-    crate::modules::remote::typed_locally(id);
+    if crate::modules::remote::is_interaction(bytes) {
+        crate::modules::remote::typed_locally(id);
+    }
     write_input(&session, bytes).map_err(|e| {
         // EPIPE is expected if the child already exited.
         log::debug!("pty_write id={id} failed: {e}");
@@ -388,10 +390,40 @@ pub fn pty_resize(
             log::warn!("pty_resize: unknown id={id}");
             "no session".to_string()
         })?;
+    // A phone that took the terminal sizes it; the desktop's own size is kept
+    // for the moment control comes back, not applied over the phone's.
+    if crate::modules::remote::desktop_resize_held(id, cols, rows) {
+        return Ok(());
+    }
     resize(&session, id, cols, rows)
 }
 
+/// The live size of any session, desktop or phone.
+pub(crate) fn live_size(id: u32) -> Option<(u16, u16)> {
+    let session = LIVE.read().unwrap().get(&id).cloned()?;
+    size_of(&session)
+}
+
+/// Resizes whichever session `id` is, for the one path that decides who a
+/// shared terminal's size belongs to. An id no longer live has nothing to size.
+pub(crate) fn resize_live(id: u32, cols: u16, rows: u16) -> Result<(), String> {
+    let Some(session) = LIVE.read().unwrap().get(&id).cloned() else {
+        return Ok(());
+    };
+    resize(&session, id, cols, rows)
+}
+
+/// Zero is not a size: a pty at zero columns or rows has nowhere to put a
+/// character, and whoever it is sized for would be kept there until someone
+/// typed again. Refused HERE, at the one write, rather than at a caller: the RPC
+/// surface, the desktop's own command and the size that follows a take all land
+/// on this function, and a guard at one of them leaves the others open.
 fn resize(session: &Session, id: u32, cols: u16, rows: u16) -> Result<(), String> {
+    if cols == 0 || rows == 0 {
+        let refusal = format!("pty_resize id={id}: {cols}x{rows} needs at least 1 cell each way");
+        log::warn!("{refusal}");
+        return Err(refusal);
+    }
     let result = session
         .master
         .lock()

@@ -122,7 +122,9 @@ export function overflowEdges(
  * reads as CUT OFF rather than scrollable, and the keys past the edge are never
  * looked for. The fade is the only thing that says there are more.
  */
-export function useOverflowEdges(row: RefObject<HTMLDivElement | null>): string {
+export function useOverflowEdges(
+  row: RefObject<HTMLDivElement | null>,
+): string {
   const [edges, setEdges] = useState("none");
   useEffect(() => {
     const el = row.current;

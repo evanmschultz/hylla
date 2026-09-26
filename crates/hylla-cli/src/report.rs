@@ -145,6 +145,30 @@ impl Report {
                         missing.join(", ")
                     ));
                 }
+                // A unit that became several nodes no longer answers to the id
+                // it had: the operator declared a size and must see what it did
+                // (SPEC §1.1.22 NO SILENT CAPS).
+                if !r.ingest.content_splits.is_empty() {
+                    let pieces: usize = r
+                        .ingest
+                        .content_splits
+                        .units
+                        .iter()
+                        .map(|u| u.pieces.len())
+                        .sum();
+                    line.push_str(&format!(
+                        "; {} unit(s) over the declared {} char(s) split into {} piece(s)",
+                        r.ingest.content_splits.units.len(),
+                        r.ingest.content_splits.limit_chars.unwrap_or_default(),
+                        pieces
+                    ));
+                }
+                if r.ingest.carried_summary_vectors > 0 {
+                    line.push_str(&format!(
+                        "; {} carried summary(ies) re-embedded",
+                        r.ingest.carried_summary_vectors
+                    ));
+                }
                 line
             }
             Report::Skill(r) => format!(
@@ -287,8 +311,15 @@ impl Report {
                     ));
                 }
                 for hit in r.hits.iter().take(shown) {
+                    // An exploration pick is served because the ranker is
+                    // exploring; unmarked, the score printed beside it reads as
+                    // the reason it is here.
+                    let why = match hit.explored {
+                        Some(true) => "  (explored)",
+                        _ => "",
+                    };
                     out.push_str(&format!(
-                        "\n  {:.3}  {}  {}  {}",
+                        "\n  {:.3}  {}  {}  {}{why}",
                         hit.score, hit.kind, hit.name, hit.id
                     ));
                 }
@@ -610,6 +641,7 @@ mod tests {
                     name: format!("hit{i}"),
                     language: None,
                     score: 1.0,
+                    explored: None,
                 })
                 .collect::<Vec<_>>()
         };
@@ -646,6 +678,47 @@ mod tests {
         assert!(
             !whole.contains("showing top"),
             "the notice tracks the cut, not the cap: {whole}"
+        );
+    }
+
+    /// An exploration pick is served because the ranker is EXPLORING, not
+    /// because it scored. The human line prints a score beside every row, so an
+    /// unmarked pick reads as the score that put it there — a row present for a
+    /// reason the operator cannot see.
+    #[test]
+    fn the_human_line_marks_an_exploration_pick_and_leaves_scored_hits_alone() {
+        use crate::cmd::search::{SearchCliReport, SearchHitEntry};
+
+        let hit = |name: &str, explored| SearchHitEntry {
+            id: format!("id-{name}"),
+            kind: "code.Function".to_string(),
+            name: name.to_string(),
+            language: None,
+            score: 1.0,
+            explored,
+        };
+        let human = Report::Search(SearchCliReport {
+            hits: vec![hit("scored", None), hit("lifted", Some(true))],
+            total_drained: 12,
+            truncated: true,
+            snapshot: None,
+        })
+        .human();
+
+        let line = |name: &str| {
+            human
+                .lines()
+                .find(|l| l.contains(name))
+                .unwrap_or_else(|| panic!("no line for {name}: {human}"))
+                .to_string()
+        };
+        assert!(
+            line("lifted").contains("explored"),
+            "the lifted row must say why it is here: {human}"
+        );
+        assert!(
+            !line("scored").contains("explored"),
+            "and a scored row must not claim it was: {human}"
         );
     }
 
@@ -905,6 +978,72 @@ mod tests {
             line.contains("NO cross-file edges for") && line.contains("ruby (2 file(s))"),
             "unserved language surfaced on human line: {line}"
         );
+    }
+
+    /// A unit the declared size divided reaches the human line: its id is gone
+    /// from the graph, so a silent split leaves the operator holding nothing.
+    #[test]
+    fn ingest_human_line_surfaces_a_content_split() {
+        let artifact = hylla_model::ArtifactRef::new("example/split", "main").expect("artifact");
+        let id = |segment: &str| {
+            hylla_model::NodeIdBuilder::new(&artifact)
+                .segment(segment)
+                .build()
+        };
+        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                files_ingested: 1,
+                content_splits: hylla_ingest::ContentSplitReport {
+                    limit_chars: Some(120),
+                    units: vec![hylla_ingest::SplitUnit {
+                        original: id("wide"),
+                        pieces: vec![id("wide_0"), id("wide_1"), id("wide_2")],
+                        chars: 400,
+                    }],
+                },
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        let line = report.human();
+        assert!(
+            line.contains("1 unit(s) over the declared 120 char(s) split into 3 piece(s)"),
+            "the split surfaced on the human line: {line}"
+        );
+    }
+
+    /// Nothing over size → the clause is absent (quiet common case).
+    #[test]
+    fn ingest_human_line_omits_the_split_clause_when_nothing_split() {
+        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                files_ingested: 1,
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        assert!(!report.human().contains("split into"));
+    }
+
+    #[test]
+    fn ingest_human_line_surfaces_carried_summary_vectors_only_when_written() {
+        let line = |carried| {
+            Report::Ingest(crate::cmd::ingest::IngestRunReport {
+                ingest: hylla_ingest::IngestReport {
+                    files_ingested: 1,
+                    carried_summary_vectors: carried,
+                    ..Default::default()
+                },
+                doi_bind_error: None,
+            })
+            .human()
+        };
+        assert!(
+            line(3).contains("3 carried summary(ies) re-embedded"),
+            "{}",
+            line(3)
+        );
+        assert!(!line(0).contains("carried summary"), "{}", line(0));
     }
 
     /// Every language served → the clause is absent (quiet common case).

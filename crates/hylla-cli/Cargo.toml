@@ -28,6 +28,9 @@ hylla-concept = { path = "../hylla-concept" }
 hylla-gdd = { path = "../hylla-gdd" }
 hylla-llm = { path = "../hylla-llm" }
 hylla-mcp = { path = "../hylla-mcp" }
+# Named directly rather than reached through hylla-mcp: this is an ingest host in
+# its own right, and the rule sits below all three of them.
+hylla-prompt = { path = "../hylla-prompt" }
 hylla-config = { path = "../hylla-config" }
 # The one log seam, shared rather than re-implemented: a per-host filter drifts,
 # and this host is the one that may not log on stdout.
@@ -40,6 +43,9 @@ hylla-workflow = { path = "../hylla-workflow" }
 # unforgeability on the tool allowlist and an MCP-reachable mint would dissolve it.
 hylla-runtime = { path = "../hylla-runtime" }
 hylla-audit = { path = "../hylla-audit" }
+# `hylla policy mint` — the per-spawn lagom mint seam, reused rather than re-implemented, so a
+# hand-launched session is pinned by the same compiler and persist guards a workflow spawn is.
+hylla-harness = { path = "../hylla-harness" }
 # `serve` opens work.db through the work graph and hands it to the card tools.
 hylla-work = { path = "../hylla-work" }
 clap = { workspace = true }
@@ -69,6 +75,10 @@ libsql = { workspace = true }
 # A remedy line is a claim about what a SHELL will do with it, so the oracle must be a shell
 # splitter. An exact-string lock passes whenever the expectation and the renderer drift together.
 shlex = { workspace = true }
+# The third ingest host, so one test can put the same input to all three and
+# compare their prompt-gate answers; and the runner the desktop and the phone
+# answer a board question through, so the board loop is driven end to end.
+hylla-fe-api = { path = "../hylla-fe-api", features = ["work-board", "card-answer"] }
 
 [lints]
 workspace = true

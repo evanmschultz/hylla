@@ -8,13 +8,14 @@
 //!
 //! ```toml
 //! [models.summarization]
-//! model = "openai/gpt-5-mini"      # provider-prefixed identifier (required)
-//! reasoning_effort = "low"          # low|medium|high|xhigh (optional)
+//! model = "openrouter/z-ai/glm-5.3-flash" # provider-prefixed identifier (required)
+//! reasoning_effort = "low"          # low|medium|high|xhigh|max (optional)
 //! max_input_tokens = 8192           # embedding algos only (optional)
 //! max_batch_tokens = 300000         # embedding algos only (optional)
 //! max_batch_items = 2048            # embedding algos only (optional)
 //! max_batch_bytes = 1200000         # embedding algos only (optional)
 //! embedding_dim = 1536              # embedding algos only (optional; vector index width)
+//! request_dimensions = true         # send `dimensions = embedding_dim` (optional)
 //! tokenizer = "cl100k_base"         # embedding algos only (optional)
 //! fallback_policy = "resummarize"   # resummarize|split|reject (optional)
 //! margin = 64                       # tokens; effective_cap = cap − margin (optional)
@@ -48,6 +49,8 @@
 //!   surfaces typed ([`ConfigError::MissingEmbeddingDim`]) rather than a silently
 //!   guessed default — the storage adapter is configured FROM this value (dim =
 //!   parameter, DL-88/89), it never hardcodes one.
+//! - `.request_dimensions = true` with no `.embedding_dim` =
+//!   [`ConfigError::RequestDimensionsWithoutWidth`]: nothing to ask for.
 //! - `.margin` &lt; 0 = [`ConfigError::InvalidModelMargin`]; absent = 0 (no buffer,
 //!   effective cap = hard cap — the hard cap still enforces, so absence is not a
 //!   silent cap). Read via [`ModelEntry::margin_tokens`].
@@ -115,47 +118,81 @@ fn validate_algo_id(algo_id: &str) -> Result<(), ConfigError> {
     }
 }
 
-/// Normalized reasoning-effort tier (SPEC §7.7 domain `low|medium|high|xhigh`).
+/// The reasoning-effort domain, written ONCE.
 ///
-/// Adapter-mapped per provider by the consumer (a provider without effort
-/// support + a non-default value = a typed fail-loud error at map time, NOT
-/// here — this layer only pins membership in the normalized domain).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReasoningEffort {
+/// The variants, the ordered inventory, the parser and the canonical tokens all
+/// come out of the list below, so a tier cannot exist in one of them and not
+/// the others. Hand-keeping them separately compiles: a variant added to the
+/// enum and to a `match` satisfies every compiler question the crate can ask,
+/// while an inventory 15 lines away silently goes one short — and the surfaces
+/// that range over that inventory then report coverage they do not have.
+macro_rules! reasoning_effort_domain {
+    ($( $(#[$doc:meta])* $variant:ident = $token:literal ),+ $(,)?) => {
+        /// Normalized reasoning-effort tier; see [`ReasoningEffort::ALL`].
+        ///
+        /// This layer pins membership in the normalized domain and nothing
+        /// more: which tokens a given model actually accepts is the PROVIDER's,
+        /// and varies by model, so an adapter sends the resolved token and
+        /// surfaces the endpoint's own refusal rather than deciding here.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum ReasoningEffort {
+            $( $(#[$doc])* $variant, )+
+        }
+
+        impl ReasoningEffort {
+            /// Every tier, in the order the scale runs.
+            pub const ALL: &'static [Self] = &[ $( Self::$variant ),+ ];
+
+            /// Parse a normalized effort token, case-insensitive; `None` for
+            /// any token outside the domain (the caller turns `None` into a
+            /// typed error naming the algo + offending value, never a silent
+            /// default).
+            #[must_use]
+            pub fn from_normalized(raw: &str) -> Option<Self> {
+                match raw.trim().to_ascii_lowercase().as_str() {
+                    $( $token => Some(Self::$variant), )+
+                    _ => None,
+                }
+            }
+
+            /// The canonical lowercase token, for round-trip + adapter mapping.
+            #[must_use]
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $token, )+
+                }
+            }
+        }
+    };
+}
+
+reasoning_effort_domain! {
     /// Least reasoning (default enrichment-summary tier).
-    Low,
+    Low = "low",
     /// Medium reasoning.
-    Medium,
+    Medium = "medium",
     /// High reasoning (concept mapping tier).
-    High,
-    /// Maximum reasoning (largest corpora / hardest passes).
-    XHigh,
+    High = "high",
+    /// Above high; the usual ceiling for coding and long-horizon agentic work.
+    XHigh = "xhigh",
+    /// Top of the scale — correctness above cost, for the hardest passes.
+    Max = "max",
 }
 
 impl ReasoningEffort {
-    /// Parse a normalized effort token, case-insensitive; `None` for any token
-    /// outside the domain (the caller turns `None` into a typed error naming
-    /// the algo + offending value, never a silent default).
+    /// The domain as a refusal spells it: `low|medium|high|xhigh|max`.
+    ///
+    /// Built from [`ReasoningEffort::ALL`] because the one message whose job is
+    /// to NAME the domain is the worst place for a copy of it — a tier added
+    /// with the literal left alone leaves the operator reading a list that
+    /// excludes what they just typed.
     #[must_use]
-    pub fn from_normalized(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "low" => Some(Self::Low),
-            "medium" => Some(Self::Medium),
-            "high" => Some(Self::High),
-            "xhigh" => Some(Self::XHigh),
-            _ => None,
-        }
-    }
-
-    /// The canonical lowercase token, for round-trip + adapter mapping.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-            Self::XHigh => "xhigh",
-        }
+    pub fn domain() -> String {
+        Self::ALL
+            .iter()
+            .map(|tier| tier.as_str())
+            .collect::<Vec<_>>()
+            .join("|")
     }
 }
 
@@ -206,7 +243,7 @@ impl FallbackPolicy {
 pub struct ModelEntry {
     /// Provider-prefixed model identifier (the former scalar's meaning).
     pub model: Resolved<String>,
-    /// Reasoning-effort tier, if configured.
+    /// Reasoning-effort tier, if configured — see [`ReasoningEffort`].
     pub reasoning_effort: Option<Resolved<ReasoningEffort>>,
     /// Embedding input-token cap (`> 0`), embedding algos only, if configured.
     pub max_input_tokens: Option<Resolved<u64>>,
@@ -242,6 +279,10 @@ pub struct ModelEntry {
     /// bound + nonzero-ness are enforced once at [`resolve_algo_model`]; read via
     /// [`Self::require_embedding_dim`] when the algo is known to embed.
     pub embedding_dim: Option<Resolved<NonZeroU32>>,
+    /// Whether the embedding request asks the model for
+    /// [`Self::embedding_dim`] (wire `dimensions`). Present only with a width:
+    /// `true` without one is [`ConfigError::RequestDimensionsWithoutWidth`].
+    pub request_dimensions: Option<Resolved<bool>>,
     /// Tokenizer name for the pre-flight guard, embedding algos only.
     pub tokenizer: Option<Resolved<String>>,
     /// Over-cap fallback policy, embedding algos only, if configured.
@@ -335,7 +376,7 @@ pub struct AlgoModelSetting {
     /// Provider-prefixed model identifier (required; blank = loud
     /// [`ConfigError::EmptyModelId`], there is no bundled default).
     pub model: String,
-    /// Raw reasoning-effort token (`low|medium|high|xhigh`), validated via
+    /// Raw reasoning-effort token (`low|medium|high|xhigh|max`), validated via
     /// [`ReasoningEffort::from_normalized`]; `None` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
@@ -349,10 +390,25 @@ pub struct AlgoModelSetting {
     /// no compiled default lives on this path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_batch_tokens: Option<i64>,
+    /// Aggregate per-request item count; `<= 0` is a loud keyed
+    /// [`ConfigError::InvalidCap`]. Absent falls through to the shipped
+    /// `embeddings.batch` definition on the read side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_batch_items: Option<i64>,
+    /// Aggregate per-request UTF-8 byte total; `<= 0` is a loud keyed
+    /// [`ConfigError::InvalidCap`]. Absent falls through as `max_batch_items`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_batch_bytes: Option<i64>,
     /// Vector-index dimensionality; `i64` so `<= 0` is a loud
     /// [`ConfigError::InvalidEmbeddingDim`] (fixed width, no `0 = unset`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding_dim: Option<i64>,
+    /// Ask the model for [`Self::embedding_dim`] on the wire (`dimensions`).
+    /// Only shortening-capable models accept it, so it is declared, never
+    /// inferred; `true` without a width is a loud
+    /// [`ConfigError::RequestDimensionsWithoutWidth`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_dimensions: Option<bool>,
     /// Tokenizer name for the pre-flight guard; embedding algos only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokenizer: Option<String>,
@@ -417,6 +473,24 @@ impl AlgoModelSetting {
                 value: budget,
             });
         }
+        for (field, cap) in [
+            ("max_batch_items", self.max_batch_items),
+            ("max_batch_bytes", self.max_batch_bytes),
+        ] {
+            if let Some(cap) = cap
+                && cap <= 0
+            {
+                return Err(ConfigError::InvalidCap {
+                    key: format!("models.{algo_id}.{field}"),
+                    value: cap,
+                });
+            }
+        }
+        if self.request_dimensions == Some(true) && self.embedding_dim.is_none() {
+            return Err(ConfigError::RequestDimensionsWithoutWidth {
+                algo_id: algo_id.to_owned(),
+            });
+        }
         // Bound to `1..=u32::MAX`: the width is wired downstream as a
         // `NonZeroU32` (`configure_embedding_dim`), so a value ≤ 0 OR > u32::MAX
         // is unrepresentable — reject at the write boundary rather than persist a
@@ -453,7 +527,8 @@ impl AlgoModelSetting {
     ///
     /// Emits EXACTLY the leaf keys [`resolve_algo_model`] reads —
     /// `models.<algo_id>.{model,reasoning_effort,max_input_tokens,`
-    /// `max_batch_tokens,embedding_dim,tokenizer,fallback_policy,margin}` —
+    /// `max_batch_tokens,max_batch_items,max_batch_bytes,embedding_dim,`
+    /// `request_dimensions,tokenizer,fallback_policy,margin}` —
     /// encoded in the
     /// `HYLLA_MODELS__<ALGO>__<FIELD>` form (`__` = the dotted-key delimiter the
     /// reader lowercases + splits on). Unset optionals emit NOTHING (genuine
@@ -505,8 +580,26 @@ impl AlgoModelSetting {
                 PinnedLeaf::Inferred(budget.to_string()),
             ));
         }
+        if let Some(items) = self.max_batch_items {
+            pairs.push((
+                key("MAX_BATCH_ITEMS"),
+                PinnedLeaf::Inferred(items.to_string()),
+            ));
+        }
+        if let Some(bytes) = self.max_batch_bytes {
+            pairs.push((
+                key("MAX_BATCH_BYTES"),
+                PinnedLeaf::Inferred(bytes.to_string()),
+            ));
+        }
         if let Some(dim) = self.embedding_dim {
             pairs.push((key("EMBEDDING_DIM"), PinnedLeaf::Inferred(dim.to_string())));
+        }
+        if let Some(request) = self.request_dimensions {
+            pairs.push((
+                key("REQUEST_DIMENSIONS"),
+                PinnedLeaf::Inferred(request.to_string()),
+            ));
         }
         if let Some(tokenizer) = &self.tokenizer {
             pairs.push((key("TOKENIZER"), PinnedLeaf::Str(tokenizer.clone())));
@@ -677,6 +770,14 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
         })
         .transpose()?;
 
+    let request_dimensions =
+        cascade.resolve_optional::<bool>(&format!("models.{algo_id}.request_dimensions"))?;
+    if request_dimensions.as_ref().is_some_and(|r| r.value) && embedding_dim.is_none() {
+        return Err(ConfigError::RequestDimensionsWithoutWidth {
+            algo_id: algo_id.to_owned(),
+        });
+    }
+
     let tokenizer = cascade.resolve_optional::<String>(&format!("models.{algo_id}.tokenizer"))?;
 
     // Optional safety buffer; present ⇒ must be ≥ 0 (a value ≥ the cap is a live
@@ -722,13 +823,14 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
         max_batch_items,
         max_batch_bytes,
         embedding_dim,
+        request_dimensions,
         tokenizer,
         fallback_policy,
         margin,
     })
 }
 
-/// The TEN leaf fields a `models.<algo_id>` table can carry, in the exact
+/// The ELEVEN leaf fields a `models.<algo_id>` table can carry, in the exact
 /// order [`ModelEntry`] declares them.
 ///
 /// Single-sourced so every consumer that must NAME what it probed (the
@@ -736,7 +838,7 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
 /// the FE devserver) reports the SAME inventory this crate actually reads —
 /// a hand-copied list in a consumer would drift into a claim wider or narrower
 /// than the probe set (§1.1.22 no vaguer-than-provable reporting).
-pub const MODEL_ENTRY_LEAF_FIELDS: [&str; 10] = [
+pub const MODEL_ENTRY_LEAF_FIELDS: [&str; 11] = [
     "model",
     "reasoning_effort",
     "max_input_tokens",
@@ -744,15 +846,16 @@ pub const MODEL_ENTRY_LEAF_FIELDS: [&str; 10] = [
     "max_batch_items",
     "max_batch_bytes",
     "embedding_dim",
+    "request_dimensions",
     "tokenizer",
     "fallback_policy",
     "margin",
 ];
 
-/// The EXACT eleven cascade keys that decide whether `models.<algo_id>` is
+/// The EXACT twelve cascade keys that decide whether `models.<algo_id>` is
 /// configured AT ALL: the BARE key first (so a legacy scalar routes into
 /// [`resolve_algo_model`]'s loud migrate error rather than reading as absence)
-/// followed by the ten [`MODEL_ENTRY_LEAF_FIELDS`] leaves.
+/// followed by the eleven [`MODEL_ENTRY_LEAF_FIELDS`] leaves.
 ///
 /// Fails loud with [`ConfigError::InvalidAlgoId`] BEFORE constructing any
 /// keypath — a non-canonical id would address a different family than
@@ -859,9 +962,9 @@ mod tests {
 
     #[test]
     fn minimal_table_resolves_model_only_rest_none() {
-        let c = cascade_of("[models.summarization]\nmodel = \"openai/gpt-5-mini\"\n");
+        let c = cascade_of("[models.summarization]\nmodel = \"openrouter/z-ai/glm-5.3-flash\"\n");
         let entry = resolve_algo_model(&c, "summarization").unwrap();
-        assert_eq!(entry.model.value, "openai/gpt-5-mini");
+        assert_eq!(entry.model.value, "openrouter/z-ai/glm-5.3-flash");
         assert!(entry.reasoning_effort.is_none());
         assert!(entry.max_input_tokens.is_none());
         assert!(entry.max_batch_tokens.is_none());
@@ -879,7 +982,7 @@ mod tests {
 
     #[test]
     fn bare_scalar_is_a_loud_migrate_error_never_silent_coercion() {
-        let c = cascade_of("[models]\nsummarization = \"openai/gpt-5-mini\"\n");
+        let c = cascade_of("[models]\nsummarization = \"openrouter/z-ai/glm-5.3-flash\"\n");
         let err = resolve_algo_model(&c, "summarization").unwrap_err();
         assert!(matches!(
             err,
@@ -971,8 +1074,55 @@ mod tests {
             ReasoningEffort::from_normalized("medium"),
             Some(ReasoningEffort::Medium)
         );
+        assert_eq!(
+            ReasoningEffort::from_normalized(" MAX "),
+            Some(ReasoningEffort::Max)
+        );
         assert_eq!(ReasoningEffort::from_normalized("x-high"), None);
+        assert_eq!(ReasoningEffort::from_normalized("maximum"), None);
         assert_eq!(ReasoningEffort::XHigh.as_str(), "xhigh");
+        assert_eq!(ReasoningEffort::Max.as_str(), "max");
+    }
+
+    #[test]
+    fn every_effort_token_round_trips_through_the_domain() {
+        for &tier in ReasoningEffort::ALL {
+            assert_eq!(
+                ReasoningEffort::from_normalized(tier.as_str()),
+                Some(tier),
+                "{tier:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_refusal_names_the_whole_domain_it_refused_against() {
+        let refusal = ConfigError::UnsupportedEffort {
+            algo_id: "judge".into(),
+            value: "ultra".into(),
+        }
+        .to_string();
+        for &tier in ReasoningEffort::ALL {
+            assert!(
+                refusal.contains(tier.as_str()),
+                "`{}` is in the domain but absent from the refusal: {refusal}",
+                tier.as_str()
+            );
+        }
+        assert!(
+            !refusal.contains("|ultra"),
+            "the refusal must not offer the token it refused: {refusal}"
+        );
+    }
+
+    #[test]
+    fn max_effort_resolves_from_a_declaration() {
+        let c = cascade_of("[models.judge]\nmodel = \"a/b\"\nreasoning_effort = \"max\"\n");
+        let entry = resolve_algo_model(&c, "judge").expect("max is in the domain");
+        assert_eq!(
+            entry.reasoning_effort.map(|r| r.value),
+            Some(ReasoningEffort::Max)
+        );
     }
 
     #[test]
@@ -1369,7 +1519,8 @@ mod tests {
 
     #[test]
     fn setting_minimal_json_defaults_optionals_to_none() {
-        let s: AlgoModelSetting = serde_json::from_str(r#"{"model":"openai/gpt-5-mini"}"#).unwrap();
+        let s: AlgoModelSetting =
+            serde_json::from_str(r#"{"model":"openrouter/z-ai/glm-5.3-flash"}"#).unwrap();
         assert!(s.reasoning_effort.is_none());
         assert!(s.max_input_tokens.is_none());
         assert!(s.max_batch_tokens.is_none());
@@ -1381,7 +1532,7 @@ mod tests {
         // absent optionals serialize away → JSON stays a bare {model}.
         assert_eq!(
             serde_json::to_string(&s).unwrap(),
-            r#"{"model":"openai/gpt-5-mini"}"#
+            r#"{"model":"openrouter/z-ai/glm-5.3-flash"}"#
         );
     }
 
@@ -1402,7 +1553,10 @@ mod tests {
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: None,
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
@@ -1489,7 +1643,10 @@ mod tests {
             reasoning_effort: Some("high".to_owned()),
             max_input_tokens: Some(8192),
             max_batch_tokens: Some(300_000),
+            max_batch_items: Some(96),
+            max_batch_bytes: Some(400_000),
             embedding_dim: Some(1536),
+            request_dimensions: Some(true),
             tokenizer: Some("cl100k_base".to_owned()),
             fallback_policy: Some("split".to_owned()),
             margin: Some(64),
@@ -1531,6 +1688,58 @@ mod tests {
             FallbackPolicy::from_normalized(s.fallback_policy.as_ref().unwrap()).unwrap()
         );
         assert_eq!(entry.margin.as_ref().unwrap().value, 64);
+        // A settings.db row is a declaration layer: its batch bounds must win
+        // over the shipped definition, with the row as provenance.
+        let items = entry.max_batch_items.as_ref().expect("declared items");
+        assert_eq!(items.value, 96);
+        assert_eq!(
+            items.provenance,
+            Provenance::Env("HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_ITEMS".to_owned())
+        );
+        assert_eq!(entry.max_batch_bytes.as_ref().unwrap().value, 400_000);
+        assert!(entry.request_dimensions.as_ref().unwrap().value);
+    }
+
+    #[test]
+    fn setting_non_positive_batch_items_or_bytes_is_a_loud_keyed_invalid_cap() {
+        for field in ["max_batch_items", "max_batch_bytes"] {
+            for bad in [0, -3] {
+                let s: AlgoModelSetting =
+                    serde_json::from_str(&format!(r#"{{"model":"a/b","{field}":{bad}}}"#)).unwrap();
+                let want = format!("models.embed_content.{field}");
+                assert!(
+                    matches!(
+                        s.validate("embed_content").unwrap_err(),
+                        ConfigError::InvalidCap { ref key, value } if *key == want && value == bad
+                    ),
+                    "validate must refuse `{field} = {bad}`"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn request_dimensions_without_a_width_is_refused_on_both_sides() {
+        let s: AlgoModelSetting =
+            serde_json::from_str(r#"{"model":"a/b","request_dimensions":true}"#).unwrap();
+        assert!(matches!(
+            s.validate("embed").unwrap_err(),
+            ConfigError::RequestDimensionsWithoutWidth { ref algo_id } if algo_id == "embed"
+        ));
+        let c = cascade_of("[models.embed]\nmodel = \"a/b\"\nrequest_dimensions = true\n");
+        assert!(matches!(
+            resolve_algo_model(&c, "embed").unwrap_err(),
+            ConfigError::RequestDimensionsWithoutWidth { ref algo_id } if algo_id == "embed"
+        ));
+        // `false` needs no width: it asks for nothing.
+        let off = cascade_of("[models.embed]\nmodel = \"a/b\"\nrequest_dimensions = false\n");
+        assert!(
+            !resolve_algo_model(&off, "embed")
+                .unwrap()
+                .request_dimensions
+                .unwrap()
+                .value
+        );
     }
 
     #[test]
@@ -1538,11 +1747,14 @@ mod tests {
         // Unset optionals emit nothing; bare `models.<algo>` never emitted, so
         // a flattened minimal setting resolves clean (no BareScalarModel).
         let s = AlgoModelSetting {
-            model: "openai/gpt-5-mini".to_owned(),
+            model: "openrouter/z-ai/glm-5.3-flash".to_owned(),
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: None,
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
@@ -1551,12 +1763,15 @@ mod tests {
         let pairs = s.to_layer_pairs("summarization").unwrap();
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0].0, "HYLLA_MODELS__SUMMARIZATION__MODEL");
-        assert_eq!(pairs[0].1, PinnedLeaf::Str("openai/gpt-5-mini".to_owned()));
+        assert_eq!(
+            pairs[0].1,
+            PinnedLeaf::Str("openrouter/z-ai/glm-5.3-flash".to_owned())
+        );
 
         let mut c = Cascade::new();
         c.push(Layer::from_typed_pairs(pairs.into_iter()));
         let entry = resolve_algo_model(&c, "summarization").unwrap();
-        assert_eq!(entry.model.value, "openai/gpt-5-mini");
+        assert_eq!(entry.model.value, "openrouter/z-ai/glm-5.3-flash");
         assert!(entry.reasoning_effort.is_none());
         assert!(entry.margin.is_none());
         // An undeclared budget stays undeclared: no compiled default here.
@@ -1573,7 +1788,10 @@ mod tests {
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: None,
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
@@ -1606,7 +1824,10 @@ mod tests {
                 reasoning_effort: None,
                 max_input_tokens: None,
                 max_batch_tokens: None,
+                max_batch_items: None,
+                max_batch_bytes: None,
                 embedding_dim: None,
+                request_dimensions: None,
                 tokenizer: Some(lookalike.to_owned()),
                 fallback_policy: None,
                 margin: None,
@@ -1637,7 +1858,10 @@ mod tests {
             reasoning_effort: None,
             max_input_tokens: Some(8192),
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: Some(1536),
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: Some(64),
@@ -1670,11 +1894,14 @@ mod tests {
         // case-fold/`__`-split to a DIFFERENT keypath than resolve reads,
         // silently misrouting the setting. Both write boundaries reject it.
         let s = AlgoModelSetting {
-            model: "openai/gpt-5-mini".to_owned(),
+            model: "openrouter/z-ai/glm-5.3-flash".to_owned(),
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: None,
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
@@ -1715,11 +1942,11 @@ mod tests {
 
     // --- E4C-1B0F: the promoted shared optional-width resolver ---------------
 
-    /// The canonical inventory is the BARE key first, then the ten leaves in
+    /// The canonical inventory is the BARE key first, then the eleven leaves in
     /// [`ModelEntry`] order — the exact set [`resolve_optional_embedding_dim`]
     /// probes and every consumer names in its absence diagnostic.
     #[test]
-    fn algo_probe_keys_are_the_bare_key_plus_ten_leaves() {
+    fn algo_probe_keys_are_the_bare_key_plus_eleven_leaves() {
         let keys = algo_probe_keys("embed_content").unwrap();
         assert_eq!(
             keys,
@@ -1732,6 +1959,7 @@ mod tests {
                 "models.embed_content.max_batch_items",
                 "models.embed_content.max_batch_bytes",
                 "models.embed_content.embedding_dim",
+                "models.embed_content.request_dimensions",
                 "models.embed_content.tokenizer",
                 "models.embed_content.fallback_policy",
                 "models.embed_content.margin",

@@ -16,6 +16,19 @@
         "HYLLA_EMBED_MODEL": "qwen3-embedding:8b",
         "HYLLA_EMBED_THRESHOLD": "0.60"
       }
+    },
+    "hylla_orchestrator": {
+      "command": "lagom",
+      "args": [
+        "refire",
+        "--record",
+        "/absolute/path/to/data-dir/agent-runs/runs/session-<name>/lagom/mint.json",
+        "--",
+        "/absolute/path/to/hylla",
+        "--config",
+        "/absolute/path/to/hylla.toml",
+        "serve"
+      ]
     }
   }
 }

@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 
+import { collectConsoleWarnings } from "./console-collectors";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
 /**
@@ -122,10 +123,7 @@ test.describe("two sidebars", () => {
   test("a declared id no panel answers is dropped, not fatal", async ({
     page,
   }) => {
-    const warnings: string[] = [];
-    page.on("console", (m) => {
-      if (m.type() === "warning") warnings.push(m.text());
-    });
+    const warnings = collectConsoleWarnings(page);
     await declare(page, {
       groups: {
         primary: ["explorer", "a-panel-that-left"],

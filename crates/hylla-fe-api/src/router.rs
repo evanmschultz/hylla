@@ -33,7 +33,7 @@ use hylla_settings::{
 };
 use hylla_storage::GraphHead;
 use hylla_work::WorkGraph;
-use hylla_workflow::{CompositeLibrary, ValidationError, WorkflowDefinition, WorkflowPersistError};
+use hylla_workflow::{CompositeError, ValidationError, WorkflowDefinition, WorkflowPersistError};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
@@ -401,7 +401,7 @@ async fn kanban_board_route(
 }
 
 /// `POST /card_answer`: the developer's answer to a card's question, resuming the run waiting at
-/// that card's gate. Held open until the resumed run stops. A host that runs no workflows says so
+/// that card's gate when the card has one. Held open until the resumed run stops. A host that runs no workflows says so
 /// with a 501 rather than accepting an answer nothing will act on.
 async fn card_answer_route(
     State(state): State<RouterState>,
@@ -515,9 +515,9 @@ impl From<CardAnswerError> for SettingsHttpError {
             | CardAnswerError::QuestionNotOnCard { .. } => {
                 SettingsHttpError::NotFound(e.to_string())
             }
-            CardAnswerError::GateNotWaiting { .. } | CardAnswerError::GateExpired { .. } => {
-                SettingsHttpError::Conflict(e.to_string())
-            }
+            CardAnswerError::AlreadyAnswered { .. }
+            | CardAnswerError::GateNotWaiting { .. }
+            | CardAnswerError::GateExpired { .. } => SettingsHttpError::Conflict(e.to_string()),
             // Settings here is only the gate read, so none of its 4xx variants is the caller's.
             CardAnswerError::Settings(_)
             | CardAnswerError::Board(_)
@@ -542,8 +542,12 @@ impl From<WorkflowStartError> for SettingsHttpError {
                 DeclaredRunError::UnknownDefinition { .. } => {
                     SettingsHttpError::NotFound(e.to_string())
                 }
+                // The same declaration refuses with the same status on the run path as on
+                // `GET /workflow_def`: one classification, never two that drift.
+                DeclaredRunError::Definition(ref def) if is_author_error(def) => {
+                    SettingsHttpError::Bad(e.to_string())
+                }
                 DeclaredRunError::Definition(_)
-                | DeclaredRunError::Composites(_)
                 | DeclaredRunError::Config(_)
                 | DeclaredRunError::BoundOverflow { .. }
                 | DeclaredRunError::Work(_)
@@ -600,7 +604,18 @@ impl IntoResponse for SettingsHttpError {
                     // variant and its ConfigError source render the column, the
                     // position and the rule only — the rejected element may BE
                     // the pasted secret, so `e.to_string()` cannot echo it.
-                    | SettingsError::InvalidRouteEnvName { .. } => StatusCode::BAD_REQUEST,
+                    | SettingsError::InvalidRouteEnvName { .. }
+                    // The caller declared a node type with a blank half, which
+                    // only the caller can correct. The variant carries the raw
+                    // kind the caller itself sent and a `&'static str` naming
+                    // which half, so `e.to_string()` echoes nothing else.
+                    | SettingsError::BlankNodeTypeDeclaration { .. }
+                    // The caller sent a body that instructs nothing, or one
+                    // whose fence does not enclose its content slot — both the
+                    // caller's to correct. Each variant carries the key the
+                    // caller itself sent and never the rejected body.
+                    | SettingsError::BlankPromptTemplate { .. }
+                    | SettingsError::UnservablePromptTemplate { .. } => StatusCode::BAD_REQUEST,
                     SettingsError::PromptNotFound { .. }
                     | SettingsError::LspNotRegistered { .. } => StatusCode::NOT_FOUND,
                     // This group's criterion: a well-formed request the CURRENT
@@ -1526,7 +1541,7 @@ async fn provider_settings_delete(
 ///
 /// The DAG body is absent by design — a list screen renders names, and shipping
 /// bodies here would hand out definitions that never passed
-/// [`WorkflowDefinition::load_declared`]'s read gates. `GET /workflow_def` is the gated
+/// [`WorkflowDefinition::load_stored`]'s read gates. `GET /workflow_def` is the gated
 /// door to a body.
 #[derive(Serialize)]
 struct WorkflowDefSummary {
@@ -1566,15 +1581,43 @@ fn workflow_http_error(err: WorkflowPersistError) -> SettingsHttpError {
         WorkflowPersistError::Invalid(violations) => {
             SettingsHttpError::Bad(render_violations(&violations))
         }
-        // A composite the declaration named but no library declares is the
-        // AUTHOR's error, exactly like a validation violation — a 400 naming the
-        // composite, never a 500 blaming storage.
-        e @ (WorkflowPersistError::SchemaVersionMismatch { .. }
-        | WorkflowPersistError::Composite(_)) => SettingsHttpError::Bad(e.to_string()),
-        WorkflowPersistError::Settings(e) => SettingsHttpError::Settings(e),
-        e @ (WorkflowPersistError::Json(_) | WorkflowPersistError::EnvelopeMismatch { .. }) => {
-            SettingsHttpError::Settings(SettingsError::CorruptRow(e.to_string()))
+        e if is_author_error(&e) => SettingsHttpError::Bad(e.to_string()),
+        WorkflowPersistError::Settings(e)
+        | WorkflowPersistError::Composite(CompositeError::Settings(e)) => {
+            SettingsHttpError::Settings(e)
         }
+        e => SettingsHttpError::Settings(SettingsError::CorruptRow(e.to_string())),
+    }
+}
+
+/// True when the AUTHOR of a declaration or a stored composite can fix the
+/// refusal: a 400 on every surface that reads a definition.
+///
+/// A composite a declaration named but no stored row declares, and a stored
+/// composite row nothing admits, are the author's error exactly like a
+/// validation violation. A `settings.db` read failure underneath is NOT: it is
+/// storage, and a 400 would tell the client to fix a declaration that is fine.
+/// Exhaustive with no wildcard, so a new variant must be classified to compile.
+fn is_author_error(err: &WorkflowPersistError) -> bool {
+    match err {
+        WorkflowPersistError::Invalid(_) | WorkflowPersistError::SchemaVersionMismatch { .. } => {
+            true
+        }
+        WorkflowPersistError::Composite(c) => match c {
+            CompositeError::Settings(_) => false,
+            CompositeError::UnknownComposite { .. }
+            | CompositeError::UnboundParameter { .. }
+            | CompositeError::Malformed { .. }
+            | CompositeError::SchemaVersionMismatch { .. }
+            | CompositeError::Json(_)
+            | CompositeError::NameMismatch { .. }
+            | CompositeError::StoredRow { .. } => true,
+        },
+        // A stored row no write path could have produced is corruption: 500.
+        WorkflowPersistError::Settings(_)
+        | WorkflowPersistError::Json(_)
+        | WorkflowPersistError::EnvelopeMismatch { .. }
+        | WorkflowPersistError::CorruptDefinition { .. } => false,
     }
 }
 
@@ -1631,20 +1674,16 @@ struct WorkflowIdParam {
 /// `GET /workflow_def?id=<id>`: one definition, or JSON `null` on a miss —
 /// never a substituted default.
 ///
-/// Reads through [`WorkflowDefinition::load_declared`] against the same shipped
-/// composite library a run resolves with, so a declaration naming `judge` or
-/// `fusion` reads back exactly when it would run, and a stored body that no
+/// Reads through [`WorkflowDefinition::load_stored`] — the same call a run
+/// resolves with — so a declaration naming `judge`, `fusion` or a composite the
+/// user stored reads back as the graph that WOULD run, and a stored body that no
 /// longer parses, resolves, agrees with its envelope, or validates is surfaced
 /// loud instead of handed back. The body served is the RESOLVED definition.
 async fn workflow_get(
     State(state): State<RouterState>,
     Query(q): Query<WorkflowIdParam>,
 ) -> Result<Json<Option<serde_json::Value>>, SettingsHttpError> {
-    // A shipped asset that fails to parse is a build defect no request caused.
-    let composites = CompositeLibrary::shipped().map_err(|e| {
-        SettingsHttpError::Internal(format!("shipped composite library is unusable: {e}"))
-    })?;
-    let loaded = WorkflowDefinition::load_declared(&state.settings, &q.id, &composites)
+    let loaded = WorkflowDefinition::load_stored(&state.settings, &q.id)
         .await
         .map_err(workflow_http_error)?;
     let Some(def) = loaded else {
@@ -1911,6 +1950,13 @@ mod tests {
                     card_id: "c".into(),
                 },
                 StatusCode::NOT_FOUND,
+            ),
+            (
+                "board question already answered",
+                CardAnswerError::AlreadyAnswered {
+                    question_id: "q".into(),
+                },
+                StatusCode::CONFLICT,
             ),
             (
                 "answered",
@@ -2481,7 +2527,10 @@ mod tests {
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: None,
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
@@ -2496,6 +2545,8 @@ mod tests {
             key_env_var: Some("OPENROUTER_API_KEY".into()),
             timeout_ms: 30_000,
             connect_timeout_ms: 5_000,
+            response_format: None,
+            request_extra: None,
         }
     }
 
@@ -2642,7 +2693,7 @@ mod tests {
     async fn model_settings_crud_validation_and_no_leak() {
         let db = SettingsDb::open_in_memory().await.expect("open");
 
-        let mut s = model_setting("openai/gpt-x");
+        let mut s = model_setting("openrouter/z-ai/glm-5.3-flash");
         s.max_input_tokens = Some(8000);
         store_model_setting(
             &db,
@@ -2659,7 +2710,7 @@ mod tests {
         let listed = fetch_model_settings(&db).await.expect("list");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].algo_id, "summary");
-        assert_eq!(listed[0].setting.model, "openai/gpt-x");
+        assert_eq!(listed[0].setting.model, "openrouter/z-ai/glm-5.3-flash");
         assert_eq!(listed[0].setting.max_input_tokens, Some(8000));
         assert!(listed[0].updated_at > 0);
 
@@ -2744,7 +2795,7 @@ mod tests {
             &db,
             &ModelSettingWire {
                 algo_id: "summary".into(),
-                setting: model_setting("openai/gpt-x"),
+                setting: model_setting("openrouter/z-ai/glm-5.3-flash"),
                 updated_at: 0,
             },
             false,
@@ -3135,6 +3186,80 @@ mod tests {
             keys,
             vec!["enricher"],
             "a refused declaration must leave no row"
+        );
+    }
+
+    fn unknown_composite() -> WorkflowPersistError {
+        WorkflowPersistError::Composite(CompositeError::UnknownComposite {
+            reference: "review".into(),
+            composite: "judge".into(),
+            declared: vec![],
+        })
+    }
+
+    fn composite_read_failure() -> WorkflowPersistError {
+        WorkflowPersistError::Composite(CompositeError::Settings(SettingsError::CorruptRow(
+            "workflow_composites unreadable".into(),
+        )))
+    }
+
+    /// A `settings.db` failure UNDER composite resolution is storage, never the author's: 500.
+    /// The unknown-composite control shares the arm's neighbours, so a map that made every
+    /// composite error one status fails here.
+    #[test]
+    fn workflow_def_maps_a_composite_read_failure_to_500() {
+        let status = |e| workflow_http_error(e).into_response().status();
+        assert_eq!(
+            status(composite_read_failure()),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(status(unknown_composite()), StatusCode::BAD_REQUEST);
+    }
+
+    /// A broken stored composite row is the author's to fix: 400. A workflow row
+    /// that no longer decodes is corruption: 500.
+    #[test]
+    fn a_broken_composite_row_is_400_and_a_corrupt_workflow_row_is_500() {
+        let status = |e| workflow_http_error(e).into_response().status();
+        let decode = serde_json::from_str::<u8>("null").expect_err("a decode error");
+        let broken = WorkflowPersistError::Composite(CompositeError::StoredRow {
+            name: "judge".into(),
+            path: "/body/nodes/0/kind".into(),
+            source: Box::new(CompositeError::Json(decode)),
+        });
+        assert_eq!(status(broken), StatusCode::BAD_REQUEST);
+
+        let decode = serde_json::from_str::<u8>("null").expect_err("a decode error");
+        let corrupt = WorkflowPersistError::CorruptDefinition {
+            id: "wf".into(),
+            path: "/graph/nodes/0/kind".into(),
+            source: decode,
+        };
+        assert_eq!(status(corrupt), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    /// `POST /workflow_run` classifies a definition refusal exactly as `GET /workflow_def` does:
+    /// the author's error is 400, a storage failure 500.
+    #[test]
+    fn workflow_run_maps_definition_errors_like_workflow_def() {
+        let status = |e: WorkflowPersistError| {
+            let run = WorkflowStartError::Run(Box::new(DeclaredRunError::from(e)));
+            SettingsHttpError::from(run).into_response().status()
+        };
+        assert_eq!(status(unknown_composite()), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            status(WorkflowPersistError::Invalid(vec![])),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            status(composite_read_failure()),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            status(WorkflowPersistError::Settings(SettingsError::CorruptRow(
+                "workflow_defs unreadable".into()
+            ))),
+            StatusCode::INTERNAL_SERVER_ERROR
         );
     }
 }

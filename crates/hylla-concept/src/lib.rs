@@ -47,7 +47,7 @@ pub mod handlers {
         EXTRACT_DONE_KIND, ExtractReadyError, ExtractReadyStatus, MarkExtractDoneOutcome,
         extract_done_marker_id, extract_ready, mark_extract_done,
     };
-    pub use link::{LinkCorpusError, LinkCorpusOutcome, link_corpus};
+    pub use link::{LinkConcept, LinkCorpusError, LinkCorpusOutcome, LinkSense, link_corpus};
     pub use resolve::{ResolveSenseError, ResolveSlugResult, resolve_exact, resolve_slug};
     pub use submit::{
         SelectedSubmitConceptRequest, SubmitConceptOutcome, SubmitConceptRequest,
@@ -110,6 +110,22 @@ pub mod analogy {
             expected: usize,
             /// Number of vectors the embedder actually returned.
             actual: usize,
+        },
+        /// Two vectors of different widths: a cosine over them would compare
+        /// only their common prefix, so the score would be fabricated. Checked
+        /// whether or not a width was declared.
+        #[error(
+            "embedding width mismatch: `{first}` has {first_width} values, `{other}` has {other_width}"
+        )]
+        EmbeddingWidthMismatch {
+            /// The concept whose width every other vector is held to.
+            first: smol_str::SmolStr,
+            /// Its vector length.
+            first_width: usize,
+            /// The first concept found at a different width.
+            other: smol_str::SmolStr,
+            /// That concept's vector length.
+            other_width: usize,
         },
     }
 }

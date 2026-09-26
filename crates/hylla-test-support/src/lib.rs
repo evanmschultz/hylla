@@ -16,11 +16,14 @@
 //! a `Storage`-shaped API.
 
 pub mod contract;
+pub mod dev_route;
 pub mod fixture_server;
 pub mod fixtures;
+pub mod floor;
 
 pub use contract::storage_contract_suite;
 pub use fixtures::embed_content_declaration;
+pub use floor::vouching_the_stub;
 
 /// Build `scripted_enrichment_agent` and return its path.
 ///

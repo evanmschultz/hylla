@@ -13,9 +13,13 @@
 
 pub mod authority;
 pub mod authority_gate;
+pub mod board_channel;
 pub mod error;
 pub mod filter;
-pub mod prompt_profile;
+pub mod notify;
+/// The ingest profile resolution, which lives BELOW this crate: three ingest
+/// hosts run it and only one of them is here.
+pub use hylla_prompt as prompt_profile;
 pub mod registry;
 pub mod scope;
 pub mod skills_content;
@@ -36,6 +40,12 @@ pub mod tools {
     /// `hylla_admin_harness_{upsert,list,delete}` — construction-stage
     /// orch-only harness-profile administration.
     pub mod admin_harnesses;
+    /// `hylla_admin_node_type_{upsert,list,delete}` — construction-stage
+    /// orch-only node-type taxonomy administration.
+    pub mod admin_node_types;
+    /// `hylla_admin_phone_link_{get,set}` — orch-only phone link settings,
+    /// through the same validated write the desktop app uses.
+    pub mod admin_phone_link;
     /// `hylla_admin_prompt_{upsert,get,list,delete}` — construction-stage
     /// orch-only prompt-template administration.
     pub mod admin_prompts;
@@ -78,7 +88,9 @@ pub mod tools {
     /// `mode` is set.
     pub mod search;
     /// `hylla_settings_model_{set,get,list}` — the ORCH-ONLY settings-admin
-    /// family for per-algo model tiering (EM4B/DL-89; `AuthorityClass::Sm`).
+    /// family for per-algo model tiering (EM4B/DL-89; `AuthorityClass::Sm`),
+    /// plus `hylla_settings_enrichment_claim_policy_set` /
+    /// `hylla_settings_enrichment_claim_policy_get`.
     pub mod settings;
     /// `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` —
     /// the shadow-workspace lifecycle.
@@ -380,9 +392,18 @@ pub struct HyllaServer {
     /// The work graph the card tools read and write. `None` = those tools
     /// refuse by name: an unwired board and an empty one are different states.
     work: Option<std::sync::Arc<hylla_work::WorkGraph>>,
+    /// Declared size limits on orchestrator board writes. `None` = those
+    /// writes refuse by name rather than run unbounded.
+    work_limits: Option<hylla_work::WorkLimits>,
+    /// Where a question to the developer is pushed. `None` = questions refuse
+    /// by name, so an unwired push is never mistaken for a disabled one.
+    notify: Option<hylla_config::NotifyConfig>,
     /// The card and author this serve's agent is pinned to. `None` = no card
     /// pin: agent card tools refuse, and only then may `hylla_board_get` answer.
     card_pin: Option<tools::card::CardPin>,
+    /// Whether answers to this session's board questions are pushed to it.
+    /// `None` = no channel capability declared and no watcher run.
+    board_channel: Option<board_channel::BoardChannel>,
     /// The prompt profile this serve's agent summarizes under (DL-253). PINNED
     /// rather than an argument, exactly as the card is: the agent picks no
     /// profile and cannot name another one, so what an operator edited is what
@@ -390,6 +411,20 @@ pub struct HyllaServer {
     /// carries no prompt at all rather than reaching for a profile nobody
     /// named.
     prompt_profile: Option<hylla_settings::ProfileName>,
+    /// The `hylla.toml` this serve resolved its configuration from, kept so the
+    /// prompt taxonomy reaches the operator's `prompts.node_types` declaration.
+    /// `None` = the shipped declaration plus whatever settings.db holds; a
+    /// compiled taxonomy an operator cannot redeclare would violate §1.
+    config_path: Option<camino::Utf8PathBuf>,
+    /// [`Self::config_path`] and the environment READ, once for this serve.
+    ///
+    /// Those two layers need a restart to change, while a STORED row is honoured
+    /// on the next resolution — so the file belongs here and the stored rows do
+    /// not. Filled on first use rather than at construction because
+    /// [`Self::with_config_path`] runs after `new`, and because a refusal must
+    /// reach the caller instead of a constructor that cannot return one. A
+    /// failure caches nothing, so it surfaces on every call.
+    taxonomy_declaration: std::sync::OnceLock<prompt_profile::TaxonomyDeclaration>,
     /// What `hylla_workflow_{run,resume}` drive declared workflows through. `None` = those tools
     /// refuse by name.
     workflow_control: Option<std::sync::Arc<dyn tools::workflow_run::WorkflowControl>>,
@@ -582,8 +617,13 @@ impl HyllaServer {
             eligibility: None,
             pairing_units: None,
             work: None,
+            work_limits: None,
+            notify: None,
             card_pin: None,
+            board_channel: None,
             prompt_profile: None,
+            config_path: None,
+            taxonomy_declaration: std::sync::OnceLock::new(),
             workflow_control: None,
             weights: default_weights(),
             vector_search: hylla_model::VectorSearchMode::Exact,
@@ -756,6 +796,28 @@ impl HyllaServer {
         self
     }
 
+    /// Wires the declared size limits the orchestrator's board writes obey.
+    #[must_use]
+    pub fn with_work_limits(mut self, limits: hylla_work::WorkLimits) -> Self {
+        self.work_limits = Some(limits);
+        self
+    }
+
+    pub(crate) fn work_limits(&self) -> Option<&hylla_work::WorkLimits> {
+        self.work_limits.as_ref()
+    }
+
+    /// Wires the declared sink questions to the developer are pushed to.
+    #[must_use]
+    pub fn with_notify(mut self, notify: hylla_config::NotifyConfig) -> Self {
+        self.notify = Some(notify);
+        self
+    }
+
+    pub(crate) fn notify(&self) -> Option<&hylla_config::NotifyConfig> {
+        self.notify.as_ref()
+    }
+
     /// Pins this serve to one card and author; every card call is checked
     /// against it, and orch-only tools refuse.
     #[must_use]
@@ -786,6 +848,14 @@ impl HyllaServer {
         self.card_pin.as_ref()
     }
 
+    /// Declares the Claude Code channel capability and pushes answers to this
+    /// session's questions from the wired work graph.
+    #[must_use]
+    pub fn with_board_channel(mut self, channel: board_channel::BoardChannel) -> Self {
+        self.board_channel = Some(channel);
+        self
+    }
+
     /// Pins this serve to one prompt profile, so every summary it serves
     /// grounding for is asked under the bodies filed under that profile.
     #[must_use]
@@ -796,6 +866,39 @@ impl HyllaServer {
 
     pub(crate) fn prompt_profile(&self) -> Option<&hylla_settings::ProfileName> {
         self.prompt_profile.as_ref()
+    }
+
+    /// Hands this serve the config file its declarations are read from, so an
+    /// operator's `prompts.node_types` reaches the prompt taxonomy.
+    #[must_use]
+    pub fn with_config_path(mut self, path: camino::Utf8PathBuf) -> Self {
+        self.config_path = Some(path);
+        self
+    }
+
+    /// The node-type taxonomy over every layer this serve can see.
+    ///
+    /// The file and the environment are read ONCE for this serve; the STORED
+    /// layer is re-read here, which is exactly the split the two layers'
+    /// lifetimes demand — `hylla.toml` needs a restart, a stored row is honoured
+    /// on the next resolution. This runs once per NODE on the enrichment path,
+    /// where a blocking file read and a TOML parse bought nothing an operator
+    /// could observe.
+    ///
+    /// # Errors
+    /// Propagates a layer that does not read.
+    pub(crate) async fn prompt_taxonomy(
+        &self,
+    ) -> Result<prompt_profile::Taxonomy, prompt_profile::ProfileResolveError> {
+        let declaration = match self.taxonomy_declaration.get() {
+            Some(held) => held,
+            None => {
+                let read =
+                    prompt_profile::TaxonomyDeclaration::resolve(self.config_path.as_deref())?;
+                self.taxonomy_declaration.get_or_init(|| read)
+            }
+        };
+        prompt_profile::Taxonomy::over(declaration, self.settings.as_ref()).await
     }
 
     /// Replays any GDD edit-session WAL intent a prior process left dangling
@@ -870,10 +973,12 @@ impl HyllaServer {
             + Self::audit_tool_router()
             + Self::settings_tool_router()
             + Self::admin_prompts_tool_router()
+            + Self::admin_node_types_tool_router()
             + Self::admin_groups_tool_router()
             + Self::admin_workflows_tool_router()
             + Self::admin_harnesses_tool_router()
             + Self::admin_routes_tool_router()
+            + Self::admin_phone_link_tool_router()
             + Self::card_tool_router()
             + Self::workflow_run_tool_router()
     }
@@ -1032,8 +1137,38 @@ fn result_digest(bytes: &[u8]) -> Result<String, rmcp::ErrorData> {
 // generating a method this impl block already defines by that name, so
 // providing these here (instead of an empty `impl ... {}`) is enough to
 // wire the gate in without fighting the macro.
-#[rmcp::tool_handler(router = Self::combined_tool_router())]
+//
+// `name` is explicit because the macro's no-name fallback is
+// `Implementation::from_build_env()`, whose `env!` expands inside rmcp's own
+// source — so clients would see this server as `rmcp`/rmcp's version.
+// `version` stays UNSET deliberately: omitting it makes the macro emit
+// `env!("CARGO_PKG_VERSION")` into THIS crate, tracking the workspace version,
+// where a literal would freeze at whatever was typed.
+#[rmcp::tool_handler(router = Self::combined_tool_router(), name = "hylla")]
 impl rmcp::ServerHandler for HyllaServer {
+    /// The macro's `get_info` plus, only when a board channel is declared, the
+    /// Claude Code channel capability and what its events mean. A client that
+    /// never opted in would drop the events anyway; declaring it unasked is
+    /// noise in every session.
+    fn get_info(&self) -> rmcp::model::ServerInfo {
+        let mut capabilities = rmcp::model::ServerCapabilities::builder()
+            .enable_tools()
+            .build();
+        let info = |capabilities| {
+            rmcp::model::ServerInfo::new(capabilities).with_server_info(
+                rmcp::model::Implementation::new("hylla", env!("CARGO_PKG_VERSION")),
+            )
+        };
+        let Some(channel) = &self.board_channel else {
+            return info(capabilities);
+        };
+        capabilities.experimental = Some(std::collections::BTreeMap::from([(
+            board_channel::CHANNEL_CAPABILITY.to_owned(),
+            rmcp::model::JsonObject::new(),
+        )]));
+        info(capabilities).with_instructions(channel.instructions())
+    }
+
     /// Rejects a direct `tools/call` for a wire name [`ScopeBinding`] denies
     /// BEFORE it ever reaches a `#[tool]` method body — the per-call half of
     /// the "disallowed tools never appear in `tools/list`" gate.
@@ -1126,6 +1261,9 @@ pub enum ServeStdioError {
     /// handshake.
     #[error("mcp stdio server task failed to join: {0}")]
     Join(#[from] tokio::task::JoinError),
+    /// The declared board channel could not start or stopped with an error.
+    #[error(transparent)]
+    BoardChannel(#[from] board_channel::BoardChannelError),
 }
 
 /// Serves `server` over stdio (`transport-io`) until the client disconnects
@@ -1139,14 +1277,40 @@ pub enum ServeStdioError {
 /// `CancellationToken` seam belongs to the CLI bin (`hylla serve`, a later
 /// build unit) that owns process-level signal handling, not this library
 /// function.
+///
+/// A declared board channel takes its "already seen" snapshot BEFORE the
+/// handshake, so an answer written while the client connects is still pushed.
 pub async fn serve_stdio(server: HyllaServer) -> Result<(), ServeStdioError> {
     use rmcp::ServiceExt as _;
 
+    let watcher = match (&server.board_channel, &server.work) {
+        (None, _) => None,
+        (Some(_), None) => return Err(board_channel::BoardChannelError::NoWorkGraph.into()),
+        (Some(channel), Some(work)) => {
+            Some(board_channel::Watcher::start(channel.clone(), std::sync::Arc::clone(work)).await?)
+        }
+    };
     let running = server
         .serve(rmcp::transport::io::stdio())
         .await
         .map_err(|e| ServeStdioError::Initialize(Box::new(e)))?;
-    running.waiting().await?;
+    let Some(watcher) = watcher else {
+        running.waiting().await?;
+        return Ok(());
+    };
+    let mut watch = tokio::spawn(watcher.run(running.peer().clone()));
+    let served = running.waiting();
+    tokio::pin!(served);
+    tokio::select! {
+        done = &mut served => {
+            watch.abort();
+            done?;
+        }
+        stopped = &mut watch => {
+            stopped??;
+            served.await?;
+        }
+    }
     Ok(())
 }
 
@@ -1180,6 +1344,162 @@ mod tests {
     /// unit (which owns the actual `hylla serve` binary).
     fn _assert_server_handler<T: rmcp::ServerHandler>() {}
     const _: fn() = _assert_server_handler::<HyllaServer>;
+
+    /// A `hylla.toml` declaring one raw kind onto `key`.
+    fn taxonomy_file(dir: &tempfile::TempDir, key: &str) -> camino::Utf8PathBuf {
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml"))
+            .expect("utf-8 tempdir");
+        std::fs::write(
+            path.as_std_path(),
+            format!(
+                "[[prompts.node_types]]\nraw = \"code.function_item\"\nsemantic = \"function\"\n\
+                 required = [{{ action = \"summarize\", key = \"{key}\" }}]\n"
+            ),
+        )
+        .expect("write declaration");
+        path
+    }
+
+    /// The coordinate this server's taxonomy resolves `code.function_item` to.
+    async fn resolved_key(server: &HyllaServer) -> String {
+        server
+            .prompt_taxonomy()
+            .await
+            .expect("the taxonomy resolves")
+            .required_coordinate_for_kind("code.function_item", "summarize")
+            .expect("declared")
+            .expect("a function is summarized")
+            .0
+    }
+
+    /// THE FILE LAYER IS READ ONCE PER SERVE, and the STORED layer is still read
+    /// every time. That split is the two layers' own lifetimes: `hylla.toml`
+    /// needs a restart, a stored row is honoured on the next resolution — so
+    /// re-reading the file per NODE bought a blocking `read_to_string` and a TOML
+    /// parse for an edit no running process can see.
+    ///
+    /// COUNTED at the production entry point: five resolutions with the file
+    /// DELETED under the server. Before this change every one of the five failed;
+    /// the control below is that same read, still refusing when it is the first.
+    #[tokio::test]
+    async fn the_config_file_is_read_once_per_serve_and_the_stored_layer_every_time() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = taxonomy_file(&dir, "code.from_file");
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await)
+            .with_settings(settings.clone())
+            .with_config_path(path.clone());
+
+        assert_eq!(resolved_key(&server).await, "code.from_file");
+
+        std::fs::remove_file(path.as_std_path()).expect("delete the declaration");
+        let mut served = 0;
+        for _ in 0..5 {
+            if server.prompt_taxonomy().await.is_ok() {
+                served += 1;
+            }
+        }
+        assert_eq!(served, 5, "the file is still read per resolution");
+        assert_eq!(
+            resolved_key(&server).await,
+            "code.from_file",
+            "the once-read declaration was lost"
+        );
+
+        // THE CONTROL: a serve whose FIRST read meets the absent file must still
+        // refuse — a memo that swallowed the read would pass the count above.
+        let fresh = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await)
+            .with_settings(settings.clone())
+            .with_config_path(path);
+        assert!(
+            fresh.prompt_taxonomy().await.is_err(),
+            "an absent declaration was answered from the shipped defaults"
+        );
+
+        // AND THE STORED LAYER IS STILL LIVE: a row written after the first
+        // resolution reaches the next one.
+        settings
+            .prompt_node_type_upsert(
+                "code.function_item",
+                &hylla_config::NodeType {
+                    semantic: "function".to_owned(),
+                    required: vec![hylla_config::RequiredPrompt {
+                        action: "summarize".to_owned(),
+                        key: "code.from_store".to_owned(),
+                    }],
+                },
+            )
+            .await
+            .expect("write the stored row");
+        assert_eq!(
+            resolved_key(&server).await,
+            "code.from_store",
+            "a stored row written while the serve ran was not honoured"
+        );
+    }
+
+    /// THE PER-NODE BODY LOOKUP READS NO PROFILE REGISTRY. The caller already
+    /// holds a normalized `ProfileName` — the artifact's recorded pin or the
+    /// serve's — so re-parsing it and re-reading `prompt_groups` spent a parse
+    /// and a query per node to re-derive what the caller handed in.
+    ///
+    /// COUNTED: five bodies served under a profile the registry does not list at
+    /// all. Before this change all five refused `MissingGroup`.
+    /// `prompt_templates` carries no foreign key to `prompt_groups`
+    /// (`migrate.rs`), so a body under an unlisted group is a real row.
+    ///
+    /// THE CONTROL is the INGEST gate over that same unlisted group, which must
+    /// still refuse: the registry check belongs there, once per run, and taking
+    /// it off the per-node path must not delete it.
+    #[tokio::test]
+    async fn the_per_node_body_lookup_reads_no_profile_registry() {
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let group = hylla_settings::ProfileName::parse("math-books").expect("usable name");
+        let taxonomy = prompt_profile::Taxonomy::shipped().expect("the shipped taxonomy reads");
+        let key = taxonomy
+            .required_coordinate_for_kind("code.function_item", "summarize")
+            .expect("declared")
+            .expect("a function is summarized");
+        settings
+            .prompt_upsert(&group, &key.0, &key.1, "summarize it.")
+            .await
+            .expect("write the body");
+
+        let body = || async {
+            prompt_profile::resolve_node_body(
+                &taxonomy,
+                &settings,
+                &group,
+                "code.function_item",
+                prompt_profile::SUMMARIZE_ACTION,
+            )
+            .await
+        };
+        assert!(
+            settings.group_get(&group).await.is_err(),
+            "the fixture must leave the group UNLISTED, or the count proves nothing"
+        );
+        let mut served = 0;
+        for _ in 0..5 {
+            if matches!(body().await, Ok(Some(_))) {
+                served += 1;
+            }
+        }
+        assert_eq!(served, 5, "the per-node lookup still reads the registry");
+
+        let gate = prompt_profile::resolve_declared_profile(&settings, group.as_str()).await;
+        assert!(
+            matches!(
+                gate,
+                Err(prompt_profile::ProfileResolveError::MissingGroup { .. })
+            ),
+            "the INGEST gate stopped refusing an undeclared profile: {gate:?}"
+        );
+    }
 
     /// Model identity of [`caller_runtime`], distinct from every other declared
     /// model in this crate's fixtures.
@@ -3271,6 +3591,14 @@ mod tests {
             (
                 "tools/admin_harnesses.rs",
                 include_str!("tools/admin_harnesses.rs"),
+            ),
+            (
+                "tools/admin_node_types.rs",
+                include_str!("tools/admin_node_types.rs"),
+            ),
+            (
+                "tools/admin_phone_link.rs",
+                include_str!("tools/admin_phone_link.rs"),
             ),
             (
                 "tools/admin_prompts.rs",

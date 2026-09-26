@@ -357,6 +357,10 @@ fn unreachable_embedder() -> SummaryEmbeddingRuntime {
         None,
         std::time::Duration::from_millis(2_000),
         std::time::Duration::from_millis(250),
+        hylla_llm::DeclaredWidth {
+            width: hylla_ingest::testing::dimension(),
+            request: false,
+        },
     )
     .expect("setup: build the bounded client");
     SummaryEmbeddingRuntime::new(

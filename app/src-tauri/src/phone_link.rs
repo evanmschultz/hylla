@@ -1,0 +1,629 @@
+//! The phone link's settings.db row, as the cascade the remote server reads.
+//!
+//! The row is the only source. Only where the data directory lives comes from
+//! the environment, because settings.db is inside it.
+
+use camino::Utf8Path;
+use hylla_config::{Cascade, Layer, PinnedLeaf};
+use hylla_settings::{InvalidPhoneLink, PhoneLink, TailscaleLookup};
+
+/// What a paired phone may always do, whatever `commands` holds: list the
+/// desktop's own terminals, watch them, and type into them. None of these
+/// starts a process — a PTY the phone did not open is written only by
+/// attaching, and an attached PTY's size stays the desktop's — so an empty
+/// `commands` is a phone with no shell of its own.
+pub const VIEW_AND_TYPE: [&str; 8] = [
+    "remote_sessions",
+    "remote_pty_attach",
+    "terminal_owner",
+    "terminal_take",
+    "pty_write",
+    "pty_resize",
+    "plugin:event|listen",
+    "plugin:event|unlisten",
+];
+
+/// What is known about an offered address, which is what the panel names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AddressKind {
+    /// Tailscale itself lists it for this machine.
+    Tailscale,
+    /// A private home or office network address.
+    Lan,
+    /// Shared space (100.64.0.0/10) that Tailscale does not claim: an ISP's
+    /// carrier NAT uses the same range, so it is named by address alone.
+    Other,
+}
+
+/// One address this machine holds, offered as a choice and never applied
+/// unless picked.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AddressChoice {
+    pub kind: AddressKind,
+    pub ip: std::net::Ipv4Addr,
+}
+
+/// Only an address a phone can be told to dial: never a wildcard, loopback,
+/// or public address, so a choice can never open the link to the internet.
+/// `tailnet` is what Tailscale lists for this machine; the range alone never
+/// makes an address Tailscale.
+#[must_use]
+pub fn address_kind(ip: std::net::Ipv4Addr, tailnet: &[std::net::Ipv4Addr]) -> Option<AddressKind> {
+    let [a, b, ..] = ip.octets();
+    let shared = a == 100 && (64..128).contains(&b);
+    if !shared && !ip.is_private() {
+        None
+    } else if tailnet.contains(&ip) {
+        Some(AddressKind::Tailscale)
+    } else if ip.is_private() {
+        Some(AddressKind::Lan)
+    } else {
+        Some(AddressKind::Other)
+    }
+}
+
+/// This machine's tailnet addresses as Tailscale itself reports them. Empty
+/// when Tailscale is absent, stopped, or too slow to answer.
+fn tailnet_ips(lookup: &TailscaleLookup) -> Vec<std::net::Ipv4Addr> {
+    lookup
+        .clis
+        .iter()
+        .find_map(|cli| tailscale_ip4(cli, lookup))
+        .unwrap_or_default()
+}
+
+fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ipv4Addr>> {
+    use std::io::Read as _;
+    let mut child = std::process::Command::new(cli)
+        .args(["ip", "-4"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(lookup.wait_ms.get());
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(lookup.poll_ms.get()));
+            }
+            Ok(None) | Err(_) => {
+                // Best effort: a child that will not die is reaped by the OS
+                // when this process exits; the lookup has already given up.
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    status
+        .success()
+        .then(|| out.lines().filter_map(|l| l.trim().parse().ok()).collect())
+}
+
+/// The source address the OS would use to reach `probe`. A UDP connect only
+/// consults the routing table; no packet leaves the machine.
+fn route_source(probe: std::net::SocketAddrV4) -> Option<std::net::Ipv4Addr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect(probe).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) => Some(ip),
+        std::net::IpAddr::V6(_) => None,
+    }
+}
+
+/// This machine's offerable addresses, Tailscale first. Empty when no network
+/// is up.
+///
+/// # Errors
+/// The shipped Tailscale lookup does not parse.
+pub fn address_choices() -> Result<Vec<AddressChoice>, hylla_settings::SettingsError> {
+    let lookup = hylla_settings::shipped_tailscale_lookup()?;
+    Ok(address_choices_with(&lookup))
+}
+
+fn address_choices_with(lookup: &TailscaleLookup) -> Vec<AddressChoice> {
+    let tailnet = tailnet_ips(lookup);
+    let routed = lookup.route_probes.iter().copied().filter_map(route_source);
+    choices_from(tailnet.iter().copied().chain(routed), &tailnet)
+}
+
+/// Classified, deduplicated and Tailscale first.
+fn choices_from(
+    found: impl IntoIterator<Item = std::net::Ipv4Addr>,
+    tailnet: &[std::net::Ipv4Addr],
+) -> Vec<AddressChoice> {
+    let mut choices: Vec<AddressChoice> = Vec::new();
+    for ip in found {
+        let Some(kind) = address_kind(ip, tailnet) else {
+            continue;
+        };
+        if !choices.iter().any(|c| c.ip == ip) {
+            choices.push(AddressChoice { kind, ip });
+        }
+    }
+    choices.sort_by_key(|c| c.kind != AddressKind::Tailscale);
+    choices
+}
+
+/// The declaration's cascade. `data_root` is the resolved data directory,
+/// where the link keeps its key and paired phones.
+///
+/// # Errors
+/// A row that would not pass [`PhoneLink::validate`]: settings.db can be
+/// edited from outside the app, so the refusal is repeated at the point of use.
+pub fn cascade(link: &PhoneLink, data_root: &Utf8Path) -> Result<Cascade, Vec<InvalidPhoneLink>> {
+    link.validate()?;
+    let t = &link.tuning;
+    let joined = |items: &[u64]| {
+        items
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let mut commands: Vec<&str> = VIEW_AND_TYPE.to_vec();
+    for entry in &link.commands {
+        if !commands.contains(&entry.as_str()) {
+            commands.push(entry);
+        }
+    }
+    let mut leaves: Vec<(&str, PinnedLeaf)> = vec![
+        ("COMMANDS", PinnedLeaf::Str(commands.join(","))),
+        ("OSC_SELECTORS", PinnedLeaf::Str(joined(&t.osc_selectors))),
+        ("RECORD_BUCKETS", PinnedLeaf::Str(joined(&t.record_buckets))),
+    ];
+    if link.enabled {
+        if let Some(listen) = &link.listen {
+            leaves.push(("BIND", PinnedLeaf::Str(listen.trim().to_owned())));
+        }
+    }
+    if !t.origins.is_empty() {
+        leaves.push(("ORIGINS", PinnedLeaf::Str(t.origins.join(","))));
+    }
+    for (key, n) in [
+        ("PAIRING_TTL_SECS", t.pairing_ttl_secs),
+        ("DEVICE_TTL_SECS", t.device_ttl_secs),
+        ("EXPIRY_RECHECK_SECS", t.expiry_recheck_secs),
+        ("REPLAY_RING_BYTES", t.replay_ring_bytes),
+        ("BROADCAST_CHUNKS", t.broadcast_chunks),
+        ("OSC_MAX_BYTES", t.osc_max_bytes),
+        ("REPLY_HOLD_MAX", t.reply_hold_max),
+        ("TYPING_HOLD_MS", t.typing_hold_ms),
+        ("TYPING_WAIT_LIMIT_MS", t.typing_wait_limit_ms),
+        ("TYPING_QUEUE_MAX", t.typing_queue_max),
+        ("OUTBOUND_FRAMES", t.outbound_frames),
+        ("CONCURRENT_CALLS", t.concurrent_calls),
+        ("PENDING_HANDSHAKES", t.pending_handshakes),
+        ("HANDSHAKES_PER_SOURCE", t.handshakes_per_source),
+        ("HANDSHAKE_WINDOW_SECS", t.handshake_window_secs),
+        ("FAILED_AUTHS_BEFORE_REVOKE", t.failed_auths_before_revoke),
+        ("KEYSTROKE_TICK_MS", t.keystroke_tick_ms),
+        ("KEYSTROKE_CHAFF_MIN_MS", t.keystroke_chaff_min_ms),
+        ("KEYSTROKE_CHAFF_MAX_MS", t.keystroke_chaff_max_ms),
+        ("KEYSTROKE_RECORD_BYTES", t.keystroke_record_bytes),
+    ] {
+        leaves.push((key, PinnedLeaf::Inferred(n.to_string())));
+    }
+    let mut cascade = Cascade::new();
+    cascade.push(Layer::from_typed_pairs(std::iter::once((
+        "HYLLA_DATA_DIR".to_owned(),
+        PinnedLeaf::Str(data_root.to_string()),
+    ))));
+    cascade.push(row_layer(leaves));
+    Ok(cascade)
+}
+
+fn row_layer(leaves: Vec<(&str, PinnedLeaf)>) -> Layer {
+    Layer::from_settings_rows(std::iter::once((
+        hylla_settings::PHONE_LINK_KEY.to_owned(),
+        leaves
+            .into_iter()
+            .map(|(key, leaf)| (format!("HYLLA_REMOTE_TERMINAL__{key}"), leaf))
+            .collect::<Vec<_>>(),
+    )))
+}
+
+/// The replay ring and broadcast bounds every new terminal is spawned with,
+/// taken from the phone-link row. Held apart from the link itself because a
+/// terminal opened while the link is off must still be attachable once it is
+/// turned on.
+#[derive(Default)]
+pub struct FanoutBounds(std::sync::RwLock<Cascade>);
+
+impl FanoutBounds {
+    /// Follows `link`; `None` (no row) leaves new terminals with no fanout.
+    pub fn follow(&self, link: Option<&PhoneLink>) {
+        let mut cascade = Cascade::new();
+        if let Some(link) = link {
+            cascade.push(row_layer(vec![
+                (
+                    "REPLAY_RING_BYTES",
+                    PinnedLeaf::Inferred(link.tuning.replay_ring_bytes.to_string()),
+                ),
+                (
+                    "BROADCAST_CHUNKS",
+                    PinnedLeaf::Inferred(link.tuning.broadcast_chunks.to_string()),
+                ),
+            ]));
+        }
+        *self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = cascade;
+    }
+
+    /// What a spawn reads its fanout from.
+    pub fn cascade(&self) -> Cascade {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// The shipped full-app list, declared on, as the remote server reads it.
+#[cfg(test)]
+pub(crate) fn full_app_declaration() -> Cascade {
+    let link = PhoneLink {
+        enabled: true,
+        listen: Some("127.0.0.1:4960".to_owned()),
+        commands: hylla_settings::shipped_full_app_commands().expect("the list parses"),
+        ..hylla_settings::shipped_phone_link().expect("the seed parses")
+    };
+    cascade(&link, Utf8Path::new("/nonexistent/hylla-phone-link-test")).expect("valid")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::remote;
+
+    fn on(listen: &str) -> PhoneLink {
+        PhoneLink {
+            enabled: true,
+            listen: Some(listen.to_owned()),
+            ..hylla_settings::shipped_phone_link().expect("seed parses")
+        }
+    }
+
+    fn root() -> &'static Utf8Path {
+        Utf8Path::new("/nonexistent/hylla-phone-link-test")
+    }
+
+    fn commands(cascade: &Cascade) -> String {
+        cascade
+            .resolve::<String>(remote::COMMANDS_KEY)
+            .expect("declared")
+            .value
+    }
+
+    #[test]
+    fn an_empty_command_list_grants_viewing_and_typing_and_nothing_that_starts_a_process() {
+        let cascade = cascade(&on("127.0.0.1:4960"), root()).expect("valid");
+        assert_eq!(commands(&cascade), VIEW_AND_TYPE.join(","));
+        for starts in [
+            "pty_open",
+            "shell_run_command",
+            "shell_bg_spawn",
+            "lsp_spawn",
+        ] {
+            assert!(
+                !commands(&cascade).split(',').any(|c| c == starts),
+                "{starts}"
+            );
+        }
+    }
+
+    /// "Allow the whole app" is one click, so it must still keep out what no
+    /// phone should hold: secrets, closing every terminal, and the desktop's
+    /// own controls over the link.
+    #[test]
+    fn the_full_app_list_keeps_out_secrets_close_all_and_the_links_own_controls() {
+        let listed = commands(&full_app_declaration());
+        let listed: Vec<&str> = listed.split(',').collect();
+        let admits = |cmd: &str| {
+            listed.iter().any(|entry| match entry.strip_suffix("|*") {
+                Some(prefix) => cmd.strip_prefix(prefix).is_some_and(|r| r.starts_with('|')),
+                None => *entry == cmd,
+            })
+        };
+        let kept_out = [
+            "secrets_get",
+            "secrets_get_all",
+            "pty_close_all",
+            "open_settings_window",
+            "remote_pairing_show",
+            "remote_device_revoke",
+            "remote_link_rotate",
+            "remote_link_settings_show",
+            "remote_link_settings_save",
+            "remote_link_addresses",
+            "remote_set_paused",
+            "remote_paused",
+            "remote_connections",
+            "plugin:process|restart",
+        ];
+        assert_eq!(
+            (
+                ["pty_open", "remote_pty_attach", "plugin:event|listen"].map(admits),
+                kept_out
+                    .iter()
+                    .copied()
+                    .filter(|c| admits(c))
+                    .collect::<Vec<_>>(),
+            ),
+            ([true, true, true], Vec::<&str>::new())
+        );
+    }
+
+    #[test]
+    fn fanout_bounds_follow_the_row_whether_or_not_the_link_is_on() {
+        let bounds = FanoutBounds::default();
+        let before = crate::modules::pty::fanout::FanoutLimits::declared(&bounds.cascade());
+        bounds.follow(Some(&PhoneLink {
+            enabled: false,
+            ..on("127.0.0.1:4960")
+        }));
+        let after = crate::modules::pty::fanout::FanoutLimits::declared(&bounds.cascade())
+            .expect("valid")
+            .expect("declared");
+        assert_eq!(
+            (
+                before.expect("valid"),
+                after.ring_bytes,
+                after.broadcast_chunks
+            ),
+            (None, 262_144, 256)
+        );
+    }
+
+    fn ip(s: &str) -> std::net::Ipv4Addr {
+        s.parse().expect("ipv4")
+    }
+
+    #[test]
+    fn only_tailnet_and_private_addresses_are_ever_offered() {
+        let tailnet = [ip("100.64.0.1")];
+        let kind = |s: &str| address_kind(ip(s), &tailnet);
+        assert_eq!(
+            [
+                "100.64.0.1",
+                "100.127.255.254",
+                "100.63.0.1",
+                "100.128.0.1",
+                "192.168.1.20",
+                "10.0.0.5",
+                "172.16.4.4",
+                "0.0.0.0",
+                "127.0.0.1",
+                "8.8.8.8",
+                "169.254.1.1",
+            ]
+            .map(kind),
+            [
+                Some(AddressKind::Tailscale),
+                Some(AddressKind::Other),
+                None,
+                None,
+                Some(AddressKind::Lan),
+                Some(AddressKind::Lan),
+                Some(AddressKind::Lan),
+                None,
+                None,
+                None,
+                None,
+            ]
+        );
+    }
+
+    /// An ISP's carrier NAT hands out the same range, so the range alone is
+    /// never called Tailscale.
+    #[test]
+    fn a_shared_range_address_is_tailscale_only_when_tailscale_lists_it() {
+        let cgnat = ip("100.72.3.4");
+        assert_eq!(
+            (
+                address_kind(cgnat, &[]),
+                address_kind(cgnat, &[cgnat]),
+                choices_from([ip("192.168.1.20"), cgnat, cgnat], &[cgnat]),
+            ),
+            (
+                Some(AddressKind::Other),
+                Some(AddressKind::Tailscale),
+                vec![
+                    AddressChoice {
+                        kind: AddressKind::Tailscale,
+                        ip: cgnat
+                    },
+                    AddressChoice {
+                        kind: AddressKind::Lan,
+                        ip: ip("192.168.1.20")
+                    },
+                ],
+            )
+        );
+    }
+
+    /// For a fake CLI that answers: a fresh script's first exec can be held
+    /// by the OS's scan for seconds under load, and an answer ends the wait.
+    const PATIENT_MS: u64 = 30_000;
+
+    /// A fake `tailscale` in a temp dir running `body`; the dir must outlive use.
+    fn fake_cli(body: &str) -> (tempfile::TempDir, String) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let cli = dir.path().join("tailscale");
+        std::fs::write(&cli, format!("#!/bin/sh\n{body}\n")).expect("the script");
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let path = cli.to_str().expect("utf-8").to_owned();
+        (dir, path)
+    }
+
+    /// The declared wait, and nothing else, bounds a CLI that never answers:
+    /// two different waits must each be honoured, which no single compiled
+    /// value can do.
+    #[test]
+    fn a_tailscale_cli_that_hangs_is_given_up_on_at_the_declared_wait() {
+        let (_dir, cli) = fake_cli("exec sleep 30");
+        let give_up_after = |wait_ms: u64| {
+            let lookup = TailscaleLookup {
+                wait_ms: std::num::NonZeroU64::new(wait_ms).expect("non-zero"),
+                poll_ms: std::num::NonZeroU64::new(10).expect("non-zero"),
+                clis: vec![cli.clone()],
+                route_probes: vec![],
+            };
+            let started = std::time::Instant::now();
+            let found = tailnet_ips(&lookup);
+            (found, started.elapsed())
+        };
+        let ms = std::time::Duration::from_millis;
+
+        let (short_found, short) = give_up_after(150);
+        let (long_found, long) = give_up_after(1_200);
+
+        assert!(
+            short_found.is_empty()
+                && long_found.is_empty()
+                && (ms(150)..ms(1_200)).contains(&short)
+                && long >= ms(1_200),
+            "150ms wait took {short:?}, 1200ms wait took {long:?}"
+        );
+    }
+
+    /// Where to look is declared: with no CLI and no route probe, nothing is
+    /// found, however many networks this machine has.
+    #[test]
+    fn an_empty_lookup_probes_nothing() {
+        let lookup = TailscaleLookup {
+            clis: vec![],
+            route_probes: vec![],
+            ..hylla_settings::shipped_tailscale_lookup().expect("the seed parses")
+        };
+        assert_eq!(address_choices_with(&lookup), vec![]);
+    }
+
+    #[test]
+    fn a_tailscale_cli_that_answers_is_read() {
+        let (_dir, cli) = fake_cli("echo 100.64.0.9");
+        let lookup = TailscaleLookup {
+            clis: vec!["/nonexistent/tailscale".to_owned(), cli],
+            wait_ms: std::num::NonZeroU64::new(PATIENT_MS).expect("non-zero"),
+            ..hylla_settings::shipped_tailscale_lookup().expect("the seed parses")
+        };
+
+        assert_eq!(tailnet_ips(&lookup), vec![ip("100.64.0.9")]);
+    }
+
+    /// A fake CLI, so the suite never runs this machine's real Tailscale; the
+    /// shipped route probes still read this machine's routes, which only
+    /// consults the routing table.
+    #[test]
+    fn every_detected_choice_is_classified_unique_and_tailscale_first() {
+        let (_dir, cli) = fake_cli("echo 100.64.0.9");
+        let lookup = TailscaleLookup {
+            clis: vec![cli],
+            wait_ms: std::num::NonZeroU64::new(PATIENT_MS).expect("non-zero"),
+            ..hylla_settings::shipped_tailscale_lookup().expect("the seed parses")
+        };
+        let tailnet = tailnet_ips(&lookup);
+        assert_eq!(tailnet, vec![ip("100.64.0.9")]);
+        let choices = address_choices_with(&lookup);
+        assert_eq!(
+            choices.first(),
+            Some(&AddressChoice {
+                kind: AddressKind::Tailscale,
+                ip: ip("100.64.0.9")
+            })
+        );
+        let mut seen = std::collections::HashSet::new();
+        assert!(
+            choices
+                .iter()
+                .all(|c| address_kind(c.ip, &tailnet) == Some(c.kind) && seen.insert(c.ip)),
+            "{choices:?}"
+        );
+        assert!(
+            choices
+                .windows(2)
+                .all(|w| w[0].kind == AddressKind::Tailscale || w[1].kind != AddressKind::Tailscale),
+            "{choices:?}"
+        );
+    }
+
+    #[test]
+    fn a_choice_reaches_the_panel_as_kind_and_dotted_ip() {
+        let json = serde_json::to_value(AddressChoice {
+            kind: AddressKind::Tailscale,
+            ip: std::net::Ipv4Addr::new(100, 64, 0, 1),
+        })
+        .expect("json");
+        assert_eq!(
+            json,
+            serde_json::json!({"kind": "tailscale", "ip": "100.64.0.1"})
+        );
+    }
+
+    #[test]
+    fn declared_commands_are_added_once() {
+        let link = PhoneLink {
+            commands: vec!["pty_open".into(), "pty_write".into()],
+            ..on("127.0.0.1:4960")
+        };
+        let listed = commands(&cascade(&link, root()).expect("valid"));
+        assert_eq!(
+            listed.split(',').filter(|c| *c == "pty_write").count(),
+            1,
+            "{listed}"
+        );
+        assert!(listed.ends_with(",pty_open"), "{listed}");
+    }
+
+    #[test]
+    fn off_declares_no_bind_even_with_an_address_kept() {
+        let link = PhoneLink {
+            enabled: false,
+            ..on("127.0.0.1:4960")
+        };
+        let cascade = cascade(&link, root()).expect("valid");
+        assert!(cascade
+            .resolve_optional::<String>(remote::BIND_KEY)
+            .expect("readable")
+            .is_none());
+        assert_eq!(
+            remote::declared_expiry_recheck(&cascade).expect("valid"),
+            None
+        );
+    }
+
+    #[test]
+    fn every_network_is_refused_at_the_point_of_use_too() {
+        assert!(matches!(
+            cascade(&on("[::ffff:0.0.0.0]:4960"), root())
+                .expect_err("refused")
+                .as_slice(),
+            [InvalidPhoneLink::ListenUnspecified { .. }]
+        ));
+    }
+
+    #[test]
+    fn the_shipped_bounds_pass_the_servers_own_checks() {
+        let cascade = cascade(&on("127.0.0.1:4960"), root()).expect("valid");
+        assert_eq!(
+            remote::declared_expiry_recheck(&cascade).expect("valid"),
+            Some(std::time::Duration::from_secs(60))
+        );
+        assert_eq!(
+            cascade
+                .resolve::<String>(remote::BIND_KEY)
+                .expect("declared")
+                .value,
+            "127.0.0.1:4960"
+        );
+    }
+}

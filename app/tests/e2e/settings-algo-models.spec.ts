@@ -1,5 +1,5 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
+import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
@@ -276,6 +276,36 @@ const ACCEPTED_ENTRIES = [
  */
 const UNSAFE_BUDGET = "9007199254740993";
 
+/**
+ * Every effort token, ranged rather than sampled: a token the panel lists but
+ * `ReasoningEffort::from_normalized` refuses is a 400 on save, and a sampled
+ * test would find that only for the token it happened to pick.
+ *
+ * This list and the panel's are held to the Rust domain by
+ * `crates/hylla-config/tests/effort_domain_is_one_domain.rs`, which reads both
+ * files. Without it the range is over a hand-kept copy of the thing under test,
+ * which is a claim of coverage rather than coverage.
+ */
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+/**
+ * The effort field's hint, verbatim. It is shipped COPY telling an operator the
+ * one thing the screen cannot show — no request reads THIS row — so it is
+ * asserted where it is announced rather than trusted to a reading
+ * (`docs/DEFERRED.md` AF59). It goes red when the reach changes and the copy
+ * does not, which is the pairing that makes the claim maintainable.
+ *
+ * Two words are load-bearing. READS, not sends: a Hylla request already carries
+ * `reasoning_effort` (`crates/hylla-mcp/src/tools/concepts.rs`, resolved from
+ * the caller's own `models_toml`), so "no request sends it" was false copy. And
+ * REQUEST, not nothing: this panel renders the row, and
+ * `hylla_settings_model_get` / `_list` return it, so "nothing reads this row"
+ * is contradicted by the screen the sentence sits on. `README.md`'s "no chat
+ * request reads them out of this file yet" is the same claim about the same
+ * reach, and the two must not drift.
+ */
+const EFFORT_HINT = "Saved on the algorithm. No request reads it yet.";
+
 /** The operator's replace gesture — select what is there, type over it. */
 async function retype(page: Page, label: string, raw: string): Promise<void> {
   const field = page.getByLabel(label, { exact: true });
@@ -325,6 +355,63 @@ test.describe("algo model settings carry every field the mirror declares (live d
     expect(await backendSetting(page, algoId)).toEqual({
       ...DECLARED,
       model: revised,
+    });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  for (const effort of EFFORTS) {
+    test(`reasoning effort ${effort} is offered, saved and read back`, async ({
+      page,
+    }, testInfo) => {
+      const errors = collectBrowserErrors(page);
+      const algoId = freshAlgoId(testInfo);
+      await seed(page, algoId, { model: DECLARED.model });
+
+      await openModels(page);
+      await page.getByTestId(`algo-edit-${algoId}`).click();
+      await expect(page.getByTestId("algo-form")).toBeVisible();
+
+      await page.getByLabel("Reasoning effort", { exact: true }).click();
+      await page.getByRole("option", { name: effort, exact: true }).click();
+      await page.getByTestId("algo-save").click();
+      await expect(page.getByTestId("algo-form")).toHaveCount(0);
+
+      expect(
+        (await backendSetting(page, algoId))?.reasoning_effort,
+        "a token the panel offers must be one the backend accepts",
+      ).toBe(effort);
+      expect(errors, errors.join("\n")).toHaveLength(0);
+    });
+  }
+
+  test("the effort field says where it applies, and a screen reader hears it", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const algoId = freshAlgoId(testInfo);
+    await seed(page, algoId, { model: DECLARED.model });
+
+    await openModels(page);
+    await page.getByTestId(`algo-edit-${algoId}`).click();
+    await expect(page.getByTestId("algo-form")).toBeVisible();
+
+    // Visible is not enough: the hint must be BOUND to the control, or it is a
+    // line a screen-reader user never hears at the moment they choose a tier.
+    const control = page.getByLabel("Reasoning effort", { exact: true });
+    const describedBy = await control.getAttribute("aria-describedby");
+    expect(describedBy, "the hint must be announced with the control").toBe(
+      "algo-field-reasoning_effort-hint",
+    );
+    const hint = page.locator(`#${describedBy}`);
+    await expect(hint).toBeVisible();
+    await expect(hint).toHaveText(EFFORT_HINT);
+
+    // The FORM, not the page: this panel lives in an inner scroll container, so
+    // a `fullPage` capture of the settings window frames everything except the
+    // control under judgement.
+    await testInfo.attach("algo-effort-hint", {
+      body: await page.getByTestId("algo-form").screenshot(),
+      contentType: "image/png",
     });
     expect(errors, errors.join("\n")).toHaveLength(0);
   });

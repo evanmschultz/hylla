@@ -491,10 +491,11 @@ async fn spawn_one(
         outcome: outcome_str,
         usage_json: usage_json(&outcome),
         transcript_xxh64,
-        // NONE, not an empty set: this path resolves no deny declaration yet, and
-        // an empty value here would record a full-shell spawn as a deliberate
-        // choice nobody made.
-        applied_deny_json: None,
+        // The whole floor the adapter just stamped, never a reference: the asset
+        // stays editable, so a pointer would later describe a policy that never
+        // ran. Always `Some`: every route names its floor (`BuiltinDenySet` has
+        // no `Default`), so an empty one is the floor this spawn ran under.
+        applied_deny_json: Some(route.deny_tools.audit_json()),
     };
 
     // Promote EVERY terminal disposition BEFORE returning — success OR failure.

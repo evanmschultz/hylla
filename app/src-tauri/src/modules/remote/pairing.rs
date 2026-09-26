@@ -42,7 +42,7 @@ impl fmt::Display for PairingError {
             Self::Link(e) => write!(f, "no pairing link to show: {e}"),
             Self::UnspecifiedHost(addr) => write!(
                 f,
-                "remote terminal is bound to {addr}, which a phone cannot dial; declare an explicit address to show a pairing link"
+                "Pairing listens on {addr}, which a phone cannot dial. Pick this computer's own address."
             ),
             Self::Fingerprint(e) => write!(f, "no key fingerprint to show: {e}"),
             Self::Qr(e) => write!(f, "no pairing QR code to show: {e}"),
@@ -74,6 +74,38 @@ impl std::error::Error for PairingError {
     }
 }
 
+/// Why one phone's last attempt did not land. Per device and never per link:
+/// the question a user asks is "why will THIS phone not connect", and a single
+/// link-wide reason answers it for at most one of them.
+///
+/// Only what the desktop can attribute to a phone the panel STILL LISTS. A gate
+/// or Origin refusal happens before any phone is named; a phone that lost its
+/// network sends nothing at all; and an expiry takes the row with it, because
+/// the panel prunes before it reads. None of the three has a row to sit on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultKind {
+    /// A hello named this phone and the reply proving its key did not open.
+    WrongKey,
+    /// The desktop was holding every phone off.
+    DesktopPaused,
+}
+
+impl FaultKind {
+    /// The wire name the panel keys its wording on; stable across renames here.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::WrongKey => "wrongKey",
+            Self::DesktopPaused => "desktopPaused",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceFault {
+    pub kind: FaultKind,
+    pub at: SystemTime,
+}
+
 /// An enrolled phone as the panel lists it: its key only as the fingerprint
 /// the phone shows for itself, so the operator can tell which to revoke.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,16 +115,23 @@ pub struct PairedDevice {
     pub enrolled_at: SystemTime,
     pub expires_at: SystemTime,
     pub fingerprint: String,
+    /// Cleared the moment this phone proves itself, so a row carrying one is a
+    /// phone that has not connected since.
+    pub last_fault: Option<DeviceFault>,
 }
 
 impl PairedDevice {
-    pub(super) fn of(device: &Device) -> Result<Self, PairingError> {
+    pub(super) fn of(
+        device: &Device,
+        last_fault: Option<DeviceFault>,
+    ) -> Result<Self, PairingError> {
         Ok(Self {
             id: device.id.clone(),
             label: device.label.clone(),
             enrolled_at: device.enrolled_at,
             expires_at: device.expires_at,
             fingerprint: fingerprint(&device.public).map_err(PairingError::Fingerprint)?,
+            last_fault,
         })
     }
 }

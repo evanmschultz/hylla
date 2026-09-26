@@ -29,7 +29,7 @@ for (const vp of viewports) {
   await page.getByTestId("graph-hud").waitFor({ timeout: 60_000 });
   await page
     .getByTestId("graph-data-summary")
-    .filter({ hasText: /renderer: ready/ })
+    .filter({ hasText: /renderer: ready(?![\w-])/ })
     .waitFor({ timeout: 60_000 });
   await page.waitForTimeout(3000);
 

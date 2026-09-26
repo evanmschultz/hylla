@@ -401,11 +401,8 @@ mod tests {
     ];
 
     fn example_allowlist() -> Allowlist {
-        let example = camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/examples/desktop-settings.toml");
-        let mut declared = Cascade::new();
-        declared.push(Layer::from_file(&example).expect("the example parses"));
-        Allowlist::declared(&declared).expect("the example list is valid")
+        Allowlist::declared(&crate::phone_link::full_app_declaration())
+            .expect("the full-app list is valid")
     }
 
     #[test]
@@ -428,6 +425,75 @@ mod tests {
 
     async fn phone(server: &Served) -> Ws {
         Ws::pair(server, super::super::PATH).await
+    }
+
+    /// The shipped phone link with an empty command list, served as settings
+    /// would serve it: the phone lists the desktop's terminals and every
+    /// command that would start a process is refused by name.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_empty_phone_command_list_starts_nothing_and_still_lists_the_desktops_terminals() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .expect("a free port")
+            .port();
+        let link = hylla_settings::PhoneLink {
+            enabled: true,
+            listen: Some(format!("127.0.0.1:{port}")),
+            commands: Vec::new(),
+            ..hylla_settings::shipped_phone_link().expect("the seed parses")
+        };
+        let declared = crate::phone_link::cascade(
+            &link,
+            camino::Utf8Path::from_path(dir.path()).expect("utf-8"),
+        )
+        .expect("a valid row");
+        let server = testing::serve(&declared, &mock_app_handle())
+            .await
+            .expect("the server starts")
+            .expect("the link is on");
+        let mut ws = phone(&server).await;
+
+        let mut answers = Vec::new();
+        for (id, cmd) in (1..).zip([
+            "pty_open",
+            "shell_run_command",
+            "shell_session_open",
+            "shell_bg_spawn",
+            "lsp_spawn",
+            "fs_write_file",
+            "git_commit",
+            "remote_sessions",
+        ]) {
+            let frame = PhoneFrame::Call {
+                id,
+                cmd: cmd.to_owned(),
+                args: serde_json::Map::new(),
+            };
+            let answer = match exchange(&mut ws, frame).await {
+                Ok(_) => "answered".to_owned(),
+                Err(m) if m.contains(&format!("\"{cmd}\" is not declared in")) => {
+                    "refused".to_owned()
+                }
+                Err(other) => other,
+            };
+            answers.push((cmd, answer));
+        }
+
+        let refused = |cmd| (cmd, "refused".to_owned());
+        assert_eq!(
+            answers,
+            [
+                refused("pty_open"),
+                refused("shell_run_command"),
+                refused("shell_session_open"),
+                refused("shell_bg_spawn"),
+                refused("lsp_spawn"),
+                refused("fs_write_file"),
+                refused("git_commit"),
+                ("remote_sessions", "answered".to_owned()),
+            ]
+        );
     }
 
     async fn exchange(ws: &mut Ws, frame: PhoneFrame) -> Outcome {

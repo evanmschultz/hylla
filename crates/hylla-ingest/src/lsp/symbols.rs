@@ -4,12 +4,12 @@
 //! positions that name them: every server pass shares it so two passes can
 //! never disagree about which nodes are in the graph or where their names are.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bage::facts::Resolution;
 use bage::lsp::position_at;
 use camino::{Utf8Path, Utf8PathBuf};
-use hylla_model::{Node, NodeCore, NodeId};
+use hylla_model::{Edge, EdgeFamily, Node, NodeCore, NodeId};
 use thiserror::Error;
 
 use crate::embedding::{EmbeddingPlanError, EmbeddingUnits};
@@ -41,6 +41,9 @@ pub(crate) struct Symbol {
     pub(crate) name: String,
     pub(crate) start: u64,
     pub(crate) end: u64,
+    /// Containers standing above it, from [`containment_depth`]: what
+    /// [`innermost`] resolves by.
+    pub(crate) depth: u32,
     /// Whether this pass ASKS about the symbol. A pass can need a symbol only
     /// to resolve an answer back onto it — an implementing struct is never
     /// itself asked what implements it.
@@ -62,6 +65,11 @@ pub(crate) struct Query {
     pub(crate) path: Utf8PathBuf,
     pub(crate) line: u32,
     pub(crate) character: u32,
+    /// The declaration's own span. [`name_offset`] finds the name, never proof
+    /// that the name is a DECLARATION, so a pass that can read where the
+    /// server thinks the answered symbol lives tests it against this.
+    pub(crate) start: u64,
+    pub(crate) end: u64,
 }
 
 /// One language's work: where readiness is probed, then every query.
@@ -87,6 +95,51 @@ pub(crate) type ByLanguage = BTreeMap<String, LanguageSymbols>;
 /// Which declared nodes a pass asks about, as the language's own rules class
 /// them: `select` is the classification, never a kind list compiled here.
 pub(crate) type Select = fn(&EmbeddingUnits, &NodeCore) -> Result<bool, EmbeddingPlanError>;
+
+/// How many containers stand above each node, read from the `contains` edges
+/// of the graph the symbols come from.
+///
+/// [`innermost`] resolves by this rather than by span width because a split
+/// cuts a unit and the unit nested inside it INDEPENDENTLY: a parent piece can
+/// be narrower than a child it holds, and the narrowest holding span is then
+/// the parent. Containment survives the cut — a piece keeps the children its
+/// own bytes hold — so containment is what decides.
+#[derive(Debug, Default)]
+pub struct ContainmentDepth(HashMap<NodeId, u32>);
+
+impl ContainmentDepth {
+    /// Reads the relation out of the graph's own edges.
+    #[must_use]
+    pub fn of(edges: &[Edge]) -> Self {
+        let parent: HashMap<&NodeId, &NodeId> = edges
+            .iter()
+            .filter(|edge| edge.edge_family == EdgeFamily::Contains)
+            .map(|edge| (&edge.to, &edge.from))
+            .collect();
+        Self(
+            parent
+                .keys()
+                .map(|child| {
+                    let mut depth = 0;
+                    let mut at = *child;
+                    // Bounded by the relation's own size: a containment cycle
+                    // no builder should emit would otherwise spin here forever.
+                    for _ in 0..parent.len() {
+                        let Some(above) = parent.get(at) else { break };
+                        depth += 1;
+                        at = above;
+                    }
+                    ((*child).clone(), depth)
+                })
+                .collect(),
+        )
+    }
+
+    /// A node no `contains` edge reaches is a root, at depth 0.
+    pub(crate) fn of_node(&self, id: &NodeId) -> u32 {
+        self.0.get(id).copied().unwrap_or(0)
+    }
+}
 
 /// The first use of an imported name in each file, from the parser's scope
 /// facts: the readiness probe [`plan`] prefers.
@@ -119,6 +172,7 @@ pub(crate) fn collect(
     units: &EmbeddingUnits,
     source: &SourceTree,
     nodes: &[Node],
+    depth: &ContainmentDepth,
     select: Select,
     queryable: Select,
 ) -> Result<ByLanguage, SymbolError> {
@@ -151,6 +205,7 @@ pub(crate) fn collect(
             name: node.core.name.to_string(),
             start: locator.start_byte,
             end: locator.end_byte,
+            depth: depth.of_node(&node.core.id),
             queryable: queryable(units, &node.core).map_err(|e| SymbolError::Units(Box::new(e)))?,
         });
     }
@@ -191,6 +246,8 @@ pub(crate) fn plan(
                             path: path.clone(),
                             line,
                             character,
+                            start: symbol.start,
+                            end: symbol.end,
                         });
                     }
                     None => unnamed.push(symbol.id.clone()),
@@ -258,12 +315,18 @@ pub(crate) fn name_offset(text: &str, symbol: &Symbol) -> Option<usize> {
     })
 }
 
-/// The narrowest declaration whose span holds `byte`.
+/// The DEEPEST declaration whose span holds `byte`, by [`ContainmentDepth`].
+///
+/// Width is only the tie-break containment cannot make. It was the whole rule,
+/// and it is a proxy for "innermost" ONLY while spans nest: a split cuts a unit
+/// and the unit nested inside it independently, so a parent piece can be
+/// narrower than a child it still holds, and every answer sited in that child
+/// then lands on the parent.
 pub(crate) fn innermost(symbols: &[Symbol], byte: u64) -> Option<&Symbol> {
     symbols
         .iter()
         .filter(|s| s.start <= byte && byte < s.end)
-        .min_by_key(|s| s.end - s.start)
+        .min_by_key(|s| (std::cmp::Reverse(s.depth), s.end - s.start))
 }
 
 #[cfg(test)]
@@ -271,16 +334,46 @@ mod tests {
     use super::*;
     use hylla_model::ArtifactRef;
 
+    fn artifact() -> ArtifactRef {
+        ArtifactRef::new("example/symbols", "main").expect("artifact")
+    }
+
+    fn node_id(segment: &str) -> NodeId {
+        hylla_model::NodeIdBuilder::new(&artifact())
+            .segment(segment)
+            .build()
+    }
+
     fn symbol(name: &str, start: u64, end: u64) -> Symbol {
-        let artifact = ArtifactRef::new("example/symbols", "main").expect("artifact");
+        nested(name, start, end, 0)
+    }
+
+    fn nested(name: &str, start: u64, end: u64, depth: u32) -> Symbol {
         Symbol {
-            id: hylla_model::NodeIdBuilder::new(&artifact)
-                .segment(format!("{name}-{start}"))
-                .build(),
+            id: node_id(&format!("{name}-{start}")),
             name: name.to_owned(),
             start,
             end,
+            depth,
             queryable: true,
+        }
+    }
+
+    fn contains(from: &str, to: &str) -> Edge {
+        Edge {
+            from: node_id(from),
+            to: node_id(to),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
+            scope: hylla_model::Scope::Artifact(artifact()),
+            algo_provenance: "test".into(),
+            confidence: 1.0,
+            confidence_tier: hylla_model::ConfidenceTier::Extracted,
+            veracity: None,
+            version: hylla_model::SnapshotWindow::open(
+                hylla_model::Snapshot::committed(1).expect("committed"),
+            ),
+            span: None,
         }
     }
 
@@ -293,14 +386,97 @@ mod tests {
     }
 
     #[test]
-    fn innermost_prefers_the_narrowest_holding_span() {
+    fn innermost_prefers_the_deeper_holding_span() {
         let symbols = [
             symbol("a", 0, 100),
-            symbol("b", 10, 40),
-            symbol("c", 50, 60),
+            nested("b", 10, 40, 1),
+            nested("c", 50, 60, 1),
         ];
         assert_eq!(innermost(&symbols, 20).map(|s| s.start), Some(10));
         assert_eq!(innermost(&symbols, 45).map(|s| s.start), Some(0));
         assert_eq!(innermost(&symbols, 100).map(|s| s.start), None);
+    }
+
+    /// A split cuts a unit and the unit nested inside it INDEPENDENTLY, so a
+    /// parent piece can be NARROWER than the child it holds. Width then reads
+    /// the parent as innermost and the child's calls land on it, mis-levelling
+    /// both nodes and re-summarising the wrong one (DL-348 items 2, 3).
+    #[test]
+    fn a_parent_piece_narrower_than_the_child_it_holds_is_not_the_innermost() {
+        let symbols = [nested("outer_1", 100, 150, 1), nested("inner", 120, 400, 2)];
+        assert_eq!(
+            innermost(&symbols, 130).map(|s| s.start),
+            Some(120),
+            "byte 130 sits in `inner`, which the parent piece merely overlaps"
+        );
+    }
+
+    /// Depth is read from the graph's own `contains` edges, through containers
+    /// no pass selects: a statement-level node between a unit and its nested
+    /// declaration must not flatten the two into one depth.
+    #[test]
+    fn containment_depth_counts_every_container_above_a_node() {
+        let edges = [
+            contains("file", "outer"),
+            contains("outer", "block"),
+            contains("block", "inner"),
+        ];
+        let depth = ContainmentDepth::of(&edges);
+        assert_eq!(depth.of_node(&node_id("outer")), 1);
+        assert_eq!(depth.of_node(&node_id("inner")), 3);
+        assert_eq!(
+            depth.of_node(&node_id("file")),
+            0,
+            "a root has no container"
+        );
+    }
+
+    fn facts(path: &str, src: &str) -> FileFacts {
+        crate::parser::FileParser::new()
+            .extract_linkage_bytes(Utf8Path::new(path), src.as_bytes(), None)
+            .expect("parse")
+            .expect("a served language has linkage facts")
+    }
+
+    /// A file reaching another file ONLY through a path-qualified call carries
+    /// no import use, so [`readiness_probe`] falls back to a declaration of the
+    /// file's own — which resolves while the workspace is still loading, and
+    /// the call hierarchy then answers EMPTY rather than waiting. A fixture
+    /// written that way tests cross-file calls against a server that may not
+    /// have loaded the project, and its greens are timing.
+    ///
+    /// The `use` STATEMENT is not the probe either: the position is the later
+    /// USE of the imported name.
+    #[test]
+    fn only_a_use_of_an_imported_name_grounds_a_readiness_probe() {
+        let qualified = facts(
+            "a.rs",
+            "mod helpers;\n\npub fn f() -> u32 {\n    helpers::assist(1)\n}\n",
+        );
+        assert!(
+            first_import_uses([&qualified]).is_empty(),
+            "a path-qualified call grounded a probe: {:?}",
+            first_import_uses([&qualified])
+        );
+
+        let src =
+            "use std::mem::take;\n\npub fn g(v: &mut Vec<u32>) -> Vec<u32> {\n    take(v)\n}\n";
+        let imported = facts("b.rs", src);
+        assert_eq!(
+            first_import_uses([&imported])
+                .into_iter()
+                .collect::<Vec<_>>(),
+            vec![(
+                Utf8PathBuf::from("b.rs"),
+                src.rfind("take(v)").expect("the fixture uses the import")
+            )]
+        );
+    }
+
+    /// A cycle no builder should emit must not hang the pass.
+    #[test]
+    fn a_containment_cycle_terminates() {
+        let depth = ContainmentDepth::of(&[contains("a", "b"), contains("b", "a")]);
+        assert_eq!(depth.of_node(&node_id("a")), 2);
     }
 }

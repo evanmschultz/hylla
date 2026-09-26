@@ -25,9 +25,13 @@ use hylla_llm::{AnalogyJudge, ChatModel, ConceptCard, LlmError, Verdict};
 /// confidence cleared the per-model judge threshold.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcceptedPair {
-    /// The first concept's slug.
+    /// Index of this pair in the `pairs` slice [`judge_pairs`] was given —
+    /// the caller's route back to exact identity, since homonym senses share
+    /// a slug.
+    pub pair: usize,
+    /// The first concept's slug, a label only.
     pub a: SmolStr,
-    /// The second concept's slug.
+    /// The second concept's slug, a label only.
     pub b: SmolStr,
     /// The judge's verdict for this pair.
     pub verdict: Verdict,
@@ -51,9 +55,11 @@ pub enum RejectReason {
 /// evaluation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RejectedPair {
-    /// The first concept's slug.
+    /// Index of this pair in the `pairs` slice [`judge_pairs`] was given.
+    pub pair: usize,
+    /// The first concept's slug, a label only.
     pub a: SmolStr,
-    /// The second concept's slug.
+    /// The second concept's slug, a label only.
     pub b: SmolStr,
     /// The judge's verdict for this pair.
     pub verdict: Verdict,
@@ -107,17 +113,19 @@ pub async fn judge_pairs(
     judge_threshold: f64,
 ) -> Result<VerdictOutcome, LlmError> {
     let mut outcome = VerdictOutcome::default();
-    for (a, b) in pairs {
+    for (pair, (a, b)) in pairs.iter().enumerate() {
         let verdict = judge.judge(a, b).await?;
         let a_slug = SmolStr::from(a.slug);
         let b_slug = SmolStr::from(b.slug);
         match classify(&verdict, judge_threshold) {
             None => outcome.accepted.push(AcceptedPair {
+                pair,
                 a: a_slug,
                 b: b_slug,
                 verdict,
             }),
             Some(reason) => outcome.rejected.push(RejectedPair {
+                pair,
                 a: a_slug,
                 b: b_slug,
                 verdict,
@@ -349,7 +357,7 @@ mod tests {
     async fn chat_analogy_judge_parses_a_well_formed_reply() {
         let judge = ChatAnalogyJudge::new(
             FixedReply(r#"{"analogous": true, "confidence": 0.87, "rationale": "both search"}"#),
-            "qwen3:30b",
+            "z-ai/glm-5.3-flash",
             TASK_A,
         );
         let a = ConceptCard {
@@ -366,7 +374,7 @@ mod tests {
         assert!(verdict.analogous);
         assert_eq!(verdict.confidence, 0.87);
         assert_eq!(verdict.rationale, "both search");
-        assert_eq!(AnalogyJudge::model_id(&judge), "qwen3:30b");
+        assert_eq!(AnalogyJudge::model_id(&judge), "z-ai/glm-5.3-flash");
         assert_eq!(judge.prompt_version(), TASK_A.prompt_version);
     }
 
@@ -447,7 +455,8 @@ mod tests {
 
     #[tokio::test]
     async fn chat_analogy_judge_surfaces_malformed_json_as_a_decode_error() {
-        let judge = ChatAnalogyJudge::new(FixedReply("not json at all"), "qwen3:30b", TASK_A);
+        let judge =
+            ChatAnalogyJudge::new(FixedReply("not json at all"), "z-ai/glm-5.3-flash", TASK_A);
         let a = ConceptCard {
             slug: "a",
             domain: "d1",
@@ -494,7 +503,7 @@ mod tests {
                 .into(),
             ),
         };
-        let judge = ChatAnalogyJudge::new(chat, "qwen3:30b", TASK_A);
+        let judge = ChatAnalogyJudge::new(chat, "z-ai/glm-5.3-flash", TASK_A);
 
         let card = |slug, domain, summary| ConceptCard {
             slug,
@@ -510,7 +519,10 @@ mod tests {
         let outcome = judge_pairs(&judge, &pairs, 0.8).await.expect("judge batch");
         assert_eq!(outcome.accepted.len(), 1);
         assert_eq!(outcome.accepted[0].a, "a1");
+        assert_eq!(outcome.accepted[0].pair, 0);
         assert_eq!(outcome.rejected.len(), 2);
+        assert_eq!(outcome.rejected[0].pair, 1);
+        assert_eq!(outcome.rejected[1].pair, 2);
         assert_eq!(outcome.rejected[0].reason, RejectReason::NotAnalogous);
         assert_eq!(outcome.rejected[1].reason, RejectReason::BelowThreshold);
     }

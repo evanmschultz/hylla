@@ -12,7 +12,7 @@
 #
 # WHY IT IS NARROW, AND WHY THAT MATTERS MORE THAN THE CLEANUP
 #   Scratch is NOT uniformly disposable. Sol falsification transcripts
-#   (`sol_*.jsonl`) are HYLLA.md §5 ACCEPTANCE EVIDENCE — the audit trail the
+#   (`sol_*.jsonl`) are HYLLA.md §4 acceptance evidence — the audit trail the
 #   orchestrator is required to byte-verify against. Probe stdout captures are
 #   the only proof a red-baseline claim was real until they are promoted into
 #   `docs/evidence/`. A blanket scratch wipe would have destroyed the D2-alpha

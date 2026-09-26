@@ -28,8 +28,16 @@ use std::path::{Path, PathBuf};
 /// desktop caller at all. Adding any of the three here would exempt a live
 /// surface, and deleting it would then break the desktop at runtime while this
 /// lock stayed green.
+///
+/// `hylla_enrichment_claim_policy_{get,set}` are the desktop mirror of the
+/// shipped `hylla_settings_enrichment_claim_policy_{get,set}` MCP pair, which is
+/// the live route today. No settings screen offers the lease yet, and Rule Zero
+/// bars shipping one nobody has run and looked at, so the pair is named here
+/// rather than wired to a surface invented to satisfy this lock.
 const NO_CALLER_YET: &[&str] = &[
     "ai_http_request",
+    "hylla_enrichment_claim_policy_get",
+    "hylla_enrichment_claim_policy_set",
     "hylla_group_create",
     "hylla_group_delete",
     "hylla_group_get",
@@ -265,6 +273,17 @@ fn every_command_this_crate_defines_is_registered_in_the_shipped_handler() {
         (Vec::new(), Vec::new(), Vec::new()),
         "left: defined but never registered — every caller of these breaks at \
          runtime; middle: registered but defined nowhere; right: listed twice"
+    );
+}
+
+/// The Pairing panel's address choices fall back to typing on any failure, so
+/// an unregistered lookup would look like a machine with no network.
+#[test]
+fn the_pairing_address_lookup_is_registered() {
+    let registered = registered(&read(&crate_root().join("src/lib.rs")));
+    assert!(
+        registered.iter().any(|c| c == "remote_link_addresses"),
+        "{registered:?}"
     );
 }
 

@@ -17,6 +17,7 @@
 //!   embedding/judge models have different score distributions).
 
 pub mod batch_budget;
+pub mod board_channel;
 pub mod cascade;
 pub mod data_dir;
 pub mod git_identity;
@@ -25,6 +26,7 @@ pub mod layered;
 pub mod layers;
 pub mod log_directive;
 pub mod models;
+pub mod notify;
 pub mod pdf_gate;
 pub mod prompts;
 pub mod provenance;
@@ -34,9 +36,14 @@ pub mod storage_write;
 pub mod thresholds;
 pub mod vector_search;
 pub mod weights;
+pub mod work_limits;
 pub mod workflow_run;
 
 pub use batch_budget::{EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens};
+pub use board_channel::{
+    BOARD_CHANNEL_AUTHOR_KEY, BOARD_CHANNEL_ENABLED_KEY, BOARD_CHANNEL_POLL_INTERVAL_MS_KEY,
+    BoardChannelDeclaration, resolve_board_channel,
+};
 pub use cascade::Cascade;
 pub use data_dir::{
     DataDirs, HYLLA_APP_ID, POLICY_ROOT_KEY, PathProvenance, ResolvedPath,
@@ -50,10 +57,16 @@ pub use log_directive::{RUST_LOG, resolve_log_directive};
 pub use models::{
     AlgoModelSetting, FallbackPolicy, ModelEntry, ReasoningEffort, resolve_algo_model,
 };
+pub use notify::{
+    NOTIFY_CONNECT_TIMEOUT_MS_KEY, NOTIFY_DEFAULTS_TOML, NOTIFY_ENABLED_KEY, NOTIFY_KIND_KEY,
+    NOTIFY_TIMEOUT_MS_KEY, NOTIFY_TOKEN_ENV_VAR_KEY, NOTIFY_URL_KEY, NotifyConfig, NotifyKind,
+    NotifySink, resolve_notify_config,
+};
 pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML, PdfGateCaps, resolve_pdf_gate_caps};
 pub use prompts::{
-    NodeType, PROMPT_TAXONOMY_DEFAULTS_TOML, RequiredPrompt, resolve_declared_node_types,
-    resolve_node_type,
+    DeclaredTaxonomy, NodeType, PROMPT_TAXONOMY_DEFAULTS_TOML, RequiredPrompt,
+    node_type_from_union, resolve_all_node_types, resolve_declared_node_types, resolve_node_type,
+    resolve_prompt_taxonomy,
 };
 pub use provenance::{Provenance, Resolved};
 pub use providers::{
@@ -73,6 +86,7 @@ pub use vector_search::{
     VectorSearchDeclaration, resolve_vector_search,
 };
 pub use weights::{WEIGHTS_DEFAULTS_TOML, WeightsConfig, resolve_weights_config};
+pub use work_limits::{WORK_LIMITS_DEFAULTS_TOML, WorkLimitsDecl, resolve_work_limits};
 pub use workflow_run::{
     BASE_BACKOFF_MS_KEY, EMITTER_CAPACITY_KEY, MAX_BACKOFF_MS_KEY, MAX_RETRIES_KEY,
     SPAWN_CONCURRENCY_KEY, STEP_CONCURRENCY_KEY, WORKFLOW_RUN_DEFAULTS_TOML, WorkflowRunBounds,
@@ -247,6 +261,18 @@ pub enum ConfigError {
         reason: String,
     },
 
+    /// A board-channel setting was declared while the channel is not turned
+    /// on. Nothing would read it.
+    #[error(
+        "config key `{key}` tunes the board channel, but `board.channel.enabled` is not \
+         true; nothing would read it"
+    )]
+    BoardChannelParameterWithoutEnabled { key: String },
+
+    /// A board-channel author that is blank or padded names no one who can ask.
+    #[error("board channel author {value:?} must be non-blank and unpadded")]
+    InvalidBoardChannelAuthor { value: String },
+
     /// The git commit identity was PARTIALLY configured — exactly one of
     /// `gdd.commit_name` / `gdd.commit_email` was set. The GDD-commit signature
     /// needs BOTH halves; a lone half would leave `commit_as` to guess the
@@ -290,12 +316,12 @@ pub enum ConfigError {
     EmptyModelId { algo_id: String, keypath: String },
 
     /// A `models.<algo_id>.reasoning_effort` value is outside the normalized
-    /// domain `low|medium|high|xhigh` (SPEC §7.7). Fail loud with the offending
-    /// value rather than coercing to a default tier — the domain is closed and
-    /// per-algo. Provider-CAPABILITY mismatch is a separate adapter-time check.
+    /// domain. Fail loud with the offending value rather than coercing to a
+    /// default tier. Provider-CAPABILITY mismatch is a separate adapter-time
+    /// check.
     #[error(
-        "reasoning effort `{value}` for algorithm `{algo_id}` is not one of \
-         low|medium|high|xhigh (no silent default)"
+        "reasoning effort `{value}` for algorithm `{algo_id}` is not one of {} (no silent default)",
+        crate::ReasoningEffort::domain()
     )]
     UnsupportedEffort { algo_id: String, value: String },
 
@@ -339,6 +365,14 @@ pub enum ConfigError {
          the vector index width is a required fixed parameter (no silent default width)"
     )]
     MissingEmbeddingDim { algo_id: String },
+
+    /// `models.<algo_id>.request_dimensions = true` with no `embedding_dim`:
+    /// there is no width to ask the model for.
+    #[error(
+        "`models.{algo_id}.request_dimensions` is true but `models.{algo_id}.embedding_dim` \
+         is not set; declare the width to request"
+    )]
+    RequestDimensionsWithoutWidth { algo_id: String },
 
     /// A `models.<algo_id>.margin` safety buffer resolved to a NEGATIVE integer.
     /// The margin is subtracted from `max_input_tokens` to form the effective
@@ -427,6 +461,30 @@ pub enum ConfigError {
     )]
     UnsupportedProviderAuthMode { provider: String },
 
+    /// A `providers.<p>.response_format` declaration is not a JSON object, so
+    /// no request could carry it. Refused at the settings surface, while the
+    /// operator is still looking at what they typed; the wire adapter refuses
+    /// again when it builds its client, and THAT is the enforcing boundary.
+    #[error("provider `{provider}` declares an unusable response_format: {reason}")]
+    InvalidResponseFormat {
+        /// Which provider table the declaration sits in.
+        provider: String,
+        /// What is wrong with it — never the declaration itself.
+        reason: String,
+    },
+
+    /// A `providers.<p>.request_extra` declaration is not a JSON object, so it
+    /// cannot be merged into a request body. Refused where the operator writes
+    /// it; the wire adapter refuses again, and alone refuses a key colliding
+    /// with a field Hylla sets, because only the adapter owns those fields.
+    #[error("provider `{provider}` declares an unusable request_extra: {reason}")]
+    InvalidRequestExtra {
+        /// Which provider table the declaration sits in.
+        provider: String,
+        /// What is wrong with it — never the declaration itself.
+        reason: String,
+    },
+
     /// Authless providers must not name an unused secret source.
     #[error(
         "provider `{provider}` uses auth_mode `none` but sets key_env_var; \
@@ -498,6 +556,15 @@ pub enum ConfigError {
          fix the declaration (its value is never rendered here)"
     )]
     NonUtf8EnvVar { var: String },
+
+    /// `notify.url` has the wrong shape. The URL is never rendered: an ntfy
+    /// topic name is itself a credential on a public server.
+    #[error("notify.url is invalid: {reason}")]
+    InvalidNotifyUrl { reason: &'static str },
+
+    /// `notify.kind` names a sink Hylla cannot speak.
+    #[error("notify.kind `{value}` is not a supported sink (supported: ntfy)")]
+    UnsupportedNotifyKind { value: String },
 }
 
 /// The ONE lock every env-touching test in this crate takes — readers as well

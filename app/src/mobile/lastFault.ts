@@ -1,0 +1,80 @@
+import type { CloseInfo } from "@/lib/remote/frames";
+
+/**
+ * Why THIS phone's last connection failed, named as the desktop names the same
+ * thing beside the device in its own settings (`FaultKind::name`, `pairing.rs`),
+ * so one vocabulary answers "why will this device not connect" on both screens.
+ *
+ * The desktop's pre-admission refusal is deliberately uniform on the wire, so a
+ * phone cannot tell a revoked key from any other no — and must not pretend to.
+ * `refused` says the desktop answered no and points at the screen that knows why.
+ */
+export type FaultKind =
+  | "refused"
+  | "desktopPaused"
+  | "networkLost"
+  | "phoneLocked"
+  | "notPaired"
+  | "phoneFault"
+  | "unknown";
+
+export function faultOf(close: CloseInfo | undefined): FaultKind {
+  switch (close?.kind) {
+    case "rejected":
+      return "refused";
+    case "desktop-paused":
+      return "desktopPaused";
+    default:
+      return "networkLost";
+  }
+}
+
+/**
+ * The phone's own refusal to dial, by the native `LinkCommandError::kind`. A kind
+ * this side does not name falls to the general phone fault and never to the
+ * network, because a phone that never opened a socket cannot have lost one — and
+ * the native message travels with it, so the unnamed case still says something true.
+ * `unknown` is the native side saying it could not place the cause either; blaming
+ * this phone for it would be as invented as blaming the network.
+ */
+export function faultOfPhone(kind: string): FaultKind {
+  switch (kind) {
+    case "locked":
+      return "phoneLocked";
+    case "not-paired":
+      return "notPaired";
+    case "unknown":
+      return "unknown";
+    default:
+      return "phoneFault";
+  }
+}
+
+/** Short label, because it sits under a status line that already said WHAT. */
+const SAID: Record<FaultKind, string> = {
+  refused: "Why: the desktop refused this phone. Check its settings.",
+  desktopPaused: "Why: the desktop was holding every phone off.",
+  networkLost: "Why: this phone could not reach the desktop.",
+  phoneLocked: "Why: this phone is locked.",
+  notPaired: "Why: this phone is not paired with a desktop.",
+  phoneFault: "Why: this phone could not start the link.",
+  unknown: "Why: this phone could not tell what went wrong.",
+};
+
+export function faultText(fault: FaultKind | null): string | null {
+  return fault === null ? null : SAID[fault];
+}
+
+/**
+ * The headline when the phone itself is the cause, in place of one about the
+ * desktop: it names the act that fixes it, which is on this phone.
+ */
+const PHONE_TITLE: Partial<Record<FaultKind, string>> = {
+  phoneLocked: "Unlock this phone to connect",
+  notPaired: "This phone is not paired",
+  phoneFault: "This phone can't start the link",
+};
+
+export function faultTitle(fault: FaultKind | null): string | null {
+  return fault === null ? null : (PHONE_TITLE[fault] ?? null);
+}

@@ -96,9 +96,10 @@ Pre-1.0: only the latest release receives security fixes.
   re-evaluation trigger in `docs/MVP_DECISIONS_LOG.md`. Which of the workspace's current pins
   actually carry that record has not been audited — a named gap, not a claim.
 
-## Phone link
+## Pairing
 
-The phone app reaches the desktop over one WebSocket port (`remote_terminal.bind`). After the
+The phone app reaches the desktop over one WebSocket port: the listen address in Settings > Pairing,
+stored in settings.db (`phone_link`). After the
 handshake, every message is a Noise transport record: `Noise_IK_25519_ChaChaPoly_BLAKE2s` to resume,
 `Noise_IKpsk1_…` to pair with the one-time secret in the pairing QR code or link
 (`crates/hylla-remote-link`). The Noise library is `snow`, pinned exactly. Its README says it is
@@ -158,11 +159,23 @@ typing. A phone message too big for one paced record (a paste) is sent at once, 
 
 **Network: use Tailscale under the link, not instead of it.** A direct LAN connection works and is
 encrypted end to end by the link itself. **At home and on shared networks, we recommend setting
-`remote_terminal.bind` to this machine's Tailscale address** (Tailscale assigns addresses from
+the listen address to this machine's Tailscale address** (Tailscale assigns addresses from
 `100.64.0.0/10`). The port then is not on the LAN, and only devices on your tailnet can reach it.
 **To use the phone away from home, Tailscale is required.** Never forward the port on your router.
 Our encryption stays on top of Tailscale's, so a compromised tailnet peer still cannot read or
 inject anything.
+
+**The link listens on one specific address.** An address meaning every network — `0.0.0.0`, `::`,
+or `::ffff:0.0.0.0` — is refused wherever the setting is written (the desktop app and MCP) and
+again before the link starts (`every_way_of_writing_every_network_is_refused`,
+`every_network_is_refused_at_the_point_of_use_too`).
+
+**What a paired phone may start is a list you set.** An empty list is a phone with no shell of its
+own: it can list, watch and type into the terminals the desktop opened, and every other command is
+refused by name (`an_empty_command_list_grants_viewing_and_typing_and_nothing_that_starts_a_process`).
+Typing into a desktop terminal is still typing into a shell the desktop runs, so pairing remains
+the gate. The shipped list is empty; "Allow the whole app" adds what the desktop app itself uses,
+including commands that start processes.
 
 ## What we can't promise
 

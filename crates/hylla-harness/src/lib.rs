@@ -31,7 +31,7 @@ pub mod spawn;
 pub mod workflow;
 
 pub use adapters::{
-    AdapterError, ClaudeAdapter, CodexAdapter, HarnessAdapter, HarnessKind, OmpAdapter,
+    AdapterError, ArgOrigin, ClaudeAdapter, CodexAdapter, HarnessAdapter, HarnessKind, OmpAdapter,
     PreparedSpawn, SeedFile, adapter_for,
 };
 pub use defaults::{default_claude, default_codex, default_ingestion, default_omp};
@@ -39,9 +39,9 @@ pub use deny::{BuiltinDenySet, DenySetDocument};
 pub use gate::{
     AuthorityAdmission, CapabilityGap, CardScope, CompiledOverlay, GateError, MintRecord,
     MintedGate, Policy, ResolvedPolicy, SnapshotPin, SpawnScope, ToolDef, UpstreamCommand,
-    compile_authority_overlay, load_mint, materialize_authority_upstream, mint_and_seed, mint_gate,
-    persist_mint, refire, seed_mcp_config, verify_authority_pins, verify_narrows,
-    verify_upstream_authority,
+    compile_authority_overlay, kept_tools, load_mint, materialize_authority_upstream,
+    mint_and_seed, mint_gate, persist_mint, refire, seed_mcp_config, verify_authority_pins,
+    verify_narrows, verify_upstream_authority,
 };
 pub use outcome::{CapturedStderr, OutcomeError, OutcomeStatus, RunEvent, RunOutcome, Usage};
 pub use parse::{ClaudeJsonParser, CodexJsonlParser, TextParser, parser_for_mode};

@@ -76,6 +76,11 @@ pub struct SearchHitEntry {
     pub language: Option<String>,
     /// Blended relevance score; adapter-defined scale, higher is more relevant.
     pub score: f32,
+    /// `Some(true)` = the exploration stage placed this hit here; it is served
+    /// because the ranker is exploring, not because it scored. Absent otherwise,
+    /// mirroring [`hylla_model::SearchHit::explored`] on the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explored: Option<bool>,
 }
 
 /// `hylla search`'s typed result.
@@ -149,14 +154,13 @@ async fn execute(
                 .max_snapshot,
         ),
     };
-    let ranked = blend(storage, drained, weights, now).await?;
-
     // Cut AFTER the blend: a limit applied per page would keep whichever rows
     // arrived first, not the best-ranked ones.
     let limit = args
         .limit
         .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
         .unwrap_or(usize::MAX);
+    let ranked = blend(storage, drained, limit, weights, now).await?;
     let truncated = ranked.len() > limit;
     let hits = ranked
         .into_iter()
@@ -167,6 +171,7 @@ async fn execute(
             name: hit.name.to_string(),
             language: hit.language.map(|l| l.to_string()),
             score: hit.score,
+            explored: hit.explored,
         })
         .collect();
 
@@ -202,14 +207,17 @@ async fn drain(storage: &dyn Storage, base: SearchQuery) -> anyhow::Result<Vec<S
     }
 }
 
-/// Applies the shared rank blend over the WHOLE drained set.
+/// Runs the shared ranking pipeline over the WHOLE drained set.
 ///
-/// `hylla_search::search_weighted` blends one adapter page; a drained read must
-/// blend across pages or its ordering would be per-page. Same function, wider
-/// input.
+/// `hylla_search::search_weighted` ranks one adapter page; a drained read must
+/// rank across pages or its ordering would be per-page. Same stages, wider
+/// input — and `served` is what the caller's limit will actually show, so the
+/// exploration tail sits at the bottom of the served window rather than at the
+/// bottom of everything drained.
 async fn blend(
     storage: &dyn Storage,
     hits: Vec<SearchHit>,
+    served: usize,
     weights: &hylla_config::WeightsConfig,
     now: Snapshot,
 ) -> anyhow::Result<Vec<SearchHit>> {
@@ -221,17 +229,33 @@ async fn blend(
         .activations(&ids)
         .await
         .context("read activations for the rank blend")?;
-    Ok(hylla_search::blend(
+    let total_retrievals = storage
+        .total_retrievals()
+        .await
+        .context("read the corpus-wide UCB trial count for the rank blend")?;
+    let weights = hylla_search::BlendWeights {
+        veracity_weight: weights.veracity_weight.value,
+        activation_weight: weights.activation_weight.value,
+        ucb_c: weights.ucb_c.value,
+        decay_half_life_snapshots: weights.decay_half_life_snapshots.value,
+        decay_floor: weights.decay_floor.value,
+        base_scale: weights.base_scale.value,
+        relevance_half_saturation: weights.relevance_half_saturation.value,
+        explore_tail_fraction: weights.explore_tail_fraction.value,
+        retrieve_depth: weights.retrieve_depth.value,
+    };
+    let staged = hylla_search::Normalized::from_relevance(
         hits,
+        weights.relevance_half_saturation,
+        weights.base_scale,
+    );
+    let blended = hylla_search::blend(staged, &activations, &weights, now);
+    Ok(hylla_search::explore(
+        blended,
+        served,
         &activations,
-        &hylla_search::BlendWeights {
-            veracity_weight: weights.veracity_weight.value,
-            activation_weight: weights.activation_weight.value,
-            ucb_c: weights.ucb_c.value,
-            decay_half_life_snapshots: weights.decay_half_life_snapshots.value,
-            decay_floor: weights.decay_floor.value,
-        },
-        now,
+        total_retrievals,
+        &weights,
     ))
 }
 
@@ -439,6 +463,55 @@ mod tests {
         let whole = execute(&storage, &weights(), exact).await.expect("exact");
         assert_eq!(whole.hits.len(), 25);
         assert!(!whole.truncated);
+    }
+
+    /// THE EXPLORATION ORACLE. An exploration pick is served because the ranker
+    /// is EXPLORING, not because it scored, and a caller that cannot tell the
+    /// two apart is being capped in the other direction — a row present for a
+    /// reason it cannot see. Twelve nodes, eleven warmed hot, `--limit 8`: the
+    /// coldest is lifted into the served window past better-scored rows, and the
+    /// report must SAY so. The human line owes it too, in `report.rs`.
+    #[tokio::test]
+    async fn an_exploration_pick_is_marked_on_the_report_and_on_the_human_line() {
+        let storage = store().await;
+        let start = Snapshot::committed(1).expect("committed 1");
+        let nodes: Vec<Node> = (0..12)
+            .map(|i| node(&format!("b{i}"), &format!("exploreword item{i}"), start))
+            .collect();
+        let coldest = nodes[11].core.id.clone();
+        let warm: Vec<hylla_model::NodeId> =
+            nodes[..11].iter().map(|n| n.core.id.clone()).collect();
+        write(&storage, nodes).await;
+        for _ in 0..60 {
+            storage
+                .record_activation(&warm, start)
+                .await
+                .expect("record_activation");
+        }
+
+        let mut limited = args("exploreword");
+        limited.limit = Some(8);
+        let report = execute(&storage, &weights(), limited)
+            .await
+            .expect("search");
+
+        assert_eq!(
+            report.hits.len(),
+            8,
+            "control: the caller's limit is served"
+        );
+        let lifted: Vec<&SearchHitEntry> = report
+            .hits
+            .iter()
+            .filter(|hit| hit.explored == Some(true))
+            .collect();
+        assert_eq!(
+            lifted.len(),
+            1,
+            "exactly the lifted row carries the mark: {:?}",
+            report.hits
+        );
+        assert_eq!(lifted[0].id, coldest.to_string());
     }
 
     /// THE BLEND ORACLE. `veracity_weight` is 1.0 in the shipped defaults, so

@@ -89,15 +89,17 @@ def alive(pid):
     """
     try:
         os.kill(pid, 0)
-        return True
     except ProcessLookupError:
         return False
     except (PermissionError, OverflowError, ValueError):
         return True
+    # A zombie answers kill(0) but owns nothing; an unreadable state keeps.
+    stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return not stat.stdout.strip().startswith("Z")
 
 
 def check_job(job):
-    if not isinstance(job, str) or not _JOB.match(job):
+    if not isinstance(job, str) or not _JOB.fullmatch(job):
         raise DeviceError(f"job name {job!r} is not a safe name component")
     if re.search(r"-\d+$", job):
         raise DeviceError(f"job name {job!r} ends in -<digits>: its own suffix would read as the "
@@ -111,8 +113,8 @@ def sim_name(job, pid=None):
 
 def parse_sim(name):
     """(job, pid) for a name this tool minted, else None."""
-    m = _SIM_NAME.match(name or "")
-    if not m or not _JOB.match(m.group("job")):
+    m = _SIM_NAME.fullmatch(name or "")
+    if not m or not _JOB.fullmatch(m.group("job")):
         return None
     return (m.group("job"), int(m.group("pid")))
 
@@ -151,9 +153,13 @@ def sim_verdict(device, live=alive):
     return ("reap", f"job {job} owner pid {pid} is gone")
 
 
-def sim_create(job, device_type, runtime, boot=False, runner=None):
-    """Create `cas-sim-<job>-<pid>` and return its udid. The name IS the lease."""
-    name = sim_name(job)
+def sim_create(job, device_type, runtime, boot=False, runner=None, pid=None):
+    """Create `cas-sim-<job>-<pid>` and return its udid. The name IS the lease.
+
+    `pid` defaults to this process. A caller that exits before the device is used passes a
+    longer-lived owner (`lanetest.spawn_keeper`), or the next sweep reaps the device under it.
+    """
+    name = sim_name(job, pid)
     code, out, err = _run(["xcrun", "simctl", "create", name, device_type, runtime], runner)
     if code != 0:
         raise DeviceError(f"simctl create {name}: {(err or out).strip()}")
@@ -184,12 +190,15 @@ def sim_sweep(dry_run=False, runner=None, live=alive, devices=None, only_job=Non
         if only_job is None:
             action, why = sim_verdict(d, live)
         else:
-            # A release answers for ITS OWN job and nothing else, live pid included: the job saying
-            # so is better evidence than any liveness check, and a scoped release cannot surprise.
+            # A release answers for ITS OWN job and nothing else, and still keeps a device whose
+            # owner lives: a job name is reused, and a live owner is the only proof of whose it is.
             parsed = parse_sim(d["name"])
-            action, why = (("reap", f"released by its own job {only_job}")
-                           if parsed and parsed[0] == only_job
-                           else ("keep", f"no device of job {only_job}: {NOT_OURS}"))
+            if not parsed or parsed[0] != only_job:
+                action, why = ("keep", f"no device of job {only_job}: {NOT_OURS}")
+            elif live(parsed[1]):
+                action, why = ("keep", f"job {only_job}'s owner pid {parsed[1]} still runs")
+            else:
+                action, why = ("reap", f"released by its own job {only_job}")
         if action == "keep":
             if d["state"].lower() == "booted" and parse_sim(d["name"]) is None:
                 report["notes"].append(f"booted and not this tool's: {label} — the developer's "

@@ -16,9 +16,10 @@
 //!   the identifier `Foo`, not the literal punctuated string) plus a
 //!   behavior-over-data-carrier ranking bias, the token-budget /
 //!   reported-elision cut (NO SILENT CAPS applied to a character/token
-//!   budget, not just a row count), and the weighted-graph [`rank::blend`]
-//!   (`score · g(veracity) · r(activation) + UCB`) that reweights an
-//!   already-ranked page by the durable + usage weight axes.
+//!   budget, not just a row count), and the ranking pipeline — normalise each
+//!   leg against a DECLARED bound, fuse, [`rank::blend`]
+//!   (`fused · g(veracity) · r(activation)`), then [`rank::explore`] as its own
+//!   stage and [`rank::truncate`] last.
 //! - [`vector`] — a thin wrapper over the storage adapter's capability-probed
 //!   [`hylla_storage::VectorIndex`].
 //! - [`keyword`] — the top-level [`keyword::search`] entry point that wires
@@ -39,8 +40,11 @@ pub mod vector;
 pub use activation::decayed;
 pub use imports::imports_find;
 pub use keyword::{search, search_weighted};
-pub use rank::{BlendWeights, Budgeted, apply_token_budget, blend, rerank, tokenize_qualified};
-pub use vector::vector_search;
+pub use rank::{
+    BlendWeights, Budgeted, Normalized, Ranked, apply_token_budget, blend, explore,
+    normalize_cosine, normalize_relevance, rerank, tokenize_qualified, truncate,
+};
+pub use vector::{vector_search, vector_search_weighted};
 
 use hylla_storage::StorageError;
 use thiserror::Error;

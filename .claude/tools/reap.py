@@ -1,7 +1,7 @@
 """Reap build scratch the moment its lane or unit is finished, and refuse new lanes on a filling disk.
 
 Scratch this owns, by EXACT name and nothing else:
-    <root>/hylla-gate-lane-<lane>[-tauri]      a lane's cargo target dirs
+    <root>/hylla-gate-lane-<lane>[<suffix>]    a lane's cargo target dirs, one per LANE_BUILD_SUFFIXES
     <root>/hylla-gate-mut-<unit>[-tauri]       a reviewer's cargo target dirs
     <root>/mut<N>-<unit>                       a reviewer's `cp -c -R` repo copy
     <root>/hylla-gate, -tauri, -mobile         the standing gate dirs, never deleted
@@ -46,6 +46,10 @@ every keep with its reason:
                                            is never answered by a timer
     hylla-gate-mut-<unit>[-<suffix>], mut<N>-<unit>[<suffix>] (and legacy mut copies under the
     session root's claude-<uid>/)          when the unit is not in the live registry AND idle
+    hylla-lanetest-<job>                   when no registered lane worktree owns <job>, through
+                                           `lanetest.release`: recorded processes stopped by exact
+                                           pid + identity, `cas-sim-<job>-*` simulators deleted
+    hylla-seeds                            NEVER: lanes.py's warm seeds, idle by design
     hylla-* / cas-* / bage-gate-* dirs under the scratch root, and
     <session root>/claude-<uid>/<project>/<session-uuid>/ other than the current session
                                            when idle
@@ -77,11 +81,27 @@ WHY A LIVE REGISTRY FOR UNITS: a unit's reviewer scratch has no worktree to prov
 unit mid-review can sit untouched for hours. The registry lives in the git common dir, beside
 `cas-worktrees.lock`: every worktree sees one copy, git never tracks it, and no sweep can reach it.
 
+UNKNOWN top-level names — anything no arm above recognises (`review-*`, `dogfood-*`, `.pnpm-store`,
+`*.app`, stray files) — are REPORTED with size, newest mtime and held state, and never deleted: they
+are where evidence lives, and the owner decides.
+
+NEVER_CLEAN (`hylla-gate-lane-dev-phone-tauri`, the developer's Dev app) is refused by EVERY
+deleting path — sweep, `lane`, clean-targets and land.py — through `protected_refusal`, whether or
+not anything holds it: lsof sees the app only while it runs.
+
+CLEAN-TARGETS runs `cargo clean` on every `hylla-gate-lane-*` build dir nothing is using, whether or
+not its lane worktree still exists. Dirty source in a lane does not matter: it removes build output
+only, so a wrong guess costs a rebuild, never work. It keeps a dir a process holds, a held cargo build
+lock, a dir without cargo's own CACHEDIR.TAG, a symlink, NEVER_CLEAN, and the standing gate dirs
+unless --standing.
+
     python3 -B reap.py sweep [--dry-run] [--trim-standing] [--keep-session <id>]
+    python3 -B reap.py clean-targets [--dry-run] [--standing]
     python3 -B reap.py live add|rm <unit>  mark a unit under review live / finished
     python3 -B reap.py live ls
     python3 -B reap.py unit <unit_id>     delete one finished unit's reviewer scratch
-    python3 -B reap.py lane <lane>        delete a removed lane's target dirs; refuses a live lane
+    python3 -B reap.py lane <lane>        delete a removed lane's build dirs, every suffix in
+                                          LANE_BUILD_SUFFIXES; refuses a live lane
     python3 -B reap.py orphans            print `lane <x>` / `unit <y>` lines, each a valid reap argv
     python3 -B reap.py free               check the declared free-space minimum
     python3 -B reap.py where              print the resolved scratch paths for agent briefs
@@ -123,6 +143,30 @@ STANDING = frozenset({"hylla-gate", "hylla-gate-tauri", "hylla-gate-mobile"})
 LANE_PREFIX = "hylla-gate-lane-"
 MUT_PREFIX = "hylla-gate-mut-"
 TAURI = "-tauri"
+# THE one list of build dirs a lane owns, one per package set: `app/src-tauri` and `mobile/src-tauri`
+# resolve different packages, and a reap that knew only two of them stranded the other four.
+LANE_BUILD_SUFFIXES = ("", TAURI, "-mobile", "-rel", "-doclint", "-docwarn")
+# Runs the developer's Hylla Dev app. lsof sees that only while the app runs; cleaning it between
+# runs deletes the app he launches. Read ONLY through `protected_refusal`.
+NEVER_CLEAN = frozenset({"hylla-gate-lane-dev-phone-tauri"})
+# `lanes.py`'s warm seeds. Kept by the sweep: a seed is idle BY DESIGN between lane creations, and
+# an idle-timer delete would turn the next lane cold. `lanes.py seed refresh` owns its contents.
+SEEDS_DIR = "hylla-seeds"
+# `lanetest.py`'s per-lane test runtime: data dir + recorded pids. Swept like a lane build dir —
+# when no registered lane owns the job — but through `lanetest.release`, which stops the processes
+# and simulators first.
+TESTDIR_PREFIX = "hylla-lanetest-"
+CACHEDIR_TAG = "CACHEDIR.TAG"
+CACHEDIR_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55"
+# Line 2 of the tag cargo writes. The signature alone is every cache tool's, not cargo's.
+CARGO_TAG_LINE = "# This file is a cache directory tag created by cargo."
+# Every lock cargo 1.98 flocks in a profile dir during a build (probed: `.cargo-lock` shared,
+# the other two exclusive).
+CARGO_LOCK_NAMES = frozenset({".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"})
+# Env that can point `cargo clean` at a dir other than the one it was handed.
+CARGO_DIR_ENV = ("CARGO_BUILD_BUILD_DIR", "CARGO_BUILD_TARGET_DIR")
+# Bounds the unknown-entry report's `du`, so one huge unrecognised dir cannot stall a sweep.
+UNKNOWN_DU_TIMEOUT_S = 120
 WORKTREE_PREFIX = "wt-"
 # `cas-wt-` was the prefix before DL-355; a lane still checked out under it owns its target dir.
 LANE_WORKTREE_PREFIXES = (WORKTREE_PREFIX, "cas-" + WORKTREE_PREFIX)
@@ -174,7 +218,7 @@ def _confine(path):
 
 def _check_id(kind, ident):
     # A trailing -tauri would make `<x>-tauri`'s main target dir the tauri dir of `<x>`.
-    if not isinstance(ident, str) or not _ID.match(ident) or ident.endswith(TAURI):
+    if not isinstance(ident, str) or not _ID.fullmatch(ident) or ident.endswith(TAURI):
         raise ReapError(f"{kind} id {ident!r} is not a safe, unambiguous name component")
     return ident
 
@@ -254,7 +298,8 @@ def _at_or_above(path, other):
 
 def _init_recognised(name):
     return (name in STANDING or name in VOLUME_METADATA or name in (MARKER, SESSION_MARKER)
-            or _matches(name))
+            or name == SEEDS_DIR or _matches(name)
+            or (name.startswith(TESTDIR_PREFIX) and bool(_ID.fullmatch(name[len(TESTDIR_PREFIX):]))))
 
 
 def init_refusal(path, repo=REPO, home=None):
@@ -410,14 +455,29 @@ def _matches(name):
     if name.startswith(LANE_PREFIX) or name.startswith(MUT_PREFIX):
         ident = name[len(LANE_PREFIX if name.startswith(LANE_PREFIX) else MUT_PREFIX):]
         ident = ident[: -len(TAURI)] if ident.endswith(TAURI) else ident
-        return bool(_ID.match(ident)) and not ident.endswith(TAURI)
-    m = _MUT_COPY.match(name)
-    return bool(m and _ID.match(m.group(2)) and not m.group(2).endswith(TAURI))
+        return bool(_ID.fullmatch(ident)) and not ident.endswith(TAURI)
+    m = _MUT_COPY.fullmatch(name)
+    return bool(m and _ID.fullmatch(m.group(2)) and not m.group(2).endswith(TAURI))
+
+
+def protected_refusal(path):
+    """Why no deleting path may touch `path`, or None. THE one reader of NEVER_CLEAN.
+
+    Asked on the name as given AND as resolved, case-folded: APFS opens `DEV-PHONE` as `dev-phone`,
+    and a trailing slash would otherwise leave an empty basename.
+    """
+    names = {os.path.basename(os.path.normpath(path)), os.path.basename(os.path.realpath(path))}
+    if {n.casefold() for n in names} & {n.casefold() for n in NEVER_CLEAN}:
+        return "runs the developer's Hylla Dev app: never cleaned or deleted"
+    return None
 
 
 def _refusal(path, container):
     """Why `path` must not be deleted, or None. Each guard stands alone, so a bug in one is not a hole."""
     name = os.path.basename(path)
+    protected = protected_refusal(path)
+    if protected:
+        return protected
     allowed = _allowed_root()
     if not _inside(container, allowed) or os.path.islink(container):
         return f"container {container} is a symlink or outside {allowed}"
@@ -466,7 +526,70 @@ def held_refusal(path, root_real, held):
         return "path holds a character lsof prints escaped: in-use undecidable"
     if os.path.realpath(path) in held:
         return "a running process has its cwd or an open file inside"
-    return None
+    return cargo_lock_refusal(path)
+
+
+def _cargo_locks(target):
+    """Every cargo lock file under `target`, at any depth, symlinks never followed.
+
+    Depth is not fixed: `<profile>/`, `<triple>/<profile>/` and `llvm-cov-target/<triple>/<profile>/`
+    all hold one.
+    """
+    for d, _, files in os.walk(target, onerror=_raise):
+        for f in files:
+            if f in CARGO_LOCK_NAMES:
+                yield os.path.join(d, f)
+
+
+def _raise(e):
+    raise e
+
+
+@contextlib.contextmanager
+def _cargo_locks_held(target):
+    """Take LOCK_EX on every cargo lock under `target` and hold it for the block. Yields why that
+    failed, or None.
+
+    A build starting inside the block waits on the lock and runs after it (probed, cargo 1.98), so
+    nothing is deleted out from under it. A build of a profile `target` has NEVER built makes a lock
+    this cannot hold: for that case the race is narrowed, not closed.
+    """
+    fds, why = [], None
+    try:
+        try:
+            for lock in _cargo_locks(target):
+                try:
+                    fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW)
+                except OSError as e:
+                    why = f"cargo lock {lock} cannot be opened ({e}): in-use undecidable"
+                    break
+                fds.append(fd)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    why = f"cargo build lock {lock} is held: a build is running"
+                    break
+                except OSError as e:
+                    why = f"cargo lock {lock} cannot be taken ({e}): in-use undecidable"
+                    break
+        except OSError as e:
+            why = f"{target} cannot be walked for cargo locks ({e}): in-use undecidable"
+        yield why
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def cargo_lock_refusal(target):
+    """Why cargo may be building in `target` right now, or None. Tests and releases.
+
+    The lsof snapshot is older than the delete; this is asked at the delete. `cargo clean` does NOT
+    wait on these locks (probed), so nothing else here would.
+    """
+    if os.path.islink(target) or not os.path.isdir(target):
+        return None
+    with _cargo_locks_held(target) as why:
+        return why
 
 
 def _delete_exact(container, names, report, root_real, held):
@@ -490,19 +613,52 @@ def _in_use(path, report, root_real, held):
     return False
 
 
-def reap_lane(lane, root=None, lsof=None):
-    """Delete `hylla-gate-lane-<lane>` and its `-tauri` twin, unless something still holds one.
+def reap_lane(lane, root=None, lsof=None, repo=None):
+    """Delete every `hylla-gate-lane-<lane><suffix>` build dir, unless something still holds one.
 
     The caller proves the lane's WORKTREE is gone; that is not the same question as whether the
-    target dir is free, so the in-use refusal is taken here too, FRESH, at the delete.
+    target dir is free, so the in-use refusal is taken here too, FRESH, at the delete. A suffixed
+    name is also a whole lane name (`sib-rel` is `sib`'s `-rel` or a lane of its own), so any name a
+    registered lane worktree still owns is refused, and a failed listing refuses them all.
     """
     _check_id("lane", lane)
     root = _root(root)
     report = _new_report()
     root_real = os.path.realpath(root)
     held = _held_paths((lsof or lsof_snapshot)(), root_real)
-    _delete_exact(root, (LANE_PREFIX + lane, LANE_PREFIX + lane + TAURI), report, root_real, held)
+    names = []
+    dirs, _ = lane_build_dirs(lane, repo or REPO)
+    for name, why in dirs:
+        path = os.path.join(root, name)
+        if why:
+            if os.path.lexists(path):
+                report["refused"].append((path, why))
+            continue
+        names.append(name)
+    _delete_exact(root, names, report, root_real, held)
     return report
+
+
+def lane_build_dirs(lane, repo):
+    """([(name, why it must be kept or None)] per LANE_BUILD_SUFFIXES dir, why ownership is
+    undecidable or None).
+
+    THE one answer `reap_lane` and land.py both act on. A suffixed name is also a whole lane name
+    (`sib-rel` is `sib`'s `-rel` or a lane of its own), so a name any registered lane worktree owns
+    is kept, and a listing that cannot be trusted keeps them all.
+    """
+    try:
+        owners, undecidable = _live_lanes(_registered_worktrees(repo)), None
+    except (ReapError, OSError) as e:
+        owners, undecidable = None, f"lane ownership undecidable ({e})"
+    out = []
+    for suffix in LANE_BUILD_SUFFIXES:
+        name = LANE_PREFIX + lane + suffix
+        why = (protected_refusal(name) or undecidable
+               or ("owned by a registered lane worktree" if _owned_by(lane + suffix, owners)
+                   else None))
+        out.append((name, why))
+    return out, undecidable
 
 
 def reap_unit(unit_id, root=None, lsof=None):
@@ -516,18 +672,29 @@ def reap_unit(unit_id, root=None, lsof=None):
                   root_real, held)
     with contextlib.suppress(FileNotFoundError):
         for name in sorted(os.listdir(root)):
-            m = _MUT_COPY.match(name)
+            m = _MUT_COPY.fullmatch(name)
             if m and m.group(2) == unit_id:
                 _delete(os.path.join(root, name), root, report, root_real, held)
     return report
 
 
 def _registered_worktrees(repo):
+    """Every registered worktree path. Raises unless the listing names `repo` itself.
+
+    Git always lists the worktree it runs in, so a listing without it is broken, not empty, and an
+    empty owner set would hand every lane dir to the deleters.
+    """
+    repo = os.fspath(repo)
     out = subprocess.run(["git", "-C", repo, "worktree", "list", "--porcelain"],
                          capture_output=True, text=True)
     if out.returncode:
         raise ReapError(f"git worktree list: {(out.stderr or out.stdout).strip()}")
-    return [line.partition(" ")[2] for line in out.stdout.splitlines() if line.startswith("worktree ")]
+    paths = [line.partition(" ")[2] for line in out.stdout.splitlines() if line.startswith("worktree ")]
+    mine = _fold(os.path.realpath(repo))
+    if not any(mine == _fold(os.path.realpath(p)) or mine.startswith(_fold(os.path.realpath(p)) + os.sep)
+               for p in paths if p):
+        raise ReapError(f"git worktree list from {repo} does not name it: listing unusable")
+    return paths
 
 
 def _live_lanes(worktrees):
@@ -623,8 +790,8 @@ def list_orphans(repo=REPO, root=None):
             unit = _strip_tauri(name[len(MUT_PREFIX):])
             if not _unit_live(unit, worktrees):
                 consider("unit", unit, path, root)
-        elif _MUT_COPY.match(name):
-            unit = _MUT_COPY.match(name).group(2)
+        elif _MUT_COPY.fullmatch(name):
+            unit = _MUT_COPY.fullmatch(name).group(2)
             if not _unit_live(unit, worktrees):
                 consider("unit", unit, path, root)
     return sorted(found)
@@ -650,8 +817,12 @@ def free_bytes(path):
     return st.f_bavail * st.f_frsize
 
 
-def _du_bytes(path):
-    r = subprocess.run(["du", "-sk", path], capture_output=True, text=True)
+def _du_bytes(path, timeout=None):
+    """Bytes under `path` per `du -sk`; -1 when unknown, including a `du` that outran `timeout`."""
+    try:
+        r = subprocess.run(["du", "-sk", path], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return -1
     try:
         return int(r.stdout.split()[0]) * 1024
     except (IndexError, ValueError):
@@ -741,7 +912,7 @@ def live_units(path):
         return []
     except (OSError, ValueError) as e:
         raise ReapError(f"live registry {path} is unreadable ({e}); refusing") from None
-    if not isinstance(units, list) or not all(isinstance(u, str) and _ID.match(u) for u in units):
+    if not isinstance(units, list) or not all(isinstance(u, str) and _ID.fullmatch(u) for u in units):
         raise ReapError(f"live registry {path} is not a list of unit ids; refusing")
     return units
 
@@ -810,7 +981,7 @@ def _held_paths(text, root_real):
                 # stands for has a non-verbatim name, which `_lsof_undecidable` already keeps.
                 clean = []
                 for part in p[len(pre):].split(os.sep):
-                    if not _LSOF_VERBATIM.match(part):
+                    if not _LSOF_VERBATIM.fullmatch(part):
                         break
                     clean.append(part)
                 p = os.path.join(root_real, *clean)
@@ -823,7 +994,7 @@ def _held_paths(text, root_real):
 
 def _lsof_undecidable(path, root_real):
     """True when lsof could list `path` only escaped, so a held path could never match it."""
-    return not _LSOF_VERBATIM.match(os.path.relpath(path, root_real))
+    return not _LSOF_VERBATIM.fullmatch(os.path.relpath(path, root_real))
 
 
 def _newest_mtime(path):
@@ -844,6 +1015,9 @@ def _sweep_guard(path, container, allowed, marker_root=None):
     `marker_root` is the declared scratch root whose marker must still be valid; None for the
     session root, which the harness owns and whose arm deletes only session-uuid and mut-copy names.
     """
+    protected = protected_refusal(path)
+    if protected:
+        return protected
     if marker_root is not None:
         why = _marker_refusal(marker_root)
         if why:
@@ -898,8 +1072,10 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
     root_real = os.path.realpath(_root(root))
     sess_real = _session_base(session_scratch)
     now = time.time() if now is None else now
+    du_unknown = du or (lambda p: _du_bytes(p, UNKNOWN_DU_TIMEOUT_S))
     du = du or _du_bytes
-    report = {"deleted": [], "kept": [], "failed": [], "notes": [], "dry_run": dry_run}
+    report = {"deleted": [], "kept": [], "failed": [], "notes": [], "unknown": [],
+              "dry_run": dry_run}
     units = live_units(registry or registry_path(repo))
     snap = (lsof or lsof_snapshot)()
     held = _held_paths(snap, root_real)
@@ -966,6 +1142,9 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
             report["notes"].append(f"lane liveness undecidable, keeping every lane dir: {e}")
         names = sorted(os.listdir(root_real))
         for name in names:
+            if name.startswith(TESTDIR_PREFIX):
+                _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report)
+                continue
             if not name.startswith(LANE_PREFIX):
                 continue
             path = os.path.join(root_real, name)
@@ -980,20 +1159,24 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
 
     for name in names:
         path = os.path.join(root_real, name)
-        m = _MUT_COPY.match(name)
+        m = _MUT_COPY.fullmatch(name)
         if name in STANDING:
             if trim_standing:
                 _trim_standing(path, held, report, dry_run, du, declared)
             else:
                 keep(path, "standing gate dir")
-        elif name.startswith(LANE_PREFIX):
+        elif name.startswith(LANE_PREFIX) or name.startswith(TESTDIR_PREFIX):
             continue
+        elif name == SEEDS_DIR:
+            keep(path, "warm lane seeds: refreshed by lanes.py, never swept")
         elif name.startswith(MUT_PREFIX):
             unit_scratch(path, name[len(MUT_PREFIX):], root_real)
         elif m:
             unit_scratch(path, m.group(2), root_real)
         elif name.startswith(SWEEP_PREFIXES) and (os.path.islink(path) or os.path.isdir(path)):
             consider(path, root_real, "idle scratch", True)
+        elif name not in VOLUME_METADATA and name not in (MARKER, SESSION_MARKER):
+            report["unknown"].append(_unknown_entry(path, root_real, held, du_unknown))
 
     if sess_real is None:
         return report
@@ -1004,11 +1187,11 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
     elif os.path.isdir(copies):
         for name in sorted(os.listdir(copies)):
             path = os.path.join(copies, name)
-            m = _MUT_COPY.match(name)
+            m = _MUT_COPY.fullmatch(name)
             if m:
                 unit_scratch(path, m.group(2), copies, sess_real)
             elif os.path.isdir(path) and not os.path.islink(path):
-                for sid in sorted(s for s in os.listdir(path) if _SESSION.match(s)):
+                for sid in sorted(s for s in os.listdir(path) if _SESSION.fullmatch(s)):
                     spath = os.path.join(path, sid)
                     if not session:
                         keep(spath, "current session undetermined")
@@ -1017,6 +1200,59 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
                     else:
                         consider(spath, path, "old session scratch, idle", True, sess_real)
     return report
+
+
+def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report):
+    """A killed lane's test runtime: stop its recorded processes and simulators, delete its data.
+
+    Same ownership rule as a lane build dir — a registered lane owning the job keeps it, an
+    undecidable listing keeps it — then `lanetest.release`, which refuses a dir it did not mint.
+    """
+    import lanetest
+    path = os.path.join(root_real, name)
+    job = name[len(TESTDIR_PREFIX):]
+    if not lanetest.valid_job(job):
+        report["kept"].append((path, "name is not a lane test dir this tooling mints"))
+        return
+    if lanes is None:
+        report["kept"].append((path, "git worktree list failed"))
+        return
+    if _owned_by(job, lanes):
+        report["kept"].append((path, f"owned by a registered {WORKTREE_PREFIX}* lane worktree"))
+        return
+    if not _still_unowned(repo, job, report):
+        report["kept"].append((path, "a lane worktree claimed it between the listing and the delete"))
+        return
+    size = du(path) if os.path.isdir(path) and not os.path.islink(path) else -1
+    try:
+        # The listing, not the snapshot: the processes release stops held the dir a moment ago.
+        rel = lanetest.release(job, root_real, dry_run=dry_run, lsof=lsof or lsof_snapshot)
+    except (ReapError, lanetest.LaneTestError, OSError) as e:
+        report["failed"].append((path, str(e)))
+        return
+    for label in rel["killed"]:
+        report["notes"].append(f"{'would stop' if dry_run else 'stopped'} {label} of dead lane {job}")
+    for label in rel["sims"]:
+        report["notes"].append(f"{'would delete' if dry_run else 'deleted'} simulator {label}")
+    for p in rel["deleted"]:
+        report["deleted"].append((p, size, "no registered lane worktree owns it"))
+    report["kept"] += rel["kept"]
+    report["failed"] += rel["failed"]
+
+
+def _unknown_entry(path, root_real, held, du):
+    """(path, bytes, newest mtime or None, why it is held or None) for a name no arm owns.
+
+    REPORT ONLY, never a delete: an unrecognised name is where evidence lives (review copies,
+    probes, dogfood data), and a reaper widened to it costs evidence silently. A symlink is sized
+    as itself and never followed.
+    """
+    try:
+        mtime = _newest_mtime(path)
+    except OSError:
+        mtime = None
+    size = os.lstat(path).st_size if os.path.islink(path) else du(path)
+    return (path, size, mtime, held_refusal(path, root_real, held))
 
 
 def _trim_standing(path, held, report, dry_run, du, declared):
@@ -1051,6 +1287,127 @@ def _trim_standing(path, held, report, dry_run, du, declared):
     report["kept"].append((path, "standing gate dir (never deleted)"))
 
 
+def cargo_made_refusal(target):
+    """Why `target` is not a dir cargo made, or None.
+
+    `cargo clean` with CARGO_TARGET_DIR set deletes the WHOLE dir, whatever it holds: probed, it
+    removed a dir of plain files. Only `--target-dir` makes cargo check CACHEDIR.TAG itself, so the
+    tag is checked here as well, and a dir without cargo's signature is never handed to it.
+    """
+    if os.path.islink(target) or not os.path.isdir(target):
+        return "symlink or not a directory"
+    tag = os.path.join(target, CACHEDIR_TAG)
+    if os.path.islink(tag) or not os.path.isfile(tag):
+        return f"no {CACHEDIR_TAG}: not a dir cargo made"
+    try:
+        with open(tag, encoding="utf-8", errors="replace") as fh:
+            first, second = fh.readline().strip(), fh.readline().strip()
+    except OSError as e:
+        return f"{CACHEDIR_TAG} unreadable ({e})"
+    if first != CACHEDIR_SIGNATURE or second != CARGO_TAG_LINE:
+        return f"{CACHEDIR_TAG} is not the one cargo writes: not a dir cargo made"
+    return None
+
+
+def _canonical(target):
+    """`target` with trailing separators and `.` gone and its PARENT resolved; the last component
+    stays unresolved so a symlink there is still seen. `islink("x/")` is False."""
+    norm = os.path.normpath(os.path.abspath(os.fspath(target)))
+    return os.path.join(os.path.realpath(os.path.dirname(norm)), os.path.basename(norm))
+
+
+def cargo_clean(target, repo=REPO):
+    """Run `cargo clean` on `target` from `repo`, which must hold a manifest.
+
+    Returns ("cleaned", cargo's summary), ("kept", why) or ("failed", error). Refuses the Dev app's
+    dir, a dir cargo did not make, and one whose build lock is held; the locks are then HELD for the
+    whole clean (see `_cargo_locks_held` for the one case that is only narrowed). land.py and
+    clean-targets both come here, so neither can drift from the other.
+
+    `build.build-dir` is pinned to `target` on the command line, which outranks env and config
+    files: `cargo clean` deletes the build dir too, and a caller's setting would point it at a
+    directory none of these checks looked at.
+    """
+    target = _canonical(target)
+    why = protected_refusal(target) or cargo_made_refusal(target)
+    if why:
+        return "kept", why
+    _confine(target)
+    with _cargo_locks_held(target) as why:
+        if why:
+            return "kept", why
+        env = {k: v for k, v in os.environ.items() if k not in CARGO_DIR_ENV}
+        env["CARGO_TARGET_DIR"] = target
+        done = subprocess.run(["cargo", "clean", "--target-dir", target,
+                               "--config", f"build.build-dir={json.dumps(target)}"],
+                              cwd=repo, env=env, capture_output=True, text=True)
+    if done.returncode:
+        return "failed", (done.stderr or done.stdout).strip() or f"exit {done.returncode}"
+    return "cleaned", (done.stderr.strip().splitlines() or ["cleaned"])[-1].strip()
+
+
+def _clean_candidate(name):
+    return name in STANDING or (name.startswith(LANE_PREFIX)
+                                and bool(_ID.fullmatch(name[len(LANE_PREFIX):])))
+
+
+def clean_targets(root=None, repo=REPO, lsof=None, dry_run=False, standing=False, du=None):
+    """`cargo clean` every lane build dir nothing is using. Returns {"cleaned": [(path, bytes)],
+    "kept": [(path, why)], "failed": [(path, error)], "dry_run": bool}.
+
+    Dirty SOURCE in the lane does not matter: this removes build output only, so a wrong guess costs
+    a rebuild, never work. What it refuses: a dir a process holds (one lsof snapshot; none keeps
+    everything), a held cargo build lock (asked again at the clean), a dir cargo did not make, a
+    symlink, the dev app's dir always, and the standing gate dirs unless `standing`.
+    """
+    root_real = os.path.realpath(_root(root))
+    declared = _allowed_root()
+    du = du or _du_bytes
+    report = {"cleaned": [], "kept": [], "failed": [], "dry_run": dry_run}
+    held = _held_paths((lsof or lsof_snapshot)(), root_real)
+    for name in sorted(os.listdir(root_real)):
+        if not _clean_candidate(name):
+            continue
+        path = os.path.join(root_real, name)
+        protected = protected_refusal(path)
+        if protected:
+            why = protected
+        elif name in STANDING and not standing:
+            why = "standing gate dir: pass --standing to clean it"
+        else:
+            why = (_marker_refusal(declared)
+                   or ("symlink: never followed" if os.path.islink(path) else None)
+                   or cargo_made_refusal(path) or held_refusal(path, root_real, held))
+        if why:
+            report["kept"].append((path, why))
+            continue
+        size = du(path)
+        if dry_run:
+            report["cleaned"].append((path, size))
+            continue
+        status, detail = cargo_clean(path, repo)
+        if status != "cleaned":
+            report[status].append((path, detail))
+            continue
+        left = du(path) if os.path.lexists(path) else 0
+        report["cleaned"].append((path, size - max(left, 0) if size >= 0 else -1))
+    return report
+
+
+def _print_clean(report):
+    verb = "would clean" if report["dry_run"] else "cleaned"
+    for path, size in report["cleaned"]:
+        print(f"{verb} {path} ({_gib(size)})")
+    for path, why in report["kept"]:
+        print(f"keep {path}: {why}")
+    for path, err in report["failed"]:
+        print(f"FAILED clean {path}: {err}")
+    total = sum(s for _, s in report["cleaned"] if s > 0)
+    print(f"{verb} {len(report['cleaned'])} dirs, {_gib(total)}; kept {len(report['kept'])}; "
+          f"failed {len(report['failed'])}")
+    return 1 if report["failed"] else 0
+
+
 def _gib(n):
     return "?" if n < 0 else f"{n / 2**30:.2f} GiB"
 
@@ -1065,9 +1422,15 @@ def _print_sweep(report):
         print(f"keep {path}: {why}")
     for path, err in report["failed"]:
         print(f"FAILED delete {path}: {err}")
+    unknown = report.get("unknown", [])
+    for path, size, mtime, held in unknown:
+        when = "?" if mtime is None else time.strftime("%Y-%m-%d %H:%M", time.localtime(mtime))
+        print(f"UNKNOWN {path} ({_gib(size)}, modified {when}, {held or 'not held'}): "
+              "no arm recognises it; reported, never deleted")
     total = sum(s for _, s, _ in report["deleted"] if s > 0)
     print(f"{verb} {len(report['deleted'])} paths, {_gib(total)}; kept {len(report['kept'])}; "
-          f"failed {len(report['failed'])}")
+          f"failed {len(report['failed'])}; unknown {len(unknown)} "
+          f"({_gib(sum(s for _, s, _, _ in unknown if s > 0))})")
     return 1 if report["failed"] else 0
 
 
@@ -1138,6 +1501,15 @@ def main(argv):
         code = _print_sweep(sweep(**kw))
         code = max(code, print_git_trash())
         return max(code, sweep_devices(kw.get("dry_run", False)))
+    if argv and argv[0] == "clean-targets":
+        kw = {}
+        for flag in argv[1:]:
+            if flag in ("--dry-run", "--standing"):
+                kw[flag[2:].replace("-", "_")] = True
+            else:
+                print(__doc__, file=sys.stderr)
+                return 2
+        return _print_clean(clean_targets(**kw))
     if len(argv) == 3 and argv[:2] == ["live", "add"]:
         live_add(argv[2])
         print(f"live {argv[2]}")

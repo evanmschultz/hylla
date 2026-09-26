@@ -12,6 +12,7 @@ import {
   PairingPanel,
   type PairingView,
 } from "./PairingPanel";
+import type { PhoneLinkSettingsClient } from "./PhoneLinkSettings";
 
 afterEach(cleanup);
 
@@ -51,14 +52,30 @@ function on(
   };
 }
 
-const SETTINGS_FILE =
-  "/Users/op/Library/Application Support/io.hylla.app/desktop-settings.toml";
+const OFF: PairingView = { state: "off" };
 
-const OFF: PairingView = {
-  state: "off",
-  settingsFile: SETTINGS_FILE,
-  key: "remote_terminal.bind",
-  envVar: "HYLLA_REMOTE_TERMINAL__BIND",
+const LISTENING_ROW = {
+  enabled: true,
+  listen: "127.0.0.1:4960",
+  commands: [],
+  tuning: {},
+};
+
+/** Pairing on and listening, and never saving: these tests are about pairing. */
+const QUIET_SETTINGS: PhoneLinkSettingsClient = {
+  settings: async () => ({
+    settings: LISTENING_ROW,
+    unreadable: null,
+    listening: true,
+    stopped: false,
+    problem: null,
+    shipped: { ...LISTENING_ROW, enabled: false, listen: null },
+    fullAppCommands: [],
+    suggestedPort: 4960,
+    alwaysAllowed: [],
+  }),
+  saveSettings: () => new Promise(() => {}),
+  addresses: () => new Promise(() => {}),
 };
 
 function client(
@@ -70,7 +87,8 @@ function client(
   held: () => boolean;
 } {
   let listener: FaultListener = () => {};
-  let present: (live: LiveConnection[]) => void = () => {};
+  // The panel's list and its header dot both subscribe, as they do live.
+  const present = new Set<(live: LiveConnection[]) => void>();
   let held = false;
   const holders = new Set<(paused: boolean) => void>();
   return {
@@ -94,11 +112,13 @@ function client(
     }),
     connections: vi.fn(async () => live),
     onConnections: vi.fn(async (next: (live: LiveConnection[]) => void) => {
-      present = next;
-      return () => {};
+      present.add(next);
+      return () => present.delete(next);
     }),
     push: (fault) => listener(fault),
-    pushConnections: (next) => present(next),
+    pushConnections: (next) => {
+      for (const fn of present) fn(next);
+    },
   };
 }
 
@@ -135,7 +155,7 @@ describe("PairingPanel", () => {
       { connection: 3, deviceId: IPHONE.id, label: "iphone" },
     ]);
     await act(async () => {
-      render(<PairingPanel client={fake} />);
+      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
     });
     const first = connected();
 
@@ -157,7 +177,7 @@ describe("PairingPanel", () => {
       { connection: 3, deviceId: IPHONE.id, label: "iphone" },
     ]);
     await act(async () => {
-      render(<PairingPanel client={fake} />);
+      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
     });
 
     await click("iphone connected");
@@ -172,7 +192,9 @@ describe("PairingPanel", () => {
 
   it("renders the v2 link as selectable text beside the desktop fingerprint", async () => {
     await act(async () => {
-      render(<PairingPanel client={client()} />);
+      render(
+        <PairingPanel settingsClient={QUIET_SETTINGS} client={client()} />,
+      );
     });
 
     const code = screen.getByTestId("pairing-code");
@@ -185,7 +207,9 @@ describe("PairingPanel", () => {
 
   it("the pairing QR stays hidden until revealed and renders beside the desktop fingerprint", async () => {
     await act(async () => {
-      render(<PairingPanel client={client()} />);
+      render(
+        <PairingPanel settingsClient={QUIET_SETTINGS} client={client()} />,
+      );
     });
     const hidden = {
       img: screen.queryByRole("img"),
@@ -221,12 +245,16 @@ describe("PairingPanel", () => {
 
   it("labels no link as plaintext: the sealed link is the only one served", async () => {
     await act(async () => {
-      render(<PairingPanel client={client()} />);
+      render(
+        <PairingPanel settingsClient={QUIET_SETTINGS} client={client()} />,
+      );
     });
     const onText = document.body.textContent;
     cleanup();
     await act(async () => {
-      render(<PairingPanel client={client(OFF)} />);
+      render(
+        <PairingPanel settingsClient={QUIET_SETTINGS} client={client(OFF)} />,
+      );
     });
 
     expect({
@@ -238,7 +266,9 @@ describe("PairingPanel", () => {
 
   it("lists every paired device with its label and fingerprint, or says none is paired", async () => {
     await act(async () => {
-      render(<PairingPanel client={client()} />);
+      render(
+        <PairingPanel settingsClient={QUIET_SETTINGS} client={client()} />,
+      );
     });
     const full = listed();
     const revokes = screen
@@ -246,7 +276,12 @@ describe("PairingPanel", () => {
       .map((b) => b.getAttribute("aria-label"));
     cleanup();
     await act(async () => {
-      render(<PairingPanel client={client(on([]))} />);
+      render(
+        <PairingPanel
+          settingsClient={QUIET_SETTINGS}
+          client={client(on([]))}
+        />,
+      );
     });
 
     expect({
@@ -272,7 +307,12 @@ describe("PairingPanel", () => {
       failures: 3,
     };
     await act(async () => {
-      render(<PairingPanel client={client(on([IPHONE], [gone]))} />);
+      render(
+        <PairingPanel
+          settingsClient={QUIET_SETTINGS}
+          client={client(on([IPHONE], [gone]))}
+        />,
+      );
     });
     const notice = screen.getByTestId("pairing-auto-revoked");
 
@@ -301,9 +341,91 @@ describe("PairingPanel", () => {
     });
   });
 
+  const AT = 1_800_000_500;
+  const LAST_TRIED = `Last tried ${new Date(AT * 1000).toLocaleString()}`;
+
+  /** Every fault line per row, in the panel's own row order. */
+  function faults(): (string | null)[][] {
+    return screen
+      .queryAllByTestId("pairing-device")
+      .map((row) =>
+        [
+          ...row.querySelectorAll("[data-testid=pairing-device-fault] span"),
+        ].map((s) => s.textContent),
+      );
+  }
+
+  // The reason belongs to the phone that failed; the row that did not fail
+  // says nothing, or the panel answers for the wrong phone.
+  it("says beside a phone why its last try didn't land, and only beside that phone", async () => {
+    const held: PairedDevice = {
+      ...IPAD,
+      lastFault: { kind: "desktopPaused", atUnix: AT },
+    };
+    await act(async () => {
+      render(<PairingPanel client={client(on([held, IPHONE]))} />);
+    });
+    const surface = screen.getByTestId("pairing-device-fault");
+
+    expect([
+      faults(),
+      surface.getAttribute("role"),
+      surface.getAttribute("data-tone"),
+    ]).toEqual([
+      [
+        [
+          "You had phones held off.",
+          "Open Hylla on the phone to reconnect.",
+          LAST_TRIED,
+        ],
+        [],
+      ],
+      "alert",
+      "error",
+    ]);
+  });
+
+  // Past tense while the hold is still on is false, and its advice cannot
+  // work: the desktop goes on refusing whatever the phone does.
+  it("tells a held-off phone the hold is still on, and switches once it is released", async () => {
+    const held: PairedDevice = {
+      ...IPAD,
+      lastFault: { kind: "desktopPaused", atUnix: AT },
+    };
+    const fake = client(on([held]));
+    await act(async () => {
+      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
+    });
+
+    await click("No phone connected");
+    await click("Pause");
+    const during = faults();
+    await click("Phones paused");
+    await click("Resume");
+
+    expect([during, faults()]).toEqual([
+      [
+        [
+          "Phones are held off right now.",
+          "Choose Resume to let this phone back on.",
+          LAST_TRIED,
+        ],
+      ],
+      [
+        [
+          "You had phones held off.",
+          "Open Hylla on the phone to reconnect.",
+          LAST_TRIED,
+        ],
+      ],
+    ]);
+  });
+
   it("shows no unpaired-by-itself notice when nothing was", async () => {
     await act(async () => {
-      render(<PairingPanel client={client()} />);
+      render(
+        <PairingPanel settingsClient={QUIET_SETTINGS} client={client()} />,
+      );
     });
 
     expect(screen.queryAllByTestId("pairing-auto-revoked")).toEqual([]);
@@ -313,7 +435,7 @@ describe("PairingPanel", () => {
     const fake = client();
     vi.mocked(fake.revokeDevice).mockResolvedValue(on([IPHONE]));
     await act(async () => {
-      render(<PairingPanel client={fake} />);
+      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
     });
 
     await click("Revoke ipad");
@@ -337,7 +459,7 @@ describe("PairingPanel", () => {
       `no enrolled device has id ${IPAD.id}`,
     );
     await act(async () => {
-      render(<PairingPanel client={fake} />);
+      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
     });
 
     await click("Revoke ipad");
@@ -358,7 +480,7 @@ describe("PairingPanel", () => {
     const fake = client();
     vi.mocked(fake.rotate).mockResolvedValue(on([]));
     await act(async () => {
-      render(<PairingPanel client={fake} />);
+      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
     });
 
     await click("Rotate key (unpair every phone)");
@@ -395,7 +517,7 @@ describe("PairingPanel", () => {
       new Error("key rotation did not land"),
     );
     await act(async () => {
-      render(<PairingPanel client={fake} />);
+      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
     });
 
     await click("Rotate key (unpair every phone)");
@@ -406,17 +528,18 @@ describe("PairingPanel", () => {
     );
   });
 
-  it("says the server is off and names the settings file and the key to declare", async () => {
+  it("says the link is off and points at the switch, never at a file", async () => {
     await act(async () => {
-      render(<PairingPanel client={client(OFF)} />);
+      render(
+        <PairingPanel settingsClient={QUIET_SETTINGS} client={client(OFF)} />,
+      );
     });
 
     const off = screen.getByTestId("pairing-off");
     expect({
       role: off.getAttribute("role"),
-      says: off.textContent?.includes("The remote terminal is off"),
-      file: screen.getByTestId("pairing-settings-file").textContent,
-      key: off.textContent?.includes("remote_terminal.bind"),
+      says: off.textContent,
+      file: /\.toml|relaunch/i.test(document.body.textContent ?? ""),
       alert: screen.queryByRole("alert"),
       code: screen.queryByTestId("pairing-code"),
       rotate: screen
@@ -424,19 +547,152 @@ describe("PairingPanel", () => {
         .hasAttribute("disabled"),
     }).toEqual({
       role: "status",
-      says: true,
-      file: SETTINGS_FILE,
-      key: true,
+      says: "Turn Pairing on to get a pairing code.",
+      file: false,
       alert: null,
       code: null,
       rotate: true,
     });
   });
 
+  it("a listen failure is said once, under the switch, and a cleared fault turns the switch on", async () => {
+    const cant =
+      "Can't listen on 100.99.1.1:4960. This computer doesn't have that address. Pick one below.";
+    const row = {
+      enabled: true,
+      listen: "100.99.1.1:4960",
+      commands: [],
+      tuning: {},
+    };
+    let listening = false;
+    const settings: PhoneLinkSettingsClient = {
+      settings: async () => ({
+        settings: row,
+        unreadable: null,
+        listening,
+        stopped: false,
+        problem: listening ? null : cant,
+        shipped: { ...row, enabled: false, listen: null },
+        fullAppCommands: [],
+        suggestedPort: 4960,
+        alwaysAllowed: [],
+      }),
+      saveSettings: () => new Promise(() => {}),
+      addresses: async () => [],
+    };
+    const fake = client();
+    vi.mocked(fake.show).mockRejectedValue(cant);
+    await act(async () => {
+      render(<PairingPanel settingsClient={settings} client={fake} />);
+    });
+    const shown = screen
+      .queryAllByText(cant)
+      .map((n) => n.getAttribute("data-testid"));
+
+    listening = true;
+    vi.mocked(fake.show).mockResolvedValue(on());
+    await act(async () => {
+      fake.push(null);
+    });
+
+    expect({
+      shown,
+      after: screen
+        .getByRole("switch", { name: "Pairing" })
+        .getAttribute("aria-checked"),
+      left: screen.queryAllByText(cant).length,
+    }).toEqual({
+      shown: ["pairing-switch-problem"],
+      after: "true",
+      left: 0,
+    });
+  });
+
+  it("shows no header dot until the row is read, so it never guesses", async () => {
+    let answer: (
+      v: Awaited<ReturnType<PhoneLinkSettingsClient["settings"]>>,
+    ) => void = () => {};
+    const settings: PhoneLinkSettingsClient = {
+      ...QUIET_SETTINGS,
+      settings: () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    };
+    const shipped = await QUIET_SETTINGS.settings();
+    await act(async () => {
+      render(<PairingPanel settingsClient={settings} client={client()} />);
+    });
+    const before = screen.queryByTestId("phone-link");
+
+    await act(async () => {
+      answer(shipped);
+    });
+    const tone = screen
+      .getByTestId("phone-link")
+      .querySelector("[data-testid=link-dot]")
+      ?.getAttribute("data-tone");
+
+    expect({ before, tone }).toEqual({ before: null, tone: "live" });
+  });
+
+  it("the header dot is green only while Pairing listens", async () => {
+    let row = { ...LISTENING_ROW, enabled: false };
+    let listening = false;
+    const settings: PhoneLinkSettingsClient = {
+      settings: async () => ({
+        settings: row,
+        unreadable: null,
+        listening,
+        stopped: false,
+        problem: row.enabled && !listening ? "Can't listen." : null,
+        shipped: { ...LISTENING_ROW, enabled: false, listen: null },
+        fullAppCommands: [],
+        suggestedPort: 4960,
+        alwaysAllowed: [],
+      }),
+      saveSettings: () => new Promise(() => {}),
+      addresses: async () => [],
+    };
+    const fake = client(OFF);
+    await act(async () => {
+      render(<PairingPanel settingsClient={settings} client={fake} />);
+    });
+    const dot = () => {
+      const button = screen
+        .getByTestId("phone-link")
+        .querySelector("button") as HTMLButtonElement;
+      return {
+        name: button.getAttribute("aria-label"),
+        tone: button
+          .querySelector("[data-testid=link-dot]")
+          ?.getAttribute("data-tone"),
+      };
+    };
+    const off = dot();
+
+    row = { ...LISTENING_ROW };
+    await act(async () => {
+      fake.push("Can't listen.");
+    });
+    const failing = dot();
+
+    listening = true;
+    await act(async () => {
+      fake.push(null);
+    });
+
+    expect({ off, failing, on: dot() }).toEqual({
+      off: { name: "Pairing off", tone: "off" },
+      failing: { name: "Pairing error", tone: "fault" },
+      on: { name: "No phone connected", tone: "live" },
+    });
+  });
+
   it("shows a fault the backend pushes, then the fresh code once it clears", async () => {
     const fake = client();
     await act(async () => {
-      render(<PairingPanel client={fake} />);
+      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
     });
 
     await act(async () => {

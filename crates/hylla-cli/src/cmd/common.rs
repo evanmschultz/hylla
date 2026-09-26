@@ -104,6 +104,14 @@ fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()> {
         Layer::defaults(hylla_config::SPLIT_DEFAULTS_TOML)
             .context("build the content-split defaults layer")?,
     );
+    cascade.push(
+        Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+            .context("build the work-limits defaults layer")?,
+    );
+    cascade.push(
+        Layer::defaults(hylla_config::NOTIFY_DEFAULTS_TOML)
+            .context("build the question-notify defaults layer")?,
+    );
     Ok(())
 }
 
@@ -952,7 +960,10 @@ mod tests {
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: Some(dim),
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
@@ -1614,9 +1625,9 @@ mod tests {
     #[test]
     fn resolve_weights_resolves_the_shipped_defaults_with_no_config() {
         let w = resolve_weights(None).expect("weights resolve from defaults alone");
-        assert_eq!(w.veracity_weight.value, 1.0);
-        assert_eq!(w.activation_weight.value, 0.5);
-        assert_eq!(w.decay_floor.value, 0.1);
+        assert_eq!(w.veracity_weight.value.get(), 1.0);
+        assert_eq!(w.activation_weight.value.get(), 0.5);
+        assert_eq!(w.decay_floor.value.get(), 0.1);
     }
 
     /// Both arms of the run-bounds contract, over the cascade the shipped binary
@@ -1726,11 +1737,12 @@ mod tests {
 
         let w = resolve_weights(Some(&path)).expect("weights resolve with file override");
         assert_eq!(
-            w.activation_weight.value, 0.75,
+            w.activation_weight.value.get(),
+            0.75,
             "the file layer must beat the folded default"
         );
         // Unspecified keys still fall through to the shipped defaults.
-        assert_eq!(w.veracity_weight.value, 1.0);
+        assert_eq!(w.veracity_weight.value.get(), 1.0);
     }
 
     /// An out-of-domain `[weights]` value is a typed fail-loud

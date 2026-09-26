@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::report::{
-    EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError, IngestReport,
-    SkippedFile, UnservedLanguage,
+    ContentSplitReport, EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError,
+    IngestReport, SkippedFile, UnservedLanguage,
 };
 use crate::surfaces::lockfile::LockfileDependencyReport;
 
@@ -36,6 +36,14 @@ pub(crate) struct ReceiptSeed {
     pub(crate) embedding: EmbeddingReceiptSeed,
     #[serde(default)]
     pub(crate) embedding_rules: EmbeddingRuleProvenance,
+    #[serde(default)]
+    pub(crate) content_splits: ContentSplitReport,
+    /// Summary-facet vectors the candidate transaction writes beside content
+    /// ones; the embedding report partitions CONTENT inputs, so these leave
+    /// the applied count before it is checked. Defaulted: older receipts wrote
+    /// none.
+    #[serde(default)]
+    pub(crate) carried_summary_vectors: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -89,6 +97,15 @@ pub(crate) fn assemble_report(
     applied: ApplyReport,
     embedding_applied: EmbeddingApplyReport,
 ) -> Result<IngestReport, CheckpointReceiptError> {
+    let content_applied = EmbeddingApplyReport {
+        embedded: embedding_applied
+            .embedded
+            .checked_sub(seed.carried_summary_vectors)
+            .ok_or(EmbeddingRunReportError::NumericOverflow {
+                field: "carried_summary_vectors",
+            })?,
+        ..embedding_applied
+    };
     Ok(IngestReport {
         files_walked: seed.files_walked,
         files_ingested: seed.files_ingested,
@@ -101,8 +118,10 @@ pub(crate) fn assemble_report(
         reconcile: seed.reconcile,
         unserved_languages: seed.unserved_languages,
         lockfile_dependencies: seed.lockfile_dependencies,
-        embedding: seed.embedding.finish(embedding_applied)?,
+        embedding: seed.embedding.finish(content_applied)?,
         embedding_rules: seed.embedding_rules,
+        content_splits: seed.content_splits,
+        carried_summary_vectors: seed.carried_summary_vectors,
     })
 }
 
@@ -181,6 +200,53 @@ mod tests {
         assert!(
             seed.unserved_languages.is_empty(),
             "the binary that wrote it reported none: {seed:?}"
+        );
+        assert_eq!(seed.carried_summary_vectors, 0);
+    }
+
+    fn seed_carrying(carried_summary_vectors: u64) -> ReceiptSeed {
+        ReceiptSeed {
+            files_walked: 0,
+            files_ingested: 0,
+            files_skipped: 0,
+            skipped: Vec::new(),
+            blobs_stored: 0,
+            reconcile: ReconcileReport::default(),
+            unserved_languages: Vec::new(),
+            lockfile_dependencies: Vec::new(),
+            embedding: EmbeddingReceiptSeed::vectorless(0),
+            embedding_rules: EmbeddingRuleProvenance::default(),
+            content_splits: ContentSplitReport::default(),
+            carried_summary_vectors,
+        }
+    }
+
+    fn applied(embedded: u64) -> EmbeddingApplyReport {
+        EmbeddingApplyReport {
+            embedded,
+            rejected_over_cap: 0,
+        }
+    }
+
+    #[test]
+    fn carried_summary_vectors_leave_the_content_count() {
+        let report = assemble_report(seed_carrying(2), ApplyReport::default(), applied(2))
+            .expect("two summary vectors and no content input partition exactly");
+        assert_eq!(report.carried_summary_vectors, 2, "the report shows them");
+    }
+
+    #[test]
+    fn more_carried_summary_vectors_than_applied_refuse() {
+        let error = assemble_report(seed_carrying(2), ApplyReport::default(), applied(1))
+            .expect_err("a transaction cannot have written fewer vectors than it was handed");
+        assert!(
+            matches!(
+                error,
+                CheckpointReceiptError::Embedding(EmbeddingRunReportError::NumericOverflow {
+                    field: "carried_summary_vectors"
+                })
+            ),
+            "{error:?}"
         );
     }
 }

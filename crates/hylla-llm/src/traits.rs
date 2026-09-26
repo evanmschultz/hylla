@@ -48,6 +48,66 @@ pub enum LlmError {
         body: String,
     },
 
+    /// A DECLARED `response_format` is not JSON at all, so nothing can be sent
+    /// for it. Its OWN variant, not [`LlmError::Decode`]: that one means the
+    /// PROVIDER answered in a shape this adapter could not read, which is a
+    /// remote fault reached after a request was spent. This one is a local
+    /// declaration refused before any request, and a caller that cannot tell
+    /// them apart retries a config error against the network.
+    #[error("declared response_format is not JSON: {reason}")]
+    UnparseableResponseFormat {
+        /// The parser's own reason, positioned in the declared text.
+        reason: String,
+    },
+
+    /// A DECLARED `response_format` parsed but is not a JSON object, so it
+    /// cannot be the value of the wire's `response_format` key. Distinct from
+    /// [`LlmError::UnparseableResponseFormat`] because the remedy differs:
+    /// unparseable means fix the syntax, this means the syntax is fine and the
+    /// SHAPE is wrong.
+    #[error("declared response_format must be a JSON object, got a JSON {found}")]
+    NonObjectResponseFormat {
+        /// The declared value's JSON kind — never the declaration itself.
+        found: &'static str,
+    },
+
+    /// A DECLARED `request_extra` is not JSON. Local and pre-request, like
+    /// [`LlmError::UnparseableResponseFormat`], and its own variant so the
+    /// caller learns which declaration to fix.
+    #[error("declared request_extra is not JSON: {reason}")]
+    UnparseableRequestExtra {
+        /// The parser's own reason, positioned in the declared text.
+        reason: String,
+    },
+
+    /// A DECLARED `request_extra` parsed but is not a JSON object, so it has no
+    /// keys to merge into a request body.
+    #[error("declared request_extra must be a JSON object, got a JSON {found}")]
+    NonObjectRequestExtra {
+        /// The declared value's JSON kind — never the declaration itself.
+        found: &'static str,
+    },
+
+    /// A DECLARED `request_extra` names a key the adapter itself sets. Merging
+    /// it would either send a duplicate key, whose winner is the provider's
+    /// parser's choice, or silently override Hylla's own field.
+    #[error(
+        "declared request_extra sets `{key}`, which Hylla sets itself; declare it through its own setting"
+    )]
+    RequestExtraCollision {
+        /// The colliding top-level key.
+        key: String,
+    },
+
+    /// The first choice carried no text: `content` null or empty. A reasoning
+    /// model that spends its whole budget thinking answers this way, and
+    /// `finish_reason` is what tells the operator why.
+    #[error("llm returned no content (finish_reason={})", finish_reason.as_deref().unwrap_or("<absent>"))]
+    NoContent {
+        /// The provider's stated reason, or `None` when it sent none.
+        finish_reason: Option<String>,
+    },
+
     /// The response body could not be deserialized into the expected shape —
     /// distinct from `Transport`/`Status` because the request succeeded but the
     /// provider's response shape didn't match what this adapter expects.
@@ -60,6 +120,21 @@ pub enum LlmError {
     /// swallowed into an empty `Vec`.
     #[error("llm returned an empty or short result: {0}")]
     EmptyResult(String),
+
+    /// A returned vector's width differs from the declared width. A provider
+    /// that ignores `dimensions`, or a swapped model, would otherwise reach the
+    /// index with the wrong shape.
+    #[error(
+        "embedding width mismatch: declared {declared}, provider returned {returned} (input {index})"
+    )]
+    WidthMismatch {
+        /// Width the operator declared.
+        declared: u32,
+        /// Width the provider returned.
+        returned: usize,
+        /// Position of the first offending vector in the request.
+        index: usize,
+    },
 
     /// A prompt template required for this call could not be resolved from the
     /// per-node-type registry (`crate::prompts`) — a fail-loud configuration/

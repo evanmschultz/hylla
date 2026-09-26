@@ -9,6 +9,7 @@
 //! ([`OpenAiCompat::new`]'s `api_key`) so an authless local endpoint and an
 //! authed hosted one share this code.
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +17,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::bounded::BoundedEmbedder;
 use crate::traits::{ChatModel, Embedder, LlmError};
+
+/// The vector width an operator declared for one embedding model.
+///
+/// `request` is its own declaration rather than implied by `width`: only some
+/// models accept the wire `dimensions` field, and a model that refuses it
+/// fails every call, so asking is the operator's choice, never Hylla's.
+/// The width is checked on every response either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeclaredWidth {
+    /// Width every returned vector must have.
+    pub width: NonZeroU32,
+    /// Send `dimensions = width` so a shortening-capable model returns it.
+    pub request: bool,
+}
 
 /// An OpenAI-compatible HTTP client bound to one `base_url` and one model.
 ///
@@ -34,6 +49,50 @@ pub struct OpenAiCompat {
     /// resolved SECRET VALUE, never serialized (INV-205: values are
     /// spawn-time-only); the caller resolves it from its key env var.
     api_key: Option<String>,
+    /// `None` = no width declared to this client; downstream storage still
+    /// refuses a vector that does not fit its index.
+    width: Option<DeclaredWidth>,
+    /// The caller's DECLARED structured-output constraint, sent verbatim as
+    /// `response_format` on every chat request. `None` = the declaration named
+    /// none, so the body carries no such key at all.
+    response_format: Option<serde_json::Value>,
+    /// The caller's DECLARED reasoning-effort token, sent verbatim as
+    /// `reasoning_effort` on every chat request. `None` = the declaration named
+    /// none, so the body carries no such key at all.
+    reasoning_effort: Option<String>,
+    /// The caller's DECLARED extra body fields, merged into every chat request
+    /// unchanged. Empty = the declaration named none.
+    request_extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Token and cost accounting one chat completion reported.
+///
+/// The three counts are required by the OpenAI-compatible `usage` shape; the
+/// rest are OpenRouter additions (Context7 `/openrouterteam/docs`, openapi
+/// `ChatUsage`) that other endpoints omit, so absence is recorded as `None`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Usage {
+    /// Tokens in the prompt.
+    pub prompt_tokens: u64,
+    /// Tokens generated, reasoning included.
+    pub completion_tokens: u64,
+    /// Provider-reported total.
+    pub total_tokens: u64,
+    /// The share of `completion_tokens` spent reasoning, when reported.
+    pub reasoning_tokens: Option<u64>,
+    /// Cost of the call in the provider's billing unit (USD on OpenRouter).
+    pub cost: Option<f64>,
+}
+
+/// One chat completion with the accounting the audit records beside it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Completion {
+    /// The first choice's text; never empty.
+    pub content: String,
+    /// Why the provider stopped, when it said.
+    pub finish_reason: Option<String>,
+    /// `None` only when the endpoint sent no `usage` object at all.
+    pub usage: Option<Usage>,
 }
 
 impl OpenAiCompat {
@@ -64,11 +123,103 @@ impl OpenAiCompat {
             base_url: base_url.into(),
             model: model.into(),
             api_key,
+            width: None,
+            response_format: None,
+            reasoning_effort: None,
+            request_extra: serde_json::Map::new(),
         })
     }
 
-    /// [`OpenAiCompat::new`] wrapped as the [`BoundedEmbedder`] embedding
-    /// runtimes demand — the only public route to one over HTTP.
+    /// Binds the declared vector width: every response is checked against it,
+    /// and the request asks for it when `declared.request` is set.
+    #[must_use]
+    pub fn with_declared_width(mut self, declared: DeclaredWidth) -> Self {
+        self.width = Some(declared);
+        self
+    }
+
+    /// Wraps an already-timed client as a [`BoundedEmbedder`] bound to the
+    /// declared width. Sound because [`OpenAiCompat::new`] is the only ctor and
+    /// it requires both timeouts; the width is required here so no embedding
+    /// runtime can hold a client that never checks what it was given.
+    #[must_use]
+    pub fn into_bounded(self, declared: DeclaredWidth) -> BoundedEmbedder {
+        BoundedEmbedder::new(Arc::new(self.with_declared_width(declared)))
+    }
+
+    /// Binds the caller's DECLARED reasoning-effort token, sent verbatim as the
+    /// chat body's top-level `reasoning_effort`
+    /// (Context7 `/websites/developers_openai_api`, "Body Parameters >
+    /// reasoning_effort" on `POST /v1/chat/completions`: optional, and which
+    /// tokens a model accepts varies BY MODEL).
+    ///
+    /// Infallible and unvalidated BY DESIGN: the domain belongs to the endpoint,
+    /// not to Hylla (§1 hardcodes-nothing), so a token this adapter does not
+    /// recognise must reach the provider and surface the provider's own refusal
+    /// rather than a guess made here. The caller supplies a token its own
+    /// declaration layer already resolved.
+    #[must_use]
+    pub fn with_reasoning_effort(mut self, declared: &str) -> Self {
+        self.reasoning_effort = Some(declared.to_owned());
+        self
+    }
+
+    /// Binds the caller's DECLARED `response_format`, supplied as its own JSON
+    /// text and passed to the endpoint verbatim.
+    ///
+    /// Hylla picks no schema and no provider: this is the only route by which
+    /// the chat body gains the key, and an endpoint that refuses the value
+    /// surfaces its own error rather than being worked around.
+    ///
+    /// Errors: [`LlmError::UnparseableResponseFormat`] iff the declaration is
+    /// not JSON, [`LlmError::NonObjectResponseFormat`] iff it is JSON of the
+    /// wrong shape. Two causes, two variants: one remedy is fixing syntax and
+    /// the other is fixing shape, and a caller must not have to read a message
+    /// to tell them apart (HYLLA.md §8).
+    pub fn with_response_format(mut self, declared: &str) -> Result<Self, LlmError> {
+        let value: serde_json::Value =
+            serde_json::from_str(declared).map_err(|e| LlmError::UnparseableResponseFormat {
+                reason: e.to_string(),
+            })?;
+        let serde_json::Value::Object(_) = &value else {
+            return Err(LlmError::NonObjectResponseFormat {
+                found: json_kind(&value),
+            });
+        };
+        self.response_format = Some(value);
+        Ok(self)
+    }
+
+    /// Binds the caller's DECLARED extra body fields, supplied as JSON object
+    /// text and merged into every chat request unchanged.
+    ///
+    /// This is how a provider-specific field reaches the wire without Hylla
+    /// knowing it — OpenRouter's `provider` pin and `reasoning` budget among
+    /// them. A key the adapter sets itself is refused, whether or not this
+    /// client currently sets it, so binding order cannot decide who wins.
+    ///
+    /// Errors: [`LlmError::UnparseableRequestExtra`], [`LlmError::NonObjectRequestExtra`],
+    /// or [`LlmError::RequestExtraCollision`] naming the first colliding key.
+    pub fn with_request_extra(mut self, declared: &str) -> Result<Self, LlmError> {
+        let value: serde_json::Value =
+            serde_json::from_str(declared).map_err(|e| LlmError::UnparseableRequestExtra {
+                reason: e.to_string(),
+            })?;
+        let serde_json::Value::Object(extra) = value else {
+            return Err(LlmError::NonObjectRequestExtra {
+                found: json_kind(&value),
+            });
+        };
+        let owned = chat_keys_hylla_sets()?;
+        if let Some(key) = extra.keys().find(|key| owned.contains(key)) {
+            return Err(LlmError::RequestExtraCollision { key: key.clone() });
+        }
+        self.request_extra = extra;
+        Ok(self)
+    }
+
+    /// [`OpenAiCompat::new`] wrapped as the width-checked [`BoundedEmbedder`]
+    /// embedding runtimes demand.
     ///
     /// Errors: as [`OpenAiCompat::new`].
     pub fn bounded(
@@ -77,9 +228,12 @@ impl OpenAiCompat {
         api_key: Option<String>,
         request_timeout: Duration,
         connect_timeout: Duration,
+        declared: DeclaredWidth,
     ) -> Result<BoundedEmbedder, LlmError> {
-        let adapter = Self::new(base_url, model, api_key, request_timeout, connect_timeout)?;
-        Ok(BoundedEmbedder::new(Arc::new(adapter)))
+        Ok(
+            Self::new(base_url, model, api_key, request_timeout, connect_timeout)?
+                .into_bounded(declared),
+        )
     }
 
     /// Applies bearer auth iff this instance was built with a key — keeps the
@@ -89,6 +243,47 @@ impl OpenAiCompat {
             Some(key) => req.bearer_auth(key),
             None => req,
         }
+    }
+}
+
+/// Names a JSON value's kind for a refusal, so the message says what was
+/// declared without echoing the declaration back.
+fn json_kind(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+    }
+}
+
+/// Every top-level key the adapter can put in a chat body, read off the
+/// request type itself with every optional field populated, so a field added
+/// to [`ChatCompletionsRequest`] is protected without a second list to update.
+fn chat_keys_hylla_sets() -> Result<Vec<String>, LlmError> {
+    let empty = serde_json::Map::new();
+    let populated = serde_json::Value::Object(serde_json::Map::new());
+    let probe = ChatCompletionsRequest {
+        model: "",
+        messages: &[],
+        stream: false,
+        response_format: Some(&populated),
+        reasoning_effort: Some(""),
+        extra: &empty,
+    };
+    // A body that does not serialize here would not serialize on send either,
+    // where reqwest reports it as a transport-side builder failure.
+    match serde_json::to_value(&probe) {
+        Ok(serde_json::Value::Object(body)) => Ok(body.keys().cloned().collect()),
+        Ok(other) => Err(LlmError::Transport(format!(
+            "chat request serializes as a JSON {}, not an object",
+            json_kind(&other)
+        ))),
+        Err(e) => Err(LlmError::Transport(format!(
+            "chat request does not serialize: {e}"
+        ))),
     }
 }
 
@@ -113,6 +308,10 @@ fn map_transport(e: reqwest::Error) -> LlmError {
 struct EmbeddingsRequest<'a> {
     model: &'a str,
     input: &'a [&'a str],
+    /// Omitted unless declared: a model without shortening support rejects
+    /// the field outright.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dimensions: Option<u32>,
 }
 
 /// One vector entry inside an `/v1/embeddings` response's `data` array.
@@ -136,6 +335,19 @@ struct ChatCompletionsRequest<'a> {
     model: &'a str,
     messages: &'a [ChatMessage<'a>],
     stream: bool,
+    /// Omitted entirely when undeclared: a `null` here is a value the endpoint
+    /// may reject, and Hylla declares no schema of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_format: Option<&'a serde_json::Value>,
+    /// Omitted entirely when undeclared, for the same reason as
+    /// `response_format`: a model that takes no effort token rejects the key
+    /// even carrying `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
+    /// Declared extra fields, inlined at the top level. Collisions with the
+    /// fields above are refused when the client is built.
+    #[serde(flatten)]
+    extra: &'a serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -144,15 +356,50 @@ struct ChatMessage<'a> {
     content: &'a str,
 }
 
-/// One choice's message body inside a chat-completions response.
+/// One choice's message body inside a chat-completions response. `content`
+/// is optional because a reasoning model that exhausts its budget sends
+/// `null`, and that must reach [`LlmError::NoContent`], not a decode error.
 #[derive(Debug, Deserialize)]
 struct ResponseMessage {
-    content: String,
+    content: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct Choice {
     message: ResponseMessage,
+    #[serde(default)]
+    finish_reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CompletionTokensDetails {
+    #[serde(default)]
+    reasoning_tokens: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireUsage {
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    total_tokens: u64,
+    #[serde(default)]
+    completion_tokens_details: Option<CompletionTokensDetails>,
+    #[serde(default)]
+    cost: Option<f64>,
+}
+
+impl From<WireUsage> for Usage {
+    fn from(wire: WireUsage) -> Self {
+        Self {
+            prompt_tokens: wire.prompt_tokens,
+            completion_tokens: wire.completion_tokens,
+            total_tokens: wire.total_tokens,
+            reasoning_tokens: wire
+                .completion_tokens_details
+                .and_then(|details| details.reasoning_tokens),
+            cost: wire.cost,
+        }
+    }
 }
 
 /// Response body for `POST /v1/chat/completions` (verified live against
@@ -160,6 +407,8 @@ struct Choice {
 #[derive(Debug, Deserialize)]
 struct ChatCompletionsResponse {
     choices: Vec<Choice>,
+    #[serde(default)]
+    usage: Option<WireUsage>,
 }
 
 #[async_trait::async_trait]
@@ -169,6 +418,10 @@ impl Embedder for OpenAiCompat {
         let body = EmbeddingsRequest {
             model: &self.model,
             input: inputs,
+            dimensions: self
+                .width
+                .filter(|declared| declared.request)
+                .map(|declared| declared.width.get()),
         };
 
         let resp = self
@@ -197,6 +450,22 @@ impl Embedder for OpenAiCompat {
             )));
         }
 
+        if let Some(declared) = self.width {
+            let want = declared.width.get();
+            if let Some((index, datum)) = parsed
+                .data
+                .iter()
+                .enumerate()
+                .find(|(_, d)| u32::try_from(d.embedding.len()) != Ok(want))
+            {
+                return Err(LlmError::WidthMismatch {
+                    declared: want,
+                    returned: datum.embedding.len(),
+                    index,
+                });
+            }
+        }
+
         Ok(parsed.data.into_iter().map(|d| d.embedding).collect())
     }
 
@@ -208,6 +477,18 @@ impl Embedder for OpenAiCompat {
 #[async_trait::async_trait]
 impl ChatModel for OpenAiCompat {
     async fn generate(&self, prompt: &str) -> Result<String, LlmError> {
+        self.complete(prompt).await.map(|done| done.content)
+    }
+}
+
+impl OpenAiCompat {
+    /// One non-streaming chat completion, with its finish reason and usage so
+    /// a caller can record tokens and cost. [`ChatModel::generate`] is this
+    /// minus the accounting.
+    ///
+    /// Errors: as `generate`, plus [`LlmError::NoContent`] when the first
+    /// choice's text is null or empty.
+    pub async fn complete(&self, prompt: &str) -> Result<Completion, LlmError> {
         let url = format!("{}/chat/completions", self.base_url);
         let messages = [ChatMessage {
             role: "user",
@@ -217,6 +498,9 @@ impl ChatModel for OpenAiCompat {
             model: &self.model,
             messages: &messages,
             stream: false,
+            response_format: self.response_format.as_ref(),
+            reasoning_effort: self.reasoning_effort.as_deref(),
+            extra: &self.request_extra,
         };
 
         let resp = self
@@ -243,7 +527,20 @@ impl ChatModel for OpenAiCompat {
             ));
         }
 
-        Ok(parsed.choices.remove(0).message.content)
+        let first = parsed.choices.remove(0);
+        let content = match first.message.content {
+            Some(text) if !text.is_empty() => text,
+            _ => {
+                return Err(LlmError::NoContent {
+                    finish_reason: first.finish_reason,
+                });
+            }
+        };
+        Ok(Completion {
+            content,
+            finish_reason: first.finish_reason,
+            usage: parsed.usage.map(Usage::from),
+        })
     }
 }
 
@@ -261,6 +558,13 @@ mod tests {
     /// Generous enough that a local fixture answers well inside it; any hang
     /// still ends red instead of stalling the suite.
     const TEST_BOUND: Duration = Duration::from_secs(10);
+
+    fn width(width: u32, request: bool) -> DeclaredWidth {
+        DeclaredWidth {
+            width: NonZeroU32::new(width).expect("non-zero fixture width"),
+            request,
+        }
+    }
 
     fn timed(base_url: impl Into<String>, model: &str) -> OpenAiCompat {
         OpenAiCompat::new(base_url, model, None, TEST_BOUND, TEST_BOUND)
@@ -378,6 +682,7 @@ mod tests {
             None,
             Duration::from_millis(150),
             Duration::from_millis(150),
+            width(3, false),
         )
         .expect("bounded client builds");
 
@@ -397,7 +702,7 @@ mod tests {
         let silent = hylla_test_support::fixture_server::spawn_silent_server();
         let chat = OpenAiCompat::new(
             silent,
-            "qwen3:30b",
+            "z-ai/glm-5.3-flash",
             None,
             Duration::from_millis(150),
             Duration::from_millis(150),
@@ -423,6 +728,7 @@ mod tests {
             None,
             Duration::from_millis(150),
             Duration::from_millis(150),
+            width(3, false),
         )
         .expect("bounded client builds");
 
@@ -444,7 +750,7 @@ mod tests {
         let fixture = include_str!("../tests/fixtures/chat_completions_response.json");
         let base_url = spawn_fixture_server(200, fixture.as_bytes().to_vec());
 
-        let adapter = timed(base_url, "qwen3:30b");
+        let adapter = timed(base_url, "z-ai/glm-5.3-flash");
         let reply = adapter
             .generate("Say OK")
             .await
@@ -458,7 +764,7 @@ mod tests {
     #[tokio::test]
     async fn generate_maps_non_success_status_to_status_error() {
         let base_url = spawn_fixture_server(503, b"unavailable".to_vec());
-        let adapter = timed(base_url, "qwen3:30b");
+        let adapter = timed(base_url, "z-ai/glm-5.3-flash");
 
         let err = adapter
             .generate("Say OK")
@@ -480,7 +786,7 @@ mod tests {
     #[tokio::test]
     async fn generate_maps_zero_choices_to_empty_result_error() {
         let base_url = spawn_fixture_server(200, br#"{"choices":[]}"#.to_vec());
-        let adapter = timed(base_url, "qwen3:30b");
+        let adapter = timed(base_url, "z-ai/glm-5.3-flash");
 
         let err = adapter
             .generate("Say OK")
@@ -488,6 +794,117 @@ mod tests {
             .expect_err("zero choices must error");
 
         assert!(matches!(err, LlmError::EmptyResult(_)), "got {err:?}");
+    }
+
+    /// Two three-wide vectors: the width the declared-width tests pin.
+    const THREE_WIDE: &[u8] = br#"{"object":"list","data":[{"object":"embedding","embedding":[0.1,0.2,0.3]},{"object":"embedding","embedding":[0.4,0.5,0.6]}]}"#;
+
+    fn three() -> NonZeroU32 {
+        NonZeroU32::new(3).expect("non-zero")
+    }
+
+    /// The one request the fixture recorded. The server logs before it replies,
+    /// so a returned `embed` guarantees the entry exists.
+    fn posted(
+        seen: &std::sync::Mutex<Vec<hylla_test_support::fixture_server::RecordedRequest>>,
+    ) -> serde_json::Value {
+        let log = seen.lock().expect("fixture log");
+        assert_eq!(log.len(), 1, "exactly one request");
+        log[0].json()
+    }
+
+    /// The wire body carries the declared width when the operator asked for it.
+    #[tokio::test]
+    async fn embed_sends_declared_dimensions_on_the_wire() {
+        let (base_url, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            THREE_WIDE.to_vec(),
+        );
+        let adapter =
+            timed(base_url, "openai/text-embedding-3-small").with_declared_width(DeclaredWidth {
+                width: three(),
+                request: true,
+            });
+
+        let vectors = adapter.embed(&["a", "b"]).await.expect("embed");
+
+        assert_eq!(vectors.len(), 2);
+        let body = posted(&seen);
+        assert_eq!(body["dimensions"], 3, "body: {body}");
+        assert_eq!(body["model"], "openai/text-embedding-3-small");
+    }
+
+    /// Not asked = not sent: a model without shortening support refuses the
+    /// field, so a declared width alone must not add it.
+    #[tokio::test]
+    async fn embed_omits_dimensions_unless_requested() {
+        let (base_url, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            THREE_WIDE.to_vec(),
+        );
+        let adapter =
+            timed(base_url, "text-embedding-ada-002").with_declared_width(DeclaredWidth {
+                width: three(),
+                request: false,
+            });
+
+        adapter.embed(&["a", "b"]).await.expect("embed");
+
+        let body = posted(&seen);
+        assert!(body.get("dimensions").is_none(), "body: {body}");
+    }
+
+    /// A provider that returns a width other than the declared one is refused
+    /// with both widths named, never passed on.
+    #[tokio::test]
+    async fn embed_refuses_a_width_other_than_declared() {
+        let base_url = spawn_fixture_server(200, THREE_WIDE.to_vec());
+        let adapter = timed(base_url, "m").with_declared_width(DeclaredWidth {
+            width: NonZeroU32::new(4).expect("non-zero"),
+            request: true,
+        });
+
+        let err = adapter
+            .embed(&["a", "b"])
+            .await
+            .expect_err("width mismatch must error");
+
+        match err {
+            LlmError::WidthMismatch {
+                declared,
+                returned,
+                index,
+            } => {
+                assert_eq!((declared, returned, index), (4, 3, 0));
+            }
+            other => panic!("expected WidthMismatch, got {other:?}"),
+        }
+    }
+
+    /// One short vector among correct ones is still caught, at its index.
+    #[tokio::test]
+    async fn embed_names_the_first_vector_off_the_declared_width() {
+        let ragged =
+            br#"{"object":"list","data":[{"embedding":[0.1,0.2,0.3]},{"embedding":[0.4,0.5]}]}"#;
+        let base_url = spawn_fixture_server(200, ragged.to_vec());
+        let adapter = timed(base_url, "m").with_declared_width(DeclaredWidth {
+            width: three(),
+            request: false,
+        });
+
+        let err = adapter.embed(&["a", "b"]).await.expect_err("ragged");
+
+        assert!(
+            matches!(
+                err,
+                LlmError::WidthMismatch {
+                    declared: 3,
+                    returned: 2,
+                    index: 1
+                }
+            ),
+            "got {err:?}"
+        );
     }
 
     /// The embeddings request serializes exactly the OpenAI-compatible shape
@@ -499,8 +916,10 @@ mod tests {
         let req = EmbeddingsRequest {
             model: "qwen3-embedding:8b",
             input: &inputs,
+            dimensions: None,
         };
         let json = serde_json::to_value(&req).expect("serialize");
+        assert!(json.get("dimensions").is_none(), "json: {json}");
         assert_eq!(json["model"], "qwen3-embedding:8b");
         assert_eq!(json["input"][0], "hello world");
         assert_eq!(json["input"][1], "second string");
@@ -533,15 +952,372 @@ mod tests {
             content: "Say OK",
         }];
         let req = ChatCompletionsRequest {
-            model: "qwen3:30b",
+            model: "z-ai/glm-5.3-flash",
             messages: &messages,
             stream: false,
+            response_format: None,
+            reasoning_effort: None,
+            extra: &serde_json::Map::new(),
         };
         let json = serde_json::to_value(&req).expect("serialize");
-        assert_eq!(json["model"], "qwen3:30b");
+        assert_eq!(json["model"], "z-ai/glm-5.3-flash");
         assert_eq!(json["stream"], false);
         assert_eq!(json["messages"][0]["role"], "user");
         assert_eq!(json["messages"][0]["content"], "Say OK");
+        assert!(
+            json.get("response_format").is_none(),
+            "an undeclared schema must not appear on the wire: {json}"
+        );
+        assert!(
+            json.get("reasoning_effort").is_none(),
+            "an undeclared effort must not appear on the wire: {json}"
+        );
+    }
+
+    /// A DECLARED reasoning effort reaches the POSTED BYTES verbatim, and an
+    /// undeclared one leaves the key off entirely.
+    ///
+    /// Driven through `generate()` against a recording server for the same
+    /// reason the `response_format` pair is: a client holding the binding and
+    /// one without it are indistinguishable until a request leaves, so only the
+    /// posted body can see the line under test. Both arms share ONE instrument
+    /// so the "absent" half cannot pass by no request having been sent. The
+    /// token is deliberately NOT one of Hylla's own tiers: the adapter owes the
+    /// endpoint whatever was declared, never a set it recognises.
+    #[tokio::test]
+    async fn a_declared_reasoning_effort_rides_the_posted_chat_body_verbatim() {
+        let fixture = include_str!("../tests/fixtures/chat_completions_response.json");
+        let (base_url, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            fixture.as_bytes().to_vec(),
+        );
+
+        timed(base_url.clone(), "m")
+            .with_reasoning_effort("xhigh")
+            .generate("Say OK")
+            .await
+            .expect("declared-effort generation reaches the fixture");
+        timed(base_url, "m")
+            .generate("Say OK")
+            .await
+            .expect("undeclared generation reaches the fixture");
+
+        let posted = seen.lock().expect("recorder log").clone();
+        assert_eq!(posted.len(), 2, "both calls left the machine: {posted:?}");
+
+        let with = posted[0].json();
+        assert_eq!(
+            with["reasoning_effort"], "xhigh",
+            "the declaration must ride VERBATIM: {with}"
+        );
+
+        let without = posted[1].json();
+        assert!(
+            without.get("reasoning_effort").is_none(),
+            "an undeclared effort must not appear on the wire: {without}"
+        );
+    }
+
+    /// A token outside Hylla's own tier vocabulary still reaches the endpoint —
+    /// the effort domain is the PROVIDER's, and "varies by model" is the
+    /// documented rule, so an adapter-side filter would refuse a value the
+    /// endpoint accepts (§1 hardcodes-nothing).
+    ///
+    /// No production surface can hand over `minimal` today: the one caller
+    /// passes `ReasoningEffort::as_str()`, whose domain is the compiled set. The
+    /// lock is on the ADAPTER anyway, because the compiled set is the defect
+    /// (`docs/DEFERRED.md` AF59) — opening it must not also need a change here,
+    /// and a filter added meanwhile would be invisible until it was.
+    #[tokio::test]
+    async fn an_effort_token_hylla_does_not_know_still_reaches_the_endpoint() {
+        let fixture = include_str!("../tests/fixtures/chat_completions_response.json");
+        let (base_url, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            fixture.as_bytes().to_vec(),
+        );
+
+        timed(base_url, "m")
+            .with_reasoning_effort("minimal")
+            .generate("Say OK")
+            .await
+            .expect("an unrecognised token is still sent");
+
+        let posted = seen.lock().expect("recorder log").clone();
+        assert_eq!(posted[0].json()["reasoning_effort"], "minimal");
+    }
+
+    /// A DECLARED `response_format` reaches the POSTED BYTES verbatim, and an
+    /// undeclared one leaves the key off the posted bytes entirely.
+    ///
+    /// Driven through `generate()` against a recording server, never assembled
+    /// by hand: a test that fills `ChatCompletionsRequest` itself re-implements
+    /// the one line under test, so deleting that line stays green. Both arms run
+    /// on ONE instrument so the "absent" half cannot pass by the request never
+    /// having been sent.
+    #[tokio::test]
+    async fn a_declared_response_format_rides_the_posted_chat_body_verbatim() {
+        let fixture = include_str!("../tests/fixtures/chat_completions_response.json");
+        let (base_url, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            fixture.as_bytes().to_vec(),
+        );
+
+        let declared = r#"{"type":"json_schema","json_schema":{"name":"verdict","strict":true}}"#;
+        timed(base_url.clone(), "m")
+            .with_response_format(declared)
+            .expect("a JSON object is accepted")
+            .generate("Say OK")
+            .await
+            .expect("declared-format generation reaches the fixture");
+        timed(base_url, "m")
+            .generate("Say OK")
+            .await
+            .expect("undeclared generation reaches the fixture");
+
+        let posted = seen.lock().expect("recorder log").clone();
+        assert_eq!(posted.len(), 2, "both calls left the machine: {posted:?}");
+
+        assert_eq!(posted[0].request_line, "POST /chat/completions HTTP/1.1");
+        let with = posted[0].json();
+        assert_eq!(
+            with["response_format"],
+            serde_json::from_str::<serde_json::Value>(declared).expect("declared is JSON"),
+            "the declaration must ride VERBATIM: {with}"
+        );
+
+        let without = posted[1].json();
+        assert!(
+            without.get("response_format").is_none(),
+            "an undeclared schema must not appear on the wire: {without}"
+        );
+    }
+
+    /// A declaration Hylla cannot send is refused when the client is built —
+    /// before any request — and the two causes are DIFFERENT typed variants, so
+    /// rewording either message cannot make a test pass against the wrong one.
+    #[test]
+    fn an_unusable_response_format_declaration_is_refused_at_build() {
+        let not_json = timed("http://127.0.0.1:1/v1", "m")
+            .with_response_format("{nope")
+            .err()
+            .expect("unparseable JSON is refused");
+        assert!(
+            matches!(&not_json, LlmError::UnparseableResponseFormat { .. }),
+            "{not_json:?}"
+        );
+
+        // Every non-object JSON kind, so the refusal ranges over the shape
+        // domain rather than over one example of it.
+        for (declared, kind) in [
+            ("\"text\"", "string"),
+            ("7", "number"),
+            ("true", "boolean"),
+            ("null", "null"),
+            ("[{}]", "array"),
+        ] {
+            let err = timed("http://127.0.0.1:1/v1", "m")
+                .with_response_format(declared)
+                .err()
+                .unwrap_or_else(|| panic!("a JSON {kind} is refused"));
+            assert!(
+                matches!(&err, LlmError::NonObjectResponseFormat { found } if *found == kind),
+                "{declared}: {err:?}"
+            );
+        }
+    }
+
+    /// OpenRouter's provider pin plus a reasoning budget: the declaration
+    /// `request_extra` exists to carry.
+    const OPENROUTER_EXTRA: &str = r#"{"provider":{"only":["together"],"allow_fallbacks":false,"require_parameters":true},"reasoning":{"max_tokens":2048}}"#;
+
+    /// Declared extra fields reach the POSTED BYTES unchanged at the top level,
+    /// beside Hylla's own fields; an undeclared client posts none. One
+    /// recorder serves both arms so the absent half cannot pass unsent.
+    #[tokio::test]
+    async fn declared_request_extra_rides_the_posted_chat_body_unchanged() {
+        let fixture = include_str!("../tests/fixtures/chat_completions_response.json");
+        let (base_url, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            fixture.as_bytes().to_vec(),
+        );
+
+        timed(base_url.clone(), "z-ai/glm-5.3-flash")
+            .with_reasoning_effort("low")
+            .with_request_extra(OPENROUTER_EXTRA)
+            .expect("a non-colliding object is accepted")
+            .complete("Say OK")
+            .await
+            .expect("declared-extra completion reaches the fixture");
+        timed(base_url, "z-ai/glm-5.3-flash")
+            .complete("Say OK")
+            .await
+            .expect("undeclared completion reaches the fixture");
+
+        let posted = seen.lock().expect("recorder log").clone();
+        assert_eq!(posted.len(), 2, "both calls left the machine: {posted:?}");
+
+        let with = posted[0].json();
+        let declared: serde_json::Value =
+            serde_json::from_str(OPENROUTER_EXTRA).expect("fixture is JSON");
+        for (key, value) in declared.as_object().expect("fixture is an object") {
+            assert_eq!(&with[key], value, "`{key}` must ride unchanged: {with}");
+        }
+        assert_eq!(with["model"], "z-ai/glm-5.3-flash", "{with}");
+        assert_eq!(with["reasoning_effort"], "low", "{with}");
+        assert_eq!(with["messages"][0]["content"], "Say OK", "{with}");
+
+        let without = posted[1].json();
+        for key in ["provider", "reasoning"] {
+            assert!(without.get(key).is_none(), "undeclared `{key}`: {without}");
+        }
+    }
+
+    /// Every key Hylla sets is refused as an extra, naming the key, ranged over
+    /// the adapter's own derived set rather than a hand list. The positive
+    /// control pins that the derived set is not vacuous.
+    #[test]
+    fn a_request_extra_key_hylla_sets_is_refused_naming_the_key() {
+        let owned = chat_keys_hylla_sets().expect("request type serializes");
+        for expected in [
+            "model",
+            "messages",
+            "stream",
+            "response_format",
+            "reasoning_effort",
+        ] {
+            assert!(
+                owned.iter().any(|k| k == expected),
+                "{expected} missing from {owned:?}"
+            );
+        }
+
+        for key in &owned {
+            let declared = format!(r#"{{"provider":{{}},"{key}":1}}"#);
+            let err = timed("http://127.0.0.1:1/v1", "m")
+                .with_request_extra(&declared)
+                .err()
+                .unwrap_or_else(|| panic!("`{key}` must be refused"));
+            assert!(
+                matches!(&err, LlmError::RequestExtraCollision { key: named } if named == key),
+                "{key}: {err:?}"
+            );
+            assert!(err.to_string().contains(key.as_str()), "{err}");
+        }
+    }
+
+    /// Unparseable and non-object declarations are refused at build, each as
+    /// its own variant, over every non-object JSON kind.
+    #[test]
+    fn an_unusable_request_extra_is_refused_at_build() {
+        let not_json = timed("http://127.0.0.1:1/v1", "m")
+            .with_request_extra("{nope")
+            .err()
+            .expect("unparseable JSON is refused");
+        assert!(
+            matches!(&not_json, LlmError::UnparseableRequestExtra { .. }),
+            "{not_json:?}"
+        );
+
+        for (declared, kind) in [
+            ("\"text\"", "string"),
+            ("7", "number"),
+            ("true", "boolean"),
+            ("null", "null"),
+            ("[{}]", "array"),
+        ] {
+            let err = timed("http://127.0.0.1:1/v1", "m")
+                .with_request_extra(declared)
+                .err()
+                .unwrap_or_else(|| panic!("a JSON {kind} is refused"));
+            assert!(
+                matches!(&err, LlmError::NonObjectRequestExtra { found } if *found == kind),
+                "{declared}: {err:?}"
+            );
+        }
+    }
+
+    /// `content: null` — a reasoning model out of budget — is the typed
+    /// no-content error carrying `finish_reason`, and so is an empty string.
+    #[tokio::test]
+    async fn a_reply_with_no_content_names_its_finish_reason() {
+        for (body, want) in [
+            (
+                r#"{"choices":[{"message":{"role":"assistant","content":null,"reasoning":"..."},"finish_reason":"length"}]}"#,
+                Some("length"),
+            ),
+            (
+                r#"{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"stop"}]}"#,
+                Some("stop"),
+            ),
+            (r#"{"choices":[{"message":{"content":null}}]}"#, None),
+        ] {
+            let base_url = spawn_fixture_server(200, body.as_bytes().to_vec());
+            let err = timed(base_url, "m")
+                .generate("Say OK")
+                .await
+                .expect_err("no content must error");
+            match &err {
+                LlmError::NoContent { finish_reason } => {
+                    assert_eq!(finish_reason.as_deref(), want, "{body}");
+                }
+                other => panic!("expected NoContent for {body}, got {other:?}"),
+            }
+            if let Some(reason) = want {
+                assert!(err.to_string().contains(reason), "{err}");
+            }
+        }
+    }
+
+    /// Usage is decoded and returned: OpenRouter's cost and reasoning share
+    /// when sent, the three counts alone from Ollama, and `None` when the
+    /// endpoint sends no usage object.
+    #[tokio::test]
+    async fn usage_is_decoded_and_returned_with_the_completion() {
+        let openrouter = r#"{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":15,"total_tokens":25,"completion_tokens_details":{"reasoning_tokens":5},"cost":0.0012}}"#;
+        let done = timed(
+            spawn_fixture_server(200, openrouter.as_bytes().to_vec()),
+            "m",
+        )
+        .complete("Say OK")
+        .await
+        .expect("completion");
+        assert_eq!(
+            done,
+            Completion {
+                content: "OK".to_owned(),
+                finish_reason: Some("stop".to_owned()),
+                usage: Some(Usage {
+                    prompt_tokens: 10,
+                    completion_tokens: 15,
+                    total_tokens: 25,
+                    reasoning_tokens: Some(5),
+                    cost: Some(0.0012),
+                }),
+            }
+        );
+
+        let ollama = include_str!("../tests/fixtures/chat_completions_response.json");
+        let done = timed(spawn_fixture_server(200, ollama.as_bytes().to_vec()), "m")
+            .complete("Say OK")
+            .await
+            .expect("completion");
+        assert_eq!(
+            done.usage,
+            Some(Usage {
+                prompt_tokens: 12,
+                completion_tokens: 50,
+                total_tokens: 62,
+                reasoning_tokens: None,
+                cost: None,
+            })
+        );
+
+        let bare = br#"{"choices":[{"message":{"content":"OK"}}]}"#;
+        let done = timed(spawn_fixture_server(200, bare.to_vec()), "m")
+            .complete("Say OK")
+            .await
+            .expect("completion");
+        assert_eq!(done.usage, None);
     }
 
     /// Deserializes a REAL captured response from a live Ollama instance
@@ -553,7 +1329,7 @@ mod tests {
         let raw = include_str!("../tests/fixtures/chat_completions_response.json");
         let parsed: ChatCompletionsResponse = serde_json::from_str(raw).expect("parse fixture");
         assert_eq!(parsed.choices.len(), 1);
-        assert_eq!(parsed.choices[0].message.content, "OK");
+        assert_eq!(parsed.choices[0].message.content.as_deref(), Some("OK"));
     }
 
     /// `model_id()` returns exactly the model this instance was constructed
@@ -574,8 +1350,40 @@ mod tests {
             None,
             Duration::from_secs(30),
             Duration::from_secs(5),
+            width(3, false),
         )
         .expect("bounded client builds");
         assert_eq!(bounded.as_arc().model_id(), "m");
+    }
+
+    /// Every `BoundedEmbedder` a runtime can hold checks its width: the minted
+    /// wrapper refuses a vector off the width it was bound to.
+    #[tokio::test]
+    async fn bounded_refuses_a_width_other_than_the_bound_one() {
+        let base_url = spawn_fixture_server(
+            200,
+            br#"{"object":"list","data":[{"embedding":[0.1,0.2]}]}"#.to_vec(),
+        );
+        let bounded =
+            OpenAiCompat::bounded(base_url, "m", None, TEST_BOUND, TEST_BOUND, width(3, false))
+                .expect("bounded client builds");
+
+        let err = bounded
+            .as_arc()
+            .embed(&["a"])
+            .await
+            .expect_err("a two-wide vector under a three-wide binding");
+
+        assert!(
+            matches!(
+                err,
+                LlmError::WidthMismatch {
+                    declared: 3,
+                    returned: 2,
+                    index: 0
+                }
+            ),
+            "{err:?}"
+        );
     }
 }

@@ -1,0 +1,404 @@
+//! `hylla policy mint` — pins a lagom projection for a session YOU launch by hand.
+//!
+//! A workflow spawn is minted by the runtime; a hand-launched harness (an orchestrating
+//! Claude Code session) has no spawner, so without this its `.mcp.json` names a shared
+//! ceiling with nothing pinned. This runs the SAME compiler and persist guards the spawner
+//! runs, against the live `tools/list` of the exact upstream the session will launch, and
+//! prints the `mcpServers` entry that launches `lagom refire` over the persisted record.
+//!
+//! CLI-only for the reason `capability mint` is: a mint reachable over MCP would let the
+//! pinned agent mint itself a wider one.
+//!
+//! Stdout carries ONLY the JSON entry, so it can be redirected into a config file; every
+//! diagnostic goes to stderr.
+
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use camino::{Utf8Path, Utf8PathBuf};
+use clap::builder::NonEmptyStringValueParser;
+use clap::{Args, ValueEnum};
+use hylla_harness::{
+    CapabilityGap, RunDir, SnapshotPin, SpawnScope, UpstreamCommand, compile_authority_overlay,
+    kept_tools, load_mint, materialize_authority_upstream, mint_and_seed, verify_authority_pins,
+    verify_narrows, verify_upstream_authority,
+};
+use hylla_mcp::VersionPin;
+use hylla_model::{ArtifactRef, NodeQuery, Scope, SnapshotPredicate};
+use serde_json::{Map, Value, json};
+
+use crate::cmd::common;
+
+/// Who declares an upstream env NAME, as it appears in a refusal.
+const UPSTREAM_ENV_DECLARED_BY: &str = "hylla policy mint --upstream-env";
+
+/// Whether the served `hylla serve` binds the authority tuple itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ServeBinding {
+    /// The serve refuses any call outside the tuple too. Orchestrator-only tools are then
+    /// refused, so a ceiling keeping them cannot use this.
+    Bound,
+    /// Only lagom's pins confine the session. Required for an orchestrator ceiling.
+    Unbound,
+}
+
+/// CLI arguments for `hylla policy mint`.
+#[derive(Debug, Args)]
+pub struct PolicyMintArgs {
+    /// Sealed lagom ceiling to narrow, e.g. `packaging/lagom/orchestrator.toml`.
+    #[arg(long)]
+    pub ceiling: Utf8PathBuf,
+    /// Artifact every kept read is pinned to.
+    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+    pub artifact_id: String,
+    /// Branch every kept read is pinned to.
+    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+    pub branch: String,
+    /// `@LATEST` | `snapshot:<n>` | `release:<x.y.z>` | `git_hash:<hash>`; resolved to one
+    /// concrete snapshot now.
+    #[arg(long)]
+    pub version_pin: VersionPin,
+    /// `bound` or `unbound` — see the values' help. No default: it decides what refuses.
+    #[arg(long, value_enum)]
+    pub serve: ServeBinding,
+    /// Session name. Keys the kept run dir holding `mint.json`; reuse is refused.
+    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+    pub session: String,
+    /// Key of the printed `mcpServers` entry.
+    #[arg(long, default_value = "hylla", value_parser = NonEmptyStringValueParser::new())]
+    pub server_name: String,
+    /// Env var NAME the upstream needs. Its value is read for the probe only and never
+    /// written; the entry carries `${NAME}` for the harness to expand.
+    #[arg(long = "upstream-env")]
+    pub upstream_env: Vec<String>,
+    /// Ceiling on the live `tools/list` probe, in milliseconds.
+    #[arg(long, default_value_t = 30_000)]
+    pub probe_timeout_ms: u64,
+}
+
+/// A session name becomes one path segment under the run root, so it may not name a parent,
+/// a separator, or anything a shell would reinterpret.
+fn check_session(session: &str) -> anyhow::Result<()> {
+    let segment_safe = session
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if !segment_safe || session == "." || session == ".." {
+        bail!("session `{session}` must be one path segment of [A-Za-z0-9._-]");
+    }
+    Ok(())
+}
+
+/// The concrete snapshot `pin` names on `artifact_id@branch`, resolved through the same gate
+/// every bounded read uses, so a pin the served tools would refuse is refused here first.
+///
+/// A pin that sees no node is refused: a mistyped branch otherwise resolves to an empty
+/// snapshot and mints a session that answers every read with nothing.
+async fn resolve_snapshot(
+    config_path: Option<&Utf8Path>,
+    args: &PolicyMintArgs,
+) -> anyhow::Result<i64> {
+    let storage = common::open_storage(config_path).await?;
+    let read = hylla_mcp::resolve_bounded_read(
+        Some(args.artifact_id.clone()),
+        Some(args.branch.clone()),
+        Some(args.version_pin.clone()),
+        None,
+        None,
+        &storage,
+    )
+    .await
+    .with_context(|| {
+        format!(
+            "resolve the version pin on {}@{}",
+            args.artifact_id, args.branch
+        )
+    })?;
+    let snapshot = match read.at {
+        SnapshotPredicate::At(snapshot) => snapshot.value(),
+        other => bail!("the version pin resolved to {other:?}, not one snapshot"),
+    };
+    let artifact = ArtifactRef::new(args.artifact_id.clone(), args.branch.clone())
+        .with_context(|| format!("name {}@{}", args.artifact_id, args.branch))?;
+    // A membership probe, not a read: one row answers "is anything there".
+    let probe = storage
+        .nodes_page(
+            NodeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                snapshot: Some(read.at),
+                ..NodeQuery::default()
+            },
+            NonZeroU32::MIN,
+            None,
+        )
+        .await
+        .with_context(|| format!("read {}@{}", args.artifact_id, args.branch))?;
+    if probe.items.is_empty() {
+        bail!(
+            "{}@{} holds nothing at snapshot {snapshot}. Check the artifact id and branch; \
+             nothing was minted.",
+            args.artifact_id,
+            args.branch
+        );
+    }
+    Ok(snapshot)
+}
+
+/// Kept tools a bound serve refuses on every call: the orchestrator-only class.
+fn orchestrator_only(kept: &std::collections::BTreeSet<String>) -> Vec<&str> {
+    kept.iter()
+        .map(String::as_str)
+        .filter(|name| {
+            hylla_mcp::registry::find(name)
+                .is_some_and(|spec| spec.authority == hylla_mcp::AuthorityClass::Sm)
+        })
+        .collect()
+}
+
+/// Parses one `--upstream-env` NAME, naming the flag in the refusal. The rejected text is
+/// never echoed: a pasted secret value lands here as readily as a name.
+fn upstream_env_name(name: &str) -> anyhow::Result<hylla_config::EnvVarName> {
+    hylla_config::EnvVarName::parse(UPSTREAM_ENV_DECLARED_BY, name.to_owned()).map_err(|err| {
+        match err {
+            hylla_config::ConfigError::InvalidProviderKeyEnvVar { reason, .. } => {
+                anyhow::anyhow!("--upstream-env: the name {reason}")
+            }
+            other => anyhow::Error::new(other).context("--upstream-env"),
+        }
+    })
+}
+
+/// One stderr line per distinct gap, naming every tool it covers. A line per tool buries
+/// the one fact that matters — which dimension lagom leaves to the server.
+fn report_gaps(gaps: &[CapabilityGap]) {
+    let mut grouped: BTreeMap<(&str, &str), Vec<&str>> = BTreeMap::new();
+    for gap in gaps {
+        grouped
+            .entry((gap.arg, gap.fallback))
+            .or_default()
+            .push(&gap.tool);
+    }
+    for ((arg, fallback), tools) in grouped {
+        eprintln!(
+            "hylla: lagom cannot pin `{arg}`; enforced by {fallback} on: {}",
+            tools.join(", ")
+        );
+    }
+}
+
+/// The upstream the session launches: this binary, this config, `serve`. Absolute paths,
+/// because the harness launches it from its own cwd.
+fn static_upstream(config_path: Option<&Utf8Path>) -> anyhow::Result<UpstreamCommand> {
+    let exe = std::env::current_exe().context("locate the running hylla binary")?;
+    let exe = Utf8PathBuf::from_path_buf(exe)
+        .map_err(|p| anyhow::anyhow!("hylla binary path is not UTF-8: {}", p.display()))?;
+    let mut args = Vec::new();
+    if let Some(config) = config_path {
+        let absolute = config
+            .canonicalize_utf8()
+            .with_context(|| format!("resolve config path {config}"))?;
+        args.extend(["--config".to_owned(), absolute.into_string()]);
+    }
+    args.push("serve".to_owned());
+    Ok(UpstreamCommand {
+        command: exe.into_string(),
+        args,
+        env: Vec::new(),
+    })
+}
+
+/// Mints, persists and verifies the pinned projection, prints the `mcpServers` entry on
+/// stdout, and returns it.
+///
+/// # Errors
+/// An unsealed or unreadable ceiling, an unresolvable pin or one that sees no node, a bound
+/// serve over a ceiling keeping orchestrator-only tools, a failed probe, any gate refusal
+/// (partial authority tool, card tool with no card, drift), or a reused session name.
+pub async fn run(config_path: Option<&Utf8Path>, args: PolicyMintArgs) -> anyhow::Result<Value> {
+    check_session(&args.session)?;
+    let base = hylla_runtime::routes::load_base_policy(args.ceiling.as_std_path())
+        .with_context(|| format!("load the lagom ceiling {}", args.ceiling))?;
+    let snapshot = resolve_snapshot(config_path, &args).await?;
+
+    let upstream = static_upstream(config_path)?;
+    let mut probed = upstream.clone();
+    for name in &args.upstream_env {
+        let var = upstream_env_name(name)?;
+        let value = hylla_config::resolve_secret_from_env(&var)?;
+        probed.env.push((var.as_str().to_owned(), value));
+    }
+    let tools = hylla_runtime::upstream::probe_upstream_tools(
+        &probed,
+        Duration::from_millis(args.probe_timeout_ms),
+    )?;
+
+    let scope = SpawnScope {
+        workflow_id: args.session.clone(),
+        artifact_id: args.artifact_id.clone(),
+        branch: args.branch.clone(),
+        snapshot: SnapshotPin::Concrete(snapshot),
+        card: None,
+    };
+    if args.serve == ServeBinding::Bound {
+        let kept = kept_tools(&tools, &base);
+        let refused = orchestrator_only(&kept);
+        if !refused.is_empty() {
+            bail!(
+                "--serve bound cannot serve this ceiling: it keeps orchestrator-only tools ({}), \
+                 and a bound serve refuses them on every call. Use --serve unbound, or a ceiling \
+                 without them. Nothing was minted.",
+                refused.join(", ")
+            );
+        }
+    }
+    let compiled = compile_authority_overlay(&scope, &base, &tools)?;
+    report_gaps(&compiled.capability_gaps);
+    let served = match args.serve {
+        ServeBinding::Bound => materialize_authority_upstream(&scope, &upstream, None)?,
+        ServeBinding::Unbound => upstream.clone(),
+    };
+
+    let dirs = common::resolve_dirs(config_path)?;
+    let run = RunDir::new(dirs.agent_runs().path, format!("session-{}", args.session))
+        .seed()
+        .await
+        .context("claim the session run dir")?;
+    let gate = mint_and_seed(
+        &run,
+        args.session.clone(),
+        &base,
+        Some(&compiled.overlay),
+        served,
+        &args.server_name,
+    )
+    .await?;
+    // Checked against the bytes on disk, which are what `lagom refire` will read.
+    let persisted = load_mint(&gate.record_path).await?;
+    verify_narrows(&tools, &base, &persisted.resolved.policy)?;
+    verify_authority_pins(&scope, &base, &tools, &persisted)?;
+    if args.serve == ServeBinding::Bound {
+        verify_upstream_authority(&scope, &upstream, None, &persisted)?;
+    }
+    let kept = run.into_kept();
+
+    let mut entry = gate.mcp_seed;
+    if !args.upstream_env.is_empty() {
+        let env: Map<String, Value> = args
+            .upstream_env
+            .iter()
+            .map(|name| (name.clone(), json!(format!("${{{name}}}"))))
+            .collect();
+        entry["mcpServers"][&args.server_name]["env"] = Value::Object(env);
+    }
+    eprintln!(
+        "hylla: minted {} at {}@{} snapshot {snapshot}, serve {:?}; record {}; run dir {}",
+        args.session,
+        args.artifact_id,
+        args.branch,
+        args.serve,
+        gate.record_path,
+        kept.root(),
+    );
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&entry).context("render the mcpServers entry")?
+    );
+    Ok(entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    #[derive(Debug, Parser)]
+    struct Harness {
+        #[command(flatten)]
+        args: PolicyMintArgs,
+    }
+
+    const FULL: [&str; 13] = [
+        "mint",
+        "--ceiling",
+        "c.toml",
+        "--artifact-id",
+        "a",
+        "--branch",
+        "main",
+        "--version-pin",
+        "@LATEST",
+        "--serve",
+        "unbound",
+        "--session",
+        "s1",
+    ];
+
+    /// The flags that decide what is reachable are demanded, never defaulted.
+    #[test]
+    fn scope_and_serve_binding_are_never_defaulted() {
+        assert!(Harness::try_parse_from(FULL).is_ok());
+        for flag in [
+            "--ceiling",
+            "--artifact-id",
+            "--branch",
+            "--version-pin",
+            "--serve",
+            "--session",
+        ] {
+            let at = FULL.iter().position(|a| *a == flag).expect("flag present");
+            let argv: Vec<&str> = FULL
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != at && *i != at + 1)
+                .map(|(_, a)| *a)
+                .collect();
+            let err = Harness::try_parse_from(argv).expect_err(flag);
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "{flag}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_name_is_one_safe_path_segment() {
+        for bad in ["..", ".", "a/b", "a b", "$(id)"] {
+            assert!(check_session(bad).is_err(), "{bad:?} accepted");
+        }
+        assert!(check_session("orch-2026.1_a").is_ok());
+    }
+
+    #[test]
+    fn an_empty_server_name_is_refused() {
+        let argv: Vec<&str> = FULL.iter().copied().chain(["--server-name", ""]).collect();
+        let err = Harness::try_parse_from(argv).expect_err("empty server name accepted");
+        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
+    }
+
+    #[test]
+    fn a_reserved_upstream_env_name_is_refused_naming_the_flag() {
+        let err = upstream_env_name("HYLLA_TOKEN").expect_err("reserved name accepted");
+        let text = err.to_string();
+        assert!(
+            text.starts_with("--upstream-env:") && text.contains("HYLLA_"),
+            "{text}"
+        );
+        assert!(!text.contains("provider"), "{text}");
+        assert!(
+            !text.contains("HYLLA_TOKEN"),
+            "the rejected name is echoed: {text}"
+        );
+    }
+
+    #[test]
+    fn only_orchestrator_only_tools_block_a_bound_serve() {
+        let kept: std::collections::BTreeSet<String> =
+            ["hylla_board_get", "hylla_search", "hylla_node_full"]
+                .map(String::from)
+                .into();
+        assert_eq!(orchestrator_only(&kept), ["hylla_board_get"]);
+    }
+}

@@ -27,6 +27,7 @@
 //!   at all: it is stored exactly as declared, so a literal typed there is
 //!   persisted in plaintext (HYLLA.md §12).
 
+mod artifact_profile;
 mod artifact_root;
 mod composite;
 mod enrich_claim;
@@ -38,9 +39,13 @@ mod harness;
 mod lsp;
 mod lsp_session;
 mod migrate;
+mod node_type;
+mod phone_link;
 mod profile_name;
 mod prompt;
 mod prompt_group;
+mod prompt_profile;
+mod prompt_seed;
 mod retry;
 mod routes;
 mod seed;
@@ -53,7 +58,8 @@ mod util;
 mod vocab;
 mod workflow;
 
-pub use composite::CompositeRow;
+pub use artifact_profile::{ARTIFACT_PROMPT_PROFILE_KEY_PREFIX, artifact_prompt_profile_key};
+pub use composite::{CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
     InvalidClaimCaller, shipped_enrichment_claim_policy,
@@ -70,9 +76,19 @@ pub use lsp_session::{
     shipped_lsp_session_bounds, shipped_lsp_session_pool,
 };
 pub use migrate::SCHEMA_VERSION;
+pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
+pub use phone_link::{
+    InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError, PhoneLinkTuning, TailscaleLookup,
+    is_unspecified_host, shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
+    shipped_tailscale_lookup,
+};
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
-pub use prompt_group::{PromptGroup, PromptGroupError, ReferencingTemplate};
+pub use prompt_group::{GroupDeleteError, PromptGroup, PromptGroupError, ReferencingTemplate};
+pub use prompt_profile::{Description, DescriptionError, PromptProfile, PromptProfileError};
+pub use prompt_seed::{
+    BodySeed, ComponentSeed, ProfileSeed, PromptSeedReport, SkippedBody, SkippedProfile,
+};
 pub use retry::OpenLockBudget;
 pub use routes::AgentRouteRow;
 pub use session::SessionBind;
@@ -150,6 +166,10 @@ use libsql::{Builder, Connection};
 #[derive(Clone)]
 pub struct SettingsDb {
     conn: Connection,
+    /// The declared `storage.write.*` budget this handle was opened under, for
+    /// a read that must outlast a rival's lock rather than report it as a
+    /// fault. `None` for a handle opened without a declaration.
+    lock_budget: Option<OpenLockBudget>,
 }
 
 impl SettingsDb {
@@ -168,7 +188,10 @@ impl SettingsDb {
             .seal()?;
         let conn = db.connect().seal()?;
         migrate::migrate(&conn).await?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            lock_budget: None,
+        })
     }
 
     /// [`SettingsDb::open`] for a file another process may hold: the whole open
@@ -198,7 +221,10 @@ impl SettingsDb {
             Ok(conn)
         })
         .await?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            lock_budget: Some(budget),
+        })
     }
 
     /// Opens a purely in-memory `settings.db` (test substrate; nothing survives
@@ -210,12 +236,19 @@ impl SettingsDb {
         let db = Builder::new_local(":memory:").build().await.seal()?;
         let conn = db.connect().seal()?;
         migrate::migrate(&conn).await?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            lock_budget: None,
+        })
     }
 
     /// Borrows the underlying connection (crate-internal repo modules only).
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
+    }
+
+    pub(crate) fn lock_budget(&self) -> Option<&OpenLockBudget> {
+        self.lock_budget.as_ref()
     }
 }
 
@@ -239,7 +272,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 30);
+        assert_eq!(v, 35);
 
         for table in [
             "settings",
@@ -254,6 +287,7 @@ mod tests {
             "agent_routes",
             "summary_granularity",
             "prompt_groups",
+            "prompt_profiles",
             "workflow_composites",
             "workflow_board_columns",
             "workflow_event_names",
@@ -299,11 +333,19 @@ mod tests {
         let err = crate::migrate::migrate(db.conn())
             .await
             .expect_err("must reject future version");
+        let shown = err.to_string();
         let SettingsError::UnsupportedSchemaVersion { found, supported } = err else {
             panic!("expected UnsupportedSchemaVersion, got {err:?}");
         };
         assert_eq!(found, 999);
         assert_eq!(supported, SCHEMA_VERSION);
+        // The fix first; the numbers stay as detail.
+        assert!(
+            shown.starts_with("This settings file is from a newer Hylla. Update Hylla to open it.")
+                && shown.contains("999")
+                && shown.contains(&SCHEMA_VERSION.to_string()),
+            "{shown}"
+        );
     }
 
     /// A real on-disk v1 file (base tables + `user_version = 1`, no
@@ -394,7 +436,7 @@ mod tests {
         let db = SettingsDb::open_in_memory().await.expect("open");
         db.setting_set(
             &model_setting_key("summaries"),
-            &serde_json::json!({"model": "openai/gpt-x"}),
+            &serde_json::json!({"model": "openrouter/z-ai/glm-5.3-flash"}),
         )
         .await
         .expect("set");

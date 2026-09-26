@@ -812,6 +812,7 @@ impl AuditDb {
     ///
     /// # Errors
     /// [`AuditError::EmptyRunId`] on a blank `workflow_run_id`;
+    /// [`AuditError::PaddedRunId`] on a padded one;
     /// [`AuditError::EmptyAdmissionScope`] on a blank `artifact_id` or `branch`
     /// (`snapshot` is `i64`, so blankness is unrepresentable);
     /// [`AuditError::RunAlreadyExists`] when that run identity is already admitted
@@ -820,6 +821,11 @@ impl AuditDb {
     pub async fn record_admission(&self, admission: &AdmissionRecord) -> Result<(), AuditError> {
         if admission.workflow_run_id.trim().is_empty() {
             return Err(AuditError::EmptyRunId);
+        }
+        if admission.workflow_run_id.trim() != admission.workflow_run_id {
+            return Err(AuditError::PaddedRunId {
+                run_id: admission.workflow_run_id.clone(),
+            });
         }
         for (column, value) in [
             ("artifact_id", &admission.artifact_id),
@@ -2181,8 +2187,10 @@ mod tests {
             camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
         let db = AuditDb::open(&path).await.expect("open file db");
 
+        let empty_floor =
+            r#"{"deny":[],"allow":[],"args":[],"settings":{},"argv_allow":[],"config_allow":[]}"#;
         let mut declared_empty = run("r-empty", Some("wf1"), "a", 100);
-        declared_empty.applied_deny_json = Some("[]".to_owned());
+        declared_empty.applied_deny_json = Some(empty_floor.to_owned());
         db.promote(&declared_empty, &[], &[])
             .await
             .expect("promote a run that denied nothing, deliberately");
@@ -2195,7 +2203,7 @@ mod tests {
 
         let read_empty = db.run("r-empty").await.expect("read").expect("empty row");
         let read_absent = db.run("r-absent").await.expect("read").expect("absent row");
-        assert_eq!(read_empty.applied_deny_json, Some("[]".to_owned()));
+        assert_eq!(read_empty.applied_deny_json.as_deref(), Some(empty_floor));
         assert_eq!(read_absent.applied_deny_json, None);
         assert_ne!(
             read_empty.applied_deny_json, read_absent.applied_deny_json,
@@ -2697,6 +2705,24 @@ mod tests {
             );
         }
         assert!(admission_row(&db, "wf-blank").await.is_none());
+    }
+
+    /// A padded `workflow_run_id` is refused where the run identity enters.
+    /// Downstream it is composed into a work-card key, which refuses MID-RUN
+    /// naming a key nobody wrote; here the refusal names the id as given.
+    #[tokio::test]
+    async fn padded_run_id_is_refused_with_zero_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = file_db(&dir).await;
+        for padded in [" wf-pad", "wf-pad ", " wf-pad ", "wf-pad\t", "\nwf-pad"] {
+            let rec = admission(padded, 0);
+            let err = db.record_admission(&rec).await.expect_err("padded run id");
+            assert!(
+                matches!(err, AuditError::PaddedRunId { ref run_id } if run_id == padded),
+                "expected a padded refusal naming {padded:?}, got {err:?}"
+            );
+            assert!(admission_row(&db, padded).await.is_none());
+        }
     }
 
     /// A replayed `workflow_run_id` is typed-rejected AND leaves the durable row

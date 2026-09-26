@@ -57,6 +57,7 @@ use bage::inspect::Tier2Family;
 use crate::builder::ids::{self, BlockPos};
 use crate::builder::registry::{self, NodeLookup, SlotResolution};
 use crate::parser::{ParsedBlock, ParsedFile, ParsedGap, ParsedSite};
+use crate::plan::MintedKinds;
 
 /// Errors building a [`BuildOutput`] from a [`ParsedFile`].
 #[derive(Debug, Error)]
@@ -736,7 +737,7 @@ fn decl_node(
         core: NodeCore {
             id: id.clone(),
             scope: scope.clone(),
-            kind: format!("code.{}", block.kind).into(),
+            kind: decl_kind(&block.kind).into(),
             name: effective_name(&block.name).into(),
             locator: Some(block.locator.clone()),
             content: block.content.clone(),
@@ -747,6 +748,37 @@ fn decl_node(
         version: SnapshotWindow::open(version),
         enrichment: None,
     }
+}
+
+/// The kind a declaration block of parser kind `block_kind` is stored under.
+fn decl_kind(block_kind: &str) -> String {
+    format!("code.{block_kind}")
+}
+
+/// The kind a tier-2 site of `family` ([`family_kind`]) is stored under.
+fn site_kind(family: &str) -> String {
+    format!("code.{family}")
+}
+
+/// Every kind [`CodeBuilder::build_file`] stores for `parsed`, spelled by the
+/// same helpers the node constructors use, so the plan names what nodes carry.
+/// Slot anchors are left out: bookkeeping, never summarized.
+pub(crate) fn minted_kinds(parsed: &ParsedFile) -> MintedKinds {
+    let mut kinds = MintedKinds::default();
+    kinds.fixed.insert(hylla_model::node::SOURCE_FILE_KIND);
+    kinds
+        .declared
+        .extend(parsed.blocks.iter().map(|block| decl_kind(&block.kind)));
+    kinds.declared.extend(
+        parsed
+            .sites
+            .iter()
+            .map(|site| site_kind(family_kind(site.family))),
+    );
+    if !parsed.gaps.is_empty() {
+        kinds.declared.insert(INTERSTITIAL_KIND.to_owned());
+    }
+    kinds
 }
 
 /// The canonical PascalCase family name for a tier-2 site's kind
@@ -823,7 +855,7 @@ fn tier2_node(
         core: NodeCore {
             id: id.clone(),
             scope: scope.clone(),
-            kind: format!("code.{family}").into(),
+            kind: site_kind(family).into(),
             name: name.into(),
             locator: Some(site.locator.clone()),
             content: None,
@@ -865,9 +897,11 @@ pub(crate) fn contains_edge(
 /// A container is not left without a way to reach its bytes — it keeps the
 /// `contains` edges that address them, and its own `locator`.
 ///
-/// Runs over the WHOLE ingest output, after the split has re-pointed pieces:
-/// whether a node is a container is only known once every piece exists, and a
-/// unit the split divided becomes one only there.
+/// Runs over the WHOLE ingest output, BEFORE the split: a container still
+/// carrying its bytes there would copy them into pieces that the children
+/// below it already hold. Stripped first, it splits as a locator-only unit.
+/// The split creates no new container — a piece's parent contained the unit it
+/// replaced, with a span, so it was already one.
 pub fn strip_container_content(nodes: &mut [Node], edges: &[Edge]) {
     let containers: HashSet<&NodeId> = edges
         .iter()
