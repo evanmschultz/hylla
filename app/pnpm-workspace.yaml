@@ -6,6 +6,10 @@ minimumReleaseAgeStrict: true
 # Any re-resolution of this tree fails without these pins. Each is the version
 # the lockfile already installs, so nothing on disk changes.
 overrides:
+  # WHY: GHSA-866g-f22w-33x8 is fixed from 4.0.33. Five @ai-sdk providers pin
+  # 4.0.30 exactly, so nothing reaches the fix without this. 4.0.52 is the
+  # newest 4.0.x past minimumReleaseAge; 4.0.53+ are younger than 72h.
+  "@ai-sdk/provider-utils": 4.0.52
   react-grab: 0.1.48
   react-doctor: 0.8.1
   deslop-js: 0.8.1
