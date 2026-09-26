@@ -273,9 +273,15 @@ language-server-assisted ingest is still being built.)
 
 ```sh
 ./target/debug/hylla --config /path/hylla.toml ingest repo /path/project \
-  --artifact-id my-project --branch main --mode embeddings
+  --artifact-id my-project --branch main --mode embeddings \
+  --type code --prompt-profile default
 ```
 
+- **`--type`** says what the artifact is: `code`, `docs`, `paper`, `ebook`, or a type you declared.
+  Every kind of file found must be one the type covers. Required.
+- **`--prompt-profile`** names the prompt set, which must serve that type. Required, every time.
+- **Files Hylla cannot parse** refuse the whole ingest before anything is written. Each is named.
+  Leave them out with **`--ignore PATTERN`** (gitignore syntax, repeatable, not saved).
 - **`--artifact-id`** names the artifact; **`--branch`** names its line of development (default
   `main`). The same source under a different artifact id gets its own history and its own embedding
   work.
@@ -287,8 +293,9 @@ language-server-assisted ingest is still being built.)
 - **`--doi`** attaches a DOI to a single document root. A DOI error can be reported after the
   structural ingest committed, so read the whole report.
 - **MCP ingest** (`hylla_ingest`) takes `repo`, `artifact_id`, `branch`, a bare semver `version`,
-  an optional `mode` (`full`, `embeddings`, `structural`) and an optional `blob_root`. It has no
-  dirty-tree or git-history option.
+  `artifact_type`, `prompt_profile`, an optional `ignore` list, an optional `mode` (`full`,
+  `embeddings`, `structural`) and an optional `blob_root`. It has no dirty-tree or git-history
+  option.
 
 **What gets included.** The walker honours `.gitignore`, `.ignore` and your global git excludes,
 then skips a built-in list: lockfiles (`Cargo.lock`, `package-lock.json`, `yarn.lock`,

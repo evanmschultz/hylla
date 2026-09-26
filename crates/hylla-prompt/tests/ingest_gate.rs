@@ -17,7 +17,7 @@ use hylla_blob_fs::FsBlobStore;
 use hylla_doc::{DocLoader, LoadedDoc, LoadedPage};
 use hylla_ingest::{EmbeddingUnits, IngestError, IngestPipeline, testing};
 use hylla_model::{ArtifactRef, EdgeQuery, Node, NodeQuery, Scope, Snapshot};
-use hylla_prompt::{ProfileResolveError, SUMMARIZE_ACTION, Taxonomy, resolve_ingest_profile};
+use hylla_prompt::{ProfileResolveError, SUMMARIZE_ACTION, Taxonomy, resolve_ingest_declaration};
 use hylla_settings::{ProfileName, SettingsDb};
 use hylla_storage::BlobStore;
 use hylla_storage_libsql::LibsqlStorage;
@@ -64,6 +64,9 @@ impl DocLoader for OnePageLoader {
 /// The coordinates a Markdown + PDF corpus reaches under the shipped
 /// taxonomy. `code.project` is the ARTIFACT node's key: every ingest mints that
 /// node and the shipped declaration files it under a `code.` key.
+/// The artifact type every ingest here declares.
+const FIXTURE_TYPE: &str = "notes-papers";
+
 const DOCS_KEYS: [&str; 6] = [
     "code.project",
     "markdown.document",
@@ -135,7 +138,7 @@ impl Fixture {
         Utf8PathBuf::from_path_buf(self.repo.path().to_path_buf()).expect("utf8")
     }
 
-    /// A profile holding a body at exactly `keys`.
+    /// A profile holding a body at exactly `keys`, serving [`FIXTURE_TYPE`].
     async fn profile(&self, group: &str, keys: &[&str]) {
         let name = ProfileName::parse(group).expect("name");
         self.settings.group_create(&name).await.expect("create");
@@ -145,6 +148,27 @@ impl Fixture {
                 .await
                 .expect("seed body");
         }
+        let fixture_type = ProfileName::parse(FIXTURE_TYPE).expect("type name");
+        if self
+            .settings
+            .artifact_type_get(&fixture_type)
+            .await
+            .is_err()
+        {
+            self.settings
+                .artifact_type_create(
+                    &fixture_type,
+                    &hylla_settings::Description::parse("Notes, papers and a little Rust.")
+                        .expect("description"),
+                    &["markdown".into(), "pdf".into(), "rust".into()],
+                )
+                .await
+                .expect("declare the type");
+        }
+        self.settings
+            .prompt_group_types_set(&name, &[fixture_type])
+            .await
+            .expect("serve the type");
     }
 
     /// One ingest the way every host runs it: the shared entry point resolves
@@ -160,18 +184,17 @@ impl Fixture {
         snapshot: i64,
         loader: Option<OnePageLoader>,
     ) -> Outcome {
-        let gate = resolve_ingest_profile(
+        let declaration = resolve_ingest_declaration(
             &Taxonomy::resolve(None, Some(&self.settings))
                 .await
                 .expect("taxonomy"),
             &self.settings,
-            &self.artifact,
-            Some(profile),
+            FIXTURE_TYPE,
+            profile,
             SUMMARIZE_ACTION,
         )
         .await
-        .expect("the profile resolves")
-        .expect("a declared profile yields a gate");
+        .expect("the declaration resolves");
         let units = EmbeddingUnits::new(self.settings.unit_rules_all().await.expect("rules"))
             .expect("units");
         let containers = self
@@ -179,22 +202,24 @@ impl Fixture {
             .unit_language_containers()
             .await
             .expect("containers");
-        IngestPipeline::from_shared(
-            Arc::clone(&self.storage),
-            loader,
-            FsBlobStore::new(self.blob_root.clone()),
-        )
-        .with_content_embedding(testing::content_embedding_runtime())
-        .with_embedding_units(units)
-        .with_language_containers(containers)
-        .with_plan_gate(Arc::new(gate))
-        .ingest(
-            &self.root(),
-            self.artifact.clone(),
-            Snapshot::committed(snapshot).expect("band"),
-        )
-        .await
-        .map_err(Box::new)
+        declaration
+            .install(
+                IngestPipeline::from_shared(
+                    Arc::clone(&self.storage),
+                    loader,
+                    FsBlobStore::new(self.blob_root.clone()),
+                )
+                .with_content_embedding(testing::content_embedding_runtime())
+                .with_embedding_units(units)
+                .with_language_containers(containers),
+            )
+            .ingest(
+                &self.root(),
+                self.artifact.clone(),
+                Snapshot::committed(snapshot).expect("band"),
+            )
+            .await
+            .map_err(Box::new)
     }
 
     /// Everything a write could move: the mutation epoch, the head, the
@@ -351,11 +376,13 @@ async fn a_markdown_and_pdf_corpus_ingests_under_a_docs_only_profile() {
     }
 }
 
-/// With no document loader the PDF is skipped and reported, never built, so
-/// the walk owes no paper body. The control is the same corpus WITH a loader
-/// under the same profile, which must refuse naming the paper keys.
+/// With no document loader the PDF cannot be parsed, so the whole ingest
+/// refuses naming the reader setting — before the prompt gate, which would
+/// otherwise have asked for paper bodies. The control is the same corpus WITH a
+/// loader under the same profile, which reaches the gate and refuses naming the
+/// paper keys.
 #[tokio::test]
-async fn a_pdf_no_loader_will_read_owes_no_paper_body() {
+async fn a_pdf_no_loader_will_read_refuses_before_the_prompt_gate() {
     let fx = Fixture::new().await;
     let markdown_only = ["code.project", "markdown.document", "markdown.section"];
     fx.profile("notes", &markdown_only).await;
@@ -369,11 +396,21 @@ async fn a_pdf_no_loader_will_read_owes_no_paper_body() {
         "{err}"
     );
 
-    let report = fx
+    let before = fx.graph_state().await;
+    match *fx
         .ingest_with("notes", 1, None)
         .await
-        .expect("a skipped PDF plans nothing");
-    assert_eq!(report.files_skipped, 1, "{report:?}");
+        .expect_err("an unreadable PDF refuses")
+    {
+        IngestError::Unparseable(refusal) => {
+            assert!(
+                refusal.to_string().contains("doc.pdfium_lib_path"),
+                "{refusal}"
+            );
+        }
+        other => panic!("expected Unparseable, got {other:?}"),
+    }
+    assert_eq!(fx.graph_state().await, before, "the refused ingest wrote");
 }
 
 /// Adding ONE Rust file to that corpus refuses, naming `code.function` and

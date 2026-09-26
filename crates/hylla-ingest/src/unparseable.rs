@@ -1,0 +1,277 @@
+//! The two whole-ingest refusals raised on what a walk FOUND, before any write
+//! (DL-383 item 3, SPEC INV-218): a file Hylla cannot parse, and a kind the
+//! declared artifact type does not cover.
+//!
+//! Each message is short and plain — one line per format or kind, naming a
+//! file and the fix. The full file lists travel in the data, for a caller that
+//! asks.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use camino::Utf8PathBuf;
+
+/// Why a format cannot be parsed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UnparseableReason {
+    /// Hylla has no parser for this format. Not user-configurable.
+    NotSupported,
+    /// Hylla parses this format only with a reader this ingest was not given.
+    NeedsReader {
+        /// The setting that supplies the reader.
+        setting: String,
+    },
+}
+
+/// Every file of one format this ingest cannot parse.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UnparseableFormat {
+    /// Lowercase extension, or `no extension`.
+    pub format: String,
+    /// Why it cannot be parsed.
+    pub reason: UnparseableReason,
+    /// Every such file, root-relative, in path order.
+    pub files: Vec<Utf8PathBuf>,
+}
+
+/// The walk found files Hylla cannot parse, so the whole ingest refuses.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize)]
+pub struct Unparseable {
+    /// One entry per format, in format order.
+    pub formats: Vec<UnparseableFormat>,
+}
+
+/// The setting that binds the PDF reader.
+pub const PDF_READER_SETTING: &str = "doc.pdfium_lib_path";
+
+impl Unparseable {
+    /// Groups `unsupported` and `need_reader` by format; `None` when both are
+    /// empty.
+    #[must_use]
+    pub fn from_files(unsupported: &[Utf8PathBuf], need_reader: &[Utf8PathBuf]) -> Option<Self> {
+        let mut by_format: BTreeMap<(String, bool), Vec<Utf8PathBuf>> = BTreeMap::new();
+        for (paths, reader) in [(unsupported, false), (need_reader, true)] {
+            for path in paths {
+                by_format
+                    .entry((crate::router::format_of(path), reader))
+                    .or_default()
+                    .push(path.clone());
+            }
+        }
+        if by_format.is_empty() {
+            return None;
+        }
+        let formats = by_format
+            .into_iter()
+            .map(|((format, reader), mut files)| {
+                files.sort();
+                UnparseableFormat {
+                    format,
+                    reason: if reader {
+                        UnparseableReason::NeedsReader {
+                            setting: PDF_READER_SETTING.to_owned(),
+                        }
+                    } else {
+                        UnparseableReason::NotSupported
+                    },
+                    files,
+                }
+            })
+            .collect();
+        Some(Self { formats })
+    }
+
+    fn file_count(&self) -> usize {
+        self.formats.iter().map(|f| f.files.len()).sum()
+    }
+}
+
+/// `1 file` / `3 files`.
+fn files(n: usize) -> String {
+    if n == 1 {
+        "1 file".to_owned()
+    } else {
+        format!("{n} files")
+    }
+}
+
+/// The ignore pattern that removes every file of `format`.
+fn ignore_pattern(format: &UnparseableFormat) -> String {
+    if format.format == "no extension" {
+        format.files[0]
+            .file_name()
+            .map_or_else(|| format.files[0].to_string(), str::to_owned)
+    } else {
+        format!("*.{}", format.format)
+    }
+}
+
+impl fmt::Display for Unparseable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Hylla cannot parse {}. Nothing was ingested.",
+            files(self.file_count())
+        )?;
+        for format in &self.formats {
+            let label = if format.format == "no extension" {
+                format.format.clone()
+            } else {
+                format!(".{}", format.format)
+            };
+            write!(
+                f,
+                "\n- {label}: {}, e.g. {}. ",
+                files(format.files.len()),
+                format.files[0]
+            )?;
+            match &format.reason {
+                UnparseableReason::NotSupported => write!(
+                    f,
+                    "Not supported. Open an issue, or add `{}` to this call's ignore list.",
+                    ignore_pattern(format)
+                )?,
+                UnparseableReason::NeedsReader { setting } => write!(
+                    f,
+                    "Needs a reader. Set `{setting}`, or add `{}` to this call's ignore list.",
+                    ignore_pattern(format)
+                )?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The artifact type an ingest declared, and the kinds it covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactTypeCover {
+    /// The type's name.
+    pub name: String,
+    /// Language and format names this type covers.
+    pub covers: BTreeSet<String>,
+}
+
+/// One kind the declared type does not cover.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UncoveredKind {
+    /// Language or format name.
+    pub kind: String,
+    /// Every file of that kind, in path order.
+    pub files: Vec<Utf8PathBuf>,
+}
+
+/// The walk found kinds the declared artifact type does not cover.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize)]
+pub struct TypeDoesNotCover {
+    /// The declared type.
+    pub artifact_type: String,
+    /// Every uncovered kind, in kind order.
+    pub uncovered: Vec<UncoveredKind>,
+}
+
+impl ArtifactTypeCover {
+    /// Refuses unless every `(path, kind)` is covered.
+    ///
+    /// # Errors
+    /// [`TypeDoesNotCover`] naming every uncovered kind and its files.
+    pub fn check<'a>(
+        &self,
+        found: impl IntoIterator<Item = (&'a Utf8PathBuf, String)>,
+    ) -> Result<(), TypeDoesNotCover> {
+        let mut uncovered: BTreeMap<String, Vec<Utf8PathBuf>> = BTreeMap::new();
+        for (path, kind) in found {
+            if !self.covers.contains(&kind) {
+                uncovered.entry(kind).or_default().push(path.clone());
+            }
+        }
+        if uncovered.is_empty() {
+            return Ok(());
+        }
+        Err(TypeDoesNotCover {
+            artifact_type: self.name.clone(),
+            uncovered: uncovered
+                .into_iter()
+                .map(|(kind, mut files)| {
+                    files.sort();
+                    UncoveredKind { kind, files }
+                })
+                .collect(),
+        })
+    }
+}
+
+impl fmt::Display for TypeDoesNotCover {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Type \"{}\" does not cover what this ingest found. Nothing was ingested.",
+            self.artifact_type
+        )?;
+        for kind in &self.uncovered {
+            write!(
+                f,
+                "\n- {}: {}, e.g. {}.",
+                kind.kind,
+                files(kind.files.len()),
+                kind.files[0]
+            )?;
+        }
+        f.write_str("\nUse a type that covers them, or add them to this call's ignore list.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(raw: &[&str]) -> Vec<Utf8PathBuf> {
+        raw.iter().map(Utf8PathBuf::from).collect()
+    }
+
+    #[test]
+    fn groups_by_format_and_names_a_file_and_the_fix() {
+        let refusal = Unparseable::from_files(
+            &paths(&["b/solver.jl", "a.jl", "LICENSE"]),
+            &paths(&["paper.pdf"]),
+        )
+        .expect("refusal");
+        assert_eq!(
+            refusal.to_string(),
+            "Hylla cannot parse 4 files. Nothing was ingested.\n\
+             - .jl: 2 files, e.g. a.jl. Not supported. Open an issue, or add `*.jl` to this \
+             call's ignore list.\n\
+             - no extension: 1 file, e.g. LICENSE. Not supported. Open an issue, or add \
+             `LICENSE` to this call's ignore list.\n\
+             - .pdf: 1 file, e.g. paper.pdf. Needs a reader. Set `doc.pdfium_lib_path`, or add \
+             `*.pdf` to this call's ignore list."
+        );
+        assert_eq!(refusal.formats[0].files, paths(&["a.jl", "b/solver.jl"]));
+    }
+
+    #[test]
+    fn nothing_found_is_no_refusal() {
+        assert_eq!(Unparseable::from_files(&[], &[]), None);
+    }
+
+    #[test]
+    fn a_type_refuses_every_uncovered_kind_by_name() {
+        let cover = ArtifactTypeCover {
+            name: "paper".into(),
+            covers: BTreeSet::from(["pdf".to_owned()]),
+        };
+        let readme = Utf8PathBuf::from("README.md");
+        let pdf = Utf8PathBuf::from("p.pdf");
+        let err = cover
+            .check([(&readme, "markdown".to_owned()), (&pdf, "pdf".to_owned())])
+            .expect_err("markdown is not a paper");
+        assert_eq!(err.uncovered.len(), 1);
+        assert_eq!(err.uncovered[0].kind, "markdown");
+        let text = err.to_string();
+        assert!(
+            text.contains("\"paper\"") && text.contains("README.md"),
+            "{text}"
+        );
+        assert!(cover.check([(&pdf, "pdf".to_owned())]).is_ok());
+    }
+}

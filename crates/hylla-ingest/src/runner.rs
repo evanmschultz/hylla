@@ -410,7 +410,7 @@ mod tests {
         let (blobs, _blob_dir) = blob_store();
         let walked = WalkedFile {
             path: path.clone(),
-            route: router::route(&path),
+            route: router::route(&path).expect("a parseable fixture"),
         };
 
         let outcome = run_file::<_, UnusedDocLoader, _>(
@@ -450,7 +450,7 @@ mod tests {
         let (blobs, _blob_dir) = blob_store();
         let walked = WalkedFile {
             path: path.clone(),
-            route: router::route(&path),
+            route: router::route(&path).expect("a parseable fixture"),
         };
 
         let outcome = run_file::<_, UnusedDocLoader, _>(
@@ -490,7 +490,7 @@ mod tests {
         let (blobs, _blob_dir) = blob_store();
         let walked = WalkedFile {
             path: path.clone(),
-            route: router::route(&path),
+            route: router::route(&path).expect("a parseable fixture"),
         };
         assert_eq!(walked.route, Route::Doc);
 

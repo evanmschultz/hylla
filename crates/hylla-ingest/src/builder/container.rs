@@ -128,7 +128,7 @@ fn file_members<'a>(nodes: &'a [Node]) -> Vec<FileMembers<'a>> {
             continue;
         }
         let path = Utf8PathBuf::from(node.core.name.as_str());
-        let Route::Bage(lang) = router::route(&path) else {
+        let Some(Route::Bage(lang)) = router::route(&path) else {
             continue;
         };
         out.push(FileMembers {

@@ -582,6 +582,10 @@ async fn seed_fixture(api: &dyn FeApi) -> Result<(), BoxError> {
             repo,
             artifact: seed_fixture_artifact(),
             version: "0.0.1".into(),
+            // A Rust crate under the shipped prompt set, named as a user would.
+            artifact_type: "code".into(),
+            prompt_profile: hylla_settings::DEFAULT_PROFILE.as_str().to_owned(),
+            ignore: Vec::new(),
         })
         .await?;
     tracing::info!(

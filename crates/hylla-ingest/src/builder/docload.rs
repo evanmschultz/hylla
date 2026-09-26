@@ -410,7 +410,7 @@ mod file_root_kind_lockstep_tests {
         let artifact = ArtifactRef::new("github.com/me/file-roots", "main").expect("artifact ref");
         let version = Snapshot::committed(1).expect("committed snapshot");
 
-        let walked = walker::walk(root).expect("walk the fixture tree");
+        let walked = walker::walk(root).expect("walk the fixture tree").files;
         assert_eq!(walked.len(), 3, "one file per route: {walked:?}");
 
         let mut minted = Vec::new();

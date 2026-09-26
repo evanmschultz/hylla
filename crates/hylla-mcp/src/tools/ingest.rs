@@ -42,8 +42,8 @@ use hylla_doc::{DocLoadError, PdfiumDocLoader};
 use hylla_ingest::embedding::{ContentFallback, EmbeddingLowerError};
 use hylla_ingest::pipeline::EmbeddingExecutionError;
 use hylla_ingest::{
-    EmbeddingUnits, EmbeddingUnitsError, IngestError, IngestPipeline, LanguageServerMissing,
-    LanguageServers, ServerCandidate, SkipReason, SkippedFile,
+    CallIgnore, CallIgnoreError, EmbeddingUnits, EmbeddingUnitsError, IngestError, IngestPipeline,
+    LanguageServerMissing, LanguageServers, ServerCandidate, SkipReason, SkippedFile,
 };
 use hylla_model::release::{ReleaseStamp, SemverParseError, Version};
 use hylla_model::{
@@ -129,6 +129,10 @@ pub(crate) enum IngestToolError {
     /// The declared prompt profile did not resolve. Raised before any write.
     #[error(transparent)]
     PromptProfile(#[from] ProfileResolveError),
+    /// A declared ignore pattern is not gitignore syntax. Raised before any
+    /// read.
+    #[error(transparent)]
+    CallIgnore(#[from] CallIgnoreError),
     /// The checkout this ingest's root-relative path ids resolve against could
     /// not be canonicalized or recorded. LOUD, not best-effort: without the row
     /// every later GDD leg on this artifact refuses with
@@ -316,6 +320,13 @@ fn language_server_missing_data(missing: &LanguageServerMissing) -> serde_json::
     data
 }
 
+/// A typed refusal as JSON-RPC error `data`, tagged with `kind`.
+fn typed_data(kind: &str, refusal: &impl serde::Serialize) -> serde_json::Value {
+    let mut data = serde_json::to_value(refusal).expect("a refusal serializes");
+    data["type"] = serde_json::Value::from(kind);
+    data
+}
+
 /// Boxes at the conversion boundary so `?` on a bare
 /// `IngestError<DocLoadError>` still works after the size fix above.
 impl From<IngestError<DocLoadError>> for IngestToolError {
@@ -359,7 +370,7 @@ impl From<IngestToolError> for rmcp::ErrorData {
             IngestToolError::PromptProfile(inner) if inner.is_declaration_refusal() => {
                 return rmcp::ErrorData::invalid_params(message, None);
             }
-            IngestToolError::PromptProfileUnresolvable { .. } => {
+            IngestToolError::PromptProfileUnresolvable { .. } | IngestToolError::CallIgnore(_) => {
                 return rmcp::ErrorData::invalid_params(message, None);
             }
             // A per-call split size is the caller's declaration, and each
@@ -379,6 +390,25 @@ impl From<IngestToolError> for rmcp::ErrorData {
                 message,
                 Some(language_server_missing_data(missing)),
             );
+        }
+        // Fixed by the caller's ignore list or a different declaration; the
+        // full file lists ride as data, the message stays short.
+        if let IngestToolError::Ingest(inner) = &err {
+            match inner.as_ref() {
+                IngestError::Unparseable(refusal) => {
+                    return rmcp::ErrorData::invalid_params(
+                        message,
+                        Some(typed_data("unparseable", refusal)),
+                    );
+                }
+                IngestError::TypeDoesNotCover(refusal) => {
+                    return rmcp::ErrorData::invalid_params(
+                        message,
+                        Some(typed_data("type_does_not_cover", refusal)),
+                    );
+                }
+                _ => {}
+            }
         }
         // Over-cap content is fixed by the caller — a larger declared cap or
         // smaller content — so the offending node list must reach them.
@@ -747,17 +777,21 @@ pub struct IngestParams {
     /// default that only applied when named would not be a default.
     #[serde(default)]
     pub mode: IngestMode,
-    /// The user-named prompt profile this corpus's summaries resolve under —
-    /// `math-books`, `rust-project`, whatever the user created. No vocabulary
-    /// is compiled in. Declared, it is checked BEFORE any write against the
-    /// kinds THIS ingest will summarize: a profile holding no body for one
-    /// refuses naming the kind, its files and the saved profiles that hold one,
-    /// and a success records it against this
-    /// artifact@branch so every later enrichment is asked under it. Omitted,
-    /// the profile recorded for this artifact@branch applies; with none
-    /// recorded, nothing is substituted.
+    /// What this artifact IS: `code`, `docs`, `paper`, `ebook`, or a type the
+    /// user declared (see `hylla_artifact_type_list`). REQUIRED. Every kind
+    /// the walk finds must be one the type covers, or nothing is ingested.
+    pub artifact_type: String,
+    /// The prompt set this corpus is summarized under — `default`,
+    /// `math-books`, whatever the user created — declared to serve
+    /// `artifact_type`. REQUIRED on every call; nothing is filled in. Checked
+    /// BEFORE any write against the kinds THIS ingest will summarize, and
+    /// recorded against this artifact@branch so enrichment is asked under it.
+    pub prompt_profile: String,
+    /// Gitignore-style patterns to leave out of THIS ingest, beyond
+    /// `.gitignore`. Not saved: pass them every call. This is how a file Hylla
+    /// cannot parse, or a kind the type does not cover, is left out.
     #[serde(default)]
-    pub prompt_profile: Option<String>,
+    pub ignore: Vec<String>,
     /// Content-split size in characters for THIS ingest, overriding the size
     /// this server's content-embedding declaration carries (DL-319: settable
     /// globally AND per ingest).
@@ -1060,6 +1094,10 @@ pub struct IngestOutput {
     /// Summary vectors written for summaries this ingest carried forward
     /// unchanged; not counted in `content_embedded`.
     pub carried_summary_vectors: u64,
+    /// The ignore patterns this call declared, beyond `.gitignore`.
+    pub ignore_patterns: Vec<String>,
+    /// Files those patterns left out; not counted in `files_walked`.
+    pub files_ignored_by_call: u64,
     /// The prompt profile this artifact is summarized under after this ingest —
     /// declared here or recorded by an earlier one — normalized to the key the
     /// registry compares on. `None` means neither exists; never a profile this
@@ -1111,6 +1149,8 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
                 .map(ContentSplitDto::from)
                 .collect(),
             carried_summary_vectors: r.carried_summary_vectors,
+            ignore_patterns: r.ignore_patterns,
+            files_ignored_by_call: r.files_ignored_by_call,
             // A report knows nothing about profiles; the tool sets this from
             // what the caller declared and this crate resolved.
             prompt_profile: None,
@@ -1133,6 +1173,8 @@ impl HyllaServer {
         description = "Privileged: ingests an artifact into the graph (full tier only). \
                        WARNING: ingestion runs language servers, which EXECUTE code from the \
                        ingested source. Ingest only trusted code. \
+                       Every call names artifact_type and prompt_profile. A file Hylla cannot \
+                       parse refuses the whole ingest before any write; leave it out with ignore. \
                        Hylla does not check language project-config files such as tsconfig.json: \
                        a malformed one neither fails this call nor appears in its result, and the \
                        language server's own complaint about it is not relayed."
@@ -1204,25 +1246,21 @@ impl HyllaServer {
                 .map_err(|e| IngestToolError::UnitDeclarations(e.into()))?,
             None => Default::default(),
         };
-        let prompt_profile = match (&params.prompt_profile, &self.settings) {
-            (None, None) => None,
-            (Some(declared), None) => {
-                return Err(IngestToolError::PromptProfileUnresolvable {
-                    profile: declared.clone(),
-                });
-            }
-            (declared, Some(settings)) => {
-                let taxonomy = self.prompt_taxonomy().await?;
-                hylla_prompt::resolve_ingest_profile(
-                    &taxonomy,
-                    settings,
-                    &artifact,
-                    declared.as_deref(),
-                    SUMMARIZE_ACTION,
-                )
-                .await?
-            }
+        let call_ignore = CallIgnore::new(&params.ignore)?;
+        let Some(settings) = &self.settings else {
+            return Err(IngestToolError::PromptProfileUnresolvable {
+                profile: params.prompt_profile.clone(),
+            });
         };
+        let taxonomy = self.prompt_taxonomy().await?;
+        let declaration = hylla_prompt::resolve_ingest_declaration(
+            &taxonomy,
+            settings,
+            &params.artifact_type,
+            &params.prompt_profile,
+            SUMMARIZE_ACTION,
+        )
+        .await?;
 
         let storage = self.storage_arc();
 
@@ -1259,21 +1297,20 @@ impl HyllaServer {
                 .map_err(IngestToolError::UnitDeclarations)?,
             None => EmbeddingUnits::default(),
         };
-        let mut pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(adapter, doc_loader, blobs)
-            .with_language_servers(language_servers)
-            .with_session_pool(self.lsp_session_pool.clone())
-            .with_language_containers(language_containers)
-            .with_embedding_units(embedding_units);
+        let mut pipeline = declaration.install(
+            IngestPipeline::<_, PdfiumDocLoader, _>::new(adapter, doc_loader, blobs)
+                .with_language_servers(language_servers)
+                .with_session_pool(self.lsp_session_pool.clone())
+                .with_language_containers(language_containers)
+                .with_embedding_units(embedding_units)
+                .with_call_ignore(call_ignore),
+        );
         // Withholding the embedder is what makes `structural` structural; the
         // pipeline still fail-louds on eligible content rather than publishing
         // it vector-less.
         if let Some(runtime) = content_embedding {
             pipeline = pipeline.with_content_embedding(runtime);
         }
-        if let Some(gate) = &prompt_profile {
-            pipeline = pipeline.with_plan_gate(std::sync::Arc::new(gate.clone()));
-        }
-
         let report = pipeline
             .ingest(&repo, artifact.clone(), snapshot)
             .await
@@ -1310,7 +1347,7 @@ impl HyllaServer {
         // holds no absolute path. A server built WITHOUT settings.db has nowhere
         // to put it and no GDD disk leg to read it — the trust gate rides the
         // same handle — so there is no consumer to starve.
-        if let Some(settings) = &self.settings {
+        {
             let root = std::fs::canonicalize(repo.as_std_path())
                 .map_err(|e| IngestToolError::ArtifactRoot(Box::new(e)))
                 .and_then(|p| {
@@ -1332,25 +1369,21 @@ impl HyllaServer {
             // the corpus transaction, because the corpus and settings are
             // separate databases by ruling. A failure here is loud and a
             // re-ingest re-records it.
-            if let Some(resolved) = &prompt_profile {
-                settings
-                    .artifact_prompt_profile_set(
-                        artifact.artifact_id.as_str(),
-                        artifact.branch.as_str(),
-                        resolved.group(),
-                    )
-                    .await
-                    .map_err(IngestToolError::ArtifactProfile)?;
-            }
+            settings
+                .artifact_prompt_profile_set(
+                    artifact.artifact_id.as_str(),
+                    artifact.branch.as_str(),
+                    declaration.group(),
+                )
+                .await
+                .map_err(IngestToolError::ArtifactProfile)?;
         }
 
         let mut output: IngestOutput = report.into();
         // The NORMALIZED key, not the raw declaration: NFC is what the registry
         // compares on, so echoing the input would let a caller read back a
         // spelling no lookup would ever match.
-        output.prompt_profile = prompt_profile
-            .as_ref()
-            .map(|resolved| resolved.group().as_str().to_owned());
+        output.prompt_profile = Some(declaration.group().as_str().to_owned());
         Ok(output)
     }
 }
@@ -1569,7 +1602,9 @@ mod tests {
                     .to_string(),
             ),
             mode: IngestMode::Embeddings,
-            prompt_profile: None,
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
             split_max_chars: None,
         }
     }
@@ -1915,7 +1950,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -1966,7 +2003,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -2079,7 +2118,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -2151,7 +2192,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -2227,7 +2270,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -2350,7 +2395,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await;
@@ -2397,7 +2444,9 @@ mod tests {
             version: version.into(),
             blob_root: Some(blob_root.clone()),
             mode: IngestMode::Embeddings,
-            prompt_profile: None,
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
             split_max_chars: None,
         };
 
@@ -2477,7 +2526,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -2594,7 +2645,9 @@ mod tests {
             version: version.into(),
             blob_root: Some(blob_root.clone()),
             mode: IngestMode::Embeddings,
-            prompt_profile: None,
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
             split_max_chars: None,
         };
         server.run_ingest(params("0.0.1")).await.expect("ingest");
@@ -2695,7 +2748,9 @@ mod tests {
                 version: "1.2.3".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -2739,7 +2794,9 @@ mod tests {
                 version: "1.2.3-rc.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -2794,7 +2851,9 @@ mod tests {
                     version: v.into(),
                     blob_root: Some(blob_root.clone()),
                     mode: IngestMode::Embeddings,
-                    prompt_profile: None,
+                    artifact_type: "code".into(),
+                    prompt_profile: "default".into(),
+                    ignore: Vec::new(),
                     split_max_chars: None,
                 })
                 .await
@@ -2871,7 +2930,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -3081,6 +3142,8 @@ mod tests {
             "branch": "main",
             "version": "0.0.1",
             "blob_root": blob_root,
+            "artifact_type": "code",
+            "prompt_profile": "default",
         }))
         .expect("a wire payload carrying no mode still parses");
         assert_eq!(params.mode, IngestMode::Full, "omission means full");
@@ -3140,7 +3203,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root.clone()),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -3161,7 +3226,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Structural,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -3254,9 +3321,24 @@ mod tests {
             "version": "0.0.1",
             "blob_root": blob_root,
             "mode": "embeddings",
+            "artifact_type": "code",
             "prompt_profile": profile,
         }))
         .expect("declared profile params")
+    }
+
+    /// `group` serves the `code` type, so a declaration of it type-checks.
+    async fn serve_code(
+        settings: &hylla_settings::SettingsDb,
+        group: &hylla_settings::ProfileName,
+    ) {
+        settings
+            .prompt_group_types_set(
+                group,
+                &[hylla_settings::ProfileName::parse("code").unwrap()],
+            )
+            .await
+            .expect("serve code");
     }
 
     /// Declares `group` and gives every coordinate the taxonomy requires a
@@ -3275,6 +3357,7 @@ mod tests {
                 .await
                 .expect("seed body");
         }
+        serve_code(settings, group).await;
     }
 
     /// An ingest declaring a COVERED profile runs and echoes the normalized
@@ -3365,54 +3448,21 @@ mod tests {
         );
     }
 
-    /// The profile belongs to the artifact: a later ingest that declares none
-    /// keeps the recorded one rather than dropping to no profile.
-    #[tokio::test]
-    async fn a_reingest_declaring_no_profile_keeps_the_recorded_one() {
-        let settings = crate::testing::unit_declared_settings().await;
-        let group = hylla_settings::ProfileName::parse("math-books").expect("profile name");
-        seed_covered_profile(&settings, &group).await;
-        let (server, _storage, blob_dir) = server_over_settings(settings.clone()).await;
-        let repo = fixture_repo();
-        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
-            .expect("utf8 tempdir")
-            .to_string();
-        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
-            .expect("utf8 tempdir")
-            .to_string();
-        let artifact_id = "github.com/hylla-io/mcp-profile-kept";
-
-        server
-            .run_ingest(declared_profile_params(
-                &repo_path,
-                artifact_id,
-                &blob_root,
-                "math-books",
-            ))
-            .await
-            .expect("first ingest");
-        assert_eq!(
-            settings
-                .artifact_prompt_profile_get(artifact_id, "main")
-                .await
-                .expect("read"),
-            Some(group.clone())
-        );
-
-        let again = server
-            .run_ingest(IngestParams {
-                repo: repo_path,
-                artifact_id: artifact_id.into(),
-                branch: "main".into(),
-                version: "0.0.2".into(),
-                blob_root: Some(blob_root),
-                mode: IngestMode::Embeddings,
-                split_max_chars: None,
-                prompt_profile: None,
-            })
-            .await
-            .expect("a re-ingest declaring nothing runs");
-        assert_eq!(again.prompt_profile.as_deref(), Some("math-books"));
+    /// Neither the type nor the prompt set is ever filled in: a call missing
+    /// either is refused at the wire, before the tool runs.
+    #[test]
+    fn a_call_missing_the_type_or_prompt_set_is_refused() {
+        let base = serde_json::json!({
+            "repo": "/r", "artifact_id": "a", "branch": "main", "version": "0.0.1",
+            "artifact_type": "code", "prompt_profile": "default",
+        });
+        serde_json::from_value::<IngestParams>(base.clone()).expect("both declared");
+        for missing in ["artifact_type", "prompt_profile"] {
+            let mut params = base.clone();
+            params.as_object_mut().unwrap().remove(missing);
+            let err = serde_json::from_value::<IngestParams>(params).expect_err("refused");
+            assert!(err.to_string().contains(missing), "{err}");
+        }
     }
 
     /// A declared profile missing a body this walk needs REFUSES, names
@@ -3425,6 +3475,7 @@ mod tests {
         let settings = crate::testing::unit_declared_settings().await;
         let group = hylla_settings::ProfileName::parse("math-books").expect("profile name");
         settings.group_create(&group).await.expect("create group");
+        serve_code(&settings, &group).await;
         let (server, storage, blob_dir) = server_over_settings(settings).await;
         let repo = fixture_repo();
         let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
@@ -3462,24 +3513,18 @@ mod tests {
     }
 
     /// THE TOOL'S WIRE CODE splits the profile gate's two classes. A profile
-    /// holding no body is the caller's to fix (-32602); a pin row the store
-    /// cannot read is not, and -32602 there sends them editing bodies against a
-    /// fault no edit reaches (-32603). Both through the tool entry point, so the
-    /// conversion is the one a client meets.
+    /// holding no body is the caller's to fix (-32602); a stored taxonomy row
+    /// the store cannot read is not, and -32602 there sends them editing bodies
+    /// against a fault no edit reaches (-32603). Both through the tool entry
+    /// point, so the conversion is the one a client meets.
     #[tokio::test]
     async fn the_ingest_tool_answers_a_refused_profile_and_a_store_fault_apart() {
         let settings = crate::testing::unit_declared_settings().await;
         let group = hylla_settings::ProfileName::parse("math-books").expect("profile name");
         settings.group_create(&group).await.expect("create group");
-        let faulted = "github.com/hylla-io/mcp-profile-corrupt-pin";
-        settings
-            .setting_set(
-                &hylla_settings::artifact_prompt_profile_key(faulted, "main").expect("key"),
-                &serde_json::json!({"artifact_id": "elsewhere", "branch": "main", "profile": "x"}),
-            )
-            .await
-            .expect("plant a pin row naming another pair");
-        let (server, storage, blob_dir) = server_over_settings(settings).await;
+        serve_code(&settings, &group).await;
+        let faulted = "github.com/hylla-io/mcp-profile-corrupt-taxonomy";
+        let (server, storage, blob_dir) = server_over_settings(settings.clone()).await;
         let repo = fixture_repo();
         let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
             .expect("utf8 tempdir")
@@ -3506,20 +3551,23 @@ mod tests {
             wire.message
         );
 
-        let params: IngestParams = serde_json::from_value(serde_json::json!({
-            "repo": repo_path,
-            "artifact_id": faulted,
-            "branch": "main",
-            "version": "0.0.1",
-            "blob_root": blob_root,
-            "mode": "embeddings",
-        }))
-        .expect("params");
+        settings
+            .setting_set(
+                &hylla_settings::node_type_key("code.function_item"),
+                &serde_json::json!({"not": "a node type"}),
+            )
+            .await
+            .expect("plant a taxonomy row no reader admits");
         let wire = server
-            .hylla_ingest_tool(Parameters(params))
+            .hylla_ingest_tool(Parameters(declared_profile_params(
+                &repo_path,
+                faulted,
+                &blob_root,
+                "math-books",
+            )))
             .await
             .map(|_| ())
-            .expect_err("an unreadable pin row faults");
+            .expect_err("an unreadable taxonomy row faults");
         assert!(wire.message.contains("settings"), "{}", wire.message);
         assert_eq!(
             wire.code,

@@ -71,7 +71,11 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = UUID_MINT_TOTAL_STEP;
+pub const SCHEMA_VERSION: i64 = ARTIFACT_TYPES_STEP;
+
+/// The version the artifact-type registry step stamps. ONE constant, so its
+/// place in the sequence moves in one place.
+pub(crate) const ARTIFACT_TYPES_STEP: i64 = 36;
 
 /// The version the `seeded_hash` step produces. The ONE place its number
 /// lives: the step arm, the DDL and the tests all derive from it.
@@ -1107,6 +1111,44 @@ ALTER TABLE shipped_seed_rows ADD COLUMN seeded_hash TEXT;
 /// inserts included, without a dependency this crate does not have.
 const UUID_V4_SQL: &str = "(lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))))";
 
+/// The [`ARTIFACT_TYPES_STEP`] tables (DL-383 item 3): the open artifact-type
+/// registry, which types each prompt set serves, and the user's declared
+/// per-type prompt set.
+///
+/// `prompt_group_types` names the group by TEXT with no foreign key: shipped
+/// served-type rows seed before the shipped group does, and a group delete
+/// clears its rows itself. The type side is keyed, so a type a set serves
+/// cannot vanish under it.
+fn artifact_types_ddl() -> String {
+    // The total mint: `abs(random())` overflows on `i64::MIN` (see
+    // [`DDL_UUID_MINT_TOTAL`]).
+    let uuid = UUID_V4_SQL.replace("abs(random()) % 4", "random() & 3");
+    format!(
+        "CREATE TABLE IF NOT EXISTS artifact_types (
+    name        TEXT PRIMARY KEY NOT NULL,
+    description TEXT NOT NULL CHECK (length(trim(description)) > 0),
+    covers      TEXT NOT NULL CHECK (json_valid(covers) AND json_type(covers) = 'array'
+                                     AND json_array_length(covers) > 0),
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    uuid        TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+CREATE TABLE IF NOT EXISTS prompt_group_types (
+    prompt_group  TEXT NOT NULL,
+    artifact_type TEXT NOT NULL REFERENCES artifact_types(name) ON DELETE RESTRICT,
+    uuid          TEXT NOT NULL UNIQUE DEFAULT {uuid},
+    PRIMARY KEY (prompt_group, artifact_type)
+);
+CREATE TABLE IF NOT EXISTS artifact_type_default_prompt (
+    artifact_type TEXT PRIMARY KEY NOT NULL REFERENCES artifact_types(name) ON DELETE CASCADE,
+    prompt_group  TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    uuid          TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+"
+    )
+}
+
 /// The v31 tables: every settings.db table created before `uuid` became part
 /// of each new table's shape. Every row in every Hylla database carries a uuid.
 const V31_UUID_TABLES: [&str; 14] = [
@@ -1940,6 +1982,10 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             tx.execute_batch(&format!("PRAGMA schema_version = {}", cookie + 1))
                 .await
                 .seal()?;
+        }
+        from if from == ARTIFACT_TYPES_STEP - 1 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(&artifact_types_ddl()).await.seal()?;
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {

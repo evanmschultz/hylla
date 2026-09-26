@@ -1,0 +1,477 @@
+//! `hylla_admin_artifact_type_{list,get,create,update,delete,default_set}` and
+//! `hylla_admin_prompt_set_types_set` — the orchestrator surface over the open
+//! artifact-type registry (DL-383 item 3): the types an ingest may declare,
+//! which prompt sets serve each, and the user's per-type prompt set.
+//!
+//! Orch-only authority is enforced once at the shared
+//! [`rmcp::ServerHandler::call_tool`] dispatch boundary, not in these handlers.
+//! No ingest reads the per-type prompt set: it is what a visible field is
+//! pre-filled from, never a default.
+
+use hylla_settings::{ArtifactType, ArtifactTypeError, Description, ProfileName};
+use rmcp::handler::server::wrapper::{Json, Parameters};
+use rmcp::{tool, tool_router};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::HyllaServer;
+
+/// Why an artifact-type call failed.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AdminArtifactTypeToolError {
+    /// A name is not a usable [`ProfileName`].
+    #[error(transparent)]
+    InvalidName(#[from] hylla_settings::ProfileNameError),
+    /// A description shows nothing.
+    #[error("add a description: say what this type is for")]
+    InvalidDescription(#[from] hylla_settings::DescriptionError),
+    /// The registry refused the call.
+    #[error(transparent)]
+    Registry(#[from] ArtifactTypeError),
+    /// No `settings.db` is wired.
+    #[error(transparent)]
+    Settings(#[from] crate::tools::settings::SettingsModelToolError),
+}
+
+impl From<hylla_settings::SettingsError> for AdminArtifactTypeToolError {
+    fn from(err: hylla_settings::SettingsError) -> Self {
+        Self::Settings(err.into())
+    }
+}
+
+impl From<AdminArtifactTypeToolError> for rmcp::ErrorData {
+    fn from(err: AdminArtifactTypeToolError) -> Self {
+        let err = match err {
+            AdminArtifactTypeToolError::Settings(inner) => return inner.into(),
+            other => other,
+        };
+        let message = err.to_string();
+        // What was refused, by name, so a caller can tell which key missed.
+        let name = match &err {
+            AdminArtifactTypeToolError::Registry(
+                ArtifactTypeError::NotFound { name }
+                | ArtifactTypeError::AlreadyExists { name }
+                | ArtifactTypeError::NoCovers { name }
+                | ArtifactTypeError::BadCover { name, .. }
+                | ArtifactTypeError::ServedBy { name, .. }
+                | ArtifactTypeError::UnknownPromptSet { name },
+            ) => name.as_str().to_owned(),
+            AdminArtifactTypeToolError::Registry(ArtifactTypeError::UnknownTypes { names }) => {
+                names
+                    .iter()
+                    .map(ProfileName::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+            AdminArtifactTypeToolError::Registry(ArtifactTypeError::NotServed {
+                prompt_group,
+                ..
+            }) => prompt_group.as_str().to_owned(),
+            _ => String::new(),
+        };
+        let tag = match &err {
+            AdminArtifactTypeToolError::InvalidName(_) => "invalid-name",
+            AdminArtifactTypeToolError::InvalidDescription(_) => "invalid-description",
+            AdminArtifactTypeToolError::Registry(inner) => match inner {
+                ArtifactTypeError::NotFound { .. } => "artifact-type-not-found",
+                ArtifactTypeError::AlreadyExists { .. } => "artifact-type-exists",
+                ArtifactTypeError::NoCovers { .. } | ArtifactTypeError::BadCover { .. } => {
+                    "invalid-covers"
+                }
+                ArtifactTypeError::ServedBy { .. } => "artifact-type-served",
+                ArtifactTypeError::UnknownTypes { .. } => "artifact-type-not-found",
+                ArtifactTypeError::UnknownPromptSet { .. } => "prompt-set-not-found",
+                ArtifactTypeError::NotServed { .. } => "prompt-set-does-not-serve-type",
+                ArtifactTypeError::Settings(_) => {
+                    return rmcp::ErrorData::internal_error(message, None);
+                }
+            },
+            AdminArtifactTypeToolError::Settings(_) => unreachable!("returned above"),
+        };
+        rmcp::ErrorData::invalid_params(
+            message,
+            Some(serde_json::json!({ "hylla_error": tag, "name": name })),
+        )
+    }
+}
+
+/// Lists every artifact type; takes nothing.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactTypeListParams {}
+
+/// Selects one artifact type.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactTypeNameParams {
+    /// The type's name.
+    pub name: String,
+}
+
+/// Declares or replaces one artifact type.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactTypeWriteParams {
+    /// The type's name.
+    pub name: String,
+    /// What the type is for, in one short plain line.
+    pub description: String,
+    /// Language and format names it covers: parser languages (`rust`,
+    /// `markdown`), document formats (`pdf`), and build files
+    /// (`dockerfile`, `github-actions`, `lockfile`).
+    pub covers: Vec<String>,
+}
+
+/// Declares which artifact types one prompt set serves.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PromptSetTypesParams {
+    /// The prompt set (a prompt group).
+    pub prompt_set: String,
+    /// Every type it serves; empty serves none.
+    pub artifact_types: Vec<String>,
+}
+
+/// Declares the user's prompt set for one type.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactTypeDefaultParams {
+    /// The type.
+    pub artifact_type: String,
+    /// The prompt set; omitted clears the choice.
+    pub prompt_set: Option<String>,
+}
+
+/// One artifact type, as the registry holds it.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ArtifactTypeOutput {
+    /// The type's name.
+    pub name: String,
+    /// What it is for.
+    pub description: String,
+    /// What it covers, sorted.
+    pub covers: Vec<String>,
+    /// The user's prompt set for it, if declared.
+    pub default_prompt_set: Option<String>,
+}
+
+/// Every artifact type.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ArtifactTypeListOutput {
+    /// Every type, ascending.
+    pub artifact_types: Vec<ArtifactTypeOutput>,
+}
+
+/// The outcome of a delete.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ArtifactTypeDeleteOutput {
+    /// The type.
+    pub name: String,
+    /// Whether a row was removed.
+    pub deleted: bool,
+}
+
+/// The types one prompt set serves after a write.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PromptSetTypesOutput {
+    /// The prompt set.
+    pub prompt_set: String,
+    /// Every type it serves, ascending.
+    pub artifact_types: Vec<String>,
+}
+
+impl HyllaServer {
+    async fn artifact_type_output(
+        &self,
+        row: ArtifactType,
+    ) -> Result<ArtifactTypeOutput, AdminArtifactTypeToolError> {
+        let default = self
+            .settings_db()?
+            .artifact_type_default_prompt(&row.name)
+            .await?;
+        Ok(ArtifactTypeOutput {
+            name: row.name.as_str().to_owned(),
+            description: row.description.as_str().to_owned(),
+            covers: row.covers,
+            default_prompt_set: default.map(|d| d.as_str().to_owned()),
+        })
+    }
+
+    async fn run_artifact_type_list(
+        &self,
+    ) -> Result<ArtifactTypeListOutput, AdminArtifactTypeToolError> {
+        let rows = self.settings_db()?.artifact_type_list(None).await?.items;
+        let mut artifact_types = Vec::with_capacity(rows.len());
+        for row in rows {
+            artifact_types.push(self.artifact_type_output(row).await?);
+        }
+        Ok(ArtifactTypeListOutput { artifact_types })
+    }
+
+    async fn run_artifact_type_get(
+        &self,
+        params: ArtifactTypeNameParams,
+    ) -> Result<ArtifactTypeOutput, AdminArtifactTypeToolError> {
+        let name = ProfileName::parse(&params.name)?;
+        let row = self.settings_db()?.artifact_type_get(&name).await?;
+        self.artifact_type_output(row).await
+    }
+
+    async fn run_artifact_type_write(
+        &self,
+        params: ArtifactTypeWriteParams,
+        create: bool,
+    ) -> Result<ArtifactTypeOutput, AdminArtifactTypeToolError> {
+        let name = ProfileName::parse(&params.name)?;
+        let description = Description::parse(&params.description)?;
+        let db = self.settings_db()?;
+        let row = if create {
+            db.artifact_type_create(&name, &description, &params.covers)
+                .await?
+        } else {
+            db.artifact_type_update(&name, &description, &params.covers)
+                .await?
+        };
+        self.artifact_type_output(row).await
+    }
+
+    async fn run_artifact_type_delete(
+        &self,
+        params: ArtifactTypeNameParams,
+    ) -> Result<ArtifactTypeDeleteOutput, AdminArtifactTypeToolError> {
+        let name = ProfileName::parse(&params.name)?;
+        let deleted = self.settings_db()?.artifact_type_delete(&name).await?;
+        Ok(ArtifactTypeDeleteOutput {
+            name: name.as_str().to_owned(),
+            deleted,
+        })
+    }
+
+    async fn run_prompt_set_types_set(
+        &self,
+        params: PromptSetTypesParams,
+    ) -> Result<PromptSetTypesOutput, AdminArtifactTypeToolError> {
+        let set = ProfileName::parse(&params.prompt_set)?;
+        let types = params
+            .artifact_types
+            .iter()
+            .map(|t| ProfileName::parse(t))
+            .collect::<Result<Vec<_>, _>>()?;
+        let served = self
+            .settings_db()?
+            .prompt_group_types_set(&set, &types)
+            .await?;
+        Ok(PromptSetTypesOutput {
+            prompt_set: set.as_str().to_owned(),
+            artifact_types: served.iter().map(|t| t.as_str().to_owned()).collect(),
+        })
+    }
+
+    async fn run_artifact_type_default_set(
+        &self,
+        params: ArtifactTypeDefaultParams,
+    ) -> Result<ArtifactTypeOutput, AdminArtifactTypeToolError> {
+        let name = ProfileName::parse(&params.artifact_type)?;
+        let db = self.settings_db()?;
+        match params.prompt_set {
+            Some(set) => {
+                db.artifact_type_default_prompt_set(&name, &ProfileName::parse(&set)?)
+                    .await?;
+            }
+            None => {
+                db.artifact_type_default_prompt_clear(&name).await?;
+            }
+        }
+        let row = db.artifact_type_get(&name).await?;
+        self.artifact_type_output(row).await
+    }
+}
+
+#[tool_router(router = admin_artifact_types_tool_router, vis = "pub(crate)")]
+impl HyllaServer {
+    /// Lists every declared artifact type.
+    #[tool(
+        name = "hylla_admin_artifact_type_list",
+        description = "Orch-only: lists every artifact type an ingest may declare, with what each covers and the user's prompt set for it."
+    )]
+    async fn hylla_admin_artifact_type_list_tool(
+        &self,
+        Parameters(ArtifactTypeListParams {}): Parameters<ArtifactTypeListParams>,
+    ) -> Result<Json<ArtifactTypeListOutput>, rmcp::ErrorData> {
+        self.run_artifact_type_list()
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Fetches one artifact type.
+    #[tool(
+        name = "hylla_admin_artifact_type_get",
+        description = "Orch-only: fetches one artifact type."
+    )]
+    async fn hylla_admin_artifact_type_get_tool(
+        &self,
+        Parameters(params): Parameters<ArtifactTypeNameParams>,
+    ) -> Result<Json<ArtifactTypeOutput>, rmcp::ErrorData> {
+        self.run_artifact_type_get(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Declares a new artifact type.
+    #[tool(
+        name = "hylla_admin_artifact_type_create",
+        description = "Orch-only: declares a new artifact type with a description and the languages and formats it covers."
+    )]
+    async fn hylla_admin_artifact_type_create_tool(
+        &self,
+        Parameters(params): Parameters<ArtifactTypeWriteParams>,
+    ) -> Result<Json<ArtifactTypeOutput>, rmcp::ErrorData> {
+        self.run_artifact_type_write(params, true)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Replaces an artifact type's description and covers.
+    #[tool(
+        name = "hylla_admin_artifact_type_update",
+        description = "Orch-only: replaces one artifact type's description and what it covers."
+    )]
+    async fn hylla_admin_artifact_type_update_tool(
+        &self,
+        Parameters(params): Parameters<ArtifactTypeWriteParams>,
+    ) -> Result<Json<ArtifactTypeOutput>, rmcp::ErrorData> {
+        self.run_artifact_type_write(params, false)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Deletes an artifact type no prompt set serves.
+    #[tool(
+        name = "hylla_admin_artifact_type_delete",
+        description = "Orch-only: deletes one artifact type when no prompt set serves it."
+    )]
+    async fn hylla_admin_artifact_type_delete_tool(
+        &self,
+        Parameters(params): Parameters<ArtifactTypeNameParams>,
+    ) -> Result<Json<ArtifactTypeDeleteOutput>, rmcp::ErrorData> {
+        self.run_artifact_type_delete(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Declares which types one prompt set serves.
+    #[tool(
+        name = "hylla_admin_prompt_set_types_set",
+        description = "Orch-only: declares which artifact types one prompt set serves, replacing the list."
+    )]
+    async fn hylla_admin_prompt_set_types_set_tool(
+        &self,
+        Parameters(params): Parameters<PromptSetTypesParams>,
+    ) -> Result<Json<PromptSetTypesOutput>, rmcp::ErrorData> {
+        self.run_prompt_set_types_set(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Declares or clears the user's prompt set for one type.
+    #[tool(
+        name = "hylla_admin_artifact_type_default_set",
+        description = "Orch-only: declares the prompt set the app shows pre-filled for one artifact type, or clears it. No ingest reads it."
+    )]
+    async fn hylla_admin_artifact_type_default_set_tool(
+        &self,
+        Parameters(params): Parameters<ArtifactTypeDefaultParams>,
+    ) -> Result<Json<ArtifactTypeOutput>, rmcp::ErrorData> {
+        self.run_artifact_type_default_set(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use hylla_storage_libsql::LibsqlStorage;
+
+    use super::*;
+    use crate::ScopeBinding;
+
+    async fn server() -> HyllaServer {
+        let storage = LibsqlStorage::open_in_memory().await.expect("storage");
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .seed_default_artifact_types()
+            .await
+            .expect("seed types");
+        HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage)).with_settings(settings)
+    }
+
+    #[tokio::test]
+    async fn the_registry_is_editable_through_the_tools() {
+        let s = server().await;
+        let names = |out: &ArtifactTypeListOutput| {
+            out.artifact_types
+                .iter()
+                .map(|t| t.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&s.run_artifact_type_list().await.expect("list")),
+            ["code", "docs", "ebook", "paper"]
+        );
+        let made = s
+            .run_artifact_type_write(
+                ArtifactTypeWriteParams {
+                    name: "julia".into(),
+                    description: "Julia notebooks.".into(),
+                    covers: vec!["markdown".into()],
+                },
+                true,
+            )
+            .await
+            .expect("create");
+        assert_eq!(made.covers, ["markdown"]);
+        s.settings_db()
+            .expect("settings")
+            .group_create(&ProfileName::parse("jl").unwrap())
+            .await
+            .expect("group");
+        let served = s
+            .run_prompt_set_types_set(PromptSetTypesParams {
+                prompt_set: "jl".into(),
+                artifact_types: vec!["julia".into()],
+            })
+            .await
+            .expect("serve");
+        assert_eq!(served.artifact_types, ["julia"]);
+        let with_default = s
+            .run_artifact_type_default_set(ArtifactTypeDefaultParams {
+                artifact_type: "julia".into(),
+                prompt_set: Some("jl".into()),
+            })
+            .await
+            .expect("default");
+        assert_eq!(with_default.default_prompt_set.as_deref(), Some("jl"));
+        let refused = s
+            .run_artifact_type_delete(ArtifactTypeNameParams {
+                name: "julia".into(),
+            })
+            .await
+            .expect_err("a served type refuses");
+        let data = rmcp::ErrorData::from(refused);
+        assert_eq!(
+            data.data.expect("data")["hylla_error"],
+            "artifact-type-served"
+        );
+    }
+}

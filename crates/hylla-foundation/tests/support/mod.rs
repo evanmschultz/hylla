@@ -33,6 +33,14 @@ use tempfile::TempDir;
 pub const ARTIFACT_ID: &str = "hylla-foundation/fixture";
 pub const BRANCH: &str = "main";
 
+/// The artifact type and prompt set every fixture ingest declares.
+pub const ARTIFACT_TYPE: &str = "code";
+pub const PROMPT_SET: &str = "default";
+
+/// `go.mod` has no parse route, so the ingest leaves it out; gopls still reads
+/// it from the materialized workspace.
+pub const FIXTURE_IGNORE: &[&str] = &["go.mod"];
+
 /// Checked-in fixture root; copied into a fresh git repo per test.
 pub const FIXTURE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/foundation");
 
@@ -366,7 +374,9 @@ impl Foundation {
                 allow_dirty,
                 doi: None,
                 split_max_chars: None,
-                prompt_profile: None,
+                artifact_type: ARTIFACT_TYPE.to_owned(),
+                prompt_profile: PROMPT_SET.to_owned(),
+                ignore: FIXTURE_IGNORE.iter().map(|p| (*p).to_owned()).collect(),
             },
         )
         .await

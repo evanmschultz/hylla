@@ -83,6 +83,12 @@ pub struct H2hConfig {
     /// the harness never picks a provider, model or dimension.
     pub hylla_embed_config: Option<PathBuf>,
     pub artifact_id: String,
+    /// Artifact type the Hylla ingest declares.
+    pub hylla_type: String,
+    /// Prompt set the Hylla ingest declares.
+    pub hylla_prompt_profile: String,
+    /// Patterns the Hylla ingest leaves out.
+    pub hylla_ignore: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -529,19 +535,22 @@ fn hylla_prepare(config: &H2hConfig, raw: &Path, commit: &str) -> Result<Prepare
 
     let dir = raw.join("hylla");
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let c = run_bounded(
-        Command::new(&bin)
-            .arg("--config")
-            .arg(&config_file)
-            .arg("--json")
-            .args(["ingest", "repo"])
-            .arg(&tree)
-            .args(["--mode", "embeddings", "--artifact-id", &config.artifact_id])
-            .args(["--branch", HYLLA_BRANCH]),
-        config.ingest_timeout,
-        "hylla ingest",
-    )
-    .map_err(|e| e.to_string())?;
+    let mut ingest = Command::new(&bin);
+    ingest
+        .arg("--config")
+        .arg(&config_file)
+        .arg("--json")
+        .args(["ingest", "repo"])
+        .arg(&tree)
+        .args(["--mode", "embeddings", "--artifact-id", &config.artifact_id])
+        .args(["--branch", HYLLA_BRANCH])
+        .args(["--type", &config.hylla_type])
+        .args(["--prompt-profile", &config.hylla_prompt_profile]);
+    for pattern in &config.hylla_ignore {
+        ingest.args(["--ignore", pattern]);
+    }
+    let c = run_bounded(&mut ingest, config.ingest_timeout, "hylla ingest")
+        .map_err(|e| e.to_string())?;
     for (name, bytes) in [("ingest.stdout", &c.stdout), ("ingest.stderr", &c.stderr)] {
         let p = dir.join(name);
         std::fs::write(&p, bytes).map_err(|e| format!("write {}: {e}", p.display()))?;

@@ -247,6 +247,10 @@ mod tests {
             "--allow-dirty",
             "--doi",
             "10.1/x",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
         ]);
         assert!(cli.json);
         match cli.command {

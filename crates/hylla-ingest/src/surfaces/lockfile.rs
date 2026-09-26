@@ -330,6 +330,23 @@ impl LockfileWalker {
         self.fold_surface(self.discover_source(source)?, artifact, version)
     }
 
+    /// [`Self::walk_surface_source`] less every lockfile the call's `ignore`
+    /// list names, dropped before its packages are read.
+    ///
+    /// # Errors
+    /// As [`Self::walk_surface`].
+    pub fn walk_surface_source_ignoring(
+        &self,
+        source: &SourceTree,
+        artifact: &ArtifactRef,
+        version: Snapshot,
+        ignore: &crate::ignore_list::CallIgnore,
+    ) -> Result<LockfileSurface, LockfileError> {
+        let mut discovered = self.discover_source(source)?;
+        discovered.retain(|lockfile| !ignore.ignores(&lockfile.path));
+        self.fold_surface(discovered, artifact, version)
+    }
+
     fn fold_surface(
         &self,
         discovered: Vec<DiscoveredLockfile>,

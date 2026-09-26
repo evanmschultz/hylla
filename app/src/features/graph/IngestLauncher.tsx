@@ -1,0 +1,351 @@
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  createHyllaClient,
+  type HyllaClient,
+  type IngestChoices,
+  type PromptSetChoice,
+} from "@/lib/hylla";
+import * as React from "react";
+import { guardTrust } from "../trust/gate";
+import { TrustDialog } from "../trust/TrustDialog";
+
+/** Trailing path segment → artifact id (basename); trailing slashes stripped. */
+function basename(p: string): string {
+  const parts = p.replace(/\/+$/, "").split("/");
+  return parts[parts.length - 1] || p;
+}
+
+/**
+ * A refusal as a headline and its detail lines. An HTTP error carries the
+ * server's JSON body; only its `error` text is for the reader.
+ */
+export function splitRefusal(message: string): {
+  headline: string;
+  details: string[];
+} {
+  let text = message;
+  const http = /^\d{3} \/[^:]*: ([\s\S]*)$/.exec(message);
+  if (http) {
+    try {
+      const body = JSON.parse(http[1]) as { error?: unknown };
+      if (typeof body.error === "string") text = body.error;
+    } catch {
+      // Not JSON: the body text is the refusal.
+      text = http[1];
+    }
+  }
+  const [headline = "", ...rest] = text.split("\n");
+  return {
+    headline,
+    details: rest.map((line) => line.replace(/^- /, "")).filter(Boolean),
+  };
+}
+
+/** `text` with each backtick span shown as code, so a pattern reads as one. */
+function withCode(text: string): React.ReactNode[] {
+  return text.split("`").map((part, i) =>
+    i % 2 === 1 ? (
+      // biome-ignore lint/suspicious/noArrayIndexKey: the split is positional and never reordered.
+      <code key={i} className="font-mono font-semibold">
+        {part}
+      </code>
+    ) : (
+      part
+    ),
+  );
+}
+
+/** The sets serving `type`, by name. */
+function servingSets(
+  choices: IngestChoices | null,
+  type: string,
+): PromptSetChoice[] {
+  return (choices?.prompt_sets ?? []).filter((s) => s.serves.includes(type));
+}
+
+/** The set a type's field starts on: the saved choice, when it still serves. */
+function prefill(choices: IngestChoices | null, type: string): string {
+  const serving = servingSets(choices, type);
+  const saved = choices?.artifact_types.find(
+    (t) => t.name === type,
+  )?.default_prompt_set;
+  if (saved && serving.some((s) => s.name === saved)) return saved;
+  return serving[0]?.name ?? "";
+}
+
+/** More than this many detail lines fold behind "Show all". */
+const DETAIL_LINES_SHOWN = 3;
+
+/**
+ * Trust-gated ingest affordance (DL-26 R3; DL-383 item 3). A path, the
+ * artifact TYPE and the PROMPT SET — both required, both visible, the set
+ * pre-filled from the user's saved choice for that type — and an optional
+ * ignore list for this call. The trust check runs BEFORE any ingest call. A
+ * refusal renders as a short alert: its first line, then the detail lines,
+ * folded when long.
+ */
+export function IngestLauncher({
+  client: injected,
+}: {
+  client?: HyllaClient;
+} = {}): React.ReactElement {
+  const clientRef = React.useRef<HyllaClient | null>(injected ?? null);
+  clientRef.current ??= createHyllaClient();
+  const client = clientRef.current;
+
+  const [repo, setRepo] = React.useState("");
+  const [choices, setChoices] = React.useState<IngestChoices | null>(null);
+  const [type, setType] = React.useState("");
+  const [promptSet, setPromptSet] = React.useState("");
+  const [ignore, setIgnore] = React.useState("");
+  const [ignoreOpen, setIgnoreOpen] = React.useState(false);
+  const [setChosen, setSetChosen] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const [status, setStatus] = React.useState<string | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const ignoreId = React.useId();
+
+  const loadChoices = React.useCallback(
+    async (keepType?: string) => {
+      try {
+        const loaded = await client.ingestChoices();
+        setChoices(loaded);
+        const names = loaded.artifact_types.map((t) => t.name);
+        const next =
+          keepType && names.includes(keepType)
+            ? keepType
+            : names.includes("code")
+              ? "code"
+              : (names[0] ?? "");
+        setType(next);
+        setPromptSet(prefill(loaded, next));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [client],
+  );
+
+  React.useEffect(() => {
+    void loadChoices();
+  }, [loadChoices]);
+
+  const serving = servingSets(choices, type);
+  const saved = choices?.artifact_types.find(
+    (t) => t.name === type,
+  )?.default_prompt_set;
+
+  const saveDefault = React.useCallback(async () => {
+    try {
+      await client.ingestTypeDefaultSet({
+        artifact_type: type,
+        prompt_set: promptSet,
+      });
+      await loadChoices(type);
+      setSetChosen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [client, type, promptSet, loadChoices]);
+
+  const submit = React.useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      const path = repo.trim();
+      if (!path || !type || !promptSet) return;
+      setError(null);
+      setStatus(null);
+      const patterns = ignore
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+      await guardTrust({
+        client,
+        path,
+        kind: "repo",
+        warnings: [],
+        run: async () => {
+          setBusy(true);
+          try {
+            const summary = await client.ingestStart({
+              repo: path,
+              artifact: { artifact_id: basename(path), branch: "main" },
+              version: "0.0.0",
+              artifact_type: type,
+              prompt_profile: promptSet,
+              ignore: patterns,
+            });
+            setStatus(`Ingested ${summary.nodes_written} nodes from ${path}.`);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            if (message.includes("ignore list")) setIgnoreOpen(true);
+            setError(message);
+          } finally {
+            setBusy(false);
+          }
+        },
+        onDeny: () =>
+          setError(`Ingest denied — ${path} is not a trusted location.`),
+        onError: (message) => setError(message),
+      });
+    },
+    [client, repo, type, promptSet, ignore],
+  );
+
+  const refusal = error ? splitRefusal(error) : null;
+  const selectClass =
+    "h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+  return (
+    <div className="fixed bottom-4 left-4 z-40 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2 rounded-lg border bg-card p-2 shadow-sm">
+      <form
+        onSubmit={submit}
+        className="flex flex-col gap-2"
+        aria-label="Ingest a repository"
+      >
+        <div className="flex gap-2">
+          <Input
+            value={repo}
+            onChange={(e) => setRepo(e.target.value)}
+            placeholder="/path/to/repo"
+            aria-label="Repository path to ingest"
+            data-testid="ingest-repo-input"
+            disabled={busy}
+          />
+          <Button
+            type="submit"
+            disabled={busy || repo.trim() === "" || !type || !promptSet}
+            data-testid="ingest-submit"
+          >
+            Ingest
+          </Button>
+        </div>
+        <div className="flex gap-2">
+          <label className="flex min-w-0 flex-1 items-center gap-1.5 text-xs font-medium">
+            Type
+            <select
+              value={type}
+              onChange={(e) => {
+                setType(e.target.value);
+                setPromptSet(prefill(choices, e.target.value));
+                setSetChosen(false);
+              }}
+              className={selectClass}
+              data-testid="ingest-type"
+              disabled={busy || !choices}
+            >
+              {(choices?.artifact_types ?? []).map((t) => (
+                <option key={t.name} value={t.name} title={t.description}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex min-w-0 flex-1 items-center gap-1.5 text-xs font-medium">
+            <span className="shrink-0">Prompt set</span>
+            <select
+              value={promptSet}
+              onChange={(e) => {
+                setPromptSet(e.target.value);
+                setSetChosen(true);
+              }}
+              className={selectClass}
+              data-testid="ingest-prompt-set"
+              disabled={busy || serving.length === 0}
+            >
+              {serving.length === 0 && <option value="">None serves it</option>}
+              {serving.map((s) => (
+                <option key={s.name} value={s.name}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {setChosen && promptSet && promptSet !== saved && (
+          <Button
+            type="button"
+            variant="link"
+            size="sm"
+            className="h-auto self-start p-0 text-xs"
+            onClick={() => void saveDefault()}
+            data-testid="ingest-save-default"
+          >
+            Remember “{promptSet}” for {type}
+          </Button>
+        )}
+        <details
+          open={ignoreOpen}
+          onToggle={(e) => setIgnoreOpen(e.currentTarget.open)}
+          className="text-xs"
+        >
+          <summary className="cursor-pointer select-none font-medium">
+            Leave files out
+          </summary>
+          <label htmlFor={ignoreId} className="mt-1 flex flex-col gap-1">
+            <span className="text-muted-foreground">
+              One pattern per line, like <code>*.jl</code>. This ingest only.
+            </span>
+            <Textarea
+              id={ignoreId}
+              value={ignore}
+              onChange={(e) => setIgnore(e.target.value)}
+              placeholder="*.jl"
+              aria-label="Patterns to leave out"
+              data-testid="ingest-ignore"
+              className="min-h-12 text-xs"
+              disabled={busy}
+            />
+          </label>
+        </details>
+      </form>
+      {status && (
+        <p
+          className="rounded-md bg-muted px-2 py-1 text-xs"
+          role="status"
+          data-testid="ingest-status"
+        >
+          {status}
+        </p>
+      )}
+      {refusal && (
+        <Alert
+          variant="destructive"
+          data-tone="error"
+          data-testid="ingest-error"
+        >
+          <AlertTitle>Ingest blocked</AlertTitle>
+          <AlertDescription>
+            <p data-testid="ingest-error-headline">
+              {withCode(refusal.headline)}
+            </p>
+            {refusal.details.length > 0 &&
+              refusal.details.length <= DETAIL_LINES_SHOWN && (
+                <ul className="mt-1 list-disc pl-4">
+                  {refusal.details.map((line) => (
+                    <li key={line}>{withCode(line)}</li>
+                  ))}
+                </ul>
+              )}
+            {refusal.details.length > DETAIL_LINES_SHOWN && (
+              <details className="mt-1">
+                <summary className="cursor-pointer">
+                  Show all {refusal.details.length}
+                </summary>
+                <ul className="mt-1 list-disc pl-4">
+                  {refusal.details.map((line) => (
+                    <li key={line}>{withCode(line)}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
+      <TrustDialog client={client} onError={setError} />
+    </div>
+  );
+}

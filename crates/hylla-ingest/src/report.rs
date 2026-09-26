@@ -1317,6 +1317,15 @@ pub struct IngestReport {
     /// reports deserialize as zero, which is what they wrote.
     #[serde(default)]
     pub carried_summary_vectors: u64,
+    /// The ignore patterns this call declared beyond `.gitignore`. A re-ingest
+    /// without one refuses again on what it named; a file ignored now that an
+    /// earlier ingest built is evicted like any file gone from the walk.
+    #[serde(default)]
+    pub ignore_patterns: Vec<String>,
+    /// Files those patterns removed from this ingest. Not counted in
+    /// [`Self::files_walked`].
+    #[serde(default)]
+    pub files_ignored_by_call: u64,
 }
 
 #[cfg(test)]
@@ -1815,6 +1824,8 @@ mod tests {
                 }],
             },
             carried_summary_vectors: 2,
+            ignore_patterns: vec!["*.jl".to_owned()],
+            files_ignored_by_call: 1,
         };
         let json = serde_json::to_string(&report).unwrap();
         let back: IngestReport = serde_json::from_str(&json).unwrap();

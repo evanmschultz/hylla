@@ -316,6 +316,41 @@ export interface IngestRequest {
   repo: string;
   artifact: ArtifactRef;
   version: string;
+  /** What the artifact is (`code`, `docs`, …). Required. */
+  artifact_type: string;
+  /** The prompt set, declared to serve `artifact_type`. Required. */
+  prompt_profile: string;
+  /** Gitignore-style patterns left out of THIS ingest. Not saved. */
+  ignore?: string[];
+}
+
+/** One artifact type the form offers — `hylla_fe_api::ArtifactTypeChoice`. */
+export interface ArtifactTypeChoice {
+  name: string;
+  description: string;
+  covers: string[];
+  /** The prompt set the user saved for this type; the form pre-fills it. */
+  default_prompt_set: string | null;
+}
+
+/** One prompt set the form offers — `hylla_fe_api::PromptSetChoice`. */
+export interface PromptSetChoice {
+  name: string;
+  description: string | null;
+  /** Every type this set serves. */
+  serves: string[];
+}
+
+/** What an ingest may declare — `hylla_fe_api::IngestChoices`. */
+export interface IngestChoices {
+  artifact_types: ArtifactTypeChoice[];
+  prompt_sets: PromptSetChoice[];
+}
+
+/** Saves or clears the user's prompt set for one type. */
+export interface IngestTypeDefaultRequest {
+  artifact_type: string;
+  prompt_set: string | null;
 }
 
 /** Terminal counts from one completed ingest — `hylla_fe_api::IngestSummary`. */
@@ -332,6 +367,10 @@ export interface IngestSummary {
    * language was served.
    */
   unserved_languages: UnservedLanguage[];
+  /** The ignore patterns this call declared. */
+  ignore_patterns: string[];
+  /** Files those patterns left out; not counted in `files_walked`. */
+  files_ignored_by_call: number;
 }
 
 /** One walked code language no server reached — `hylla_fe_api::UnservedLanguage`. */

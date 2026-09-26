@@ -578,6 +578,7 @@ mod tests {
         );
         let mut still_seen: Vec<Utf8PathBuf> = crate::walker::walk(&root.join(&alpha))
             .expect("re-walk alpha with the production walker")
+            .files
             .into_iter()
             .map(|walked| alpha.join(walked.path))
             .collect();
