@@ -55,7 +55,8 @@
 //! prompt-profiles step ([`PROMPT_PROFILES_STEP_FROM`]) a `description` on
 //! every prompt group (component) and `prompt_profiles`, the named ordered
 //! lists of components, then [`PHONE_LINK_RECHECK_STEP`] writes the shipped
-//! `tuning.settings_recheck_ms` into a `phone_link` row that predates it). Each
+//! `tuning.settings_recheck_ms` into a `phone_link` row that predates it, then
+//! [`UUID_MINT_TOTAL_STEP`] makes every stored uuid mint total). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -70,7 +71,7 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = PHONE_LINK_RECHECK_STEP;
+pub const SCHEMA_VERSION: i64 = UUID_MINT_TOTAL_STEP;
 
 /// The version the `seeded_hash` step produces. The ONE place its number
 /// lives: the step arm, the DDL and the tests all derive from it.
@@ -83,6 +84,10 @@ const PROMPT_PROFILES_STEP_FROM: i64 = 32;
 /// The version the `phone_link` `settings_recheck_ms` step stamps. ONE constant,
 /// so its place in the sequence moves in one place.
 pub(crate) const PHONE_LINK_RECHECK_STEP: i64 = 34;
+
+/// The version the uuid-mint repair stamps. ONE constant, so its place in the
+/// sequence moves in one place.
+pub(crate) const UUID_MINT_TOTAL_STEP: i64 = 35;
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
 /// `user_version` stamp, so schema and version land together or not at all.
@@ -1060,6 +1065,30 @@ UPDATE settings
    AND json_type(value, '$.tuning.settings_recheck_ms') IS NULL
 "#;
 
+/// The [`UUID_MINT_TOTAL_STEP`] step: every stored uuid mint — the column
+/// `DEFAULT`s from v18 on and the v31 mint triggers — draws its variant nibble
+/// from `random() & 3` instead of `abs(random()) % 4`.
+///
+/// `random()` can return `i64::MIN`, and `abs` of that raises an integer
+/// overflow, so the old mint failed the insert it was minting for. The frozen
+/// blocks still spell it; this step repairs what they left in every file.
+///
+/// A rewrite of the stored schema text rather than a rebuild: a `DEFAULT` or a
+/// trigger body changes no row format, and SQLite documents `writable_schema`
+/// plus a `schema_version` bump as the procedure for changing a default. A
+/// rebuild would have to restate every `CHECK`, key and index of nine tables.
+/// The arm then bumps `schema_version`, so every open connection reloads the
+/// schema. Self-idempotent: a rewritten row no longer matches. FROZEN once
+/// shipped.
+const DDL_UUID_MINT_TOTAL: &str = r#"
+PRAGMA writable_schema = ON;
+UPDATE sqlite_schema
+   SET sql = replace(sql, 'abs(random()) % 4', 'random() & 3')
+ WHERE type IN ('table', 'trigger')
+   AND instr(sql, 'abs(random()) % 4') > 0;
+PRAGMA writable_schema = OFF;
+"#;
+
 /// The [`SEEDED_HASH_STEP`] column: `shipped_seed_rows.seeded_hash`, the hash
 /// of the body a seed last wrote under a key.
 ///
@@ -1891,6 +1920,26 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                 .await
                 .seal()?;
             }
+        }
+        from if from == UUID_MINT_TOTAL_STEP - 1 => {
+            tx.execute_batch(DDL_UUID_MINT_TOTAL).await.seal()?;
+            // Bumped unconditionally: a replay that rewrote nothing costs one
+            // schema reload, and a skipped bump would leave other connections
+            // minting from the text they already parsed.
+            let mut rows = tx.query("PRAGMA schema_version", ()).await.seal()?;
+            let cookie: i64 = rows
+                .next()
+                .await
+                .seal()?
+                .ok_or_else(|| {
+                    SettingsError::CorruptRow("PRAGMA schema_version returned no row".into())
+                })?
+                .get(0)
+                .seal()?;
+            drop(rows);
+            tx.execute_batch(&format!("PRAGMA schema_version = {}", cookie + 1))
+                .await
+                .seal()?;
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
@@ -5402,5 +5451,187 @@ mod tests {
             )
             .await
             .expect_err("a duplicate uuid must be refused");
+    }
+
+    /// `random()`'s most negative value, spelled so the parser reads an integer
+    /// instead of overflowing a literal.
+    const MOST_NEGATIVE_RANDOM: &str = "(-9223372036854775807 - 1)";
+
+    /// `expr` evaluated with every `random()` forced to its most negative value.
+    async fn mint_at_the_edge(conn: &Connection, expr: &str) -> Result<String, libsql::Error> {
+        assert!(expr.contains("random()"), "nothing to force in {expr}");
+        let sql = format!("SELECT {}", expr.replace("random()", MOST_NEGATIVE_RANDOM));
+        let mut rows = conn.query(&sql, ()).await?;
+        let row = rows
+            .next()
+            .await?
+            .expect("a SELECT of one expression yields a row");
+        row.get::<String>(0)
+    }
+
+    /// Every uuid mint the file stores, as `(owner, expression)`: each column
+    /// `DEFAULT` on a `uuid` column, and each v31 mint trigger's `SET` expression.
+    /// Ranges over `sqlite_schema`, so a table added later is checked too.
+    async fn stored_uuid_mints(
+        conn: &Connection,
+    ) -> (Vec<(String, String)>, Vec<(String, String)>) {
+        let mut defaults = Vec::new();
+        let mut rows = conn
+            .query(
+                "SELECT m.name, p.dflt_value FROM sqlite_schema m, pragma_table_info(m.name) p
+                 WHERE m.type = 'table' AND p.name = 'uuid' AND p.dflt_value IS NOT NULL
+                 ORDER BY m.name",
+                (),
+            )
+            .await
+            .expect("uuid defaults");
+        while let Some(row) = rows.next().await.expect("next default") {
+            defaults.push((row.get(0).expect("name"), row.get(1).expect("dflt")));
+        }
+        let mut triggers = Vec::new();
+        let mut rows = conn
+            .query(
+                "SELECT name, sql FROM sqlite_schema
+                 WHERE type = 'trigger' AND name LIKE '%\\_uuid\\_mint' ESCAPE '\\'
+                 ORDER BY name",
+                (),
+            )
+            .await
+            .expect("mint triggers");
+        while let Some(row) = rows.next().await.expect("next trigger") {
+            let (name, sql): (String, String) =
+                (row.get(0).expect("name"), row.get(1).expect("sql"));
+            let expr = sql
+                .split_once("SET uuid = ")
+                .and_then(|(_, rest)| rest.split_once(" WHERE rowid"))
+                .map(|(expr, _)| expr.to_owned())
+                .unwrap_or_else(|| panic!("{name} carries no mint expression: {sql}"));
+            triggers.push((name, expr));
+        }
+        (defaults, triggers)
+    }
+
+    /// Every stored mint yields a v4-shaped uuid when `random()` is at its edge.
+    async fn assert_every_uuid_mint_is_total(conn: &Connection) {
+        let (defaults, triggers) = stored_uuid_mints(conn).await;
+        assert!(
+            !defaults.is_empty(),
+            "no uuid DEFAULT found; the scan binds nothing"
+        );
+        assert_eq!(
+            triggers.len(),
+            V31_UUID_TABLES.len(),
+            "one mint trigger per v31 table: {triggers:?}"
+        );
+        for (owner, expr) in defaults.iter().chain(&triggers) {
+            let uuid = mint_at_the_edge(conn, expr)
+                .await
+                .unwrap_or_else(|e| panic!("{owner}'s uuid mint fails at the edge: {e}"));
+            let bytes = uuid.as_bytes();
+            assert!(
+                bytes.len() == 36 && bytes[14] == b'4' && b"89ab".contains(&bytes[19]),
+                "{owner} minted a non-v4 uuid at the edge: {uuid}"
+            );
+        }
+    }
+
+    /// CONTROL: the forced edge really is the overflow — the frozen mint fails
+    /// there, so a pass below is the repair and not an edge never reached.
+    #[tokio::test]
+    async fn the_frozen_uuid_mint_overflows_at_the_edge() {
+        let db = crate::SettingsDb::open_in_memory().await.expect("open");
+        let err = mint_at_the_edge(db.conn(), UUID_V4_SQL)
+            .await
+            .expect_err("abs(i64::MIN) must overflow");
+        assert!(err.to_string().contains("integer overflow"), "{err}");
+    }
+
+    /// A fresh file: every mint it stores — frozen blocks included — is total.
+    #[tokio::test]
+    async fn every_stored_uuid_mint_is_total_on_a_fresh_file() {
+        let db = crate::SettingsDb::open_in_memory().await.expect("open");
+        assert_every_uuid_mint_is_total(db.conn()).await;
+    }
+
+    /// A file left at the prior version: the step repairs every stored mint, a
+    /// connection already open before the upgrade reloads the repaired schema,
+    /// the file stays sound, and a replay changes nothing.
+    #[tokio::test]
+    async fn the_uuid_mint_step_repairs_a_file_at_the_prior_version() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..UUID_MINT_TOTAL_STEP - 1 {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        let (before, _) = stored_uuid_mints(&early).await;
+        assert!(
+            mint_at_the_edge(&early, &before[0].1).await.is_err(),
+            "the prior-version file must carry the overflowing mint, or this test proves nothing"
+        );
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        assert_every_uuid_mint_is_total(db.conn()).await;
+        assert_every_uuid_mint_is_total(&early).await;
+
+        early
+            .execute(
+                "INSERT INTO workflow_board_columns (name, position) VALUES ('probe', 99)",
+                (),
+            )
+            .await
+            .expect("the repaired DEFAULT mints on the early connection");
+        assert!(
+            uuid_where(&early, "workflow_board_columns", "name = 'probe'")
+                .await
+                .is_some()
+        );
+
+        let mut rows = early
+            .query("PRAGMA integrity_check", ())
+            .await
+            .expect("check");
+        let verdict: String = rows
+            .next()
+            .await
+            .expect("next")
+            .expect("row")
+            .get(0)
+            .expect("text");
+        assert_eq!(verdict, "ok");
+        drop(rows);
+
+        let schema_before = schema_text(&early).await;
+        let tx = begin_migration_tx(&early).await.expect("tx");
+        apply_step(&tx, UUID_MINT_TOTAL_STEP - 1)
+            .await
+            .expect("replayed step");
+        commit_migration_tx(tx).await.expect("commit");
+        assert_eq!(schema_text(&early).await, schema_before);
+    }
+
+    /// Every schema object's stored SQL, in name order.
+    async fn schema_text(conn: &Connection) -> Vec<String> {
+        let mut rows = conn
+            .query(
+                "SELECT coalesce(sql, '') FROM sqlite_schema ORDER BY type, name",
+                (),
+            )
+            .await
+            .expect("schema");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("next") {
+            out.push(row.get(0).expect("text"));
+        }
+        out
     }
 }
