@@ -36,8 +36,13 @@ export class FakeNativeLink {
     host: "192.168.1.20:4953",
     fingerprint: "ab12-cd34",
   };
-  /** Set to make the next `link_pair` reject with this message. */
-  refusePair: string | null = null;
+  /** What `link_pair` sends on `onCode` once the phone waits; `null` sends nothing. */
+  matchCode: string | null = "482 913";
+  /** Set to make the next `link_pair` reject with this. */
+  refusePair: string | FakeLinkError | null = null;
+  /** While set, `link_pair` waits for the computer's owner until `link_pair_cancel`. */
+  holdPair = false;
+  private cancelPair: (() => void) | null = null;
   /** Set to make `link_status` reject, as unreadable stored pairing state does. */
   refuseStatus: string | null = null;
   /** Set to make `link_forget` reject, as an unreachable keystore does. */
@@ -107,15 +112,37 @@ export class FakeNativeLink {
         if (this.refuseStatus !== null) throw this.refuseStatus;
         return this.paired;
       case "link_pair": {
-        this.pairs.push(args);
+        // The channel is plumbing; `pairs` holds what the phone asked for.
+        const { onCode, ...asked } = args as { onCode?: { id: number } };
+        this.pairs.push(asked);
         if (this.refusePair !== null) {
           const why = this.refusePair;
           this.refusePair = null;
           throw why;
         }
+        // Sent once sealed in, before the owner answers.
+        if (this.matchCode !== null && onCode !== undefined) {
+          this.internals().runCallback(onCode.id, {
+            message: this.matchCode,
+            index: 0,
+          });
+        }
+        if (this.holdPair) {
+          return new Promise((_, reject) => {
+            this.cancelPair = () =>
+              reject({
+                kind: "cancelled",
+                message: "pairing cancelled on this phone",
+              } satisfies FakeLinkError);
+          });
+        }
         this.paired = this.pairAnswer;
         return this.paired;
       }
+      case "link_pair_cancel":
+        this.cancelPair?.();
+        this.cancelPair = null;
+        return null;
       case "link_forget":
         if (this.refuseForget !== null) throw this.refuseForget;
         this.channel = null;
@@ -161,10 +188,16 @@ export class FakeNativeLink {
     this.channel = null;
   }
 
+  private internals(): Internals {
+    return (window as unknown as { __TAURI_INTERNALS__: Internals })
+      .__TAURI_INTERNALS__;
+  }
+
   private post(message: unknown): void {
     if (this.channel === null) throw new Error("no link is open");
-    const internals = (window as unknown as { __TAURI_INTERNALS__: Internals })
-      .__TAURI_INTERNALS__;
-    internals.runCallback(this.channel, { message, index: this.index++ });
+    this.internals().runCallback(this.channel, {
+      message,
+      index: this.index++,
+    });
   }
 }

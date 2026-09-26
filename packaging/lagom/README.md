@@ -16,7 +16,9 @@ agent role:
 | Projection | Role | Keeps | Drops |
 |---|---|---|---|
 | [`researcher.toml`](./researcher.toml) | strictly non-mutating exploration (`hylla_search.reinforce=false` is pinned and hidden) | search/nav/node/analytics/skill tools | activation telemetry, `hylla_ingest`, `hylla_graph_edit`, `hylla_shadow_*`, `hylla_submit_summary`, `hylla_submit_concepts` |
-| [`enrichment.toml`](./enrichment.toml) | the agent-driven enrichment fleet | the enrichment trio (`hylla_enrichment_context`/`hylla_submit_summary`/`hylla_enrichment_ready`) + `hylla_search` + `hylla_node_full` | everything else |
+| [`summary.toml`](./summary.toml) | one summary agent, one node (the shipped `enrichment` route) | `hylla_submit_summary` only, its `node_id` and `caller_id` pinned per spawn | everything else, the ready feed and context read included |
+| [`concept.toml`](./concept.toml) | one concept agent over the summaries in its prompt | `hylla_submit_concepts` only, its artifact and branch pinned | everything else |
+| [`enrichment.toml`](./enrichment.toml) | an agent that drains the frontier itself (not the shipped route) | the enrichment trio (`hylla_enrichment_context`/`hylla_submit_summary`/`hylla_enrichment_ready`) | everything else |
 | [`orchestrator.toml`](./orchestrator.toml) | a hand-launched orchestrator; **mint it, never wire it directly** (below) | `hylla_board_get`, `hylla_card_move`, `hylla_card_archive`, `hylla_card_unarchive` + the corpus reads, each pinned to one artifact+branch+snapshot | every corpus write, GDD, shadow, ingest, admin, settings, workflow run, and the pinned card tools |
 | [`gdd-editor.toml`](./gdd-editor.toml) | **non-operational legacy projection pending WFAUTH-2/3 + G12b** | legacy `hylla_graph_edit`, shadow copy/diff/merge, search/nav | current mode-2 edit tools, `hylla_gdd_commit`/`abandon`/`resume`, and correct spawned serve authority |
 
@@ -79,8 +81,9 @@ for a worked example wiring `researcher.toml`:
 }
 ```
 
-Swap `researcher.toml` for `enrichment.toml` to bind the currently supported
-enrichment role. **Do not wire `gdd-editor.toml` yet:** it is a fail-closed
+A workflow step declaring a `for_each` fan-out (the shipped `enrich` definition
+names the ready feed, the context tool and `node_id`) never needs this: Hylla
+reads the declared feed and each item's context itself, and mints each summary agent a session that keeps only its own write. **Do not wire `gdd-editor.toml` yet:** it is a fail-closed
 legacy inventory that omits current edit/commit/resume/abandon tools and the
 spawned server still lacks WFAUTH-2/3 authority materialization/pinning. G12b
 will replace it with a live-registry-derived lock before dogfood. Add

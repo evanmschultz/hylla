@@ -71,6 +71,7 @@ use crate::report::{
 use crate::runner::{
     self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file,
 };
+use crate::skiplist::{SkipList, SkipListReport};
 use crate::source::SourceTree;
 use crate::surfaces::dockerfile::{DockerfileError, DockerfileWalker};
 use crate::surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
@@ -626,6 +627,7 @@ where
     plan_gate: Option<Arc<dyn PlanGate>>,
     call_ignore: CallIgnore,
     artifact_type: Option<ArtifactTypeCover>,
+    skip_list: SkipList,
     #[cfg(test)]
     stop_after_candidate_apply_once: AtomicBool,
 }
@@ -666,6 +668,7 @@ where
             plan_gate: None,
             call_ignore: CallIgnore::none(),
             artifact_type: None,
+            skip_list: SkipList::shipped(),
             #[cfg(test)]
             stop_after_candidate_apply_once: AtomicBool::new(false),
         }
@@ -684,6 +687,15 @@ where
     #[must_use]
     pub fn with_artifact_type(mut self, artifact_type: ArtifactTypeCover) -> Self {
         self.artifact_type = Some(artifact_type);
+        self
+    }
+
+    /// The caller's declared skip list (the `ingest.skip` settings row over the
+    /// shipped definition). Without this call the shipped definition applies;
+    /// either way the report names the list and every file it dropped.
+    #[must_use]
+    pub fn with_skip_list(mut self, skip_list: SkipList) -> Self {
+        self.skip_list = skip_list;
         self
     }
 
@@ -755,7 +767,7 @@ where
     ) -> Result<WalkedSurfaces, IngestError<L::Error>> {
         let ignore = &self.call_ignore;
         let lockfile = LockfileWalker
-            .walk_surface_source_ignoring(source, artifact, version, ignore)
+            .walk_surface_source_ignoring(source, artifact, version, &self.skip_list, ignore)
             .map_err(|source| IngestError::LockfileSurface {
                 repo: repo.to_owned(),
                 source: Box::new(source),
@@ -1226,12 +1238,11 @@ where
 
         // Walked ahead of reconcile, which writes: every refusal about what the
         // walk found must leave the store untouched.
-        let walk = walker::walk_source_ignoring(&source, &self.call_ignore).map_err(|source| {
-            IngestError::Walk {
+        let walk = walker::walk_source_declared(&source, &self.skip_list, &self.call_ignore)
+            .map_err(|source| IngestError::Walk {
                 repo: repo.to_owned(),
                 source,
-            }
-        })?;
+            })?;
         *left_out = LeftOut {
             ignored_by_call: walk.ignored_by_call,
             not_read: walk.not_read.clone(),
@@ -1557,8 +1568,7 @@ where
         }
 
         // Build-surface walkers (S4): the main structural walk deliberately
-        // routes lockfiles/workflows/Dockerfiles AWAY from itself — lockfiles
-        // via `crate::skiplist`, Dockerfiles/workflows via
+        // routes lockfiles/workflows/Dockerfiles AWAY from itself via
         // `crate::surfaces::classify` (EXCLUSIVE routing) — so these three
         // narrow walkers are the ONE place a real ingest mints them, with no
         // colliding bage node at the same id. They run HERE in the read
@@ -2048,6 +2058,9 @@ where
             reconcile,
             unserved_languages,
             lockfile_dependencies,
+            skip_list: SkipListReport {
+                declared: Some(Box::new(self.skip_list.clone())),
+            },
             embedding: embedding_seed,
             content_splits,
             carried_summary_vectors: u64::try_from(
@@ -3178,6 +3191,121 @@ mod tests {
         );
     }
 
+    fn lockfile_fixture(rel: &str) -> Vec<u8> {
+        let path = Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../hylla-deps/tests/fixtures/lockfiles")
+            .join(rel);
+        std::fs::read(&path).unwrap_or_else(|e| panic!("read fixture {path}: {e}"))
+    }
+
+    /// DL-387 item 3 end to end: `yarn.lock`, `go.sum` and `poetry.lock`
+    /// become dependency data, and each file the declared skip list drops is
+    /// named in the report beside the list that dropped it.
+    #[tokio::test]
+    async fn new_lockfiles_become_dependency_data_and_skipped_files_are_reported() {
+        let dir = TempDir::new().expect("tempdir");
+        let p = dir.path();
+        for (at, fixture) in [
+            ("web/yarn.lock", "yarn-v1/yarn.lock"),
+            ("svc/go.sum", "go/go.sum"),
+            ("py/poetry.lock", "poetry/poetry.lock"),
+        ] {
+            let path = p.join(at);
+            std::fs::create_dir_all(path.parent().unwrap()).expect("mkdir");
+            std::fs::write(path, lockfile_fixture(fixture)).expect("write lockfile");
+        }
+        std::fs::create_dir_all(p.join("vendor")).expect("mkdir vendor");
+        std::fs::write(p.join("vendor/lib.c"), "int x;\n").expect("vendored file");
+        std::fs::write(p.join("logo.png"), [0x89, b'P', b'N', b'G']).expect("binary");
+        std::fs::write(p.join("lib.rs"), "pub fn f() -> i32 {\n    1\n}\n").expect("lib.rs");
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/new-lockfiles", "main").unwrap();
+
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let report = embedding_pipeline(storage, blobs)
+            .ingest(&root, artifact, Snapshot::committed(1).unwrap())
+            .await
+            .expect("ingest");
+
+        let mut graphs: Vec<(&str, &str, u64, u64)> = report
+            .lockfile_dependencies
+            .iter()
+            .map(|r| {
+                (
+                    r.path.as_str(),
+                    r.ecosystem.as_str(),
+                    r.graph.packages_written,
+                    r.graph.edges_written,
+                )
+            })
+            .collect();
+        graphs.sort_unstable();
+        assert_eq!(
+            graphs,
+            vec![
+                ("py/poetry.lock", "pypi", 4, 2),
+                ("svc/go.sum", "go", 4, 0),
+                ("web/yarn.lock", "npm", 9, 7),
+            ]
+        );
+
+        assert_eq!(
+            not_read_as(&report, crate::not_read::NotReadReason::SkipList),
+            ["logo.png", "vendor/lib.c"]
+        );
+        assert_eq!(
+            not_read_as(&report, crate::not_read::NotReadReason::DependencyData),
+            ["py/poetry.lock", "svc/go.sum", "web/yarn.lock"],
+            "every new lockfile is reported as read another way"
+        );
+        assert_eq!(
+            report.skip_list.declared.as_deref(),
+            Some(&SkipList::shipped()),
+            "the report names the list that governed"
+        );
+    }
+
+    /// The files `report` names as left out for `reason`, in report order.
+    fn not_read_as(report: &IngestReport, reason: crate::not_read::NotReadReason) -> Vec<&str> {
+        report
+            .not_read
+            .groups
+            .iter()
+            .filter(|g| g.reason == reason)
+            .flat_map(|g| g.files.iter().map(|f| f.as_str()))
+            .collect()
+    }
+
+    /// A declared list replaces the seed: what it names is skipped and
+    /// reported, and what only the seed named is ingested.
+    #[tokio::test]
+    async fn a_declared_skip_list_governs_and_is_reported_as_declared() {
+        let dir = TempDir::new().expect("tempdir");
+        let p = dir.path();
+        std::fs::write(p.join("notes.md"), "# notes\n").expect("notes.md");
+        std::fs::create_dir_all(p.join("build")).expect("mkdir build");
+        std::fs::write(p.join("build/readme.md"), "# built\n").expect("build/readme.md");
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/declared-skip", "main").unwrap();
+        let declared = SkipList::from_literals(&["notes.md"], &[], &[]);
+
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let report = embedding_pipeline(storage, blobs)
+            .with_skip_list(declared.clone())
+            .ingest(&root, artifact, Snapshot::committed(1).unwrap())
+            .await
+            .expect("ingest");
+
+        assert_eq!(
+            not_read_as(&report, crate::not_read::NotReadReason::SkipList),
+            ["notes.md"]
+        );
+        assert_eq!(report.skip_list.declared.as_deref(), Some(&declared));
+        assert_eq!(report.files_walked, 1, "build/readme.md is walked now");
+    }
+
     /// A code language with no language server gets its nodes, gets NO
     /// cross-file edge, and the report NAMES the language and its file count —
     /// while `go.mod`, which the router routes to the grammar-free `text`
@@ -3567,6 +3695,9 @@ mod tests {
             exit_poll: Duration::from_millis(20),
             process_id: Some(std::process::id()),
             initialization_options: None,
+            experimental_capabilities: None,
+            ready_failures: Vec::new(),
+            stderr_tail_bytes: 16 * 1024,
         }
     }
 

@@ -3,9 +3,9 @@
 //! The `ignore` crate (ripgrep's walker) supplies `.gitignore`/`.ignore`/
 //! global-git-excludes awareness and deterministic order; what the user's own
 //! ignore rules leave out is theirs. Every file Hylla itself leaves out — the
-//! skip list, dot paths, build surfaces, lockfiles, `.env` — is counted and named in
-//! [`Walk::not_read`], never dropped silently. Every other file is routed via
-//! [`crate::router::route`].
+//! declared [`crate::skiplist::SkipList`], dot paths, build surfaces,
+//! lockfiles, `.env` — is counted and named in [`Walk::not_read`], never
+//! dropped silently. Every other file is routed via [`crate::router::route`].
 
 use camino::{Utf8Path, Utf8PathBuf};
 use ignore::WalkBuilder;
@@ -14,6 +14,7 @@ use thiserror::Error;
 use crate::ignore_list::CallIgnore;
 use crate::not_read::{NotRead, NotReadReason};
 use crate::router::{self, Route};
+use crate::skiplist::SkipList;
 use crate::source::SourceTree;
 
 /// Errors surfaced while walking a repo root.
@@ -70,8 +71,8 @@ pub struct Walk {
 }
 
 impl Walk {
-    fn push(&mut self, path: Utf8PathBuf, ignore: &CallIgnore) {
-        let reason = NotReadReason::of(&path);
+    fn push(&mut self, path: Utf8PathBuf, skip: &SkipList, ignore: &CallIgnore) {
+        let reason = NotReadReason::of(&path, skip);
         // The surface readers honour the call's ignore list too, so an
         // ignored surface file is not read another way.
         if let Some(reason) = reason.filter(|r| !r.is_read_another_way() || !ignore.ignores(&path))
@@ -90,17 +91,17 @@ impl Walk {
     }
 }
 
-/// [`walk_ignoring`] with no call ignore list.
+/// [`walk_declared`] under the shipped skip list and no call ignore list.
 ///
 /// # Errors
-/// As [`walk_ignoring`].
+/// As [`walk_declared`].
 pub fn walk(root: &Utf8Path) -> Result<Walk, WalkError> {
-    walk_ignoring(root, &CallIgnore::none())
+    walk_declared(root, &SkipList::shipped(), &CallIgnore::none())
 }
 
 /// Walks `root`, honoring `.gitignore`/`.ignore`/global git excludes and the
-/// call's `ignore` list, records what [`NotReadReason::of`] leaves out, and
-/// routes every other file via [`router::route`].
+/// call's `ignore` list, records what [`NotReadReason::of`] leaves out under
+/// the declared `skip` list, and routes every other file via [`router::route`].
 ///
 /// Entries are sorted by file name so ingest order is deterministic across
 /// runs on the same tree — downstream builders rely on stable source-order
@@ -110,7 +111,11 @@ pub fn walk(root: &Utf8Path) -> Result<Walk, WalkError> {
 ///
 /// # Errors
 /// [`WalkError`] for an unreadable entry or a path that cannot be keyed.
-pub fn walk_ignoring(root: &Utf8Path, ignore: &CallIgnore) -> Result<Walk, WalkError> {
+pub fn walk_declared(
+    root: &Utf8Path,
+    skip: &SkipList,
+    ignore: &CallIgnore,
+) -> Result<Walk, WalkError> {
     let mut builder = WalkBuilder::new(root.as_std_path());
     builder.sort_by_file_name(|a, b| a.cmp(b));
     // `ignore` only honors `.gitignore`/local excludes when the walked root
@@ -141,35 +146,41 @@ pub fn walk_ignoring(root: &Utf8Path, ignore: &CallIgnore) -> Result<Walk, WalkE
         let walked = Utf8PathBuf::from_path_buf(entry.into_path()).map_err(WalkError::NonUtf8)?;
         // Root-relative, so an ancestor of the checkout named `build` or
         // `target` cannot empty the artifact.
-        found.push(root_relative(root, &walked)?, ignore);
+        found.push(root_relative(root, &walked)?, skip, ignore);
     }
     Ok(found)
 }
 
-/// [`walk_source_ignoring`] with no call ignore list.
+/// [`walk_source_declared`] under the shipped skip list and no call ignore
+/// list.
 ///
 /// # Errors
-/// As [`walk_source_ignoring`].
+/// As [`walk_source_declared`].
 pub fn walk_source(source: &SourceTree) -> Result<Walk, WalkError> {
-    walk_source_ignoring(source, &CallIgnore::none())
+    walk_source_declared(source, &SkipList::shipped(), &CallIgnore::none())
 }
 
-/// The files one ingest reads from `source`, routed and in path order.
+/// The files one ingest reads from `source` under the declared `skip` list,
+/// routed and in path order.
 ///
 /// A git source lists the declared head's tree: tracked files are the branch
 /// whatever `.gitignore` says, and untracked ones never appear. The same
-/// not-read and call-ignore rules as [`walk_ignoring`] apply, so one tree
-/// yields one file set whether read from git or from disk.
+/// not-read, skip-list and call-ignore rules as [`walk_declared`] apply, so
+/// one tree yields one file set whether read from git or from disk.
 ///
 /// # Errors
-/// As [`walk_ignoring`] for a directory source; a git source cannot fail here.
-pub fn walk_source_ignoring(source: &SourceTree, ignore: &CallIgnore) -> Result<Walk, WalkError> {
+/// As [`walk_declared`] for a directory source; a git source cannot fail here.
+pub fn walk_source_declared(
+    source: &SourceTree,
+    skip: &SkipList,
+    ignore: &CallIgnore,
+) -> Result<Walk, WalkError> {
     let Some(tracked) = source.tracked_files() else {
-        return walk_ignoring(source.root(), ignore);
+        return walk_declared(source.root(), skip, ignore);
     };
     let mut found = Walk::default();
     for path in tracked {
-        found.push(path.to_owned(), ignore);
+        found.push(path.to_owned(), skip, ignore);
     }
     Ok(found)
 }
@@ -287,6 +298,61 @@ mod tests {
         assert!(names.contains(&"Cargo.toml"));
         assert!(names.contains(&"package.json"));
         assert!(names.contains(&"lib.rs"));
+    }
+
+    /// The files `reason` holds, in report order.
+    fn named(walk: &Walk, reason: NotReadReason) -> Vec<&str> {
+        walk.not_read
+            .groups
+            .iter()
+            .filter(|g| g.reason == reason)
+            .flat_map(|g| g.files.iter().map(|f| f.as_str()))
+            .collect()
+    }
+
+    /// Every file the declared list drops is named under the skip list; a
+    /// lockfile is not among them — it is read as dependency data.
+    #[test]
+    fn walk_declared_names_each_skip_listed_file() {
+        let dir = fixture_repo();
+        std::fs::write(dir.path().join("notes.tmp"), "scratch").expect("write notes.tmp");
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf())
+            .expect("temp dir path is valid UTF-8");
+        let skip = SkipList::from_literals(&[], &["node_modules"], &["tmp"]);
+
+        let walked = walk_declared(&root, &skip, &CallIgnore::none()).expect("walk fixture repo");
+
+        assert_eq!(
+            named(&walked, NotReadReason::SkipList),
+            ["node_modules/pkg/index.js", "notes.tmp"]
+        );
+        assert_eq!(
+            named(&walked, NotReadReason::DependencyData),
+            ["Cargo.lock"]
+        );
+        assert!(
+            !walked.files.iter().any(|f| f.path == "Cargo.lock"),
+            "a lockfile is the lockfile surface's, never a bage node"
+        );
+    }
+
+    /// A git source applies the declared list to its tracked files and names
+    /// every file it drops, exactly as a directory source does.
+    #[test]
+    fn walk_source_over_git_applies_the_declared_list_and_names_its_skips() {
+        use crate::source::SourceTree;
+
+        let (_dir, root) =
+            crate::source::tests::repo_with(&[("keep.py", "k\n")], &[("a.py", "a\n")]);
+        let source = SourceTree::open(&root, "main").expect("open");
+        assert!(source.tracked_files().is_some(), "a git source");
+        let skip = SkipList::from_literals(&[], &["src"], &[]);
+
+        let walked = walk_source_declared(&source, &skip, &CallIgnore::none()).expect("walk");
+
+        assert_eq!(named(&walked, NotReadReason::SkipList), ["src/a.py"]);
+        let kept: Vec<&str> = walked.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(kept, vec!["keep.py"]);
     }
 
     /// Paths come back relative to the root, and a skip-list name ABOVE the
@@ -459,7 +525,7 @@ mod tests {
         std::fs::write(root.join("Dockerfile"), "FROM scratch\n").expect("docker");
         let ignore = CallIgnore::new(&["Cargo.lock", "Dockerfile"]).expect("pattern");
 
-        let found = walk_ignoring(&root, &ignore).expect("walk");
+        let found = walk_declared(&root, &SkipList::shipped(), &ignore).expect("walk");
         assert!(found.not_read.is_empty(), "{found:?}");
         assert_eq!(found.ignored_by_call, 2);
     }
@@ -476,7 +542,7 @@ mod tests {
         std::fs::write(root.join("scripts/run.jl"), "run()\n").expect("jl");
         let ignore = CallIgnore::new(&["*.jl"]).expect("pattern");
 
-        let on_disk = walk_ignoring(&root, &ignore).expect("walk");
+        let on_disk = walk_declared(&root, &SkipList::shipped(), &ignore).expect("walk");
         assert!(on_disk.unsupported.is_empty(), "{on_disk:?}");
         assert_eq!(on_disk.ignored_by_call, 2);
         assert_eq!(on_disk.files.len(), 1);
@@ -502,7 +568,7 @@ mod tests {
         ]);
         let source = SourceTree::open(&root, "main").expect("git source");
         assert!(source.is_committed_tree());
-        let from_git = walk_source_ignoring(&source, &ignore).expect("walk");
+        let from_git = walk_source_declared(&source, &SkipList::shipped(), &ignore).expect("walk");
         assert_eq!(from_git, on_disk);
     }
 }

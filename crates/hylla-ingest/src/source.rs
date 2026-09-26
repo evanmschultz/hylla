@@ -532,7 +532,7 @@ impl GitSource {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use tempfile::TempDir;
 
     use super::*;
@@ -570,7 +570,10 @@ mod tests {
 
     /// A work tree whose `main` commits `files` at the root and `nested`
     /// under `src/`, every file checked out.
-    fn repo_with(files: &[(&str, &str)], nested: &[(&str, &str)]) -> (TempDir, Utf8PathBuf) {
+    pub(crate) fn repo_with(
+        files: &[(&str, &str)],
+        nested: &[(&str, &str)],
+    ) -> (TempDir, Utf8PathBuf) {
         use gix::objs::tree::EntryKind;
         let dir = TempDir::new().expect("tempdir");
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");

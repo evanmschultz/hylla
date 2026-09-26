@@ -9,6 +9,8 @@ use std::fmt;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
 
+use crate::skiplist::SkipList;
+
 /// Why the main walk left a file out. Order is report order: the reasons
 /// that read nothing first, then the ones read another way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -16,8 +18,7 @@ use serde::{Deserialize, Serialize};
 pub enum NotReadReason {
     /// `.env`: may hold secrets, so it is never ingested (DL-386 item 4).
     NeverIngested,
-    /// On Hylla's compiled skip list: build output, vendored dependencies,
-    /// binaries.
+    /// On the declared skip list (`ingest.skip`, over the shipped definition).
     SkipList,
     /// A dot-named file or directory.
     Hidden,
@@ -33,34 +34,32 @@ impl NotReadReason {
     /// The file name DL-386 item 4 bars from every ingest.
     pub const NEVER_INGESTED_NAME: &'static str = ".env";
 
-    /// Why `path` is left out of the main walk, or `None` when the main walk
-    /// reads it. Most specific reason first: `.env` and `.github/workflows`
-    /// are dot paths too, and a lockfile may sit under a skip-listed folder.
-    /// The Dockerfile and lockfile surfaces skip dot paths, so a hidden one
-    /// falls through to a reason that reads nothing; the workflow surface reads
-    /// `.github/workflows` by name.
+    /// Why `path` is left out of the main walk under the declared `skip`
+    /// list, or `None` when the main walk reads it. Most specific reason
+    /// first: `.env` and `.github/workflows` are dot paths too. Each reason
+    /// mirrors what its surface reader does: the Dockerfile and workflow
+    /// readers ignore the skip list, the Dockerfile reader skips dot paths
+    /// and the workflow reader reads `.github/workflows` by name; the lockfile
+    /// reader honours the skip list and skips dot paths, so a lockfile either
+    /// falls to the reason that reads nothing, or is dependency data.
     #[must_use]
-    pub fn of(path: &Utf8Path) -> Option<Self> {
+    pub fn of(path: &Utf8Path, skip: &SkipList) -> Option<Self> {
         let hidden = crate::walker::is_hidden(path);
         let name = path.file_name();
+        let lockfile = name.is_some_and(crate::surfaces::lockfile::is_lockfile_name);
         if name == Some(Self::NEVER_INGESTED_NAME) {
             Some(Self::NeverIngested)
-        } else if crate::surfaces::classify::is_surface_owned(path)
+        } else if !lockfile
+            && crate::surfaces::classify::is_surface_owned(path)
             && !(hidden && name.is_some_and(crate::surfaces::dockerfile::is_dockerfile_name))
         {
             Some(Self::BuildSurface)
-        } else if name.is_some_and(crate::surfaces::lockfile::is_lockfile_name) {
-            // A lockfile name is on the skip list, so a hidden one must not
-            // fall through to it: the dot is why it is not read.
-            Some(if hidden {
-                Self::Hidden
-            } else {
-                Self::DependencyData
-            })
-        } else if crate::skiplist::is_skipped(path) {
+        } else if skip.matching_rule(path).is_some() {
             Some(Self::SkipList)
         } else if hidden {
             Some(Self::Hidden)
+        } else if lockfile {
+            Some(Self::DependencyData)
         } else {
             None
         }
@@ -228,7 +227,7 @@ mod tests {
 
     #[test]
     fn reasons_are_most_specific_first() {
-        let of = |p: &str| NotReadReason::of(Utf8Path::new(p));
+        let of = |p: &str| NotReadReason::of(Utf8Path::new(p), &SkipList::shipped());
         assert_eq!(of(".env"), Some(NotReadReason::NeverIngested));
         assert_eq!(of("app/.env"), Some(NotReadReason::NeverIngested));
         assert_eq!(of(".env.example"), Some(NotReadReason::Hidden));
@@ -243,21 +242,35 @@ mod tests {
         assert_eq!(of("src/lib.rs"), None);
     }
 
-    /// Every lockfile the lockfile surface reads is reported as read, even
-    /// under a skip-listed folder; a hidden one is not read and says so.
+    /// Every lockfile the lockfile surface reads is reported as read; one it
+    /// does not read — under a skip-listed folder, or hidden — says why.
     #[test]
     fn surfaced_lockfiles_are_read_as_dependency_data() {
-        let of = |p: &str| NotReadReason::of(Utf8Path::new(p));
+        let of = |p: &str| NotReadReason::of(Utf8Path::new(p), &SkipList::shipped());
         for path in [
             "Cargo.lock",
             "app/package-lock.json",
             "pnpm-lock.yaml",
-            "node_modules/pkg/package-lock.json",
+            "yarn.lock",
+            "svc/go.sum",
+            "py/poetry.lock",
         ] {
             assert_eq!(of(path), Some(NotReadReason::DependencyData), "{path}");
             assert!(NotReadReason::DependencyData.is_read_another_way());
         }
+        assert_eq!(
+            of("node_modules/pkg/package-lock.json"),
+            Some(NotReadReason::SkipList)
+        );
         assert_eq!(of(".config/Cargo.lock"), Some(NotReadReason::Hidden));
+        // A declared filename on the skip list drops the lockfile unread.
+        assert_eq!(
+            NotReadReason::of(
+                Utf8Path::new("yarn.lock"),
+                &SkipList::from_literals(&["yarn.lock"], &[], &[])
+            ),
+            Some(NotReadReason::SkipList)
+        );
         for reason in [
             NotReadReason::NeverIngested,
             NotReadReason::SkipList,
@@ -271,7 +284,7 @@ mod tests {
     /// read; the workflow surface reads `.github/workflows` by name.
     #[test]
     fn a_hidden_dockerfile_is_not_read_but_a_workflow_is() {
-        let of = |p: &str| NotReadReason::of(Utf8Path::new(p));
+        let of = |p: &str| NotReadReason::of(Utf8Path::new(p), &SkipList::shipped());
         for path in [
             ".devcontainer/Dockerfile",
             ".docker/api.Dockerfile",
@@ -300,7 +313,10 @@ mod tests {
             "target/debug/y",
         ] {
             let path = Utf8PathBuf::from(p);
-            not_read.push(NotReadReason::of(&path).expect("left out"), path);
+            not_read.push(
+                NotReadReason::of(&path, &SkipList::shipped()).expect("left out"),
+                path,
+            );
         }
         assert_eq!(not_read.total(), 8);
         let vendor = not_read
@@ -324,7 +340,10 @@ mod tests {
         let mut not_read = NotRead::default();
         for p in ["Cargo.lock", "Dockerfile", ".env", "logo.png"] {
             let path = Utf8PathBuf::from(p);
-            not_read.push(NotReadReason::of(&path).expect("left out"), path);
+            not_read.push(
+                NotReadReason::of(&path, &SkipList::shipped()).expect("left out"),
+                path,
+            );
         }
         assert_eq!(
             not_read.to_string(),

@@ -192,12 +192,15 @@ describe("the desktop's phone-link indicator", () => {
     ]).toEqual([true, null]);
   });
 
-  // A green "No phone connected" over a link that is off or broken says the
-  // opposite of the truth.
-  it("is green only while Pairing listens", async () => {
-    const seen = async (pairing: "on" | "off" | "failed") => {
+  // Green over a link that is off, broken or empty says the opposite of the
+  // truth: it means a phone is on the link.
+  it("is green only while a phone is on a link that listens", async () => {
+    const seen = async (
+      pairing: "on" | "off" | "failed",
+      live: LiveConnection[] = [],
+    ) => {
       const view = render(
-        <PhoneLinkDot client={client()} always pairing={pairing} />,
+        <PhoneLinkDot client={client(live)} always pairing={pairing} />,
       );
       await act(async () => {});
       const button = within(view.container).getByRole("button");
@@ -215,10 +218,12 @@ describe("the desktop's phone-link indicator", () => {
       off: await seen("off"),
       failed: await seen("failed"),
       on: await seen("on"),
+      phone: await seen("on", [IPHONE]),
     }).toEqual({
       off: { name: "Pairing off", tone: "off" },
       failed: { name: "Pairing error", tone: "fault" },
-      on: { name: "No phone connected", tone: "live" },
+      on: { name: "Waiting for your phone", tone: "off" },
+      phone: { name: `${IPHONE.label} connected`, tone: "live" },
     });
   });
 

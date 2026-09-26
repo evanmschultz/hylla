@@ -1,184 +1,226 @@
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { thisDevice } from "@/modules/sidebar/lib/desktopSession";
-import { Format, scan } from "@tauri-apps/plugin-barcode-scanner";
+import {
+  checkPermissions,
+  Format,
+  openAppSettings,
+  scan,
+} from "@tauri-apps/plugin-barcode-scanner";
 import * as React from "react";
 
-/** Resolves to the QR's text exactly as encoded; rejects on cancel or a refused camera. */
-export type ScanQr = () => Promise<string>;
+/** The phone's camera, as the pair screen uses it. */
+export interface Scanner {
+  /** Resolves to the QR's text exactly as encoded; rejects on cancel or a refused camera. */
+  scan(): Promise<string>;
+  /** The camera is refused for this app, so only Settings can fix it. */
+  blocked(): Promise<boolean>;
+  openSettings(): Promise<void>;
+}
 
 // Non-windowed: the plugin opens its own camera view, so the React tree never
 // needs a transparent background to show the feed.
-async function scanQr(): Promise<string> {
-  return (await scan({ formats: [Format.QRCode] })).content;
-}
+const camera: Scanner = {
+  scan: async () => (await scan({ formats: [Format.QRCode] })).content,
+  blocked: async () => (await checkPermissions()) === "denied",
+  openSettings: () => openAppSettings(),
+};
 
 type Props = {
+  /** Resolves once the pairing is over, whichever way it went. */
   onPair: (link: string, label: string) => Promise<void>;
+  /** Ends a pairing still waiting for the computer's Allow. */
+  onCancel: () => void;
   error: string | null;
-  scan?: ScanQr;
+  /** Shown while waiting; the computer's Allow card carries the same code. */
+  matchCode?: string | null;
+  scanner?: Scanner;
 };
 
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** The desktop shows the link; the phone scans or pastes it, never guesses it. */
+type ScanProblem = "blocked" | "failed" | null;
+
+/** The computer shows the code; the phone scans it, or pastes the link under More. */
 export function PairScreen({
   onPair,
+  onCancel,
   error,
-  scan: scanLink = scanQr,
+  matchCode = null,
+  scanner = camera,
 }: Props): React.ReactElement {
   const [code, setCode] = React.useState("");
-  // The desktop lists enrolled phones by this name, and a typist refused by
-  // this phone is told it.
+  // The computer asks the owner about the phone by this name.
   const [label, setLabel] = React.useState(thisDevice);
-  const [busy, setBusy] = React.useState(false);
-  const [scanError, setScanError] = React.useState<string | null>(null);
+  const [waiting, setWaiting] = React.useState(false);
+  const [scanProblem, setScanProblem] = React.useState<ScanProblem>(null);
   const trimmed = code.trim();
-  const name = label.trim();
+  const name = label.trim() || thisDevice();
 
-  async function submit(e: React.FormEvent): Promise<void> {
-    e.preventDefault();
-    if (!trimmed || !name || busy) return;
-    setBusy(true);
-    setScanError(null);
+  async function pair(link: string): Promise<void> {
+    // A scan that failed before this try is not this try's outcome.
+    setScanProblem(null);
+    setWaiting(true);
     try {
-      await onPair(trimmed, name);
+      await onPair(link, name);
     } finally {
-      setBusy(false);
+      setWaiting(false);
     }
   }
 
   // The scanned secret goes straight to pairing: never into the visible input,
   // the store, or a log, and not trimmed, so the desktop's bytes are what pair.
   async function scanAndPair(): Promise<void> {
-    if (!name || busy) return;
-    setBusy(true);
-    setScanError(null);
+    if (waiting) return;
+    setScanProblem(null);
+    let link: string;
     try {
-      let link: string;
-      try {
-        link = await scanLink();
-      } catch (e) {
-        setScanError(message(e));
-        return;
-      }
-      await onPair(link, name);
-    } finally {
-      setBusy(false);
+      link = await scanner.scan();
+    } catch (e) {
+      // Cancelling the camera is a choice, not a fault.
+      if (/cancel/i.test(message(e))) return;
+      const blocked = await scanner.blocked().catch(() => false);
+      setScanProblem(blocked ? "blocked" : "failed");
+      return;
     }
+    await pair(link);
   }
 
-  // A grey button that never says why is a dead end; each one names its one
-  // missing thing, and the name is what a screen reader reads out too.
-  const scanWait = busy ? "Pairing…" : name ? null : "Name this phone first";
-  const pairWait = busy
-    ? "Pairing…"
-    : !trimmed
-      ? "Paste the pairing link first"
-      : !name
-        ? "Name this phone first"
-        : null;
+  async function submit(e: React.FormEvent): Promise<void> {
+    e.preventDefault();
+    if (!trimmed || waiting) return;
+    await pair(trimmed);
+  }
+
+  if (waiting) {
+    return (
+      <main className="flex flex-1 flex-col justify-center gap-5 p-6">
+        {matchCode === null ? (
+          <>
+            <div
+              aria-hidden="true"
+              className="size-8 animate-spin rounded-full border-2 border-muted border-t-foreground motion-reduce:animate-none"
+            />
+            <h1 role="status" className="text-2xl font-semibold">
+              Connecting…
+            </h1>
+          </>
+        ) : (
+          <>
+            <h1 role="status" className="text-2xl font-semibold">
+              Approve on your computer
+            </h1>
+            <p className="text-base">Allow it only if the computer shows:</p>
+            <p
+              data-testid="pair-match-code"
+              className="font-mono text-5xl font-semibold tracking-wider"
+            >
+              {matchCode}
+            </p>
+          </>
+        )}
+        <Button size="lg" variant="outline" onClick={onCancel}>
+          Cancel
+        </Button>
+      </main>
+    );
+  }
 
   return (
     <main className="flex flex-1 flex-col gap-5 overflow-y-auto p-5 pt-8">
-      <h1 className="text-2xl font-semibold">Pair with Hylla</h1>
-      <p className="text-base">Run your desktop terminals from this phone.</p>
+      <h1 className="text-2xl font-semibold">Pair with your computer</h1>
+      <p className="text-base">On the computer: Settings, then Pairing.</p>
 
-      <div className="flex flex-col gap-2">
-        <Button
-          type="button"
-          size="lg"
-          onClick={() => void scanAndPair()}
-          disabled={scanWait !== null}
-          aria-describedby={scanWait ? "scan-wait" : undefined}
-        >
-          Scan QR code
-        </Button>
-        {scanWait ? (
-          <p id="scan-wait" className="text-sm text-muted-foreground">
-            {scanWait}
-          </p>
-        ) : null}
-      </div>
+      <Button type="button" size="lg" onClick={() => void scanAndPair()}>
+        Scan QR code
+      </Button>
 
-      {scanError ? (
+      {scanProblem === "blocked" ? (
         <Alert variant="destructive" data-tone="error">
-          <AlertTitle>Scan failed</AlertTitle>
+          <AlertDescription className="flex flex-col gap-3">
+            <span>Camera blocked. Allow it in Settings.</span>
+            <Button
+              variant="outline"
+              onClick={() => void scanner.openSettings()}
+            >
+              Open Settings
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : scanProblem === "failed" ? (
+        <Alert variant="destructive" data-tone="error">
           <AlertDescription>
-            {scanError}. Paste the link instead.
+            Couldn't scan. Try again, or paste the link under More.
           </AlertDescription>
         </Alert>
       ) : null}
 
-      <form className="flex flex-col gap-2" onSubmit={submit}>
-        <label htmlFor="pairing-link" className="text-base font-medium">
-          Or paste the pairing link
-        </label>
-        <Input
-          id="pairing-link"
-          value={code}
-          onChange={(e) => setCode(e.target.value)}
-          autoCapitalize="off"
-          autoCorrect="off"
-          autoComplete="off"
-          spellCheck={false}
-          inputMode="url"
-          enterKeyHint="go"
-          placeholder="Paste the link from your desktop"
-          // The link carries a one-time secret: masked so a shoulder or a screenshot does not carry it.
-          className={trimmed ? "[-webkit-text-security:disc]" : undefined}
-        />
-        <Button
-          type="submit"
-          size="lg"
-          variant="outline"
-          disabled={pairWait !== null}
-          aria-describedby={pairWait ? "pair-wait" : undefined}
-        >
-          Pair
-        </Button>
-        {pairWait ? (
-          <p id="pair-wait" className="text-sm text-muted-foreground">
-            {pairWait}
-          </p>
-        ) : null}
-      </form>
-
       {error ? (
         <Alert variant="destructive" data-tone="error">
-          <AlertTitle>Pairing failed</AlertTitle>
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
 
-      {/* Prefilled, so it is a thing to change rather than a thing to do. */}
-      <div className="flex flex-col gap-2">
-        <label htmlFor="device-name" className="text-base font-medium">
-          This phone's name
-        </label>
-        <Input
-          id="device-name"
-          value={label}
-          onChange={(e) => setLabel(e.target.value)}
-          autoComplete="off"
-          enterKeyHint="done"
-        />
-      </div>
-
-      <details className="text-sm text-muted-foreground">
-        <summary className="cursor-pointer py-2 text-base text-foreground">
-          Where is the QR code?
-        </summary>
-        <ul className="flex flex-col gap-2 pt-1">
-          <li>On the desktop: Hylla Settings, then Pairing.</li>
+      <details className="text-base">
+        <summary className="cursor-pointer py-2">More</summary>
+        <div className="flex flex-col gap-5 pt-2">
+          {/* Prefilled, so it is a thing to change rather than a thing to do. */}
+          <div className="flex flex-col gap-2">
+            <label htmlFor="device-name" className="font-medium">
+              Phone name
+            </label>
+            <Input
+              id="device-name"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              autoComplete="off"
+              enterKeyHint="done"
+            />
+          </div>
+          <form className="flex flex-col gap-2" onSubmit={submit}>
+            <label htmlFor="pairing-link" className="font-medium">
+              No camera? Paste the pairing link
+            </label>
+            <Input
+              id="pairing-link"
+              value={code}
+              onChange={(e) => {
+                setCode(e.target.value);
+                setScanProblem(null);
+              }}
+              autoCapitalize="off"
+              autoCorrect="off"
+              autoComplete="off"
+              spellCheck={false}
+              inputMode="url"
+              enterKeyHint="go"
+              placeholder="From Copy link on the computer"
+              // The link carries a one-time secret: masked so a shoulder or a screenshot does not carry it.
+              className={trimmed ? "[-webkit-text-security:disc]" : undefined}
+            />
+            <Button
+              type="submit"
+              size="lg"
+              variant="outline"
+              disabled={!trimmed}
+              aria-describedby={trimmed ? undefined : "pair-wait"}
+            >
+              Pair
+            </Button>
+            {trimmed ? null : (
+              <p id="pair-wait" className="text-sm text-muted-foreground">
+                Paste the pairing link first.
+              </p>
+            )}
+          </form>
           {/* The link is an http URL: the Camera app would open it in Safari and keep the secret in history. */}
-          <li>Scan it here, not with the Camera app.</li>
-          <li>No camera? Copy the link and paste it above.</li>
-          <li>The link is hidden once pasted.</li>
-        </ul>
+          <p className="text-sm text-muted-foreground">
+            Scan in Hylla, not the Camera app.
+          </p>
+        </div>
       </details>
     </main>
   );

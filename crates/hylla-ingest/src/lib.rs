@@ -109,5 +109,5 @@ pub use unparseable::{
     UnparseableReason,
 };
 pub use walker::{
-    Walk, WalkError, WalkedFile, walk, walk_ignoring, walk_source, walk_source_ignoring,
+    Walk, WalkError, WalkedFile, walk, walk_declared, walk_source, walk_source_declared,
 };

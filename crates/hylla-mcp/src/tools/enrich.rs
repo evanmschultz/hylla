@@ -283,6 +283,14 @@ const TARGET_INELIGIBLE_REFUSAL: &str =
 const SUBMISSION_RETRYABLE_REFUSAL: &str =
     "submission not applied: retry this item with fresh enrichment context";
 
+/// An item naming a node other than the one the call is bound to. Names
+/// neither node: the caller already knows both.
+const NODE_OUT_OF_SCOPE_REFUSAL: &str =
+    "submission refused: this call may write only the one node it is bound to";
+
+/// Stable wire tag for [`NODE_OUT_OF_SCOPE_REFUSAL`].
+const NODE_OUT_OF_SCOPE_TAG: &str = "node-out-of-scope";
+
 /// The fixed public error for a context failure after the visible target has
 /// been pinned. It deliberately excludes all child and store details.
 const CONTEXT_UNAVAILABLE_ERROR: &str = "enrichment context unavailable";
@@ -478,6 +486,11 @@ pub struct SubmitSummaryParams {
     pub artifact_id: String,
     /// The artifact's branch.
     pub branch: String,
+    /// The ONE node this call may write. Present, every item naming another
+    /// node is refused `node-out-of-scope`. A one-node agent's mint pins it, so
+    /// the agent can neither see nor change it (DL-387 item 1).
+    #[serde(default)]
+    pub node_id: Option<String>,
     /// The batch of submissions — each is independently gated, so one
     /// rejection never affects its siblings.
     pub items: Vec<SummarySubmissionParam>,
@@ -998,10 +1011,21 @@ impl HyllaServer {
         // child's completed write, and a repeated target must advance its
         // review pass once per position. `outcomes[i]` always belongs to
         // `items[i]`, including every refusal.
+        let bound_node = params.node_id.map(super::search::parse_node_id);
         let mut outcomes = Vec::with_capacity(params.items.len());
         for item in params.items {
             let supplied_node_id = item.node_id.clone();
             let node_id = super::search::parse_node_id(supplied_node_id.clone());
+            // Before any read: an item for another node is refused without the
+            // server learning or revealing anything about it.
+            if bound_node.as_ref().is_some_and(|bound| *bound != node_id) {
+                outcomes.push(SubmitOutcomeDto::rejected_tag_only(
+                    supplied_node_id,
+                    NODE_OUT_OF_SCOPE_REFUSAL.to_string(),
+                    NODE_OUT_OF_SCOPE_TAG,
+                ));
+                continue;
+            }
 
             // `get_node` is a HEAD read and would bypass the resolved authority
             // ceiling. Pin the target before inspecting visibility, kind, or
@@ -2396,6 +2420,7 @@ mod tests {
                             algo_version: "1".into(),
                         }],
                         caller_id: None,
+                        node_id: None,
                     })
                     .await
                     .expect("submit");
@@ -2754,6 +2779,7 @@ mod tests {
 
         let submission = |node_id: String| SubmitSummaryParams {
             caller_id: None,
+            node_id: None,
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
             items: vec![SummarySubmissionParam {
@@ -2815,6 +2841,7 @@ mod tests {
         let out = server
             .run_submit_summary(SubmitSummaryParams {
                 caller_id: None,
+                node_id: None,
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 items: vec![SummarySubmissionParam {
@@ -2876,6 +2903,7 @@ mod tests {
         let err = server
             .run_submit_summary(SubmitSummaryParams {
                 caller_id: None,
+                node_id: None,
                 artifact_id: artifact_b.artifact_id.to_string(),
                 branch: artifact_b.branch.to_string(),
                 items: vec![SummarySubmissionParam {
@@ -2948,6 +2976,7 @@ mod tests {
         let out = server
             .run_submit_summary(SubmitSummaryParams {
                 caller_id: None,
+                node_id: None,
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 items: vec![SummarySubmissionParam {
@@ -2988,6 +3017,7 @@ mod tests {
         server
             .run_submit_summary(SubmitSummaryParams {
                 caller_id: None,
+                node_id: None,
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 items: vec![SummarySubmissionParam {
@@ -3043,6 +3073,7 @@ mod tests {
         let submitted = server
             .run_submit_summary(SubmitSummaryParams {
                 caller_id: None,
+                node_id: None,
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 items: vec![SummarySubmissionParam {
@@ -3174,6 +3205,7 @@ mod tests {
         let submitted = server
             .run_submit_summary(SubmitSummaryParams {
                 caller_id: None,
+                node_id: None,
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 items: vec![SummarySubmissionParam {
@@ -3378,6 +3410,7 @@ mod tests {
         let out = server
             .run_submit_summary(SubmitSummaryParams {
                 caller_id: None,
+                node_id: None,
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 items: vec![SummarySubmissionParam {
@@ -3502,6 +3535,7 @@ mod tests {
         let out = server
             .run_submit_summary(SubmitSummaryParams {
                 caller_id: None,
+                node_id: None,
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 items: vec![SummarySubmissionParam {
@@ -3584,6 +3618,7 @@ mod tests {
         };
         let call = |items: Vec<SummarySubmissionParam>| SubmitSummaryParams {
             caller_id: None,
+            node_id: None,
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
             items,
@@ -3687,6 +3722,7 @@ mod tests {
         let out = server
             .run_submit_summary(SubmitSummaryParams {
                 caller_id: None,
+                node_id: None,
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 items: vec![
@@ -3793,6 +3829,7 @@ mod tests {
         let out = server
             .run_submit_summary(SubmitSummaryParams {
                 caller_id: None,
+                node_id: None,
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 items: vec![
@@ -4318,6 +4355,7 @@ mod tests {
                         algo_version: "v1".into(),
                     }],
                     caller_id: caller.map(Into::into),
+                    node_id: None,
                 }
             }
 
@@ -4338,6 +4376,44 @@ mod tests {
 
         fn ids(out: &EnrichmentReadyOutput) -> Vec<String> {
             out.units.iter().flat_map(|u| u.node_ids.clone()).collect()
+        }
+
+        /// DL-387 item 1: a call bound to one node writes that node and is refused
+        /// for any other, before anything about the other node is read.
+        #[tokio::test]
+        async fn a_node_bound_submit_writes_only_its_own_node() {
+            let w = world(2, 600_000).await;
+            let server = w.server().await;
+            let claimed = ids(&server
+                .run_enrichment_ready(w.claim("driver", 2, &[]))
+                .await
+                .expect("claim"));
+            let (own, other) = (claimed[0].clone(), claimed[1].clone());
+
+            let mut stray = w.submit(Some("driver"), &other);
+            stray.node_id = Some(own.clone());
+            let out = server.run_submit_summary(stray).await.expect("submit");
+            assert!(!out.outcomes[0].accepted, "{:?}", out.outcomes);
+            assert_eq!(
+                out.outcomes[0].hylla_error.as_deref(),
+                Some("node-out-of-scope")
+            );
+            assert_eq!(
+                w.holder(&other).await.as_deref(),
+                Some("driver"),
+                "the refused item must not touch the other node's claim"
+            );
+
+            // Positive control: the same binding accepts its own node.
+            let mut own_call = w.submit(Some("driver"), &own);
+            own_call.node_id = Some(own.clone());
+            let out = server.run_submit_summary(own_call).await.expect("submit");
+            assert!(out.outcomes[0].accepted, "{:?}", out.outcomes);
+            assert_eq!(
+                w.holder(&own).await,
+                None,
+                "an accepted write releases its claim"
+            );
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

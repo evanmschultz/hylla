@@ -7,21 +7,23 @@
 //! write). Both stages can reject a stale region_hash as a `Conflict` — this
 //! module surfaces that as one typed [`CoordinatorError::RegionConflict`]
 //! regardless of which stage caught it, so a caller branches on "was this
-//! edit stale" without needing to know bage's two-phase internals. A commit
-//! rejection triggers a [`bage::session::Session::rollback`] to drop the WAL
-//! intent, and a rollback that fails is reported beside the reject, never
-//! dropped. When the rejection IS the WAL clear failing, the bytes are already
-//! durable, so it carries its own [`CoordinatorError::PostCommitWalClear`]
-//! instead of hiding among the rejects that touch nothing — and that variant
-//! reports whether the rollback's retry dropped the intent, because that alone
-//! decides whether the next recovery reverts the landed bytes.
+//! edit stale" without needing to know bage's two-phase internals.
+//!
+//! bage undoes a failed op itself, so the coordinator never rolls a committed
+//! plan back: a rollback would clear the intent bage keeps for
+//! [`Coordinator::recover`] to finish an unfinished undo. The two failures
+//! that leave the disk changed each carry their own variant:
+//! [`CoordinatorError::LandedWalNotCleared`] (the change is durable) and
+//! [`CoordinatorError::LeftBehind`] (the undo left residue). Recovery that
+//! leaves a path as found is [`CoordinatorError::RecoverLeftPaths`].
 
 use std::path::PathBuf;
 
 use bage::hashing::{XxHasher, raw_hash};
 use bage::parser::Adapter;
 use bage::region::{self, EditResult};
-use bage::session::{DeleteResult, MoveResult, Session, SessionError};
+use bage::session::{DeleteResult, LeftPath, MoveResult, Plan, Residue, Session, SessionError};
+use bage::wal::WalError;
 use hylla_model::NodeId;
 use thiserror::Error;
 
@@ -56,50 +58,45 @@ pub enum CoordinatorError {
     /// operate on, distinct from a drift reject.
     #[error("target does not exist: {path:?}")]
     NotFound { path: String },
-    /// Any other bage session failure (format/lint/parse/IO, and a WAL
-    /// failure from any stage EXCEPT the post-write commit clear, which is
-    /// [`CoordinatorError::PostCommitWalClear`]) — passed through unwrapped
-    /// so a caller that needs finer detail can still branch on
-    /// `SessionError`'s own typed variants. A commit-stage failure reaching
-    /// here left the file untouched; the whole-file legs also land here AFTER
-    /// their durable op and do NOT yet split that out — each names its own
-    /// observable check.
+    /// Any other bage session failure (format/lint/parse/IO/WAL, a recovery
+    /// that could not run) — passed through unwrapped so a caller can branch
+    /// on `SessionError`'s own variants. bage undid the op in full, so the
+    /// disk is as the op found it.
     #[error("session: {0}")]
     Session(#[source] SessionError),
-    /// The commit WROTE the file and then failed clearing bage's WAL intent:
-    /// the new bytes ARE durable and the graph was not folded. The caller owns
-    /// a landed mutation to reconcile — the opposite recovery from every other
-    /// commit reject, which touches no bytes at all, so the two may not share a
-    /// variant.
+    /// The op's change LANDED and is durable, then clearing its WAL intent
+    /// failed. The intent is marked landed, so [`Coordinator::recover`] keeps
+    /// the change. The caller owns a landed mutation with no graph fold behind
+    /// it — the opposite of every reject, which touches nothing.
     #[error(
-        "post-commit WAL clear for {path:?}: the edit LANDED on disk; {}: {source}",
-        wal_fate(.retry_failure)
+        "{path:?}: the change LANDED on disk but its WAL intent was not cleared; \
+         recovery keeps the change: {source}"
     )]
-    PostCommitWalClear {
-        /// The file whose new bytes landed.
+    LandedWalNotCleared {
+        /// The file the change landed on (a move's destination).
         path: String,
-        /// The commit's failed clear.
+        /// The failed clear.
         #[source]
-        source: SessionError,
-        /// `Some`: the rollback's retried clear failed too, so the next
-        /// [`Coordinator::recover`] REVERTS the landed bytes — unless a later
-        /// op's clear drops the shared log first, which makes them stay.
-        /// `None`: the intent is gone and the bytes stay.
-        retry_failure: Option<Box<SessionError>>,
+        source: WalError,
     },
-    /// A commit reject that touched no bytes, whose rollback then failed to
-    /// drop the plan's WAL intent. The intent survives, and the next
-    /// [`Coordinator::recover`] rewrites the file with its pre-edit bytes —
-    /// discarding any change made to it in between — unless a later op's
-    /// clear drops the shared log first. Not a clean reject: the caller owns
-    /// a dangling intent, not just a retry.
-    #[error("{reject}; its WAL rollback ALSO failed, so the intent survives: {rollback}")]
-    RejectRollback {
-        /// The commit reject, classified exactly as it would be alone.
-        reject: Box<CoordinatorError>,
-        /// The rollback's failed clear.
-        #[source]
-        rollback: SessionError,
+    /// The op failed with `cause`, and bage's undo left `residue` behind: a
+    /// path still holding the op's bytes (recovery finishes that undo), a path
+    /// kept because another writer changed it since, or a stray intent.
+    #[error("{cause}; left behind: {}", residue_list(.residue))]
+    LeftBehind {
+        /// The failure, classified exactly as it would be alone.
+        cause: Box<CoordinatorError>,
+        /// What the undo could not finish, one entry per path or intent.
+        residue: Vec<Residue>,
+    },
+    /// Recovery ran to completion but left these paths as found: each holds
+    /// bytes its unfinished op neither started from nor wrote, or the log
+    /// cannot order the writes to it. Their intents are cleared, so this
+    /// report is the only record of them.
+    #[error("GDD recovery left {} path(s) as found: {}", .left.len(), left_list(.left))]
+    RecoverLeftPaths {
+        /// Each path left as found, with the intent that touched it.
+        left: Vec<LeftPath>,
     },
     /// Reading the file back after a committed edit failed — the edit landed,
     /// but the post-edit bytes the graph fold must ground itself in are
@@ -141,10 +138,11 @@ pub struct AppliedEdit {
     pub post_bytes: Vec<u8>,
 }
 
-/// Reclassifies a raw [`SessionError`] into [`CoordinatorError`], pulling
-/// the region_hash-conflict case out to its own variant (see the module
-/// doc) and passing every other variant through unchanged.
-fn classify(err: SessionError) -> CoordinatorError {
+/// Reclassifies a raw [`SessionError`] from an op on `path` into
+/// [`CoordinatorError`]. Matched with no wildcard: a new bage variant fails
+/// to compile here rather than slipping into the arm that promises an
+/// untouched disk.
+fn classify(err: SessionError, path: &str) -> CoordinatorError {
     match err {
         SessionError::Conflict { path, reason } => {
             CoordinatorError::RegionConflict { path, reason }
@@ -152,50 +150,40 @@ fn classify(err: SessionError) -> CoordinatorError {
         SessionError::Drift { path } => CoordinatorError::Drift { path },
         SessionError::Exists { path } => CoordinatorError::Exists { path },
         SessionError::NotFound { path } => CoordinatorError::NotFound { path },
-        other => CoordinatorError::Session(other),
-    }
-}
-
-fn wal_fate(retry_failure: &Option<Box<SessionError>>) -> String {
-    match retry_failure {
-        Some(retry) => format!(
-            "its intent still dangles (retried clear: {retry}) and the next recovery reverts it"
-        ),
-        None => "the retried clear dropped its intent, so the bytes stay".to_string(),
-    }
-}
-
-/// Reclassifies a `Session::commit` failure, splitting out the ONE outcome
-/// that owns a durable disk mutation. `rollback` is the retried clear's
-/// outcome, the only evidence of whether the intent survived; a failed one
-/// is never dropped, since a surviving intent rewrites the file at the next
-/// recovery whichever way the commit went.
-///
-/// A plan appends its WAL intent in `prepare`, so the only WAL operation left
-/// inside `commit` is the CLEAR that runs once every file is written: a WAL
-/// failure from this stage means the new bytes ARE on disk. A single-file plan
-/// rules out the other order — bage records a file as written only on its own
-/// success arm, so a same-file reject cannot have landed anything — which
-/// makes the split exact rather than a guess about which bytes moved.
-fn classify_commit(
-    path: &str,
-    err: SessionError,
-    rollback: Result<(), SessionError>,
-) -> CoordinatorError {
-    if matches!(err, SessionError::Wal(_)) {
-        return CoordinatorError::PostCommitWalClear {
+        SessionError::LandedWalNotCleared { source } => CoordinatorError::LandedWalNotCleared {
             path: path.to_string(),
-            source: err,
-            retry_failure: rollback.err().map(Box::new),
-        };
-    }
-    match rollback {
-        Ok(()) => classify(err),
-        Err(rollback) => CoordinatorError::RejectRollback {
-            reject: Box::new(classify(err)),
-            rollback,
+            source,
         },
+        SessionError::LeftBehind { cause, residue } => CoordinatorError::LeftBehind {
+            cause: Box::new(classify(*cause, path)),
+            residue,
+        },
+        other @ (SessionError::Usage(_)
+        | SessionError::Format { .. }
+        | SessionError::Lint { .. }
+        | SessionError::Parse { .. }
+        | SessionError::Splice { .. }
+        | SessionError::Wal(_)
+        | SessionError::RecoverUnusable { .. }
+        | SessionError::Write { .. }
+        | SessionError::RecoverMissingOriginal { .. }
+        | SessionError::Io { .. }) => CoordinatorError::Session(other),
     }
+}
+
+fn residue_list(residue: &[Residue]) -> String {
+    residue
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn left_list(left: &[LeftPath]) -> String {
+    left.iter()
+        .map(|l| format!("{:?} (intent {})", l.path, l.intent))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Coordinates region-anchored edits + whole-file legs against `NodeId`s.
@@ -227,16 +215,25 @@ impl Coordinator {
         }
     }
 
-    /// Startup crash-recovery (G2, SPEC §6.7.6 step 5): replays any WAL
-    /// intent left dangling by a process that crashed between a prepare and
-    /// its commit, converging every affected file back to a consistent state
-    /// and clearing the WAL so no intent replays twice. A no-op (never an
-    /// error) when the WAL home is empty or absent — the common clean-start
-    /// case — so it is always safe to call once before serving.
+    /// Startup crash-recovery (G2, SPEC §6.7.6 step 5): replays every WAL
+    /// intent a prior process left, keeping landed changes, undoing unfinished
+    /// ones, and clearing the WAL so no intent replays twice. A no-op on an
+    /// empty or absent WAL home, so it is safe to call once before serving.
+    ///
+    /// # Errors
+    /// [`CoordinatorError::RecoverLeftPaths`] when bage left any path as
+    /// found — the intents are gone, so this error is the only report of
+    /// them; [`CoordinatorError::Session`] when recovery could not run.
     pub fn recover(&self) -> Result<(), CoordinatorError> {
-        self.session
+        let report = self
+            .session
             .recover(&self.session.wal_dir)
-            .map_err(classify)
+            .map_err(CoordinatorError::Session)?;
+        if report.left.is_empty() {
+            Ok(())
+        } else {
+            Err(CoordinatorError::RecoverLeftPaths { left: report.left })
+        }
     }
 
     /// Applies a single region-anchored edit to `node_id`'s current
@@ -251,14 +248,10 @@ impl Coordinator {
     /// re-resolves under this `Session`'s per-file lock, so a concurrent
     /// same-file writer that raced this one either serializes behind it or,
     /// if the winner already rewrote the region, hard-rejects here — never a
-    /// silent interleave (SPEC §6.7.6.1). A commit reject leaves the file's
-    /// bytes untouched and rolls the plan's WAL intent back before returning
-    /// — a rollback that fails is [`CoordinatorError::RejectRollback`], never
-    /// a clean reject. ONE commit failure carries its own variant: a failure
-    /// clearing the WAL runs AFTER the write, so
-    /// [`CoordinatorError::PostCommitWalClear`] means the edit is durable, and
-    /// its `retry_failure` says whether the rollback's retry left the intent
-    /// that the next recovery replays.
+    /// silent interleave (SPEC §6.7.6.1). bage undoes a failed commit and
+    /// clears its intent; [`CoordinatorError::LandedWalNotCleared`] means the
+    /// edit is durable, and [`CoordinatorError::LeftBehind`] names what the
+    /// undo could not finish.
     ///
     /// Returns the [`AppliedEdit`] pair: the `EditResult` plus the live
     /// post-edit bytes read back and VERIFIED against
@@ -279,30 +272,29 @@ impl Coordinator {
         };
         let anchor = locator_to_anchor(&locator);
 
-        let mut plan = self
+        let path = locator.file_path.as_str();
+        let plan = self
             .session
             .prepare(&[edit], std::slice::from_ref(&anchor))
-            .map_err(classify)?;
+            .map_err(|e| classify(e, path))?;
+        self.commit_plan(&plan, path)
+    }
 
-        match self.session.commit(&plan) {
-            Ok(mut results) => {
-                let result = results.remove(0);
-                let post_bytes = std::fs::read(&result.path).map_err(|source| {
-                    CoordinatorError::PostEditRead {
-                        path: result.path.clone(),
-                        source,
-                    }
-                })?;
-                if raw_hash(&XxHasher, &post_bytes) != result.new_file_raw_hash {
-                    return Err(CoordinatorError::PostEditDrift { path: result.path });
-                }
-                Ok(AppliedEdit { result, post_bytes })
-            }
-            Err(err) => {
-                let rollback = self.session.rollback(&mut plan);
-                Err(classify_commit(locator.file_path.as_str(), err, rollback))
-            }
+    /// Commits a prepared single-file `plan` and verifies the read-back. No
+    /// rollback on failure: bage has already undone the commit, and a clear
+    /// here would drop the intent it keeps for an unfinished undo.
+    fn commit_plan(&self, plan: &Plan, path: &str) -> Result<AppliedEdit, CoordinatorError> {
+        let mut results = self.session.commit(plan).map_err(|e| classify(e, path))?;
+        let result = results.remove(0);
+        let post_bytes =
+            std::fs::read(&result.path).map_err(|source| CoordinatorError::PostEditRead {
+                path: result.path.clone(),
+                source,
+            })?;
+        if raw_hash(&XxHasher, &post_bytes) != result.new_file_raw_hash {
+            return Err(CoordinatorError::PostEditDrift { path: result.path });
         }
+        Ok(AppliedEdit { result, post_bytes })
     }
 
     /// Creates a new file at `path` with `content`, returning the whole-file
@@ -314,17 +306,12 @@ impl Coordinator {
     /// pair), so this bypasses the resolver entirely. A pre-existing path is a
     /// hard [`CoordinatorError::Exists`] reject (no clobber, SPEC §8.1); a
     /// format/lint/parse-floor failure over `content` rejects with nothing
-    /// written.
-    ///
-    /// A [`CoordinatorError::Session`] carries no such promise: bage clears
-    /// its WAL intent AFTER the file is written and fsynced, so that failure
-    /// leaves the new file in place. Until it splits into its own variant the
-    /// caller's discriminator is `path` existing after a `Session` error,
-    /// which the clobber reject cannot produce.
+    /// written. [`CoordinatorError::LandedWalNotCleared`] means the file was
+    /// created; [`CoordinatorError::LeftBehind`] names what the undo left.
     pub fn create_file(&self, path: &str, content: &str) -> Result<EditResult, CoordinatorError> {
         self.session
             .create_file(path, content, None)
-            .map_err(classify)
+            .map_err(|e| classify(e, path))
     }
 
     /// Verifies `path`'s live bytes STILL hash to `expected_raw_hash` WITHOUT
@@ -350,17 +337,20 @@ impl Coordinator {
         expected_raw_hash: &str,
     ) -> Result<(), CoordinatorError> {
         let live = std::fs::read(path).map_err(|e| {
-            classify(if e.kind() == std::io::ErrorKind::NotFound {
-                SessionError::NotFound {
-                    path: path.to_string(),
-                }
-            } else {
-                SessionError::Io {
-                    op: "read",
-                    path: path.to_string(),
-                    source: e,
-                }
-            })
+            classify(
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    SessionError::NotFound {
+                        path: path.to_string(),
+                    }
+                } else {
+                    SessionError::Io {
+                        op: "read",
+                        path: path.to_string(),
+                        source: e,
+                    }
+                },
+                path,
+            )
         })?;
         if raw_hash(&XxHasher, &live) != expected_raw_hash {
             return Err(CoordinatorError::Drift {
@@ -376,12 +366,9 @@ impl Coordinator {
     /// A live-bytes drift from `expected_raw_hash` is a hard
     /// [`CoordinatorError::Drift`] reject that unlinks NOTHING (bage never
     /// discards bytes the caller did not see); a missing path is
-    /// [`CoordinatorError::NotFound`].
-    ///
-    /// A [`CoordinatorError::Session`] carries no such promise: bage clears
-    /// its WAL intent AFTER the unlink, so that failure means `path` is
-    /// already GONE. Until it splits into its own variant the caller's
-    /// discriminator is `path` no longer existing.
+    /// [`CoordinatorError::NotFound`]. [`CoordinatorError::LandedWalNotCleared`]
+    /// means `path` is gone; [`CoordinatorError::LeftBehind`] names what the
+    /// undo left.
     pub fn delete_file(
         &self,
         path: &str,
@@ -389,7 +376,7 @@ impl Coordinator {
     ) -> Result<DeleteResult, CoordinatorError> {
         self.session
             .delete_file(path, expected_raw_hash)
-            .map_err(classify)
+            .map_err(|e| classify(e, path))
     }
 
     /// Relocates `from` to `to`, preserving the bytes unchanged, returning the
@@ -399,14 +386,9 @@ impl Coordinator {
     /// Gated by the source `expected_raw_hash` (drift = hard
     /// [`CoordinatorError::Drift`] reject) and destination non-existence
     /// (clobber = [`CoordinatorError::Exists`] reject). Those typed rejects
-    /// move NOTHING.
-    ///
-    /// A [`CoordinatorError::Session`] does not carry that promise: bage
-    /// unlinks the source and clears its WAL intent AFTER writing the
-    /// destination, so either step failing leaves the destination in place —
-    /// duplicated bytes, or a completed move reported as an error. Until that
-    /// splits into its own variant the caller's discriminator is `to`
-    /// EXISTING after a `Session` error, which only a landed write produces.
+    /// move NOTHING. [`CoordinatorError::LandedWalNotCleared`] (path = `to`)
+    /// means the move completed; [`CoordinatorError::LeftBehind`] names what
+    /// the undo left.
     pub fn move_file(
         &self,
         from: &str,
@@ -415,7 +397,7 @@ impl Coordinator {
     ) -> Result<MoveResult, CoordinatorError> {
         self.session
             .move_file(from, to, expected_raw_hash)
-            .map_err(classify)
+            .map_err(|e| classify(e, to))
     }
 }
 
@@ -512,10 +494,6 @@ mod tests {
     /// since commit never ran) to be inconsistent with.
     #[test]
     fn recover_converges_a_dangling_prepared_intent_and_clears_the_wal() {
-        use bage::region;
-
-        use crate::resolve::{locator_to_anchor, locator_to_region};
-
         let dir = tempfile::tempdir().unwrap();
         // A DURABLE WAL home that outlives the "crashed" session — this is the
         // server-owned config-driven home in production; here a tempdir that
@@ -528,21 +506,15 @@ mod tests {
 
         // "Session 1": prepare records the WAL intent, then the process
         // crashes — modelled by dropping the plan without committing.
-        let wal_log = wal_dir.path().join("wal.log");
         {
             let crashed = Coordinator::new(wal_dir.path().to_path_buf());
-            let edit = region::Edit {
-                region: locator_to_region(&locator),
-                new_text: "func a() { return }".into(),
-            };
-            let anchor = locator_to_anchor(&locator);
-            let _plan = crashed
-                .session
-                .prepare(&[edit], std::slice::from_ref(&anchor))
-                .unwrap();
-            assert!(wal_log.exists(), "prepare persisted a WAL intent");
+            let _plan = prepare(&crashed, &locator, "func a() { return }");
+            assert_eq!(
+                wal_files(wal_dir.path()).len(),
+                1,
+                "prepare persisted a WAL intent"
+            );
             assert_eq!(read(&path), GO_SRC, "prepare stages nothing to the file");
-            // `crashed` (and `_plan`) drop here with the intent still on disk.
         }
 
         // "Restart": a fresh Coordinator over the SAME durable WAL home
@@ -551,302 +523,193 @@ mod tests {
         restarted.recover().unwrap();
 
         assert_eq!(read(&path), GO_SRC, "file converged to its pre-edit bytes");
-        assert!(!wal_log.exists(), "no dangling intent survives recovery");
-        // Idempotent: a second recover over the now-clean home is a no-op.
+        assert!(
+            wal_files(wal_dir.path()).is_empty(),
+            "no dangling intent survives recovery"
+        );
         restarted.recover().unwrap();
         assert_eq!(read(&path), GO_SRC);
     }
 
-    /// The ONE commit outcome that leaves bytes behind: bage writes every file
-    /// and only then clears its WAL intent, so a WAL home the process cannot
-    /// unlink from fails AFTER the edit is durable. The caller must be able to
-    /// tell that from a reject that touched nothing — the two need opposite
-    /// recovery, and the generic session reject promises no disk change.
+    /// Every file in the WAL home; bage keeps one per intent.
+    fn wal_files(wal_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        match fs::read_dir(wal_dir) {
+            Ok(entries) => entries.map(|e| e.unwrap().path()).collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => panic!("read WAL home: {e}"),
+        }
+    }
+
+    fn prepare(coordinator: &Coordinator, locator: &Locator, new_text: &str) -> Plan {
+        let edit = region::Edit {
+            region: locator_to_region(locator),
+            new_text: new_text.into(),
+        };
+        coordinator
+            .session
+            .prepare(&[edit], std::slice::from_ref(&locator_to_anchor(locator)))
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &std::path::Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// A read-only WAL home after prepare: commit's appends to the existing
+    /// intent file still succeed and the write lands, so the clear (an unlink)
+    /// is the only step that fails — the one failure that leaves the change
+    /// on disk. It must not wear a variant that promises an untouched disk,
+    /// and recovery must keep the change rather than revert it.
     #[cfg(unix)]
     #[test]
-    fn a_wal_clear_failure_reports_the_edit_as_landed_on_disk() {
-        use std::os::unix::fs::PermissionsExt;
-
+    fn a_landed_edit_whose_clear_fails_is_reported_landed_and_kept_by_recovery() {
         let dir = tempfile::tempdir().unwrap();
         let wal_dir = tempfile::tempdir().unwrap();
-        let log_home = tempfile::tempdir().unwrap();
         let path = Utf8PathBuf::from_path_buf(dir.path().join("main.go")).unwrap();
         fs::write(&path, GO_SRC).unwrap();
-
-        // bage appends the intent and clears it through the same name, but the
-        // append FOLLOWS a symlink while the clear unlinks the LINK. Pointing
-        // the log out of a read-only WAL home therefore lets the append
-        // succeed and leaves the clear — the only step that runs past the file
-        // write — as the single operation that can still fail.
-        let log = log_home.path().join("wal.log");
-        let link = wal_dir.path().join("wal.log");
-        fs::write(&log, b"").unwrap();
-        std::os::unix::fs::symlink(&log, &link).unwrap();
-        fs::set_permissions(wal_dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
-
-        let node = node_id("main.go/a");
         let locator = locator_for(path.as_str(), GO_SRC, "func a() {}");
-        let (coordinator, resolver) = coordinator_with(wal_dir.path(), node.clone(), locator);
+        let coordinator = Coordinator::new(wal_dir.path().to_path_buf());
 
-        let err = coordinator
-            .apply_edit(&resolver, &node, "func a() { return }")
-            .unwrap_err();
+        let plan = prepare(&coordinator, &locator, "func a() { return }");
+        set_mode(wal_dir.path(), 0o555);
+        let err = coordinator.commit_plan(&plan, path.as_str()).unwrap_err();
+        set_mode(wal_dir.path(), 0o755);
 
-        fs::set_permissions(wal_dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
-
-        let live = read(&path);
         assert!(
-            live.contains("func a() { return }"),
-            "the edit is DURABLE on disk: {live}"
-        );
-        assert!(
-            !fs::read(&log).unwrap().is_empty(),
-            "the intent survives, so recovery will revert the landed edit"
-        );
-        assert!(
-            matches!(
-                err,
-                CoordinatorError::PostCommitWalClear {
-                    retry_failure: Some(_),
-                    ..
-                }
-            ),
-            "a landed-then-failed commit must NOT wear the reject variant that \
-             promises no disk change, and must say the intent survived: {err}"
-        );
-    }
-
-    fn wal_failure() -> SessionError {
-        SessionError::Wal(bage::wal::WalError::Io {
-            op: "remove",
-            path: "wal.log".into(),
-            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
-        })
-    }
-
-    /// A commit-stage region conflict wrote nothing, so it must stay the
-    /// retryable reject even though it arrives through the same arm as the
-    /// post-write clear failure.
-    #[test]
-    fn a_commit_stage_conflict_stays_a_region_conflict() {
-        let conflict = SessionError::Conflict {
-            path: "main.go".into(),
-            reason: "conflict".into(),
-        };
-        let err = classify_commit("main.go", conflict, Ok(()));
-        assert!(
-            matches!(err, CoordinatorError::RegionConflict { .. }),
+            matches!(&err, CoordinatorError::LandedWalNotCleared { path: p, .. } if p == path.as_str()),
             "{err}"
         );
+        assert!(
+            read(&path).contains("func a() { return }"),
+            "the edit landed"
+        );
+        assert_eq!(
+            wal_files(wal_dir.path()).len(),
+            1,
+            "the landed intent stays"
+        );
+
+        Coordinator::new(wal_dir.path().to_path_buf())
+            .recover()
+            .unwrap();
+        assert!(
+            read(&path).contains("func a() { return }"),
+            "recovery keeps a landed change"
+        );
+        assert!(wal_files(wal_dir.path()).is_empty());
     }
 
-    /// A reject whose rollback failed leaves an intent that rewrites the file
-    /// at the next recovery, so the caller must get BOTH causes, with the
-    /// reject still classified — never the clean reject alone.
-    #[test]
-    fn a_reject_whose_rollback_failed_names_both_causes() {
-        let conflict = SessionError::Conflict {
-            path: "main.go".into(),
-            reason: "stale region".into(),
-        };
-        let err = classify_commit("main.go", conflict, Err(wal_failure()));
-        let CoordinatorError::RejectRollback { reject, rollback } = &err else {
-            panic!("a failed rollback must not read as a clean reject: {err}");
-        };
-        assert!(
-            matches!(**reject, CoordinatorError::RegionConflict { .. }),
-            "{reject}"
-        );
-        assert!(matches!(rollback, SessionError::Wal(_)), "{rollback}");
-        let text = err.to_string();
-        assert!(text.contains("stale region"), "{text}");
-        assert!(
-            text.contains("Permission denied") || text.contains("permission denied"),
-            "{text}"
-        );
-    }
-
-    /// Whether the landed bytes survive the next recovery is decided by the
-    /// rollback's retried clear, so the variant must carry THAT outcome and
-    /// its message must not promise a revert the retry already cancelled.
-    #[test]
-    fn a_post_write_clear_failure_reports_whether_the_retry_dropped_the_intent() {
-        let dropped = classify_commit("main.go", wal_failure(), Ok(()));
-        assert!(
-            matches!(
-                dropped,
-                CoordinatorError::PostCommitWalClear {
-                    retry_failure: None,
-                    ..
-                }
-            ),
-            "{dropped}"
-        );
-        assert!(dropped.to_string().contains("the bytes stay"), "{dropped}");
-
-        let kept = classify_commit("main.go", wal_failure(), Err(wal_failure()));
-        assert!(
-            matches!(
-                kept,
-                CoordinatorError::PostCommitWalClear {
-                    retry_failure: Some(_),
-                    ..
-                }
-            ),
-            "{kept}"
-        );
-        assert!(
-            kept.to_string().contains("next recovery reverts it"),
-            "{kept}"
-        );
-    }
-
-    /// Lands an edit on `main.go` whose WAL clear fails, then makes the WAL
-    /// home writable again — the state a transient clear failure leaves. The
-    /// returned tempdirs keep the paths alive for the caller.
+    /// A commit that fails BEFORE its write lands (the file's directory
+    /// refuses the atomic temp file) while the WAL home refuses the clear:
+    /// bage puts the disk back but the intent stays. Returns the dirs, the
+    /// file, and the error.
     #[cfg(unix)]
-    fn land_with_dangling_intent() -> (
-        tempfile::TempDir,
+    fn reject_leaving_its_intent() -> (
         tempfile::TempDir,
         tempfile::TempDir,
         Utf8PathBuf,
         CoordinatorError,
     ) {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().unwrap();
         let wal_dir = tempfile::tempdir().unwrap();
-        let log_home = tempfile::tempdir().unwrap();
         let path = Utf8PathBuf::from_path_buf(dir.path().join("main.go")).unwrap();
         fs::write(&path, GO_SRC).unwrap();
-
-        let log = log_home.path().join("wal.log");
-        fs::write(&log, b"").unwrap();
-        std::os::unix::fs::symlink(&log, wal_dir.path().join("wal.log")).unwrap();
-        fs::set_permissions(wal_dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
-
-        let node = node_id("main.go/a");
         let locator = locator_for(path.as_str(), GO_SRC, "func a() {}");
-        let (coordinator, resolver) = coordinator_with(wal_dir.path(), node.clone(), locator);
-        let err = coordinator
-            .apply_edit(&resolver, &node, "func a() { return }")
-            .unwrap_err();
-        fs::set_permissions(wal_dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
-        (dir, wal_dir, log_home, path, err)
+        let coordinator = Coordinator::new(wal_dir.path().to_path_buf());
+
+        let plan = prepare(&coordinator, &locator, "func a() { return }");
+        set_mode(wal_dir.path(), 0o555);
+        set_mode(dir.path(), 0o555);
+        let err = coordinator.commit_plan(&plan, path.as_str()).unwrap_err();
+        set_mode(dir.path(), 0o755);
+        set_mode(wal_dir.path(), 0o755);
+        (dir, wal_dir, path, err)
     }
 
-    /// The restart half of `retry_failure: Some`: the landed bytes are on
-    /// disk until the next start, and that start's `recover` puts the
-    /// pre-edit bytes back. The variant's message promises exactly this, so a
-    /// bage change to either half must turn this red before the message lies.
+    /// What the undo left must reach the caller typed, with the cause still
+    /// classified — never flattened into a reject that promises nothing left.
     #[cfg(unix)]
     #[test]
-    fn a_dangling_intent_is_reverted_by_the_next_recovery() {
-        let (_dir, wal_dir, _log_home, path, err) = land_with_dangling_intent();
-        assert!(
-            matches!(
-                err,
-                CoordinatorError::PostCommitWalClear {
-                    retry_failure: Some(_),
-                    ..
-                }
-            ),
-            "{err}"
-        );
-        assert!(
-            err.to_string().contains("next recovery reverts it"),
-            "{err}"
-        );
-        assert!(
-            read(&path).contains("func a() { return }"),
-            "the edit is on disk until the restart"
-        );
-
-        Coordinator::new(wal_dir.path().to_path_buf())
-            .recover()
-            .unwrap();
-
-        assert_eq!(read(&path), GO_SRC, "the restart reverted the landed edit");
-        assert!(
-            !wal_dir.path().join("wal.log").exists(),
-            "the replayed intent cannot revert anything twice"
-        );
-    }
-
-    /// The other fate `retry_failure` documents: the log is shared, so any
-    /// later successful clear drops the dangling intent, and the landed edit
-    /// then survives the restart with no graph fold behind it.
-    #[cfg(unix)]
-    #[test]
-    fn a_later_clear_keeps_the_dangling_edit_on_disk() {
-        let (dir, wal_dir, _log_home, path, _err) = land_with_dangling_intent();
-
-        const OTHER: &str = "package main\n\nfunc z() {}\n";
-        let other = Utf8PathBuf::from_path_buf(dir.path().join("other.go")).unwrap();
-        fs::write(&other, OTHER).unwrap();
-        let node = node_id("other.go/z");
-        let locator = locator_for(other.as_str(), OTHER, "func z() {}");
-        let (coordinator, resolver) = coordinator_with(wal_dir.path(), node.clone(), locator);
-        coordinator
-            .apply_edit(&resolver, &node, "func z() { return }")
-            .expect("an unrelated edit succeeds once the WAL home is writable");
-
-        Coordinator::new(wal_dir.path().to_path_buf())
-            .recover()
-            .unwrap();
-        assert!(
-            read(&path).contains("func a() { return }"),
-            "the later clear dropped the intent, so the restart cannot revert the edit"
-        );
-    }
-
-    /// End to end through bage: a commit that rejects BEFORE writing (the
-    /// file's directory refuses the atomic temp file) while the WAL home
-    /// refuses the rollback's clear. The file must be untouched, the intent
-    /// must survive, and the error must be `RejectRollback` naming both.
-    #[cfg(unix)]
-    #[test]
-    fn a_commit_reject_whose_rollback_fails_is_not_a_clean_reject() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().unwrap();
-        let wal_dir = tempfile::tempdir().unwrap();
-        let log_home = tempfile::tempdir().unwrap();
-        let path = Utf8PathBuf::from_path_buf(dir.path().join("main.go")).unwrap();
-        fs::write(&path, GO_SRC).unwrap();
-
-        let log = log_home.path().join("wal.log");
-        fs::write(&log, b"").unwrap();
-        std::os::unix::fs::symlink(&log, wal_dir.path().join("wal.log")).unwrap();
-        fs::set_permissions(wal_dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
-
-        let node = node_id("main.go/a");
-        let locator = locator_for(path.as_str(), GO_SRC, "func a() {}");
-        let (coordinator, resolver) = coordinator_with(wal_dir.path(), node.clone(), locator);
-        let err = coordinator
-            .apply_edit(&resolver, &node, "func a() { return }")
-            .unwrap_err();
-
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
-        fs::set_permissions(wal_dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    fn a_reject_whose_intent_stays_reports_it_as_left_behind() {
+        let (_dir, wal_dir, path, err) = reject_leaving_its_intent();
 
         assert_eq!(read(&path), GO_SRC, "the reject wrote nothing");
-        assert!(
-            !fs::read(&log).unwrap().is_empty(),
-            "the failed rollback left the intent behind"
-        );
-        let CoordinatorError::RejectRollback { reject, rollback } = &err else {
-            panic!("a failed rollback must not read as a clean reject: {err}");
+        assert_eq!(wal_files(wal_dir.path()).len(), 1, "the intent stayed");
+        let CoordinatorError::LeftBehind { cause, residue } = &err else {
+            panic!("residue must not be dropped: {err}");
         };
         assert!(
             matches!(
-                **reject,
+                **cause,
                 CoordinatorError::Session(SessionError::Write { .. })
             ),
-            "{reject}"
+            "{cause}"
         );
-        assert!(matches!(rollback, SessionError::Wal(_)), "{rollback}");
+        assert!(
+            matches!(residue.as_slice(), [Residue::IntentNotCleared { .. }]),
+            "{residue:?}"
+        );
+    }
+
+    /// Recovery that leaves a path as found clears its intent, so the report
+    /// is the only record: it must fail loud naming the path, touching
+    /// nothing. The same intent over an untouched file recovers clean.
+    #[cfg(unix)]
+    #[test]
+    fn recovery_that_leaves_a_path_as_found_fails_loud_naming_it() {
+        const FOREIGN: &str = "package main\n\nfunc foreign() {}\n";
+
+        let (_dir, wal_dir, path, _err) = reject_leaving_its_intent();
+        fs::write(&path, FOREIGN).unwrap();
+
+        let err = Coordinator::new(wal_dir.path().to_path_buf())
+            .recover()
+            .unwrap_err();
+        let CoordinatorError::RecoverLeftPaths { left } = &err else {
+            panic!("a left path must fail recovery: {err}");
+        };
+        assert_eq!(
+            left.iter().map(|l| l.path.as_str()).collect::<Vec<_>>(),
+            [path.as_str()]
+        );
+        assert!(err.to_string().contains(path.as_str()), "{err}");
+        assert_eq!(read(&path), FOREIGN, "left exactly as found");
+        assert!(wal_files(wal_dir.path()).is_empty());
+
+        let (_dir, wal_dir, path, _err) = reject_leaving_its_intent();
+        Coordinator::new(wal_dir.path().to_path_buf())
+            .recover()
+            .expect("an untouched file needs nothing");
+        assert_eq!(read(&path), GO_SRC);
+    }
+
+    /// A left-behind cause keeps its own classification, so a caller that
+    /// branches on a stale region still sees one.
+    #[test]
+    fn a_left_behind_cause_keeps_its_classification() {
+        let err = classify(
+            SessionError::LeftBehind {
+                cause: Box::new(SessionError::Conflict {
+                    path: "main.go".into(),
+                    reason: "stale".into(),
+                }),
+                residue: vec![Residue::ChangedSince {
+                    path: "main.go".into(),
+                }],
+            },
+            "main.go",
+        );
+        let CoordinatorError::LeftBehind { cause, residue } = &err else {
+            panic!("{err}");
+        };
+        assert!(
+            matches!(**cause, CoordinatorError::RegionConflict { .. }),
+            "{cause}"
+        );
+        assert_eq!(residue.len(), 1);
+        assert!(err.to_string().contains("changed since"), "{err}");
     }
 
     #[test]

@@ -41,6 +41,7 @@ use hylla_blob_fs::FsBlobStore;
 use hylla_doc::{DocLoadError, PdfiumDocLoader};
 use hylla_ingest::embedding::{ContentFallback, EmbeddingLowerError};
 use hylla_ingest::pipeline::EmbeddingExecutionError;
+use hylla_ingest::skiplist::{SkipList, SkipListReport};
 use hylla_ingest::{
     CallIgnore, CallIgnoreError, EmbeddingUnits, EmbeddingUnitsError, IngestError, IngestPipeline,
     LanguageServerMissing, LanguageServers, ServerCandidate, SkipReason, SkippedFile,
@@ -126,6 +127,10 @@ pub(crate) enum IngestToolError {
     /// be read from settings.db.
     #[error("read the declared per-language embedding units: {0}")]
     UnitDeclarations(#[source] UnitDeclarationError),
+    /// The declared skip list could not be read, or its row is malformed.
+    /// Raised before any write.
+    #[error("read the declared ingest skip list: {0}")]
+    SkipList(#[source] hylla_settings::SkipListReadError),
     /// The declared prompt profile did not resolve. Raised before any write.
     #[error(transparent)]
     PromptProfile(#[from] ProfileResolveError),
@@ -201,6 +206,19 @@ pub async fn declared_embedding_units(
     settings: &hylla_settings::SettingsDb,
 ) -> Result<EmbeddingUnits, UnitDeclarationError> {
     Ok(EmbeddingUnits::new(settings.unit_rules_all().await?)?)
+}
+
+/// The skip list settings.db declares, as the ingest crate's own type, so every
+/// host skips by the one row the user holds.
+///
+/// # Errors
+/// The row read failed, or the row is malformed.
+pub async fn declared_skip_list(
+    settings: &hylla_settings::SettingsDb,
+) -> Result<SkipList, hylla_settings::SkipListReadError> {
+    Ok(SkipList::from_declaration(
+        settings.ingest_skip_list().await?,
+    ))
 }
 
 /// Every server declaration in settings.db, in declared candidate order, plus
@@ -309,6 +327,12 @@ pub fn session_bounds(declared: &hylla_settings::LspSessionBounds) -> hylla_inge
         // both before any session is configured; nothing reads what is set here.
         process_id: None,
         initialization_options: None,
+        // Server status extensions have no declaration surface yet, so none is
+        // sent and readiness is decided by probing alone.
+        experimental_capabilities: None,
+        ready_failures: Vec::new(),
+        // No declared bound yet: bage's own default tail.
+        stderr_tail_bytes: hylla_ingest::SessionBounds::default().stderr_tail_bytes,
     }
 }
 
@@ -371,6 +395,11 @@ impl From<IngestToolError> for rmcp::ErrorData {
                 return rmcp::ErrorData::invalid_params(message, None);
             }
             IngestToolError::PromptProfileUnresolvable { .. } | IngestToolError::CallIgnore(_) => {
+                return rmcp::ErrorData::invalid_params(message, None);
+            }
+            // A malformed stored row is fixed by rewriting it, and the message
+            // names the key; a failed read is not the caller's.
+            IngestToolError::SkipList(hylla_settings::SkipListReadError::Declaration(_)) => {
                 return rmcp::ErrorData::invalid_params(message, None);
             }
             // A per-call split size is the caller's declaration, and each
@@ -1100,6 +1129,55 @@ impl From<hylla_ingest::UnservedLanguage> for UnservedLanguageDto {
     }
 }
 
+/// One declared skip-list list, wire-shaped.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DeclaredSkipListDto {
+    /// The literals, as declared.
+    pub literals: Vec<String>,
+    /// The layer that set them: `built-in default` or `settings:ingest.skip`.
+    pub provenance: String,
+}
+
+impl From<hylla_ingest::skiplist::DeclaredList> for DeclaredSkipListDto {
+    fn from(d: hylla_ingest::skiplist::DeclaredList) -> Self {
+        Self {
+            literals: d.literals,
+            provenance: d.provenance,
+        }
+    }
+}
+
+/// The skip list this ingest applied, list by list.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SkipListDeclaredDto {
+    /// Exact file names.
+    pub filenames: DeclaredSkipListDto,
+    /// Directory names, matched at any depth.
+    pub dirs: DeclaredSkipListDto,
+    /// Extensions, matched ignoring ASCII case.
+    pub extensions: DeclaredSkipListDto,
+}
+
+/// The skip list an ingest applied. The files it dropped are named once, in
+/// `not_read` under reason `skip_list`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SkipListDto {
+    /// The list as applied; `None` only on a report that predates it.
+    pub declared: Option<SkipListDeclaredDto>,
+}
+
+impl From<SkipListReport> for SkipListDto {
+    fn from(r: SkipListReport) -> Self {
+        Self {
+            declared: r.declared.map(|list| SkipListDeclaredDto {
+                filenames: list.filenames.into(),
+                dirs: list.dirs.into(),
+                extensions: list.extensions.into(),
+            }),
+        }
+    }
+}
+
 /// One unit the declared content split divided into `_N` pieces, wire-shaped.
 ///
 /// Reported because the original id is GONE: an agent holding it finds nothing,
@@ -1191,6 +1269,8 @@ pub struct IngestOutput {
     /// by declaration is absent: it lost nothing, and naming it would bury the
     /// language that did.
     pub unserved_languages: Vec<UnservedLanguageDto>,
+    /// The skip list applied and every file it kept out of the walk.
+    pub skip_list: SkipListDto,
     /// The declared character size units were split at, and every unit that
     /// split. `None` limit with an empty list means nothing could split.
     pub split_max_chars: Option<usize>,
@@ -1253,6 +1333,7 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
                 .into_iter()
                 .map(UnservedLanguageDto::from)
                 .collect(),
+            skip_list: r.skip_list.into(),
             split_max_chars: r.content_splits.limit_chars,
             content_splits: r
                 .content_splits
@@ -1410,13 +1491,22 @@ impl HyllaServer {
                 .map_err(IngestToolError::UnitDeclarations)?,
             None => EmbeddingUnits::default(),
         };
+        // A server built without settings.db holds no row, so the shipped
+        // definition applies — the list every host applies to an absent row.
+        let skip_list = match &self.settings {
+            Some(settings) => declared_skip_list(settings)
+                .await
+                .map_err(IngestToolError::SkipList)?,
+            None => SkipList::shipped(),
+        };
         let mut pipeline = declaration.install(
             IngestPipeline::<_, PdfiumDocLoader, _>::new(adapter, doc_loader, blobs)
                 .with_language_servers(language_servers)
                 .with_session_pool(self.lsp_session_pool.clone())
                 .with_language_containers(language_containers)
                 .with_embedding_units(embedding_units)
-                .with_call_ignore(call_ignore),
+                .with_call_ignore(call_ignore)
+                .with_skip_list(skip_list),
         );
         // Withholding the embedder is what makes `structural` structural; the
         // pipeline still fail-louds on eligible content rather than publishing
@@ -3256,6 +3346,39 @@ mod tests {
             small_omission["reason"].as_str(),
             Some("declared_not_unit"),
             "a decodable file is omitted by declaration, never as a decode failure: {json}"
+        );
+    }
+
+    /// The skip list reaches the agent: the lists as applied, with provenance,
+    /// and every skipped file with the literal that dropped it.
+    #[test]
+    fn the_skip_list_and_every_skipped_file_reach_the_output() {
+        let mut declared = SkipList::from_literals(&["drop.txt"], &["vendor"], &[]);
+        declared.filenames.provenance = "settings:ingest.skip".to_owned();
+        let mut not_read = hylla_ingest::NotRead::default();
+        not_read.push(hylla_ingest::NotReadReason::SkipList, "vendor/a.go".into());
+        let report = hylla_ingest::IngestReport {
+            skip_list: SkipListReport {
+                declared: Some(Box::new(declared)),
+            },
+            not_read,
+            ..Default::default()
+        };
+        let out = serde_json::to_value(IngestOutput::from(report)).expect("serialize");
+        assert_eq!(
+            out["skip_list"],
+            serde_json::json!({
+                "declared": {
+                    "filenames": {"literals": ["drop.txt"], "provenance": "settings:ingest.skip"},
+                    "dirs": {"literals": ["vendor"], "provenance": "built-in default"},
+                    "extensions": {"literals": [], "provenance": "built-in default"},
+                },
+            })
+        );
+        assert_eq!(out["not_read"][0]["reason"], "skip_list");
+        assert_eq!(
+            out["not_read"][0]["files"],
+            serde_json::json!(["vendor/a.go"])
         );
     }
 

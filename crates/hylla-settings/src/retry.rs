@@ -917,6 +917,39 @@ mod tests {
         }
     }
 
+    /// A declared in-statement wait must not stretch the OPEN: SQLite's wait
+    /// blocks the thread, so it would cost `max_attempts` times itself before
+    /// the typed refusal. The refusal spends the declared sleeps only.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_declared_busy_timeout_does_not_stretch_the_open_budget() {
+        let (_dir, path, _holder) = current_file_with_exclusive_holder().await;
+        let started = std::time::Instant::now();
+
+        let outcome = SettingsDb::open_with_lock_budget(
+            &path,
+            budget(3, 5, 10).with_busy_timeout(Duration::from_secs(10)),
+        )
+        .await;
+
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the open waited on SQLite's busy timeout: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            matches!(
+                outcome,
+                Err(SettingsError::OpenLockContended {
+                    attempts: 3,
+                    waited_ms: 15,
+                    ..
+                })
+            ),
+            "expected OpenLockContended after the declared budget, got {:?}",
+            outcome.err()
+        );
+    }
+
     /// Contention alone is retried: a failure a fresh open cannot clear —
     /// here a file newer than this build — surfaces on the FIRST attempt.
     #[tokio::test]

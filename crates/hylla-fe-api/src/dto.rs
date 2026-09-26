@@ -170,6 +170,14 @@ pub enum FeError {
     /// The host's per-language embedding-unit declarations could not be read.
     #[error("read the declared per-language embedding units: {0}")]
     UnitDeclarations(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The stored skip-list row is malformed or holds a literal that can never
+    /// match: the operator's to fix, and the message names the key. Raised
+    /// before any write.
+    #[error("read the declared ingest skip list: {0}")]
+    SkipListDeclaration(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The skip-list row could not be read at all. Raised before any write.
+    #[error("read the declared ingest skip list: {0}")]
+    SkipListRead(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The profile this artifact is summarized under cannot serve it — an
     /// undeclared profile, or one holding no body at a coordinate the taxonomy
     /// requires. Raised BEFORE any write, because a body discovered missing
@@ -760,8 +768,11 @@ pub struct IngestSummary {
     /// Files those patterns left out; not counted in `files_walked`.
     pub files_ignored_by_call: u64,
     /// Files Hylla itself left out before routing, each named; not counted
-    /// in `files_walked`.
+    /// in `files_walked`. The skip list's drops are here, under `skip_list`.
     pub not_read: hylla_ingest::NotRead,
+    /// The skip list applied, each list with the layer that set it. The files
+    /// it kept out are in `not_read`.
+    pub skip_list: hylla_ingest::skiplist::SkipListReport,
 }
 
 /// One walked code language no language server served, and how many files of it

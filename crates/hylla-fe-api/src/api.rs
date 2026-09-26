@@ -154,6 +154,7 @@ impl IntoResponse for FeError {
             // profile and every coordinate that missed — the MCP ingest tool's
             // own refusal, verbatim. A 500 would send them to file a bug.
             | FeError::PromptProfile(_)
+            | FeError::SkipListDeclaration(_)
             | FeError::IngestRootMissing { .. } => StatusCode::BAD_REQUEST,
             // The REQUEST named something this surface cannot carry, and the
             // message names it: the caller fixes the request, so 400 — never a
@@ -379,6 +380,7 @@ fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
         ignore_patterns: report.ignore_patterns,
         files_ignored_by_call: report.files_ignored_by_call,
         not_read: report.not_read,
+        skip_list: report.skip_list,
     }
 }
 
@@ -423,6 +425,10 @@ pub trait LanguageServerSource: Send + Sync {
     async fn language_containers(
         &self,
     ) -> Result<hylla_ingest::builder::LanguageContainers, FeError>;
+
+    /// The skip list this host declares, so the desktop and devserver skip what
+    /// CLI and MCP skip for the same stored row.
+    async fn skip_list(&self) -> Result<hylla_ingest::skiplist::SkipList, FeError>;
 }
 
 /// Where a host records the checkout an ingested artifact's root-relative path
@@ -756,6 +762,20 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
             .await
             .map_err(|e| FeError::UnitDeclarations(Box::new(e)))
     }
+
+    async fn skip_list(&self) -> Result<hylla_ingest::skiplist::SkipList, FeError> {
+        self.ingest_skip_list()
+            .await
+            .map(hylla_ingest::skiplist::SkipList::from_declaration)
+            .map_err(|e| match e {
+                hylla_settings::SkipListReadError::Declaration(_) => {
+                    FeError::SkipListDeclaration(Box::new(e))
+                }
+                hylla_settings::SkipListReadError::Settings(_) => {
+                    FeError::SkipListRead(Box::new(e))
+                }
+            })
+    }
 }
 
 /// The declared milliseconds as the bounds a session observes. Every field is
@@ -793,6 +813,12 @@ fn session_bounds(declared: &hylla_settings::LspSessionBounds) -> hylla_ingest::
         // both before any session is configured; nothing reads what is set here.
         process_id: None,
         initialization_options: None,
+        // Server status extensions have no declaration surface yet, so none is
+        // sent and readiness is decided by probing alone.
+        experimental_capabilities: None,
+        ready_failures: Vec::new(),
+        // No declared bound yet: bage's own default tail.
+        stderr_tail_bytes: hylla_ingest::SessionBounds::default().stderr_tail_bytes,
     }
 }
 
@@ -1136,19 +1162,21 @@ impl LiveFeApi {
         let mapping = exact_release_mapping(snapshot, release);
         // Without a source nothing is declared: an embedding ingest refuses any
         // parser node rather than guessing its class.
-        let (language_servers, embedding_units, language_containers) = match &self.language_servers
-        {
-            Some(source) => (
-                source.language_servers().await?,
-                source.embedding_units().await?,
-                source.language_containers().await?,
-            ),
-            None => (
-                hylla_ingest::LanguageServers::default(),
-                hylla_ingest::EmbeddingUnits::default(),
-                hylla_ingest::builder::LanguageContainers::default(),
-            ),
-        };
+        let (language_servers, embedding_units, language_containers, skip_list) =
+            match &self.language_servers {
+                Some(source) => (
+                    source.language_servers().await?,
+                    source.embedding_units().await?,
+                    source.language_containers().await?,
+                    source.skip_list().await?,
+                ),
+                None => (
+                    hylla_ingest::LanguageServers::default(),
+                    hylla_ingest::EmbeddingUnits::default(),
+                    hylla_ingest::builder::LanguageContainers::default(),
+                    hylla_ingest::skiplist::SkipList::shipped(),
+                ),
+            };
         // The declarations say WHICH servers; the host says WHERE their copy
         // lives, so neither this crate nor the settings store resolves a path.
         let language_servers = match &self.lsp_workspace_root {
@@ -1164,6 +1192,7 @@ impl LiveFeApi {
             .with_language_containers(language_containers)
             .with_embedding_units(embedding_units)
             .with_call_ignore(call_ignore)
+            .with_skip_list(skip_list)
             .with_artifact_type(declared.artifact_type)
             .with_plan_gate(declared.gate);
         let report = pipeline
@@ -3192,6 +3221,135 @@ mod tests {
         ) -> Result<hylla_ingest::builder::LanguageContainers, FeError> {
             Ok(self.containers.clone())
         }
+
+        async fn skip_list(&self) -> Result<hylla_ingest::skiplist::SkipList, FeError> {
+            Ok(hylla_ingest::skiplist::SkipList::shipped())
+        }
+    }
+
+    /// The fixed servers, with the skip list read through settings.db's own
+    /// source impl: the one leg under test is the row reaching the walk.
+    #[cfg(feature = "work-board")]
+    struct SettingsSkipList {
+        fixed: FixedServers,
+        settings: hylla_settings::SettingsDb,
+    }
+
+    #[cfg(feature = "work-board")]
+    #[async_trait]
+    impl LanguageServerSource for SettingsSkipList {
+        async fn language_servers(&self) -> Result<hylla_ingest::LanguageServers, FeError> {
+            self.fixed.language_servers().await
+        }
+
+        async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError> {
+            self.fixed.embedding_units().await
+        }
+
+        async fn language_containers(
+            &self,
+        ) -> Result<hylla_ingest::builder::LanguageContainers, FeError> {
+            self.fixed.language_containers().await
+        }
+
+        async fn skip_list(&self) -> Result<hylla_ingest::skiplist::SkipList, FeError> {
+            LanguageServerSource::skip_list(&self.settings).await
+        }
+    }
+
+    /// An FE api whose skip list is `row` in a fresh settings.db.
+    #[cfg(feature = "work-board")]
+    async fn api_with_skip_row(storage: Arc<dyn Storage>, row: serde_json::Value) -> LiveFeApi {
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        settings
+            .setting_set(hylla_config::SKIP_LIST_ROW, &row)
+            .await
+            .expect("write the skip-list row");
+        embedding_api(storage).with_language_server_source(Arc::new(SettingsSkipList {
+            fixed: FixedServers::new(hylla_ingest::LanguageServers::default()),
+            settings,
+        }))
+    }
+
+    /// A VALID row is applied, not only read: the declared directory drops out
+    /// of the walk and the summary names the file and the layer that skipped it.
+    #[cfg(feature = "work-board")]
+    #[tokio::test]
+    async fn ingest_start_applies_a_valid_settings_skip_row() {
+        let storage = embedding_store().await;
+        let api = api_with_skip_row(storage, serde_json::json!({"dirs": ["generated"]})).await;
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        std::fs::create_dir(dir.path().join("generated")).expect("generated dir");
+        std::fs::write(
+            dir.path().join("generated/out.rs"),
+            "fn bar() -> i32 {\n    2\n}\n",
+        )
+        .expect("write generated fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        let summary = api
+            .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
+                repo,
+                artifact: ArtifactRef::new("github.com/hylla-io/fe-skip-row", "main").unwrap(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect("a valid skip row ingests");
+        assert_eq!(summary.files_ingested, 1, "{:?}", summary.not_read);
+        let declared = summary.skip_list.declared.expect("the applied list");
+        assert_eq!(declared.dirs.literals, vec!["generated"]);
+        assert_eq!(declared.dirs.provenance, "settings:ingest.skip");
+        let skipped: Vec<_> = summary
+            .not_read
+            .groups
+            .iter()
+            .filter(|g| g.reason == hylla_ingest::NotReadReason::SkipList)
+            .flat_map(|g| g.files.iter().map(|f| f.as_str()))
+            .collect();
+        assert_eq!(skipped, ["generated/out.rs"]);
+    }
+
+    /// A malformed row is the OPERATOR's to fix, and the message names the key:
+    /// a 500 sends them to file a bug about their own declaration.
+    #[cfg(feature = "work-board")]
+    #[tokio::test]
+    async fn a_malformed_skip_row_answers_400_before_the_walk() {
+        let storage = embedding_store().await;
+        let api = api_with_skip_row(storage, serde_json::json!({"dirs": ["a/b"]})).await;
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        let error = api
+            .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
+                repo,
+                artifact: ArtifactRef::new("github.com/hylla-io/fe-bad-skip-row", "main").unwrap(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect_err("a separator in a dir name never matches");
+        assert!(
+            matches!(&error, FeError::SkipListDeclaration(_)),
+            "expected FeError::SkipListDeclaration, got {error:?}"
+        );
+        assert!(
+            error.to_string().contains("ingest.skip.dirs"),
+            "the refusal names the key, got {error}"
+        );
+        assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
     }
 
     /// settings.db's declared root markers reach the desktop and devserver
@@ -5046,6 +5204,36 @@ mod tests {
     /// this DTO (`app/src/lib/hylla/types.ts`) so a key rename breaks it
     /// silently.
     #[test]
+    fn ingest_summary_carries_the_skip_list_and_every_skipped_file() {
+        use hylla_ingest::skiplist::{SkipList, SkipListReport};
+        let skip_list = SkipListReport {
+            declared: Some(Box::new(SkipList::shipped())),
+        };
+        let mut not_read = hylla_ingest::NotRead::default();
+        not_read.push(
+            hylla_ingest::NotReadReason::SkipList,
+            "node_modules/x.js".into(),
+        );
+        let report = hylla_ingest::IngestReport {
+            skip_list: skip_list.clone(),
+            not_read,
+            ..Default::default()
+        };
+        let summary = ingest_summary(report);
+        assert_eq!(summary.skip_list, skip_list);
+        let wire = serde_json::to_value(&summary).expect("serialize");
+        assert_eq!(
+            wire["not_read"]["groups"][0]["files"][0], "node_modules/x.js",
+            "{wire}"
+        );
+        assert_eq!(
+            wire["not_read"]["groups"][0]["reason"], "skip_list",
+            "{wire}"
+        );
+        assert!(wire["skip_list"].get("skipped").is_none(), "{wire}");
+    }
+
+    #[test]
     fn ingest_summary_receipt_is_the_reports_embedded_count() {
         // No configured pass (`Vectorless`/`Unknown` both collapse to `None`).
         assert_eq!(
@@ -5115,6 +5303,7 @@ mod tests {
                 "ignore_patterns",
                 "files_ignored_by_call",
                 "not_read",
+                "skip_list",
             ]
         );
     }

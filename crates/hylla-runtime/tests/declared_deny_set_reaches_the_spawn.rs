@@ -317,11 +317,8 @@ async fn the_shipped_default_asset_is_what_a_default_route_stamps() {
 /// its own program, so zero can only mean the file was not read.
 #[test]
 fn every_shipped_floor_asset_says_it_is_not_the_capability_boundary() {
-    for asset in [
-        "packaging/lagom/deny/claude-default.toml",
-        "packaging/lagom/deny/codex-default.toml",
-        "packaging/lagom/deny/omp-default.toml",
-    ] {
+    for asset in shipped_floor_assets() {
+        let asset = asset.as_str();
         let body = std::fs::read_to_string(repo_root().join(asset))
             .unwrap_or_else(|e| panic!("{asset}: {e}"));
         let doc: toml::Value = toml::from_str(&body).unwrap_or_else(|e| panic!("{asset}: {e}"));
@@ -342,6 +339,44 @@ fn every_shipped_floor_asset_says_it_is_not_the_capability_boundary() {
             "{asset}: {vouch_fields} vouch fields, {disclaimers} disclaimers"
         );
     }
+}
+
+/// Every shipped floor, read off the directory, so a floor added there cannot escape a lock by
+/// being left out of a hand-written list.
+fn shipped_floor_assets() -> Vec<String> {
+    let mut assets: Vec<String> = std::fs::read_dir(repo_root().join("packaging/lagom/deny"))
+        .expect("read the shipped floor dir")
+        .map(|entry| {
+            let name = entry.expect("a dir entry").file_name();
+            format!(
+                "packaging/lagom/deny/{}",
+                name.to_str().expect("a floor file name is utf8")
+            )
+        })
+        .filter(|path| path.ends_with(".toml"))
+        .collect();
+    assets.sort();
+    assert!(assets.len() >= 6, "the floor dir read short: {assets:?}");
+    assets
+}
+
+/// The settings every Claude role floor ships (DL-384 unit A1, DL-387 item 4).
+fn role_floor_settings() -> serde_json::Value {
+    serde_json::json!({
+        "autoMemoryEnabled": false,
+        "includeGitInstructions": false,
+        "disableAllHooks": true,
+        "disableBundledSkills": true,
+        "disableWorkflows": true,
+        "enableArtifact": false,
+        "env": {
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+            "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS": "1",
+            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+            "CLAUDE_CODE_DISABLE_CRON": "1",
+        },
+    })
 }
 
 /// THE LOCK ON THE FLOORS THEMSELVES: every field of every shipped asset (DL-375 item 1).
@@ -366,7 +401,70 @@ fn every_shipped_floor_asset_says_it_is_not_the_capability_boundary() {
 /// reads both.
 #[test]
 fn every_shipped_floor_is_exactly_this_document() {
-    for (asset, deny, allow, args, settings, argv_allow, config_allow) in [
+    const CLAUDE_DENY: &[&str] = &[
+        "Bash",
+        "Read",
+        "Edit",
+        "Write",
+        "NotebookEdit",
+        "Glob",
+        "Grep",
+    ];
+    const CLAUDE_ARGV: &[&str] = &["claude", "-p", "--output-format", "--verbose", "--model"];
+    const ROLE_BASE_ARGS: &[&str] = &[
+        "--permission-mode",
+        "dontAsk",
+        "--permission-prompts",
+        "none",
+        "--setting-sources",
+        "",
+        "--disable-slash-commands",
+        "--tools",
+        "",
+        "--no-session-persistence",
+    ];
+    const ONE_SHOT_ARGS: &[&str] = &[
+        "--permission-mode",
+        "dontAsk",
+        "--permission-prompts",
+        "none",
+        "--setting-sources",
+        "",
+        "--disable-slash-commands",
+        "--tools",
+        "",
+        "--no-session-persistence",
+        "--effort=low",
+        "--max-turns=4",
+    ];
+    let table = [
+        (
+            "packaging/lagom/deny/claude-concept.toml",
+            CLAUDE_DENY,
+            &["mcp__hylla__*"][..],
+            ONE_SHOT_ARGS,
+            role_floor_settings(),
+            CLAUDE_ARGV,
+            &[] as &[&str],
+        ),
+        (
+            "packaging/lagom/deny/claude-gdd.toml",
+            CLAUDE_DENY,
+            &["mcp__hylla__*"][..],
+            ROLE_BASE_ARGS,
+            role_floor_settings(),
+            CLAUDE_ARGV,
+            &[][..],
+        ),
+        (
+            "packaging/lagom/deny/claude-summary.toml",
+            CLAUDE_DENY,
+            &["mcp__hylla__*"][..],
+            ONE_SHOT_ARGS,
+            role_floor_settings(),
+            CLAUDE_ARGV,
+            &[][..],
+        ),
         (
             "packaging/lagom/deny/claude-default.toml",
             &[
@@ -430,7 +528,15 @@ fn every_shipped_floor_is_exactly_this_document() {
             &["omp", "-p", "--model"][..],
             &[][..],
         ),
-    ] {
+    ];
+    let mut locked: Vec<String> = table.iter().map(|row| row.0.to_owned()).collect();
+    locked.sort();
+    assert_eq!(
+        locked,
+        shipped_floor_assets(),
+        "a shipped floor is missing from this lock, or the lock names one that is gone"
+    );
+    for (asset, deny, allow, args, settings, argv_allow, config_allow) in table {
         let floor = hylla_runtime::routes::load_deny_set(repo_root().join(asset))
             .unwrap_or_else(|e| panic!("{asset}: {e}"));
         assert_eq!(floor.as_slice(), deny, "{asset}: `deny` changed");
@@ -660,6 +766,64 @@ async fn the_shipped_asset_vouches_the_shipped_profile_and_refuses_plugin_dir() 
         err.to_string().contains("--plugin-dir=/tmp/evil"),
         "the refusal must name the token: {err}"
     );
+}
+
+/// DL-387 item 4, both halves, through the production loader and the real write door: a floor's
+/// `[settings.env]` may carry a LISTED switch, and a route over it lowers and stamps it; a name
+/// off the list refuses the whole route naming the variable and never its value; and a PROFILE
+/// env value is still refused at persist.
+#[tokio::test]
+async fn only_listed_env_switches_may_carry_values_and_only_in_a_floor() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = policy_root(&tmp);
+    let db = on_disk(&tmp).await;
+    let base = format!("deny = []\nargv_allow = [\"{PROGRAM}\", \"--model\"]\n[settings.env]\n");
+
+    let listed = write_deny_asset(
+        &root,
+        "listed.toml",
+        &format!("{base}CLAUDE_CODE_DISABLE_CRON = \"1\"\n"),
+    );
+    let read = seeded_route(&db, &route_row("claude", Some(&listed))).await;
+    let route = to_agent_route(&db, &read, &root, spawn_inputs())
+        .await
+        .expect("a listed switch lowers");
+    let run = seeded_run(&tmp, "env-listed").await;
+    let prepared = adapter_for(route.kind)
+        .prepare_with_credentials(
+            &route.profile,
+            &run,
+            "prompt",
+            &route.deny_tools,
+            &SpawnCredentials::None,
+        )
+        .expect("the adapter prepares");
+    assert_eq!(
+        claude_settings(&prepared)["env"],
+        serde_json::json!({"CLAUDE_CODE_DISABLE_CRON": "1"})
+    );
+
+    let unlisted = write_deny_asset(
+        &root,
+        "unlisted.toml",
+        &format!("{base}ANTHROPIC_API_KEY = \"sk-floor-value\"\n"),
+    );
+    let read = seeded_route(&db, &route_row("claude", Some(&unlisted))).await;
+    let err = to_agent_route(&db, &read, &root, spawn_inputs())
+        .await
+        .expect_err("an unlisted name must refuse");
+    let rendered = format!("{err} {err:?}");
+    assert!(rendered.contains("ANTHROPIC_API_KEY"), "{rendered}");
+    assert!(!rendered.contains("sk-floor-value"), "{rendered}");
+    assert!(matches!(err, RuntimeError::DenySetAsset { .. }), "{err:?}");
+
+    let mut profile = profile_row();
+    profile
+        .env
+        .insert("CLAUDE_CODE_DISABLE_CRON".to_owned(), "1".to_owned());
+    db.harness_upsert(&profile)
+        .await
+        .expect_err("a profile env value is refused even for a listed switch");
 }
 
 /// THE ORACLE: absence REFUSES, naming the route. A compiled fallback would be the §1 violation

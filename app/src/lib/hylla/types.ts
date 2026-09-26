@@ -371,8 +371,13 @@ export interface IngestSummary {
   ignore_patterns: string[];
   /** Files those patterns left out; not counted in `files_walked`. */
   files_ignored_by_call: number;
-  /** Files the main walk left out, each named: not read, or read another way. */
+  /**
+   * Files the main walk left out, each named: not read, or read another way.
+   * The skip list's drops are here, under `skip_list`.
+   */
   not_read: NotRead;
+  /** The skip list applied; the files it dropped are in `not_read`. */
+  skip_list: SkipListReport;
 }
 
 /** Why the main walk left a file out — `hylla_ingest::NotReadReason`. */
@@ -394,6 +399,22 @@ export interface NotReadGroup {
 /** Every file one walk left out before routing — `hylla_ingest::NotRead`. */
 export interface NotRead {
   groups: NotReadGroup[];
+}
+
+/** One declared skip list and the layer that set it — `hylla_ingest::skiplist::DeclaredList`. */
+export interface DeclaredSkipList {
+  literals: string[];
+  /** `built-in default`, or `settings:ingest.skip` when a row changed it. */
+  provenance: string;
+}
+
+/** `hylla_ingest::skiplist::SkipListReport`; `declared` is null only on an old report. */
+export interface SkipListReport {
+  declared: {
+    filenames: DeclaredSkipList;
+    dirs: DeclaredSkipList;
+    extensions: DeclaredSkipList;
+  } | null;
 }
 
 /** One walked code language no server reached — `hylla_fe_api::UnservedLanguage`. */

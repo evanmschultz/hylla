@@ -33,6 +33,7 @@ const LOCAL_COMMANDS = new Set([
   "plugin:opener|open_url",
   // The phone's own sealed link: routed to the desktop, `link_send` would ride itself.
   "link_pair",
+  "link_pair_cancel",
   "link_open",
   "link_send",
   "link_close",

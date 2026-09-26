@@ -443,6 +443,11 @@ pub async fn run(
         &args.prompt_profile,
     )
     .await?;
+    // Read before the corpus opens, so a malformed row refuses with nothing
+    // written.
+    let skip_list = hylla_mcp::tools::ingest::declared_skip_list(&settings)
+        .await
+        .context("read the declared ingest skip list")?;
     drop(settings);
     let write_contention = common::resolve_write_contention(&cascade)?;
     let vector_index = common::resolve_vector_index(&cascade)?;
@@ -469,7 +474,8 @@ pub async fn run(
             .with_language_servers(language_servers)
             .with_language_containers(language_containers)
             .with_embedding_units(embedding_units)
-            .with_call_ignore(call_ignore),
+            .with_call_ignore(call_ignore)
+            .with_skip_list(skip_list),
     );
     // A PRESENT declaration resolves through the SHARED
     // `resolve_content_embedding_runtime`, against the SAME cascade the corpus

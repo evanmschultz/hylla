@@ -20,6 +20,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 use crate::embedding::{EmbeddingPreparationReport, IneligibleEmbedding, InvalidUtf8Embedding};
+use crate::skiplist::SkipListReport;
 use crate::split::SplitUnit;
 use crate::surfaces::lockfile::LockfileDependencyReport;
 
@@ -1290,6 +1291,12 @@ pub struct IngestReport {
     /// dropped (SPEC §1.1.22 NO SILENT CAPS). Empty on a repo with no lockfile.
     #[serde(default)]
     pub lockfile_dependencies: Vec<LockfileDependencyReport>,
+    /// The declared skip list this ingest applied, each list with its layer.
+    /// The files it kept out are named once, in [`Self::not_read`] under
+    /// "On the skip list". Older wire reports deserialize as "no list
+    /// recorded".
+    #[serde(default)]
+    pub skip_list: SkipListReport,
     /// Value-only content-embedding result for this ingest call. It never
     /// contains source text, embedding vectors, provider internals, or
     /// credentials. Older wire reports without this field deserialize as the
@@ -1814,6 +1821,13 @@ mod tests {
                     edges_self_referential: 1,
                 },
             }],
+            skip_list: SkipListReport {
+                declared: Some(Box::new(crate::skiplist::SkipList::from_literals(
+                    &[],
+                    &["vendor"],
+                    &["png"],
+                ))),
+            },
             embedding: completed_embedding_report(),
             content_splits: ContentSplitReport {
                 limit_chars: Some(4000),
@@ -1842,7 +1856,9 @@ mod tests {
         let mut old_wire = serde_json::to_value(&report).unwrap();
         old_wire.as_object_mut().unwrap().remove("embedding");
         old_wire.as_object_mut().unwrap().remove("content_splits");
+        old_wire.as_object_mut().unwrap().remove("skip_list");
         let old: IngestReport = serde_json::from_value(old_wire).unwrap();
+        assert_eq!(old.skip_list, SkipListReport::default());
         assert_eq!(old.embedding, EmbeddingRunReport::default());
         assert!(
             old.content_splits.is_empty() && old.content_splits.limit_chars.is_none(),

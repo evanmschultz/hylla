@@ -182,7 +182,8 @@ pub enum EvictionRootError {
 /// `still_seen` is this walk's built plus skipped paths PLUS the input path of
 /// every build surface. A skipped file is on disk, so retiring it is a false
 /// eviction; and [`crate::walker::walk`] keeps a file out of both buckets,
-/// naming it in `Walk::not_read` instead, whenever [`crate::skiplist::is_skipped`] or
+/// naming it in `Walk::not_read` instead, whenever
+/// [`crate::skiplist::SkipList::matching_rule`] or
 /// [`crate::surfaces::classify::is_surface_owned`] claims it, while
 /// [`located_file_paths`] carries those paths back through their producers'
 /// whole-file locators — so a walker-only set evicts live build surfaces.
@@ -473,8 +474,8 @@ mod tests {
     /// but no component prefix, which is what tells a component-wise
     /// restriction from a string one. Every path is relative to that root.
     ///
-    /// The build surfaces: a lockfile [`crate::skiplist::is_skipped`] drops and
-    /// a Dockerfile [`crate::surfaces::classify::is_surface_owned`] drops, both
+    /// The build surfaces: a lockfile and a Dockerfile, both of which
+    /// [`crate::surfaces::classify::is_surface_owned`] drops, both
     /// in `alpha`; and a `.yml` and a `.yaml` workflow at the root's own
     /// `.github/workflows`, the one directory the workflow walker scans. The
     /// two workflow spellings are both live, so a still-seen set composed from
