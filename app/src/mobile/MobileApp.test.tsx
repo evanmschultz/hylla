@@ -95,6 +95,8 @@ function mockPhone(
         for (const k of Object.keys(disk)) delete disk[k];
         Object.assign(disk, structuredClone(memory));
         return null;
+      case "plugin:app|name":
+        return "Hylla Dev";
       default:
         throw new Error(`unanswered IPC command: ${cmd}`);
     }
@@ -263,6 +265,16 @@ describe("mobile entry", () => {
         /no longer works/,
       ],
       [{ kind: "unreachable", message: "x" }, /Can't reach your computer/],
+      // iOS says "No route to host" for a LAN dial its Local Network setting
+      // blocks: the line names the fix and this app as Settings lists it.
+      [
+        {
+          kind: "unreachable",
+          message: "no desktop address answered: 192.168.1.81:4960: x",
+          hint: "local-network",
+        },
+        /^Can't reach your computer\. Turn on Local Network for Hylla Dev in iPhone Settings, then scan again\.$/,
+      ],
     ];
     const said: boolean[] = [];
     for (const [refusal, want] of cases) {
@@ -280,7 +292,7 @@ describe("mobile entry", () => {
       );
     }
 
-    expect(said).toEqual([true, true, true, true]);
+    expect(said).toEqual([true, true, true, true, true]);
   });
 
   it("waits on 'Approve on your computer' with the native side's match code, and Cancel returns to the first screen with no error", async () => {

@@ -1,6 +1,7 @@
 pub mod desktop_settings;
 pub mod hylla;
 pub mod modules;
+pub mod pair_approval;
 pub mod phone_link;
 pub mod refusal;
 pub mod settings_cmds;
@@ -495,7 +496,11 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         link: &hylla_settings::PhoneLink,
         data_root: &camino::Utf8Path,
     ) -> Result<(), HostError> {
-        let cascade = phone_link::cascade(link, data_root).map_err(HostError::Declaration)?;
+        let mut cascade = phone_link::cascade(link, data_root).map_err(HostError::Declaration)?;
+        let listen = link.listen.as_deref().and_then(|l| l.trim().parse().ok());
+        if let (true, Some(listen)) = (link.enabled, listen) {
+            phone_link::with_also_bind(&mut cascade, &self.further_addresses(listen).await);
+        }
         slot.recheck = remote::declared_expiry_recheck(&cascade)
             .map_err(|e| HostError::Remote(Box::new(e)))?;
         slot.cascade = cascade;
@@ -506,6 +511,41 @@ impl<R: tauri::Runtime> RemoteHost<R> {
                     tokio::time::sleep(REBIND_RETRY).await;
                 }
                 other => return other.map(drop),
+            }
+        }
+    }
+
+    /// This machine's other networks to serve beside `listen`. Best effort: a
+    /// lookup that fails serves `listen` alone, which is what was declared, and
+    /// says so in the log. Loopback and public addresses skip the lookup.
+    async fn further_addresses(&self, listen: std::net::SocketAddr) -> Vec<std::net::SocketAddr> {
+        let std::net::IpAddr::V4(ip) = listen.ip() else {
+            return Vec::new();
+        };
+        if phone_link::address_kind(ip, &[]).is_none() {
+            return Vec::new();
+        }
+        let order = match self.address_order().await {
+            Ok(order) => order,
+            Err(e) => {
+                log::warn!("remote terminal: serving {listen} only: {e}");
+                return Vec::new();
+            }
+        };
+        let declared = order.clone();
+        match tauri::async_runtime::spawn_blocking(move || phone_link::address_choices(&declared))
+            .await
+        {
+            Ok(Ok(choices)) => phone_link::also_listen(listen, &choices, &order),
+            Ok(Err(e)) => {
+                log::warn!("remote terminal: serving {listen} only: {e}");
+                Vec::new()
+            }
+            Err(e) => {
+                log::warn!(
+                    "remote terminal: serving {listen} only: the address lookup failed: {e}"
+                );
+                Vec::new()
             }
         }
     }
@@ -917,6 +957,33 @@ async fn remote_pairing_decide(
 #[tauri::command]
 fn remote_pair_requests() -> Vec<remote::PairRequest> {
     remote::pair_requests()
+}
+
+/// The calling window's pairing panel mounted or unmounted: while it is on screen, a scan is
+/// answered there and the main window stays quiet.
+#[tauri::command]
+fn remote_pairing_panel(
+    window: tauri::WebviewWindow,
+    panels: State<'_, pair_approval::PairingPanels>,
+    shown: bool,
+) {
+    panels.set(window.label(), shown);
+}
+
+/// Whether a window on screen answers a scan in its place, for the main window's dialog.
+#[tauri::command]
+fn remote_pair_answered_in(
+    app: tauri::AppHandle,
+    panels: State<'_, pair_approval::PairingPanels>,
+) -> pair_approval::AnsweredIn {
+    // A state that cannot be read counts as off screen: the main window then asks, so the owner
+    // is never left with no prompt at all.
+    panels.answered_in(|label| {
+        app.get_webview_window(label).map(|w| pair_approval::Seen {
+            visible: w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true),
+            focused: w.is_focused().unwrap_or(false),
+        })
+    })
 }
 
 /// The phone link as settings.db holds it, and the choices the panel offers.
@@ -1405,6 +1472,7 @@ pub fn run() {
         })
         .manage(pty::PtyState::default())
         .manage(phone_link::FanoutBounds::default())
+        .manage(pair_approval::PairingPanels::default())
         .manage(shell::ShellState::default())
         .manage(secrets::SecretsState::default())
         .manage(fs::watch::FsWatchState::default())
@@ -1565,6 +1633,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         remote_link_rotate,
         remote_pairing_decide,
         remote_pair_requests,
+        remote_pairing_panel,
+        remote_pair_answered_in,
         remote_link_settings_show,
         remote_link_settings_save,
         remote_link_addresses,

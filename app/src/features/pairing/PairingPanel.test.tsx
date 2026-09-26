@@ -145,6 +145,7 @@ function client(
       for (const fn of present) fn(next);
     },
     pushRequests: () => asked(),
+    showing: vi.fn(async () => {}),
   };
 }
 
@@ -283,6 +284,8 @@ describe("PairingPanel: a phone that scanned", () => {
         (ask.querySelector("details") as HTMLDetailsElement).open === false,
       live: ask.closest("[aria-live]")?.getAttribute("aria-live"),
       count: screen.queryByTestId("pairing-request-count"),
+      // Deny, never Allow, takes Enter.
+      focused: document.activeElement?.textContent,
     }).toEqual({
       question: "Allow “Evan's iPhone” to use this computer?",
       check: ["Allow only if your phone shows:", "482 913"],
@@ -291,7 +294,20 @@ describe("PairingPanel: a phone that scanned", () => {
       fingerprintFolded: true,
       live: "polite",
       count: null,
+      focused: "Deny",
     });
+  });
+
+  // The main window stays quiet only while this panel says it is up.
+  it("says it is showing while mounted and that it is gone once unmounted", async () => {
+    const fake = client(on([]));
+    await mount(fake);
+    const mounted = vi.mocked(fake.showing).mock.calls.map((c) => c[0]);
+    cleanup();
+    expect({
+      mounted,
+      after: vi.mocked(fake.showing).mock.calls.map((c) => c[0]),
+    }).toEqual({ mounted: [true], after: [true, false] });
   });
 
   // Names are whatever a phone sends: two cards named alike differ only by

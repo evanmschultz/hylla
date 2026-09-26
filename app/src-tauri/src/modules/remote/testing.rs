@@ -80,6 +80,7 @@ pub(crate) async fn serve<R: Runtime>(
 pub(crate) fn pinned(addr: SocketAddr, desktop: &[u8; KEY_LEN]) -> PinnedDesktop {
     PinnedDesktop {
         addr,
+        also: Vec::new(),
         public: *desktop,
         handshake_timeout: Duration::from_secs(10),
     }

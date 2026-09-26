@@ -39,6 +39,11 @@ use crate::modules::pty::fanout::{self, FanoutConfigError, FanoutLimits};
 
 /// Absent = the server is OFF and no socket is bound.
 pub const BIND_KEY: &str = "remote_terminal.bind";
+/// Comma-separated further `ip:port` addresses served beside the bind and listed in the
+/// pairing link after it, so one phone reaches this desktop on the LAN or over a tailnet. One
+/// this machine cannot bind right now is left out of the link and logged, never fatal: the
+/// network it names may simply be down.
+pub const ALSO_BIND_KEY: &str = "remote_terminal.also_bind";
 /// Comma-separated exact origins admitted beside the bound address itself,
 /// e.g. `tauri://localhost` for the phone app's webview.
 pub const ORIGINS_KEY: &str = "remote_terminal.origins";
@@ -82,6 +87,7 @@ pub(super) const MAX_WRITE_BUFFER: usize = 4 * 1024 * 1024;
 pub enum RemoteError {
     Config(ConfigError),
     InvalidBind {
+        key: &'static str,
         value: String,
         reason: String,
     },
@@ -132,11 +138,8 @@ impl fmt::Display for RemoteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Config(e) => write!(f, "Pairing settings unreadable: {e}"),
-            Self::InvalidBind { value, reason } => {
-                write!(
-                    f,
-                    "{BIND_KEY} = {value:?} is not a socket address: {reason}"
-                )
+            Self::InvalidBind { key, value, reason } => {
+                write!(f, "{key} = {value:?} is not a socket address: {reason}")
             }
             Self::InvalidOrigin { value, reason } => {
                 write!(
@@ -204,12 +207,19 @@ impl std::error::Error for RemoteError {
 pub struct RemoteServer {
     addr: SocketAddr,
     task: JoinHandle<()>,
+    /// Further listeners, as bound; each serves the same router.
+    also: Vec<(SocketAddr, JoinHandle<()>)>,
     shared: Arc<Shared>,
 }
 
 impl RemoteServer {
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// The further addresses actually bound, in declared order.
+    pub fn also(&self) -> Vec<SocketAddr> {
+        self.also.iter().map(|(addr, _)| *addr).collect()
     }
 
     /// The serve task is still running. One that ended — its accept loop
@@ -227,7 +237,7 @@ impl RemoteServer {
     /// The open offer's v2 link, minting a fresh offer when none is open or
     /// the open one has expired.
     pub fn pairing(&self, now: SystemTime) -> Result<Pairing, PairingError> {
-        self.shared.pairing(self.addr, now)
+        self.shared.pairing(self.addr, &self.also(), now)
     }
 
     /// A new desktop identity: every enrolled phone, the open offer and every
@@ -287,6 +297,9 @@ impl RemoteServer {
 impl Drop for RemoteServer {
     fn drop(&mut self) {
         self.task.abort();
+        for (_, task) in &self.also {
+            task.abort();
+        }
         // Under the store lock for the same reason as a pause.
         let _store = self.shared.store();
         self.shared.stopped.store(true, Ordering::SeqCst);
@@ -504,6 +517,7 @@ impl Shared {
     pub(super) fn pairing(
         &self,
         addr: SocketAddr,
+        also: &[SocketAddr],
         now: SystemTime,
     ) -> Result<Pairing, PairingError> {
         if unspecified(addr) {
@@ -523,6 +537,7 @@ impl Shared {
         // The link carries the admission bound: it is the only one a phone has before its
         // first ADMIT.
         let link = PairingLink::new(addr, *store.keypair().public(), secret, AUTH_TIMEOUT)
+            .and_then(|link| link.with_also(also.to_vec()))
             .map_err(|e| match e {
                 LinkFormatError::UnspecifiedHost => PairingError::UnspecifiedHost(addr),
                 other => PairingError::Link(other),
@@ -777,9 +792,11 @@ pub async fn start_if_declared<R: Runtime>(
         bind.value
             .parse()
             .map_err(|e: std::net::AddrParseError| RemoteError::InvalidBind {
+                key: BIND_KEY,
                 value: bind.value.clone(),
                 reason: e.to_string(),
             })?;
+    let also_requested = declared_also_bind(cascade)?;
     let mut origins = declared_origins(cascade)?;
     // A session opened without a fanout has nothing a viewer can attach to.
     FanoutLimits::declared(cascade)
@@ -811,6 +828,21 @@ pub async fn start_if_declared<R: Runtime>(
     } else {
         origins.push(format!("http://{addr}"));
     }
+    let mut also_listeners = Vec::new();
+    for requested in also_requested {
+        let bound = match tokio::net::TcpListener::bind(requested).await {
+            Ok(listener) => listener.local_addr().map(|at| (at, listener)),
+            Err(e) => Err(e),
+        };
+        match bound {
+            Ok((at, listener)) if !unspecified(at) => {
+                origins.push(format!("http://{at}"));
+                also_listeners.push((at, listener));
+            }
+            Ok((at, _)) => log::warn!("{ALSO_BIND_KEY}: {at} is unspecified; left out"),
+            Err(e) => log::warn!("{ALSO_BIND_KEY}: can't listen on {requested}; left out: {e}"),
+        }
+    }
 
     let shared = Shared::new(
         link,
@@ -822,13 +854,57 @@ pub async fn start_if_declared<R: Runtime>(
         rpc,
     );
     let router = router(shared.clone());
+    let also = also_listeners
+        .into_iter()
+        .map(|(at, listener)| {
+            let router = router.clone();
+            let task = tokio::spawn(async move {
+                if let Err(e) = serve(listener, router).await {
+                    log::error!("remote terminal server on {at} stopped: {e}");
+                }
+            });
+            log::info!("remote terminal also listening on http://{at}/ (Noise-sealed ws)");
+            (at, task)
+        })
+        .collect();
     let task = tokio::spawn(async move {
         if let Err(e) = serve(listener, router).await {
             log::error!("remote terminal server stopped: {e}");
         }
     });
     log::info!("remote terminal listening on http://{addr}/ (Noise-sealed ws)");
-    Ok(Some(RemoteServer { addr, task, shared }))
+    Ok(Some(RemoteServer {
+        addr,
+        task,
+        also,
+        shared,
+    }))
+}
+
+/// Blank or absent is none. An entry that is not a socket address is a wrong declaration and
+/// refuses the start, unlike one that is merely not bindable right now.
+fn declared_also_bind(cascade: &Cascade) -> Result<Vec<SocketAddr>, RemoteError> {
+    let Some(listed) = cascade
+        .resolve_optional::<String>(ALSO_BIND_KEY)
+        .map_err(RemoteError::Config)?
+    else {
+        return Ok(Vec::new());
+    };
+    listed
+        .value
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            entry
+                .parse()
+                .map_err(|e: std::net::AddrParseError| RemoteError::InvalidBind {
+                    key: ALSO_BIND_KEY,
+                    value: entry.to_owned(),
+                    reason: e.to_string(),
+                })
+        })
+        .collect()
 }
 
 /// Serves with each connection's peer address, which the handshake gate
@@ -1273,6 +1349,73 @@ mod tests {
             Ok(server) => format!("started: {server:?}"),
             Err(e) => e.to_string(),
         }
+    }
+
+    /// A further address serves the same desktop and rides in the link after the bind; one
+    /// this machine does not hold is left out and logged, and the link still starts.
+    #[tokio::test]
+    async fn a_further_address_is_served_and_listed_and_one_that_cannot_bind_is_left_out() {
+        super::super::log_capture::install();
+        let whole = [
+            &FANOUT[..],
+            &FILTERS[..],
+            &GATE[..],
+            &[BUCKETS],
+            &PACING[..],
+        ]
+        .concat();
+        let also = (
+            "HYLLA_REMOTE_TERMINAL__ALSO_BIND",
+            "[::1]:0, 192.0.2.1:4960",
+        );
+        let server = testing::serve(
+            &declared(&[&whole[..], &[also]].concat()),
+            &super::super::mock_app_handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let shown = testing::pairing_link(&server);
+        let listed: Vec<SocketAddr> = shown.addrs().collect();
+        let further = listed.get(1).copied().expect("a further address");
+        let via_further = PairingLink::new(
+            further,
+            *shown.desktop_key(),
+            shown.secret().clone(),
+            shown.handshake_timeout(),
+        )
+        .expect("a link naming the further address");
+        let paired = testing::Phone::try_pair(
+            &via_further,
+            StaticKeypair::generate().expect("a phone key"),
+            WS_PATH,
+        )
+        .await
+        .is_ok();
+        let logged = super::super::log_capture::take()
+            .iter()
+            .any(|l| l.starts_with("WARN") && l.contains("192.0.2.1:4960"));
+        let unparsable = refusal(&declared(
+            &[
+                &whole[..],
+                &[("HYLLA_REMOTE_TERMINAL__ALSO_BIND", "tailnet")],
+            ]
+            .concat(),
+        ))
+        .await;
+
+        assert_eq!(
+            (
+                listed.len(),
+                listed[0] == server.addr(),
+                further.ip() == std::net::Ipv6Addr::LOCALHOST,
+                paired,
+                logged,
+                unparsable.starts_with(ALSO_BIND_KEY),
+            ),
+            (2, true, true, true, true, true),
+            "{listed:?} {unparsable}"
+        );
     }
 
     #[tokio::test]
@@ -2246,7 +2389,7 @@ mod tests {
             matches!(
                 server
                     .shared
-                    .pairing(a.parse().expect("an address"), SystemTime::now()),
+                    .pairing(a.parse().expect("an address"), &[], SystemTime::now()),
                 Err(PairingError::UnspecifiedHost(_))
             )
         });
