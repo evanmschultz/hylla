@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
 import { expect, it, vi } from "vitest";
+// The entry's own imports, transformed while collecting where no test timeout
+// runs; the spec then pays only for `main` itself, whose import is the subject.
+import "@xterm/xterm/css/xterm.css";
+import "./styles/globals.css";
+import "@/lib/pageMenuGuard";
+import "@/lib/platform";
 
 const seen = vi.hoisted(() => ({ menuBlockedAtReap: null as boolean | null }));
 
