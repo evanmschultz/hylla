@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! THIRTY-TWO versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! [`SCHEMA_VERSION`] versions today (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -54,7 +54,8 @@
 //! an unedited shipped row can take a newer shipped body, then the
 //! prompt-profiles step ([`PROMPT_PROFILES_STEP_FROM`]) a `description` on
 //! every prompt group (component) and `prompt_profiles`, the named ordered
-//! lists of components). Each
+//! lists of components, then [`PHONE_LINK_RECHECK_STEP`] writes the shipped
+//! `tuning.settings_recheck_ms` into a `phone_link` row that predates it). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -69,7 +70,7 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = PROMPT_PROFILES_STEP_FROM + 1;
+pub const SCHEMA_VERSION: i64 = PHONE_LINK_RECHECK_STEP;
 
 /// The version the `seeded_hash` step produces. The ONE place its number
 /// lives: the step arm, the DDL and the tests all derive from it.
@@ -79,6 +80,9 @@ pub(crate) const SEEDED_HASH_STEP: i64 = 32;
 /// lives, so a renumber at landing edits this line alone.
 const PROMPT_PROFILES_STEP_FROM: i64 = 32;
 
+/// The version the `phone_link` `settings_recheck_ms` step stamps. ONE constant,
+/// so its place in the sequence moves in one place.
+pub(crate) const PHONE_LINK_RECHECK_STEP: i64 = 34;
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
 /// `user_version` stamp, so schema and version land together or not at all.
@@ -1041,6 +1045,21 @@ CREATE TABLE IF NOT EXISTS artifact_roots (
 );
 "#;
 
+/// The [`PHONE_LINK_RECHECK_STEP`] step: a `phone_link` row written before `tuning.settings_recheck_ms`
+/// existed gains the shipped value, written into the row where the panel and
+/// MCP show it. Without it every such row reads as corrupt and the link goes
+/// off. A row with no `tuning` object is left as it is: it is corrupt either
+/// way, and filling one field would not make it whole. `?1` the value, `?2`
+/// the timestamp. Self-idempotent. FROZEN once shipped.
+const DDL_PHONE_LINK_RECHECK: &str = r#"
+UPDATE settings
+   SET value = json_set(value, '$.tuning.settings_recheck_ms', ?1),
+       updated_at = ?2
+ WHERE key = 'phone_link'
+   AND json_type(value, '$.tuning') = 'object'
+   AND json_type(value, '$.tuning.settings_recheck_ms') IS NULL
+"#;
+
 /// The [`SEEDED_HASH_STEP`] column: `shipped_seed_rows.seeded_hash`, the hash
 /// of the body a seed last wrote under a key.
 ///
@@ -1854,6 +1873,24 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                     .seal()?;
             }
             tx.execute_batch(DDL_PROMPT_PROFILES).await.seal()?;
+        }
+        from if from == PHONE_LINK_RECHECK_STEP - 1 => {
+            // TABLE guard as on the `15` arm: a file without `settings` has no
+            // row to complete.
+            if table_exists(tx, "settings").await? {
+                let shipped = crate::shipped_phone_link()?.tuning.settings_recheck_ms;
+                let shipped = i64::try_from(shipped).map_err(|e| {
+                    SettingsError::CorruptRow(format!(
+                        "shipped phone_link settings_recheck_ms {shipped}: {e}"
+                    ))
+                })?;
+                tx.execute(
+                    DDL_PHONE_LINK_RECHECK,
+                    [Value::Integer(shipped), Value::Text(util::now_rfc3339()?)],
+                )
+                .await
+                .seal()?;
+            }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
@@ -5165,6 +5202,90 @@ mod tests {
         tx.commit().await.expect("commit");
         assert_eq!(template_rows(&path).await, before);
         assert_eq!(db.profile_list(None).await.expect("list").items.len(), 1);
+    }
+
+    /// A file at the phone-link step's pre-version — every earlier step applied,
+    /// prompt profiles and seed hashes included — holding a phone_link row saved
+    /// before `settings_recheck_ms`, plus a template, a composite and a seed
+    /// record: the step completes the phone_link row and touches nothing else.
+    #[tokio::test]
+    async fn phone_link_step_completes_the_row_and_keeps_every_template_and_composite() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let saved = crate::PhoneLink {
+            enabled: true,
+            listen: Some("100.64.0.1:4960".to_owned()),
+            ..crate::shipped_phone_link().expect("seed parses")
+        };
+        let mut old_shape = serde_json::to_value(&saved).expect("json");
+        old_shape["tuning"]
+            .as_object_mut()
+            .expect("an object")
+            .remove("settings_recheck_ms");
+        {
+            let raw = Builder::new_local(path.as_std_path())
+                .build()
+                .await
+                .expect("build");
+            let conn = raw.connect().expect("connect");
+            for from in 0..PHONE_LINK_RECHECK_STEP - 1 {
+                let tx = begin_migration_tx(&conn).await.expect("tx");
+                apply_step(&tx, from).await.expect("shipped step");
+                tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+                commit_migration_tx(tx).await.expect("commit");
+            }
+            assert_eq!(
+                user_version(&conn).await.expect("uv"),
+                PHONE_LINK_RECHECK_STEP - 1
+            );
+            conn.execute_batch(
+                "INSERT INTO prompt_groups (name, updated_at) VALUES ('rust', '2020-01-01T00:00:00Z');
+                 INSERT INTO prompt_templates (prompt_group, node_type, action, template, updated_at)
+                     VALUES ('rust', 'code.function', 'summarize', 'rust body', '2020-01-01T00:00:00Z');
+                 INSERT INTO workflow_composites (name, body, created_at, updated_at)
+                     VALUES ('judge', '{\"k\":1}', '2020-01-03T00:00:00Z', '2020-01-03T00:00:00Z');
+                 INSERT INTO shipped_seed_rows (seed_set, seed_key, seeded_at, seeded_hash)
+                     VALUES ('workflow_composites', 'judge', '2020-01-03T00:00:00Z', 'abc123');",
+            )
+            .await
+            .expect("pre-step rows");
+            conn.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('phone_link', ?1, '2020-01-04T00:00:00Z')",
+                [Value::Text(old_shape.to_string())],
+            )
+            .await
+            .expect("the pre-step phone_link row");
+        }
+        let before = template_rows(&path).await;
+        assert_eq!(before.len(), 3, "one template, one composite, one record");
+
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("migrate across the phone-link step");
+        let shipped = crate::shipped_phone_link()
+            .expect("seed parses")
+            .tuning
+            .settings_recheck_ms;
+
+        assert_eq!(
+            (
+                user_version(db.conn()).await.expect("uv"),
+                db.phone_link().await.expect("reads cleanly"),
+                template_rows(&path).await == before,
+            ),
+            (
+                SCHEMA_VERSION,
+                Some(crate::PhoneLink {
+                    tuning: crate::PhoneLinkTuning {
+                        settings_recheck_ms: shipped,
+                        ..saved.tuning.clone()
+                    },
+                    ..saved
+                }),
+                true,
+            )
+        );
     }
 
     /// Every template, composite and seed-record row, whole, in key order —

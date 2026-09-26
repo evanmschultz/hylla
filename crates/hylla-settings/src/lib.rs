@@ -165,6 +165,10 @@ use libsql::{Builder, Connection};
 #[derive(Clone)]
 pub struct SettingsDb {
     conn: Connection,
+    /// The declared `storage.write.*` budget this handle was opened under, for
+    /// a read that must outlast a rival's lock rather than report it as a
+    /// fault. `None` for a handle opened without a declaration.
+    lock_budget: Option<OpenLockBudget>,
 }
 
 impl SettingsDb {
@@ -183,7 +187,10 @@ impl SettingsDb {
             .seal()?;
         let conn = db.connect().seal()?;
         migrate::migrate(&conn).await?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            lock_budget: None,
+        })
     }
 
     /// [`SettingsDb::open`] for a file another process may hold: the whole open
@@ -213,7 +220,10 @@ impl SettingsDb {
             Ok(conn)
         })
         .await?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            lock_budget: Some(budget),
+        })
     }
 
     /// Opens a purely in-memory `settings.db` (test substrate; nothing survives
@@ -225,12 +235,19 @@ impl SettingsDb {
         let db = Builder::new_local(":memory:").build().await.seal()?;
         let conn = db.connect().seal()?;
         migrate::migrate(&conn).await?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            lock_budget: None,
+        })
     }
 
     /// Borrows the underlying connection (crate-internal repo modules only).
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
+    }
+
+    pub(crate) fn lock_budget(&self) -> Option<&OpenLockBudget> {
+        self.lock_budget.as_ref()
     }
 }
 
@@ -254,7 +271,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 33);
+        assert_eq!(v, 34);
 
         for table in [
             "settings",
@@ -315,11 +332,19 @@ mod tests {
         let err = crate::migrate::migrate(db.conn())
             .await
             .expect_err("must reject future version");
+        let shown = err.to_string();
         let SettingsError::UnsupportedSchemaVersion { found, supported } = err else {
             panic!("expected UnsupportedSchemaVersion, got {err:?}");
         };
         assert_eq!(found, 999);
         assert_eq!(supported, SCHEMA_VERSION);
+        // The fix first; the numbers stay as detail.
+        assert!(
+            shown.starts_with("This settings file is from a newer Hylla. Update Hylla to open it.")
+                && shown.contains("999")
+                && shown.contains(&SCHEMA_VERSION.to_string()),
+            "{shown}"
+        );
     }
 
     /// A real on-disk v1 file (base tables + `user_version = 1`, no

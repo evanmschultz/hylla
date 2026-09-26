@@ -105,7 +105,10 @@ pub enum SettingsError {
     /// knows how to read. Refusing loudly (rather than reading a v(N+1) file
     /// through v(N) code) prevents silent misinterpretation of columns a
     /// future migration added or reshaped.
-    #[error("settings.db schema version {found} is newer than supported version {supported}")]
+    #[error(
+        "This settings file is from a newer Hylla. Update Hylla to open it. \
+         (settings.db schema version {found}; this Hylla reads up to {supported})"
+    )]
     UnsupportedSchemaVersion {
         /// The `user_version` actually found in the file.
         found: i64,

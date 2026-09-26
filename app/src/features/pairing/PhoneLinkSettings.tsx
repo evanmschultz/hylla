@@ -20,8 +20,10 @@ export interface PhoneLinkSettings {
 
 /** `PhoneLinkSettingsView` in `src-tauri/src/lib.rs`. */
 export interface PhoneLinkSettingsView {
-  /** `null`: no row saved yet, so the link is off. */
+  /** `null`: no row saved yet, or it cannot be read; the link is off. */
   settings: PhoneLinkSettings | null;
+  /** Why the stored row cannot be read; a save replaces it. */
+  unreadable: string | null;
   shipped: PhoneLinkSettings;
   fullAppCommands: string[];
   alwaysAllowed: string[];
@@ -38,6 +40,14 @@ export const tauriPhoneLinkSettingsClient: PhoneLinkSettingsClient = {
     invoke<PhoneLinkSettingsView>("remote_link_settings_save", { settings }),
 };
 
+/**
+ * The backend names fields as the row spells them, which MCP callers read;
+ * this screen calls `listen` "Address".
+ */
+function forScreen(line: string): string {
+  return line.replace(/^listen:/, "Address:");
+}
+
 /** A refused save arrives as `{ errors: string[] }` (`SaveRefused`). */
 function refusal(e: unknown): string[] {
   if (
@@ -45,9 +55,9 @@ function refusal(e: unknown): string[] {
     e !== null &&
     Array.isArray((e as { errors?: unknown }).errors)
   ) {
-    return (e as { errors: unknown[] }).errors.map(String);
+    return (e as { errors: unknown[] }).errors.map(String).map(forScreen);
   }
-  return [e instanceof Error ? e.message : String(e)];
+  return [forScreen(e instanceof Error ? e.message : String(e))];
 }
 
 function parseCommands(text: string): string[] {
@@ -55,6 +65,16 @@ function parseCommands(text: string): string[] {
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
+}
+
+function sameSet(a: string[], b: string[]): boolean {
+  const left = new Set(a);
+  const right = new Set(b);
+  return left.size === right.size && [...left].every((x) => right.has(x));
+}
+
+function sameList(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
 export function PhoneLinkSettingsForm({
@@ -121,6 +141,22 @@ export function PhoneLinkSettingsForm({
 
   const enabled = view?.settings?.enabled ?? false;
   const listed = parseCommands(commands);
+  const wholeApp =
+    listed.length > 0 && view !== null && sameSet(listed, view.fullAppCommands);
+  const unsaved =
+    current !== null &&
+    ((listen.trim() || null) !== (current.listen ?? null) ||
+      !sameList(listed, current.commands));
+  const summary =
+    listed.length === 0
+      ? [
+          "Nothing.",
+          "The phone can watch and type in terminals opened here.",
+          "It cannot open a shell.",
+        ]
+      : wholeApp
+        ? ["The whole app.", "The phone can open terminals and run commands."]
+        : [`${listed.length} command${listed.length === 1 ? "" : "s"}.`];
 
   return (
     <section
@@ -177,17 +213,22 @@ export function PhoneLinkSettingsForm({
         </details>
       </div>
 
-      <div className="flex flex-col gap-1.5">
-        <label htmlFor={commandsId} className="text-[12px] font-medium">
+      <fieldset className="m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0">
+        <legend className="mb-1.5 p-0 text-[12px] font-medium">
           What the phone may start
-        </label>
+        </legend>
         <p
           data-testid="phone-link-commands-summary"
-          className="text-[12px] text-muted-foreground"
+          data-tone={wholeApp ? "warning" : undefined}
+          className={`flex flex-col text-[12px] ${
+            wholeApp
+              ? "text-amber-700 dark:text-amber-400"
+              : "text-muted-foreground"
+          }`}
         >
-          {listed.length === 0
-            ? "Nothing. The phone can watch and type in terminals opened here. It cannot open a shell."
-            : `${listed.length} command${listed.length === 1 ? "" : "s"}.`}
+          {summary.map((line) => (
+            <span key={line}>{line}</span>
+          ))}
         </p>
         <div className="flex flex-wrap gap-2">
           <Button
@@ -211,6 +252,9 @@ export function PhoneLinkSettingsForm({
         </div>
         <details className="text-[11px] text-muted-foreground">
           <summary className="cursor-pointer">Edit the list</summary>
+          <label htmlFor={commandsId} className="mt-1 block">
+            Commands, one per line
+          </label>
           <Textarea
             id={commandsId}
             value={commands}
@@ -220,13 +264,28 @@ export function PhoneLinkSettingsForm({
             onChange={(e) => setCommands(e.target.value)}
             className="mt-1 font-mono text-[11px]"
           />
-          <p className="mt-1">
-            One command per line. "The whole app" includes opening terminals and
-            running commands.
-          </p>
         </details>
-      </div>
+      </fieldset>
 
+      {view?.unreadable ? (
+        <div
+          role="alert"
+          data-tone="error"
+          data-testid="phone-link-unreadable"
+          className="text-[12px] text-destructive"
+        >
+          {view.unreadable}
+        </div>
+      ) : null}
+      {unsaved && (
+        <p
+          data-testid="phone-link-unsaved"
+          className="flex flex-col text-[12px] text-amber-700 dark:text-amber-400"
+        >
+          <span>Not saved yet.</span>
+          <span>Save keeps it. The switch saves it too.</span>
+        </p>
+      )}
       {errors.length > 0 && (
         <div
           role="alert"

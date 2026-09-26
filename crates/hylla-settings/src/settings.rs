@@ -10,12 +10,12 @@ use libsql::{Row, Value};
 use serde_json::Value as Json;
 use time::OffsetDateTime;
 
-use crate::retry::execute_with_lock_retry;
 #[cfg(test)]
 use crate::retry::{
     LOCK_RETRY_MAX_ATTEMPTS as SETTING_CREATE_LOCK_MAX_ATTEMPTS,
     is_retryable_lock as is_retryable_setting_create_lock,
 };
+use crate::retry::{execute_with_lock_retry, query_first_row_with_lock_retry};
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
 
@@ -107,21 +107,26 @@ impl SettingsDb {
     /// Fetches one setting; a miss is `Ok(None)` (not an error — settings are
     /// optional, callers layer defaults elsewhere).
     ///
+    /// A read contends too: under `journal_mode=delete` a rival holding
+    /// `EXCLUSIVE` refuses readers, so the read spends the per-statement lock
+    /// budget before a brief lock can read as a fault.
+    ///
     /// # Errors
-    /// JSON/timestamp reconstruction or driver failures.
+    /// JSON/timestamp reconstruction, driver failures, or
+    /// [`SettingsError::LockRetryExhausted`].
     pub async fn setting_get(&self, key: &str) -> Result<Option<SettingEntry>, SettingsError> {
-        let mut rows = self
-            .conn()
-            .query(
-                "SELECT key, value, updated_at FROM settings WHERE key = ?1",
-                [Value::Text(key.to_string())],
-            )
-            .await
-            .seal()?;
-        match rows.next().await.seal()? {
-            Some(row) => Ok(Some(row_to_setting(&row)?)),
-            None => Ok(None),
-        }
+        let params = vec![Value::Text(key.to_string())];
+        let row = query_first_row_with_lock_retry(
+            || {
+                self.conn().query(
+                    "SELECT key, value, updated_at FROM settings WHERE key = ?1",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
+        row.map(|row| row_to_setting(&row)).transpose()
     }
 
     /// Deletes a setting; returns `true` if a row was removed.
@@ -236,6 +241,41 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
     use tokio::sync::Barrier;
+
+    /// A reader meets a rival's EXCLUSIVE lock that clears inside the
+    /// per-statement budget: the read succeeds rather than surfacing the lock.
+    #[tokio::test]
+    async fn a_read_waits_out_a_brief_exclusive_lock() {
+        use crate::retry::contention::{
+            hold_exclusive_lock_forever, open_contending_pair, release_write_lock,
+        };
+        let (_dir, holder, reader) = open_contending_pair().await;
+        holder.setting_set("k", &json!(1)).await.expect("seed");
+        hold_exclusive_lock_forever(&holder).await;
+
+        let (read, ()) = tokio::join!(reader.setting_get("k"), async {
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+            release_write_lock(&holder).await;
+        });
+
+        assert_eq!(read.expect("read").map(|e| e.value), Some(json!(1)));
+    }
+
+    /// A lock held past the budget is the typed exhaustion, never a backend
+    /// fault a caller would read as a broken file.
+    #[tokio::test]
+    async fn a_read_under_a_held_exclusive_lock_exhausts_the_budget() {
+        use crate::retry::contention::{hold_exclusive_lock_forever, open_contending_pair};
+        let (_dir, holder, reader) = open_contending_pair().await;
+        hold_exclusive_lock_forever(&holder).await;
+
+        let read = reader.setting_get("k").await;
+
+        assert!(
+            matches!(read, Err(SettingsError::LockRetryExhausted { .. })),
+            "{read:?}"
+        );
+    }
 
     fn settings_path(dir: &tempfile::TempDir) -> camino::Utf8PathBuf {
         camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path")

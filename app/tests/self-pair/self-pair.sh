@@ -72,32 +72,38 @@ codesign --verify --strict "$app"
 wd_port=$(free_port)
 link_port=$(free_port)
 
-# 3. The declaration. The app writes `desktop-settings.toml` itself on first
-#    launch; the only edit is the bind it ships commented out.
-say "writing the declaration"
-HYLLA_DATA_DIR="$data" TAURI_WEBDRIVER_PORT="$wd_port" "$bin" >"$work/desktop-seed.log" 2>&1 &
-seed=$!
-until [[ -f "$data/desktop-settings.toml" ]]; do sleep 1; done
-sleep 3; kill "$seed" 2>/dev/null || true; wait "$seed" 2>/dev/null || true
-grep -q '^# bind = ' "$data/desktop-settings.toml" ||
-  { echo "self-pair: no commented bind line to uncomment" >&2; exit 1; }
-sed -i '' "s|^# bind = .*|bind = \"127.0.0.1:$link_port\"|" "$data/desktop-settings.toml"
-
-say "starting the desktop on 127.0.0.1:$link_port (webdriver $wd_port)"
+say "starting the desktop (webdriver $wd_port)"
 HYLLA_DATA_DIR="$data" TAURI_WEBDRIVER_PORT="$wd_port" "$bin" >"$work/desktop.log" 2>&1 &
 desktop_pid=$!
 until curl -fsS -m 2 "http://127.0.0.1:$wd_port/status" >/dev/null 2>&1; do sleep 1; done
 
-# 4. The link, minted over the app's own IPC.
 session=$(curl -fsS -X POST "http://127.0.0.1:$wd_port/session" \
   -H 'content-type: application/json' \
   -d '{"capabilities":{"alwaysMatch":{},"firstMatch":[{}]}}')
 sid=$(jq -r '.value.sessionId' <<<"$session")
-invoke() { # invoke <command-name>
+invoke() { # invoke <command-name> [<args-json>]
+  local body args=${2-}
+  [[ -n "$args" ]] || args='{}'
+  body=$(jq -n --arg cmd "$1" --argjson args "$args" '{
+    script: "const d=arguments[arguments.length-1];window.__TAURI_INTERNALS__.invoke(arguments[0],arguments[1]).then(v=>d({view:v})).catch(e=>d({error:e}));",
+    args: [$cmd, $args]
+  }')
   curl -fsS -X POST "http://127.0.0.1:$wd_port/session/$sid/execute/async" \
-    -H 'content-type: application/json' \
-    -d "{\"script\":\"const d=arguments[arguments.length-1];window.__TAURI_INTERNALS__.invoke('$1').then(v=>d({view:v})).catch(e=>d({error:String(e)}));\",\"args\":[]}"
+    -H 'content-type: application/json' -d "$body"
 }
+
+# 3. The declaration: the settings.db `phone_link` row, turned on at this
+#    agent's port through the same save the Settings panel makes. Loopback
+#    only: the simulator shares it, and the port never touches the LAN.
+say "turning the phone link on at 127.0.0.1:$link_port"
+shown=$(invoke remote_link_settings_show)
+settings=$(jq -c --arg listen "127.0.0.1:$link_port" \
+  '(.value.view.settings // .value.view.shipped) + {enabled: true, listen: $listen}' <<<"$shown")
+saved=$(invoke remote_link_settings_save "{\"settings\":$settings}")
+jq -e '.value.view.settings.enabled == true' <<<"$saved" >/dev/null ||
+  { echo "self-pair: the phone link was not saved on: $saved" >&2; exit 1; }
+
+# 4. The link, minted over the app's own IPC.
 view=$(invoke remote_pairing_show)
 link=$(jq -r '.value.view.link // empty' <<<"$view")
 [[ -n "$link" ]] || { echo "self-pair: no pairing link: $view" >&2; exit 1; }
