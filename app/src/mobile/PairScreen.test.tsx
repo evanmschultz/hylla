@@ -125,24 +125,68 @@ describe("the pair screen a reader meets first", () => {
 });
 
 describe("while the computer decides", () => {
-  it("says to approve on the computer and Cancel asks to stop", async () => {
+  it("shows the match code to check against the computer, and Cancel asks to stop", async () => {
     const onCancel = vi.fn();
-    show({ onPair: () => new Promise(() => {}), onCancel });
+    show({
+      onPair: () => new Promise(() => {}),
+      onCancel,
+      matchCode: "482 913",
+    });
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Scan QR code" }));
     });
-    const status = screen.getByRole("status").textContent;
+    const main = screen.getByRole("main");
+    const shown = {
+      status: screen.getByRole("status").textContent,
+      lines: [...main.querySelectorAll("p")].map((p) => p.textContent),
+      words: wordsOnScreen(main),
+    };
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    expect([status, onCancel.mock.calls.length]).toEqual([
-      "Approve on your computer",
+    expect([shown, onCancel.mock.calls.length]).toEqual([
+      {
+        status: "Approve on your computer",
+        lines: ["Allow it only if the computer shows:", "482 913"],
+        words: 14,
+      },
       1,
     ]);
+  });
+
+  it("says it is connecting until the code arrives, never an empty code", async () => {
+    show({ onPair: () => new Promise(() => {}) });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Scan QR code" }));
+    });
+
+    expect({
+      status: screen.getByRole("status").textContent,
+      code: screen.queryByTestId("pair-match-code"),
+    }).toEqual({ status: "Connecting…", code: null });
   });
 });
 
 describe("a scan that fails", () => {
+  // Seen on the simulator: a failed scan stacked above the next try's own
+  // outcome, two errors of which only one was still true.
+  it("a failed scan's line goes once a link is typed or a pairing starts", async () => {
+    show({
+      scanner: camera({ scan: async () => Promise.reject("no camera") }),
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Scan QR code" }));
+    });
+    const failed = screen.queryByText(/Couldn't scan/) !== null;
+
+    fireEvent.change(screen.getByLabelText(/pairing link/i), {
+      target: { value: "http://x" },
+    });
+
+    expect([failed, screen.queryByText(/Couldn't scan/)]).toEqual([true, null]);
+  });
+
   it("a blocked camera says so and opens Settings", async () => {
     const scanner = camera({
       scan: async () => {

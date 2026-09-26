@@ -1,6 +1,6 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import * as React from "react";
 import { RPC_PATH } from "./desktopLink";
 import { LockScreen, PrivacyCover } from "./LockScreen";
@@ -240,6 +240,8 @@ function PairedPhone({
 
 export function MobileApp(): React.ReactElement {
   const [state, setState] = React.useState<State>({ kind: "loading" });
+  /** What this phone shows while it waits; the computer lists it under the same code. */
+  const [matchCode, setMatchCode] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     let live = true;
@@ -266,11 +268,15 @@ export function MobileApp(): React.ReactElement {
       setState({ kind: "unpaired", error: V1_LINK_MESSAGE });
       return;
     }
+    const onCode = new Channel<string>();
+    onCode.onmessage = setMatchCode;
+    setMatchCode(null);
     try {
       const desktop = await invoke<unknown>("link_pair", {
         link,
         label,
         path: RPC_PATH,
+        onCode,
       });
       if (!isPaired(desktop)) {
         throw new Error(
@@ -282,6 +288,8 @@ export function MobileApp(): React.ReactElement {
       setState({ kind: "paired", desktop });
     } catch (e) {
       setState({ kind: "unpaired", error: pairFailure(e) });
+    } finally {
+      setMatchCode(null);
     }
   }
 
@@ -309,7 +317,12 @@ export function MobileApp(): React.ReactElement {
       return <UnreadablePairing stuck={state.stuck} onForget={forget} />;
     case "unpaired":
       return (
-        <PairScreen onPair={pair} onCancel={cancelPair} error={state.error} />
+        <PairScreen
+          onPair={pair}
+          onCancel={cancelPair}
+          error={state.error}
+          matchCode={matchCode}
+        />
       );
     case "paired":
       return <PairedPhone desktop={state.desktop} onForget={forget} />;

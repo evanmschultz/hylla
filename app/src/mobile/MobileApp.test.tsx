@@ -283,18 +283,23 @@ describe("mobile entry", () => {
     expect(said).toEqual([true, true, true, true]);
   });
 
-  it("waits on 'Approve on your computer' and Cancel returns to the first screen with no error", async () => {
+  it("waits on 'Approve on your computer' with the native side's match code, and Cancel returns to the first screen with no error", async () => {
     const link = new FakeNativeLink();
     link.holdPair = true;
+    link.matchCode = "305 118";
     mockPhone({}, link);
     const MobileApp = await freshMobileApp();
 
     render(<MobileApp />);
     await pairWith(LINK);
-    const waiting = await screen.findByRole("status");
+    const code = (await screen.findByTestId("pair-match-code")).textContent;
+    const waiting = screen.getByRole("status");
     fireEvent.click(screen.getByRole("button", { name: /^cancel$/i }));
 
-    expect(waiting.textContent).toBe("Approve on your computer");
+    expect([waiting.textContent, code]).toEqual([
+      "Approve on your computer",
+      "305 118",
+    ]);
     expect(
       await screen.findByRole("button", { name: /scan qr code/i }),
     ).toBeTruthy();

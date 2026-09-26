@@ -53,8 +53,8 @@ function summaryLines(): string[] {
 }
 
 const FOUND: AddressChoice[] = [
-  { kind: "tailscale", ip: "100.101.102.103" },
-  { kind: "lan", ip: "192.168.1.20" },
+  { kind: "tailscale", ip: "100.101.102.103", take: true },
+  { kind: "lan", ip: "192.168.1.20", take: true },
 ];
 
 /** The backend's own refusal text (`InvalidPhoneLink::ListenRequired`). */
@@ -132,16 +132,21 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
     });
   });
 
-  it("takes the home network when there is no Tailscale, and never an address nobody vouched for", async () => {
+  // The order is the backend's declared setting; the form takes the first
+  // choice it marks and never one it leaves out.
+  it("takes the first address the declared order marks, and never one it leaves out", async () => {
     const home = accepting(null, [
-      { kind: "other", ip: "100.72.3.4" },
-      { kind: "lan", ip: "192.168.1.20" },
+      { kind: "other", ip: "100.72.3.4", take: false },
+      { kind: "tailscale", ip: "100.101.102.103", take: false },
+      { kind: "lan", ip: "192.168.1.20", take: true },
     ]);
     await mount(home);
     await flip();
     const sentHome = home.saveSettings.mock.calls.map(([s]) => s.listen);
     cleanup();
-    const other = accepting(null, [{ kind: "other", ip: "100.72.3.4" }]);
+    const other = accepting(null, [
+      { kind: "other", ip: "100.72.3.4", take: false },
+    ]);
     await mount(other);
     await flip();
 
@@ -207,8 +212,12 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
     }).toEqual({ open: true, focused: true });
   });
 
-  it("keeps a typed port when an address is picked", async () => {
-    await mount(accepting({ ...SHIPPED, listen: "10.0.0.9:5050" }, FOUND));
+  it("picking an address saves it in one step, keeping a typed port", async () => {
+    const client = accepting(
+      { ...SHIPPED, enabled: true, listen: "10.0.0.9:5050" },
+      FOUND,
+    );
+    await mount(client);
 
     await act(async () => {
       fireEvent.click(
@@ -218,9 +227,62 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
       );
     });
 
-    expect((screen.getByLabelText("Address") as HTMLInputElement).value).toBe(
-      "192.168.1.20:5050",
-    );
+    expect({
+      field: (screen.getByLabelText("Address") as HTMLInputElement).value,
+      sent: client.saveSettings.mock.calls.map(([s]) => [s.enabled, s.listen]),
+      using: screen.getByTestId("pairing-address").textContent,
+      unsaved: screen.queryByTestId("phone-link-unsaved"),
+    }).toEqual({
+      field: "192.168.1.20:5050",
+      sent: [[true, "192.168.1.20:5050"]],
+      using: "Using Home network 192.168.1.20:5050Change",
+      unsaved: null,
+    });
+  });
+
+  it("'Saved.' goes at the next edit, and never sits beside a link that failed", async () => {
+    let problem: string | null = null;
+    let row: PhoneLinkSettings = {
+      ...SHIPPED,
+      enabled: true,
+      listen: "100.64.0.1:4960",
+    };
+    const client = {
+      settings: vi.fn(async () => view(row, null, problem)),
+      saveSettings: vi.fn(async (s: PhoneLinkSettings) => {
+        row = s;
+        return view(s, null, problem);
+      }),
+      addresses: vi.fn(async () => FOUND),
+    } satisfies PhoneLinkSettingsClient;
+    const saved = () => screen.queryByText("Saved.") !== null;
+    await mount(client);
+    const pressSave = async () => {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      });
+    };
+
+    await pressSave();
+    const afterSave = saved();
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Address"), {
+        target: { value: "100.64.0.2:4960" },
+      });
+    });
+    const afterEdit = saved();
+    problem = CANT_LISTEN;
+    await pressSave();
+    const beside = {
+      saved: saved(),
+      says: screen.getByTestId("pairing-switch-state").textContent,
+    };
+
+    expect({ afterSave, afterEdit, beside }).toEqual({
+      afterSave: true,
+      afterEdit: false,
+      beside: { saved: false, says: "Not on. It couldn't start." },
+    });
   });
 
   it("with nothing found, offers no address buttons", async () => {
@@ -477,8 +539,8 @@ describe("PhoneLinkSettingsForm: the address field", () => {
   it("names an address Tailscale does not claim by the address alone", async () => {
     await mount(
       accepting(null, [
-        { kind: "tailscale", ip: "100.101.102.103" },
-        { kind: "other", ip: "100.72.3.4" },
+        { kind: "tailscale", ip: "100.101.102.103", take: true },
+        { kind: "other", ip: "100.72.3.4", take: false },
       ]),
     );
 

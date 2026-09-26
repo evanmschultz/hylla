@@ -51,13 +51,15 @@ export interface AddressChoice {
   /** `other`: shared range Tailscale does not claim; named by address alone. */
   kind: "tailscale" | "lan" | "other";
   ip: string;
+  /** Its kind is in the declared address order, so turning on may take it. */
+  take: boolean;
 }
 
 export interface PhoneLinkSettingsClient {
   settings(): Promise<PhoneLinkSettingsView>;
   saveSettings(settings: PhoneLinkSettings): Promise<PhoneLinkSettingsView>;
-  /** This computer's own addresses, Tailscale first. Turning on with none
-   * saved takes the first one a phone can be told about. */
+  /** This computer's own addresses in the declared order. Turning on with
+   * none saved takes the first one marked `take`. */
   addresses(): Promise<AddressChoice[]>;
 }
 
@@ -111,9 +113,9 @@ const NO_ADDRESS = [
   "Join Wi-Fi and try again, or type an address under More settings.",
 ];
 
-/** `other` is a shared range nobody vouched for, so it is never taken unasked. */
+/** The declared order decides; a kind it leaves out is never taken unasked. */
 function autoPick(found: AddressChoice[], suggested: number): string | null {
-  const first = found.find((c) => c.kind !== "other");
+  const first = found.find((c) => c.take);
   return first ? `${first.ip}:${suggested}` : null;
 }
 
@@ -291,6 +293,16 @@ export function PhoneLinkSettingsForm({
     setAddressWrong(aboutAddress);
   };
 
+  /** An edit makes "Saved." untrue until the next save. */
+  const editListen = (value: string) => {
+    setSaved(null);
+    setListen(value);
+  };
+  const editCommands = (value: string) => {
+    setSaved(null);
+    setCommands(value);
+  };
+
   /** Opens More settings at the address field. */
   const changeAddress = () => {
     setMoreOpen(true);
@@ -298,8 +310,13 @@ export function PhoneLinkSettingsForm({
     setTimeout(() => addressRef.current?.focus(), 0);
   };
 
-  /** `keep` leaves on/off as the row has it now, wherever it was last set. */
-  const save = async (enabled: boolean | "keep", via: "switch" | "save") => {
+  /** `keep` leaves on/off as the row has it now, wherever it was last set.
+   * `picked` is an address chosen from the list, saved with no second step. */
+  const save = async (
+    enabled: boolean | "keep",
+    via: "switch" | "save",
+    picked?: string,
+  ) => {
     if (current === null || busy !== null || inFlight.current) return;
     inFlight.current = true;
     // The switch's own line already says on or off, and is announced.
@@ -314,7 +331,12 @@ export function PhoneLinkSettingsForm({
       const trimmed = listen.trim();
       const edited = filled.current;
       let address =
-        listen === edited.listen ? row.listen : trimmed === "" ? null : trimmed;
+        picked ??
+        (listen === edited.listen
+          ? row.listen
+          : trimmed === ""
+            ? null
+            : trimmed);
       if (enabled === true && address === null) {
         address = autoPick(await found.current, fresh.suggestedPort);
         if (address === null) {
@@ -356,6 +378,10 @@ export function PhoneLinkSettingsForm({
   useEffect(() => {
     onStatus?.(status);
   }, [onStatus, status]);
+  // A save the link then failed on is not worth announcing once it recovers.
+  useEffect(() => {
+    if (failed) setSaved(null);
+  }, [failed]);
   const listed = parseCommands(commands);
   const wholeApp =
     listed.length > 0 && view !== null && sameSet(listed, view.fullAppCommands);
@@ -501,12 +527,6 @@ export function PhoneLinkSettingsForm({
           ))}
         </div>
       )}
-      {saved !== null && errors.length === 0 && (
-        <div role="status" className="text-[12px] text-muted-foreground">
-          {saved}
-        </div>
-      )}
-
       {children}
 
       {listening && serving !== null ? (
@@ -563,9 +583,11 @@ export function PhoneLinkSettingsForm({
                     }
                     aria-pressed={listen.trim() === c.value}
                     disabled={current === null}
+                    aria-disabled={switching || undefined}
                     onClick={() => {
+                      if (switching) return;
                       setListen(c.value);
-                      refuse([], false);
+                      void save("keep", "save", c.value);
                     }}
                   >
                     {KIND_LABEL[c.kind] === null
@@ -588,7 +610,7 @@ export function PhoneLinkSettingsForm({
               aria-describedby={addressWrong ? errorsId : undefined}
               disabled={current === null}
               onChange={(e) => {
-                setListen(e.target.value);
+                editListen(e.target.value);
                 // The complaint was about what is being retyped; it is stale now.
                 if (addressWrong) refuse([], false);
               }}
@@ -632,7 +654,7 @@ export function PhoneLinkSettingsForm({
                 variant="outline"
                 size="sm"
                 disabled={listed.length === 0}
-                onClick={() => setCommands("")}
+                onClick={() => editCommands("")}
               >
                 Allow nothing
               </Button>
@@ -641,7 +663,7 @@ export function PhoneLinkSettingsForm({
                 size="sm"
                 disabled={view === null}
                 onClick={() =>
-                  setCommands((view?.fullAppCommands ?? []).join("\n"))
+                  editCommands((view?.fullAppCommands ?? []).join("\n"))
                 }
               >
                 Allow the whole app
@@ -658,7 +680,7 @@ export function PhoneLinkSettingsForm({
                 rows={6}
                 spellCheck={false}
                 disabled={current === null}
-                onChange={(e) => setCommands(e.target.value)}
+                onChange={(e) => editCommands(e.target.value)}
                 className="mt-1 font-mono text-[11px]"
               />
             </details>
@@ -680,6 +702,14 @@ export function PhoneLinkSettingsForm({
                 className="text-[12px] text-amber-700 dark:text-amber-400"
               >
                 Not saved yet.
+              </span>
+            )}
+            {/* Beside the act it confirms, so it never outlives what it is
+                about at the top of the page; beside "It couldn't start" it
+                would read as all being well. */}
+            {saved !== null && errors.length === 0 && !failed && !unsaved && (
+              <span role="status" className="text-[12px] text-muted-foreground">
+                {saved}
               </span>
             )}
           </div>

@@ -42,6 +42,15 @@ const ASKING: PairRequest = {
   id: "7",
   label: "Evan's iPhone",
   fingerprint: "4444:5555:6666:7777:8888:9999:aaaa:bbbb",
+  code: "482 913",
+};
+
+/** A second phone on the same code, sending the same name. */
+const RACER: PairRequest = {
+  id: "8",
+  label: "Evan's iPhone",
+  fingerprint: "cccc:dddd:eeee:ffff:0000:1111:2222:3333",
+  code: "071 556",
 };
 
 function on(
@@ -267,18 +276,106 @@ describe("PairingPanel: a phone that scanned", () => {
 
     expect({
       question: ask.querySelector("p")?.textContent,
+      check: [...ask.querySelectorAll("p")].map((p) => p.textContent).slice(1),
       qr: screen.queryByTestId("pairing-qr"),
       buttons: [...ask.querySelectorAll("button")].map((b) => b.textContent),
       fingerprintFolded:
         (ask.querySelector("details") as HTMLDetailsElement).open === false,
       live: ask.closest("[aria-live]")?.getAttribute("aria-live"),
+      count: screen.queryByTestId("pairing-request-count"),
     }).toEqual({
       question: "Allow “Evan's iPhone” to use this computer?",
+      check: ["Allow only if your phone shows:", "482 913"],
       qr: null,
       buttons: ["Allow", "Deny"],
       fingerprintFolded: true,
       live: "polite",
+      count: null,
     });
+  });
+
+  // Names are whatever a phone sends: two cards named alike differ only by
+  // the code, so each shows its own and the owner allows by the code.
+  it("with two phones waiting, says how many and gives each its own code and answer", async () => {
+    const fake = client(on([], [], [ASKING, RACER]));
+    vi.mocked(fake.decide).mockResolvedValue(
+      on([{ ...IPHONE, label: RACER.label }]),
+    );
+    await mount(fake);
+    const cards = screen.getAllByTestId("pairing-request");
+    const shown = {
+      count: screen.getByTestId("pairing-request-count").textContent,
+      codes: screen
+        .getAllByTestId("pairing-request-code")
+        .map((c) => c.textContent),
+    };
+
+    await act(async () => {
+      fireEvent.click(
+        [...cards[1].querySelectorAll("button")].find(
+          (b) => b.textContent === "Allow",
+        ) as HTMLButtonElement,
+      );
+    });
+
+    expect({
+      shown,
+      sent: vi.mocked(fake.decide).mock.calls,
+      left: screen.queryAllByTestId("pairing-request").length,
+    }).toEqual({
+      shown: {
+        count: "2 phones are waiting. Allow only yours.",
+        codes: ["482 913", "071 556"],
+      },
+      sent: [[RACER.id, true]],
+      left: 0,
+    });
+  });
+
+  it("an Allow that did not land says so and pairs nothing", async () => {
+    const fake = client(on([], [], [ASKING]));
+    vi.mocked(fake.decide).mockRejectedValue(
+      "That code no longer works. Scan the new one.",
+    );
+    await mount(fake);
+
+    await click("Allow");
+
+    expect({
+      alert: screen.getByRole("alert").textContent,
+      paired: screen.queryByTestId("pairing-just-paired"),
+    }).toEqual({
+      alert: "That code no longer works. Scan the new one.",
+      paired: null,
+    });
+  });
+
+  // A paired line that outlives its phone says something false, and hides
+  // the code the next pairing needs.
+  it.each([
+    ["Revoke", "revokeDevice"],
+    ["Rotate key", "rotate"],
+  ] as const)("the paired line leaves with the phone on %s", async (_, act_) => {
+    const paired = { ...IPHONE, label: ASKING.label };
+    const fake = client(on([], [], [ASKING]));
+    vi.mocked(fake.decide).mockResolvedValue(on([paired]));
+    vi.mocked(fake[act_]).mockResolvedValue(on([]));
+    await mount(fake);
+    await click("Allow");
+    const before = screen.getByTestId("pairing-just-paired").textContent;
+
+    if (act_ === "revokeDevice") {
+      await click(`Revoke ${paired.label}`);
+    } else {
+      await click("Rotate key (unpair every phone)");
+      await click("Rotate key");
+    }
+
+    expect({
+      before,
+      after: screen.queryByTestId("pairing-just-paired"),
+      qr: screen.queryByTestId("pairing-qr") !== null,
+    }).toEqual({ before: "✓ Evan's iPhone is paired.", after: null, qr: true });
   });
 
   it("Allow sends the answer, then names the phone and puts the code away", async () => {

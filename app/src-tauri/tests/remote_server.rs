@@ -8,11 +8,11 @@ use std::time::{Duration, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
 use hylla_app_lib::modules::remote::{
-    decide_pair_request, pair_requests, start_if_declared, LinkStore, LinkTtls,
+    decide_pair_request, pair_requests, start_if_declared, LinkStore, LinkTtls, PairDecided,
 };
 use hylla_config::{Cascade, Layer};
 use hylla_remote_link::client::SealedClient;
-use hylla_remote_link::handshake::{Initiator, StaticKeypair};
+use hylla_remote_link::handshake::{match_code, Initiator, StaticKeypair};
 use hylla_remote_link::link::PairingLink;
 use hylla_remote_link::pacing::KeystrokePolicy;
 use hylla_remote_link::record::{Inbound, LinkBounds, RecordBuckets};
@@ -257,11 +257,20 @@ async fn lan_server_admits_only_a_sealed_handshake_from_an_allowed_origin_and_is
         .await
         .expect("the genuine pairing admits it to wait");
     let asked = pair_requests();
+    let own_code = match_code(waiting.session().handshake_hash()).expect("a match code");
     assert_eq!(
-        asked.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
-        vec!["integration phone"]
+        asked
+            .iter()
+            .map(|r| (r.label.as_str(), r.code.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("integration phone", own_code.as_str())]
     );
-    decide_pair_request(&asked[0].id, true).expect("the phone is waiting");
+    assert_eq!(
+        decide_pair_request(&asked[0].id, true)
+            .await
+            .expect("the phone is waiting"),
+        PairDecided::Paired
+    );
     tokio::time::timeout(Duration::from_secs(10), waiting.owner_answer())
         .await
         .expect("the answer in time")

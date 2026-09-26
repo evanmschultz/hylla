@@ -21,7 +21,7 @@ pub use pairing::{AutoRevoked, DeviceFault, FaultKind, PairedDevice, Pairing, Pa
 pub use presence::{live as live_connections, on_change as on_connections_change, LiveConnection};
 pub use requests::{
     decide as decide_pair_request, on_change as on_pair_requests_change, waiting as pair_requests,
-    NotWaiting, PairRequest,
+    Decided as PairDecided, NotWaiting, PairRequest,
 };
 pub use rpc::{COMMANDS_KEY, CONCURRENT_CALLS_KEY, OUTBOUND_FRAMES_KEY};
 pub use server::{

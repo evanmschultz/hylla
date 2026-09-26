@@ -33,6 +33,8 @@ type Props = {
   /** Ends a pairing still waiting for the computer's Allow. */
   onCancel: () => void;
   error: string | null;
+  /** Shown while waiting; the computer's Allow card carries the same code. */
+  matchCode?: string | null;
   scanner?: Scanner;
 };
 
@@ -47,6 +49,7 @@ export function PairScreen({
   onPair,
   onCancel,
   error,
+  matchCode = null,
   scanner = camera,
 }: Props): React.ReactElement {
   const [code, setCode] = React.useState("");
@@ -58,6 +61,8 @@ export function PairScreen({
   const name = label.trim() || thisDevice();
 
   async function pair(link: string): Promise<void> {
+    // A scan that failed before this try is not this try's outcome.
+    setScanProblem(null);
     setWaiting(true);
     try {
       await onPair(link, name);
@@ -93,14 +98,30 @@ export function PairScreen({
   if (waiting) {
     return (
       <main className="flex flex-1 flex-col justify-center gap-5 p-6">
-        <div
-          aria-hidden="true"
-          className="size-8 animate-spin rounded-full border-2 border-muted border-t-foreground motion-reduce:animate-none"
-        />
-        <h1 role="status" className="text-2xl font-semibold">
-          Approve on your computer
-        </h1>
-        <p className="text-base">Choose Allow in Hylla there.</p>
+        {matchCode === null ? (
+          <>
+            <div
+              aria-hidden="true"
+              className="size-8 animate-spin rounded-full border-2 border-muted border-t-foreground motion-reduce:animate-none"
+            />
+            <h1 role="status" className="text-2xl font-semibold">
+              Connecting…
+            </h1>
+          </>
+        ) : (
+          <>
+            <h1 role="status" className="text-2xl font-semibold">
+              Approve on your computer
+            </h1>
+            <p className="text-base">Allow it only if the computer shows:</p>
+            <p
+              data-testid="pair-match-code"
+              className="font-mono text-5xl font-semibold tracking-wider"
+            >
+              {matchCode}
+            </p>
+          </>
+        )}
         <Button size="lg" variant="outline" onClick={onCancel}>
           Cancel
         </Button>
@@ -166,7 +187,10 @@ export function PairScreen({
             <Input
               id="pairing-link"
               value={code}
-              onChange={(e) => setCode(e.target.value)}
+              onChange={(e) => {
+                setCode(e.target.value);
+                setScanProblem(null);
+              }}
               autoCapitalize="off"
               autoCorrect="off"
               autoComplete="off"

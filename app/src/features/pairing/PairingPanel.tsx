@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import { LinkDot } from "@/lib/remote/LinkDot";
 import { PhoneLinkDot } from "@/lib/remote/PhoneLinkDot";
 import { REMOTE_FAULT_EVENT } from "@/lib/remote/PhoneLinkFault";
+import { REMOTE_PAIR_REQUESTS_EVENT } from "@/lib/remote/PhoneWaiting";
 import {
   type PairingStatus,
   type PhoneLinkClient,
@@ -83,13 +84,14 @@ export interface AutoRevoked {
 /** `PairRequest` in `src-tauri/src/modules/remote/requests.rs`. */
 export interface PairRequest {
   id: string;
-  /** The name the phone gave itself. */
+  /** The name the phone gave itself. Anyone can send any name. */
   label: string;
   fingerprint: string;
+  /** What that phone's screen shows while it waits. */
+  code: string;
 }
 
-/** `REMOTE_PAIR_REQUESTS_EVENT` in `src-tauri/src/lib.rs`. */
-export const REMOTE_PAIR_REQUESTS_EVENT = "hylla:remote-pair-requests";
+export { REMOTE_PAIR_REQUESTS_EVENT };
 
 /** `PairingView` in `src-tauri/src/lib.rs`. */
 export type PairingView =
@@ -252,7 +254,8 @@ function ScanCode({
 }
 
 /** The one question a scan raises. The question takes the code's place, so
- * the next action is never in doubt. */
+ * the next action is never in doubt. The match code is the check: a name is
+ * whatever the phone sent. */
 function Ask({
   request,
   busy,
@@ -270,9 +273,15 @@ function Ask({
       <p className="text-[15px] font-semibold">
         Allow “{request.label || "A phone"}” to use this computer?
       </p>
-      <p className="text-[12px] text-muted-foreground">
-        It scanned your pairing code. Deny if it isn't yours.
-      </p>
+      <div className="flex flex-col gap-1">
+        <p className="text-[12px]">Allow only if your phone shows:</p>
+        <p
+          data-testid="pairing-request-code"
+          className="font-mono text-3xl font-semibold tracking-wider"
+        >
+          {request.code}
+        </p>
+      </div>
       <div className="flex gap-2">
         <Button size="sm" disabled={busy} onClick={() => onAnswer(true)}>
           Allow
@@ -317,8 +326,8 @@ export function PairingPanel({
   const [copiedLink, setCopiedLink] = useState<string | null>(null);
   /** With a phone on the link the code waits behind "Pair another phone". */
   const [another, setAnother] = useState(false);
-  /** The phone that paired while this panel was open, named once. */
-  const [justPaired, setJustPaired] = useState<string | null>(null);
+  /** The phone that paired while this panel was open, named until it leaves. */
+  const [justPaired, setJustPaired] = useState<PairedDevice | null>(null);
   const [refresh, setRefresh] = useState(0);
   /** Already shown under the switch; repeating it lower down is noise. */
   const [switchProblem, setSwitchProblem] = useState<string | null>(null);
@@ -337,10 +346,15 @@ export function PairingPanel({
         (d) => seen !== null && !seen.has(d.id),
       );
       if (fresh.length > 0) {
-        setJustPaired(fresh[fresh.length - 1].label);
+        setJustPaired(fresh[fresh.length - 1]);
         setAnother(false);
       }
-      known.current = new Set(view.devices.map((d) => d.id));
+      // A revoke, a rotation or an expiry takes the phone away, and its line with it.
+      const ids = new Set(view.devices.map((d) => d.id));
+      setJustPaired((was) => (was !== null && !ids.has(was.id) ? null : was));
+      known.current = ids;
+    } else {
+      setJustPaired(null);
     }
     setState({ kind: "ready", view });
   };
@@ -420,7 +434,7 @@ export function PairingPanel({
   const on = view?.state === "on" ? view : null;
   const phoneOnLink =
     on?.devices.some((d) => live.some((c) => c.deviceId === d.id)) ?? false;
-  const asking = on?.requests[0] ?? null;
+  const asking = on?.requests ?? [];
   // Once a phone is paired or on the link, the next phone is the exception.
   const showCode =
     on !== null && (another || (justPaired === null && !phoneOnLink));
@@ -552,19 +566,32 @@ export function PairingPanel({
             className="text-[13px] font-medium"
           >
             <span aria-hidden="true">✓ </span>
-            {justPaired} is paired.
+            {justPaired.label} is paired.
           </p>
         )}
         {on !== null && (
           <div aria-live="polite" className="flex flex-col gap-3">
-            {asking !== null ? (
-              <Ask
-                request={asking}
-                busy={busy}
-                onAnswer={(allow) =>
-                  void perform(() => client.decide(asking.id, allow))
-                }
-              />
+            {asking.length > 0 ? (
+              <>
+                {asking.length > 1 && (
+                  <p
+                    data-testid="pairing-request-count"
+                    className="text-[13px] font-medium"
+                  >
+                    {asking.length} phones are waiting. Allow only yours.
+                  </p>
+                )}
+                {asking.map((request) => (
+                  <Ask
+                    key={request.id}
+                    request={request}
+                    busy={busy}
+                    onAnswer={(allow) =>
+                      void perform(() => client.decide(request.id, allow))
+                    }
+                  />
+                ))}
+              </>
             ) : showCode ? (
               <ScanCode
                 qrSvg={on.qrSvg}

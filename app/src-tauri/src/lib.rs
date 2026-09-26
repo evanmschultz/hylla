@@ -895,8 +895,25 @@ async fn remote_pairing_decide(
     id: String,
     allow: bool,
 ) -> Result<PairingView, String> {
-    remote::decide_pair_request(&id, allow).map_err(|e| e.to_string())?;
-    host.view().await
+    use remote::PairDecided;
+    match remote::decide_pair_request(&id, allow)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        PairDecided::Paired | PairDecided::Denied => host.view().await,
+        PairDecided::NotPaired => Err("That code no longer works. Scan the new one.".to_owned()),
+        PairDecided::DeniedCodeStillWorks => Err(
+            "Denied, but the code could not be replaced and still works. Turn Pairing off and on."
+                .to_owned(),
+        ),
+    }
+}
+
+/// Phones waiting for Allow or Deny, for the main window's cue. Reads only:
+/// no code is minted, unlike `remote_pairing_show`.
+#[tauri::command]
+fn remote_pair_requests() -> Vec<remote::PairRequest> {
+    remote::pair_requests()
 }
 
 /// The phone link as settings.db holds it, and the choices the panel offers.
@@ -953,6 +970,23 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         self.settings
             .as_ref()
             .ok_or_else(|| SaveRefused::one("Pairing settings are not backed by settings.db"))
+    }
+
+    /// The declared address order. A missing row is a fault, never the
+    /// shipped order: the row is what the user edits.
+    async fn address_order(&self) -> Result<hylla_settings::AddressOrder, String> {
+        self.declared_db()
+            .map_err(|e| e.errors.join("\n"))?
+            .db
+            .address_order()
+            .await
+            .map_err(|e| format!("The address order setting can't be read.\n{e}"))?
+            .ok_or_else(|| {
+                format!(
+                    "The address order setting is missing.\nsettings `{}`",
+                    hylla_settings::PHONE_LINK_ADDRESS_ORDER_KEY
+                )
+            })
     }
 
     async fn settings_view(&self) -> Result<PhoneLinkSettingsView, SaveRefused> {
@@ -1029,11 +1063,15 @@ async fn remote_link_settings_save<R: tauri::Runtime>(
     host.save_settings(settings).await
 }
 
-/// Addresses the Pairing panel offers as one-click choices. Blocking only for
-/// a routing-table lookup, so it stays off the async runtime's worker.
+/// Addresses the Pairing panel offers as one-click choices, in the order
+/// settings.db declares. Blocking only for a routing-table lookup, so it stays
+/// off the async runtime's worker.
 #[tauri::command]
-async fn remote_link_addresses() -> Result<Vec<phone_link::AddressChoice>, String> {
-    tauri::async_runtime::spawn_blocking(phone_link::address_choices)
+async fn remote_link_addresses(
+    host: State<'_, RemoteHost>,
+) -> Result<Vec<phone_link::AddressChoice>, String> {
+    let order = host.address_order().await?;
+    tauri::async_runtime::spawn_blocking(move || phone_link::address_choices(&order))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("The Tailscale lookup settings are broken: {e}"))
@@ -1523,6 +1561,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         remote_device_revoke,
         remote_link_rotate,
         remote_pairing_decide,
+        remote_pair_requests,
         remote_link_settings_show,
         remote_link_settings_save,
         remote_link_addresses,
@@ -3005,6 +3044,34 @@ mod phone_link_host_tests {
         );
     }
 
+    /// The panel's order is the row's, edits included; a removed row is a
+    /// fault named by its key, never a quiet fall back to the shipped order.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_address_order_is_read_from_settings_db_and_a_missing_row_says_so() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let (host, db) = host(dir.path(), None).await;
+        let missing = host.address_order().await;
+        db.seed_default_address_order().await.expect("seed");
+        let shipped = host.address_order().await;
+        db.setting_set(
+            hylla_settings::PHONE_LINK_ADDRESS_ORDER_KEY,
+            &serde_json::json!(["lan"]),
+        )
+        .await
+        .expect("edit");
+        let edited = host.address_order().await;
+
+        use hylla_settings::AddressPreference::{Lan, Tailscale};
+        assert_eq!(
+            (
+                missing.map_err(|e| e.contains(hylla_settings::PHONE_LINK_ADDRESS_ORDER_KEY)),
+                shipped,
+                edited
+            ),
+            (Err(true), Ok(vec![Tailscale, Lan]), Ok(vec![Lan]))
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn on_with_no_address_is_refused_with_one_line_and_nothing_written() {
         let dir = tempfile::tempdir().expect("a temp dir");
@@ -3160,7 +3227,8 @@ mod phone_link_host_tests {
             eprintln!("OPTED OUT: real-address bind not tested (set {REAL_ADDRESSES_OPT_IN}=1)");
             return;
         }
-        let choice = phone_link::address_choices()
+        let order = hylla_settings::shipped_address_order().expect("the seed parses");
+        let choice = phone_link::address_choices(&order)
             .expect("the seed parses")
             .into_iter()
             .next()

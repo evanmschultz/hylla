@@ -778,6 +778,7 @@ async fn seed_and_capture_donor(
     hylla_workflow::seed_shipped_defaults(settings).await?;
     settings.seed_default_ingest_declarations().await?;
     settings.seed_default_phone_link().await?;
+    settings.seed_default_address_order().await?;
     settings
         .harness_list(Some(1))
         .await?

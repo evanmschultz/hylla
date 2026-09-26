@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use futures_util::{SinkExt, StreamExt};
 use hylla_config::Cascade;
 use hylla_remote_link::client::{ClientError, PinnedDesktop, SealedClient};
-use hylla_remote_link::handshake::{fingerprint, Initiator, StaticKeypair, KEY_LEN};
+use hylla_remote_link::handshake::{match_code, Initiator, StaticKeypair, KEY_LEN};
 use hylla_remote_link::link::PairingLink;
 use hylla_remote_link::record::Inbound;
 use tauri::{AppHandle, Runtime};
@@ -145,13 +145,33 @@ impl Phone {
     /// The owner's Allow or Deny for this waiting phone, then how the desktop
     /// ended the pairing connection: `pairing_approved` is the only `Ok`.
     pub(crate) async fn answer(mut self, allow: bool) -> Result<(), Ended> {
-        let print = fingerprint(self.key.public()).expect("a fingerprint");
-        let id = super::requests::waiting()
-            .into_iter()
-            .find(|r| r.fingerprint == print)
+        let id = self
+            .request()
             .expect("the phone is waiting for the owner")
             .id;
-        super::requests::decide(&id, allow).expect("the request is answered");
+        super::requests::decide(&id, allow)
+            .await
+            .expect("the request is answered");
+        self.ended().await
+    }
+
+    /// This phone's request as the desktop lists it, found by the match code
+    /// its own end of the handshake derives.
+    pub(crate) fn request(&self) -> Option<super::requests::PairRequest> {
+        let code = self.code();
+        super::requests::waiting()
+            .into_iter()
+            .find(|r| r.code == code)
+    }
+
+    /// The match code this phone would show.
+    pub(crate) fn code(&self) -> String {
+        match_code(self.client.session().handshake_hash()).expect("a match code")
+    }
+
+    /// How the desktop ended this waiting connection: `pairing_approved` is the
+    /// only `Ok`.
+    pub(crate) async fn ended(&mut self) -> Result<(), Ended> {
         match self.recv().await {
             Err((code, reason)) if (code, reason.as_str()) == super::server::CLOSE_APPROVED => {
                 Ok(())

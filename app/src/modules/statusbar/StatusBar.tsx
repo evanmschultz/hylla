@@ -17,6 +17,7 @@ import {
 } from "@/modules/ai/components/AiStatusBarControls";
 import { PhoneLinkDot } from "@/lib/remote/PhoneLinkDot";
 import { PhoneLinkFault } from "@/lib/remote/PhoneLinkFault";
+import { PhoneWaiting } from "@/lib/remote/PhoneWaiting";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import { LspStatusPill } from "@/modules/lsp";
 import type { WorkspaceEnv } from "@/modules/workspace";
@@ -192,6 +193,7 @@ export function StatusBar({
         <PhoneLinkFault
           onOpenSettings={() => void openSettingsWindow("pairing")}
         />
+        <PhoneWaiting onOpen={() => void openSettingsWindow("pairing")} />
         <PhoneLinkDot />
         <AgentStatusPill onClick={onOpenMini} />
         {panelOpen && hasComposer ? (

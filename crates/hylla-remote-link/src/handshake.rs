@@ -476,6 +476,26 @@ pub fn fingerprint(public: &[u8; KEY_LEN]) -> Result<String, LinkError> {
     Ok(out)
 }
 
+/// Domain tag so a match code can never equal any other BLAKE2s value this protocol computes.
+const MATCH_CODE_TAG: &[u8] = b"hylla.remote.match\0";
+/// Six digits: a racing phone must land on the owner's code by chance, one handshake per try.
+const MATCH_CODE_DIGITS: u32 = 6;
+
+/// The short code both screens show for one handshake, so the owner can tell which waiting
+/// phone is theirs. Derived from the handshake hash, which differs for every handshake and is
+/// identical on both ends of a genuine one. Written `123 456`.
+pub fn match_code(handshake_hash: &[u8; HASH_LEN]) -> Result<String, LinkError> {
+    let mut hash = blake2s()?;
+    hash.input(MATCH_CODE_TAG);
+    hash.input(handshake_hash);
+    let mut digest = [0u8; HASH_LEN];
+    hash.result(&mut digest);
+    let [a, b, c, d, e, f, g, h, ..] = digest;
+    let n = u64::from_be_bytes([a, b, c, d, e, f, g, h]) % 10u64.pow(MATCH_CODE_DIGITS);
+    let digits = format!("{n:06}");
+    Ok(format!("{} {}", &digits[..3], &digits[3..]))
+}
+
 /// The first message on the wire: `[version][mode] ‖ noise message 1 ‖ mac1`, mac1 covering
 /// everything before it. Public so an independent Noise implementation's message 1 can be framed
 /// for the differential test.
@@ -695,6 +715,54 @@ mod tests {
         assert_eq!(fa.len(), 39, "8 groups of 4 hex digits, 7 separators: {fa}");
         let key_hex: String = a.public().iter().map(|b| format!("{b:02x}")).collect();
         assert!(!key_hex.contains(&fa.replace(':', "")[..8]));
+    }
+
+    /// One whole PAIR: the match code each end would show.
+    fn paired_codes(
+        phone: &StaticKeypair,
+        desktop: &StaticKeypair,
+        psk: &[u8; PSK_LEN],
+    ) -> (String, String) {
+        let (initiator, hello) =
+            Initiator::pair(phone, desktop.public(), psk, "p", b"/ws").unwrap();
+        let (awaiting, reply) = Responder::read_hello(desktop, b"/ws", &hello, Some(psk))
+            .unwrap()
+            .respond()
+            .unwrap();
+        let (phone_side, confirm) = initiator.read_reply(&reply).unwrap();
+        let desktop_side = awaiting.admit(&confirm).unwrap();
+        (
+            match_code(phone_side.handshake_hash()).unwrap(),
+            match_code(desktop_side.handshake_hash()).unwrap(),
+        )
+    }
+
+    /// Both screens show the same code for one handshake, and a second phone racing with the
+    /// same QR gets its own.
+    #[test]
+    fn a_match_code_is_the_same_on_both_ends_and_differs_per_handshake() {
+        let desktop = StaticKeypair::generate().unwrap();
+        let psk = [9u8; PSK_LEN];
+        let (owner_phone, owner_desktop) =
+            paired_codes(&StaticKeypair::generate().unwrap(), &desktop, &psk);
+        let (racer_phone, racer_desktop) =
+            paired_codes(&StaticKeypair::generate().unwrap(), &desktop, &psk);
+        let shape = |c: &str| {
+            c.len() == 7
+                && c.as_bytes()[3] == b' '
+                && c.chars().filter(char::is_ascii_digit).count() == 6
+        };
+
+        assert_eq!(
+            (
+                owner_phone == owner_desktop,
+                racer_phone == racer_desktop,
+                owner_phone == racer_phone,
+                shape(&owner_phone),
+            ),
+            (true, true, false, true),
+            "{owner_phone} {owner_desktop} {racer_phone} {racer_desktop}"
+        );
     }
 
     #[test]
