@@ -15,6 +15,7 @@ pub mod authority;
 pub mod authority_gate;
 pub mod error;
 pub mod filter;
+pub mod notify;
 /// The ingest profile resolution, which lives BELOW this crate: three ingest
 /// hosts run it and only one of them is here.
 pub use hylla_prompt as prompt_profile;
