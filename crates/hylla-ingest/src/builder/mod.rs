@@ -19,10 +19,30 @@ pub mod docload;
 pub mod ids;
 pub mod registry;
 
-pub use chunk::{ChunkBuildOutput, ChunkParams, ChunkParamsError, build_page_chunks, chunk_text};
+pub use chunk::{
+    ChunkBuildOutput, ChunkParams, ChunkParamsError, PAGE_CHUNK_KIND, build_page_chunks, chunk_text,
+};
 pub use code::{BuildError, BuildOutput, CodeBuilder, file_node_id};
 pub use container::{ARTIFACT_KIND, CONTAINER_KIND_PREFIX, LanguageContainers, build_containers};
-pub use doc::{DocBuildError, DocBuildOutput, DocBuilder};
-pub use docload::{DocLoadBuildError, DocLoadBuilder, DocLoadOutput, PageContent};
+pub use doc::{
+    DocBuildError, DocBuildOutput, DocBuilder, MARKDOWN_FILE_KIND, MARKDOWN_SECTION_KIND,
+};
+pub use docload::{
+    DocLoadBuildError, DocLoadBuilder, DocLoadOutput, PAGED_DOC_KIND, PAGED_PAGE_KIND, PageContent,
+};
+
+/// Every kind the DOCUMENT builders mint and the enrichment tree summarizes.
+///
+/// Spelled from the constants the builders mint with, so a rename moves both at
+/// once. BOUND, stated because a guard hiding its bound is worse than none: a
+/// SIXTH document kind added to a builder without being added here is invisible
+/// to every consumer of this list.
+pub const DOC_SUMMARIZED_KINDS: &[&str] = &[
+    MARKDOWN_FILE_KIND,
+    MARKDOWN_SECTION_KIND,
+    PAGED_DOC_KIND,
+    PAGED_PAGE_KIND,
+    PAGE_CHUNK_KIND,
+];
 pub use ids::{BlockPos, build_id, nest};
 pub use registry::{NodeLookup, SlotResolution};

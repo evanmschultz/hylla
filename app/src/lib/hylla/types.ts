@@ -445,7 +445,7 @@ export interface PromptTemplate {
 export interface AlgoModelSetting {
   /** Provider-prefixed model id (required; blank = loud backend rejection). */
   model: string;
-  /** Reasoning-effort token (`low|medium|high|xhigh`); omit when unset. */
+  /** Reasoning-effort token (`low|medium|high|xhigh|max`); omit when unset. */
   reasoning_effort?: string;
   /** Embedding input-token cap; MUST be `> 0` (backend fail-loud, no `0 = unlimited`). */
   max_input_tokens?: number;
@@ -504,6 +504,12 @@ export interface ProviderSetting {
   timeout_ms: number;
   /** Connection bound in ms; MUST be `> 0` (backend fail-loud). */
   connect_timeout_ms: number;
+  /**
+   * Structured-output constraint as the operator's own JSON TEXT. Hylla picks
+   * no schema, so absence means nothing is constrained; a value that is not a
+   * JSON object is a loud backend refusal.
+   */
+  response_format?: string;
 }
 
 /**
@@ -751,18 +757,23 @@ export interface KanbanQuestion {
   /** Work-graph node id, the `question_id` an answer names. */
   id: string;
   author: string;
+  /** One-line title; `null` for a question written without one. */
+  title: string | null;
   body: string;
+  /** Id of the question this one follows up, when it is a follow-up. */
+  caused_by: string | null;
   answers: KanbanEntry[];
 }
 
 /** What an accepted answer wrote and how the resumed run ended — mirror of
- * `hylla_fe_api::CardAnswerOutcome`. */
+ * `hylla_fe_api::CardAnswerOutcome`. The run fields are all `null` for a
+ * board card, which resumes no run. */
 export interface CardAnswerOutcome {
   answer_id: string;
-  run_id: string;
-  step_key: string;
+  run_id: string | null;
+  step_key: string | null;
   /** `completed`, `failed`, `cancelled` or `suspended`. */
-  run_status: string;
+  run_status: string | null;
 }
 
 /**
@@ -802,7 +813,25 @@ export interface WorkflowStartOutcome {
 export interface KanbanBoard {
   columns: KanbanColumn[];
   runs: KanbanRun[];
+  /** Cards that are steps of a run. */
   cards: KanbanCard[];
+  /** Cards tied to no run, in id order. */
+  free_cards: KanbanFreeCard[];
+}
+
+/** One card tied to no run — mirror of `hylla_fe_api::KanbanFreeCard`. */
+export interface KanbanFreeCard {
+  /** Work-graph node id. */
+  id: string;
+  title: string;
+  /** The column the card's open window records; may be undeclared. */
+  column: string;
+  /** The branch its work happens on, once linked. */
+  branch: string | null;
+  body: string;
+  comments: KanbanEntry[];
+  questions: KanbanQuestion[];
+  outcomes: KanbanEntry[];
 }
 
 /**

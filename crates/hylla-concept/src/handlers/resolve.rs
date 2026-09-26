@@ -174,15 +174,7 @@ pub async fn resolve_slug(
     slug: &ConceptSlug,
 ) -> Result<ResolveSlugResult, ResolveSenseError> {
     let registry = Registry::load(store).await?;
-    let mut candidates = Vec::new();
-    for node in registry.nodes.values().filter(|node| {
-        node.core.name.as_str() == slug.as_str()
-            && matches!(node.core.kind.as_str(), CONCEPT_KIND | ALIAS_KIND)
-    }) {
-        candidates.push(registry.resolve_node(node)?);
-    }
-
-    match ConceptSenseMatches::from_candidates(candidates)? {
+    match registry.slug_matches(slug)? {
         ConceptSenseMatches::One(candidate) => Ok(ResolveSlugResult::Unique(candidate)),
         ConceptSenseMatches::Many(candidates) => Ok(ResolveSlugResult::Ambiguous(candidates)),
         ConceptSenseMatches::Zero => {
@@ -207,22 +199,46 @@ pub async fn resolve_exact(
     store: &dyn Storage,
     sense_id: &ConceptSenseId,
 ) -> Result<ConceptSenseCandidate, ResolveSenseError> {
-    let registry = Registry::load(store).await?;
-    let node = registry.nodes.get(sense_id.as_node_id()).ok_or_else(|| {
-        ResolveSenseError::ExactNotLive {
-            sense_id: sense_id.clone(),
-        }
-    })?;
-    registry.resolve_node(node)
+    Registry::load(store).await?.exact(sense_id)
 }
 
-struct Registry {
+/// One HEAD read of the live concept registry, so a batch resolves every
+/// member against the same state for the cost of one scan.
+pub(crate) struct Registry {
     nodes: HashMap<NodeId, Node>,
     alias_edges: HashMap<NodeId, Vec<Edge>>,
 }
 
 impl Registry {
-    async fn load(store: &dyn Storage) -> Result<Self, ResolveSenseError> {
+    /// Exact live Concept, or the canonical target of one valid alias.
+    pub(crate) fn exact(
+        &self,
+        sense_id: &ConceptSenseId,
+    ) -> Result<ConceptSenseCandidate, ResolveSenseError> {
+        let node = self.nodes.get(sense_id.as_node_id()).ok_or_else(|| {
+            ResolveSenseError::ExactNotLive {
+                sense_id: sense_id.clone(),
+            }
+        })?;
+        self.resolve_node(node)
+    }
+
+    /// Every distinct live canonical sense carrying `slug`, never narrowed.
+    pub(crate) fn slug_matches(
+        &self,
+        slug: &ConceptSlug,
+    ) -> Result<ConceptSenseMatches, ResolveSenseError> {
+        let mut candidates = Vec::new();
+        for node in self.nodes.values().filter(|node| {
+            node.core.name.as_str() == slug.as_str()
+                && matches!(node.core.kind.as_str(), CONCEPT_KIND | ALIAS_KIND)
+        }) {
+            candidates.push(self.resolve_node(node)?);
+        }
+        Ok(ConceptSenseMatches::from_candidates(candidates)?)
+    }
+
+    pub(crate) async fn load(store: &dyn Storage) -> Result<Self, ResolveSenseError> {
         let mut nodes = HashMap::new();
         let mut node_stream = store.nodes(NodeQuery {
             scope: Some(Scope::Corpus),

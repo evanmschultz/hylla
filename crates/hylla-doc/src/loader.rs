@@ -278,52 +278,242 @@ pub(crate) mod tests {
         assert!(bytes.ends_with(b"%%EOF"));
     }
 
-    /// The real end-to-end proof: bind the native pdfium library, load the
-    /// hand-built fixture PDF, and assert Layer0/Layer1/Layer2 all landed.
-    ///
-    /// `#[ignore]`d (not silently skipped as a pass) because it requires the
-    /// native pdfium dynamic library on disk, which this workspace does not
-    /// vendor (see [`PDFIUM_MAC_ARM64_DOWNLOAD_URL`]). Run explicitly via
-    /// `cargo nextest run -p hylla-doc --run-ignored ignored-only` with
-    /// `HYLLA_PDFIUM_LIB_DIR` set to the extracted library's directory.
+    /// Names the directory holding the native pdfium library. A declared
+    /// directory that does not hold it FAILS rather than skips: a wrong
+    /// declaration is a defect, not an absent dependency.
+    const LIB_DIR_ENV: &str = "HYLLA_PDFIUM_LIB_DIR";
+
+    /// Set by any tier that provisions pdfium, so an absent library FAILS there
+    /// instead of skipping — a provisioned tier must not go green on a skip.
+    const REQUIRE_ENV: &str = "HYLLA_REQUIRE_PDFIUM";
+
+    /// Where a developer checkout keeps the extracted library (`vendor/` is
+    /// gitignored, so a fresh clone or a lane has none and skips).
+    fn vendored_lib_dir() -> Utf8PathBuf {
+        Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vendor/pdfium/lib")
+    }
+
+    fn holds_pdfium(dir: &Utf8Path) -> bool {
+        Pdfium::pdfium_platform_library_name_at_path(dir.as_std_path()).is_file()
+    }
+
+    /// The library directory, or `Err` naming every place looked.
+    fn locate_pdfium() -> Result<Utf8PathBuf, String> {
+        if let Ok(declared) = std::env::var(LIB_DIR_ENV) {
+            let dir = Utf8PathBuf::from(declared);
+            assert!(
+                holds_pdfium(&dir),
+                "{LIB_DIR_ENV}={dir} holds no native pdfium library for this platform"
+            );
+            return Ok(dir);
+        }
+        let vendored = vendored_lib_dir();
+        if holds_pdfium(&vendored) {
+            return Ok(vendored);
+        }
+        Err(format!(
+            "native pdfium library not found: {LIB_DIR_ENV} unset and none at {vendored}; \
+             fetch {PDFIUM_MAC_ARM64_DOWNLOAD_URL} (or this platform's sibling asset)"
+        ))
+    }
+
+    /// One loader per process: pdfium's bindings are a process-global that
+    /// binds once, so tests sharing a process (`cargo test`) must share it.
+    static LOADER: std::sync::OnceLock<PdfiumDocLoader> = std::sync::OnceLock::new();
+
+    /// The bound loader, or `None` after printing a SKIP line naming pdfium and
+    /// the test. Panics instead of skipping when [`REQUIRE_ENV`] is set.
+    fn pdfium_loader_or_skip(test: &str) -> Option<&'static PdfiumDocLoader> {
+        let lib_dir = match locate_pdfium() {
+            Ok(dir) => dir,
+            Err(reason) => {
+                assert!(
+                    std::env::var_os(REQUIRE_ENV).is_none(),
+                    "{test}: {REQUIRE_ENV} is set but {reason}"
+                );
+                eprintln!("SKIP {test}: {reason}");
+                return None;
+            }
+        };
+        Some(LOADER.get_or_init(|| {
+            PdfiumDocLoader::bind_at(&lib_dir).expect("bind native pdfium library")
+        }))
+    }
+
+    fn blob_store() -> (TempDir, FsBlobStore) {
+        let dir = TempDir::new().expect("tempdir");
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        (dir, FsBlobStore::new(root))
+    }
+
+    fn stored_entries(dir: &TempDir) -> usize {
+        std::fs::read_dir(dir.path())
+            .expect("read blob root")
+            .count()
+    }
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        tokio::runtime::Runtime::new()
+            .expect("build tokio runtime")
+            .block_on(future)
+    }
+
+    /// A multi-page PDF written by a real PDF library, not by hand: an
+    /// object-numbered xref, FlateDecode-compressed content streams, one page
+    /// per entry of `page_texts`, in order.
+    fn library_written_pdf(page_texts: &[&str]) -> Vec<u8> {
+        use lopdf::{Document, Object, Stream, dictionary};
+
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let mut kids = Vec::with_capacity(page_texts.len());
+        for text in page_texts {
+            // lopdf keeps a stream raw when deflate would not shrink it; the
+            // balanced save/restore run gives it something to shrink.
+            let mut content = Stream::new(
+                dictionary! {},
+                format!(
+                    "{}BT /F1 14 Tf 20 300 Td ({text}) Tj ET",
+                    "q Q\n".repeat(64)
+                )
+                .into_bytes(),
+            );
+            content.compress().expect("compress content stream");
+            assert!(
+                content.dict.has(b"Filter"),
+                "fixture must carry a compressed stream"
+            );
+            let content_id = doc.add_object(content);
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "Contents" => content_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 400.into()],
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+            });
+            kids.push(page_id.into());
+        }
+        let count = i64::try_from(kids.len()).expect("page count fits i64");
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => kids,
+                "Count" => count,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).expect("serialize fixture pdf");
+        bytes
+    }
+
+    /// A clean document yields Layer0 raw bytes plus one rendered PNG and one
+    /// text string per page, each page's text on that page and no other.
     #[test]
-    #[ignore = "requires the native pdfium dynamic library on disk; download \
-                PDFIUM_MAC_ARM64_DOWNLOAD_URL (or your platform's sibling asset), \
-                extract it, and set HYLLA_PDFIUM_LIB_DIR to the extracted directory \
-                before running with --run-ignored ignored-only"]
-    fn pdfium_loads_a_real_pdf_into_all_three_layers() {
-        let lib_dir = std::env::var("HYLLA_PDFIUM_LIB_DIR")
-            .expect("HYLLA_PDFIUM_LIB_DIR must be set to run this ignored test");
-        let lib_dir = Utf8PathBuf::from(lib_dir);
+    fn pdfium_loads_a_real_pdf_into_page_images_and_page_text() {
+        let Some(loader) =
+            pdfium_loader_or_skip("pdfium_loads_a_real_pdf_into_page_images_and_page_text")
+        else {
+            return;
+        };
+        let (_dir, blobs) = blob_store();
+        let first = "Hylla page one lossless ingestion";
+        let second = "Hylla page two per-page text layer";
 
-        let loader = PdfiumDocLoader::bind_at(&lib_dir).expect("bind native pdfium library");
+        let loaded = run(loader.load(library_written_pdf(&[first, second]), &blobs))
+            .expect("load fixture pdf");
 
-        let runtime = tokio::runtime::Runtime::new().expect("build tokio runtime");
-        runtime.block_on(async {
-            let store_dir = TempDir::new().expect("tempdir");
-            let root =
-                Utf8PathBuf::from_path_buf(store_dir.path().to_path_buf()).expect("utf8 tempdir");
-            let blobs = FsBlobStore::new(root);
-
-            let pdf_bytes = minimal_pdf_bytes("Hello Hylla");
-            let loaded = loader
-                .load(pdf_bytes, &blobs)
-                .await
-                .expect("load fixture pdf");
-
-            assert_eq!(loaded.raw.content_type, "application/pdf");
-            assert!(loaded.raw.byte_len > 0);
-
-            assert_eq!(loaded.pages.len(), 1, "fixture has exactly one page");
-            let page = &loaded.pages[0];
-            assert_eq!(page.index, 0);
+        assert_eq!(loaded.raw.content_type, "application/pdf");
+        assert!(loaded.raw.byte_len > 0);
+        assert!(loaded.gate_warnings.is_empty());
+        assert_eq!(loaded.pages.len(), 2, "fixture has exactly two pages");
+        for (index, page) in loaded.pages.iter().enumerate() {
+            assert_eq!(page.index, index);
             assert_eq!(page.image.content_type, "image/png");
             assert!(page.image.byte_len > 0);
-            assert!(
-                page.text.contains("Hello Hylla"),
-                "expected extracted text to contain the page's content stream text, got: {:?}",
-                page.text
-            );
-        });
+        }
+        let texts: Vec<&str> = loaded.pages.iter().map(|p| p.text.trim()).collect();
+        assert_eq!(texts, vec![first, second]);
+    }
+
+    /// The hand-built single-page fixture shared with the gate-order tests
+    /// also loads, so those tests' clean control is a document pdfium accepts.
+    #[test]
+    fn pdfium_loads_the_hand_built_fixture() {
+        let Some(loader) = pdfium_loader_or_skip("pdfium_loads_the_hand_built_fixture") else {
+            return;
+        };
+        let (_dir, blobs) = blob_store();
+
+        let loaded =
+            run(loader.load(minimal_pdf_bytes("Hello Hylla"), &blobs)).expect("load fixture pdf");
+
+        assert_eq!(loaded.pages.len(), 1);
+        assert!(
+            loaded.pages[0].text.contains("Hello Hylla"),
+            "got: {:?}",
+            loaded.pages[0].text
+        );
+    }
+
+    /// Hostile and malformed bytes die at the pure-Rust gate on the REAL
+    /// loader: the typed gate error, and no Layer0 blob — which the gate-first
+    /// order writes only after the gate passes and before pdfium parses.
+    #[test]
+    fn pdfium_loader_refuses_hostile_and_malformed_pdfs_at_the_gate() {
+        let Some(loader) =
+            pdfium_loader_or_skip("pdfium_loader_refuses_hostile_and_malformed_pdfs_at_the_gate")
+        else {
+            return;
+        };
+        let malformed = b"%PDF-1.4\nthis is not a real pdf body and has no xref".to_vec();
+        let mut bomb_doc =
+            lopdf::Document::load_mem(&library_written_pdf(&["bomb"])).expect("reload fixture");
+        let mut bomb = lopdf::Stream::new(lopdf::dictionary! {}, vec![b'0'; 2 * 1024 * 1024]);
+        bomb.compress().expect("compress bomb stream");
+        bomb_doc.add_object(bomb);
+        let mut bomb_bytes = Vec::new();
+        bomb_doc.save_to(&mut bomb_bytes).expect("serialize bomb");
+
+        // Control: handed straight to pdfium, the malformed bytes fail as a
+        // pdfium error and the bomb parses, so only the gate yields the
+        // outcomes asserted below.
+        assert!(
+            loader
+                .pdfium
+                .load_pdf_from_byte_vec(malformed.clone(), None)
+                .is_err()
+        );
+        assert!(
+            loader
+                .pdfium
+                .load_pdf_from_byte_vec(bomb_bytes.clone(), None)
+                .is_ok()
+        );
+
+        let (dir, blobs) = blob_store();
+        match run(loader.load(malformed, &blobs)) {
+            Err(DocLoadError::Gate(PdfGateError::StructureInvalid(_))) => {}
+            other => panic!("malformed pdf: expected the gate's StructureInvalid, got {other:?}"),
+        }
+        match run(loader.load(bomb_bytes, &blobs)) {
+            Err(DocLoadError::Gate(PdfGateError::DecompressionBomb { .. })) => {}
+            other => panic!("bomb pdf: expected the gate's DecompressionBomb, got {other:?}"),
+        }
+        assert_eq!(
+            stored_entries(&dir),
+            0,
+            "Layer0 was written for a refused document"
+        );
     }
 }

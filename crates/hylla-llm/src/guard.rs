@@ -1637,7 +1637,9 @@ mod tests {
                 | LlmError::Decode(_)
                 | LlmError::EmptyResult(_)
                 | LlmError::Prompt(_)
-                | LlmError::UnknownTokenizer { .. }),
+                | LlmError::UnknownTokenizer { .. }
+                | LlmError::UnparseableResponseFormat { .. }
+                | LlmError::NonObjectResponseFormat { .. }),
             ) => panic!("live embed against {endpoint} failed with a NON-transport error: {e}"),
         };
         assert_eq!(out.len(), 3);

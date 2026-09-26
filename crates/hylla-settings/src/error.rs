@@ -131,6 +131,49 @@ pub enum SettingsError {
     #[error("stored row failed to reconstruct a valid value: {0}")]
     CorruptRow(String),
 
+    /// A node-type declaration left a half blank. Every half becomes part of a
+    /// prompt coordinate, so a blank one files a template under a key no lookup
+    /// can spell — refused at the write rather than read back as a live route.
+    #[error("node type {raw:?} declares a blank {part}")]
+    BlankNodeTypeDeclaration {
+        /// The raw ingest kind the declaration is keyed on.
+        raw: String,
+        /// Which half was blank.
+        part: &'static str,
+    },
+
+    /// A prompt body renders to nothing an agent could act on. Refused at the
+    /// write under the rule the resolver reads by, so an operator learns at the
+    /// edit rather than at the ingest that consumes it.
+    #[error("prompt profile {prompt_group:?} holds an empty template for {node_type}/{action}")]
+    BlankPromptTemplate {
+        /// Group half of the key the write targeted.
+        prompt_group: String,
+        /// Node type half of the key.
+        node_type: String,
+        /// Action half of the key.
+        action: String,
+    },
+
+    /// A prompt body's fence does not enclose its content slot, so the render
+    /// path refuses it. Refused at the write under that same rule: the
+    /// arrangement is the editor's to fix, and no corpus text can move a marker.
+    #[error(
+        "prompt profile {prompt_group:?} holds an unservable template for {node_type}/{action}: {source}"
+    )]
+    UnservablePromptTemplate {
+        /// Group half of the key the write targeted.
+        prompt_group: String,
+        /// Node type half of the key.
+        node_type: String,
+        /// Action half of the key.
+        action: String,
+        /// The arrangement fault, naming the offending slot occurrence. Boxed
+        /// because an unboxed one widens every `Result` in this crate.
+        #[source]
+        source: Box<hylla_llm::prompts::PromptError>,
+    },
+
     /// A trust API call was handed a RELATIVE path. Trust decisions gate
     /// filesystem access and MUST be anchored to an unambiguous absolute
     /// location — a relative path would silently resolve against whatever `cwd`
@@ -446,6 +489,56 @@ pub enum SettingsError {
 }
 
 impl SettingsError {
+    /// Whether this refusal is about a value THE CALLER DECLARED, refused
+    /// before anything was written.
+    ///
+    /// A surface with a fault axis — HTTP status, JSON-RPC error code — owes the
+    /// distinction: a blank prompt body or a relative trust path is the
+    /// operator's own declaration and their edit to make, and reporting it as a
+    /// server fault sends them to file a bug about their own input.
+    ///
+    /// NARROW BY DESIGN. A lookup MISS (`PromptNotFound`, `LspNotRegistered`), a
+    /// CONFLICT (`ProfileInUse`), and every store, schema and contention fault
+    /// are all `false`: each is caller-visible in its own way, but none is "the
+    /// value you declared is not one we can store", and a surface that wants to
+    /// branch on those wants a different question.
+    ///
+    /// EXHAUSTIVE, with no wildcard: a new variant must be classified here
+    /// before it compiles, which is the only way a refusal inventory stays
+    /// complete.
+    #[must_use]
+    pub fn is_declaration_refusal(&self) -> bool {
+        match self {
+            Self::InvalidTimeout { .. }
+            | Self::BlankNodeTypeDeclaration { .. }
+            | Self::BlankPromptTemplate { .. }
+            | Self::UnservablePromptTemplate { .. }
+            | Self::RelativeTrustPath { .. }
+            | Self::RelativeArtifactRoot { .. }
+            | Self::UnknownTrustDecision { .. }
+            | Self::TrustPathTooBroad { .. }
+            | Self::EnvValuesNotPersistable { .. }
+            | Self::InvalidApiKeyEnvVar { .. }
+            | Self::InvalidRouteKey { .. }
+            | Self::InvalidRouteEnvName { .. } => true,
+            Self::PromptNotFound { .. }
+            | Self::UnsupportedSchemaVersion { .. }
+            | Self::CorruptRow(_)
+            | Self::TrustReserveLost { .. }
+            | Self::TrustReleaseNotHeld { .. }
+            | Self::LspNotRegistered { .. }
+            | Self::StoredApiKeyEnvVarInvalid { .. }
+            | Self::SecureDeleteUnavailable { .. }
+            | Self::ForeignKeysUnavailable { .. }
+            | Self::ProfileInUse { .. }
+            | Self::DeleteRaceExhausted { .. }
+            | Self::LockRetryExhausted { .. }
+            | Self::OpenLockContended { .. }
+            | Self::Backend(_)
+            | Self::Json(_) => false,
+        }
+    }
+
     /// Label naming the profile behind an api-key refusal, unless rendering it
     /// would reproduce `rejected`.
     ///

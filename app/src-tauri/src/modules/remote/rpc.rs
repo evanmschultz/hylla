@@ -373,20 +373,32 @@ pub(super) async fn handle(
     )
 }
 
-/// Each call runs as its own task and answers by id when it finishes. Every
-/// return drops `calls`, which aborts whatever is still running.
+/// How the loop ended. The socket is dealt with AFTER `calls` is dropped: the
+/// closing handshake waits on the phone, and a cancelled call must not stay
+/// alive for that wait.
+enum LastWord {
+    Close((u16, &'static str)),
+    /// The phone closed; complete its handshake.
+    Finish,
+    /// Nothing left to say, and nobody left to say it to.
+    Quiet,
+}
+
+/// Each call runs as its own task and answers by id when it finishes. Leaving
+/// the loop drops `calls`, which aborts whatever is still running.
 async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: Revocation) {
     let (out, mut queued) = Outbound::new(rpc.limits.outbound_frames);
     let (device_id, label) = revocation.device().unwrap_or_default();
-    // Held for the whole loop: every `return` below drops it, so a connection
-    // can never be listed as present after its socket is gone.
-    let _present = presence::join(presence::LiveConnection {
+    // Held for the whole loop and released with it, never across the closing
+    // handshake: a connection may not be listed as present while it is only
+    // waiting for a phone that has already been told it is over.
+    let present = presence::join(presence::LiveConnection {
         connection: out.connection,
         device_id,
         label,
     });
     let mut calls = JoinSet::new();
-    loop {
+    let last = loop {
         let admit = calls.len() < rpc.limits.concurrent_calls;
         // Unbiased, so streamed output never starves the phone's input and a
         // busy phone never starves the output.
@@ -400,8 +412,8 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
         };
         let step = tokio::select! {
             biased;
-            ended = revocation.revoked() => return socket.close(ended.close()).await,
-            reason = out.ended() => return socket.close(reason).await,
+            ended = revocation.revoked() => break LastWord::Close(ended.close()),
+            reason = out.ended() => break LastWord::Close(reason),
             step = traffic => step,
         };
         let incoming = match step {
@@ -410,12 +422,12 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
                 // a full queue must still end the connection meanwhile.
                 let sent = tokio::select! {
                     biased;
-                    _ = revocation.revoked() => return,
-                    _ = out.ended() => return,
+                    _ = revocation.revoked() => break LastWord::Quiet,
+                    _ = out.ended() => break LastWord::Quiet,
                     sent = socket.send(&bytes) => sent,
                 };
                 if sent.is_err() {
-                    return;
+                    break LastWord::Quiet;
                 }
                 continue;
             }
@@ -429,18 +441,25 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
         };
         let bytes = match incoming {
             Incoming::Frame(bytes) => bytes,
-            Incoming::Unsupported => return socket.close(CLOSE_UNSUPPORTED).await,
-            Incoming::Closed => return socket.finish().await,
-            Incoming::Gone => return,
+            Incoming::Unsupported => break LastWord::Close(CLOSE_UNSUPPORTED),
+            Incoming::Closed => break LastWord::Finish,
+            Incoming::Gone => break LastWord::Quiet,
         };
         let call = match PhoneFrame::decode(&bytes) {
             Ok(call) => call,
             Err(e) => {
                 log::debug!("remote rpc: refused a frame: {e}");
-                return socket.close(CLOSE_INVALID_FRAME).await;
+                break LastWord::Close(CLOSE_INVALID_FRAME);
             }
         };
         calls.spawn(run_call(rpc.clone(), call, out.clone()));
+    };
+    drop(calls);
+    drop(present);
+    match last {
+        LastWord::Close(reason) => socket.close(reason).await,
+        LastWord::Finish => socket.finish().await,
+        LastWord::Quiet => {}
     }
 }
 
@@ -712,15 +731,12 @@ mod tests {
         );
     }
 
-    /// The example is what operators copy, so its list must parse and must keep
-    /// out what the plan excludes.
+    /// "Allow the whole app" is one click, so the gate itself, reading the
+    /// shipped list, must keep out what no phone should hold.
     #[test]
-    fn the_documented_example_list_parses_and_keeps_out_secrets_and_close_all() {
-        let example = camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/examples/desktop-settings.toml");
-        let mut declared = Cascade::new();
-        declared.push(Layer::from_file(&example).expect("the example parses"));
-        let allow = super::Allowlist::declared(&declared).expect("the example list is valid");
+    fn the_shipped_full_app_list_parses_and_keeps_out_secrets_and_close_all() {
+        let declared = crate::phone_link::full_app_declaration();
+        let allow = super::Allowlist::declared(&declared).expect("the shipped list is valid");
         let admitted = |cmd: &str| allow.admits(cmd);
 
         assert_eq!(
@@ -959,24 +975,16 @@ mod tests {
 
     /// What `pty_open` reads from the app: PTY state, a workspace registry, and
     /// settings declaring the fanout, all under `root`.
-    fn pty_app(root: &std::path::Path) -> tauri::App<tauri::test::MockRuntime> {
-        let root = camino::Utf8Path::from_path(root).expect("a utf-8 temp dir");
-        std::fs::write(
-            root.join("desktop-settings.toml"),
-            "[remote_terminal]\nreplay_ring_bytes = 1048576\nbroadcast_chunks = 256\n",
-        )
-        .expect("the settings file");
-        let mut locate = Cascade::new();
-        locate.push(Layer::from_pairs(std::iter::once((
-            "HYLLA_DATA_DIR".to_owned(),
-            root.to_string(),
-        ))));
-        let settings = crate::desktop_settings::DesktopSettings::load(&locate)
-            .expect("the temp settings load");
+    fn pty_app(_root: &std::path::Path) -> tauri::App<tauri::test::MockRuntime> {
+        let mut link = hylla_settings::shipped_phone_link().expect("the seed parses");
+        link.tuning.replay_ring_bytes = 1_048_576;
+        link.tuning.broadcast_chunks = 256;
+        let bounds = crate::phone_link::FanoutBounds::default();
+        bounds.follow(Some(&link));
         tauri::test::mock_builder()
             .manage(crate::modules::pty::PtyState::default())
             .manage(crate::modules::workspace::WorkspaceRegistry::default())
-            .manage(settings)
+            .manage(bounds)
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .expect("the mock app builds")
     }
@@ -1477,6 +1485,11 @@ mod tests {
             if message.starts_with("session_held:") && message.contains(&format!("{device:?}")))
     }
 
+    fn refused(answer: &DesktopFrame, id: u32, needles: &[&str]) -> bool {
+        matches!(answer, DesktopFrame::Error { id: got, message }
+            if *got == id && needles.iter().all(|n| message.contains(n)))
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_attached_desktop_session_over_rpc_is_sanitized_absorbed_and_typed_by_either_phone()
     {
@@ -1540,9 +1553,7 @@ mod tests {
         // Each phone is told which connection it IS, and no two share one:
         // without it neither can tell its own hold from the other end's.
         let named_apart = match (a_connection, attach_connection(&mut b_attached)) {
-            (Some(a), Some(b)) => {
-                a != b && a != crate::modules::remote::share::DESKTOP_CONNECTION
-            }
+            (Some(a), Some(b)) => a != b && a != crate::modules::remote::share::DESKTOP_CONNECTION,
             _ => false,
         };
         let b_wrote = ask(&mut b, &mut seen_b, typed(2, PTY, b"x-from-b\n")).await;
@@ -1566,8 +1577,7 @@ mod tests {
                     wrote,
                     absorbed,
                     occurrences(&desktop, b"24;80R"),
-                    matches!(&resized, DesktopFrame::Error { message, .. }
-                        if message.contains("pty_resize") && message.contains("the desktop owns its size")),
+                    matches!(&resized, DesktopFrame::OkJson { id: 4, value } if value.is_null()),
                 ),
                 (
                     b_attached,
@@ -1788,6 +1798,212 @@ mod tests {
         );
     }
 
+    /// One PTY, one size: the screen of whoever used the terminal last. The
+    /// phone says what fits it on attach and nothing moves until it takes
+    /// control; the Mac's own size waits while the phone has it and comes back
+    /// the moment the Mac types, or the moment the phone goes away. A
+    /// terminal's own answers to a query, from either app, move nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_terminal_takes_the_size_of_whoever_takes_control() {
+        use tauri::Manager as _;
+        const PTY: u32 = 9206;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (spawned, desktop) = desktop_cat(PTY);
+        let server = testing::serve(
+            &declared_holding(Some(ATTACH_COMMANDS), &BOUNDS, "1"),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let size = || crate::modules::pty::live_size(PTY);
+        let resize = |id: u32, cols: u16, rows: u16| {
+            with_args(
+                id,
+                "pty_resize",
+                serde_json::json!({"id": PTY, "cols": cols, "rows": rows}),
+            )
+        };
+        let sized =
+            |cols: u16, rows: u16| serde_json::json!({"size": {"cols": cols, "rows": rows}});
+
+        let mut ip = phone(&server).await;
+        let mut seen = Viewer::default();
+        ask(&mut ip, &mut seen, attach_to(1, PTY, "iphone")).await;
+        watch_until(&mut ip, &mut seen, |g| g.saw(&replay_end())).await;
+        let told = ask(&mut ip, &mut seen, resize(2, 43, 28)).await;
+        let attached_only = size();
+        // Zero is not a size: a pty at zero cells has nowhere to put a
+        // character, and the terminal would be kept there until someone typed.
+        let no_cols = ask(&mut ip, &mut seen, resize(7, 0, 28)).await;
+        let no_rows = ask(&mut ip, &mut seen, resize(8, 43, 0)).await;
+        let zero_moved_nothing = size();
+
+        ask(&mut ip, &mut seen, typed(3, PTY, b"phone\n")).await;
+        let phone_took = size();
+        // What the DESKTOP's own view reads: the size rides the ownership word,
+        // because a window that may not move the PTY has no other way to learn
+        // its grid moved.
+        let told_the_desktop = super::super::share::owner_of(PTY)
+            .and_then(|o| o.size)
+            .map(|s| (s.cols, s.rows));
+        watch_until(&mut ip, &mut seen, |g| g.saw(&sized(43, 28))).await;
+        ask(&mut ip, &mut seen, resize(4, 60, 20)).await;
+        let phone_turned = size();
+
+        let mac_resized = crate::modules::pty::pty_resize(
+            app.state::<crate::modules::pty::PtyState>(),
+            PTY,
+            120,
+            40,
+        );
+        let mac_waits = size();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let mac_answered =
+            crate::modules::pty::test_support::desktop_write(PTY, b"\x1b[5;1R\x1b[I");
+        let mac_answer_moved_nothing = size();
+        let mac = crate::modules::pty::test_support::desktop_write(PTY, b"mac\n");
+        let mac_took = size();
+        let mac_landed = shows(&desktop, b"mac\r\n", 2).await;
+
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        ask(&mut ip, &mut seen, typed(5, PTY, b"\x1b[24;80R")).await;
+        let phone_answer_moved_nothing = size();
+        ask(&mut ip, &mut seen, typed(6, PTY, b"again\n")).await;
+        let phone_again = size();
+        drop(ip);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while size() != Some((120, 40)) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let phone_gone = size();
+
+        assert_eq!(
+            (
+                (
+                    told.clone(),
+                    attached_only,
+                    phone_took,
+                    phone_turned,
+                    mac_resized,
+                    mac_waits,
+                ),
+                (
+                    mac_answered,
+                    mac_answer_moved_nothing,
+                    mac,
+                    mac_took,
+                    mac_landed
+                ),
+                (
+                    phone_answer_moved_nothing,
+                    phone_again,
+                    phone_gone,
+                    spawned.alive(),
+                ),
+                (
+                    refused(&no_cols, 7, &["`cols`", "at least 1 cell"]),
+                    refused(&no_rows, 8, &["`rows`", "at least 1 cell"]),
+                    zero_moved_nothing,
+                    told_the_desktop,
+                ),
+            ),
+            (
+                (
+                    DesktopFrame::OkJson {
+                        id: 2,
+                        value: serde_json::Value::Null,
+                    },
+                    Some((80, 24)),
+                    Some((43, 28)),
+                    Some((60, 20)),
+                    Ok(()),
+                    Some((60, 20)),
+                ),
+                (Ok(()), Some((60, 20)), Ok(()), Some((120, 40)), true),
+                (Some((120, 40)), Some((60, 20)), Some((120, 40)), true),
+                (true, true, Some((80, 24)), Some((43, 28))),
+            ),
+            "told {told:?}\nno cols {no_cols:?}\nno rows {no_rows:?}\nstray {:?}",
+            seen.stray,
+        );
+    }
+
+    /// The desktop's own window has no way to learn its grid moved except the
+    /// SIZE riding the ownership word, so the FIRST word after a take must
+    /// already carry the size the PTY ended at. A word built before the size
+    /// followed carries the size the terminal was LEAVING, and the desktop then
+    /// snaps its grid to a column count the PTY is not at — with nothing typing
+    /// again to correct it. A live PTY, because a size is what the fake ids the
+    /// unit tests use have none of — which is also the only place the desktop's
+    /// own `pty_resize` can be watched refusing a zero, so that rides here too.
+    // The listening turn is held across the awaits deliberately: it exists to
+    // keep a second listener from replacing the watcher mid-test, which is
+    // exactly the span the awaits cover. Nothing awaited re-takes it.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_first_word_after_a_take_carries_the_size_the_pty_ended_at() {
+        const PTY: u32 = 9207;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (_spawned, _desktop) = desktop_cat(PTY);
+        let (heard, _turn) = super::super::share::tests::Heard::listening();
+        let server = testing::serve(
+            &declared_holding(Some(ATTACH_COMMANDS), &BOUNDS, "1"),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+
+        let mut ip = phone(&server).await;
+        let mut seen = Viewer::default();
+        ask(&mut ip, &mut seen, attach_to(1, PTY, "iphone")).await;
+        watch_until(&mut ip, &mut seen, |g| g.saw(&replay_end())).await;
+        let opened_at = crate::modules::pty::live_size(PTY);
+        // Said, not applied: nothing moves until this phone takes the terminal.
+        ask(
+            &mut ip,
+            &mut seen,
+            with_args(
+                2,
+                "pty_resize",
+                serde_json::json!({"id": PTY, "cols": 43, "rows": 28}),
+            ),
+        )
+        .await;
+        ask(&mut ip, &mut seen, typed(3, PTY, b"phone\n")).await;
+        let took = crate::modules::pty::live_size(PTY);
+        // The desktop's own command, not the RPC surface: a zero refused at one
+        // of them is not refused at the write, and the write is what matters.
+        use tauri::Manager as _;
+        let state = || app.state::<crate::modules::pty::PtyState>();
+        let no_cols = crate::modules::pty::pty_resize(state(), PTY, 0, 40);
+        let no_rows = crate::modules::pty::pty_resize(state(), PTY, 120, 0);
+
+        assert_eq!(
+            (
+                opened_at,
+                heard.sizes_about(PTY).first().copied(),
+                took,
+                no_cols.is_err(),
+                no_rows.is_err(),
+                crate::modules::pty::live_size(PTY),
+            ),
+            (
+                Some((80, 24)),
+                Some(Some((43, 28))),
+                Some((43, 28)),
+                true,
+                true,
+                Some((43, 28)),
+            ),
+            "every word's size {:?}\nrefusals {no_cols:?} {no_rows:?}",
+            heard.sizes_about(PTY),
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_served_connection_is_present_only_while_its_socket_lasts() {
         let (rpc, _gates) = gated(CallLimits {
@@ -1868,6 +2084,54 @@ mod tests {
             ),
             (true, true, true, true, true),
             "{absent}\n{empty_entry}\n{inner_star}\n{bare_star}\n{whole:?}"
+        );
+    }
+
+    /// The shipped row, turned on with its command list left empty, is served
+    /// and a paired phone asks it for a shell. The same row listing `pty_open`
+    /// is the control: it proves the refusal comes from the empty list.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_empty_command_list_serves_a_phone_that_cannot_start_a_shell() {
+        let ask = |commands: Vec<String>| async move {
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .and_then(|l| l.local_addr())
+                .expect("a free port")
+                .port();
+            let link = hylla_settings::PhoneLink {
+                enabled: true,
+                listen: Some(format!("127.0.0.1:{port}")),
+                commands,
+                ..hylla_settings::shipped_phone_link().expect("the seed parses")
+            };
+            let root = camino::Utf8Path::new("/nonexistent/hylla-phone-link-test");
+            let cascade = crate::phone_link::cascade(&link, root).expect("a valid row");
+            let server = testing::serve(&cascade, &mock_app_handle())
+                .await
+                .expect("the row starts")
+                .expect("an enabled row binds");
+            let mut ws = phone(&server).await;
+            let mut answers = Vec::new();
+            for (id, cmd) in [
+                (1, "pty_open"),
+                (2, "shell_run_command"),
+                (3, "remote_sessions"),
+            ] {
+                let answer = call(&mut ws, plain(id, cmd)).await;
+                answers.push(err_naming(
+                    &answer,
+                    id,
+                    &["is not declared in", COMMANDS_KEY],
+                ));
+            }
+            answers
+        };
+
+        let empty = ask(Vec::new()).await;
+        let listed = ask(vec!["pty_open".to_owned()]).await;
+
+        assert_eq!(
+            (empty, listed),
+            (vec![true, true, false], vec![false, true, false])
         );
     }
 }

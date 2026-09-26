@@ -84,9 +84,9 @@ pub struct RunMetaDto {
     pub usage_json: String,
     /// xxHash64 (hex) of the full promoted transcript.
     pub transcript_xxh64: String,
-    /// The deny declaration the run applied, verbatim JSON, or `None` for a run
-    /// that recorded none. An empty declaration is a chosen full-shell spawn and
-    /// must not read as a missing field.
+    /// The builtin-tool floor the run applied, verbatim JSON (an object carrying
+    /// every floor field), or `None` for a run that recorded none. An empty floor
+    /// is a full-shell spawn and must not read as a missing field.
     pub applied_deny_json: Option<String>,
 }
 

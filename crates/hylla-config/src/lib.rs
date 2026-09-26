@@ -25,6 +25,7 @@ pub mod layered;
 pub mod layers;
 pub mod log_directive;
 pub mod models;
+pub mod notify;
 pub mod pdf_gate;
 pub mod prompts;
 pub mod provenance;
@@ -50,10 +51,16 @@ pub use log_directive::{RUST_LOG, resolve_log_directive};
 pub use models::{
     AlgoModelSetting, FallbackPolicy, ModelEntry, ReasoningEffort, resolve_algo_model,
 };
+pub use notify::{
+    NOTIFY_CONNECT_TIMEOUT_MS_KEY, NOTIFY_DEFAULTS_TOML, NOTIFY_ENABLED_KEY, NOTIFY_KIND_KEY,
+    NOTIFY_TIMEOUT_MS_KEY, NOTIFY_TOKEN_ENV_VAR_KEY, NOTIFY_URL_KEY, NotifyConfig, NotifyKind,
+    NotifySink, resolve_notify_config,
+};
 pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML, PdfGateCaps, resolve_pdf_gate_caps};
 pub use prompts::{
-    NodeType, PROMPT_TAXONOMY_DEFAULTS_TOML, RequiredPrompt, resolve_declared_node_types,
-    resolve_node_type,
+    DeclaredTaxonomy, NodeType, PROMPT_TAXONOMY_DEFAULTS_TOML, RequiredPrompt,
+    node_type_from_union, resolve_all_node_types, resolve_declared_node_types, resolve_node_type,
+    resolve_prompt_taxonomy,
 };
 pub use provenance::{Provenance, Resolved};
 pub use providers::{
@@ -290,12 +297,12 @@ pub enum ConfigError {
     EmptyModelId { algo_id: String, keypath: String },
 
     /// A `models.<algo_id>.reasoning_effort` value is outside the normalized
-    /// domain `low|medium|high|xhigh` (SPEC §7.7). Fail loud with the offending
-    /// value rather than coercing to a default tier — the domain is closed and
-    /// per-algo. Provider-CAPABILITY mismatch is a separate adapter-time check.
+    /// domain. Fail loud with the offending value rather than coercing to a
+    /// default tier. Provider-CAPABILITY mismatch is a separate adapter-time
+    /// check.
     #[error(
-        "reasoning effort `{value}` for algorithm `{algo_id}` is not one of \
-         low|medium|high|xhigh (no silent default)"
+        "reasoning effort `{value}` for algorithm `{algo_id}` is not one of {} (no silent default)",
+        crate::ReasoningEffort::domain()
     )]
     UnsupportedEffort { algo_id: String, value: String },
 
@@ -427,6 +434,18 @@ pub enum ConfigError {
     )]
     UnsupportedProviderAuthMode { provider: String },
 
+    /// A `providers.<p>.response_format` declaration is not a JSON object, so
+    /// no request could carry it. Refused at the settings surface, while the
+    /// operator is still looking at what they typed; the wire adapter refuses
+    /// again when it builds its client, and THAT is the enforcing boundary.
+    #[error("provider `{provider}` declares an unusable response_format: {reason}")]
+    InvalidResponseFormat {
+        /// Which provider table the declaration sits in.
+        provider: String,
+        /// What is wrong with it — never the declaration itself.
+        reason: String,
+    },
+
     /// Authless providers must not name an unused secret source.
     #[error(
         "provider `{provider}` uses auth_mode `none` but sets key_env_var; \
@@ -498,6 +517,15 @@ pub enum ConfigError {
          fix the declaration (its value is never rendered here)"
     )]
     NonUtf8EnvVar { var: String },
+
+    /// `notify.url` has the wrong shape. The URL is never rendered: an ntfy
+    /// topic name is itself a credential on a public server.
+    #[error("notify.url is invalid: {reason}")]
+    InvalidNotifyUrl { reason: &'static str },
+
+    /// `notify.kind` names a sink Hylla cannot speak.
+    #[error("notify.kind `{value}` is not a supported sink (supported: ntfy)")]
+    UnsupportedNotifyKind { value: String },
 }
 
 /// The ONE lock every env-touching test in this crate takes — readers as well

@@ -1,6 +1,9 @@
 import type { CommandPaletteActionContext } from "@/modules/command-palette/commands";
 import type { Tab } from "@/modules/tabs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+// Transforms the graph `load` re-imports while collecting, where no test
+// timeout runs; cold, under load, it costs tens of seconds inside a spec.
+import "@/modules/command-palette/commands";
 
 const noop = () => {};
 function ctx(
@@ -65,7 +68,7 @@ async function load(mode: string) {
   return import("@/modules/command-palette/commands");
 }
 
-describe("palette 'Save file' on every build", { timeout: 60_000 }, () => {
+describe("palette 'Save file' on every build", () => {
   afterEach(() => vi.unstubAllEnvs());
 
   for (const mode of ["mobile", "development", "production"]) {

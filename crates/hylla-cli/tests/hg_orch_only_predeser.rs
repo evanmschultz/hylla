@@ -476,15 +476,24 @@ fn json_kind(value: &Value) -> &'static str {
     }
 }
 
+/// A key no parameterless op declares. Poisons only a schema that refuses what
+/// it did not declare, which is the sole deserialization fault such an op has.
+const UNDECLARED_POISON_KEY: &str = "hg3_undeclared_poison";
+
 fn poison_candidates(wire_name: &str, schema: &Value, valid: &Value) -> Vec<(String, Value)> {
     let object_schema = resolve_schema(schema, schema, wire_name, "$", 0);
-    let properties = object_schema
-        .get("properties")
-        .and_then(Value::as_object)
-        .unwrap_or_else(|| panic!("{wire_name}: root schema has no properties object: {schema}"));
     let valid_object = valid
         .as_object()
         .unwrap_or_else(|| panic!("{wire_name}: synthesized root is not an object: {valid}"));
+    // A parameterless op declares no property to mistype, so carving it out
+    // here would exempt it from the ordering claim this test makes about EVERY
+    // Sm op. An undeclared key is its one deserialization fault; an op that
+    // accepts one calibrates nothing and fails loudly at the call site.
+    let Some(properties) = object_schema.get("properties").and_then(Value::as_object) else {
+        let mut poison = valid_object.clone();
+        poison.insert(UNDECLARED_POISON_KEY.to_owned(), json!("poison"));
+        return vec![("$.additionalProperties".to_owned(), Value::Object(poison))];
+    };
     let incompatible_values = [
         json!({}),
         json!([]),

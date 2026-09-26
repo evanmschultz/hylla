@@ -17,6 +17,7 @@ use card_run::{
     ANSWER, Fixture, HOUR_MS, RUN_ID, data_dir, policy_root, racing_answer_landed,
     suspended_with_question,
 };
+use hylla_work::{Author, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkNodeKind};
 use serde_json::{Value, json};
 
 const RACED_RUN_ID: &str = "run-card-answer-raced";
@@ -155,6 +156,66 @@ async fn devserver_answer_on_a_suspended_run_completes_it_and_refusals_carry_the
 
     let (status, body) = post(addr, "/card_answer", &answer(&card, &question, "again"));
     assert_eq!(status, 409, "a second answer to an answered gate: {body}");
+}
+
+/// A board card has no run, so the devserver takes its answer (200, no run named) with no policy
+/// root declared, and refuses a second answer 409, a blank one 400 and an unknown question 404.
+#[tokio::test(flavor = "multi_thread")]
+async fn devserver_answers_a_board_card_question() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let work = fixture.work().await;
+    let author = || Author::new("orchestrator").expect("author");
+    let card = work
+        .create_card(
+            NewCard {
+                key: "board-http".to_owned(),
+                author: author(),
+                title: "pick a name".to_owned(),
+                column: "todo".to_owned(),
+                body: String::new(),
+            },
+            &DeclaredColumns::new(["todo"]).expect("columns"),
+        )
+        .await
+        .expect("board card");
+    let question = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "q-board-http".to_owned(),
+                author: author(),
+                body: "which name?".to_owned(),
+            },
+            &[(WorkEdgeKind::On, card.id.clone())],
+        )
+        .await
+        .expect("a question on it");
+    drop(work);
+    let (card, question) = (card.id.as_str(), question.id.as_str());
+    let (_server, addr) = start_devserver(&[("HYLLA_DATA_DIR", &data_dir(fixture.tmp.path()))]);
+
+    let (status, body) = post(addr, "/card_answer", &answer(card, question, "   "));
+    assert_eq!(status, 400, "blank: {body}");
+    let (status, body) = post(
+        addr,
+        "/card_answer",
+        &answer(card, "hylla.work@main/question/nope", ANSWER),
+    );
+    assert_eq!(status, 404, "unknown question: {body}");
+
+    let (status, body) = post(addr, "/card_answer", &answer(card, question, ANSWER));
+    assert_eq!(status, 200, "{body}");
+    assert!(body["answer_id"].is_string(), "{body}");
+    assert_eq!(
+        (&body["run_id"], &body["step_key"], &body["run_status"]),
+        (&Value::Null, &Value::Null, &Value::Null),
+        "a board answer resumes no run: {body}"
+    );
+
+    let (status, body) = post(addr, "/card_answer", &answer(card, question, "again"));
+    assert_eq!(status, 409, "a second answer: {body}");
+    let message = body["error"].as_str().expect("typed body");
+    assert!(message.contains("already answered"), "{message}");
 }
 
 /// A devserver whose cascade declares no data dir has no run stores open, so an answer is

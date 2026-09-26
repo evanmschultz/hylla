@@ -82,7 +82,6 @@ const CLOSE_FIXTURES: Array<[number, string, string]> = [
   [4000, "rejected", "rejected"],
   [4001, "send_timeout", "dead-viewer"],
   [4001, "pong_timeout", "dead-viewer"],
-  [4003, "operator_busy", "operator-busy"],
   [4004, "unknown_session", "unknown-session"],
   [1001, "session ended", "session-ended"],
   [1003, "unsupported data", "unsupported"],
@@ -120,7 +119,6 @@ describe("terminal frame codec", () => {
     expect(CLOSE).toEqual({
       REJECTED: 4000,
       DEAD_VIEWER: 4001,
-      OPERATOR_BUSY: 4003,
       UNKNOWN_SESSION: 4004,
       // Distinct from REJECTED: a pause leaves the phone enrolled, and
       // `CLOSE_PAUSED` in `src-tauri/src/modules/remote/rpc.rs` is the twin.
