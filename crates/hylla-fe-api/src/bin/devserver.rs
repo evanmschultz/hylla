@@ -360,9 +360,8 @@ fn live_api(
         ))))
 }
 
-/// The ONE algorithm id whose configured vector width bootstraps the devserver
-/// corpus index.
-const EMBED_CONTENT_ALGO: &str = "embed_content";
+// The corpus index's width comes from the same declaration every server resolves.
+use hylla_config::EMBED_CONTENT_ALGO;
 
 /// Opens the devserver corpus DIMENSION-FIRST from the shared `cascade`:
 /// `Some(path)` = the persistent `--db` target, `None` = the in-memory default.

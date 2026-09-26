@@ -13,9 +13,10 @@
     "deps.Package.cargo",
     "deps.Package.go",
     "deps.Package.npm",
-    "deps.Package.pypi"
+    "deps.Package.pypi",
+    "external.RetractionNotice"
   ],
   "why": {
-    "not_summarized": "Surface nodes ingest mints from lockfiles, CI workflows and Dockerfiles. Their facts are graph structure (packages, pins, depends_on and flags edges) and their bytes stay searchable; a prose summary of a lockfile costs an agent run and grounds nothing a dependant needs."
+    "not_summarized": "Surface nodes ingest mints from lockfiles, CI workflows and Dockerfiles, and the retraction notices a retraction sync binds to a paper. Their facts are graph structure (packages, pins, depends_on and flags edges, and a paper's veracity) and their bytes stay searchable; a prose summary of one costs an agent run and grounds nothing a dependant needs."
   }
 }

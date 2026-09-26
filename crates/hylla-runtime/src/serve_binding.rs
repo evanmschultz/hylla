@@ -98,16 +98,21 @@ impl RunServe {
         self.prompt_profile.as_ref()
     }
 
-    /// The environment a server this run starts is launched with; the key's value is read now.
+    /// The plain environment a server this run starts is launched with. Safe to write down.
+    pub fn server_env(&self) -> BTreeMap<String, String> {
+        BTreeMap::from([(DATA_DIR_VAR.to_owned(), self.data_dir.clone())])
+    }
+
+    /// The secret variables a server this run starts needs, name to value, read now. A value
+    /// rides process environments only and is never written to a file.
     ///
     /// # Errors
     /// [`RuntimeError::Config`] naming the key variable when this environment does not hold it.
-    pub fn server_env(&self) -> Result<BTreeMap<String, String>, RuntimeError> {
-        let mut env = BTreeMap::from([(DATA_DIR_VAR.to_owned(), self.data_dir.clone())]);
-        if let Some(name) = &self.embedding_key {
-            env.insert(name.as_str().to_owned(), resolve_secret_from_env(name)?);
-        }
-        Ok(env)
+    pub fn server_secrets(&self) -> Result<BTreeMap<String, String>, RuntimeError> {
+        self.embedding_key
+            .iter()
+            .map(|name| Ok((name.as_str().to_owned(), resolve_secret_from_env(name)?)))
+            .collect()
     }
 
     /// Appends the run's own server flags to a route's upstream `args`.
@@ -133,15 +138,15 @@ impl RunServe {
 /// # Errors
 /// [`RuntimeError::Config`] for a declared route that does not resolve.
 fn embedding_key_name(cascade: &Cascade) -> Result<Option<EnvVarName>, RuntimeError> {
-    match resolve_provider_model(cascade, EMBED_CONTENT_ALGO) {
-        Ok(resolved) => Ok(resolved.provider.key_env_var.map(|name| name.value)),
-        Err(hylla_config::ConfigError::MissingKey(key))
-            if key == format!("models.{EMBED_CONTENT_ALGO}.model") =>
-        {
-            Ok(None)
-        }
-        Err(err) => Err(err.into()),
+    let model_key = format!("models.{EMBED_CONTENT_ALGO}.model");
+    if matches!(
+        cascade.resolve_raw(&model_key),
+        Err(hylla_config::ConfigError::MissingKey(_))
+    ) {
+        return Ok(None);
     }
+    let resolved = resolve_provider_model(cascade, EMBED_CONTENT_ALGO)?;
+    Ok(resolved.provider.key_env_var.map(|name| name.value))
 }
 
 /// Refuses a corpus db resolved anywhere but under the root: the root is all a server is handed,
@@ -269,16 +274,16 @@ mod tests {
         ));
     }
 
-    /// The key rides the server environment under its declared name; one this process does not
-    /// hold refuses naming it rather than starting a server that will refuse.
+    /// The key is a server secret under its declared name, never part of the plain environment;
+    /// one this process does not hold refuses naming it rather than starting a server that will
+    /// refuse.
     #[test]
     fn an_unset_embedding_key_refuses_naming_it() {
         const UNSET: &str = "FX_EMBED_KEY_NEVER_SET_7C1";
         let name = EnvVarName::parse("test", UNSET.to_owned()).expect("name");
-        let err = RunServe::new("/r", None)
-            .with_embedding_key(name)
-            .server_env()
-            .expect_err("unset");
+        let serve = RunServe::new("/r", None).with_embedding_key(name);
+        assert!(!serve.server_env().contains_key(UNSET));
+        let err = serve.server_secrets().expect_err("unset");
         assert!(err.to_string().contains(UNSET), "{err}");
     }
 
@@ -308,9 +313,10 @@ mod tests {
         serve.bind_args("enrichment", &mut args).expect("bind");
         assert_eq!(args, ["serve", "--prompt-profile", "math-books"]);
         assert_eq!(
-            serve.server_env().expect("no key to read"),
+            serve.server_env(),
             BTreeMap::from([(DATA_DIR_VAR.to_owned(), "/scratch/root".to_owned())])
         );
+        assert!(serve.server_secrets().expect("no key to read").is_empty());
 
         let mut bare = vec!["serve".to_owned()];
         RunServe::new("/r", None)

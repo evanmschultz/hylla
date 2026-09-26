@@ -203,6 +203,25 @@ pub enum WorkflowSpawnError {
         /// The server key looked for.
         server: String,
     },
+    /// The route's harness has no MCP-config reference to a variable of its own environment, so
+    /// a server secret could reach its server only by writing the value to disk.
+    #[error(
+        "harness {kind:?} cannot pass the server secret(s) {names:?} by reference; \
+         refusing to write their values into its MCP config"
+    )]
+    ServerSecretUnsupported {
+        /// The route's harness.
+        kind: HarnessKind,
+        /// The secret variable names, never their values.
+        names: Vec<String>,
+    },
+    /// A server secret names a variable the harness's own environment, or the server's plain
+    /// environment, already sets; either choice would hand one side a value nobody chose.
+    #[error("server secret `{name}` collides with a variable already set for the spawn")]
+    ServerSecretCollision {
+        /// The colliding variable name.
+        name: String,
+    },
     /// A SUCCESS-disposition run produced no terminal text (DF-5) — the run WAS
     /// promoted, so the caller receives this via [`AgentSpawnError::FailedAudited`].
     #[error("successful run produced no terminal text (DF-5)")]
@@ -253,7 +272,15 @@ pub struct WorkflowAgentSpawner {
     engine: SpawnEngine,
     audit: AuditDb,
     base: Utf8PathBuf,
-    server_env: BTreeMap<String, String>,
+    server: ServerEnv,
+}
+
+/// What every agent's MCP server is launched with: plain variables written into its config, and
+/// secrets the config only references.
+#[derive(Clone, Default)]
+struct ServerEnv {
+    plain: BTreeMap<String, String>,
+    secrets: BTreeMap<String, String>,
 }
 
 impl WorkflowAgentSpawner {
@@ -277,8 +304,21 @@ impl WorkflowAgentSpawner {
             engine,
             audit,
             base: base.into(),
-            server_env,
+            server: ServerEnv {
+                plain: server_env,
+                secrets: BTreeMap::new(),
+            },
         }
+    }
+
+    /// Secret variables every agent's MCP server needs, name to value. The MCP config names
+    /// each one only as a reference the harness expands from its own environment, and the value
+    /// rides that environment alone, so no file in the run tree ever holds it. A harness with no
+    /// such reference refuses the spawn.
+    #[must_use]
+    pub fn with_server_secrets(mut self, secrets: BTreeMap<String, String>) -> Self {
+        self.server.secrets = secrets;
+        self
     }
 
     /// Startup crash recovery: re-drive every owed transcript promotion under the
@@ -302,7 +342,7 @@ impl WorkflowAgentSpawner {
             self.engine.clone(),
             self.audit.clone(),
             self.base.clone(),
-            self.server_env.clone(),
+            self.server.clone(),
             route,
             req,
             cancel,
@@ -321,13 +361,13 @@ impl AgentSpawner for WorkflowAgentSpawner {
         let engine = self.engine.clone();
         let audit = self.audit.clone();
         let base = self.base.clone();
-        let server_env = self.server_env.clone();
+        let server = self.server.clone();
         let route = self.routes.get(&req.agent_type).cloned();
         async move {
             let route = route.ok_or_else(|| {
                 as_spawn(WorkflowSpawnError::UnknownAgentType(req.agent_type.clone()))
             })?;
-            spawn_one(engine, audit, base, server_env, route, req, cancel).await
+            spawn_one(engine, audit, base, server, route, req, cancel).await
         }
     }
 }
@@ -340,7 +380,7 @@ async fn spawn_one(
     engine: SpawnEngine,
     audit: AuditDb,
     base: Utf8PathBuf,
-    server_env: BTreeMap<String, String>,
+    server: ServerEnv,
     route: AgentRoute,
     req: AgentSpawnRequest,
     cancel: CancelToken,
@@ -411,8 +451,14 @@ async fn spawn_one(
     // seeded tree; the minted lagom seed replaces the route's placeholder mcp_seed.
     let mut profile = route.profile.clone();
     profile.cwd = None; // ⇒ adapters resolve cwd to the seeded workspace
-    profile.config_seed.mcp_seed =
-        with_server_env(gate.mcp_seed.clone(), SERVER_NAME, &server_env).map_err(as_spawn)?;
+    profile.config_seed.mcp_seed = with_server_env(
+        gate.mcp_seed.clone(),
+        SERVER_NAME,
+        &server.plain,
+        &server.secrets,
+        route.kind,
+    )
+    .map_err(as_spawn)?;
     profile.config_seed.config_dir = run_config_dir(route.kind, &seeded);
     let output_mode = profile.output_mode;
 
@@ -423,7 +469,7 @@ async fn spawn_one(
 
     // Adapter is dropped BEFORE any await (it is not `Send`); `PreparedSpawn` is
     // fully owned, so the future stays `Send`.
-    let prepared = {
+    let mut prepared = {
         let adapter = adapter_for(route.kind);
         adapter
             .prepare_spawn(
@@ -436,6 +482,7 @@ async fn spawn_one(
             )
             .map_err(as_spawn)?
     };
+    add_server_secrets(&mut prepared.request.env, &server.secrets).map_err(as_spawn)?;
 
     // Materialize seeds durably (credential-free files then the sensitive copies).
     for f in &prepared.seed_files {
@@ -555,16 +602,28 @@ async fn spawn_one(
 }
 
 /// `seed` with `env` set as the `server` entry's `env` table — the MCP-config channel a harness
-/// launches that server with. An empty `env` leaves the seed as it was. A seed with no object
-/// entry under `server`, or one already carrying `env`, is refused: either would hand the
-/// server an environment nobody chose.
+/// launches that server with — and each of `secrets` named there only as `${NAME}`, which Claude
+/// Code expands from its own environment when it starts the server
+/// (code.claude.com/docs/en/mcp, "Environment variable expansion"). The values never enter the
+/// seed. Codex and omp get no such reference here, so a secret on either is refused rather than
+/// written to disk. Nothing to add leaves the seed as it was. A seed with no object entry under
+/// `server`, or one already carrying `env`, is refused: either would hand the server an
+/// environment nobody chose.
 fn with_server_env(
     mut seed: Value,
     server: &str,
     env: &BTreeMap<String, String>,
+    secrets: &BTreeMap<String, String>,
+    kind: HarnessKind,
 ) -> Result<Value, WorkflowSpawnError> {
-    if env.is_empty() {
+    if env.is_empty() && secrets.is_empty() {
         return Ok(seed);
+    }
+    if !secrets.is_empty() && kind != HarnessKind::Claude {
+        return Err(WorkflowSpawnError::ServerSecretUnsupported {
+            kind,
+            names: secrets.keys().cloned().collect(),
+        });
     }
     let missing = || WorkflowSpawnError::ServerEntryMissing {
         server: server.to_owned(),
@@ -577,15 +636,39 @@ fn with_server_env(
     if entry.contains_key("env") {
         return Err(missing());
     }
+    if let Some(name) = secrets.keys().find(|k| env.contains_key(*k)) {
+        return Err(WorkflowSpawnError::ServerSecretCollision { name: name.clone() });
+    }
+    let literal = env
+        .iter()
+        .map(|(k, v)| (k.clone(), Value::String(v.clone())));
+    let referenced = secrets
+        .keys()
+        .map(|k| (k.clone(), Value::String(format!("${{{k}}}"))));
     entry.insert(
         "env".to_owned(),
-        Value::Object(
-            env.iter()
-                .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-                .collect(),
-        ),
+        Value::Object(literal.chain(referenced).collect()),
     );
     Ok(seed)
+}
+
+/// Puts each server secret's value into the harness process environment, where the reference
+/// [`with_server_env`] wrote resolves.
+fn add_server_secrets(
+    env: &mut BTreeMap<String, String>,
+    secrets: &BTreeMap<String, String>,
+) -> Result<(), WorkflowSpawnError> {
+    for (name, value) in secrets {
+        match env.get(name) {
+            Some(own) if own != value => {
+                return Err(WorkflowSpawnError::ServerSecretCollision { name: name.clone() });
+            }
+            _ => {
+                env.insert(name.clone(), value.clone());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Parse a success run's terminal text as JSON when it is valid, else preserve it
@@ -718,7 +801,9 @@ mod tests {
     fn server_env_lands_on_the_named_entry_or_refuses() {
         let seed = serde_json::json!({ "mcpServers": { "hylla": { "command": "lagom" } } });
         let env = BTreeMap::from([("K".to_owned(), "/v".to_owned())]);
-        let out = with_server_env(seed.clone(), "hylla", &env).expect("entry present");
+        let none = BTreeMap::new();
+        let out = with_server_env(seed.clone(), "hylla", &env, &none, HarnessKind::Codex)
+            .expect("entry present");
         assert_eq!(
             out["mcpServers"]["hylla"]["env"],
             serde_json::json!({ "K": "/v" })
@@ -726,7 +811,8 @@ mod tests {
         assert_eq!(out["mcpServers"]["hylla"]["command"], "lagom");
 
         assert_eq!(
-            with_server_env(seed.clone(), "hylla", &BTreeMap::new()).expect("empty"),
+            with_server_env(seed.clone(), "hylla", &none, &none, HarnessKind::Claude)
+                .expect("empty"),
             seed
         );
         for refused in [
@@ -735,9 +821,57 @@ mod tests {
             serde_json::json!({ "mcpServers": { "hylla": { "env": {} } } }),
         ] {
             assert!(matches!(
-                with_server_env(refused, "hylla", &env),
+                with_server_env(refused, "hylla", &env, &none, HarnessKind::Claude),
                 Err(WorkflowSpawnError::ServerEntryMissing { .. })
             ));
+        }
+    }
+
+    /// A secret reaches the seed as a `${NAME}` reference and never as its value; the value
+    /// joins the harness process environment only.
+    #[test]
+    fn a_server_secret_is_written_by_reference_and_rides_the_process_env() {
+        const VALUE: &str = "never-on-disk-5d1";
+        let seed = serde_json::json!({ "mcpServers": { "hylla": { "command": "lagom" } } });
+        let env = BTreeMap::from([("K".to_owned(), "/v".to_owned())]);
+        let secrets = BTreeMap::from([("EMBED_KEY".to_owned(), VALUE.to_owned())]);
+        let out = with_server_env(seed, "hylla", &env, &secrets, HarnessKind::Claude)
+            .expect("claude expands references");
+        assert_eq!(
+            out["mcpServers"]["hylla"]["env"],
+            serde_json::json!({ "K": "/v", "EMBED_KEY": "${EMBED_KEY}" })
+        );
+        assert!(!out.to_string().contains(VALUE), "{out}");
+
+        let mut process = BTreeMap::from([("OTHER".to_owned(), "x".to_owned())]);
+        add_server_secrets(&mut process, &secrets).expect("no collision");
+        assert_eq!(process.get("EMBED_KEY").map(String::as_str), Some(VALUE));
+
+        let mut clash = BTreeMap::from([("EMBED_KEY".to_owned(), "other".to_owned())]);
+        assert!(matches!(
+            add_server_secrets(&mut clash, &secrets),
+            Err(WorkflowSpawnError::ServerSecretCollision { name }) if name == "EMBED_KEY"
+        ));
+        let shadow = BTreeMap::from([("EMBED_KEY".to_owned(), "/v".to_owned())]);
+        let seed = serde_json::json!({ "mcpServers": { "hylla": { "command": "lagom" } } });
+        assert!(matches!(
+            with_server_env(seed, "hylla", &shadow, &secrets, HarnessKind::Claude),
+            Err(WorkflowSpawnError::ServerSecretCollision { .. })
+        ));
+    }
+
+    /// A harness with no reference syntax refuses a secret, naming it, instead of writing it.
+    #[test]
+    fn a_harness_without_references_refuses_a_server_secret() {
+        let secrets = BTreeMap::from([("EMBED_KEY".to_owned(), "v".to_owned())]);
+        for kind in [HarnessKind::Codex, HarnessKind::Omp] {
+            let seed = serde_json::json!({ "mcpServers": { "hylla": { "command": "lagom" } } });
+            match with_server_env(seed, "hylla", &BTreeMap::new(), &secrets, kind) {
+                Err(WorkflowSpawnError::ServerSecretUnsupported { names, .. }) => {
+                    assert_eq!(names, ["EMBED_KEY"]);
+                }
+                other => panic!("{kind:?}: expected a refusal, got {other:?}"),
+            }
         }
     }
 

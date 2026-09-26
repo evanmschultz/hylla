@@ -222,7 +222,9 @@ fn declared_upstream(
     row: &AgentRouteRow,
     serve: &RunServe,
 ) -> Result<UpstreamCommand, RuntimeError> {
-    let server_env = serve.server_env()?;
+    // A process environment, never a file, so the secrets ride it by value.
+    let mut server_env = serve.server_env();
+    server_env.extend(serve.server_secrets()?);
     let mut env = row
         .upstream_env_names
         .iter()

@@ -1108,8 +1108,9 @@ async fn a_failed_run_exits_non_zero_and_reports_why() {
     );
 }
 
-/// A stub harness that copies the MCP config its argv names to `copy_to`, then exits 0.
-fn mcp_capturing_harness(dir: &Path, copy_to: &Path) -> PathBuf {
+/// A stub harness that copies the MCP config its argv names to `copy_to`, writes its own value
+/// of `var` to `env_to`, then exits 0.
+fn mcp_capturing_harness(dir: &Path, copy_to: &Path, var: &str, env_to: &Path) -> PathBuf {
     let path = dir.join("mcp-capturing-harness.sh");
     write_script(
         &path,
@@ -1117,8 +1118,10 @@ fn mcp_capturing_harness(dir: &Path, copy_to: &Path) -> PathBuf {
             "prev=\nfor arg in \"$@\"; do\n\
              if [ \"$prev\" = --mcp-config ]; then /bin/cp \"$arg\" \"{}\"; fi\n\
              prev=\"$arg\"\ndone\n\
+             printf '%s' \"${{{var}}}\" > \"{}\"\n\
              printf 'stub harness done\\n'\n",
-            copy_to.display()
+            copy_to.display(),
+            env_to.display()
         ),
     );
     path
@@ -1127,15 +1130,17 @@ fn mcp_capturing_harness(dir: &Path, copy_to: &Path) -> PathBuf {
 /// A server refuses to start without its embedding provider's key, and every server a run
 /// starts begins from a cleared environment. The run passes the variable its own embedding
 /// declaration names, by that name, to each one: the probe starts the REAL `hylla serve`, which
-/// refuses without the key, and the agent's MCP server entry carries exactly the run's root and
-/// that key. The route declares no variable at all.
+/// refuses without the key. The agent's MCP config names the key only as `${KEY}`, which Claude
+/// Code expands from the harness's own environment, and the harness process is the one place the
+/// value goes: no byte of it is written into the config. The route declares no variable at all.
 #[tokio::test]
 async fn the_declared_embedding_key_reaches_every_server_the_run_starts() {
     const KEY: &str = "RUN_EXECUTES_EMBED_KEY_6B21";
     const VALUE: &str = "embed-key-value-6b21";
     let sandbox = Sandbox::new();
     let captured = sandbox.dir.path().join("agent-mcp.json");
-    let harness = mcp_capturing_harness(sandbox.dir.path(), &captured);
+    let harness_env = sandbox.dir.path().join("harness-key.txt");
+    let harness = mcp_capturing_harness(sandbox.dir.path(), &captured, KEY, &harness_env);
 
     let settings = sandbox.settings().await;
     for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
@@ -1174,16 +1179,18 @@ async fn the_declared_embedding_key_reaches_every_server_the_run_starts() {
         "the run did not complete: {json}"
     );
 
-    let mcp: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(&captured).expect("the harness captured its MCP config"),
-    )
-    .expect("mcp config json");
+    let written = std::fs::read_to_string(&captured).expect("the harness captured its MCP config");
+    assert!(
+        !written.contains(VALUE),
+        "the key's value was written to disk: {written}"
+    );
+    let mcp: serde_json::Value = serde_json::from_str(&written).expect("mcp config json");
     let expected: serde_json::Map<String, serde_json::Value> = [
         (
             "HYLLA_DATA_DIR".to_owned(),
             sandbox.state().to_str().expect("utf8").into(),
         ),
-        (KEY.to_owned(), VALUE.into()),
+        (KEY.to_owned(), format!("${{{KEY}}}").into()),
     ]
     .into_iter()
     .collect();
@@ -1191,6 +1198,11 @@ async fn the_declared_embedding_key_reaches_every_server_the_run_starts() {
         mcp["mcpServers"]["hylla"]["env"],
         serde_json::Value::Object(expected),
         "the agent's server entry: {mcp}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&harness_env).expect("the harness recorded its environment"),
+        VALUE,
+        "the reference resolves only where the harness process holds the value"
     );
 }
 

@@ -1,6 +1,7 @@
 //! Whether a node kind no parser language declares is summarized: the kinds
 //! ingest's surface builders mint (lockfiles, packages, CI workflows,
-//! Dockerfiles, drift findings). One declared `settings` row
+//! Dockerfiles, drift findings) and the retraction notices a retraction sync
+//! binds to a paper. One declared `settings` row
 //! ([`ENRICHMENT_KIND_RULES_KEY`]); the shipped default is data the user edits
 //! or removes. A kind the row does not name stays undeclared, and the
 //! enrichment frontier refuses it by name rather than guessing a class.
@@ -152,6 +153,8 @@ mod tests {
         assert_eq!(declared.get("build.Lockfile.Cargo"), Some(&false));
         assert_eq!(declared.get("ci.Workflow"), Some(&false));
         assert_eq!(declared.get("build.Dockerfile"), Some(&false));
+        // A retraction sync writes it into a paper's own scope, so enriching that paper meets it.
+        assert_eq!(declared.get("external.RetractionNotice"), Some(&false));
 
         let mut edited = shipped.clone();
         edited.not_summarized.remove("ci.Workflow");

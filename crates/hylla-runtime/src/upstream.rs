@@ -130,10 +130,12 @@ pub fn probe_upstream_tools(
     // the caller's bound would be advisory only. Already-exited is not an error.
     let _ = child.kill();
     let status = child.wait();
+    // Bounded too: a grandchild still holding a pipe outlives the kill.
+    let pipes = std::time::Instant::now() + ceiling;
     if let Some(handle) = reader {
-        let _ = handle.join();
+        let _ = join_within(handle, remaining(pipes));
     }
-    let stderr = stderr.map(join_stderr);
+    let stderr = stderr.map(|drain| collect_stderr(drain, remaining(pipes)));
 
     outcome.map_err(|fault| RuntimeError::probe(upstream, with_exit(fault, status, stderr)))
 }
@@ -141,46 +143,94 @@ pub fn probe_upstream_tools(
 /// How much of an upstream's stderr a fault carries: the END, where a refusal is printed.
 const STDERR_TAIL_BYTES: usize = 8 * 1024;
 
-/// Reads `stderr` to its end on its own thread, keeping only the last [`STDERR_TAIL_BYTES`] and
-/// saying how much was cut.
-fn drain_stderr(mut stderr: ChildStderr) -> JoinHandle<String> {
-    std::thread::spawn(move || {
-        let mut tail = Vec::new();
-        let mut dropped: u64 = 0;
-        let mut buf = [0_u8; 4096];
-        let unreadable = loop {
-            match stderr.read(&mut buf) {
-                Ok(0) => break None,
-                Ok(n) => {
-                    tail.extend_from_slice(&buf[..n]);
-                    if tail.len() > STDERR_TAIL_BYTES {
-                        let excess = tail.len() - STDERR_TAIL_BYTES;
-                        tail.drain(..excess);
-                        dropped += excess as u64;
-                    }
-                }
-                Err(err) => break Some(err),
-            }
-        };
-        let mut text = String::new();
-        if dropped > 0 {
-            text.push_str(&format!("[{dropped} earlier bytes not shown]\n"));
-        }
-        text.push_str(String::from_utf8_lossy(&tail).trim_end());
-        if let Some(err) = unreadable {
-            text.push_str(&format!("\n[stderr stopped being readable: {err}]"));
-        }
-        if text.is_empty() {
-            text.push_str("(nothing)");
-        }
-        text
-    })
+/// What a stderr reader has kept so far: the last [`STDERR_TAIL_BYTES`], the count cut before
+/// them, and why reading stopped if it failed.
+#[derive(Default)]
+struct StderrTail {
+    tail: Vec<u8>,
+    dropped: u64,
+    unreadable: Option<String>,
 }
 
-fn join_stderr(handle: JoinHandle<String>) -> String {
-    handle
-        .join()
-        .unwrap_or_else(|_| "[the stderr reader panicked]".to_owned())
+/// A child's stderr being read on its own thread. Shared, so the tail read so far is reportable
+/// even while the pipe is still held open.
+struct StderrDrain {
+    kept: std::sync::Arc<std::sync::Mutex<StderrTail>>,
+    handle: JoinHandle<()>,
+}
+
+/// Reads `stderr` to its end on its own thread, keeping only the last [`STDERR_TAIL_BYTES`] and
+/// counting how much was cut.
+fn drain_stderr(mut stderr: ChildStderr) -> StderrDrain {
+    let kept = std::sync::Arc::new(std::sync::Mutex::new(StderrTail::default()));
+    let shared = std::sync::Arc::clone(&kept);
+    let handle = std::thread::spawn(move || {
+        let mut buf = [0_u8; 4096];
+        loop {
+            let read = stderr.read(&mut buf);
+            let Ok(mut kept) = shared.lock() else { return };
+            match read {
+                Ok(0) => return,
+                Ok(n) => {
+                    kept.tail.extend_from_slice(&buf[..n]);
+                    if kept.tail.len() > STDERR_TAIL_BYTES {
+                        let excess = kept.tail.len() - STDERR_TAIL_BYTES;
+                        kept.tail.drain(..excess);
+                        kept.dropped += excess as u64;
+                    }
+                }
+                Err(err) => {
+                    kept.unreadable = Some(err.to_string());
+                    return;
+                }
+            }
+        }
+    });
+    StderrDrain { kept, handle }
+}
+
+/// Waits for `handle` up to `ceiling`, polling: a pipe a surviving grandchild still holds never
+/// reaches EOF, so an unbounded join would hand the caller that grandchild's lifetime. A reader
+/// left running exits when the pipe finally closes; it owns nothing the caller needs.
+fn join_within<T>(handle: JoinHandle<T>, ceiling: Duration) -> Option<T> {
+    let deadline = std::time::Instant::now() + ceiling;
+    while !handle.is_finished() {
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    handle.join().ok()
+}
+
+fn remaining(deadline: std::time::Instant) -> Duration {
+    deadline.saturating_duration_since(std::time::Instant::now())
+}
+
+/// The stderr tail, waiting at most `ceiling` for the pipe to close; a pipe still open says so.
+fn collect_stderr(drain: StderrDrain, ceiling: Duration) -> String {
+    let finished = join_within(drain.handle, ceiling).is_some();
+    let Ok(kept) = drain.kept.lock() else {
+        return "[the stderr reader panicked]".to_owned();
+    };
+    let mut lines = Vec::new();
+    if kept.dropped > 0 {
+        lines.push(format!("[{} earlier bytes not shown]", kept.dropped));
+    }
+    let tail = String::from_utf8_lossy(&kept.tail).trim_end().to_owned();
+    if !tail.is_empty() {
+        lines.push(tail);
+    }
+    if let Some(err) = &kept.unreadable {
+        lines.push(format!("[stderr stopped being readable: {err}]"));
+    }
+    if !finished {
+        lines.push("[stderr still held open by another process; shown up to now]".to_owned());
+    }
+    if lines.is_empty() {
+        return "(nothing)".to_owned();
+    }
+    lines.join("\n")
 }
 
 /// `fault` with the child's end filled in when it is [`UpstreamProbeFault::Exited`].
@@ -278,7 +328,7 @@ pub struct UpstreamSession {
     stdin: Option<ChildStdin>,
     responses: Receiver<Value>,
     reader: Option<JoinHandle<()>>,
-    stderr: Option<JoinHandle<String>>,
+    stderr: Option<StderrDrain>,
     ceiling: Duration,
     next_id: i64,
 }
@@ -326,7 +376,11 @@ impl UpstreamSession {
         drop(self.stdin.take());
         let _ = self.child.kill();
         let status = self.child.wait();
-        let stderr = self.stderr.take().map(join_stderr);
+        let ceiling = self.ceiling;
+        let stderr = self
+            .stderr
+            .take()
+            .map(|drain| collect_stderr(drain, ceiling));
         with_exit(fault, status, stderr)
     }
 
@@ -411,11 +465,12 @@ impl Drop for UpstreamSession {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+        let pipes = std::time::Instant::now() + self.ceiling;
         if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
+            let _ = join_within(reader, remaining(pipes));
         }
         if let Some(stderr) = self.stderr.take() {
-            let _ = stderr.join();
+            let _ = join_within(stderr.handle, remaining(pipes));
         }
     }
 }
@@ -429,7 +484,7 @@ fn send(stdin: &mut ChildStdin, message: &Value) -> Result<(), UpstreamProbeFaul
 /// Await the next id-bearing response, bounded by the caller's ceiling.
 ///
 /// Notifications carry no `id` and are skipped rather than mistaken for an answer; a closed
-/// channel means the child died, which is the same actionable outcome as silence.
+/// channel means the child closed its stdout, reported as an exit so its own stderr can say why.
 fn recv(responses: &Receiver<Value>, ceiling: Duration) -> Result<Value, UpstreamProbeFault> {
     loop {
         match responses.recv_timeout(ceiling) {
@@ -529,6 +584,59 @@ mod tests {
             }
             other => panic!("expected an Exited fault, got {other:?}"),
         }
+    }
+
+    /// A grandchild still holding stderr after the upstream exits cannot make the probe wait out
+    /// its lifetime: the return is bounded by the ceiling, and what was read so far is reported
+    /// with the pipe named as still open.
+    #[test]
+    fn a_grandchild_holding_stderr_does_not_outlive_the_ceiling() {
+        let started = std::time::Instant::now();
+        let err = probe_upstream_tools(
+            &declared(
+                "/bin/sh",
+                &["-c", "sleep 30 >/dev/null & echo 'the reason' >&2; exit 3"],
+            ),
+            Duration::from_millis(500),
+        )
+        .expect_err("a dead upstream cannot be probed");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "the probe waited {elapsed:?} on a pipe a grandchild held"
+        );
+        let RuntimeError::UpstreamProbe {
+            fault: UpstreamProbeFault::Exited { stderr, .. },
+            ..
+        } = &err
+        else {
+            panic!("expected an Exited fault, got {err:?}");
+        };
+        assert!(stderr.contains("the reason"), "{stderr}");
+        assert!(stderr.contains("still held open"), "{stderr}");
+    }
+
+    /// Dropping a session whose server left a grandchild holding stderr returns within the
+    /// ceiling rather than that grandchild's lifetime.
+    #[test]
+    fn dropping_a_session_is_bounded_when_a_grandchild_holds_stderr() {
+        let server = format!(
+            "sleep 30 >/dev/null & read line; \
+             echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
+             cat >/dev/null"
+        );
+        let session = UpstreamSession::open(
+            &declared("/bin/sh", &["-c", &server]),
+            Duration::from_millis(500),
+        )
+        .unwrap_or_else(|err| panic!("the handshake completes: {err}"));
+        let started = std::time::Instant::now();
+        drop(session);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "the drop waited {elapsed:?} on a pipe a grandchild held"
+        );
     }
 
     /// Only the end of a long stderr rides the fault, and the cut is stated.
