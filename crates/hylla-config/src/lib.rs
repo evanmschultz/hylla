@@ -17,6 +17,7 @@
 //!   embedding/judge models have different score distributions).
 
 pub mod batch_budget;
+pub mod board_channel;
 pub mod cascade;
 pub mod data_dir;
 pub mod git_identity;
@@ -37,6 +38,10 @@ pub mod weights;
 pub mod workflow_run;
 
 pub use batch_budget::{EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens};
+pub use board_channel::{
+    BOARD_CHANNEL_AUTHOR_KEY, BOARD_CHANNEL_ENABLED_KEY, BOARD_CHANNEL_POLL_INTERVAL_MS_KEY,
+    BoardChannelDeclaration, resolve_board_channel,
+};
 pub use cascade::Cascade;
 pub use data_dir::{
     DataDirs, HYLLA_APP_ID, POLICY_ROOT_KEY, PathProvenance, ResolvedPath,
@@ -247,6 +252,18 @@ pub enum ConfigError {
         value: String,
         reason: String,
     },
+
+    /// A board-channel setting was declared while the channel is not turned
+    /// on. Nothing would read it.
+    #[error(
+        "config key `{key}` tunes the board channel, but `board.channel.enabled` is not \
+         true; nothing would read it"
+    )]
+    BoardChannelParameterWithoutEnabled { key: String },
+
+    /// A board-channel author that is blank or padded names no one who can ask.
+    #[error("board channel author {value:?} must be non-blank and unpadded")]
+    InvalidBoardChannelAuthor { value: String },
 
     /// The git commit identity was PARTIALLY configured — exactly one of
     /// `gdd.commit_name` / `gdd.commit_email` was set. The GDD-commit signature

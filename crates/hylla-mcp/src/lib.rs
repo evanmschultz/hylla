@@ -13,6 +13,7 @@
 
 pub mod authority;
 pub mod authority_gate;
+pub mod board_channel;
 pub mod error;
 pub mod filter;
 /// The ingest profile resolution, which lives BELOW this crate: three ingest
@@ -393,6 +394,9 @@ pub struct HyllaServer {
     /// The card and author this serve's agent is pinned to. `None` = no card
     /// pin: agent card tools refuse, and only then may `hylla_board_get` answer.
     card_pin: Option<tools::card::CardPin>,
+    /// Whether answers to this session's board questions are pushed to it.
+    /// `None` = no channel capability declared and no watcher run.
+    board_channel: Option<board_channel::BoardChannel>,
     /// The prompt profile this serve's agent summarizes under (DL-253). PINNED
     /// rather than an argument, exactly as the card is: the agent picks no
     /// profile and cannot name another one, so what an operator edited is what
@@ -607,6 +611,7 @@ impl HyllaServer {
             pairing_units: None,
             work: None,
             card_pin: None,
+            board_channel: None,
             prompt_profile: None,
             config_path: None,
             taxonomy_declaration: std::sync::OnceLock::new(),
@@ -810,6 +815,14 @@ impl HyllaServer {
 
     pub(crate) fn card_pin(&self) -> Option<&tools::card::CardPin> {
         self.card_pin.as_ref()
+    }
+
+    /// Declares the Claude Code channel capability and pushes answers to this
+    /// session's questions from the wired work graph.
+    #[must_use]
+    pub fn with_board_channel(mut self, channel: board_channel::BoardChannel) -> Self {
+        self.board_channel = Some(channel);
+        self
     }
 
     /// Pins this serve to one prompt profile, so every summary it serves
@@ -1102,6 +1115,29 @@ fn result_digest(bytes: &[u8]) -> Result<String, rmcp::ErrorData> {
 // where a literal would freeze at whatever was typed.
 #[rmcp::tool_handler(router = Self::combined_tool_router(), name = "hylla")]
 impl rmcp::ServerHandler for HyllaServer {
+    /// The macro's `get_info` plus, only when a board channel is declared, the
+    /// Claude Code channel capability and what its events mean. A client that
+    /// never opted in would drop the events anyway; declaring it unasked is
+    /// noise in every session.
+    fn get_info(&self) -> rmcp::model::ServerInfo {
+        let mut capabilities = rmcp::model::ServerCapabilities::builder()
+            .enable_tools()
+            .build();
+        let info = |capabilities| {
+            rmcp::model::ServerInfo::new(capabilities).with_server_info(
+                rmcp::model::Implementation::new("hylla", env!("CARGO_PKG_VERSION")),
+            )
+        };
+        let Some(channel) = &self.board_channel else {
+            return info(capabilities);
+        };
+        capabilities.experimental = Some(std::collections::BTreeMap::from([(
+            board_channel::CHANNEL_CAPABILITY.to_owned(),
+            rmcp::model::JsonObject::new(),
+        )]));
+        info(capabilities).with_instructions(channel.instructions())
+    }
+
     /// Rejects a direct `tools/call` for a wire name [`ScopeBinding`] denies
     /// BEFORE it ever reaches a `#[tool]` method body — the per-call half of
     /// the "disallowed tools never appear in `tools/list`" gate.
@@ -1194,6 +1230,9 @@ pub enum ServeStdioError {
     /// handshake.
     #[error("mcp stdio server task failed to join: {0}")]
     Join(#[from] tokio::task::JoinError),
+    /// The declared board channel could not start or stopped with an error.
+    #[error(transparent)]
+    BoardChannel(#[from] board_channel::BoardChannelError),
 }
 
 /// Serves `server` over stdio (`transport-io`) until the client disconnects
@@ -1207,14 +1246,40 @@ pub enum ServeStdioError {
 /// `CancellationToken` seam belongs to the CLI bin (`hylla serve`, a later
 /// build unit) that owns process-level signal handling, not this library
 /// function.
+///
+/// A declared board channel takes its "already seen" snapshot BEFORE the
+/// handshake, so an answer written while the client connects is still pushed.
 pub async fn serve_stdio(server: HyllaServer) -> Result<(), ServeStdioError> {
     use rmcp::ServiceExt as _;
 
+    let watcher = match (&server.board_channel, &server.work) {
+        (None, _) => None,
+        (Some(_), None) => return Err(board_channel::BoardChannelError::NoWorkGraph.into()),
+        (Some(channel), Some(work)) => {
+            Some(board_channel::Watcher::start(channel.clone(), std::sync::Arc::clone(work)).await?)
+        }
+    };
     let running = server
         .serve(rmcp::transport::io::stdio())
         .await
         .map_err(|e| ServeStdioError::Initialize(Box::new(e)))?;
-    running.waiting().await?;
+    let Some(watcher) = watcher else {
+        running.waiting().await?;
+        return Ok(());
+    };
+    let mut watch = tokio::spawn(watcher.run(running.peer().clone()));
+    let served = running.waiting();
+    tokio::pin!(served);
+    tokio::select! {
+        done = &mut served => {
+            watch.abort();
+            done?;
+        }
+        stopped = &mut watch => {
+            stopped??;
+            served.await?;
+        }
+    }
     Ok(())
 }
 
