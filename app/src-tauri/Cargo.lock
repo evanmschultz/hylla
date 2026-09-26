@@ -4031,6 +4031,7 @@ dependencies = [
  "hylla-llm",
  "hylla-model",
  "hylla-settings",
+ "hylla-workflow",
  "thiserror 2.0.20",
 ]
 

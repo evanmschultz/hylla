@@ -28,7 +28,7 @@ use camino::Utf8Path;
 use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
 use hylla_audit::AuditDb;
-use hylla_config::{resolve_policy_root, resolve_workflow_run_bounds};
+use hylla_config::{resolve_declared_policy_root, resolve_workflow_run_bounds};
 use hylla_model::ArtifactRef;
 use hylla_runtime::admission::admit;
 use hylla_runtime::run::{
@@ -246,8 +246,13 @@ pub async fn run(
     let cascade = common::build_cascade(config_path)?;
     let bounds = resolve_workflow_run_bounds(&cascade)
         .context("resolve the declared workflow-run bounds")?;
-    let policy_root =
-        resolve_policy_root(&cascade).context("resolve the declared lagom policy-asset root")?;
+    let lagom = db
+        .setting_get(hylla_config::LAGOM_ROW)
+        .await
+        .context("read the lagom settings row")?
+        .map(|entry| entry.value);
+    let policy_root = resolve_declared_policy_root(&cascade, lagom.as_ref())
+        .context("resolve the declared lagom policy-asset root")?;
 
     // Prompts first: a registry read refuses a bad key before the probe starts a process per
     // route.

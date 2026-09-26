@@ -97,9 +97,10 @@ pub struct CardAnswerRunner {
     settings: SettingsDb,
     work: WorkGraph,
     developer: Author,
-    /// Why every resume would fail on a declaration, `None` when none would. Resolved at open
+    /// Why every resume would fail on a run bound, `None` when none would. Resolved at open
     /// because a cascade's layers are fixed when it is built, so the answer-time value is the same;
-    /// shared because every refused answer returns it.
+    /// shared because every refused answer returns it. The policy root is a settings row that can
+    /// change while the host lives, so it is read per answer instead.
     undeclared: Option<Arc<ConfigError>>,
 }
 
@@ -120,7 +121,6 @@ impl CardAnswerRunner {
         let work = WorkGraph::open(&dirs, &cascade).await?;
         // Not a refusal to open: a host that is never answered needs neither declaration.
         let undeclared = hylla_config::resolve_workflow_run_bounds(&cascade)
-            .and_then(|_| hylla_config::resolve_policy_root(&cascade))
             .err()
             .map(Arc::new);
         let host = DeclaredRunHost::new(settings.clone(), audit, dirs, cascade, developer.clone());
@@ -203,6 +203,10 @@ impl CardAnswerRunner {
         if let Some(undeclared) = &self.undeclared {
             return Err(CardAnswerError::Config(undeclared.clone()));
         }
+        self.host
+            .policy_root()
+            .await?
+            .map_err(|e| CardAnswerError::Config(Arc::new(e)))?;
 
         // Keyed by the gate it settles: a gate takes one answer, so a racing second one collides.
         let answer = match self

@@ -742,6 +742,28 @@ pub mod run {
             }
         }
 
+        /// The lagom policy root this host's runs spawn under, read NOW: the `lagom` row can
+        /// change while the host lives, and a cascade cannot.
+        ///
+        /// # Errors
+        /// Outer: the row did not read. Inner: the declaration is absent or refused.
+        pub async fn policy_root(
+            &self,
+        ) -> Result<
+            Result<hylla_config::ResolvedPath, hylla_config::ConfigError>,
+            hylla_settings::SettingsError,
+        > {
+            let row = self
+                .settings
+                .setting_get(hylla_config::LAGOM_ROW)
+                .await?
+                .map(|entry| entry.value);
+            Ok(hylla_config::resolve_declared_policy_root(
+                &self.cascade,
+                row.as_ref(),
+            ))
+        }
+
         /// The ONE emitter this process gives `settings.db`, minted at the declared capacity on
         /// first use.
         async fn emitter(&self, capacity: usize) -> Arc<EventEmitter> {
@@ -838,7 +860,7 @@ pub mod run {
         hook_seed: u64,
     ) -> Result<(RunComposition, WorkProjection), DeclaredRunError> {
         let bounds = hylla_config::resolve_workflow_run_bounds(&host.cascade)?;
-        let policy_root = hylla_config::resolve_policy_root(&host.cascade)?;
+        let policy_root = host.policy_root().await??;
         // Prompts first: a registry read refuses a bad key before the probe starts a process per
         // route.
         let prompts =

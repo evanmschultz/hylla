@@ -120,10 +120,16 @@ async fn devserver_answer_on_a_suspended_run_completes_it_and_refusals_carry_the
     racing_answer_landed(&fixture, RACED_RUN_ID, &raced_question).await;
 
     let root = fixture.tmp.path();
-    let (_server, addr) = start_devserver(&[
-        ("HYLLA_DATA_DIR", &data_dir(root)),
-        ("HYLLA_LAGOM__POLICY_ROOT", &policy_root(root)),
-    ]);
+    fixture
+        .settings()
+        .await
+        .setting_set(
+            hylla_config::LAGOM_ROW,
+            &json!({"policy_root": policy_root(root).to_str().expect("utf8")}),
+        )
+        .await
+        .expect("declare the policy root as a row");
+    let (_server, addr) = start_devserver(&[("HYLLA_DATA_DIR", &data_dir(root))]);
 
     let refusals = [
         ("blank", answer(&card, &question, "  "), 400),

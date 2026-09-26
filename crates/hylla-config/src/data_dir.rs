@@ -46,8 +46,8 @@ const DB_PATH_KEY: &str = "storage.db_path";
 /// filesystem path; passed through unchanged.
 const MEMORY_SENTINEL: &str = ":memory:";
 
-/// The cascade key holding the lagom policy-asset root
-/// (`HYLLA_LAGOM__POLICY_ROOT` env / `lagom.policy_root` TOML).
+/// The cascade key holding the lagom policy-asset root: the `policy_root` field
+/// of the `lagom` settings.db row ([`crate::LAGOM_ROW`]).
 ///
 /// Deliberately NOT under [`DataDirs::root`]: policy assets are DECLARED
 /// inputs, not Hylla-owned state, so there is no default to place there.
@@ -284,22 +284,59 @@ pub fn resolve_data_dirs(
 /// Hylla chooses no location the user did not declare, and a plausible
 /// default under [`DataDirs::root`] would be exactly the hardcode this
 /// function exists to refuse.
+///
+/// An environment declaration is REFUSED ([`ConfigError::PolicyRootFromEnv`]):
+/// the root is an ordinary setting (DL-390 item 5).
 pub fn resolve_policy_root(cascade: &crate::Cascade) -> Result<ResolvedPath, ConfigError> {
     let Some(resolved) = cascade.resolve_optional::<String>(POLICY_ROOT_KEY)? else {
         return Err(ConfigError::MissingPolicyRoot {
             key: POLICY_ROOT_KEY.to_owned(),
         });
     };
+    if let Provenance::Env(var) = resolved.provenance {
+        return Err(ConfigError::PolicyRootFromEnv { var });
+    }
     // Empty = cwd-relative asset loads under FALSE declared provenance.
     if resolved.value.trim().is_empty() {
         return Err(ConfigError::EmptyPathValue {
             key: POLICY_ROOT_KEY.to_owned(),
         });
     }
+    let path = Utf8PathBuf::from(resolved.value);
+    if path.is_relative() {
+        return Err(ConfigError::RelativePolicyRoot { path });
+    }
     Ok(ResolvedPath {
-        path: Utf8PathBuf::from(resolved.value),
+        path,
         provenance: PathProvenance::PolicyRootKey(resolved.provenance),
     })
+}
+
+/// [`resolve_policy_root`] over `cascade`, falling back to the stored `lagom`
+/// row when no layer of the cascade declares the root.
+///
+/// For a host whose cascade carries no settings.db component layer: the row
+/// then sits exactly where that layer would put it — above nothing but the
+/// shipped definitions, below a file.
+///
+/// # Errors
+/// As [`resolve_policy_root`], plus [`ConfigError::InvalidSettingsRow`] for a
+/// malformed row.
+pub fn resolve_declared_policy_root(
+    cascade: &crate::Cascade,
+    row: Option<&serde_json::Value>,
+) -> Result<ResolvedPath, ConfigError> {
+    match (resolve_policy_root(cascade), row) {
+        (Err(ConfigError::MissingPolicyRoot { .. }), Some(row)) => {
+            let mut stored = crate::Cascade::new();
+            stored.push(crate::component_layer([(
+                crate::LAGOM_ROW.to_owned(),
+                row.clone(),
+            )])?);
+            resolve_policy_root(&stored)
+        }
+        (resolved, _) => resolved,
+    }
 }
 
 /// Resolve the root directory per the module precedence contract.
@@ -467,13 +504,21 @@ mod tests {
         );
     }
 
-    /// (1) A declared policy root resolves to exactly that path, carrying
-    /// provenance naming the layer that supplied it.
-    #[test]
-    fn declared_policy_root_resolves_verbatim_with_layer_provenance() {
-        let cascade = cascade_from(&[("HYLLA_LAGOM__POLICY_ROOT", "/declared/packaging/lagom")]);
+    /// A cascade holding only the stored `lagom` row.
+    fn row_cascade(row: serde_json::Value) -> Cascade {
+        let mut cascade = Cascade::new();
+        cascade.push(
+            crate::component_layer([(crate::LAGOM_ROW.to_owned(), row)]).expect("row projects"),
+        );
+        cascade
+    }
 
-        let resolved = resolve_policy_root(&cascade).expect("declared key resolves");
+    /// (1) A stored row resolves to exactly its path, naming the row.
+    #[test]
+    fn declared_policy_root_resolves_verbatim_with_row_provenance() {
+        let cascade = row_cascade(serde_json::json!({"policy_root": "/declared/packaging/lagom"}));
+
+        let resolved = resolve_policy_root(&cascade).expect("declared row resolves");
 
         assert_eq!(
             resolved.path,
@@ -481,8 +526,76 @@ mod tests {
         );
         assert_eq!(
             resolved.provenance,
-            PathProvenance::PolicyRootKey(Provenance::Env("HYLLA_LAGOM__POLICY_ROOT".to_owned()))
+            PathProvenance::PolicyRootKey(Provenance::Settings(crate::LAGOM_ROW.to_owned()))
         );
+    }
+
+    /// DL-390 item 5: the environment is refused, naming the variable, even
+    /// with a valid absolute path — and the SAME path from a row is the control
+    /// that resolves.
+    #[test]
+    fn an_environment_policy_root_is_refused_naming_the_variable() {
+        let cascade = cascade_from(&[("HYLLA_LAGOM__POLICY_ROOT", "/declared/packaging/lagom")]);
+
+        let err = resolve_policy_root(&cascade).expect_err("env must not resolve");
+
+        assert!(
+            matches!(&err, ConfigError::PolicyRootFromEnv { var } if var == "HYLLA_LAGOM__POLICY_ROOT"),
+            "{err:?}"
+        );
+        assert!(
+            err.to_string().contains("hylla settings set lagom"),
+            "{err}"
+        );
+    }
+
+    /// A relative root would load assets from whatever cwd the process has.
+    #[test]
+    fn a_relative_policy_root_is_refused() {
+        let err = resolve_policy_root(&row_cascade(
+            serde_json::json!({"policy_root": "packaging/lagom"}),
+        ))
+        .expect_err("relative must not resolve");
+        assert!(
+            matches!(&err, ConfigError::RelativePolicyRoot { path } if path == "packaging/lagom"),
+            "{err:?}"
+        );
+    }
+
+    /// The row fallback: taken only when no cascade layer declares the root,
+    /// losing to a file, and never rescuing an env declaration.
+    #[test]
+    fn the_row_fallback_fills_only_an_undeclared_root() {
+        let row = serde_json::json!({"policy_root": "/from/row"});
+        let silent = cascade_from(&[("HYLLA_DATA_DIR", "/x")]);
+        assert_eq!(
+            resolve_declared_policy_root(&silent, Some(&row))
+                .expect("row fills the gap")
+                .path,
+            Utf8PathBuf::from("/from/row")
+        );
+        assert!(matches!(
+            resolve_declared_policy_root(&silent, None),
+            Err(ConfigError::MissingPolicyRoot { .. })
+        ));
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).expect("utf8");
+        std::fs::write(&file, "[lagom]\npolicy_root = \"/from/file\"\n").expect("write");
+        let mut filed = Cascade::new();
+        filed.push(Layer::from_file(&file).expect("file layer"));
+        assert_eq!(
+            resolve_declared_policy_root(&filed, Some(&row))
+                .expect("file resolves")
+                .path,
+            Utf8PathBuf::from("/from/file")
+        );
+
+        let env = cascade_from(&[("HYLLA_LAGOM__POLICY_ROOT", "/from/env")]);
+        assert!(matches!(
+            resolve_declared_policy_root(&env, Some(&row)),
+            Err(ConfigError::PolicyRootFromEnv { .. })
+        ));
     }
 
     /// (2) Control for the clause above: the SAME cascade shape with the key
@@ -508,7 +621,7 @@ mod tests {
     /// cwd-relative under FALSE declared provenance.
     #[test]
     fn empty_policy_root_value_is_rejected_rather_than_used_verbatim() {
-        let cascade = cascade_from(&[("HYLLA_LAGOM__POLICY_ROOT", "   ")]);
+        let cascade = row_cascade(serde_json::json!({"policy_root": "   "}));
 
         let err = resolve_policy_root(&cascade).expect_err("empty must not resolve");
 

@@ -41,11 +41,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::OnceLock;
 
 use camino::Utf8Path;
 use hylla_config::{ConfigError, NodeType};
 use hylla_ingest::{IngestPlan, KindSource, PlanGate, PlanRefusal};
-use hylla_settings::{ProfileName, ProfileNameError, PromptGroupError, SettingsDb, SettingsError};
+use hylla_settings::{
+    ComponentSeed, ProfileName, ProfileNameError, PromptGroupError, SettingsDb, SettingsError,
+    ShippedPromptLayer,
+};
 
 /// The action half of the coordinate every summary prompt is filed under.
 ///
@@ -252,6 +256,10 @@ pub enum ProfileResolveError {
     /// Reading the profile registry failed for a reason other than absence.
     #[error(transparent)]
     Group(PromptGroupError),
+    /// The shipped prompt definitions did not parse: a build defect, never the
+    /// caller's declaration.
+    #[error("the shipped prompt definitions could not be read: {0}")]
+    Shipped(Box<hylla_workflow::SeedError>),
 }
 
 impl ProfileResolveError {
@@ -276,7 +284,7 @@ impl ProfileResolveError {
             | Self::UnservableTemplate { .. }
             | Self::UndeclaredKind { .. }
             | Self::UnpromptedUnitKinds { .. } => true,
-            Self::Taxonomy(_) | Self::Settings(_) | Self::Group(_) => false,
+            Self::Taxonomy(_) | Self::Settings(_) | Self::Group(_) | Self::Shipped(_) => false,
         }
     }
 }
@@ -618,14 +626,34 @@ impl PlanGate for IngestPromptGate {
 /// a second arrangement rule here is how a row gets written that nothing serves.
 pub use hylla_llm::prompts::render::render_node_prompt;
 
+/// Every shipped prompt component, parsed once per process: the definitions
+/// are compiled in, so a second parse can only repeat the first.
+fn shipped_components() -> Result<&'static [ComponentSeed], ProfileResolveError> {
+    static SHIPPED: OnceLock<Vec<ComponentSeed>> = OnceLock::new();
+    if let Some(components) = SHIPPED.get() {
+        return Ok(components);
+    }
+    let (components, _profiles) = hylla_workflow::shipped_prompt_seeds()
+        .map_err(|e| ProfileResolveError::Shipped(Box::new(e)))?;
+    Ok(SHIPPED.get_or_init(|| components))
+}
+
+/// The shipped prompt definitions standing beneath `settings`' rows (DL-390
+/// item 2): a fresh install resolves them with no seeding step, a stored row
+/// shadows one, and a user's deletion hides one.
+async fn shipped_layer(settings: &SettingsDb) -> Result<ShippedPromptLayer, ProfileResolveError> {
+    Ok(settings.prompt_shipped_layer(shipped_components()?).await?)
+}
+
 /// The normalized key `declared` names, refusing unless a profile exists under
-/// it.
+/// it, stored or shipped.
 ///
 /// The registry is consulted on its own and FIRST, so an undeclared profile is
 /// reported as such instead of collapsing into a missing-body list.
 async fn declared_group(
     settings: &SettingsDb,
     declared: &str,
+    shipped: &ShippedPromptLayer,
 ) -> Result<ProfileName, ProfileResolveError> {
     let group = ProfileName::parse(declared).map_err(|source| ProfileResolveError::Name {
         declared: declared.to_owned(),
@@ -633,6 +661,7 @@ async fn declared_group(
     })?;
     match settings.group_get(&group).await {
         Ok(_) => Ok(group),
+        Err(PromptGroupError::NotFound { name }) if shipped.components.contains(&name) => Ok(name),
         Err(PromptGroupError::NotFound { name }) => {
             Err(ProfileResolveError::MissingGroup { group: name })
         }
@@ -673,18 +702,27 @@ pub async fn resolve_node_body(
         return Ok(None);
     };
     let missed = || MissingBodies(vec![MissingBody::bare(&node_type, &action)]);
-    let row = match settings.prompt_get(&group, &node_type, &action).await {
-        Ok(row) => row,
+    let template = match settings.prompt_get(&group, &node_type, &action).await {
+        Ok(row) => row.template,
         Err(SettingsError::PromptNotFound { .. }) => {
-            return Err(ProfileResolveError::MissingTemplate {
-                group,
-                missing: missed(),
-            });
+            // Read only on a miss: a stored body never needs the shipped one.
+            match shipped_layer(settings)
+                .await?
+                .body(&group, &node_type, &action)
+            {
+                Some(body) => body.to_owned(),
+                None => {
+                    return Err(ProfileResolveError::MissingTemplate {
+                        group,
+                        missing: missed(),
+                    });
+                }
+            }
         }
         Err(other) => return Err(ProfileResolveError::Settings(other)),
     };
-    match servable(&row.template) {
-        Ok(()) => Ok(Some((node_type, row.template))),
+    match servable(&template) {
+        Ok(()) => Ok(Some((node_type, template))),
         Err(BodyDefect::Blank) => Err(ProfileResolveError::BlankTemplate {
             group,
             blank: missed(),
@@ -718,20 +756,34 @@ pub async fn resolve_declared_profile(
     settings: &SettingsDb,
     declared: &str,
 ) -> Result<ResolvedProfile, ProfileResolveError> {
-    let group = declared_group(settings, declared).await?;
+    let shipped = shipped_layer(settings).await?;
+    let group = declared_group(settings, declared, &shipped).await?;
+
+    let stored = settings
+        .prompt_list(None, None)
+        .await?
+        .items
+        .into_iter()
+        .map(|row| (row.prompt_group, row.node_type, row.action, row.template));
+    // The layer holds only coordinates no row shadows, so the two never
+    // collide.
+    let layered = shipped
+        .bodies
+        .into_iter()
+        .map(|(g, b)| (g, b.node_type, b.action, b.template));
 
     let mut bodies = BTreeMap::new();
     let mut holders: BTreeMap<(String, String), Vec<ProfileName>> = BTreeMap::new();
-    for row in settings.prompt_list(None, None).await?.items {
-        let coordinate = (row.node_type, row.action);
-        if row.prompt_group == group {
-            bodies.insert(coordinate, row.template);
-        } else if servable(&row.template).is_ok() {
-            holders
-                .entry(coordinate)
-                .or_default()
-                .push(row.prompt_group);
+    for (prompt_group, node_type, action, template) in stored.chain(layered) {
+        let coordinate = (node_type, action);
+        if prompt_group == group {
+            bodies.insert(coordinate, template);
+        } else if servable(&template).is_ok() {
+            holders.entry(coordinate).or_default().push(prompt_group);
         }
+    }
+    for held in holders.values_mut() {
+        held.sort();
     }
     Ok(ResolvedProfile {
         group,
@@ -868,6 +920,12 @@ mod tests {
                 }),
                 false,
             ),
+            (
+                ProfileResolveError::Shipped(Box::new(
+                    hylla_workflow::SeedError::UndescribedComponent("x".into()),
+                )),
+                false,
+            ),
         ]
     }
 
@@ -885,6 +943,7 @@ mod tests {
             ProfileResolveError::Taxonomy(_) => 7,
             ProfileResolveError::Settings(_) => 8,
             ProfileResolveError::Group(_) => 9,
+            ProfileResolveError::Shipped(_) => 10,
         }
     }
 
@@ -894,7 +953,7 @@ mod tests {
         let covered: BTreeSet<usize> = cases.iter().map(|(e, _)| variant_index(e)).collect();
         assert_eq!(
             covered,
-            (0..10).collect::<BTreeSet<_>>(),
+            (0..11).collect::<BTreeSet<_>>(),
             "the table must hold exactly one row per variant"
         );
         for (err, refusal) in &cases {
@@ -1086,7 +1145,12 @@ mod tests {
         match &err {
             ProfileResolveError::MissingTemplate { missing, .. } => {
                 assert_eq!(missing.as_slice().len(), 1, "{rendered}");
-                assert_eq!(missing.as_slice()[0].held_by, vec![name("rust-project")]);
+                // The shipped `default` stands beneath the rows, so it holds one
+                // too.
+                assert_eq!(
+                    missing.as_slice()[0].held_by,
+                    vec![name("default"), name("rust-project")]
+                );
             }
             other => panic!("expected a missing-template refusal, got {other:?}"),
         }
@@ -1567,6 +1631,97 @@ mod tests {
                 .required_coordinates()
                 .contains(&("widget.thing".to_owned(), SUMMARIZE.to_owned())),
             "a stored-only kind is invisible to the coverage enumeration"
+        );
+    }
+
+    /// DL-390 item 2: the shipped `default` resolves on a store nothing ever
+    /// seeded, serving the SHIPPED bodies, and the read writes no row. The
+    /// control is a name nothing ships, which the same store still refuses.
+    #[tokio::test]
+    async fn the_shipped_default_resolves_on_an_unseeded_store_and_writes_nothing() {
+        let db = settings().await;
+        let default = name(hylla_settings::DEFAULT_PROFILE.as_str());
+        let (components, _) = hylla_workflow::shipped_prompt_seeds().expect("shipped");
+        let component = components
+            .iter()
+            .find(|c| c.name == default)
+            .expect("`default` ships");
+        assert!(!component.bodies.is_empty(), "nothing to compare");
+
+        let resolved = resolve_declared_profile(&db, default.as_str())
+            .await
+            .expect("the shipped default resolves with no seed");
+        assert_eq!(resolved.len(), component.bodies.len());
+        for body in &component.bodies {
+            assert_eq!(
+                resolved.body(&body.node_type, &body.action),
+                Some(body.template.as_str()),
+                "{}/{} is not the shipped body",
+                body.node_type,
+                body.action
+            );
+        }
+
+        let (key, served) =
+            resolve_node_body(&shipped(), &db, &default, OVERRIDDEN_RAW, SUMMARIZE_ACTION)
+                .await
+                .expect("the per-node path layers the shipped body too")
+                .expect("a function is summarized");
+        assert_eq!(Some(served.as_str()), resolved.body(&key, SUMMARIZE_ACTION));
+
+        assert!(db.group_list(None).await.expect("list").items.is_empty());
+        assert!(
+            db.prompt_list(None, None)
+                .await
+                .expect("list")
+                .items
+                .is_empty(),
+            "resolving created a row"
+        );
+        assert!(matches!(
+            resolve_declared_profile(&db, "not-shipped").await,
+            Err(ProfileResolveError::MissingGroup { .. })
+        ));
+    }
+
+    /// A stored row shadows the shipped body, and a shipped body the user
+    /// deleted stays deleted: the layer never resurrects it.
+    #[tokio::test]
+    async fn a_row_shadows_the_shipped_body_and_a_deleted_one_stays_deleted() {
+        let db = settings().await;
+        hylla_workflow::seed_shipped_defaults(&db)
+            .await
+            .expect("seed as an older install did");
+        let default = name(hylla_settings::DEFAULT_PROFILE.as_str());
+        let (key, action) = shipped_coordinate();
+
+        db.prompt_upsert(&default, &key, &action, "my own body")
+            .await
+            .expect("edit");
+        let edited = resolve_node_body(&shipped(), &db, &default, OVERRIDDEN_RAW, &action)
+            .await
+            .expect("resolves")
+            .expect("summarized");
+        assert_eq!(edited.1, "my own body");
+
+        assert!(
+            db.prompt_delete(&default, &key, &action)
+                .await
+                .expect("delete")
+        );
+        assert!(
+            matches!(
+                resolve_node_body(&shipped(), &db, &default, OVERRIDDEN_RAW, &action).await,
+                Err(ProfileResolveError::MissingTemplate { .. })
+            ),
+            "a deleted shipped body came back"
+        );
+        assert_eq!(
+            resolve_declared_profile(&db, default.as_str())
+                .await
+                .expect("resolves")
+                .body(&key, &action),
+            None
         );
     }
 

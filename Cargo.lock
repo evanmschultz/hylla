@@ -2952,6 +2952,7 @@ dependencies = [
  "hylla-settings",
  "hylla-storage",
  "hylla-storage-libsql",
+ "hylla-workflow",
  "libsql",
  "pretty_assertions",
  "tempfile",
