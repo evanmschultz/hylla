@@ -200,6 +200,20 @@ impl CardToolError {
     }
 }
 
+/// Refusal code for an agent reaching a board-state write.
+pub(crate) const BOARD_WRITE_FORBIDDEN: &str = "board-write-forbidden";
+
+/// Board-state writes: no agent reaches one, its own card included.
+const BOARD_STATE_WRITES: [&str; 3] = [
+    "hylla_card_move",
+    "hylla_card_archive",
+    "hylla_card_unarchive",
+];
+
+pub(crate) fn is_board_state_write(tool: &str) -> bool {
+    BOARD_STATE_WRITES.contains(&tool)
+}
+
 impl CardToolError {
     fn code(&self) -> &'static str {
         match self {
@@ -208,6 +222,7 @@ impl CardToolError {
             Self::CardOutsidePin { .. } => "card-outside-pin",
             Self::AgentOutsidePin { .. } => "agent-outside-pin",
             Self::CardNotFound { .. } => "card-not-found",
+            Self::OrchOnly { tool, .. } if is_board_state_write(tool) => BOARD_WRITE_FORBIDDEN,
             Self::OrchOnly { .. } => "settings-admin-forbidden",
             Self::Work { .. } => "work-graph-failed",
             Self::QuestionNotFound { .. } => "question-not-found",
@@ -815,6 +830,12 @@ impl HyllaServer {
         let work = self.work_for(tool)?;
         self.check_card_pin(tool, &params.card_id, Some(&params.agent_id))?;
         let card = Self::existing_card(work, tool, &params.card_id).await?;
+        if params.body.trim().is_empty() {
+            return Err(CardToolError::refused_or_work(
+                tool,
+                WorkError::EmptyBody { field: "body" },
+            ));
+        }
         let work_err = |source| CardToolError::work(tool, source);
         let author = Author::new(params.agent_id).map_err(work_err)?;
         let key = uuid::Uuid::new_v4().to_string();
@@ -1667,8 +1688,16 @@ mod tests {
             .await
             .unwrap_err();
         // Even its own card: an agent never archives or moves a card.
-        for err in [create, moved, archived, unarchived, ask, answer] {
+        for (err, code) in [
+            (create, "settings-admin-forbidden"),
+            (moved, BOARD_WRITE_FORBIDDEN),
+            (archived, BOARD_WRITE_FORBIDDEN),
+            (unarchived, BOARD_WRITE_FORBIDDEN),
+            (ask, "settings-admin-forbidden"),
+            (answer, "settings-admin-forbidden"),
+        ] {
             assert!(matches!(err, CardToolError::OrchOnly { .. }), "{err:?}");
+            assert_eq!(err.code(), code, "{err:?}");
         }
     }
 

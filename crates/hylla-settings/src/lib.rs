@@ -452,6 +452,47 @@ mod tests {
         assert_eq!(recovered, ["summaries"]);
     }
 
+    /// The declared lock wait reaches the connection the handle keeps, so every
+    /// statement after the open waits on a rival process instead of refusing.
+    /// Read back from SQLite itself: a race-based probe catches a missing wait
+    /// only when the race happens to land.
+    #[tokio::test]
+    async fn the_declared_busy_timeout_is_set_on_the_opened_connection() {
+        use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
+
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
+        cascade
+            .push(Layer::defaults("[storage.write]\nbusy_timeout_ms = 4321\n").expect("override"));
+        let declared =
+            hylla_config::resolve_storage_write_contention(&cascade).expect("contention");
+        let budget = OpenLockBudget::from_declared(&declared).expect("budget");
+        assert_eq!(
+            budget.busy_timeout(),
+            std::time::Duration::from_millis(4321)
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open_with_lock_budget(&path, budget)
+            .await
+            .expect("open");
+        let mut rows = db
+            .conn()
+            .query("PRAGMA busy_timeout", ())
+            .await
+            .expect("pragma");
+        let ms: i64 = rows
+            .next()
+            .await
+            .expect("row")
+            .expect("some")
+            .get(0)
+            .expect("i64");
+        assert_eq!(ms, 4321);
+    }
+
     /// Reads `PRAGMA user_version` as an `i64` (test helper).
     async fn pragma_user_version(db: &SettingsDb) -> i64 {
         let mut rows = db

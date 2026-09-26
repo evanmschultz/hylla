@@ -1,37 +1,23 @@
 //! Many `hylla serve` processes opening ONE data dir at once all start and
 //! answer: every agent's board call starts its own serve, so a lock refusal at
-//! open is a lost call. The first wave creates every database, the second
-//! reopens them; both race.
+//! open is a lost call. The first wave creates every database but settings.db,
+//! which declaring serve's route already made; the second reopens them. Both
+//! race.
 
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 
+mod settings_rows;
+
 const SERVES: usize = 16;
 
-fn config(dir: &Path) -> std::path::PathBuf {
-    let config = dir.join("hylla.toml");
-    let data_dir = dir.join("state");
-    std::fs::write(
-        &config,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = {:?}\n\n{}\n",
-            data_dir.to_str().expect("utf8"),
-            data_dir.join("hylla.sqlite3").to_str().expect("utf8"),
-            // No call here embeds; the declaration only lets serve start.
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
-    config
-}
-
 /// One serve answering one board read, or the reason it did not.
-fn board_read(config: &Path, n: usize) -> Result<(), String> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config.to_str().expect("utf8"), "serve"])
+fn board_read(data_dir: &Path, n: usize) -> Result<(), String> {
+    let mut child = settings_rows::hylla(data_dir)
+        .arg("serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -74,11 +60,11 @@ fn board_read(config: &Path, n: usize) -> Result<(), String> {
     }
 }
 
-fn wave(config: &Path) -> Vec<String> {
+fn wave(data_dir: &Path) -> Vec<String> {
     let handles: Vec<_> = (0..SERVES)
         .map(|n| {
-            let config = config.to_path_buf();
-            std::thread::spawn(move || board_read(&config, n))
+            let data_dir = data_dir.to_path_buf();
+            std::thread::spawn(move || board_read(&data_dir, n))
         })
         .collect();
     handles
@@ -90,10 +76,13 @@ fn wave(config: &Path) -> Vec<String> {
 #[test]
 fn many_serves_open_one_data_dir_at_once_without_a_lock_failure() {
     let dir = tempfile::tempdir().expect("tempdir");
-    std::fs::create_dir_all(dir.path().join("state")).expect("data dir");
-    let config = config(dir.path());
+    let data_dir = dir.path().join("state");
+    std::fs::create_dir_all(&data_dir).expect("data dir");
+    // Declaring the embedding route creates settings.db; the corpus, audit and
+    // work databases are first opened by the fresh wave, all at once.
+    settings_rows::declare_embedding(&data_dir);
     for round in ["fresh", "existing"] {
-        let failures = wave(&config);
+        let failures = wave(&data_dir);
         assert!(
             failures.is_empty(),
             "{round} data dir: {} of {SERVES} serves failed:\n{}",
