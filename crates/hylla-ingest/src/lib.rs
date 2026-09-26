@@ -24,6 +24,7 @@ pub mod lsp {
 }
 pub mod parser;
 pub mod pipeline;
+pub mod plan;
 pub mod refutation;
 pub mod report;
 pub mod retraction;
@@ -75,6 +76,7 @@ pub use lsp::session::{
 pub use lsp::workspace::{LspWorkspace, WorkspaceError};
 pub use parser::{FileParser, ParseFileError, ParsedBlock, ParsedFile};
 pub use pipeline::{IngestError, IngestPipeline};
+pub use plan::{IngestPlan, KindSource, PlanGate, PlanRefusal, plan_kinds};
 pub use refutation::{
     RefutationError, RefutationMarkReport, RefutationPolicy, SEED_CREDIBILITY_FACTOR,
     dependants_of, mark_refuted, review_due_nodes,

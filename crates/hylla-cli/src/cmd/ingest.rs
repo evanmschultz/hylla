@@ -267,9 +267,9 @@ pub struct IngestArgs {
     #[arg(long)]
     pub doi: Option<String>,
     /// The prompt profile this corpus is summarized under (DL-253) — a
-    /// user-named set such as `math-books` or `rust-project`. Resolved BEFORE
+    /// user-named set such as `math-books` or `rust-project`. Checked BEFORE
     /// any write: a profile that is undeclared, or that holds no body for a
-    /// coordinate the taxonomy requires, refuses with the graph byte-identical.
+    /// kind this ingest will summarize, refuses with the graph byte-identical.
     /// OMITTED keeps whatever profile this artifact@branch was last ingested
     /// under; the choice belongs to the corpus, not to one call.
     #[arg(long)]
@@ -366,16 +366,15 @@ pub async fn run(
         .unit_language_containers()
         .await
         .context("read the declared container above the file per language")?;
-    // BEFORE the first write, for the same reason `--release-version` is parsed
-    // up front: a profile that cannot serve this corpus must leave the graph
-    // byte-identical, because a body discovered missing after publication leaves
-    // a graph only partly summarizable and nothing to say which nodes those are.
+    // Read BEFORE the corpus opens; the gate itself runs inside the pipeline,
+    // after the walk and before the first write, on the kinds THIS ingest will
+    // summarize. A body discovered missing after publication would leave a
+    // graph only partly summarizable and nothing to say which nodes those are.
     let prompt_profile = resolve_ingest_profile(
         config_path,
         &settings,
         &artifact,
         args.prompt_profile.as_deref(),
-        &language_containers,
     )
     .await?;
     drop(settings);
@@ -403,6 +402,10 @@ pub async fn run(
         .with_language_servers(language_servers)
         .with_language_containers(language_containers)
         .with_embedding_units(embedding_units);
+    let pipeline = match &prompt_profile {
+        Some(gate) => pipeline.with_plan_gate(std::sync::Arc::new(gate.clone())),
+        None => pipeline,
+    };
     // A PRESENT declaration resolves through the SHARED
     // `resolve_content_embedding_runtime`, against the SAME cascade the corpus
     // width came from — the identical call `serve` makes at serve.rs:145, so
@@ -448,6 +451,14 @@ pub async fn run(
         .await
         .map_err(|err| match err {
             IngestError::LanguageServerMissing(missing) => anyhow::Error::new(missing),
+            IngestError::PlanRefused(refusal) => {
+                match refusal.downcast::<hylla_prompt::ProfileResolveError>() {
+                    Ok(refused) => anyhow::Error::new(*refused),
+                    Err(other) => anyhow::Error::new(
+                        IngestError::<hylla_doc::DocLoadError>::PlanRefused(other),
+                    ),
+                }
+            }
             other => anyhow::Error::new(other),
         })
         .with_context(|| format!("ingest {}", args.repo))?;
@@ -521,8 +532,8 @@ pub async fn run(
     })
 }
 
-/// The prompt profile this ingest will record, through the shared entry point
-/// every ingest host calls.
+/// The prompt gate this ingest installs, through the shared entry point every
+/// ingest host calls.
 ///
 /// This function is the CLI's ADAPTER — it reads this surface's declarations and
 /// adds this surface's context to a refusal. The rule itself is `hylla-prompt`'s:
@@ -536,23 +547,16 @@ async fn resolve_ingest_profile(
     settings: &hylla_settings::SettingsDb,
     artifact: &ArtifactRef,
     declared: Option<&str>,
-    containers: &hylla_ingest::builder::LanguageContainers,
-) -> anyhow::Result<Option<hylla_prompt::ResolvedProfile>> {
+) -> anyhow::Result<Option<hylla_prompt::IngestPromptGate>> {
     let taxonomy = hylla_prompt::Taxonomy::resolve(config_path, Some(settings))
         .await
         .context("read the declared prompt node-type taxonomy")?;
-    let rules = settings
-        .unit_rules_all()
-        .await
-        .context("read the declared per-language unit rules")?;
     hylla_prompt::resolve_ingest_profile(
         &taxonomy,
         settings,
         artifact,
         declared,
-        &rules,
-        containers,
-        hylla_mcp::tools::enrich::SUMMARIZE_ACTION,
+        hylla_prompt::SUMMARIZE_ACTION,
     )
     .await
     .context("resolve the prompt profile this ingest will be summarized under")

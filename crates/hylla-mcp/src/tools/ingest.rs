@@ -590,9 +590,10 @@ pub struct IngestParams {
     pub mode: IngestMode,
     /// The user-named prompt profile this corpus's summaries resolve under —
     /// `math-books`, `rust-project`, whatever the user created. No vocabulary
-    /// is compiled in. Declared, it is resolved against settings.db BEFORE any
-    /// write, a profile holding no body for a node type the taxonomy requires
-    /// refuses naming both, and a success records it against this
+    /// is compiled in. Declared, it is checked BEFORE any write against the
+    /// kinds THIS ingest will summarize: a profile holding no body for one
+    /// refuses naming the kind, its files and the saved profiles that hold one,
+    /// and a success records it against this
     /// artifact@branch so every later enrichment is asked under it. Omitted,
     /// the profile recorded for this artifact@branch applies; with none
     /// recorded, nothing is substituted.
@@ -965,16 +966,11 @@ impl HyllaServer {
         // ingest, so the `snapshot_versions.version` column stays one encoding.
         let version = Version::parse_semver(&params.version)?;
 
-        // BEFORE the first storage read and every write: a declared profile
-        // that cannot serve this corpus must leave the graph byte-identical,
-        // because a body discovered missing after publication leaves a graph
-        // only partly summarizable and nothing to tell which nodes those are.
-        // An omitted declaration keeps the profile this artifact was last
-        // ingested under: the choice belongs to the corpus, not to one call.
-        // The declared container above the file, read ONCE: the gate below
-        // enforces a prompt for every container the pipeline will mint, so a
-        // second read could enforce against a declaration the pipeline never
-        // sees.
+        // Read BEFORE the first corpus read; the gate itself runs inside the
+        // pipeline, after the walk and before the first write, on the kinds
+        // THIS ingest will summarize. An omitted declaration keeps the profile
+        // this artifact was last ingested under: the choice belongs to the
+        // corpus, not to one call.
         let language_containers = match &self.settings {
             Some(settings) => settings
                 .unit_language_containers()
@@ -991,17 +987,11 @@ impl HyllaServer {
             }
             (declared, Some(settings)) => {
                 let taxonomy = self.prompt_taxonomy().await?;
-                let rules = settings
-                    .unit_rules_all()
-                    .await
-                    .map_err(|e| IngestToolError::UnitDeclarations(e.into()))?;
                 hylla_prompt::resolve_ingest_profile(
                     &taxonomy,
                     settings,
                     &artifact,
                     declared.as_deref(),
-                    &rules,
-                    &language_containers,
                     SUMMARIZE_ACTION,
                 )
                 .await?
@@ -1054,8 +1044,22 @@ impl HyllaServer {
         if let Some(runtime) = content_embedding {
             pipeline = pipeline.with_content_embedding(runtime);
         }
+        if let Some(gate) = &prompt_profile {
+            pipeline = pipeline.with_plan_gate(std::sync::Arc::new(gate.clone()));
+        }
 
-        let report = pipeline.ingest(&repo, artifact.clone(), snapshot).await?;
+        let report = pipeline
+            .ingest(&repo, artifact.clone(), snapshot)
+            .await
+            .map_err(|err| match err {
+                IngestError::PlanRefused(refusal) => {
+                    match refusal.downcast::<ProfileResolveError>() {
+                        Ok(refused) => IngestToolError::PromptProfile(*refused),
+                        Err(other) => IngestToolError::from(IngestError::PlanRefused(other)),
+                    }
+                }
+                other => IngestToolError::from(other),
+            })?;
 
         // Record the caller's release identity write-once at the auto snapshot
         // (mirrors the CLI's snapshot↔version mapping). A re-ingest lands a fresh
@@ -2793,7 +2797,7 @@ mod tests {
         assert_eq!(again.prompt_profile.as_deref(), Some("math-books"));
     }
 
-    /// A declared profile missing a body the taxonomy requires REFUSES, names
+    /// A declared profile missing a body this walk needs REFUSES, names
     /// the profile AND the node type, and leaves the corpus byte-identical.
     ///
     /// Borrowing another profile's body would produce summaries the user never

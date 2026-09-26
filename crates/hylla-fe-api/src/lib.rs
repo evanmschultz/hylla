@@ -37,6 +37,8 @@ pub use hylla_work::Author;
 #[cfg(feature = "work-board")]
 pub use hylla_work::{WorkError, WorkGraph};
 
+#[cfg(feature = "work-board")]
+pub use api::SettingsPromptGate;
 pub use api::{FeApi, LanguageServerSource, LiveFeApi};
 pub use dto::{
     ArtifactSummary, CardAnswerOutcome, CardAnswerRequest, DECL_LEVEL_EXCLUDED_KINDS,

@@ -344,8 +344,12 @@ fn live_api(
         .with_language_server_source(Arc::new(settings.clone()))
         .with_artifact_root_sink(Arc::new(settings.clone()))
         // The SAME gate the MCP and CLI ingest hosts run: a profile that can no
-        // longer serve this artifact refuses before a node is published.
-        .with_prompt_profile_gate(Arc::new(settings.clone())))
+        // longer serve this artifact refuses before a node is published. No
+        // config file: this host's cascade declares none.
+        .with_prompt_profile_gate(Arc::new(hylla_fe_api::SettingsPromptGate::new(
+            settings.clone(),
+            None,
+        ))))
 }
 
 /// The ONE algorithm id whose configured vector width bootstraps the devserver

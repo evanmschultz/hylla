@@ -1045,6 +1045,11 @@ impl EmbeddingUnits {
         self.rules.is_empty()
     }
 
+    /// The declaration for `language`, if one is held.
+    pub(crate) fn language(&self, language: &str) -> Option<&UnitRules> {
+        self.rules.get(language)
+    }
+
     /// The declared rule for every language in `languages`, for the report.
     ///
     /// # Errors
