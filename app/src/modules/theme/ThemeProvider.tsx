@@ -16,7 +16,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { applyTheme, clearTheme } from "./applyTheme";
+import { applyTheme } from "./applyTheme";
 import {
   type CustomThemeConflict,
   loadThemeAuthoritySnapshot,
@@ -329,11 +329,9 @@ export function ThemeProvider({
   }, [resolvedMode]);
 
   const effectiveThemeId = previewId ?? themeId;
+  // No id is special here: the default carries its own palette, and the
+  // stylesheet tokens are the Terax theme's, not the default's.
   useEffect(() => {
-    if (effectiveThemeId === DEFAULT_THEME_ID) {
-      clearTheme();
-      return;
-    }
     applyTheme(
       resolveAuthorizedTheme(effectiveThemeId, customThemes),
       resolvedMode,
