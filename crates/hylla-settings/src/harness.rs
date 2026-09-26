@@ -1507,6 +1507,34 @@ mod tests {
         assert_eq!(kept.timeout_ms, 120_001);
     }
 
+    /// An install seeded with the `omp` default that pinned GLM in argv holds a
+    /// model the route cannot replace; unedited, it must upgrade to the body
+    /// that places the route's model.
+    #[tokio::test]
+    async fn the_glm_pinned_omp_default_upgrades_to_place_the_model() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.conn()
+            .execute(
+                "INSERT INTO harness_profiles (
+                    name, argv, cwd, config_dir, mcp_seed, output_mode, timeout_ms,
+                    api_auth_mode, api_key_env_var, api_base_url, updated_at
+                 ) VALUES ('omp', '[\"omp\",\"-p\",\"--model=z-ai/glm-5.3-flash@together\"]',
+                           NULL, 'omp', NULL, 'text', 120000, 'api_key', 'OPENROUTER_API_KEY',
+                           'https://openrouter.ai/api/v1', '1970-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("plant the GLM-pinned default");
+        let report = db.seed_default_harness_profiles().await.expect("seed");
+        assert_eq!(report.updated, vec!["omp".to_string()], "{report:?}");
+        let upgraded = db.harness_get("omp").await.expect("get").expect("some");
+        assert!(
+            upgraded.argv.iter().any(|a| a.contains(MODEL_PLACEHOLDER)),
+            "{:?}",
+            upgraded.argv
+        );
+    }
+
     /// A seeded profile the user deletes stays deleted: the conffile rule
     /// never resurrects it.
     #[tokio::test]

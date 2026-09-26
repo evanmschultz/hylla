@@ -9,7 +9,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 
@@ -22,36 +22,25 @@ const UUID_REF: &str = "5f0c2a9e-3b1d-4c6e-9a7f-2d8b1e4c6a30";
 const TITLE: &str = "Which column should blocked cards go to?";
 const BODY: &str = "The board has no column for cards waiting on a review. Pick one.";
 
+mod settings_rows;
+
 struct Env {
     _dir: tempfile::TempDir,
-    config: PathBuf,
+    /// The data root every serve here runs against.
+    data_dir: PathBuf,
     work_db: PathBuf,
 }
 
+/// A data root holding only the embedding route serve requires.
 fn env() -> Env {
-    env_declaring("")
-}
-
-/// A serve config carrying `extra` TOML after the required declarations.
-fn env_declaring(extra: &str) -> Env {
     let dir = tempfile::tempdir().expect("tempdir");
-    let config = dir.path().join("hylla.toml");
     let data_dir = dir.path().join("state");
     std::fs::create_dir_all(&data_dir).expect("data dir");
-    std::fs::write(
-        &config,
-        format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}\n{extra}",
-            data_dir.to_str().expect("utf8 tempdir"),
-            // No call here embeds; the declaration only lets serve start.
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
-    )
-    .expect("write config");
+    settings_rows::declare_embedding(&data_dir);
     let work_db = data_dir.join("work.db");
     Env {
         _dir: dir,
-        config,
+        data_dir,
         work_db,
     }
 }
@@ -68,8 +57,19 @@ fn response_for(stdout: &str, id: i64) -> Value {
 /// One serve session: `initialize`, then each call as ids 2, 3, … Calls in one
 /// session may run concurrently, so only independent calls share one.
 fn serve(config: &Path, pin: &[&str], calls: &[(&str, Value)]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", config.to_str().expect("utf8 config"), "serve"])
+    serve_with(config, &[], pin, calls)
+}
+
+/// [`serve`] with extra `HYLLA_*` declarations in its environment.
+fn serve_with(
+    config: &Path,
+    vars: &[(&str, &str)],
+    pin: &[&str],
+    calls: &[(&str, Value)],
+) -> Vec<Value> {
+    let mut child = settings_rows::hylla(config)
+        .envs(vars.iter().copied())
+        .arg("serve")
         .args(pin)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -113,7 +113,12 @@ fn serve(config: &Path, pin: &[&str], calls: &[(&str, Value)]) -> Vec<Value> {
 
 /// The structured result of one successful call.
 fn ok(config: &Path, name: &str, args: Value) -> Value {
-    let response = serve(config, &[], &[(name, args)]).remove(0);
+    ok_with(config, &[], name, args)
+}
+
+/// [`ok`] under [`serve_with`]'s extra declarations.
+fn ok_with(config: &Path, vars: &[(&str, &str)], name: &str, args: Value) -> Value {
+    let response = serve_with(config, vars, &[], &[(name, args)]).remove(0);
     assert!(
         response.get("error").is_none(),
         "{name} must succeed: {response}"
@@ -142,7 +147,7 @@ fn text(v: &Value) -> &str {
 #[test]
 fn an_unpinned_orchestrator_posts_asks_follows_up_answers_and_reads_back() {
     let env = env();
-    let config = env.config.as_path();
+    let config = env.data_dir.as_path();
 
     let card = ok(
         config,
@@ -257,7 +262,7 @@ fn an_unpinned_orchestrator_posts_asks_follows_up_answers_and_reads_back() {
 fn an_undeclared_column_is_refused_and_writes_nothing() {
     let env = env();
     let responses = serve(
-        &env.config,
+        &env.data_dir,
         &[],
         &[(
             "hylla_card_create",
@@ -265,14 +270,14 @@ fn an_undeclared_column_is_refused_and_writes_nothing() {
         )],
     );
     refused(&responses[0], "column-undeclared", "not-a-column");
-    let board = ok(&env.config, "hylla_board_get", json!({}));
+    let board = ok(&env.data_dir, "hylla_board_get", json!({}));
     assert_eq!(board["cards"], json!([]), "{board}");
 }
 
 #[test]
 fn malformed_refs_are_refused_and_write_nothing() {
     let env = env();
-    let config = env.config.as_path();
+    let config = env.data_dir.as_path();
     ok(
         config,
         "hylla_card_create",
@@ -331,7 +336,7 @@ fn a_card_pinned_serve_cannot_reach_the_orchestrator_board_tools() {
     let env = env();
     let pin = ["--card-id", CARD, "--agent-id", "builder"];
     let responses = serve(
-        &env.config,
+        &env.data_dir,
         &pin,
         &[
             (
@@ -356,7 +361,7 @@ fn a_card_pinned_serve_cannot_reach_the_orchestrator_board_tools() {
         let error = refused(response, "settings-admin-forbidden", tool);
         assert!(text(&error["message"]).contains(CARD), "{error}");
     }
-    let board = ok(&env.config, "hylla_board_get", json!({}));
+    let board = ok(&env.data_dir, "hylla_board_get", json!({}));
     assert_eq!(
         board["cards"],
         json!([]),
@@ -412,7 +417,7 @@ async fn a_run_card_is_refused_for_asks_and_follow_ups() {
         .to_string()
     };
     let responses = serve(
-        &env.config,
+        &env.data_dir,
         &[],
         &[
             (
@@ -433,7 +438,7 @@ async fn a_run_card_is_refused_for_asks_and_follow_ups() {
 #[test]
 fn titles_that_are_not_one_plain_line_are_refused_on_cards_and_questions() {
     let env = env();
-    let config = env.config.as_path();
+    let config = env.data_dir.as_path();
     ok(
         config,
         "hylla_card_create",
@@ -472,8 +477,14 @@ fn titles_that_are_not_one_plain_line_are_refused_on_cards_and_questions() {
 /// the one that refuses, and it is named.
 #[test]
 fn sizes_over_the_declared_limits_and_empty_bodies_are_refused() {
-    let env = env_declaring("[work.limits]\ntitle_max_chars = 12\nkey_max_chars = 8\n");
-    let config = env.config.as_path();
+    // `work.limits` has no settings row yet, so the operator's limits arrive by env.
+    const LIMITS: &[(&str, &str)] = &[
+        ("HYLLA_WORK__LIMITS__TITLE_MAX_CHARS", "12"),
+        ("HYLLA_WORK__LIMITS__KEY_MAX_CHARS", "8"),
+    ];
+    let env = env();
+    let config = env.data_dir.as_path();
+    let ok = |config: &Path, name: &str, args: Value| ok_with(config, LIMITS, name, args);
     ok(
         config,
         "hylla_card_create",
@@ -493,8 +504,9 @@ fn sizes_over_the_declared_limits_and_empty_bodies_are_refused() {
         json!({"author": ORCH, "column": COLUMN, "title": "minted", "body": "b"}),
     );
     let long_body = "x".repeat(20_001);
-    let responses = serve(
+    let responses = serve_with(
         config,
+        LIMITS,
         &[],
         &[
             (
@@ -558,7 +570,7 @@ fn bad_card_ids_are_refused() {
         )
     };
     let responses = serve(
-        &env.config,
+        &env.data_dir,
         &[],
         &[
             create("."),
@@ -571,14 +583,14 @@ fn bad_card_ids_are_refused() {
     refused(&responses[1], "name-invalid", "\"..\"");
     refused(&responses[2], "name-invalid", "control character");
     refused(&responses[3], "too-long", "limit is 200");
-    let board = ok(&env.config, "hylla_board_get", json!({}));
+    let board = ok(&env.data_dir, "hylla_board_get", json!({}));
     assert_eq!(board["cards"], json!([]), "{board}");
 }
 
 #[test]
 fn malformed_ref_paths_and_repeated_or_foreign_refs_are_refused() {
     let env = env();
-    let config = env.config.as_path();
+    let config = env.data_dir.as_path();
     let card = ok(
         config,
         "hylla_card_create",
@@ -623,7 +635,7 @@ fn malformed_ref_paths_and_repeated_or_foreign_refs_are_refused() {
 #[test]
 fn the_board_lists_questions_in_the_order_they_were_asked() {
     let env = env();
-    let config = env.config.as_path();
+    let config = env.data_dir.as_path();
     ok(
         config,
         "hylla_card_create",
@@ -651,10 +663,15 @@ fn the_board_lists_questions_in_the_order_they_were_asked() {
 
 /// A serve whose notify sink is the recording fixture at `base`.
 fn env_notifying(base: &str, enabled: bool) -> Env {
-    env_declaring(&format!(
-        "[notify]\nenabled = {enabled}\nkind = \"ntfy\"\nurl = \"{base}/hylla-q\"\n\
-         timeout_ms = 5000\nconnect_timeout_ms = 5000\n"
-    ))
+    let env = env();
+    settings_rows::settings_set(
+        &env.data_dir,
+        "notify",
+        &json!({"enabled": enabled, "kind": "ntfy", "url": format!("{base}/hylla-q"),
+                "timeout_ms": 5000, "connect_timeout_ms": 5000})
+        .to_string(),
+    );
+    env
 }
 
 /// Posts the card, asks `TITLE`, then raises a follow-up titled `follow`;
@@ -692,7 +709,7 @@ fn an_enabled_sink_gets_one_post_per_question_carrying_only_its_title() {
         hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
     let env = env_notifying(&base, true);
 
-    let (asked, followed, _, _) = ask_and_follow_up(&env.config, "Run cards too?");
+    let (asked, followed, _, _) = ask_and_follow_up(&env.data_dir, "Run cards too?");
 
     assert_eq!(asked, json!({"status": "sent"}));
     assert_eq!(followed, json!({"status": "sent"}));
@@ -714,7 +731,7 @@ fn a_disabled_sink_gets_no_request_and_says_disabled() {
         hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
     let env = env_notifying(&base, false);
 
-    let (asked, followed, _, _) = ask_and_follow_up(&env.config, "Run cards too?");
+    let (asked, followed, _, _) = ask_and_follow_up(&env.data_dir, "Run cards too?");
 
     assert_eq!(asked, json!({"status": "disabled"}));
     assert_eq!(followed, json!({"status": "disabled"}));
@@ -729,7 +746,7 @@ fn a_failing_sink_keeps_the_question_and_reports_the_failure() {
         hylla_test_support::fixture_server::spawn_recording_fixture_server(500, Vec::new());
     let env = env_notifying(&base, true);
 
-    let (asked, followed, question, follow_id) = ask_and_follow_up(&env.config, "Run cards too?");
+    let (asked, followed, question, follow_id) = ask_and_follow_up(&env.data_dir, "Run cards too?");
 
     for notify in [&asked, &followed] {
         assert_eq!(notify["status"], json!("failed"), "{notify}");
@@ -739,7 +756,7 @@ fn a_failing_sink_keeps_the_question_and_reports_the_failure() {
         );
     }
     assert_eq!(log.lock().expect("log").len(), 2);
-    let board = ok(&env.config, "hylla_board_get", json!({}));
+    let board = ok(&env.data_dir, "hylla_board_get", json!({}));
     let ids: Vec<&Value> = board["cards"][0]["questions"]
         .as_array()
         .expect("questions")
@@ -749,11 +766,15 @@ fn a_failing_sink_keeps_the_question_and_reports_the_failure() {
     assert_eq!(ids, [&json!(question), &json!(follow_id)], "{board}");
 }
 
+/// `settings set` refuses an incomplete sink, so the incomplete declaration
+/// arrives by env, the other layer serve reads.
 #[test]
 fn an_undeclarable_sink_refuses_serve_startup() {
-    let env = env_declaring("[notify]\nenabled = true\nkind = \"ntfy\"\n");
-    let output = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", env.config.to_str().expect("utf8"), "serve"])
+    let env = env();
+    let output = settings_rows::hylla(&env.data_dir)
+        .arg("serve")
+        .env("HYLLA_NOTIFY__ENABLED", "true")
+        .env("HYLLA_NOTIFY__KIND", "ntfy")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

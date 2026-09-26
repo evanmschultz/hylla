@@ -14771,3 +14771,140 @@ openai-compat route; the openai-compat route shipped without the integration run
    means a run whose model nobody chose and nobody can reproduce, which is a silent default (§1).
 
 Broken if: a Codex route that spawns with no declared model; a refusal that does not name the field.
+
+## DL-386 · A DECLARED, OPT-IN PLAIN-TEXT ROUTE; STRUCTURED FILES BY RULE; OWNED-PACKAGE BUMPS REACH MAIN (dev-ruled 2026-09-26)
+
+**Amends DL-383 item 3 and SPEC INV-218** ("no plain-text fallback; parsing never user-configurable").
+The default is still a whole-ingest refusal; this adds one declared way out.
+
+1. **Opt-in plain-text route.** The refusal names a flag. Re-run with it and text files go through
+   Hylla's own generic splitter. It is written in-house from the idea of LangChain's recursive
+   splitter, benbrandt/text-splitter, semchunk (MIT) and Unstructured (Apache-2.0), with credit and
+   no copied code. It breaks at blank lines, then lines, then spaces, then characters, only as far as
+   the declared size (DL-319) needs.
+2. **Loud and labelled.** The ingest report warns that the result is weaker and asks for help doing
+   better. Every such node, and the artifact metadata, carries the label `plain-text` with the
+   splitter version and the size used.
+3. **Zero overlap, as a recorded CHOICE.** Nodes never share bytes (content stored once, DL-348
+   item 7). Standard tooling often overlaps to hedge against uncertain breaks; measured studies
+   found no gain (Chroma chunking evaluation; arXiv 2601.14123). The choice is expected to be
+   refined: overlap in the embedding input only, an optional overlapping mode, or a maintained
+   splitter dependency are all open (RM48). Any change needs reproducible real data, benchmarks,
+   papers or proven projects (CONTRIBUTING.md). Note: a concept agent prompted with graph context
+   already sees its node's immediate neighbours' summaries.
+4. **Structured files get a real route, chosen by DECLARED file rules, never by a model.** Rules are
+   shipped defaults the user can edit, deterministic, so ingest stays reproducible. Lock files are
+   dependency data (the lockfile surface). `.jsonl` splits one record per line: each line is one
+   complete JSON value in that format. Pretty-printed `.json` is parsed by its grammar. `.env` is
+   never ingested; `.env.example` is.
+5. **External readers are roadmap (RM49), and the name is open.** A reader is a declared command
+   returning byte ranges only, checked before any write. Hylla's own splitter is the first. The
+   word "plugin" is NOT used (Anthropic uses it), nor "mod". The wider idea of a Hylla that users
+   adapt without a recompile is RM50.
+6. **An owned-package release reaches main.** When `bage` or `lagom` merges a fix with green CI
+   and a release tag, Hylla bumps its pin in a lane, passes its own checks, and merges to main in
+   the same push, so main and every lane after it build against the new version. A released fix
+   that Hylla does not pin is not a fix (DL-307).
+
+Still open for the developer: whether the opt-in can also be SAVED per file pattern in settings,
+and whether yarn.lock, go.sum and poetry.lock get lockfile routes now.
+
+Broken if: a plain-text split with no flag declared; a `plain-text` node without its label; stored
+overlap between nodes; a model choosing a file's route; an ingested `.env`; an owned-package fix
+released upstream while Hylla main still pins the old tag.
+
+## DL-387 · A SUMMARY AGENT SEES ONLY ITS PROMPT AND WRITES ONLY ITS NODE; SAVED OPT-IN; LOCKFILES; ENV SWITCHES (dev-ruled 2026-09-26)
+
+1. **A summary agent does ONE thing: summarise ONE node.**
+   - Everything it needs is IN ITS PROMPT: the node's own content, plus the summaries of its
+     immediate children and dependencies (DL-348 item 2). Nothing else.
+   - It can read nothing else: no search, no node reads, no ready feed, no other context tool.
+   - It can write to exactly ONE node, its own. A write to any other node is refused.
+   - This holds the same on BOTH routes: a Claude Code harness agent and a raw openai-compat model,
+     which by nature can only return its summary. Both must work.
+   - Lagom exists to enforce this. If an agent can do more, first check how Hylla USES lagom; if
+     lagom itself cannot express the limit, fix lagom (DL-307).
+2. **The plain-text opt-in (DL-386) can also be SAVED** per project and file pattern in settings. It
+   is still the user's declaration, and the loud warning still shows on every ingest.
+3. **yarn.lock, go.sum and poetry.lock get lockfile routes now**, as dependency data like
+   Cargo.lock. The compiled skip list that held them goes; whatever is still skipped is a declared,
+   reported list.
+4. **Known non-secret env switches may carry values, from a fixed allow-list, in role default
+   files only** (amends DL-164 for these names only). Example: `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+   Every other declared env value is still refused.
+
+Broken if: a summary agent that can read beyond its prompt or write beyond its node, on either
+route; a saved opt-in applied with no warning; a lockfile of those three formats skipped silently;
+an env value stored for a name off the allow-list.
+
+## DL-388 · "READER" NAMES A DECLARED FORMAT PARSER; THE SPLITTER NEVER BREAKS A GRAPHEME (dev-ruled 2026-09-26)
+
+1. **The word is "reader".** A reader is a declared command that reads a file format Hylla does not
+   parse itself and returns byte ranges (RM49). Hylla's own plain-text splitter is the first
+   reader. The words "plugin" and "mod" stay unused.
+2. **The plain-text splitter never cuts inside a user-perceived character** (a grapheme: a
+   multi-part emoji, a flag, a combining accent). The developer approves a Unicode segmentation
+   dependency for this, subject to the DL-382 written justification (licence, advisories, yank
+   history, maintenance) recorded when it is added.
+
+Broken if: a splitter chunk that begins or ends inside a grapheme cluster; the dependency added
+without its written justification.
+
+## DL-389 · OUR DEV AND TEST CHAT MODEL IS GLM 5.3 FLASH ON TOGETHER, VIA OPENROUTER (dev-settled 2026-09-26)
+
+Answers DL-384 item 4. This is the model Hylla's own development, live test tiers and e2e declare
+for OpenAI-compatible chat work (summaries, concepts, verdicts). It is a DEFAULT and FIXTURE choice,
+never compiled product policy: users still declare their own.
+
+1. **Model:** `z-ai/glm-5.3-flash` (open weights, MIT, Zhipu), through OpenRouter
+   (`https://openrouter.ai/api/v1`, key variable `OPENROUTER_API_KEY`).
+2. **Host pinned:** Together AI (San Francisco), with
+   `request_extra = {"provider":{"only":["together"],"allow_fallbacks":false,"require_parameters":true}}`
+   so a request never falls back to another host.
+3. **Second choice:** `deepseek/deepseek-v4.1-flash`, also on Together.
+4. **Embeddings are unchanged:** `openai/text-embedding-3-small` on OpenRouter.
+
+Broken if: a local dev, live-tier or e2e declaration naming a different chat model with no
+recorded reason; a chat request in those tiers without the Together pin.
+
+## DL-390 · EVERY SETTING IN settings.db, NOTHING IN FILES: DEFAULTS, DENY SETS, SKILLS, ENV (dev-ruled 2026-09-26)
+
+**Reaffirms DL-361 item 2 and settles `docs/evidence/NO_TOML_PLAN_2026-09-22.md` O1-O7.** His words:
+"ALL settings live in hylla settings db (sqlite!) NO fucking toml file!" and "everything in fucking
+settings db!" No TOML, no `.hylla/` config files, no per-host config file of any kind.
+
+1. **Settings live in settings.db, on stock SQLite (DL-363).** Every host — CLI, MCP server, desktop,
+   devserver, phone — reads its settings from rows. A setting is changed through the app or the
+   orchestrator MCP, never by editing a file.
+2. **Defaults ship as definitions inside Hylla; a user's change is a row** (O6 option b). Reading
+   creates nothing; a new release's defaults reach existing installs; the app shows each value as
+   "default" or "changed", with Reset.
+3. **Deny sets move into settings.db** (O4), shipped as defaults, editable in the app.
+4. **Skills are JSON in settings.db** (O5): built-ins ship as JSON definitions, user skills are rows.
+5. **The environment carries only what cannot live in the database** (O3 option b): where the data
+   folder is (`HYLLA_DATA_DIR` or the platform default, `-dev` for debug builds), secret VALUES read at
+   call time, the log level, and test switches. Ordinary settings are not overridable from env.
+6. **The phone has its own settings.db, using the same settings crate** (O7 option a, DL-362).
+7. **Open-question owners:** O1 bootstrap and O2 secrets follow the plan's recommendations
+   (orchestrator-ruled); O8 child-app settings stays open.
+
+Broken if: any Hylla host reading a setting from a TOML or other config file; a `.hylla/` config
+file any host needs; an ordinary setting overridable from env; a default copied into a row on read.
+
+## DL-391 · WE TALK THROUGH THE BOARD; THE ORCHESTRATOR RUNS IN TMUX IN A HYLLA TAB; SELF-HOSTED PUSH (dev-ruled 2026-09-26)
+
+1. **The board is how the developer and the orchestrator talk, and it comes first.** Questions,
+   decisions and findings are board nodes (work.db), asked through MCP and answered in the desktop
+   app or the phone. A node can be archived or deleted in one clear, consistent way, so nothing is
+   lost the way prose notes get lost. Decisions found in old chat are NOT treated as rulings until
+   they are raised as board questions and answered.
+2. **The orchestrator runs in tmux inside a Hylla (stable) terminal tab.** The developer reaches it
+   from the Mac, and from the phone through its terminal mirror. An app restart or update must not
+   end the session; Hylla re-attaches to tmux. rmux, zellij and herdr are researched later as
+   options. Supersedes the 2026-09-25 "Ghostty only, no tmux" working rule and amends DL-347's
+   "rmux-style" wording to this.
+3. **Phone push is ntfy SELF-HOSTED on the developer's Mac, reached over Tailscale** (ruled
+   2026-09-25), never the public ntfy.sh. The notify target is a setting in settings.db.
+
+Broken if: a decision recorded only in prose with no board node; an app update that kills the
+orchestrator's session; a push sent through a public ntfy server.

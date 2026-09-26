@@ -106,8 +106,8 @@ impl AuditDb {
             .seal()?;
         // Migrate on a throwaway connection; the durable schema is shared by every
         // per-operation connection opened later against the same file. It waits on
-        // the file lock like every other connection: several processes open this
-        // file at once whenever agents start together.
+        // a rival process's file lock like every other connection: several
+        // processes open this file at once whenever agents start together.
         let conn = db.connect().seal()?;
         conn.busy_timeout(BUSY_TIMEOUT).seal()?;
         migrate::migrate(&conn).await?;

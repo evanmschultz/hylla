@@ -102,6 +102,7 @@ impl From<AdminRouteToolError> for rmcp::ErrorData {
 /// Caller-supplied agent route, locally mirrored for JSON Schema.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = require_deny_set_ref)]
 pub struct AgentRouteDeclarationWire {
     /// Declaration key resolved at spawn.
     pub agent_type: String,
@@ -115,18 +116,28 @@ pub struct AgentRouteDeclarationWire {
     pub base_policy_ref: String,
     /// Upstream executable.
     pub upstream_command: String,
-    /// Upstream argv tail, stored exactly as declared.
-    #[serde(default)]
+    /// Upstream argv tail, stored exactly as declared. Required, as every
+    /// declared column below: the write replaces the row, so a default would
+    /// silently strip what is stored.
     pub upstream_args: Vec<String>,
     /// Environment variable names required upstream, never their values.
-    /// Required: the write replaces the row, so a default would silently strip
-    /// the stored names.
     pub upstream_env_names: Vec<String>,
-    /// Reference to the builtin-tool deny-set asset.
-    ///
-    /// ABSENT and EMPTY are different declarations and must stay so: absence is
-    /// no declaration at all, while `""` names the empty-named asset (DL-304).
+    /// Reference to the builtin-tool deny-set asset. Required key, nullable
+    /// value: `null` is no declaration, `""` names the empty-named asset
+    /// (DL-304), and an omitted key is refused rather than read as either.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub deny_set_ref: Option<String>,
+}
+
+/// Lists `deny_set_ref` as required while keeping its nullable type:
+/// `#[schemars(required)]` would advertise a bare string and hide `null`, the
+/// explicit no-declaration the parser accepts.
+fn require_deny_set_ref(schema: &mut schemars::Schema) {
+    if let Some(serde_json::Value::Array(required)) = schema.get_mut("required") {
+        required.push(serde_json::Value::from("deny_set_ref"));
+    } else {
+        schema.insert("required".to_owned(), serde_json::json!(["deny_set_ref"]));
+    }
 }
 
 impl AgentRouteDeclarationWire {
@@ -291,5 +302,88 @@ impl HyllaServer {
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DECLARED: [&str; 3] = ["upstream_args", "upstream_env_names", "deny_set_ref"];
+
+    fn declaration() -> serde_json::Value {
+        serde_json::json!({
+            "agent_type": "enricher",
+            "kind": "claude-code",
+            "profile_name": "claude",
+            "model": "opus",
+            "base_policy_ref": "packaging/lagom/researcher.toml",
+            "upstream_command": "claude",
+            "upstream_args": ["-p", "b c"],
+            "upstream_env_names": ["SYNTHETIC_TOKEN_NAME"],
+            "deny_set_ref": "packaging/lagom/deny/researcher.toml",
+        })
+    }
+
+    /// The set replaces the row, so an omitted declared column read as "none"
+    /// would silently strip what is stored.
+    #[test]
+    fn omitting_a_declared_column_is_refused_naming_it() {
+        serde_json::from_value::<AgentRouteDeclarationWire>(declaration()).expect("control");
+        for field in DECLARED {
+            let mut value = declaration();
+            value
+                .as_object_mut()
+                .expect("object")
+                .remove(field)
+                .unwrap_or_else(|| panic!("declares {field}"));
+            let err = serde_json::from_value::<AgentRouteDeclarationWire>(value)
+                .expect_err("an omitted declared column must refuse");
+            assert!(
+                err.to_string()
+                    .contains(&format!("missing field `{field}`")),
+                "{err}"
+            );
+        }
+    }
+
+    /// `null` is the explicit no-declaration; a named asset reaches the row.
+    #[test]
+    fn deny_set_ref_null_and_named_both_lower_verbatim() {
+        let named = serde_json::from_value::<AgentRouteDeclarationWire>(declaration())
+            .expect("named")
+            .lower();
+        assert_eq!(
+            named.deny_set_ref.as_deref(),
+            Some("packaging/lagom/deny/researcher.toml")
+        );
+        assert_eq!(named.upstream_args, vec!["-p".to_owned(), "b c".to_owned()]);
+
+        let mut value = declaration();
+        value["deny_set_ref"] = serde_json::Value::Null;
+        let absent = serde_json::from_value::<AgentRouteDeclarationWire>(value)
+            .expect("null is a declaration")
+            .lower();
+        assert_eq!(absent.deny_set_ref, None);
+    }
+
+    /// The advertised schema must agree with the parser, or a caller reading
+    /// it omits a column and is refused for following the contract.
+    #[test]
+    fn schema_lists_every_declared_column_as_required() {
+        let schema =
+            serde_json::to_value(schemars::schema_for!(AgentRouteDeclarationWire)).expect("json");
+        let required = schema["required"].as_array().expect("required list");
+        for field in DECLARED {
+            assert!(
+                required.iter().any(|r| r == field),
+                "{field} not required: {schema}"
+            );
+        }
+        assert_eq!(
+            schema["properties"]["deny_set_ref"]["type"],
+            serde_json::json!(["string", "null"]),
+            "null must stay advertised as the explicit no-declaration: {schema}"
+        );
     }
 }

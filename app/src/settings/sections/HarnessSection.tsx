@@ -146,7 +146,9 @@ export function validateHarnessDraft(d: HarnessDraft): string | null {
   if (d.argv.some((a) => a.trim().length === 0))
     return "argv has a blank line — one argument per line, no empties.";
   if (d.env_names.some((n) => n.trim().length === 0))
-    return "Env vars to pass has a blank line — one name per line, no empties.";
+    return "Env vars to pass: remove the blank line.";
+  const twice = d.env_names.find((n, i) => d.env_names.indexOf(n) !== i);
+  if (twice !== undefined) return `Env vars to pass: ${twice} is listed twice.`;
   if (!d.config_dir.trim()) return "Config dir is required.";
   if (!d.mcp_seed.trim()) return SEED_REQUIRED;
   const seed = parseMcpSeed(d.mcp_seed);
@@ -427,8 +429,17 @@ export function HarnessSection() {
                 className="text-xs text-muted-foreground"
                 data-testid="harness-env-names-hint"
               >
-                Names only. Values come from your environment at launch. Most
-                harnesses need PATH and HOME.
+                <span className="block">
+                  Names only. Values come from your environment.
+                </span>
+                <span className="block">
+                  Most harnesses need PATH and HOME.
+                </span>
+                {draft.api_auth_mode === "api_key" ? (
+                  <span className="block">
+                    The API key variable is added for you.
+                  </span>
+                ) : null}
               </p>
             </Field>
             <Field label="MCP seed (JSON)" htmlFor="harness-mcp-seed">

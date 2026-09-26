@@ -8,7 +8,7 @@
 //!
 //! ```toml
 //! [models.summarization]
-//! model = "openai/gpt-5-mini"      # provider-prefixed identifier (required)
+//! model = "openrouter/z-ai/glm-5.3-flash" # provider-prefixed identifier (required)
 //! reasoning_effort = "low"          # low|medium|high|xhigh|max (optional)
 //! max_input_tokens = 8192           # embedding algos only (optional)
 //! max_batch_tokens = 300000         # embedding algos only (optional)
@@ -918,6 +918,31 @@ mod tests {
     use crate::layers::Layer;
     use crate::provenance::Provenance;
 
+    #[test]
+    fn the_leaf_list_is_exactly_what_a_model_row_serializes() {
+        let full = AlgoModelSetting {
+            model: String::new(),
+            reasoning_effort: Some(String::new()),
+            max_input_tokens: Some(1),
+            max_batch_tokens: Some(1),
+            max_batch_items: Some(1),
+            max_batch_bytes: Some(1),
+            embedding_dim: Some(1),
+            request_dimensions: Some(true),
+            tokenizer: Some(String::new()),
+            fallback_policy: Some(String::new()),
+            margin: Some(1),
+        };
+        let serde_json::Value::Object(row) = serde_json::to_value(full).expect("serialize") else {
+            panic!("a model row is an object");
+        };
+        let mut got: Vec<&str> = row.keys().map(String::as_str).collect();
+        let mut want = MODEL_ENTRY_LEAF_FIELDS.to_vec();
+        got.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(got, want);
+    }
+
     fn cascade_of(toml: &str) -> Cascade {
         let mut c = Cascade::new();
         c.push(Layer::defaults(toml).expect("valid toml"));
@@ -962,9 +987,9 @@ mod tests {
 
     #[test]
     fn minimal_table_resolves_model_only_rest_none() {
-        let c = cascade_of("[models.summarization]\nmodel = \"openai/gpt-5-mini\"\n");
+        let c = cascade_of("[models.summarization]\nmodel = \"openrouter/z-ai/glm-5.3-flash\"\n");
         let entry = resolve_algo_model(&c, "summarization").unwrap();
-        assert_eq!(entry.model.value, "openai/gpt-5-mini");
+        assert_eq!(entry.model.value, "openrouter/z-ai/glm-5.3-flash");
         assert!(entry.reasoning_effort.is_none());
         assert!(entry.max_input_tokens.is_none());
         assert!(entry.max_batch_tokens.is_none());
@@ -982,7 +1007,7 @@ mod tests {
 
     #[test]
     fn bare_scalar_is_a_loud_migrate_error_never_silent_coercion() {
-        let c = cascade_of("[models]\nsummarization = \"openai/gpt-5-mini\"\n");
+        let c = cascade_of("[models]\nsummarization = \"openrouter/z-ai/glm-5.3-flash\"\n");
         let err = resolve_algo_model(&c, "summarization").unwrap_err();
         assert!(matches!(
             err,
@@ -1519,7 +1544,8 @@ mod tests {
 
     #[test]
     fn setting_minimal_json_defaults_optionals_to_none() {
-        let s: AlgoModelSetting = serde_json::from_str(r#"{"model":"openai/gpt-5-mini"}"#).unwrap();
+        let s: AlgoModelSetting =
+            serde_json::from_str(r#"{"model":"openrouter/z-ai/glm-5.3-flash"}"#).unwrap();
         assert!(s.reasoning_effort.is_none());
         assert!(s.max_input_tokens.is_none());
         assert!(s.max_batch_tokens.is_none());
@@ -1531,7 +1557,7 @@ mod tests {
         // absent optionals serialize away → JSON stays a bare {model}.
         assert_eq!(
             serde_json::to_string(&s).unwrap(),
-            r#"{"model":"openai/gpt-5-mini"}"#
+            r#"{"model":"openrouter/z-ai/glm-5.3-flash"}"#
         );
     }
 
@@ -1746,7 +1772,7 @@ mod tests {
         // Unset optionals emit nothing; bare `models.<algo>` never emitted, so
         // a flattened minimal setting resolves clean (no BareScalarModel).
         let s = AlgoModelSetting {
-            model: "openai/gpt-5-mini".to_owned(),
+            model: "openrouter/z-ai/glm-5.3-flash".to_owned(),
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,
@@ -1762,12 +1788,15 @@ mod tests {
         let pairs = s.to_layer_pairs("summarization").unwrap();
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0].0, "HYLLA_MODELS__SUMMARIZATION__MODEL");
-        assert_eq!(pairs[0].1, PinnedLeaf::Str("openai/gpt-5-mini".to_owned()));
+        assert_eq!(
+            pairs[0].1,
+            PinnedLeaf::Str("openrouter/z-ai/glm-5.3-flash".to_owned())
+        );
 
         let mut c = Cascade::new();
         c.push(Layer::from_typed_pairs(pairs.into_iter()));
         let entry = resolve_algo_model(&c, "summarization").unwrap();
-        assert_eq!(entry.model.value, "openai/gpt-5-mini");
+        assert_eq!(entry.model.value, "openrouter/z-ai/glm-5.3-flash");
         assert!(entry.reasoning_effort.is_none());
         assert!(entry.margin.is_none());
         // An undeclared budget stays undeclared: no compiled default here.
@@ -1890,7 +1919,7 @@ mod tests {
         // case-fold/`__`-split to a DIFFERENT keypath than resolve reads,
         // silently misrouting the setting. Both write boundaries reject it.
         let s = AlgoModelSetting {
-            model: "openai/gpt-5-mini".to_owned(),
+            model: "openrouter/z-ai/glm-5.3-flash".to_owned(),
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,

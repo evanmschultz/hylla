@@ -288,7 +288,7 @@ mod tests {
             prefix: vec![],
             cmd: "omp".to_string(),
             headless_cmd: vec!["-p".to_string()],
-            args: vec!["--model=z-ai/glm-5.2".to_string()],
+            args: vec!["--model=z-ai/glm-5.3-flash@together".to_string()],
             env,
             cwd: None,
             config_seed: ConfigSeed {
@@ -364,7 +364,7 @@ mod tests {
                 "hylla-run-omp",
                 "--config",
                 run.omp_profile().join("config.yml").as_str(),
-                "--model=z-ai/glm-5.2",
+                "--model=z-ai/glm-5.3-flash@together",
                 "run-it",
             ]
         );
@@ -701,7 +701,7 @@ mod tests {
             prep.request
                 .argv
                 .iter()
-                .any(|a| a == "--model=z-ai/glm-5.2")
+                .any(|a| a == "--model=z-ai/glm-5.3-flash@together")
         );
     }
 

@@ -554,6 +554,7 @@ fn serve_admin_routes_round_trip() {
         "upstream_command": "claude",
         "upstream_args": ["-p"],
         "upstream_env_names": ["ANTHROPIC_BASE_URL"],
+        "deny_set_ref": null,
     });
 
     let set = serve.ok("hylla_admin_routes_set", json!({"route": route}));
@@ -606,7 +607,9 @@ fn serve_admin_routes_set_names_an_undeclared_profile() {
             "model": "claude-opus-5",
             "base_policy_ref": "policies/probe.json",
             "upstream_command": "claude",
+            "upstream_args": [],
             "upstream_env_names": [],
+            "deny_set_ref": null,
         }}),
         "unknown-harness-profile",
     );
@@ -631,68 +634,75 @@ fn serve_admin_routes_set_names_an_undeclared_profile() {
             "model": "claude-opus-5",
             "base_policy_ref": "policies/probe.json",
             "upstream_command": "claude",
+            "upstream_args": [],
             "upstream_env_names": [],
+            "deny_set_ref": null,
         }}),
     );
 }
 
-/// A route set omitting `upstream_env_names` is refused rather than read as
-/// "none": the write replaces the row, so a default would silently strip the
-/// stored pass-through.
+/// A route set omitting any declared column is refused rather than read as
+/// "none": the write replaces the row, so a default would silently strip what
+/// is stored.
 #[test]
-fn serve_admin_routes_set_refuses_an_omitted_upstream_env_names() {
+fn serve_admin_routes_set_refuses_an_omitted_declared_column() {
     let mut serve = Serve::start("admin-routes-omit");
     serve.ok(
         "hylla_admin_harness_upsert",
         json!({"profile": harness_profile("probe-harness")}),
     );
-    let mut route = json!({
+    let route = json!({
         "agent_type": "probe-agent-omit",
         "kind": "claude",
         "profile_name": "probe-harness",
         "model": "claude-opus-5",
         "base_policy_ref": "policies/probe.json",
         "upstream_command": "claude",
+        "upstream_args": ["-p", "b c"],
         "upstream_env_names": ["ANTHROPIC_BASE_URL"],
+        "deny_set_ref": "deny/probe.toml",
     });
     serve.ok("hylla_admin_routes_set", json!({"route": route}));
-    route
-        .as_object_mut()
-        .expect("object")
-        .remove("upstream_env_names")
-        .expect("declared");
 
-    // rmcp reports a parameter that fails to deserialize as an `isError` tool
-    // result, not a JSON-RPC error, so either shape counts as refused.
-    let response = serve.call("hylla_admin_routes_set", json!({"route": route}));
-    let refused = response.get("error").is_some()
-        || response.pointer("/result/isError") == Some(&json!(true));
-    assert!(
-        refused,
-        "an omitted upstream_env_names was accepted: {response}"
-    );
-    assert!(
-        response
-            .to_string()
-            .contains("missing field `upstream_env_names`"),
-        "refusal does not name it: {response}"
-    );
+    for field in ["upstream_args", "upstream_env_names", "deny_set_ref"] {
+        let mut omitted = route.clone();
+        omitted
+            .as_object_mut()
+            .expect("object")
+            .remove(field)
+            .expect("declared");
 
-    let listed = serve.ok("hylla_admin_routes_list", json!({}));
-    let row = listed
-        .get("routes")
-        .and_then(Value::as_array)
-        .and_then(|rows| {
-            rows.iter().find(|row| {
-                row.get("agent_type").and_then(Value::as_str) == Some("probe-agent-omit")
+        // rmcp reports a parameter that fails to deserialize as an `isError`
+        // tool result, not a JSON-RPC error, so either shape counts as refused.
+        let response = serve.call("hylla_admin_routes_set", json!({"route": omitted}));
+        let refused = response.get("error").is_some()
+            || response.pointer("/result/isError") == Some(&json!(true));
+        assert!(refused, "an omitted {field} was accepted: {response}");
+        assert!(
+            response
+                .to_string()
+                .contains(&format!("missing field `{field}`")),
+            "refusal does not name {field}: {response}"
+        );
+
+        let listed = serve.ok("hylla_admin_routes_list", json!({}));
+        let row = listed
+            .get("routes")
+            .and_then(Value::as_array)
+            .and_then(|rows| {
+                rows.iter().find(|row| {
+                    row.get("agent_type").and_then(Value::as_str) == Some("probe-agent-omit")
+                })
             })
-        })
-        .unwrap_or_else(|| panic!("the stored route must survive: {listed}"));
-    assert_eq!(
-        row.get("upstream_env_names"),
-        Some(&json!(["ANTHROPIC_BASE_URL"])),
-        "the stored pass-through changed: {row}"
-    );
+            .unwrap_or_else(|| panic!("the stored route must survive: {listed}"));
+        for kept in ["upstream_args", "upstream_env_names", "deny_set_ref"] {
+            assert_eq!(
+                row.get(kept),
+                route.get(kept),
+                "omitting {field} changed stored {kept}: {row}"
+            );
+        }
+    }
 }
 
 /// `upstream_env_names` holds variable NAMES. A pasted VALUE is refused before
@@ -717,7 +727,9 @@ fn serve_admin_routes_set_refuses_a_pasted_env_value() {
             "model": "claude-opus-5",
             "base_policy_ref": "policies/probe.json",
             "upstream_command": "claude",
+            "upstream_args": [],
             "upstream_env_names": ["ANTHROPIC_BASE_URL", pasted],
+            "deny_set_ref": null,
         }}),
         "invalid-route-env-name",
     );

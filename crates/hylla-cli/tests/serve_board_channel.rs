@@ -19,6 +19,7 @@ use hylla_work::{
 use serde_json::{Value, json};
 
 mod common;
+mod settings_rows;
 
 use common::{ServeIo, response_ceiling, send_line};
 
@@ -27,38 +28,28 @@ const CARD: &str = "c-board";
 const ASKER: &str = "orchestrator";
 const INTERVAL_MS: u64 = 50;
 
-fn channel_on() -> String {
-    format!(
-        "[board.channel]\nenabled = true\npoll_interval_ms = {INTERVAL_MS}\nauthor = \"{ASKER}\"\n"
-    )
-}
-
 struct Fixture {
     _dir: tempfile::TempDir,
-    config: PathBuf,
+    data_dir: PathBuf,
     work_db: Utf8PathBuf,
 }
 
 impl Fixture {
-    fn new(extra: &str) -> Self {
+    /// A data root holding the embedding route and the channel's cadence row.
+    fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
-        let config = dir.path().join("hylla.toml");
         let data_dir = dir.path().join("state");
         std::fs::create_dir_all(&data_dir).expect("data dir");
-        std::fs::write(
-            &config,
-            format!(
-                "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}\n{extra}",
-                data_dir.to_str().expect("utf8 tempdir"),
-                // Nothing here embeds; the declaration only lets serve start.
-                hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-            ),
-        )
-        .expect("write config");
+        settings_rows::declare_embedding(&data_dir);
+        settings_rows::settings_set(
+            &data_dir,
+            "board.channel",
+            &format!("{{\"poll_interval_ms\":{INTERVAL_MS}}}"),
+        );
         let work_db = Utf8PathBuf::from_path_buf(data_dir.join("work.db")).expect("utf8 work db");
         Self {
             _dir: dir,
-            config,
+            data_dir,
             work_db,
         }
     }
@@ -123,24 +114,29 @@ struct Serve {
 }
 
 impl Serve {
-    fn spawn(config: &Path) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
-        command.args(["--config", config.to_str().expect("utf8"), "serve"]);
+    /// `hylla serve`, watching `ASKER` when `channel` is set.
+    fn spawn(data_dir: &Path, channel: bool) -> Self {
+        let mut command = settings_rows::hylla(data_dir);
+        command.arg("serve");
+        if channel {
+            command.args(["--board-channel", ASKER]);
+        }
         Self::spawn_command(command)
     }
 
     /// `hylla serve` behind `lagom serve`, the way `.mcp.json` launches it.
-    fn spawn_behind_lagom(lagom: &str, policy: &Path, config: &Path) -> Self {
+    fn spawn_behind_lagom(lagom: &str, policy: &Path, data_dir: &Path) -> Self {
         let mut command = Command::new(lagom);
+        command.env("HYLLA_DATA_DIR", data_dir);
         command.args([
             "serve",
             "--config",
             policy.to_str().expect("utf8"),
             "--",
             env!("CARGO_BIN_EXE_hylla"),
-            "--config",
-            config.to_str().expect("utf8"),
             "serve",
+            "--board-channel",
+            ASKER,
         ]);
         Self::spawn_command(command)
     }
@@ -223,7 +219,7 @@ fn assert_answer_event(event: &Value, question: &WorkNode, answer: &WorkNode) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_from_another_process_reaches_the_session_once() {
-    let fixture = Fixture::new(&channel_on());
+    let fixture = Fixture::new();
     let work = fixture.work().await;
     card(&work).await;
     let old = ask(&work, "a-old", ASKER).await;
@@ -231,7 +227,7 @@ async fn an_answer_from_another_process_reaches_the_session_once() {
     let mine = ask(&work, "a-mine", ASKER).await;
     let theirs = ask(&work, "b-theirs", "someone-else").await;
 
-    let mut serve = Serve::spawn(&fixture.config);
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
     let init = serve.initialize();
     assert_eq!(
         init["capabilities"]["experimental"]["claude/channel"],
@@ -264,7 +260,7 @@ async fn an_answer_from_another_process_reaches_the_session_once() {
 
     // A restart replays nothing: the first event it sends is the one written
     // after it started.
-    let mut restarted = Serve::spawn(&fixture.config);
+    let mut restarted = Serve::spawn(&fixture.data_dir, true);
     restarted.initialize();
     let after = ask(&work, "z2-after-restart", ASKER).await;
     let after_answer = answer(&work, &after, "again").await;
@@ -273,16 +269,16 @@ async fn an_answer_from_another_process_reaches_the_session_once() {
     assert!(channel_events(&rest).is_empty(), "stray events: {rest:?}");
 }
 
-/// No declaration: no capability, no instructions, and no event within forty
-/// declared-on intervals of an answer the on-test sees within one or two.
+/// No flag: the cadence row alone declares nothing and sends nothing within
+/// forty intervals of an answer the on-test sees within one or two.
 #[tokio::test(flavor = "multi_thread")]
 async fn with_the_channel_off_nothing_is_declared_or_sent() {
-    let fixture = Fixture::new("");
+    let fixture = Fixture::new();
     let work = fixture.work().await;
     card(&work).await;
     let mine = ask(&work, "a-mine", ASKER).await;
 
-    let mut serve = Serve::spawn(&fixture.config);
+    let mut serve = Serve::spawn(&fixture.data_dir, false);
     let init = serve.initialize();
     assert!(init["capabilities"].get("experimental").is_none(), "{init}");
     assert!(init.get("instructions").is_none(), "{init}");
@@ -313,14 +309,14 @@ async fn with_the_channel_off_nothing_is_declared_or_sent() {
 #[ignore = "needs the lagom binary"]
 async fn the_capability_and_the_event_cross_lagom() {
     let lagom = std::env::var("HYLLA_TEST_LAGOM_BIN").unwrap_or_else(|_| "lagom".to_owned());
-    let fixture = Fixture::new(&channel_on());
-    let policy = fixture.config.with_file_name("lagom.toml");
+    let fixture = Fixture::new();
+    let policy = fixture.data_dir.with_file_name("lagom.toml");
     std::fs::write(&policy, "default-presence = \"keep\"\n").expect("write lagom policy");
     let work = fixture.work().await;
     card(&work).await;
     let mine = ask(&work, "a-mine", ASKER).await;
 
-    let mut serve = Serve::spawn_behind_lagom(&lagom, &policy, &fixture.config);
+    let mut serve = Serve::spawn_behind_lagom(&lagom, &policy, &fixture.data_dir);
     let init = serve.initialize();
     assert_eq!(
         init["capabilities"]["experimental"]["claude/channel"],
@@ -333,20 +329,98 @@ async fn the_capability_and_the_event_cross_lagom() {
     assert!(channel_events(&rest).is_empty(), "stray events: {rest:?}");
 }
 
-#[test]
-fn an_unpinned_channel_naming_no_author_refuses_to_start() {
-    let fixture = Fixture::new(&format!(
-        "[board.channel]\nenabled = true\npoll_interval_ms = {INTERVAL_MS}\n"
-    ));
-    let output = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .args(["--config", fixture.config.to_str().expect("utf8"), "serve"])
+/// `hylla serve <args>` against `data_dir` with stdin closed: it must refuse
+/// before serving a byte. Returns stderr.
+fn refused_serve(data_dir: &Path, args: &[&str]) -> String {
+    refused_serve_with(settings_rows::hylla(data_dir), args)
+}
+
+fn refused_serve_with(mut command: Command, args: &[&str]) -> String {
+    let output = command
+        .arg("serve")
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
         .expect("run hylla serve");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "stderr={stderr}");
-    assert!(stderr.contains("board.channel.author"), "stderr={stderr}");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(!output.status.success(), "{args:?} must refuse: {stderr}");
     assert!(output.stdout.is_empty(), "served bytes before refusing");
+    stderr
+}
+
+#[test]
+fn the_flag_without_a_cadence_row_names_the_command() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    settings_rows::declare_embedding(dir.path());
+    let stderr = refused_serve(dir.path(), &["--board-channel", ASKER]);
+    assert!(
+        stderr.contains("hylla settings set board.channel"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_flag_contradicting_the_card_pin_refuses() {
+    let fixture = Fixture::new();
+    let stderr = refused_serve(
+        &fixture.data_dir,
+        &[
+            "--board-channel",
+            "builder",
+            "--card-id",
+            "x",
+            "--agent-id",
+            "other",
+        ],
+    );
+    assert!(stderr.contains("contradicts"), "{stderr}");
+}
+
+#[test]
+fn a_retired_key_in_a_config_file_refuses_naming_the_flag() {
+    for line in ["enabled = true", "author = \"orchestrator\""] {
+        let fixture = Fixture::new();
+        let file = fixture.data_dir.join("old-board.toml");
+        std::fs::write(
+            &file,
+            format!("[board.channel]\npoll_interval_ms = 2000\n{line}\n"),
+        )
+        .expect("write config");
+        let stderr = refused_serve(
+            &fixture.data_dir,
+            &["--config", file.to_str().expect("utf8")],
+        );
+        assert!(
+            stderr.contains("--board-channel <author>"),
+            "{line}: {stderr}"
+        );
+        assert!(stderr.contains("old-board.toml"), "{line}: {stderr}");
+    }
+}
+
+#[test]
+fn a_retired_key_in_env_refuses_naming_the_variable() {
+    for (var, value) in [
+        ("HYLLA_BOARD__CHANNEL__ENABLED", "true"),
+        ("HYLLA_BOARD__CHANNEL__AUTHOR", "orchestrator"),
+    ] {
+        let fixture = Fixture::new();
+        let mut command = settings_rows::hylla(&fixture.data_dir);
+        command.env(var, value);
+        let stderr = refused_serve_with(command, &["--board-channel", ASKER]);
+        assert!(
+            stderr.contains("--board-channel <author>"),
+            "{var}: {stderr}"
+        );
+        assert!(stderr.contains(var), "{var}: {stderr}");
+    }
+}
+
+#[test]
+fn a_padded_author_refuses() {
+    let fixture = Fixture::new();
+    let stderr = refused_serve(&fixture.data_dir, &["--board-channel", "  a"]);
+    assert!(stderr.contains("non-blank and unpadded"), "{stderr}");
 }

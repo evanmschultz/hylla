@@ -876,12 +876,16 @@ pub struct AgentRouteWire {
     pub upstream_command: String,
     /// Upstream arguments, stored as declared. Crosses IPC as a JSON array and
     /// is never joined/shell-split — a round trip would tear any element
-    /// containing a space.
-    #[serde(default)]
+    /// containing a space. Required, as every declared column below: the write
+    /// replaces the row, so a default would silently strip what is stored.
     pub upstream_args: Vec<String>,
-    /// NAMES of the environment variables the upstream command needs. Required:
-    /// the write replaces the row, so a default would silently strip them.
+    /// NAMES of the environment variables the upstream command needs.
     pub upstream_env_names: Vec<String>,
+    /// Reference to the builtin-tool deny-set asset. Required key, nullable
+    /// value: `null` is no declaration, `""` names the empty-named asset, and
+    /// an omitted key is refused rather than read as either.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub deny_set_ref: Option<String>,
     /// Last-write time (Unix seconds), OUTPUT-only (restamped on write).
     #[serde(default)]
     pub updated_at: i64,
@@ -898,6 +902,7 @@ fn to_wire_route(r: AgentRouteRow) -> AgentRouteWire {
         upstream_command: r.upstream_command,
         upstream_args: r.upstream_args,
         upstream_env_names: r.upstream_env_names,
+        deny_set_ref: r.deny_set_ref,
         updated_at: r.updated_at.unix_timestamp(),
     }
 }
@@ -916,9 +921,7 @@ fn from_wire_route(wire: AgentRouteWire, donor: &HarnessProfile) -> AgentRouteRo
         upstream_args: wire.upstream_args,
         upstream_env_names: wire.upstream_env_names,
         updated_at: donor.updated_at,
-        // The wire carries no deny-set field yet, so there is nothing to declare
-        // here and ABSENT is the only honest value.
-        deny_set_ref: None,
+        deny_set_ref: wire.deny_set_ref,
     }
 }
 
@@ -1437,7 +1440,7 @@ mod tests {
     async fn model_settings_crud_and_validation_no_leak() {
         let db = db().await;
 
-        let mut s = model_setting("openai/gpt-x");
+        let mut s = model_setting("openrouter/z-ai/glm-5.3-flash");
         s.reasoning_effort = Some("low".into());
         model_settings_upsert_impl(
             &db,
@@ -1454,7 +1457,7 @@ mod tests {
         let listed = model_settings_list_impl(&db).await.expect("list");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].algo_id, "summary");
-        assert_eq!(listed[0].setting.model, "openai/gpt-x");
+        assert_eq!(listed[0].setting.model, "openrouter/z-ai/glm-5.3-flash");
         assert_eq!(listed[0].setting.reasoning_effort.as_deref(), Some("low"));
         assert!(listed[0].updated_at > 0, "upsert stamped updated_at");
 
@@ -1801,6 +1804,77 @@ mod tests {
         assert_eq!(listed[0].name, "name-of-wf-good");
     }
 
+    /// A declaration referencing the shipped `judge` composite, as MCP stores it
+    /// verbatim: an agent step feeding a composite reference.
+    fn composite_declaration(id: &str, composite: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "name": format!("name-of-{id}"),
+            "schema_version": hylla_workflow::DEFINITION_SCHEMA_VERSION,
+            "graph": {
+                "nodes": [
+                    { "kind": "agent", "id": "draft", "agent_type": "enrichment",
+                      "prompt": { "group": "g", "node_type": "enrichment", "action": "summarize" },
+                      "inputs": {} },
+                    { "kind": "composite", "id": "judge", "composite": composite,
+                      "inputs": { "candidates": { "step": "draft", "field": null } } }
+                ],
+                "edges": [ { "from": "draft", "to": "judge" } ]
+            }
+        })
+    }
+
+    /// A stored declaration naming the seeded `judge` reads back through the
+    /// command as the resolved graph a run would execute, and one naming an
+    /// undeclared composite is refused naming it — the negative arm keeps a read
+    /// path that accepted anything from passing.
+    #[tokio::test]
+    async fn a_stored_judge_declaration_reads_back_resolved() {
+        let db = db().await;
+        hylla_workflow::seed_shipped_defaults(&db)
+            .await
+            .expect("seed as the host does at startup");
+        let schema = hylla_workflow::DEFINITION_SCHEMA_VERSION;
+        db.workflow_upsert(
+            "wf-judge",
+            "name-of-wf-judge",
+            schema,
+            &composite_declaration("wf-judge", "judge"),
+        )
+        .await
+        .expect("verbatim store");
+        db.workflow_upsert(
+            "wf-ghost",
+            "name-of-wf-ghost",
+            schema,
+            &composite_declaration("wf-ghost", "no-such-composite"),
+        )
+        .await
+        .expect("verbatim store");
+
+        let read = workflow_get_impl(&db, "wf-judge")
+            .await
+            .expect("a judge declaration must read back")
+            .expect("present");
+        assert_eq!(read["id"], "wf-judge");
+        let judge = read["graph"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|n| n["id"] == "judge")
+            .unwrap_or_else(|| panic!("judge step missing: {read}"));
+        assert_eq!(judge["kind"], "parallel", "{read}");
+        assert!(
+            judge.to_string().contains(r#""agent_type":"judge""#),
+            "the judge body must be resolved in: {read}"
+        );
+
+        let refusal = workflow_get_impl(&db, "wf-ghost")
+            .await
+            .expect_err("an undeclared composite must be refused");
+        assert!(refusal.contains("no-such-composite"), "got {refusal:?}");
+    }
+
     /// THE ORACLE for THIS host's composite resolution source: a declaration
     /// naming a composite NOBODY COMPILED reads back through the command as the
     /// resolved graph a run would execute, and DELETING the row turns the same
@@ -1909,6 +1983,7 @@ mod tests {
             // Synthetic NAME outside the reserved `HYLLA_` prefix; no real
             // credential appears here.
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".into()],
+            deny_set_ref: Some("packaging/lagom/deny/researcher.toml".into()),
             updated_at: 0,
         }
     }
@@ -1937,6 +2012,10 @@ mod tests {
         assert_eq!(
             got.upstream_env_names,
             vec!["SYNTHETIC_TOKEN_NAME".to_owned()]
+        );
+        assert_eq!(
+            got.deny_set_ref.as_deref(),
+            Some("packaging/lagom/deny/researcher.toml")
         );
         assert!(
             got.updated_at > 0,
@@ -1974,20 +2053,47 @@ mod tests {
         );
     }
 
-    /// An IPC route payload omitting `upstream_env_names` is refused at
+    /// An IPC route payload omitting any declared column is refused at
     /// deserialization, never read as "none": the set replaces the row, so a
-    /// default would silently strip the stored pass-through.
+    /// default would silently strip what is stored.
     #[test]
-    fn a_route_wire_without_upstream_env_names_is_refused() {
-        let mut value = serde_json::to_value(route_wire("omit")).expect("to json");
+    fn a_route_wire_omitting_a_declared_column_is_refused() {
+        let value = serde_json::to_value(route_wire("omit")).expect("to json");
         serde_json::from_value::<AgentRouteWire>(value.clone()).expect("control parses");
-        value
-            .as_object_mut()
-            .expect("object")
-            .remove("upstream_env_names")
-            .expect("wire carries upstream_env_names");
-        let err = serde_json::from_value::<AgentRouteWire>(value)
-            .expect_err("an omitted upstream_env_names must refuse");
-        assert!(err.to_string().contains("upstream_env_names"), "{err}");
+        for field in ["upstream_args", "upstream_env_names", "deny_set_ref"] {
+            let mut omitted = value.clone();
+            omitted
+                .as_object_mut()
+                .expect("object")
+                .remove(field)
+                .unwrap_or_else(|| panic!("wire carries {field}"));
+            let err = serde_json::from_value::<AgentRouteWire>(omitted)
+                .expect_err("an omitted declared column must refuse");
+            assert!(err.to_string().contains(field), "{field}: {err}");
+        }
+        let mut null_deny = value;
+        null_deny["deny_set_ref"] = serde_json::Value::Null;
+        let parsed =
+            serde_json::from_value::<AgentRouteWire>(null_deny).expect("null is a declaration");
+        assert_eq!(parsed.deny_set_ref, None);
+    }
+
+    /// Re-sending a listed route keeps every declared column: an edit must
+    /// never wipe one the wire failed to carry.
+    #[tokio::test]
+    async fn re_sending_a_listed_route_keeps_every_declared_column() {
+        let db = db().await;
+        let donor = seeded_with_donor(&db).await;
+        routes_set_impl(&db, &donor, route_wire("enricher"))
+            .await
+            .expect("seed");
+        let before = db.routes_get("enricher").await.expect("get").expect("row");
+        let listed = routes_list_impl(&db).await.expect("list").remove(0);
+        routes_set_impl(&db, &donor, listed).await.expect("re-send");
+        let after = db.routes_get("enricher").await.expect("get").expect("row");
+        assert_eq!(after.upstream_args, before.upstream_args);
+        assert_eq!(after.upstream_env_names, before.upstream_env_names);
+        assert_eq!(after.deny_set_ref, before.deny_set_ref);
+        assert!(before.deny_set_ref.is_some(), "precondition: declared");
     }
 }
