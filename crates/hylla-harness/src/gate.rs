@@ -892,6 +892,16 @@ fn pinned_tool_policy(artifact_id: &str, branch: &str, version_pin: Option<&str>
     }
 }
 
+/// Names of the `upstream` tools `base` keeps, by lagom's own [`project`], so a caller
+/// judging the kept surface sees exactly what the proxy will advertise.
+#[must_use]
+pub fn kept_tools(upstream: &[ToolDef], base: &Policy) -> BTreeSet<String> {
+    project(upstream, base)
+        .into_iter()
+        .map(|d| d.name)
+        .collect()
+}
+
 /// Compile a [`SpawnScope`] into a narrowing lagom overlay that pins the
 /// authority triple on every KEPT authority-shaped tool (AC1).
 ///
@@ -942,12 +952,8 @@ pub fn compile_authority_overlay(
 ) -> Result<CompiledOverlay, GateError> {
     let version_pin = scope_version_pin(scope)?;
 
-    // Kept set = the base's projected surface (real lagom project). Only tools
-    // the sealed ceiling actually exposes get pinned; dropped tools stay dropped.
-    let kept: BTreeSet<String> = project(upstream, base)
-        .into_iter()
-        .map(|d| d.name)
-        .collect();
+    // Only tools the sealed ceiling actually exposes get pinned; dropped tools stay dropped.
+    let kept = kept_tools(upstream, base);
 
     let mut overlay = Policy {
         default_presence: base.default_presence,
