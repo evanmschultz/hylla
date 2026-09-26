@@ -38,25 +38,49 @@ curl -d "hello from hylla" https://ntfy.sh/<your-topic>
 > Only titles are sent, never the details.
 > The private option (your own ntfy over Tailscale) is not set up yet.
 
-## 3. Write the board config
+## 3. Save the board settings
+
+No file to write. Settings live in Hylla Dev's `settings.db`.
+
+Point the CLI at Hylla Dev's folder.
+The CLI is a release build, so without this it reads a different folder.
 
 ```sh
-mkdir -p ~/Developer/hylla/hylla/main/.hylla/board
-cp ~/Developer/hylla/hylla/main/docs/examples/board-serve.toml ~/Developer/hylla/hylla/main/.hylla/board.toml
+export HYLLA_DATA_DIR="$HOME/Library/Application Support/io.hylla.app-dev"
 ```
 
-In `.hylla/board.toml`:
+Check the embedding route first. Hylla Dev may already have it:
 
-- Replace every `<you>` with `evanschultz`.
-- Replace `<your-long-random-topic>` with your topic.
+```sh
+hylla settings get models.embed_content
+```
+
+If it shows no fields, save it. The key NAME is stored; the key stays in `OPENROUTER_API_KEY`.
+
+```sh
+hylla settings set models.embed_content '{"model":"openai/text-embedding-3-small","embedding_dim":1536,"tokenizer":"cl100k_base","max_input_tokens":8191,"max_batch_tokens":100000,"max_batch_items":96,"fallback_policy":"reject"}'
+hylla settings set providers.openai '{"base_url":"https://openrouter.ai/api/v1","auth_mode":"api_key","key_env_var":"OPENROUTER_API_KEY","timeout_ms":60000,"connect_timeout_ms":10000}'
+```
+
+Save the phone push (use your topic) and how often to check for answers:
+
+```sh
+hylla settings set notify '{"enabled":true,"kind":"ntfy","url":"https://ntfy.sh/<your-topic>","timeout_ms":5000,"connect_timeout_ms":3000}'
+hylla settings set board.channel '{"poll_interval_ms":2000}'
+```
+
+A wrong value is refused and nothing is saved.
+See everything: `hylla settings list`.
 
 ## 4. Connect Claude Code to the board
 
 Run once, from `main/`:
 
 ```sh
-claude mcp add --scope local hylla_board -- hylla --config /Users/evanschultz/Developer/hylla/hylla/main/.hylla/board.toml serve
+claude mcp add --scope local hylla_board -e HYLLA_DATA_DIR="$HOME/Library/Application Support/io.hylla.app-dev" -- hylla serve --board-channel orchestrator
 ```
+
+`--board-channel orchestrator` wakes this session when an `orchestrator` question is answered.
 
 Start the orchestrator like this:
 
@@ -90,6 +114,7 @@ claude --dangerously-load-development-channels server:hylla_board
 | `schema version … is newer than supported` | Step 1: rebuild the CLI. |
 | `OPENROUTER_API_KEY … is unset` | Export it in the shell that starts Claude. |
 | `notify: failed` in the tool result | Check the topic URL; run the `curl` test. |
+| `--board-channel needs the board.channel row` | Run the last command in step 3. |
 | Phone buzzes, Claude never wakes | Start Claude with the flag in step 4. |
 | You answered while Claude was restarting | Tell Claude to read the board. |
 | Phone cannot answer | Answer on the desktop, and tell Claude. The phone link may not allow `hylla_card_answer`. |

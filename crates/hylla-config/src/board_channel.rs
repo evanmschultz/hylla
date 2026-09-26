@@ -1,8 +1,11 @@
 //! The board channel: whether `hylla serve` pushes board answers into the
 //! Claude Code session that asked, and how often it looks for them.
 //!
-//! Off unless declared. No defaults layer carries these keys: a push nobody
-//! asked for is noise, and how often to read `work.db` is the operator's call.
+//! Whether it runs, and for whom, is the serve's `--board-channel <author>`
+//! flag, never a stored row: `settings.db` is shared by every serve on a data
+//! root, so a stored author would wake one session from every serve and refuse
+//! every card-pinned spawn. The row holds only how often to read `work.db`,
+//! and ships no default: that cadence is the operator's call.
 
 use std::num::NonZeroU64;
 use std::time::Duration;
@@ -10,54 +13,20 @@ use std::time::Duration;
 use crate::ConfigError;
 use crate::cascade::Cascade;
 
-/// Cascade key turning the channel on.
-pub const BOARD_CHANNEL_ENABLED_KEY: &str = "board.channel.enabled";
+/// The `settings.db` row key holding the channel's cadence.
+pub const BOARD_CHANNEL_ROW: &str = "board.channel";
 /// Cascade key for how often `work.db` is checked for new answers.
 pub const BOARD_CHANNEL_POLL_INTERVAL_MS_KEY: &str = "board.channel.poll_interval_ms";
-/// Cascade key naming whose questions an unpinned serve watches.
-pub const BOARD_CHANNEL_AUTHOR_KEY: &str = "board.channel.author";
 
-/// Every key that only means something while the channel is on.
-const PARAMETER_KEYS: [&str; 2] = [BOARD_CHANNEL_POLL_INTERVAL_MS_KEY, BOARD_CHANNEL_AUTHOR_KEY];
-
-/// The resolved board-channel declaration.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BoardChannelDeclaration {
-    /// No capability declared, no watcher run.
-    Off,
-    /// Declare the capability and watch `work.db`.
-    On {
-        /// Time between two `work.db` checks.
-        poll_interval: Duration,
-        /// Whose questions to watch. `None` leaves it to the serve's card pin;
-        /// a serve with neither refuses to start.
-        author: Option<String>,
-    },
-}
-
-/// Resolve the board-channel declaration from `cascade`.
+/// The declared time between two `work.db` checks.
+///
+/// Read only when a serve turns the channel on, so a row nobody uses is not an
+/// error.
 ///
 /// # Errors
-/// [`ConfigError::MissingKey`] when on without an interval;
-/// [`ConfigError::InvalidCap`] for an interval outside `1..`;
-/// [`ConfigError::InvalidBoardChannelAuthor`] for a blank or padded author;
-/// [`ConfigError::BoardChannelParameterWithoutEnabled`] when a setting is
-/// declared while the channel is off; [`ConfigError::Deserialize`] for a
-/// wrongly typed value.
-pub fn resolve_board_channel(cascade: &Cascade) -> Result<BoardChannelDeclaration, ConfigError> {
-    let enabled = cascade
-        .resolve_optional::<bool>(BOARD_CHANNEL_ENABLED_KEY)?
-        .is_some_and(|r| r.value);
-    if !enabled {
-        for key in PARAMETER_KEYS {
-            if cascade.resolve_optional::<toml::Value>(key)?.is_some() {
-                return Err(ConfigError::BoardChannelParameterWithoutEnabled {
-                    key: key.to_owned(),
-                });
-            }
-        }
-        return Ok(BoardChannelDeclaration::Off);
-    }
+/// [`ConfigError::MissingKey`] when undeclared; [`ConfigError::InvalidCap`]
+/// for a value outside `1..`; [`ConfigError::Deserialize`] for a wrong type.
+pub fn resolve_board_channel_interval(cascade: &Cascade) -> Result<Duration, ConfigError> {
     let raw = cascade
         .resolve::<i64>(BOARD_CHANNEL_POLL_INTERVAL_MS_KEY)?
         .value;
@@ -68,20 +37,20 @@ pub fn resolve_board_channel(cascade: &Cascade) -> Result<BoardChannelDeclaratio
             key: BOARD_CHANNEL_POLL_INTERVAL_MS_KEY.to_owned(),
             value: raw,
         })?;
-    let author = cascade
-        .resolve_optional::<String>(BOARD_CHANNEL_AUTHOR_KEY)?
-        .map(|r| r.value);
-    if let Some(value) = &author
-        && (value.trim().is_empty() || value.trim() != value)
-    {
+    Ok(Duration::from_millis(millis.get()))
+}
+
+/// Refuses an author that names no one who can ask.
+///
+/// # Errors
+/// [`ConfigError::InvalidBoardChannelAuthor`] for a blank or padded value.
+pub fn validate_board_channel_author(value: &str) -> Result<(), ConfigError> {
+    if value.trim().is_empty() || value.trim() != value {
         return Err(ConfigError::InvalidBoardChannelAuthor {
-            value: value.clone(),
+            value: value.to_owned(),
         });
     }
-    Ok(BoardChannelDeclaration::On {
-        poll_interval: Duration::from_millis(millis.get()),
-        author,
-    })
+    Ok(())
 }
 
 #[cfg(test)]
@@ -96,52 +65,29 @@ mod tests {
     }
 
     #[test]
-    fn absent_is_off() {
-        assert_eq!(
-            resolve_board_channel(&cascade("")).unwrap(),
-            BoardChannelDeclaration::Off
-        );
-        assert_eq!(
-            resolve_board_channel(&cascade("[board.channel]\nenabled = false\n")).unwrap(),
-            BoardChannelDeclaration::Off
-        );
+    fn the_declared_interval_resolves() {
+        let got =
+            resolve_board_channel_interval(&cascade("[board.channel]\npoll_interval_ms = 250\n"))
+                .unwrap();
+        assert_eq!(got, Duration::from_millis(250));
     }
 
     #[test]
-    fn on_carries_the_declared_interval_and_author() {
-        let got = resolve_board_channel(&cascade(
-            "[board.channel]\nenabled = true\npoll_interval_ms = 250\nauthor = \"orchestrator\"\n",
-        ))
-        .unwrap();
-        assert_eq!(
-            got,
-            BoardChannelDeclaration::On {
-                poll_interval: Duration::from_millis(250),
-                author: Some("orchestrator".to_owned()),
-            }
-        );
-    }
-
-    #[test]
-    fn env_turns_it_on() {
+    fn env_declares_the_interval() {
         let mut c = Cascade::new();
-        c.push(Layer::from_pairs(
-            [("ENABLED", "true"), ("POLL_INTERVAL_MS", "1000")]
-                .into_iter()
-                .map(|(k, v)| (format!("HYLLA_BOARD__CHANNEL__{k}"), v.to_owned())),
-        ));
+        c.push(Layer::from_pairs(std::iter::once((
+            "HYLLA_BOARD__CHANNEL__POLL_INTERVAL_MS".to_owned(),
+            "1000".to_owned(),
+        ))));
         assert_eq!(
-            resolve_board_channel(&c).unwrap(),
-            BoardChannelDeclaration::On {
-                poll_interval: Duration::from_secs(1),
-                author: None,
-            }
+            resolve_board_channel_interval(&c).unwrap(),
+            Duration::from_secs(1)
         );
     }
 
     #[test]
-    fn on_without_an_interval_is_a_missing_key() {
-        let err = resolve_board_channel(&cascade("[board.channel]\nenabled = true\n")).unwrap_err();
+    fn an_undeclared_interval_is_a_missing_key() {
+        let err = resolve_board_channel_interval(&cascade("")).unwrap_err();
         assert!(
             matches!(&err, ConfigError::MissingKey(k) if k == BOARD_CHANNEL_POLL_INTERVAL_MS_KEY),
             "{err:?}"
@@ -151,8 +97,8 @@ mod tests {
     #[test]
     fn a_non_positive_interval_is_refused_never_clamped() {
         for bad in ["0", "-5"] {
-            let err = resolve_board_channel(&cascade(&format!(
-                "[board.channel]\nenabled = true\npoll_interval_ms = {bad}\n"
+            let err = resolve_board_channel_interval(&cascade(&format!(
+                "[board.channel]\npoll_interval_ms = {bad}\n"
             )))
             .unwrap_err();
             assert!(
@@ -163,31 +109,14 @@ mod tests {
     }
 
     #[test]
-    fn settings_without_enabled_are_refused() {
-        for key in PARAMETER_KEYS {
-            let leaf = key.rsplit('.').next().unwrap();
-            for enabled in ["", "enabled = false\n"] {
-                let toml = format!("[board.channel]\n{enabled}{leaf} = \"x\"\n");
-                let err = resolve_board_channel(&cascade(&toml)).unwrap_err();
-                assert!(
-                    matches!(&err, ConfigError::BoardChannelParameterWithoutEnabled { key: k } if k == key),
-                    "{toml}: {err:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn a_blank_or_padded_author_is_refused() {
-        for bad in ["", "  ", " orchestrator"] {
-            let err = resolve_board_channel(&cascade(&format!(
-                "[board.channel]\nenabled = true\npoll_interval_ms = 10\nauthor = {bad:?}\n"
-            )))
-            .unwrap_err();
+        for bad in ["", "  ", " orchestrator", "orchestrator\n"] {
+            let err = validate_board_channel_author(bad).unwrap_err();
             assert!(
                 matches!(&err, ConfigError::InvalidBoardChannelAuthor { .. }),
                 "{bad:?}: {err:?}"
             );
         }
+        validate_board_channel_author("orchestrator").expect("a plain author");
     }
 }
