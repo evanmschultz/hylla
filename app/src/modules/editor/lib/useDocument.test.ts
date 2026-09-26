@@ -31,10 +31,11 @@ interface ActiveHooks {
 let activeHooks: ActiveHooks | null = null;
 
 const mocks = vi.hoisted(() => ({
-  autoSave: false,
+  autoSaveMode: "off",
   autoSaveDelay: 25,
   invoke: vi.fn(),
   notifySaved: vi.fn(),
+  toastDismiss: vi.fn(),
   toastError: vi.fn(),
   toastWarning: vi.fn(),
   workspace: { kind: "local" } as
@@ -72,12 +73,12 @@ vi.mock("@/modules/lsp", () => ({
 vi.mock("@/modules/settings/preferences", () => ({
   usePreferencesStore: (
     selector: (state: {
-      editorAutoSave: boolean;
+      editorAutoSaveMode: string;
       editorAutoSaveDelay: number;
     }) => unknown,
   ) =>
     selector({
-      editorAutoSave: mocks.autoSave,
+      editorAutoSaveMode: mocks.autoSaveMode,
       editorAutoSaveDelay: mocks.autoSaveDelay,
     }),
 }));
@@ -89,9 +90,15 @@ vi.mock("@/modules/workspace", () => ({
     workspace.kind === "wsl" ? `wsl:${workspace.distro}` : "local",
 }));
 vi.mock("sonner", () => ({
-  toast: { error: mocks.toastError, warning: mocks.toastWarning },
+  toast: {
+    dismiss: mocks.toastDismiss,
+    error: mocks.toastError,
+    warning: mocks.toastWarning,
+  },
 }));
 
+import { createSingleFlightSave } from "./autoSave";
+import { saveActiveEditor } from "./saveShortcut";
 import { useDocument } from "./useDocument";
 
 function depsEqual(
@@ -289,11 +296,12 @@ async function settle(
 
 describe("useDocument authority fencing", () => {
   beforeEach(() => {
-    mocks.autoSave = false;
+    mocks.autoSaveMode = "off";
     mocks.autoSaveDelay = 25;
     mocks.workspace = { kind: "local" };
     mocks.invoke.mockReset();
     mocks.notifySaved.mockReset();
+    mocks.toastDismiss.mockReset();
     mocks.toastError.mockReset();
     mocks.toastWarning.mockReset();
   });
@@ -659,7 +667,7 @@ describe("useDocument authority fencing", () => {
 
   it("cancels a scheduled old-path autosave when the dirty tab is renamed", async () => {
     vi.useFakeTimers();
-    mocks.autoSave = true;
+    mocks.autoSaveMode = "afterDelay";
     mocks.invoke.mockImplementation((command: string) => {
       if (command === "fs_read_file") return Promise.resolve(text("disk"));
       throw new Error(`unexpected ${command}`);
@@ -686,7 +694,7 @@ describe("useDocument authority fencing", () => {
 
   it("rearms autosave when an in-flight write makes a reverted buffer dirty", async () => {
     vi.useFakeTimers();
-    mocks.autoSave = true;
+    mocks.autoSaveMode = "afterDelay";
     const firstWrite = deferred<ReturnType<typeof written>>();
     let diskContent = "X";
     let writeCalls = 0;
@@ -972,7 +980,7 @@ describe("useDocument authority fencing", () => {
     await settle(harness);
 
     firstWrite.reject(new Error("write denied"));
-    await expect(firstSave).rejects.toThrow("write denied");
+    await expect(firstSave).resolves.toBe(false);
     await settle(harness);
     expect(writeCalls).toBe(2);
     expect(
@@ -1203,7 +1211,7 @@ describe("useDocument authority fencing", () => {
 
   it("cancels a pending autosave timer on unmount", async () => {
     vi.useFakeTimers();
-    mocks.autoSave = true;
+    mocks.autoSaveMode = "afterDelay";
     mocks.invoke.mockImplementation((command: string) => {
       if (command === "fs_read_file") return Promise.resolve(text("disk"));
       throw new Error(`unexpected ${command}`);
@@ -1245,6 +1253,84 @@ describe("useDocument authority fencing", () => {
     expect(dirtyChange).not.toHaveBeenCalled();
   });
 
+  it("only the afterDelay mode arms the delay timer", async () => {
+    vi.useFakeTimers();
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "fs_read_file") return Promise.resolve(text("disk"));
+      if (command === "fs_write_file") return Promise.resolve(written(2));
+      throw new Error(`unexpected ${command}`);
+    });
+    for (const mode of ["off", "onFocusChange", "onWindowChange"]) {
+      mocks.autoSaveMode = mode;
+      const harness = new HookHarness<HookProps, HookResult>(useDocument, {
+        path: `/${mode}.txt`,
+      });
+      await settle(harness);
+      harness.result.onChange("dirty");
+      harness.flush();
+      vi.advanceTimersByTime(mocks.autoSaveDelay * 4);
+      await settle(harness);
+      expect(harness.result.dirty).toBe(true);
+      harness.unmount();
+    }
+    expect(
+      mocks.invoke.mock.calls.filter(
+        ([command]) => command === "fs_write_file",
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("an afterDelay auto save on a file changed on disk warns and never overwrites", async () => {
+    vi.useFakeTimers();
+    mocks.autoSaveMode = "afterDelay";
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "fs_read_file") {
+        return Promise.resolve(text("disk", 1, "version-1"));
+      }
+      if (command === "fs_write_file") {
+        return Promise.resolve(conflict("external-version"));
+      }
+      throw new Error(`unexpected ${command}`);
+    });
+    const harness = new HookHarness<HookProps, HookResult>(useDocument, {
+      path: "/note.txt",
+    });
+    await settle(harness);
+    harness.result.onChange("mine");
+    harness.flush();
+    vi.advanceTimersByTime(mocks.autoSaveDelay);
+    await settle(harness);
+    vi.advanceTimersByTime(mocks.autoSaveDelay * 4);
+    await settle(harness);
+
+    const writes = mocks.invoke.mock.calls.filter(
+      ([command]) => command === "fs_write_file",
+    );
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.[1]).toMatchObject({ expectedVersion: "version-1" });
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      "File changed on disk",
+      expect.objectContaining({ id: "save-conflict:/note.txt" }),
+    );
+    expect(harness.result.dirty).toBe(true);
+    harness.unmount();
+  });
+
+  it("needsSave reads the edit before the next render", async () => {
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "fs_read_file") return Promise.resolve(text("disk"));
+      throw new Error(`unexpected ${command}`);
+    });
+    const harness = new HookHarness<HookProps, HookResult>(useDocument, {
+      path: "/note.txt",
+    });
+    await settle(harness);
+    expect(harness.result.needsSave()).toBe(false);
+    harness.result.onChange("edit");
+    expect(harness.result.needsSave()).toBe(true);
+    harness.unmount();
+  });
+
   it("makes an old conflict action inert after a path generation change", async () => {
     mocks.invoke.mockImplementation((command: string) => {
       if (command === "fs_read_file") return Promise.resolve(text("disk"));
@@ -1272,6 +1358,195 @@ describe("useDocument authority fencing", () => {
         ([command]) => command === "fs_write_file",
       ),
     ).toHaveLength(1);
+    harness.unmount();
+  });
+});
+
+function writtenContents(): string[] {
+  return mocks.invoke.mock.calls
+    .filter(([command]) => command === "fs_write_file")
+    .map(([, args]) => (args as { content: string }).content);
+}
+
+/** Disk holds `S`; the first write (of `X`) waits on `firstWrite`. */
+async function editBackDuringWrite() {
+  const firstWrite = deferred<ReturnType<typeof written>>();
+  let writes = 0;
+  mocks.invoke.mockImplementation((command: string) => {
+    if (command === "fs_read_file") return Promise.resolve(text("S"));
+    if (command === "fs_write_file") {
+      writes += 1;
+      return writes === 1 ? firstWrite.promise : Promise.resolve(written(3));
+    }
+    throw new Error(`unexpected ${command}`);
+  });
+  const harness = new HookHarness<HookProps, HookResult>(useDocument, {
+    path: "/note.txt",
+  });
+  await settle(harness);
+  harness.result.onChange("X");
+  harness.flush();
+  const first = harness.result.save();
+  await settle(harness);
+  harness.result.onChange("S");
+  harness.flush();
+  expect(harness.result.dirty).toBe(false);
+  return { harness, first, firstWrite };
+}
+
+describe("a save while a write is in flight", () => {
+  beforeEach(() => {
+    mocks.autoSaveMode = "off";
+    mocks.workspace = { kind: "local" };
+    mocks.invoke.mockReset();
+    mocks.notifySaved.mockReset();
+    mocks.toastDismiss.mockReset();
+    mocks.toastError.mockReset();
+    mocks.toastWarning.mockReset();
+  });
+
+  it("Cmd+S after typing back to the saved text still writes it", async () => {
+    const { harness, first, firstWrite } = await editBackDuringWrite();
+    const shortcut = saveActiveEditor(harness.result);
+    firstWrite.resolve(written(2));
+    await first;
+    await shortcut;
+    await settle(harness);
+    expect(writtenContents()).toEqual(["X", "S"]);
+    expect(harness.result.dirty).toBe(false);
+    harness.unmount();
+  });
+
+  it("a focus or window trigger in the same window still writes it", async () => {
+    const { harness, first, firstWrite } = await editBackDuringWrite();
+    const trigger = createSingleFlightSave(harness.result)();
+    expect(trigger).not.toBeNull();
+    firstWrite.resolve(written(2));
+    await first;
+    await trigger;
+    await settle(harness);
+    expect(writtenContents()).toEqual(["X", "S"]);
+    expect(harness.result.dirty).toBe(false);
+    harness.unmount();
+  });
+});
+
+describe("a failed write", () => {
+  beforeEach(() => {
+    mocks.autoSaveMode = "off";
+    mocks.autoSaveDelay = 25;
+    mocks.workspace = { kind: "local" };
+    mocks.invoke.mockReset();
+    mocks.notifySaved.mockReset();
+    mocks.toastDismiss.mockReset();
+    mocks.toastError.mockReset();
+    mocks.toastWarning.mockReset();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function failingWrites(outcomes: ("fail" | "ok")[]) {
+    let writes = 0;
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "fs_read_file") return Promise.resolve(text("disk"));
+      if (command === "fs_write_file") {
+        const outcome = outcomes[writes] ?? "ok";
+        writes += 1;
+        return outcome === "fail"
+          ? Promise.reject(new Error("disk full"))
+          : Promise.resolve(written(2 + writes));
+      }
+      throw new Error(`unexpected ${command}`);
+    });
+  }
+
+  const failureToast = [
+    "Couldn't save note.txt",
+    { id: "save-error:/note.txt", description: "Error: disk full" },
+  ];
+
+  it("names the file and the reason, and the file stays dirty", async () => {
+    failingWrites(["fail"]);
+    const harness = new HookHarness<HookProps, HookResult>(useDocument, {
+      path: "/dir/note.txt",
+    });
+    await settle(harness);
+    harness.result.onChange("mine");
+    harness.flush();
+    await expect(harness.result.save()).resolves.toBe(false);
+    await settle(harness);
+    expect(mocks.toastError).toHaveBeenCalledWith("Couldn't save note.txt", {
+      id: "save-error:/dir/note.txt",
+      description: "Error: disk full",
+    });
+    expect(harness.result.dirty).toBe(true);
+    harness.unmount();
+  });
+
+  it("repeated failures reuse one toast, and a later save clears it", async () => {
+    failingWrites(["fail", "fail", "ok"]);
+    const harness = new HookHarness<HookProps, HookResult>(useDocument, {
+      path: "/note.txt",
+    });
+    await settle(harness);
+    harness.result.onChange("mine");
+    harness.flush();
+    await harness.result.save();
+    await harness.result.save();
+    expect(mocks.toastError.mock.calls).toEqual([failureToast, failureToast]);
+    expect(mocks.toastDismiss).not.toHaveBeenCalled();
+    await expect(harness.result.save()).resolves.toBe(true);
+    await settle(harness);
+    expect(mocks.toastDismiss).toHaveBeenCalledWith("save-error:/note.txt");
+    expect(harness.result.dirty).toBe(false);
+    harness.unmount();
+  });
+
+  it("an afterDelay auto save that fails says so", async () => {
+    vi.useFakeTimers();
+    mocks.autoSaveMode = "afterDelay";
+    failingWrites(["fail"]);
+    const harness = new HookHarness<HookProps, HookResult>(useDocument, {
+      path: "/note.txt",
+    });
+    await settle(harness);
+    harness.result.onChange("mine");
+    harness.flush();
+    vi.advanceTimersByTime(mocks.autoSaveDelay);
+    await settle(harness);
+    expect(mocks.toastError.mock.calls).toEqual([failureToast]);
+    expect(harness.result.dirty).toBe(true);
+    harness.unmount();
+  });
+
+  it("an Overwrite after a conflict that fails says so", async () => {
+    let writes = 0;
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "fs_read_file") return Promise.resolve(text("disk"));
+      if (command === "fs_write_file") {
+        writes += 1;
+        return writes === 1
+          ? Promise.resolve(conflict())
+          : Promise.reject(new Error("disk full"));
+      }
+      throw new Error(`unexpected ${command}`);
+    });
+    const harness = new HookHarness<HookProps, HookResult>(useDocument, {
+      path: "/note.txt",
+    });
+    await settle(harness);
+    harness.result.onChange("mine");
+    harness.flush();
+    await harness.result.save();
+    const options = mocks.toastWarning.mock.calls[0]?.[1] as {
+      action: { onClick: () => void };
+    };
+    options.action.onClick();
+    await settle(harness);
+    expect(mocks.toastError.mock.calls).toEqual([failureToast]);
+    expect(harness.result.dirty).toBe(true);
     harness.unmount();
   });
 });

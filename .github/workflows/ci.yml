@@ -16,14 +16,33 @@
 # 70% floor stays enforced locally by `cargo xtask ci` before every push
 # (HYLLA.md §2).
 #
-# Tool versions are intentionally NOT pinned here: dtolnay/rust-toolchain@stable
-# tracks the current stable Rust, and taiki-e/install-action fetches the latest
-# cargo-nextest / cargo-llvm-cov. The language servers ARE pinned, in
-# .github/actions/language-servers with a WHY beside each, because their
-# behaviour is what those tests assert, and so is the tauri-suites nextest
-# install, which the 72h rule caught.
-# Verified dependency pins live in
-# docs/DEPENDENCIES.md (owned by a separate research pass), not in this file.
+# EVERY PINNED THING IS EXACT. Each action is pinned by full commit SHA with
+# its release beside it, because a tag can be moved to other code after we
+# read it. Each is the newest release older than 72h (release dates below).
+# The Rust version is rust-toolchain.toml's, installed by name; each installed
+# tool carries `@version`. `cargo xtask ci-job lint` (action pins) fails on a
+# tag ref, a floating tool, an undeclared fallback, or a toolchain that
+# disagrees with the file.
+#   actions/checkout v7.0.1 (2026-07-20) · actions/setup-node v7.0.0
+#   (2026-07-14) · actions/setup-go v7.0.0 (2026-07-16) · pnpm/action-setup
+#   v6.1.0 (2026-09-05) · Swatinem/rust-cache v2.9.2 (2026-08-06) ·
+#   astral-sh/setup-uv v10.2.0 (2026-09-21) · taiki-e/install-action v2.87.18
+#   (2026-09-22) · dtolnay/rust-toolchain: publishes no releases; master at
+#   2026-09-12 · cargo-nextest 0.9.146 (2026-09-21).
+#
+# `fallback: none` on every install-action step here: without it a tool the
+# action has no manifest for is installed by cargo-binstall instead (the
+# action's own default), which defeats the pin and is handed the job token.
+# None means a manifest miss fails the job and says so.
+#
+# WHY the install-action pin and the cargo-nextest pin move together: the
+# action bundles a manifest per tag, so a tool version newer than the tag is
+# a manifest miss that `fallback: none` turns into a red job. v2.87.18 is the
+# first eligible tag whose cargo-nextest manifest carries 0.9.146.
+#
+# NOTHING MACHINE-CHECKS THIRD-PARTY FRESHNESS. `cargo xtask owned-pins`
+# covers lagom and bage only, so the dates above are re-verified by hand or
+# they rot silently.
 
 name: ci
 
@@ -33,6 +52,10 @@ on:
         branches:
             - main
     workflow_dispatch:
+
+# Read-only token: no CI job writes to the repository, so a compromised step
+# gets nothing it could push with.
+permissions: read-all
 
 concurrency:
     group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -73,15 +96,18 @@ jobs:
             tauri_suites: ${{ steps.select.outputs.tauri_suites }}
         steps:
             - name: Checkout
-              uses: actions/checkout@v5
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   fetch-depth: 0
+                  persist-credentials: false
 
-            - name: Install stable Rust toolchain
-              uses: dtolnay/rust-toolchain@stable
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.98.1
 
             - name: Cache cargo build artifacts
-              uses: Swatinem/rust-cache@v2
+              uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
               with:
                   key: changes
                   cache-on-failure: true
@@ -101,20 +127,23 @@ jobs:
         timeout-minutes: 45
         steps:
             - name: Checkout
-              uses: actions/checkout@v5
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
 
             - name: Free runner disk
               run: |
                   sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
                   df -h /
 
-            - name: Install stable Rust toolchain
-              uses: dtolnay/rust-toolchain@stable
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
+                  toolchain: 1.98.1
                   components: rustfmt, clippy
 
             - name: Cache cargo build artifacts
-              uses: Swatinem/rust-cache@v2
+              uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
               with:
                   key: lint
                   # Persist artifacts even when the job fails/times out — a
@@ -154,26 +183,31 @@ jobs:
         timeout-minutes: 90
         steps:
             - name: Checkout
-              uses: actions/checkout@v5
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
 
             - name: Free runner disk
               run: |
                   sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
                   df -h /
 
-            - name: Install stable Rust toolchain
-              uses: dtolnay/rust-toolchain@stable
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.98.1
 
             - name: Cache cargo build artifacts
-              uses: Swatinem/rust-cache@v2
+              uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
               with:
                   key: test
                   cache-on-failure: true
 
             - name: Install cargo-nextest
-              uses: taiki-e/install-action@v2
+              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
               with:
-                  tool: cargo-nextest
+                  tool: cargo-nextest@0.9.146
+                  fallback: none
 
             # BEFORE the entry point: a test that needs a server must run where
             # the server is installed. Pins live in the action, shared with
@@ -201,7 +235,7 @@ jobs:
     # success to a required check, so the condition runs the job unless the
     # selector said an explicit 'false' — a failed selector never skips it.
     tauri-suites:
-        name: tauri suites (mobile/src-tauri · app/src-tauri nextest)
+        name: tauri suites (mobile/src-tauri · app/src-tauri clippy + nextest)
         needs: changes
         if: ${{ !cancelled() && needs.changes.outputs.tauri_suites != 'false' }}
         runs-on: macos-latest
@@ -210,14 +244,22 @@ jobs:
         timeout-minutes: 90
         steps:
             - name: Checkout
-              uses: actions/checkout@v5
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
 
-            - name: Install stable Rust toolchain
-              uses: dtolnay/rust-toolchain@stable
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.98.1
+                  # The default profile is minimal; `lint` is `--workspace` and
+                  # cannot reach either excluded manifest, so this job's clippy
+                  # is the only one they get.
+                  components: clippy
 
             # Each excluded crate is its own workspace root with its own target/.
             - name: Cache cargo build artifacts
-              uses: Swatinem/rust-cache@v2
+              uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
               with:
                   key: tauri-suites
                   workspaces: |
@@ -225,13 +267,11 @@ jobs:
                       app/src-tauri -> target
                   cache-on-failure: true
 
-            # WHY pinned by commit to v2.87.13 (2026-09-15) and nextest 0.9.144
-            # (2026-09-10): the floating `v2` tag and nextest 0.9.145 were both
-            # younger than 72h when this job was written.
             - name: Install cargo-nextest
-              uses: taiki-e/install-action@26e9283f268b880168bdbd2c545dfcd60ec2c6ab # v2.87.13
+              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
               with:
-                  tool: cargo-nextest@0.9.144
+                  tool: cargo-nextest@0.9.146
+                  fallback: none
 
             - name: Checks
               run: cargo xtask ci-job tauri-suites
@@ -252,18 +292,20 @@ jobs:
         timeout-minutes: 15
         steps:
             - name: Checkout
-              uses: actions/checkout@v5
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
 
             # No `version:` input — pnpm/action-setup resolves the hash-pinned
             # `packageManager` field in app/package.json, and passing both is an
             # error. That field IS the pin.
             - name: Install pnpm
-              uses: pnpm/action-setup@v4
+              uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
               with:
                   package_json_file: app/package.json
 
             - name: Install Node
-              uses: actions/setup-node@v4
+              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
               with:
                   node-version: 26.8.2
                   cache: pnpm
@@ -275,17 +317,69 @@ jobs:
 
             # The entry point is Rust, so this job now needs a toolchain; the
             # cache keeps xtask's own build to a restore.
-            - name: Install stable Rust toolchain
-              uses: dtolnay/rust-toolchain@stable
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.98.1
 
             - name: Cache cargo build artifacts
-              uses: Swatinem/rust-cache@v2
+              uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
               with:
                   key: frontend-static
                   cache-on-failure: true
 
             - name: Checks
               run: cargo xtask ci-job frontend-static
+
+    # Frontend unit tier: the vitest suites of app/ and mobile/. Without it no
+    # gate runs them, so a red unit test ships. Binaries from node_modules/.bin
+    # for the same exit-status reason as frontend-static.
+    frontend-unit:
+        name: frontend unit (app vitest · mobile vitest)
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            # mobile/package.json pins the same packageManager as app/.
+            - name: Install pnpm
+              uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+              with:
+                  package_json_file: app/package.json
+
+            - name: Install Node
+              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+              with:
+                  node-version: 26.8.2
+                  cache: pnpm
+                  cache-dependency-path: |
+                      app/pnpm-lock.yaml
+                      mobile/pnpm-lock.yaml
+
+            - name: Install app dependencies
+              working-directory: app
+              run: pnpm install --frozen-lockfile
+
+            - name: Install mobile dependencies
+              working-directory: mobile
+              run: pnpm install --frozen-lockfile
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.98.1
+
+            - name: Cache cargo build artifacts
+              uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+              with:
+                  key: frontend-unit
+                  cache-on-failure: true
+
+            - name: Checks
+              run: cargo xtask ci-job frontend-unit
 
     # The cascade-records tier is GONE. docs/cascades/ is no longer version
     # controlled, so a checkout has zero record directories and the job failed on

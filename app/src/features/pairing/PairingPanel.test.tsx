@@ -12,6 +12,7 @@ import {
   PairingPanel,
   type PairingView,
 } from "./PairingPanel";
+import type { PhoneLinkSettingsClient } from "./PhoneLinkSettings";
 
 afterEach(cleanup);
 
@@ -51,14 +52,12 @@ function on(
   };
 }
 
-const SETTINGS_FILE =
-  "/Users/op/Library/Application Support/io.hylla.app/desktop-settings.toml";
+const OFF: PairingView = { state: "off" };
 
-const OFF: PairingView = {
-  state: "off",
-  settingsFile: SETTINGS_FILE,
-  key: "remote_terminal.bind",
-  envVar: "HYLLA_REMOTE_TERMINAL__BIND",
+/** A settings client that never answers: these tests are about pairing. */
+const QUIET_SETTINGS: PhoneLinkSettingsClient = {
+  settings: () => new Promise(() => {}),
+  saveSettings: () => new Promise(() => {}),
 };
 
 function client(
@@ -135,7 +134,7 @@ describe("PairingPanel", () => {
       { connection: 3, deviceId: IPHONE.id, label: "iphone" },
     ]);
     await act(async () => {
-      render(<PairingPanel client={fake} />);
+      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
     });
     const first = connected();
 
@@ -157,7 +156,7 @@ describe("PairingPanel", () => {
       { connection: 3, deviceId: IPHONE.id, label: "iphone" },
     ]);
     await act(async () => {
-      render(<PairingPanel client={fake} />);
+      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
     });
 
     await click("iphone connected");
@@ -172,7 +171,9 @@ describe("PairingPanel", () => {
 
   it("renders the v2 link as selectable text beside the desktop fingerprint", async () => {
     await act(async () => {
-      render(<PairingPanel client={client()} />);
+      render(
+        <PairingPanel settingsClient={QUIET_SETTINGS} client={client()} />,
+      );
     });
 
     const code = screen.getByTestId("pairing-code");
@@ -185,7 +186,9 @@ describe("PairingPanel", () => {
 
   it("the pairing QR stays hidden until revealed and renders beside the desktop fingerprint", async () => {
     await act(async () => {
-      render(<PairingPanel client={client()} />);
+      render(
+        <PairingPanel settingsClient={QUIET_SETTINGS} client={client()} />,
+      );
     });
     const hidden = {
       img: screen.queryByRole("img"),
@@ -221,12 +224,16 @@ describe("PairingPanel", () => {
 
   it("labels no link as plaintext: the sealed link is the only one served", async () => {
     await act(async () => {
-      render(<PairingPanel client={client()} />);
+      render(
+        <PairingPanel settingsClient={QUIET_SETTINGS} client={client()} />,
+      );
     });
     const onText = document.body.textContent;
     cleanup();
     await act(async () => {
-      render(<PairingPanel client={client(OFF)} />);
+      render(
+        <PairingPanel settingsClient={QUIET_SETTINGS} client={client(OFF)} />,
+      );
     });
 
     expect({
@@ -238,7 +245,9 @@ describe("PairingPanel", () => {
 
   it("lists every paired device with its label and fingerprint, or says none is paired", async () => {
     await act(async () => {
-      render(<PairingPanel client={client()} />);
+      render(
+        <PairingPanel settingsClient={QUIET_SETTINGS} client={client()} />,
+      );
     });
     const full = listed();
     const revokes = screen
@@ -246,7 +255,12 @@ describe("PairingPanel", () => {
       .map((b) => b.getAttribute("aria-label"));
     cleanup();
     await act(async () => {
-      render(<PairingPanel client={client(on([]))} />);
+      render(
+        <PairingPanel
+          settingsClient={QUIET_SETTINGS}
+          client={client(on([]))}
+        />,
+      );
     });
 
     expect({
@@ -272,7 +286,12 @@ describe("PairingPanel", () => {
       failures: 3,
     };
     await act(async () => {
-      render(<PairingPanel client={client(on([IPHONE], [gone]))} />);
+      render(
+        <PairingPanel
+          settingsClient={QUIET_SETTINGS}
+          client={client(on([IPHONE], [gone]))}
+        />,
+      );
     });
     const notice = screen.getByTestId("pairing-auto-revoked");
 
@@ -383,7 +402,9 @@ describe("PairingPanel", () => {
 
   it("shows no unpaired-by-itself notice when nothing was", async () => {
     await act(async () => {
-      render(<PairingPanel client={client()} />);
+      render(
+        <PairingPanel settingsClient={QUIET_SETTINGS} client={client()} />,
+      );
     });
 
     expect(screen.queryAllByTestId("pairing-auto-revoked")).toEqual([]);
@@ -393,7 +414,7 @@ describe("PairingPanel", () => {
     const fake = client();
     vi.mocked(fake.revokeDevice).mockResolvedValue(on([IPHONE]));
     await act(async () => {
-      render(<PairingPanel client={fake} />);
+      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
     });
 
     await click("Revoke ipad");
@@ -417,7 +438,7 @@ describe("PairingPanel", () => {
       `no enrolled device has id ${IPAD.id}`,
     );
     await act(async () => {
-      render(<PairingPanel client={fake} />);
+      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
     });
 
     await click("Revoke ipad");
@@ -438,7 +459,7 @@ describe("PairingPanel", () => {
     const fake = client();
     vi.mocked(fake.rotate).mockResolvedValue(on([]));
     await act(async () => {
-      render(<PairingPanel client={fake} />);
+      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
     });
 
     await click("Rotate key (unpair every phone)");
@@ -475,7 +496,7 @@ describe("PairingPanel", () => {
       new Error("key rotation did not land"),
     );
     await act(async () => {
-      render(<PairingPanel client={fake} />);
+      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
     });
 
     await click("Rotate key (unpair every phone)");
@@ -486,17 +507,18 @@ describe("PairingPanel", () => {
     );
   });
 
-  it("says the server is off and names the settings file and the key to declare", async () => {
+  it("says the link is off and points at the switch, never at a file", async () => {
     await act(async () => {
-      render(<PairingPanel client={client(OFF)} />);
+      render(
+        <PairingPanel settingsClient={QUIET_SETTINGS} client={client(OFF)} />,
+      );
     });
 
     const off = screen.getByTestId("pairing-off");
     expect({
       role: off.getAttribute("role"),
-      says: off.textContent?.includes("The remote terminal is off"),
-      file: screen.getByTestId("pairing-settings-file").textContent,
-      key: off.textContent?.includes("remote_terminal.bind"),
+      says: off.textContent,
+      file: /\.toml|relaunch/i.test(document.body.textContent ?? ""),
       alert: screen.queryByRole("alert"),
       code: screen.queryByTestId("pairing-code"),
       rotate: screen
@@ -504,9 +526,8 @@ describe("PairingPanel", () => {
         .hasAttribute("disabled"),
     }).toEqual({
       role: "status",
-      says: true,
-      file: SETTINGS_FILE,
-      key: true,
+      says: "Turn the phone link on to get a pairing code.",
+      file: false,
       alert: null,
       code: null,
       rotate: true,
@@ -516,7 +537,7 @@ describe("PairingPanel", () => {
   it("shows a fault the backend pushes, then the fresh code once it clears", async () => {
     const fake = client();
     await act(async () => {
-      render(<PairingPanel client={fake} />);
+      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
     });
 
     await act(async () => {

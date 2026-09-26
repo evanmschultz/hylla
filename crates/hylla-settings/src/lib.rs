@@ -40,6 +40,7 @@ mod lsp;
 mod lsp_session;
 mod migrate;
 mod node_type;
+mod phone_link;
 mod profile_name;
 mod prompt;
 mod prompt_group;
@@ -76,6 +77,10 @@ pub use lsp_session::{
 };
 pub use migrate::SCHEMA_VERSION;
 pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
+pub use phone_link::{
+    InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError, PhoneLinkTuning,
+    is_unspecified_host, shipped_full_app_commands, shipped_phone_link,
+};
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
 pub use prompt_group::{GroupDeleteError, PromptGroup, PromptGroupError, ReferencingTemplate};

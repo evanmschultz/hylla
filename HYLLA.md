@@ -582,8 +582,16 @@ failure/security evidence, rejected alternatives, advisory/yank status, and a da
 event-based re-evaluation trigger as a dated entry in `docs/MVP_DECISIONS_LOG.md` (DL-305), beside a
 `WHY` comment at the pin in the manifest so it cannot drift from the version it explains.
 `[patch]`/git-rev = verified
-vulnerability fixes/forks only. Audit before each wave. Orch may `cargo add`/`update`; agents
-NEVER (surface to orch). **THAT LAST CLAUSE IS ABOUT ACQUIRING AN EXTERNAL DEP AND DOES NOT REACH A
+vulnerability fixes/forks only. Audit before each wave.
+**A NEW DEPENDENCY NEEDS THE DEVELOPER'S APPROVAL, ON A WRITTEN JUSTIFICATION — and on a contributor's
+pull request, the maintainer's (DL-382).** Few dependencies is a SAFETY goal, never a ban: when a
+good crate does what we need, we use it rather than reinvent it, and hand-writing something a
+maintained crate already does needs the same justification. The justification says why it is needed,
+why this crate over the alternatives, and shows it is GOOD, SAFE and ACTIVELY MAINTAINED — licence,
+advisories, yank history, release activity, maintainers. **A 1.x "stable" version number is not
+required; soundness and active maintenance are.** Moving an EXISTING dependency within the rules
+above needs no approval. Only the orchestrator runs `cargo add`/`update`; agents NEVER (surface to
+orch). **THAT LAST CLAUSE IS ABOUT ACQUIRING AN EXTERNAL DEP AND DOES NOT REACH A
 WORKSPACE-INTERNAL `path` DEPENDENCY between crates already in this workspace, which a builder MAY
 add inside a droplet whose `paths` names the manifest (DL-259)** — no version, no registry, no
 licence question, no ledger row, so none of the policy above has anything to grip on. A manifest edit

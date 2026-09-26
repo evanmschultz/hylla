@@ -20,6 +20,8 @@ branch's history, and Claude Code's workflow tool leaves `.claude/worktrees/*` b
 PROVEN merged (ancestor, empty diff, or a tree / whitespace-exact net patch already on the default
 branch) is ever deleted, and only with `--delete`. Its worktree goes first, never forced: uncommitted
 files keep it, and so do ignored files other than build output, which `worktree remove` would delete.
+A worktree holding uncommitted or untracked files is DIRTY, never MERGED, whatever its tip says: a
+lane at main's tip with live edits passes every tip test.
 
 The default branch is resolved to a SHA from `refs/heads/<base>` once: a bare name loses to a tag of
 the same name in git's ref lookup, and a tag holding unmerged work would then read as merged.
@@ -187,7 +189,7 @@ def remove(repo, job, delete_branch=True, tmp_root=None):
             done.append(f"KEPT target dirs of {job}: worktree still present")
         else:
             try:
-                report = reap.reap_lane(job, root=tmp_root)
+                report = reap.reap_lane(job, root=tmp_root, repo=repo)
                 done += [f"deleted {p}" for p in report["deleted"]]
                 done += [f"REFUSED {p}: {why}" for p, why in report["refused"]]
             except reap.ReapError as e:
@@ -273,7 +275,7 @@ def recover(repo, remove=False):
             # The lane's cargo target dir is the disk; the worktree is a rounding error beside it.
             job = os.path.basename(path)[len(PREFIX):]
             try:
-                lane_report = reap.reap_lane(job)
+                lane_report = reap.reap_lane(job, repo=repo)
                 report["removed"] += lane_report["deleted"]
                 # A refusal here is the point, not noise: the worktree is gone and something still
                 # holds the target dir. Reporting it is what stops the next reader assuming it went.
@@ -395,7 +397,15 @@ def merged_reason(repo, base, tip, cache=None, label=None):
 
 
 def _dirty(path):
-    return len([line for line in _git(path, "status", "--porcelain").splitlines() if line.strip()])
+    # Explicit, so a worktree's `status.showUntrackedFiles=no` cannot hide untracked work: under it,
+    # `git worktree remove` without --force deletes untracked files too.
+    out = _git(path, "status", "--porcelain", "--untracked-files=normal")
+    # `assume-unchanged` (lowercase tag) and `skip-worktree` (`S`/`s`) hide an edit from `status`,
+    # and `worktree remove` deletes it. A flagged file counts whether or not it was edited: keeping
+    # an unedited one costs nothing.
+    hidden = [e for e in _git(path, "ls-files", "-v", "-z").split("\0")
+              if e and (e[0].islower() or e[0] == "S")]
+    return len([line for line in out.splitlines() if line.strip()]) + len(hidden)
 
 
 def _ignored(path):
@@ -460,6 +470,11 @@ def _classify(repo, base, base_sha, units, cache):
         else:
             it["class"], it["reason"] = _merged_or_not(
                 repo, base_sha, tip, cache, base, f", {it['dirty']} uncommitted files")
+            # A branch tip says nothing about the working tree: a lane at main's tip holding live
+            # edits reads as merged by every tip test.
+            if it["class"] == "MERGED" and it["dirty"]:
+                it["class"] = "DIRTY"
+                it["reason"] = f"{it['dirty']} uncommitted files; branch tip: {it['reason']}"
         items.append(it)
     return items
 
@@ -679,6 +694,10 @@ def _delete_remote_merged(repo, remote, head, items):
 def _delete_merged(repo, items):
     """Remove each MERGED worktree without --force, then its branch; report everything it keeps."""
     acts = []
+    for it in (i for i in items if i["class"] == "DIRTY"):
+        name = it["branch"] or f"(detached {it['tip'][:10]})"
+        acts.append(f"KEPT {name}: worktree {it['worktree']} has {it['dirty']} uncommitted files "
+                    "(DIRTY is never deleted)")
     for it in (i for i in items if i["class"] == "MERGED"):
         w, name = it["wt"], it["branch"] or f"(detached {it['tip'][:10]})"
         if w:
@@ -719,7 +738,7 @@ def _delete_merged(repo, items):
 
 def stale(repo=None, base=None, delete=False, registry=None, remote=None, delete_remote=False,
           pr_heads=None):
-    """Local branches and non-main worktrees as MERGED / LIVE / UNMERGED, and the default remote's
+    """Local branches and non-main worktrees as MERGED / DIRTY / LIVE / UNMERGED, and the default remote's
     branches as MERGED / OPEN-PR / LIVE / UNMERGED / UNDECIDABLE.
 
     `delete` removes local MERGED only, under the lane lock, re-checking dirt, ignored files and tip at
@@ -772,7 +791,7 @@ def format_stale(report):
                f"{len(wf)}")
     out += ["  " + line(it) for it in wf]
     out += report["actions"]
-    counts = {c: sum(it["class"] == c for it in items) for c in ("MERGED", "LIVE", "UNMERGED")}
+    counts = {c: sum(it["class"] == c for it in items) for c in ("MERGED", "DIRTY", "LIVE", "UNMERGED")}
     out.append("summary: " + ", ".join(f"{k.lower()} {v}" for k, v in counts.items())
                + ("" if report["delete"] else "; report only (stale --delete removes MERGED)"))
     rem = report.get("remote")
