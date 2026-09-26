@@ -2546,6 +2546,7 @@ mod tests {
             timeout_ms: 30_000,
             connect_timeout_ms: 5_000,
             response_format: None,
+            request_extra: None,
         }
     }
 
