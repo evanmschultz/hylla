@@ -14771,3 +14771,44 @@ openai-compat route; the openai-compat route shipped without the integration run
    means a run whose model nobody chose and nobody can reproduce, which is a silent default (§1).
 
 Broken if: a Codex route that spawns with no declared model; a refusal that does not name the field.
+
+## DL-386 · A DECLARED, OPT-IN PLAIN-TEXT ROUTE; STRUCTURED FILES BY RULE; OWNED-PACKAGE BUMPS REACH MAIN (dev-ruled 2026-09-26)
+
+**Amends DL-383 item 3 and SPEC INV-218** ("no plain-text fallback; parsing never user-configurable").
+The default is still a whole-ingest refusal; this adds one declared way out.
+
+1. **Opt-in plain-text route.** The refusal names a flag. Re-run with it and text files go through
+   Hylla's own generic splitter. It is written in-house from the idea of LangChain's recursive
+   splitter, benbrandt/text-splitter, semchunk (MIT) and Unstructured (Apache-2.0), with credit and
+   no copied code. It breaks at blank lines, then lines, then spaces, then characters, only as far as
+   the declared size (DL-319) needs.
+2. **Loud and labelled.** The ingest report warns that the result is weaker and asks for help doing
+   better. Every such node, and the artifact metadata, carries the label `plain-text` with the
+   splitter version and the size used.
+3. **Zero overlap, as a recorded CHOICE.** Nodes never share bytes (content stored once, DL-348
+   item 7). Standard tooling often overlaps to hedge against uncertain breaks; measured studies
+   found no gain (Chroma chunking evaluation; arXiv 2601.14123). The choice is expected to be
+   refined: overlap in the embedding input only, an optional overlapping mode, or a maintained
+   splitter dependency are all open (RM48). Any change needs reproducible real data, benchmarks,
+   papers or proven projects (CONTRIBUTING.md). Note: a concept agent prompted with graph context
+   already sees its node's immediate neighbours' summaries.
+4. **Structured files get a real route, chosen by DECLARED file rules, never by a model.** Rules are
+   shipped defaults the user can edit, deterministic, so ingest stays reproducible. Lock files are
+   dependency data (the lockfile surface). `.jsonl` splits one record per line: each line is one
+   complete JSON value in that format. Pretty-printed `.json` is parsed by its grammar. `.env` is
+   never ingested; `.env.example` is.
+5. **External readers are roadmap (RM49), and the name is open.** A reader is a declared command
+   returning byte ranges only, checked before any write. Hylla's own splitter is the first. The
+   word "plugin" is NOT used (Anthropic uses it), nor "mod". The wider idea of a Hylla that users
+   adapt without a recompile is RM50.
+6. **An owned-package release reaches main.** When `bage` or `lagom` merges a fix with green CI
+   and a release tag, Hylla bumps its pin in a lane, passes its own checks, and merges to main in
+   the same push, so main and every lane after it build against the new version. A released fix
+   that Hylla does not pin is not a fix (DL-307).
+
+Still open for the developer: whether the opt-in can also be SAVED per file pattern in settings,
+and whether yarn.lock, go.sum and poetry.lock get lockfile routes now.
+
+Broken if: a plain-text split with no flag declared; a `plain-text` node without its label; stored
+overlap between nodes; a model choosing a file's route; an ingested `.env`; an owned-package fix
+released upstream while Hylla main still pins the old tag.

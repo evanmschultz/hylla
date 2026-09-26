@@ -155,12 +155,33 @@ each property. When you change it:
 
 ## Open question: formats Hylla can't parse yet
 
-Help wanted. Today, if Hylla meets a file format it has no parser for, it stops the whole ingest and
-asks you to open an issue. It never guesses and never falls back to plain text.
+Help wanted.
 
-We want the community's ideas on what should happen later: graceful fallbacks, a warning instead of
-a failure, or rules users declare themselves. Until that's decided and recorded, the rule stays:
-**fail loud.** See roadmap item RM35 in `docs/DEFERRED.md`.
+**What happens today.**
+- If Hylla meets a file it has no parser for, it stops the whole ingest and asks you to open an issue.
+- It never guesses and never falls back silently.
+- For text files, you can re-run with the opt-in flag the error names. Hylla then splits them with a
+  simple plain-text splitter and warns loudly that the result is weaker.
+- Nodes made that way are labelled `plain-text`, so search and summaries can tell.
+
+**How the plain-text splitter works, and why.**
+- It breaks at blank lines, then single lines, then spaces, then characters, only as far as needed
+  to stay under the size you declared.
+- Chunks never share text (zero overlap). Content is stored once.
+- Much standard tooling overlaps chunks to hedge against bad breaks. We chose not to: measured
+  studies found no gain from it (Chroma's chunking evaluation; arXiv 2601.14123).
+- The graph carries some neighbour context anyway: a concept agent sees the summaries of a node's
+  immediate neighbours.
+- This is a first draft. We expect to refine it (roadmap RM48).
+- The idea comes from LangChain's recursive splitter, benbrandt/text-splitter and semchunk (all MIT)
+  and Unstructured (Apache-2.0). We reimplemented the idea; no code was copied.
+
+**How to propose a change.** We change parsing only on evidence we can reproduce.
+- Share the real data you tested on, or a public corpus, so we can run it too.
+- Show results: a benchmark, a paper, or a proven project that does it better.
+- An issue or a pull request without that is welcome as a discussion, not as a change.
+
+See roadmap items RM46, RM48 and RM49 in `docs/DEFERRED.md`.
 
 ## Security issues
 
