@@ -272,7 +272,10 @@ describe("modelSettings client seam (offline)", () => {
 
   const wire: ModelSettingWire = {
     algo_id: "summary",
-    setting: { model: "openrouter/z-ai/glm-5.3-flash", reasoning_effort: "low" },
+    setting: {
+      model: "openrouter/z-ai/glm-5.3-flash",
+      reasoning_effort: "low",
+    },
     updated_at: 0,
   };
 
