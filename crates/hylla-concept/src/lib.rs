@@ -47,7 +47,7 @@ pub mod handlers {
         EXTRACT_DONE_KIND, ExtractReadyError, ExtractReadyStatus, MarkExtractDoneOutcome,
         extract_done_marker_id, extract_ready, mark_extract_done,
     };
-    pub use link::{LinkCorpusError, LinkCorpusOutcome, link_corpus};
+    pub use link::{LinkConcept, LinkCorpusError, LinkCorpusOutcome, LinkSense, link_corpus};
     pub use resolve::{ResolveSenseError, ResolveSlugResult, resolve_exact, resolve_slug};
     pub use submit::{
         SelectedSubmitConceptRequest, SubmitConceptOutcome, SubmitConceptRequest,

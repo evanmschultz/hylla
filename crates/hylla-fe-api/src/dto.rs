@@ -152,6 +152,26 @@ pub enum FeError {
     /// The host's per-language embedding-unit declarations could not be read.
     #[error("read the declared per-language embedding units: {0}")]
     UnitDeclarations(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The profile this artifact is summarized under cannot serve it — an
+    /// undeclared profile, or one holding no body at a coordinate the taxonomy
+    /// requires. Raised BEFORE any write, because a body discovered missing
+    /// after publication leaves a graph only partly summarizable and nothing to
+    /// say which nodes those are.
+    ///
+    /// The OPERATOR'S own declaration, and their edit to make: see
+    /// [`Self::PromptProfileFault`] for the other half of the same gate.
+    #[error("the prompt profile this artifact is summarized under cannot serve it: {0}")]
+    PromptProfile(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The same gate could not REACH an answer: `settings.db` refused, the
+    /// driver errored, or the node-type declaration did not read.
+    ///
+    /// Split from [`Self::PromptProfile`] because the two take different
+    /// statuses. A locked store reported as the caller's refused declaration
+    /// sends an operator editing prompt bodies against a fault no edit reaches,
+    /// and the sibling `UnitDeclarations` in the same function already answers
+    /// a store fault correctly.
+    #[error("the prompt profile this artifact is summarized under could not be checked: {0}")]
+    PromptProfileFault(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The checkout this ingest's root-relative path ids resolve against could
     /// not be recorded. LOUD, not best-effort: without the row every later GDD
     /// leg on the artifact refuses, so a success returned here would tell the
@@ -762,8 +782,31 @@ pub struct KanbanBoard {
     pub columns: Vec<KanbanColumn>,
     /// Every run node at HEAD, ordered by run id.
     pub runs: Vec<KanbanRun>,
-    /// Every card at HEAD, ordered by run id then step key.
+    /// Every card at HEAD that is a step of a run, ordered by run id then step key.
     pub cards: Vec<KanbanCard>,
+    /// Every card at HEAD tied to no run, ordered by id.
+    pub free_cards: Vec<KanbanFreeCard>,
+}
+
+/// One card tied to no run, at its current column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanFreeCard {
+    /// Work-graph node id.
+    pub id: String,
+    /// Short title.
+    pub title: String,
+    /// The column the card's open window records.
+    pub column: String,
+    /// The branch its work happens on, once linked.
+    pub branch: Option<String>,
+    /// Free text.
+    pub body: String,
+    /// Comments on the card, in id order.
+    pub comments: Vec<KanbanEntry>,
+    /// Every question on the card, answered or open, in id order.
+    pub questions: Vec<KanbanQuestion>,
+    /// Outcomes recorded on the card, in id order.
+    pub outcomes: Vec<KanbanEntry>,
 }
 
 /// One declared board column.
@@ -836,21 +879,22 @@ pub struct CardAnswerRequest {
     pub card_id: String,
     /// Work-graph node id of the question on that card.
     pub question_id: String,
-    /// The answer; it is also the value the waiting gate resumes with.
+    /// The answer; on a run's card it is also the value the waiting gate resumes with.
     pub text: String,
 }
 
-/// What an accepted answer wrote and how the resumed run ended.
+/// What an accepted answer wrote and how the resumed run ended. The run fields are all `None` for
+/// an answer on a board card, which resumes nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardAnswerOutcome {
     /// Work-graph node id of the answer.
     pub answer_id: String,
     /// The run the answer resumed.
-    pub run_id: String,
+    pub run_id: Option<String>,
     /// The gated step the answer settled.
-    pub step_key: String,
+    pub step_key: Option<String>,
     /// The resumed run's disposition: `completed`, `failed`, `cancelled` or `suspended`.
-    pub run_status: String,
+    pub run_status: Option<String>,
 }
 
 /// What the developer presents to start one DECLARED workflow at one corpus scope.

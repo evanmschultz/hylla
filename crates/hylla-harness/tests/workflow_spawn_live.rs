@@ -215,7 +215,29 @@ fn upstream_cmd() -> UpstreamCommand {
     }
 }
 
+/// A floor vouching exactly what `profile` declares.
+///
+/// This probe substitutes `sh -c <script>` for a real `claude`, so the script text IS argv and the
+/// gate must be told about it — which is the `prefix` surface the gate exists to cover. Deriving
+/// the set keeps this file about the SPAWN path; the gate's own cases live in the adapter.
+fn vouching_all_of(profile: &hylla_harness::HarnessProfile) -> hylla_harness::BuiltinDenySet {
+    let mut argv_allow = profile.prefix.clone();
+    argv_allow.push(profile.cmd.clone());
+    argv_allow.extend(profile.headless_cmd.iter().cloned());
+    argv_allow.extend(profile.args.iter().cloned());
+    hylla_harness::DenySetDocument {
+        deny: Vec::new(),
+        allow: Vec::new(),
+        args: Vec::new(),
+        settings: serde_json::Map::new(),
+        argv_allow,
+        config_allow: Vec::new(),
+    }
+    .into()
+}
+
 fn route(profile: hylla_harness::HarnessProfile, base_policy: Policy) -> AgentRoute {
+    let deny_tools = vouching_all_of(&profile);
     AgentRoute {
         kind: HarnessKind::Claude,
         profile,
@@ -223,17 +245,24 @@ fn route(profile: hylla_harness::HarnessProfile, base_policy: Policy) -> AgentRo
         model: "opus".into(),
         agent_id: "agent-a".into(),
         base_policy,
-        // EMPTY: this probe drives a live binary and asserts the SPAWN path, not the deny set.
-        // What a declared set stamps is locked in
+        // NO DENY LIST: this probe drives a live binary and asserts the SPAWN path, not the deny
+        // set. What a declared set stamps is locked in
         // `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`.
-        deny_tools: hylla_harness::BuiltinDenySet::default(),
+        //
+        // The vouch set is NOT optional, though: an empty one refuses the program itself.
+        deny_tools,
         pin_tools: authority_upstream(),
         upstream: upstream_cmd(),
         // Read-only researcher route: no GDD write identity is bound.
         bind_gdd_identity: false,
         card_id: None,
         credentials: SpawnCredentials::None,
-        extra_seed_files: Vec::new(),
+        // The agent protocol every production claude route seeds; the adapter refuses a run tree
+        // without one.
+        extra_seed_files: vec![hylla_harness::ExtraSeedFile {
+            dest: hylla_agent_skill::SkillHarness::Claude.rundir_dest().into(),
+            bytes: b"# protocol\n".to_vec(),
+        }],
     }
 }
 

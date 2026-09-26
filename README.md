@@ -191,7 +191,7 @@ connect_timeout_ms = 5000
 | `models.<algo>.tokenizer` | Token counter for that cap. Only `cl100k_base` is supported; any other name is refused. | none — required |
 | `models.<algo>.margin` | Tokens held back below the cap | `0` |
 | `models.<algo>.fallback_policy` | What happens to an input over the cap: `reject`, `split` or `resummarize`. For raw content today, `reject` omits the item and reports it, `split` refuses as not yet available, and `resummarize` is invalid. | none — required |
-| `models.<algo>.reasoning_effort` | `low`, `medium`, `high` or `xhigh`, for algorithms that use it | none |
+| `models.<algo>.reasoning_effort` | `low`, `medium`, `high`, `xhigh` or `max`. Recorded on the entry; see the note under this table for where it is read. | none |
 | `models.<algo>.max_batch_tokens` | Per-algorithm token budget per request | inherits `embeddings.batch.max_batch_tokens` |
 | `models.<algo>.max_batch_items` | Per-algorithm input count per request. Config file or environment only. | inherits `embeddings.batch.max_batch_items` |
 | `embeddings.batch.max_batch_tokens` | Token budget per embedding request | `300000` |
@@ -201,11 +201,19 @@ connect_timeout_ms = 5000
 | `providers.<p>.key_env_var` | The **name** of the environment variable holding your key. Required for `api_key`, forbidden for `none`. A missing or blank key fails. | none |
 | `providers.<p>.timeout_ms` | Total request timeout, milliseconds | none — required |
 | `providers.<p>.connect_timeout_ms` | Connection timeout, milliseconds | none — required |
+| `providers.<p>.response_format` | Your structured-output constraint as JSON text. Hylla picks no schema; a value that is not a JSON object is refused when the client is built. See the note under this table for where it is read. | none — the request carries no schema |
 
 Algorithm ids use lowercase ASCII letters, digits and single underscores. The desktop app's model
 settings and the operator-only MCP tools `hylla_settings_model_set` / `_get` / `_list` edit every
 model key above except `max_batch_items`. A saved model row does not by itself mean some part of
 Hylla uses that algorithm.
+
+**`reasoning_effort` and `response_format` are chat-only keys, and no chat request reads them out
+of this file yet.** They ride the body of the one chat request Hylla makes — the pairwise judge
+inside `hylla_link_corpus` — and that tool takes its own `models_toml` argument from whoever calls
+it. A value declared here, or in the desktop app, or through `hylla_settings_model_set`, is stored
+and goes no further today. Every other key above is read from this file. Where a declared tier
+should reach a spawned CLI agent is still open (`docs/DEFERRED.md` AF59).
 
 **A provider failure stops the run.** A provider that errors or times out fails the ingest or query
 loudly. The one case that does not stop is an input over the model's cap with `fallback_policy`
@@ -368,7 +376,9 @@ cards, the embedding and judge models, the names of the `[providers.<name>]` tab
 per-model thresholds and a candidate budget. Each provider table declares its `base_url`,
 `auth_mode`, optional `key_env_var`, and a required `timeout_ms` and `connect_timeout_ms` — a missing
 timeout is refused, and a provider that exceeds it fails the call with an `llm-timeout` error. It is
-a legacy direct-HTTP path, not the planned harness-driven pipeline.
+a legacy direct-HTTP path, not the planned harness-driven pipeline. Each card names its sense: an
+exact `sense_id`, or a slug that only one live sense carries. A slug that names several senses, or
+none, is refused.
 
 **Retractions.** `hylla ingest retractions --artifact-id ID [--branch NAME] [--rw-csv FILE]` reads
 a Retraction Watch CSV you supply (none is bundled). `--query-doi DOI` (repeatable) with `--live`

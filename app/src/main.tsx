@@ -1,6 +1,7 @@
 import "@xterm/xterm/css/xterm.css";
 import "./styles/globals.css";
 
+import { installPageMenuGuard } from "@/lib/pageMenuGuard";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import ReactDOM from "react-dom/client";
@@ -18,6 +19,10 @@ if (import.meta.env.DEV && import.meta.env.VITE_REACT_SCAN === "true") {
   const { scan } = await import("react-scan");
   scan({ enabled: true });
 }
+
+// Before the reap below: a reload from the page menu would run it again.
+// Before the reap below: a reload from the page menu would run it again.
+installPageMenuGuard(document);
 
 // Reap PTY sessions orphaned by a prior webview load before any tab spawns.
 await invoke("pty_close_all").catch(() => {});

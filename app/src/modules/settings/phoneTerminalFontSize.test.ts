@@ -53,6 +53,22 @@ describe("the phone's terminal size is its own", () => {
     expect(written.keys).toEqual([["terminalFontSize", 20]]);
   });
 
+  it("offers 11 px, as the editor does", async () => {
+    const store = await import("./store");
+    expect(store.TERMINAL_FONT_SIZES).toContain(11);
+  });
+
+  // A size the picker offers but the clamp moves would snap on write.
+  it("writes every offered size unchanged", async () => {
+    const store = await import("./store");
+    for (const size of store.TERMINAL_FONT_SIZES) {
+      await store.setTerminalFontSize(size);
+    }
+    expect(written.keys).toEqual(
+      store.TERMINAL_FONT_SIZES.map((s) => ["terminalFontSize", s]),
+    );
+  });
+
   it("each build reads its own size", async () => {
     const store = await import("./store");
     const prefs = { terminalFontSize: 14, phoneTerminalFontSize: 11 };

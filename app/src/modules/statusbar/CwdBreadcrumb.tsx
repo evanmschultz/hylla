@@ -213,7 +213,11 @@ function CurrentSegmentDropdown({
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
-        <BreadcrumbPage className="flex cursor-pointer items-center gap-1 rounded-sm px-1 py-0.5 text-foreground hover:bg-accent">
+        <button
+          type="button"
+          aria-current="page"
+          className="flex cursor-pointer items-center gap-1 rounded-sm px-1 py-0.5 text-foreground hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+        >
           {label === "~" ? (
             <>
               <HugeiconsIcon
@@ -231,7 +235,7 @@ function CurrentSegmentDropdown({
             className="size-3 opacity-70"
             strokeWidth={2}
           />
-        </BreadcrumbPage>
+        </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
         {children === null ? (

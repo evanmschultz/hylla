@@ -64,35 +64,34 @@ fn openrouter_base_url() -> Url {
 /// deliberately: the agents Hylla LAUNCHES ITSELF are constrained (RunDir cwd, pinned MCP seed,
 /// tool floor) — this seed is the consumer surface, not that one.
 ///
-/// COST, stated plainly: dropping `--bare` also drops the settings/hooks/skills/plugin/
-/// `.mcp.json`/`CLAUDE.md`/`~/.claude` auto-discovery suppression it provided. Replacing that
-/// suppression by non-auth-breaking means is a FOLLOW-UP unit, not done here.
+/// This profile carries NO inheritance suppression, and that is where it belongs. The
+/// suppression `--bare` gave — settings, hooks, skills, plugins, `CLAUDE.md`, memory — is part of
+/// a SPAWNED agent's floor, declared per route in the asset its `deny_set_ref` names (shipped
+/// default: `packaging/lagom/deny/claude-default.toml`) and stamped by
+/// [`crate::adapters::ClaudeAdapter`] with flags that keep subscription auth. A profile run
+/// outside a route, as this consumer seed can be, inherits the user's configuration as the user
+/// would expect.
 ///
-/// What remains today is config ROUTING, NOT zero-inheritance. The
-/// [`crate::rundir::SeededRunDir`] cwd + EXACTLY three path-bearing flags the H4 spawn adapter
-/// appends at spawn time — `--settings <path>`, `--mcp-config <path>`, `--strict-mcp-config`
-/// (verbatim argv construction: `crates/hylla-harness/src/adapters/claude.rs:94-105`; they carry
-/// per-run generated paths, hence absent from this default; NO other flag is appended). Scope of
-/// what that buys: `--strict-mcp-config` pins the MCP server set shut, but `claude --help`
-/// documents `--settings` as loading ADDITIONAL settings — keys the generated file omits still
-/// resolve from user/project scope. Parent context is therefore NOT established as suppressed.
-///
-/// `--output-format stream-json --verbose` pairs with [`OutputMode::ClaudeJson`] (`--verbose`
+/// `--output-format=stream-json --verbose` pairs with [`OutputMode::ClaudeJson`] (`--verbose`
 /// is required to stream under `-p`, unit W9-B).
+///
+/// VALUES ATTACH WITH `=` because the vouch gate refuses a bare token, and the remedy is the
+/// attached spelling rather than a floor vouching every model name (`claude 2.1.282` parses
+/// `--output-format=<format>` and `--model=<model>`; a bad value is refused by the flag's own
+/// choices list, so the flag is genuinely read).
 pub fn default_claude() -> HarnessProfile {
     HarnessProfile {
         prefix: Vec::new(),
         cmd: "claude".to_string(),
         headless_cmd: vec![
             "-p".to_string(),
-            "--output-format".to_string(),
-            "stream-json".to_string(),
+            "--output-format=stream-json".to_string(),
             // `--output-format stream-json` under `-p` errors without `--verbose`
             // (verified live 2026-07-12) — a harness-fixed flag, so it belongs in
             // the default headless_cmd, not a test-only workaround (unit W9-B).
             "--verbose".to_string(),
         ],
-        args: vec!["--model".to_string(), CLAUDE_DEFAULT_MODEL.to_string()],
+        args: vec![format!("--model={CLAUDE_DEFAULT_MODEL}")],
         env: BTreeMap::new(),
         cwd: None,
         config_seed: ConfigSeed {
@@ -111,16 +110,15 @@ pub fn default_claude() -> HarnessProfile {
 
 /// Default `HarnessProfile` for Codex, subscription (ChatGPT-auth) mode.
 ///
-/// `codex exec --json --skip-git-repo-check` pairs with [`OutputMode::CodexJsonl`] (H4 applies
-/// the `#15451` `--json`+`--output-schema`+MCP workaround; `--skip-git-repo-check` lets codex
-/// launch in the isolated non-repo per-run workspace, unit W9-B). Subscription (ChatGPT) auth
-/// is materialized per run by the H4 adapter, which copies a caller-supplied `auth.json` into
-/// the isolated `CODEX_HOME` (never an ambient `$HOME` lookup). No `--model` arg: ChatGPT-authenticated
-/// Codex sessions auto-track OpenAI's current recommended model rather than needing one
-/// pinned (verified via `developers.openai.com/codex/models` + Codex CLI docs, fetched
-/// 2026-07-12) — pinning here would silently drift from what "subscription default"
-/// actually means for this harness. `--output-schema <path>` (run-specific) is appended
-/// by the H4 adapter, like claude's path-bearing flags.
+/// `codex exec --json --skip-git-repo-check` pairs with [`OutputMode::CodexJsonl`]; the adapter
+/// REFUSES a declared `--output-schema` under active MCP servers (codex `#15451`) rather than
+/// working around it, and `--skip-git-repo-check` lets codex launch in the isolated non-repo
+/// per-run workspace. Subscription (ChatGPT) auth is materialized per run by the adapter, which
+/// copies a caller-supplied `auth.json` into the isolated `CODEX_HOME` (never an ambient `$HOME`
+/// lookup). No `--model` arg: a ChatGPT-authenticated Codex session tracks OpenAI's own current
+/// recommendation, so pinning here would silently drift from what "subscription default" means
+/// for this harness. A schema flag reaches the argv only when the DECLARATION carries one; the
+/// adapter appends none.
 pub fn default_codex() -> HarnessProfile {
     HarnessProfile {
         prefix: Vec::new(),
@@ -128,10 +126,8 @@ pub fn default_codex() -> HarnessProfile {
         headless_cmd: vec![
             "exec".to_string(),
             "--json".to_string(),
-            // The isolated per-run `workspace/` is never a git repo, so `codex
-            // exec` refuses to launch without this (verified live 2026-07-12) —
-            // harness-fixed, moved from a test-only workaround to the default
-            // headless_cmd (unit W9-B).
+            // The isolated per-run `workspace/` is never a git repo, and `codex
+            // exec` refuses to launch in one without this.
             "--skip-git-repo-check".to_string(),
         ],
         args: Vec::new(),
@@ -167,7 +163,9 @@ pub fn default_omp() -> HarnessProfile {
         prefix: Vec::new(),
         cmd: "omp".to_string(),
         headless_cmd: vec!["-p".to_string()],
-        args: vec!["--model".to_string(), OMP_DEFAULT_MODEL.to_string()],
+        // Attached, because the vouch gate refuses a bare token and the remedy is the `=` spelling
+        // rather than a floor vouching every model name.
+        args: vec![format!("--model={OMP_DEFAULT_MODEL}")],
         env: BTreeMap::new(),
         cwd: None,
         config_seed: ConfigSeed {
@@ -223,7 +221,10 @@ mod tests {
         // default headless_cmd (required to stream under -p).
         let p = default_claude();
         assert!(p.headless_cmd.contains(&"--verbose".to_string()));
-        assert!(p.headless_cmd.contains(&"stream-json".to_string()));
+        assert!(
+            p.headless_cmd
+                .contains(&"--output-format=stream-json".to_string())
+        );
     }
 
     #[test]
