@@ -14706,6 +14706,14 @@ Answers to the MVP status audit's blocking questions (audit run wf_41d675a6-941)
    `[remote_terminal]` config leftovers are cleaned out of the code. Dev re-pairs every time until
    pairing is solid. When pairing changes in a breaking way, stable removes the old pairing and
    forces a re-pair the same way.
+10. **Proof-run model tiering (2026-09-26).** For E2E proof runs, the declared routes are:
+    - summaries: Claude Code **Haiku**, over the user's OAuth subscription;
+    - concept mapping: **Sonnet** at low effort, through the lagom-limited MCP;
+    - retrieval: **Opus** searches and tests it, and the orchestrator spot-checks the findings,
+      including against graphify.
+
+    Prompts and unit breakdown must be good enough for a very light summary model. Keep enrichment
+    spend small until it is proven. These are declared routes in settings.db, never compiled.
 4. **GDD copies.** Made with the system `git` program (GDD repos are trusted), unless testing and
    research show gix is simpler and safer — least code that can break wins. Merge back fast-forwards a
    clean checkout and refuses a dirty one by name.
