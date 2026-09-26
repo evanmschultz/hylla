@@ -145,6 +145,24 @@ impl Report {
                         missing.join(", ")
                     ));
                 }
+                // A unit that became several nodes no longer answers to the id
+                // it had: the operator declared a size and must see what it did
+                // (SPEC §1.1.22 NO SILENT CAPS).
+                if !r.ingest.content_splits.is_empty() {
+                    let pieces: usize = r
+                        .ingest
+                        .content_splits
+                        .units
+                        .iter()
+                        .map(|u| u.pieces.len())
+                        .sum();
+                    line.push_str(&format!(
+                        "; {} unit(s) over the declared {} char(s) split into {} piece(s)",
+                        r.ingest.content_splits.units.len(),
+                        r.ingest.content_splits.limit_chars.unwrap_or_default(),
+                        pieces
+                    ));
+                }
                 line
             }
             Report::Skill(r) => format!(
@@ -954,6 +972,51 @@ mod tests {
             line.contains("NO cross-file edges for") && line.contains("ruby (2 file(s))"),
             "unserved language surfaced on human line: {line}"
         );
+    }
+
+    /// A unit the declared size divided reaches the human line: its id is gone
+    /// from the graph, so a silent split leaves the operator holding nothing.
+    #[test]
+    fn ingest_human_line_surfaces_a_content_split() {
+        let artifact = hylla_model::ArtifactRef::new("example/split", "main").expect("artifact");
+        let id = |segment: &str| {
+            hylla_model::NodeIdBuilder::new(&artifact)
+                .segment(segment)
+                .build()
+        };
+        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                files_ingested: 1,
+                content_splits: hylla_ingest::ContentSplitReport {
+                    limit_chars: Some(120),
+                    units: vec![hylla_ingest::SplitUnit {
+                        original: id("wide"),
+                        pieces: vec![id("wide_0"), id("wide_1"), id("wide_2")],
+                        chars: 400,
+                    }],
+                },
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        let line = report.human();
+        assert!(
+            line.contains("1 unit(s) over the declared 120 char(s) split into 3 piece(s)"),
+            "the split surfaced on the human line: {line}"
+        );
+    }
+
+    /// Nothing over size → the clause is absent (quiet common case).
+    #[test]
+    fn ingest_human_line_omits_the_split_clause_when_nothing_split() {
+        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                files_ingested: 1,
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        assert!(!report.human().contains("split into"));
     }
 
     /// Every language served → the clause is absent (quiet common case).

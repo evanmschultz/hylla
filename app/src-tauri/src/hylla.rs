@@ -401,6 +401,11 @@ fn push_shipped_defaults(cascade: &mut Cascade) {
         Layer::defaults(hylla_config::WORKFLOW_RUN_DEFAULTS_TOML)
             .expect("WORKFLOW_RUN_DEFAULTS_TOML is a valid defaults layer (hylla-config)"),
     );
+    // Fallback `split` splits at this size and compiles none of its own.
+    cascade.push(
+        Layer::defaults(hylla_config::SPLIT_DEFAULTS_TOML)
+            .expect("SPLIT_DEFAULTS_TOML is a valid defaults layer (hylla-config)"),
+    );
 }
 
 /// Projects every `models.<algo_id>` row of an open `settings.db` onto the exact

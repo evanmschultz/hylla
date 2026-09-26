@@ -20,6 +20,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 use crate::embedding::{EmbeddingPreparationReport, IneligibleEmbedding, InvalidUtf8Embedding};
+use crate::split::SplitUnit;
 use crate::surfaces::lockfile::LockfileDependencyReport;
 
 /// A wire-safe, value-only result of one content-embedding pass.
@@ -1201,6 +1202,30 @@ pub enum EmbeddingRuleProvenance {
     },
 }
 
+/// What the declared content split did to this ingest's units (DL-319, DL-320).
+///
+/// Reported because the user declared a size and the system acted on it: a unit
+/// that silently became eleven nodes is exactly what NO SILENT CAPS forbids —
+/// its id is gone from the graph and a caller holding that id finds nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentSplitReport {
+    /// The declared character size that governed this walk; `None` when the
+    /// declaration bound none, in which case nothing could split.
+    #[serde(default)]
+    pub limit_chars: Option<usize>,
+    /// Every unit that became pieces, ordered by path id.
+    #[serde(default)]
+    pub units: Vec<SplitUnit>,
+}
+
+impl ContentSplitReport {
+    /// Nothing exceeded the declared size.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.units.is_empty()
+    }
+}
+
 /// One walked code language that no language server served, and how many files
 /// of it the walk yielded. Those files carry nodes and NO cross-file edge.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1281,6 +1306,11 @@ pub struct IngestReport {
     /// compiled". Older wire reports deserialize as `Undeclared`.
     #[serde(default)]
     pub embedding_rules: EmbeddingRuleProvenance,
+    /// Every unit the declared content split divided into `_N` pieces. Older
+    /// wire reports deserialize as "nothing split", which is what a binary
+    /// without the transform did.
+    #[serde(default)]
+    pub content_splits: ContentSplitReport,
 }
 
 #[cfg(test)]
@@ -1305,6 +1335,12 @@ mod tests {
 
     fn embedding_scope() -> Scope {
         Scope::Artifact(ArtifactRef::new("example", "main").unwrap())
+    }
+
+    fn split_id(name: &str) -> hylla_model::NodeId {
+        NodeIdBuilder::new(embedding_scope().artifact().unwrap())
+            .segment(name)
+            .build()
     }
 
     fn hash(bytes: &[u8]) -> HashHex {
@@ -1764,6 +1800,14 @@ mod tests {
                 },
             }],
             embedding: completed_embedding_report(),
+            content_splits: ContentSplitReport {
+                limit_chars: Some(4000),
+                units: vec![SplitUnit {
+                    original: split_id("wide"),
+                    pieces: vec![split_id("wide_0"), split_id("wide_1")],
+                    chars: 7000,
+                }],
+            },
         };
         let json = serde_json::to_string(&report).unwrap();
         let back: IngestReport = serde_json::from_str(&json).unwrap();
@@ -1771,7 +1815,12 @@ mod tests {
 
         let mut old_wire = serde_json::to_value(&report).unwrap();
         old_wire.as_object_mut().unwrap().remove("embedding");
+        old_wire.as_object_mut().unwrap().remove("content_splits");
         let old: IngestReport = serde_json::from_value(old_wire).unwrap();
         assert_eq!(old.embedding, EmbeddingRunReport::default());
+        assert!(
+            old.content_splits.is_empty() && old.content_splits.limit_chars.is_none(),
+            "a report written before the split reads as nothing split"
+        );
     }
 }
