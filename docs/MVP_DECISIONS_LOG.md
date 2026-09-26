@@ -15007,3 +15007,14 @@ cannot delete a vector (`hnsw_rs`) or are archived or dead. The developer chose 
 
 Broken if: an approximate result that includes a deleted node; a filtered approximate query that
 returns short without saying so; a DiskANN knob a user cannot declare.
+
+## DL-397 · HYLLA SURFACES ARE PANES IN ONE WINDOW; THE BOARD IS CALLED "BOARD" (dev-ruled 2026-09-26)
+
+1. **Terminal, board and graph are panes in ONE app window, themed like the rest** — never a separate
+   window. They live in the Hylla sidebar, expand into the main area, and can be moved, swapped and
+   minimized. Layout persists in settings.db (DL-390). Builds on the two-sidebar ruling of
+   2026-09-20.
+2. **The work board is called "Board"** in every user-facing place — tab, heading, sidebar, palette,
+   docs. "Kanban" is not a product word.
+
+Broken if: a Hylla surface opening in its own window; a user-facing "Kanban" label.
