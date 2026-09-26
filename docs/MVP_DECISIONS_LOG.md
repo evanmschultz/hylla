@@ -14553,3 +14553,27 @@ that writes anything before a missing prompt is reported; a language or format p
 non-ignored files that no ingest path handles or reports; a prompt body chosen for a kind without a
 declaration saying so; an EPUB ingested without book structure; a profile or component with no
 description; a profile, component or kind mapping a user cannot change by declaration.
+
+## DL-380 · END-TO-END TESTS RUN ON PUBLIC FIXTURE REPOS; DOGFOODING WAITS FOR STABLE (dev-ruled 2026-09-25)
+
+1. **End-to-end and acceptance tests run on FIXTURE repos, never on the Hylla repository.** Ingesting
+   this project in a test spends tokens re-proving what a fixture proves more cheaply and more
+   repeatably.
+2. **Each fixture is its own git repository, beside the Hylla repo** — `~/Developer/hylla/<fixture>`,
+   never inside the bare repo (`hylla/hylla`) or a worktree (`main/`, `lanes/`).
+3. **Each fixture is PUBLIC on the developer's GitHub**, tracked, and consumed by the tests from there.
+4. **Together they cover every ingest path:** code bases in several languages (a mixed-language repo
+   included, since most real repos mix), Markdown docs including a directory of many files, EPUBs,
+   papers and PDFs. Each fixture states which paths and kinds it exercises.
+5. **Everything in a public fixture must be ours to publish:** public-domain works (e.g. Project
+   Gutenberg EPUBs), openly licensed papers with their licence recorded beside them, and code written
+   for the fixture. A copyrighted book or paper never enters a public fixture.
+6. **The in-repo seed fixture moves out.** `fixtures/e2e-seed` becomes one of the external repos, and
+   the e2e tier seeds from there.
+7. **Dogfooding Hylla on itself comes LATER**, persistently, on the stable build the developer runs
+   the orchestrator from, once mobile and GDD work — so the corpus survives and is not re-ingested.
+   DL-365's ban on ingesting the Hylla repo in a test stands, and this entry is its positive half.
+
+Broken if: a test that ingests the Hylla repository; a fixture living inside the bare repo or a
+worktree; a public fixture holding content we have no right to publish, or a paper without its
+licence recorded; an ingest path no fixture exercises; the e2e tier seeding from an in-repo fixture.
