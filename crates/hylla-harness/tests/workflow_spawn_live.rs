@@ -257,6 +257,7 @@ fn route(profile: hylla_harness::HarnessProfile, base_policy: Policy) -> AgentRo
         bind_gdd_identity: false,
         card_id: None,
         node: None,
+        effort: None,
         credentials: SpawnCredentials::None,
         // The agent protocol every production claude route seeds; the adapter refuses a run tree
         // without one.
@@ -301,7 +302,8 @@ async fn harness(
         .await
         .expect("open audit.db");
     let engine = SpawnEngine::new(max_concurrency);
-    let spawner = WorkflowAgentSpawner::new(routes, engine, audit.clone(), base.clone());
+    let spawner =
+        WorkflowAgentSpawner::new(routes, engine, audit.clone(), base.clone(), BTreeMap::new());
     (tmp, base, audit, spawner)
 }
 

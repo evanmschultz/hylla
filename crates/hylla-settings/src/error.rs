@@ -404,6 +404,15 @@ pub enum SettingsError {
         source: Box<hylla_config::ConfigError>,
     },
 
+    /// A declared `agent_routes.effort` is blank or holds whitespace. It reaches the harness as
+    /// one `--effort=<level>` token, so either shape would launch at a level nobody named.
+    /// Refused at the write so the mistake surfaces where it was made, not at the next run.
+    #[error("agent_routes.effort is not a usable level: {reason}")]
+    InvalidRouteEffort {
+        /// Which half of the rule the level broke.
+        reason: &'static str,
+    },
+
     /// A `harness_profiles.env_names` element is not a canonical variable NAME.
     /// Same contract as [`SettingsError::InvalidRouteEnvName`]: the element is
     /// never carried, `position` locates it.
@@ -536,6 +545,7 @@ impl SettingsError {
             | Self::InvalidApiKeyEnvVar { .. }
             | Self::InvalidRouteKey { .. }
             | Self::InvalidRouteEnvName { .. }
+            | Self::InvalidRouteEffort { .. }
             | Self::InvalidProfileEnvName { .. } => true,
             Self::PromptNotFound { .. }
             | Self::UnsupportedSchemaVersion { .. }

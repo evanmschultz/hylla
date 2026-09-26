@@ -117,13 +117,14 @@ impl HarnessAdapter for ClaudeAdapter {
         HarnessKind::Claude
     }
 
-    fn prepare_with_credentials(
+    fn prepare_spawn(
         &self,
         profile: &HarnessProfile,
         run: &SeededRunDir,
         prompt: &str,
         deny: &BuiltinDenySet,
         credentials: &SpawnCredentials,
+        effort: Option<&str>,
     ) -> Result<PreparedSpawn, AdapterError> {
         // A floor field this adapter has no surface for is refused BY NAME, so an asset declaring
         // one learns that here rather than running under a gate nobody applied.
@@ -257,12 +258,21 @@ impl HarnessAdapter for ClaudeAdapter {
         .map(|s| (*s).to_string())
         .collect();
 
+        // The route's effort as ONE `=`-joined token (`claude --help`, 2.1.282: `--effort
+        // <level>`), so no value can stand bare. A floor or profile naming `--effort` too is a
+        // repeated flag and is refused below rather than resolved by argv order.
+        let effort: Vec<String> = effort
+            .map(|e| format!("--effort={e}"))
+            .into_iter()
+            .collect();
+
         // Segments are pushed in the order they reach the CLI, and `ArgvPlan` reads both argv
         // properties off that one order — no flag named twice, and no bare value crossing a
         // declaration boundary into the variadic before it.
         let mut plan = ArgvPlan::for_profile(HarnessKind::Claude, profile);
         plan.push(ArgOrigin::Floor, head);
         plan.push(ArgOrigin::Generated, allowed);
+        plan.push(ArgOrigin::Generated, effort);
         plan.push(ArgOrigin::ProfileArgs, profile.args.clone());
         plan.push(ArgOrigin::Generated, generated);
         plan.push(ArgOrigin::Generated, tail);
@@ -460,6 +470,66 @@ mod tests {
                 "--strict-mcp-config",
                 "the-prompt",
             ]
+        );
+    }
+
+    /// A route's declared effort reaches argv as ONE `--effort=<level>` token ahead of the
+    /// generated tail, verbatim; none declared adds no token.
+    #[test]
+    fn a_declared_effort_reaches_argv_as_one_token() {
+        let (_tmp, run) = seeded();
+        let creds = SpawnCredentials::None;
+        let prep = ClaudeAdapter
+            .prepare_spawn(&profile(), &run, "p", &deny_set(), &creds, Some("low"))
+            .unwrap();
+        let argv = &prep.request.argv;
+        let at = argv
+            .iter()
+            .position(|a| a == "--effort=low")
+            .unwrap_or_else(|| panic!("no effort token: {argv:?}"));
+        let tail = argv
+            .iter()
+            .position(|a| a == "--append-system-prompt-file")
+            .unwrap();
+        assert!(at < tail, "{argv:?}");
+
+        let none = ClaudeAdapter
+            .prepare_spawn(&profile(), &run, "p", &deny_set(), &creds, None)
+            .unwrap();
+        assert!(
+            !none.request.argv.iter().any(|a| a.starts_with("--effort")),
+            "{:?}",
+            none.request.argv
+        );
+    }
+
+    /// A floor that already names `--effort` and a route declaring one is a repeated flag,
+    /// refused rather than decided by argv order.
+    #[test]
+    fn a_route_effort_colliding_with_a_floor_effort_is_refused() {
+        let (_tmp, run) = seeded();
+        let floor: BuiltinDenySet = crate::deny::DenySetDocument {
+            deny: shipped().as_slice().to_vec(),
+            allow: Vec::new(),
+            args: vec!["--effort=high".to_string()],
+            settings: serde_json::Map::new(),
+            argv_allow: vouch(&[]),
+            config_allow: Vec::new(),
+        }
+        .into();
+        let err = ClaudeAdapter
+            .prepare_spawn(
+                &profile(),
+                &run,
+                "p",
+                &floor,
+                &SpawnCredentials::None,
+                Some("low"),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, AdapterError::FloorArgCollision { .. }),
+            "{err:?}"
         );
     }
 

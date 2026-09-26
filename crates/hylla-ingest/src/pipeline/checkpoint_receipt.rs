@@ -13,6 +13,7 @@ use crate::report::{
     ContentSplitReport, EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError,
     IngestReport, SkippedFile, UnservedLanguage,
 };
+use crate::skiplist::SkipListReport;
 use crate::surfaces::lockfile::LockfileDependencyReport;
 
 const SEED_KIND: &str = "ingest_report_seed";
@@ -33,6 +34,9 @@ pub(crate) struct ReceiptSeed {
     #[serde(default)]
     pub(crate) unserved_languages: Vec<UnservedLanguage>,
     pub(crate) lockfile_dependencies: Vec<LockfileDependencyReport>,
+    /// Defaulted for the same reason as `unserved_languages`.
+    #[serde(default)]
+    pub(crate) skip_list: SkipListReport,
     pub(crate) embedding: EmbeddingReceiptSeed,
     #[serde(default)]
     pub(crate) embedding_rules: EmbeddingRuleProvenance,
@@ -118,10 +122,15 @@ pub(crate) fn assemble_report(
         reconcile: seed.reconcile,
         unserved_languages: seed.unserved_languages,
         lockfile_dependencies: seed.lockfile_dependencies,
+        skip_list: seed.skip_list,
         embedding: seed.embedding.finish(content_applied)?,
         embedding_rules: seed.embedding_rules,
         content_splits: seed.content_splits,
         carried_summary_vectors: seed.carried_summary_vectors,
+        // The pipeline sets these from the call itself; a receipt holds neither.
+        ignore_patterns: Vec::new(),
+        files_ignored_by_call: 0,
+        not_read: crate::not_read::NotRead::default(),
     })
 }
 
@@ -214,6 +223,7 @@ mod tests {
             reconcile: ReconcileReport::default(),
             unserved_languages: Vec::new(),
             lockfile_dependencies: Vec::new(),
+            skip_list: SkipListReport::default(),
             embedding: EmbeddingReceiptSeed::vectorless(0),
             embedding_rules: EmbeddingRuleProvenance::default(),
             content_splits: ContentSplitReport::default(),

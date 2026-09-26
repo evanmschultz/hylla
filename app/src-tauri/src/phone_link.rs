@@ -5,15 +5,19 @@
 
 use camino::Utf8Path;
 use hylla_config::{Cascade, Layer, PinnedLeaf};
-use hylla_settings::{InvalidPhoneLink, PhoneLink, TailscaleLookup};
+use hylla_settings::{
+    AddressOrder, AddressPreference, InvalidPhoneLink, PhoneLink, TailscaleLookup,
+};
 
 /// What a paired phone may always do, whatever `commands` holds: list the
-/// desktop's own terminals, watch them, and type into them. None of these
-/// starts a process — a PTY the phone did not open is written only by
-/// attaching, and an attached PTY's size stays the desktop's — so an empty
-/// `commands` is a phone with no shell of its own.
-pub const VIEW_AND_TYPE: [&str; 8] = [
+/// desktop's own terminals, watch them, type into them, and paint them in the
+/// desktop's theme. None of these starts a process — a PTY the phone did not
+/// open is written only by attaching, and an attached PTY's size stays the
+/// desktop's — so an empty `commands` is a phone with no shell of its own. The
+/// theme is read only; changing it stays a declared command.
+pub const VIEW_AND_TYPE: [&str; 9] = [
     "remote_sessions",
+    "theme_authority_snapshot",
     "remote_pty_attach",
     "terminal_owner",
     "terminal_take",
@@ -36,12 +40,24 @@ pub enum AddressKind {
     Other,
 }
 
-/// One address this machine holds, offered as a choice and never applied
-/// unless picked.
+impl AddressKind {
+    fn declared(self) -> AddressPreference {
+        match self {
+            Self::Tailscale => AddressPreference::Tailscale,
+            Self::Lan => AddressPreference::Lan,
+            Self::Other => AddressPreference::Other,
+        }
+    }
+}
+
+/// One address this machine holds, offered as a choice.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct AddressChoice {
     pub kind: AddressKind,
     pub ip: std::net::Ipv4Addr,
+    /// Its kind is in the declared order, so turning Pairing on may take it
+    /// unasked. The first such choice is the one taken.
+    pub take: bool,
 }
 
 /// Only an address a phone can be told to dial: never a wildcard, loopback,
@@ -117,37 +133,46 @@ fn route_source(probe: std::net::SocketAddrV4) -> Option<std::net::Ipv4Addr> {
     }
 }
 
-/// This machine's offerable addresses, Tailscale first. Empty when no network
-/// is up.
+/// This machine's offerable addresses in the declared order. Empty when no
+/// network is up.
 ///
 /// # Errors
 /// The shipped Tailscale lookup does not parse.
-pub fn address_choices() -> Result<Vec<AddressChoice>, hylla_settings::SettingsError> {
+pub fn address_choices(
+    order: &AddressOrder,
+) -> Result<Vec<AddressChoice>, hylla_settings::SettingsError> {
     let lookup = hylla_settings::shipped_tailscale_lookup()?;
-    Ok(address_choices_with(&lookup))
+    Ok(address_choices_with(&lookup, order))
 }
 
-fn address_choices_with(lookup: &TailscaleLookup) -> Vec<AddressChoice> {
+fn address_choices_with(lookup: &TailscaleLookup, order: &AddressOrder) -> Vec<AddressChoice> {
     let tailnet = tailnet_ips(lookup);
     let routed = lookup.route_probes.iter().copied().filter_map(route_source);
-    choices_from(tailnet.iter().copied().chain(routed), &tailnet)
+    choices_from(tailnet.iter().copied().chain(routed), &tailnet, order)
 }
 
-/// Classified, deduplicated and Tailscale first.
+/// Classified, deduplicated, and sorted by the declared order; kinds it
+/// leaves out come last and are never taken unasked.
 fn choices_from(
     found: impl IntoIterator<Item = std::net::Ipv4Addr>,
     tailnet: &[std::net::Ipv4Addr],
+    order: &AddressOrder,
 ) -> Vec<AddressChoice> {
+    let rank = |kind: AddressKind| order.iter().position(|p| *p == kind.declared());
     let mut choices: Vec<AddressChoice> = Vec::new();
     for ip in found {
         let Some(kind) = address_kind(ip, tailnet) else {
             continue;
         };
         if !choices.iter().any(|c| c.ip == ip) {
-            choices.push(AddressChoice { kind, ip });
+            choices.push(AddressChoice {
+                kind,
+                ip,
+                take: rank(kind).is_some(),
+            });
         }
     }
-    choices.sort_by_key(|c| c.kind != AddressKind::Tailscale);
+    choices.sort_by_key(|c| rank(c.kind).unwrap_or(order.len()));
     choices
 }
 
@@ -320,6 +345,22 @@ mod tests {
         }
     }
 
+    /// A fresh phone paints the desktop's terminals in the desktop's theme,
+    /// so reading it needs no declaration; changing it still does.
+    #[test]
+    fn an_empty_command_list_reads_the_theme_and_never_changes_it() {
+        let cascade = cascade(&on("127.0.0.1:4960"), root()).expect("valid");
+        let granted = commands(&cascade);
+        let has = |c: &str| granted.split(',').any(|g| g == c);
+        assert_eq!(
+            (
+                has("theme_authority_snapshot"),
+                has("theme_authority_mutate")
+            ),
+            (true, false)
+        );
+    }
+
     /// "Allow the whole app" is one click, so it must still keep out what no
     /// phone should hold: secrets, closing every terminal, and the desktop's
     /// own controls over the link.
@@ -341,6 +382,8 @@ mod tests {
             "remote_pairing_show",
             "remote_device_revoke",
             "remote_link_rotate",
+            "remote_pairing_decide",
+            "remote_pair_requests",
             "remote_link_settings_show",
             "remote_link_settings_save",
             "remote_link_addresses",
@@ -431,7 +474,11 @@ mod tests {
             (
                 address_kind(cgnat, &[]),
                 address_kind(cgnat, &[cgnat]),
-                choices_from([ip("192.168.1.20"), cgnat, cgnat], &[cgnat]),
+                choices_from(
+                    [ip("192.168.1.20"), cgnat, cgnat],
+                    &[cgnat],
+                    &shipped_order()
+                ),
             ),
             (
                 Some(AddressKind::Other),
@@ -439,13 +486,46 @@ mod tests {
                 vec![
                     AddressChoice {
                         kind: AddressKind::Tailscale,
-                        ip: cgnat
+                        ip: cgnat,
+                        take: true,
                     },
                     AddressChoice {
                         kind: AddressKind::Lan,
-                        ip: ip("192.168.1.20")
+                        ip: ip("192.168.1.20"),
+                        take: true,
                     },
                 ],
+            )
+        );
+    }
+
+    fn shipped_order() -> AddressOrder {
+        hylla_settings::shipped_address_order().expect("the seed parses")
+    }
+
+    /// The order is the declaration's: home network first when declared so,
+    /// and a kind it leaves out is offered last and never taken unasked.
+    #[test]
+    fn choices_follow_the_declared_order_and_only_listed_kinds_are_taken() {
+        let (tailnet, lan, shared) = (ip("100.72.3.4"), ip("192.168.1.20"), ip("100.99.0.1"));
+        let found = [shared, tailnet, lan];
+        let seen = |order: &[AddressPreference]| {
+            choices_from(found, &[tailnet], &order.to_vec())
+                .iter()
+                .map(|c| (c.kind, c.take))
+                .collect::<Vec<_>>()
+        };
+        use AddressKind::{Lan, Other, Tailscale};
+        assert_eq!(
+            (
+                seen(&shipped_order()),
+                seen(&[AddressPreference::Lan, AddressPreference::Tailscale]),
+                seen(&[]),
+            ),
+            (
+                vec![(Tailscale, true), (Lan, true), (Other, false)],
+                vec![(Lan, true), (Tailscale, true), (Other, false)],
+                vec![(Other, false), (Tailscale, false), (Lan, false)],
             )
         );
     }
@@ -505,7 +585,7 @@ mod tests {
             route_probes: vec![],
             ..hylla_settings::shipped_tailscale_lookup().expect("the seed parses")
         };
-        assert_eq!(address_choices_with(&lookup), vec![]);
+        assert_eq!(address_choices_with(&lookup, &shipped_order()), vec![]);
     }
 
     #[test]
@@ -533,12 +613,13 @@ mod tests {
         };
         let tailnet = tailnet_ips(&lookup);
         assert_eq!(tailnet, vec![ip("100.64.0.9")]);
-        let choices = address_choices_with(&lookup);
+        let choices = address_choices_with(&lookup, &shipped_order());
         assert_eq!(
             choices.first(),
             Some(&AddressChoice {
                 kind: AddressKind::Tailscale,
-                ip: ip("100.64.0.9")
+                ip: ip("100.64.0.9"),
+                take: true,
             })
         );
         let mut seen = std::collections::HashSet::new();
@@ -561,11 +642,12 @@ mod tests {
         let json = serde_json::to_value(AddressChoice {
             kind: AddressKind::Tailscale,
             ip: std::net::Ipv4Addr::new(100, 64, 0, 1),
+            take: true,
         })
         .expect("json");
         assert_eq!(
             json,
-            serde_json::json!({"kind": "tailscale", "ip": "100.64.0.1"})
+            serde_json::json!({"kind": "tailscale", "ip": "100.64.0.1", "take": true})
         );
     }
 

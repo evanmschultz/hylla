@@ -555,6 +555,7 @@ fn serve_admin_routes_round_trip() {
         "upstream_args": ["-p"],
         "upstream_env_names": ["ANTHROPIC_BASE_URL"],
         "deny_set_ref": null,
+            "effort": null,
     });
 
     let set = serve.ok("hylla_admin_routes_set", json!({"route": route}));
@@ -610,6 +611,7 @@ fn serve_admin_routes_set_names_an_undeclared_profile() {
             "upstream_args": [],
             "upstream_env_names": [],
             "deny_set_ref": null,
+            "effort": null,
         }}),
         "unknown-harness-profile",
     );
@@ -637,6 +639,7 @@ fn serve_admin_routes_set_names_an_undeclared_profile() {
             "upstream_args": [],
             "upstream_env_names": [],
             "deny_set_ref": null,
+            "effort": null,
         }}),
     );
 }
@@ -661,10 +664,16 @@ fn serve_admin_routes_set_refuses_an_omitted_declared_column() {
         "upstream_args": ["-p", "b c"],
         "upstream_env_names": ["ANTHROPIC_BASE_URL"],
         "deny_set_ref": "deny/probe.toml",
+        "effort": "low",
     });
     serve.ok("hylla_admin_routes_set", json!({"route": route}));
 
-    for field in ["upstream_args", "upstream_env_names", "deny_set_ref"] {
+    for field in [
+        "upstream_args",
+        "upstream_env_names",
+        "deny_set_ref",
+        "effort",
+    ] {
         let mut omitted = route.clone();
         omitted
             .as_object_mut()
@@ -695,7 +704,12 @@ fn serve_admin_routes_set_refuses_an_omitted_declared_column() {
                 })
             })
             .unwrap_or_else(|| panic!("the stored route must survive: {listed}"));
-        for kept in ["upstream_args", "upstream_env_names", "deny_set_ref"] {
+        for kept in [
+            "upstream_args",
+            "upstream_env_names",
+            "deny_set_ref",
+            "effort",
+        ] {
             assert_eq!(
                 row.get(kept),
                 route.get(kept),
@@ -730,6 +744,7 @@ fn serve_admin_routes_set_refuses_a_pasted_env_value() {
             "upstream_args": [],
             "upstream_env_names": ["ANTHROPIC_BASE_URL", pasted],
             "deny_set_ref": null,
+            "effort": null,
         }}),
         "invalid-route-env-name",
     );

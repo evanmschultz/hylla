@@ -160,6 +160,8 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         hylla::hylla_graph_stats("scope"),
         hylla::hylla_graph_head("scope"),
         hylla::hylla_ingest_start("request"),
+        hylla::hylla_ingest_choices(),
+        hylla::hylla_ingest_type_default_set("request"),
         hylla::hylla_enrichment_coverage("artifact"),
         hylla::hylla_card_answer("request"),
         trust::hylla_trust_check("path"),
@@ -426,17 +428,38 @@ mod tests {
         let scope_a = json!({"Artifact": art_a});
 
         // Graph: the phone ingests A, the desktop ingests the same bytes as B.
-        let ingest =
-            |artifact: &Value| json!({"repo": repo, "artifact": artifact, "version": "0.0.1"});
+        let ingest = |artifact: &Value| {
+            json!({
+                "repo": repo,
+                "artifact": artifact,
+                "version": "0.0.1",
+                "artifact_type": "code",
+                "prompt_profile": "default",
+            })
+        };
         let r = p
             .call("hylla_ingest_start", json!({"request": ingest(&art_a)}))
             .await;
-        let d = seen(hylla::hylla_ingest_start(st(), from(&ingest(&art_b))).await);
+        let d = seen_typed(hylla::hylla_ingest_start(st(), from(&ingest(&art_b))).await);
         assert!(
             matches!(&r, Ok(v) if v["nodes_written"].as_u64() > Some(0)),
             "the phone's ingest wrote nothing: {r:?}"
         );
         pairs.push(("hylla_ingest_start", r, d));
+
+        let r = p.call("hylla_ingest_choices", json!({})).await;
+        let d = seen(hylla::hylla_ingest_choices(st()).await);
+        pairs.push(("hylla_ingest_choices", r, d));
+
+        let choice = json!({"artifact_type": "code", "prompt_set": "default"});
+        let r = p
+            .call(
+                "hylla_ingest_type_default_set",
+                json!({"request": choice.clone()}),
+            )
+            .await;
+        let d = seen(hylla::hylla_ingest_type_default_set(st(), from(&choice)).await);
+        pairs.push(("hylla_ingest_type_default_set", r, d));
 
         let r = p.call("hylla_list_artifacts", json!({})).await;
         let d = seen(hylla::hylla_list_artifacts(st()).await);
@@ -567,7 +590,8 @@ mod tests {
                 "agent_type": agent, "kind": "claude-code", "profile_name": "phone-h",
                 "model": "claude-opus-5", "base_policy_ref": "default",
                 "upstream_command": "claude", "upstream_args": ["-p"],
-                "upstream_env_names": ["ANTHROPIC_API_KEY"], "deny_set_ref": null
+                "upstream_env_names": ["ANTHROPIC_API_KEY"], "deny_set_ref": null,
+                "effort": null
             })
         };
         let r = p

@@ -46,6 +46,9 @@ pub struct DesktopState {
     /// Refuses every connection after a valid CONFIRM, as the desktop does when the offer was
     /// consumed by a racing phone or the enrollment write failed.
     pub refuse_admission: bool,
+    /// The owner's answer to a PAIR, sent sealed the moment the phone waits for it. `None`
+    /// leaves the PAIR link open for the test to drive.
+    pub pair_answer: Option<(u16, String)>,
 }
 
 #[derive(Debug)]
@@ -244,6 +247,12 @@ async fn serve(
         .expect("seal admit");
     if ws.send(Message::binary(admit)).await.is_err() {
         return;
+    }
+    let answer = state.lock().expect("state").pair_answer.clone();
+    if let (Mode::Pair, Some((code, reason))) = (mode, answer) {
+        let close = codec.seal_close(code, &reason).expect("seal close");
+        let _ = ws.send(Message::binary(close)).await;
+        let _ = ws.close(Some(bare_normal_close())).await;
     }
     // A dropped receiver means the test already finished with this desktop.
     let _ = admitted.send(Admitted {

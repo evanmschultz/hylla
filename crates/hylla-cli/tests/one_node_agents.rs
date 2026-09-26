@@ -36,16 +36,19 @@ const NOT_A_NODE: &str = "fixture::not_a_node";
 const PROBE_GROUP: &str = "one-node-proof";
 
 /// Every flag the shipped summary floor launches with, each asserted in the agent's argv.
-const SUMMARY_FLOOR_FLAGS: [&str; 8] = [
+const SUMMARY_FLOOR_FLAGS: [&str; 7] = [
     "--permission-prompts",
     "none",
     "--no-session-persistence",
-    "--effort=low",
     "--max-turns=4",
     "--disable-slash-commands",
     "--setting-sources",
     "--tools",
 ];
+
+/// The effort the shipped enrichment ROUTE declares: effort lives on the route, never the floor,
+/// so a route's level cannot collide with one the floor already names.
+const ROUTE_EFFORT: &str = "--effort=low";
 
 struct Sandbox {
     dir: tempfile::TempDir,
@@ -66,7 +69,9 @@ impl Sandbox {
         std::fs::create_dir_all(&state).expect("create the data root");
         let records = dir.path().join("records");
         std::fs::create_dir_all(&records).expect("create the record dir");
-        let db_path = dir.path().join("hylla.sqlite3");
+        // The corpus under the root, where every agent's server opens it: a workflow run refuses
+        // an overridden one.
+        let db_path = state.join("hylla.db");
         let embed_base_url = hylla_test_support::fixture_server::spawn_echo_embeddings_server(
             hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM,
         );
@@ -74,10 +79,9 @@ impl Sandbox {
         std::fs::write(
             &config,
             format!(
-                "data_dir = {:?}\n\n[lagom]\npolicy_root = {:?}\n\n[storage]\ndb_path = {:?}\n{}",
+                "data_dir = {:?}\n\n[lagom]\npolicy_root = {:?}\n{}",
                 state.to_str().expect("utf8"),
                 dir.path().join("policies").to_str().expect("utf8"),
-                db_path.to_str().expect("utf8"),
                 hylla_test_support::embed_content_declaration(&format!("{embed_base_url}/v1")),
             ),
         )
@@ -150,7 +154,7 @@ impl Sandbox {
                 "--branch",
                 BRANCH,
             ])
-            .args(["--prompt-profile", "default"])
+            .args(["--type", "code", "--prompt-profile", "default"])
             .output()
             .expect("run hylla ingest");
         assert!(out.status.success(), "ingest failed: {}", rendered(&out));
@@ -406,6 +410,70 @@ async fn each_summary_agent_is_handed_one_node_and_can_write_only_it() {
     s.assert_own_summaries(&ids).await;
 }
 
+/// An overridden corpus db refuses the run before any agent starts, naming `storage.db_path` and
+/// where the override came from, by environment or by file. The agents' servers are handed only
+/// the root, so they would open `<root>/hylla.db` while the run read the override. The control
+/// runs the same grant with no override and completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_overridden_corpus_db_refuses_the_run_before_any_agent_starts() {
+    let s = Sandbox::new();
+    s.policies();
+    s.ingest().await;
+    s.assert_snapshot().await;
+    declare_shipped_enrich(&s, NOT_A_NODE).await;
+    let capability = s.capability("enrich", "run-enrich").await;
+    let elsewhere = s.dir.path().join("elsewhere.db");
+
+    let file_config = s.dir.path().join("override.toml");
+    let base = std::fs::read_to_string(&s.config).expect("read config");
+    std::fs::write(
+        &file_config,
+        format!(
+            "{base}\n[storage]\ndb_path = {:?}\n",
+            elsewhere.to_str().expect("utf8")
+        ),
+    )
+    .expect("write the overriding config");
+
+    let by_env = {
+        let mut command = s.hylla();
+        command.env("HYLLA_STORAGE__DB_PATH", &elsewhere);
+        command
+    };
+    let by_file = {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+        command.args(["--config", file_config.to_str().expect("utf8")]);
+        command
+    };
+    for (mut command, layer) in [
+        (by_env, "env:HYLLA_STORAGE__DB_PATH".to_owned()),
+        (
+            by_file,
+            format!("file:{}", file_config.to_str().expect("utf8")),
+        ),
+    ] {
+        let out = command
+            .args(["--json", "workflow", "run", "enrich"])
+            .args(["--artifact-id", ARTIFACT, "--branch", BRANCH])
+            .args(["--snapshot", &SNAPSHOT.to_string()])
+            .args(["--capability", &capability, "--hook-seed", "7"])
+            .output()
+            .expect("run hylla workflow run");
+        let shown = rendered(&out);
+        assert!(!out.status.success(), "{layer}: {shown}");
+        assert!(
+            shown.contains("storage.db_path") && shown.contains(&layer),
+            "{layer}: the refusal must name the setting and its source: {shown}"
+        );
+        assert!(s.records().is_empty(), "{layer}: an agent started");
+        assert!(!elsewhere.exists(), "{layer}: the override was opened");
+    }
+
+    let out = s.run("enrich", &capability);
+    assert!(out.status.success(), "control: {}", rendered(&out));
+    assert!(!s.records().is_empty(), "control: no agent started");
+}
+
 /// A cycle group is ONE ready unit holding several nodes. Each member still gets its own agent,
 /// handed only its own node while the other member is unsummarised, and each writes only its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -532,6 +600,24 @@ fn assert_one_node_agent(record: &Value) {
         );
     }
     assert_floor_reached(record, &SUMMARY_FLOOR_FLAGS);
+    assert_eq!(
+        argv_count(record, "--effort"),
+        1,
+        "the shipped route's effort, once: {}",
+        record["argv"]
+    );
+    assert_floor_reached(record, &[ROUTE_EFFORT]);
+}
+
+/// How many argv tokens name `flag`, joined or bare.
+fn argv_count(record: &Value, flag: &str) -> usize {
+    record["argv"]
+        .as_array()
+        .expect("argv")
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|a| *a == flag || a.starts_with(&format!("{flag}=")))
+        .count()
 }
 
 /// The whole frontier's units, read through an unbound serve that claims nothing.
@@ -640,6 +726,9 @@ async fn the_concept_and_gdd_roles_spawn_under_their_own_ceiling_and_floor() {
                 model: "sonnet".to_owned(),
                 base_policy_ref: ceiling.to_owned(),
                 deny_set_ref: Some(floor.to_owned()),
+                // Declared on the concept route and not the gdd one: the floor names no effort,
+                // so the route's level reaches argv without colliding.
+                effort: (role == "concept").then(|| "low".to_owned()),
                 upstream_command: String::new(),
                 upstream_args: Vec::new(),
                 upstream_env_names: vec!["PATH".to_owned(), "HOME".to_owned()],
@@ -705,6 +794,8 @@ async fn the_concept_and_gdd_roles_spawn_under_their_own_ceiling_and_floor() {
         assert!(refused(write), "a concept agent wrote a summary: {write}");
     }
     assert_floor_reached(concept, &SUMMARY_FLOOR_FLAGS);
+    assert_eq!(argv_count(concept, "--effort"), 1, "{}", concept["argv"]);
+    assert_floor_reached(concept, &[ROUTE_EFFORT]);
 
     let gdd = by_role("gdd");
     let names: Vec<String> = offered(gdd).into_iter().map(|(n, _)| n).collect();

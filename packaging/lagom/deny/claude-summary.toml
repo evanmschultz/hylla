@@ -25,8 +25,7 @@ argv_allow = ["claude", "-p", "--output-format", "--verbose", "--model"]
 #   --disable-slash-commands    no skill at all.
 #   --tools ""                  no builtin tool at all; MCP tools unaffected.
 #   --no-session-persistence    nothing written to disk for a later resume.
-#   --effort=low                one summary needs no long reasoning.
-#   --max-turns=4               submit and answer; a loop past that is a fault
+#   --max-turns=4              submit and answer; a loop past that is a fault
 #                               that should stop, not spend.
 args = [
   "--permission-mode", "dontAsk",
@@ -35,7 +34,6 @@ args = [
   "--disable-slash-commands",
   "--tools", "",
   "--no-session-persistence",
-  "--effort=low",
   "--max-turns=4",
 ]
 

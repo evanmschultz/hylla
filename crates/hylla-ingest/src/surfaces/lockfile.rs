@@ -1,11 +1,9 @@
-//! Lockfile surface: `Cargo.lock` / `package-lock.json` / `pnpm-lock.yaml`.
+//! Lockfile surface: `Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`,
+//! `yarn.lock` (v1 and berry), `go.sum` and `poetry.lock`.
 //!
-//! The main structural ingest walk ([`crate::walker`]/[`crate::skiplist`])
-//! deliberately SKIPS lockfiles — they are derived, not source, and would
-//! flood decl-level ingest with generated noise. This surface walker is the
-//! one place Hylla DOES read them: a lockfile is a build-surface artifact
-//! the dependency-drift/vuln-JOIN subsystem (Wave 5 `hylla-deps`) needs a
-//! graph node for, even though it carries no declarations of its own. See
+//! A lockfile is dependency data, not source: the main structural walk leaves
+//! it to this walker ([`super::classify`]), which mints its `build.Lockfile`
+//! node and the `deps.Package`/`depends_on` graph it pins. See
 //! [`super::gh_actions::SurfaceWalker`] for why this is a separate flat
 //! walker rather than routing through [`crate::builder::code::CodeBuilder`].
 
@@ -13,8 +11,8 @@ use std::collections::HashMap;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_deps::{
-    CargoManifestParser, DepGraphReport, ManifestError, ManifestParser, NpmManifestParser,
-    build_dependency_graph,
+    CargoManifestParser, DepGraphReport, GoManifestParser, ManifestError, ManifestParser,
+    NpmManifestParser, PoetryManifestParser, YarnManifestParser, build_dependency_graph,
 };
 use hylla_model::{
     ArtifactRef, Edge, LocatorError, Node, NodeCore, NodeId, NodeIdBuilder, Scope, Snapshot,
@@ -25,19 +23,21 @@ use smol_str::SmolStr;
 use thiserror::Error;
 
 use crate::builder::BuildOutput;
+use crate::skiplist::SkipList;
 use crate::source::SourceTree;
 use crate::surfaces::gh_actions::SurfaceWalker;
 use crate::surfaces::locator::whole_file_locator;
 
-/// Recognized lockfile names and the ecosystem each belongs to — literal
-/// exact-match only, matching [`crate::skiplist`]'s own literal-only
-/// convention. Any lockfile ecosystem NOT listed here (e.g. `go.sum`,
-/// `poetry.lock`) is deliberately out of scope for this unit; adding one is
-/// a one-line addition, not a new code path.
+/// The lockfile formats Hylla parses and the tag each `build.Lockfile` kind
+/// carries. Which formats parse is fixed by the parsers that exist, never by
+/// declaration; exact file-name match only.
 const LOCKFILES: &[(&str, &str)] = &[
     ("Cargo.lock", "Cargo"),
     ("package-lock.json", "Npm"),
     ("pnpm-lock.yaml", "Pnpm"),
+    ("yarn.lock", "Yarn"),
+    ("go.sum", "Go"),
+    ("poetry.lock", "Poetry"),
 ];
 
 /// The ecosystem tag for `name`, or `None` if it is not a recognized
@@ -49,6 +49,11 @@ fn ecosystem_for(name: &str) -> Option<&'static str> {
         .map(|(_, ecosystem)| *ecosystem)
 }
 
+/// True when `name` is a lockfile this surface owns.
+pub(crate) fn is_lockfile_name(name: &str) -> bool {
+    ecosystem_for(name).is_some()
+}
+
 /// The `hylla-deps` [`ManifestParser`] that reads a lockfile ecosystem's
 /// WITHIN-CORPUS dependency graph, or `None` when this crate has no edge
 /// parser for it yet.
@@ -56,13 +61,15 @@ fn ecosystem_for(name: &str) -> Option<&'static str> {
 /// `Pnpm` (`pnpm-lock.yaml`) is YAML with no parser here — its `build.Lockfile`
 /// node is still minted, but no `deps.Package`/`depends_on` graph is
 /// materialized (an honest "no within-corpus graph extracted", never a
-/// fabricated one). `Npm`'s parser has no intra-lock edge walker
-/// (`parse_lock_edges` defaults empty), so it yields package nodes with zero
-/// edges — truthful, not silently capped.
+/// fabricated one). `Npm`'s and `Go`'s parsers walk no intra-lock edges —
+/// `go.sum` records none — so they yield package nodes with zero edges.
 fn dependency_parser(ecosystem: &str) -> Option<Box<dyn ManifestParser>> {
     match ecosystem {
         "Cargo" => Some(Box::new(CargoManifestParser)),
         "Npm" => Some(Box::new(NpmManifestParser)),
+        "Yarn" => Some(Box::new(YarnManifestParser)),
+        "Go" => Some(Box::new(GoManifestParser)),
+        "Poetry" => Some(Box::new(PoetryManifestParser)),
         _ => None,
     }
 }
@@ -168,9 +175,8 @@ struct DiscoveredLockfile {
     src: Vec<u8>,
 }
 
-/// Discovers `Cargo.lock`/`package-lock.json`/`pnpm-lock.yaml` files
-/// anywhere under a repo root and mints one `build.Lockfile.<Ecosystem>`
-/// node per file.
+/// Discovers every recognized lockfile under a repo root and mints one
+/// `build.Lockfile.<Ecosystem>` node per file.
 #[derive(Debug, Default)]
 pub struct LockfileWalker;
 
@@ -186,7 +192,14 @@ impl LockfileWalker {
     /// such a repo with no error and no reported truncation, violating the
     /// no-silent-caps rule and defeating the cross-surface vuln-JOIN this
     /// walker feeds.
-    fn discover(&self, root: &Utf8Path) -> Result<Vec<DiscoveredLockfile>, LockfileError> {
+    ///
+    /// The declared skip list still applies: a lockfile inside a skipped
+    /// directory belongs to vendored code, and the main walk reports it.
+    fn discover(
+        &self,
+        root: &Utf8Path,
+        skip: &SkipList,
+    ) -> Result<Vec<DiscoveredLockfile>, LockfileError> {
         let mut builder = WalkBuilder::new(root.as_std_path());
         builder.sort_by_file_name(|a, b| a.cmp(b));
         builder.require_git(false);
@@ -210,12 +223,17 @@ impl LockfileWalker {
             let Some(ecosystem) = ecosystem_for(name) else {
                 continue;
             };
+            let relative =
+                crate::walker::root_relative(root, &path).map_err(LockfileError::Root)?;
+            if skip.matching_rule(&relative).is_some() {
+                continue;
+            }
             let src = std::fs::read(path.as_std_path()).map_err(|source| LockfileError::Read {
                 path: path.clone(),
                 source,
             })?;
             found.push(DiscoveredLockfile {
-                path: crate::walker::root_relative(root, &path).map_err(LockfileError::Root)?,
+                path: relative,
                 ecosystem,
                 src,
             });
@@ -229,12 +247,13 @@ impl LockfileWalker {
     fn discover_source(
         &self,
         source: &SourceTree,
+        skip: &SkipList,
     ) -> Result<Vec<DiscoveredLockfile>, LockfileError> {
         let Some(tracked) = source.tracked_files() else {
-            return self.discover(source.root());
+            return self.discover(source.root(), skip);
         };
         let matched: Vec<(Utf8PathBuf, &'static str)> = tracked
-            .filter(|path| !crate::walker::is_hidden(path))
+            .filter(|path| !crate::walker::is_hidden(path) && skip.matching_rule(path).is_none())
             .filter_map(|path| {
                 let ecosystem = ecosystem_for(path.file_name()?)?;
                 Some((path.to_owned(), ecosystem))
@@ -313,11 +332,16 @@ impl LockfileWalker {
         artifact: &ArtifactRef,
         version: Snapshot,
     ) -> Result<LockfileSurface, LockfileError> {
-        self.fold_surface(self.discover(root)?, artifact, version)
+        self.fold_surface(
+            self.discover(root, &SkipList::shipped())?,
+            artifact,
+            version,
+        )
     }
 
-    /// [`Self::walk_surface`] over an ingest's [`SourceTree`]; a git source
-    /// reads the declared head's tracked lockfiles only.
+    /// [`Self::walk_surface`] over an ingest's [`SourceTree`] under the
+    /// ingest's declared `skip` list; a git source reads the declared head's
+    /// tracked lockfiles only.
     ///
     /// # Errors
     /// As [`Self::walk_surface`].
@@ -326,8 +350,27 @@ impl LockfileWalker {
         source: &SourceTree,
         artifact: &ArtifactRef,
         version: Snapshot,
+        skip: &SkipList,
     ) -> Result<LockfileSurface, LockfileError> {
-        self.fold_surface(self.discover_source(source)?, artifact, version)
+        self.fold_surface(self.discover_source(source, skip)?, artifact, version)
+    }
+
+    /// [`Self::walk_surface_source`] less every lockfile the call's `ignore`
+    /// list names, dropped before its packages are read.
+    ///
+    /// # Errors
+    /// As [`Self::walk_surface`].
+    pub fn walk_surface_source_ignoring(
+        &self,
+        source: &SourceTree,
+        artifact: &ArtifactRef,
+        version: Snapshot,
+        skip: &SkipList,
+        ignore: &crate::ignore_list::CallIgnore,
+    ) -> Result<LockfileSurface, LockfileError> {
+        let mut discovered = self.discover_source(source, skip)?;
+        discovered.retain(|lockfile| !ignore.ignores(&lockfile.path));
+        self.fold_surface(discovered, artifact, version)
     }
 
     fn fold_surface(
@@ -531,7 +574,7 @@ impl SurfaceWalker for LockfileWalker {
         version: Snapshot,
     ) -> Result<BuildOutput, LockfileError> {
         let mut out = BuildOutput::default();
-        for lockfile in self.discover(root)? {
+        for lockfile in self.discover(root, &SkipList::shipped())? {
             out.nodes
                 .push(self.lockfile_node(artifact, version, &lockfile)?);
         }
@@ -545,7 +588,7 @@ impl SurfaceWalker for LockfileWalker {
         version: Snapshot,
     ) -> Result<BuildOutput, LockfileError> {
         let mut out = BuildOutput::default();
-        for lockfile in self.discover_source(source)? {
+        for lockfile in self.discover_source(source, &SkipList::shipped())? {
             out.nodes
                 .push(self.lockfile_node(artifact, version, &lockfile)?);
         }
@@ -568,12 +611,184 @@ mod tests {
     }
 
     #[test]
-    fn ecosystem_for_recognizes_the_three_lockfiles_and_rejects_manifests() {
+    fn ecosystem_for_recognizes_every_lockfile_and_rejects_manifests() {
         assert_eq!(ecosystem_for("Cargo.lock"), Some("Cargo"));
         assert_eq!(ecosystem_for("package-lock.json"), Some("Npm"));
         assert_eq!(ecosystem_for("pnpm-lock.yaml"), Some("Pnpm"));
+        assert_eq!(ecosystem_for("yarn.lock"), Some("Yarn"));
+        assert_eq!(ecosystem_for("go.sum"), Some("Go"));
+        assert_eq!(ecosystem_for("poetry.lock"), Some("Poetry"));
         assert_eq!(ecosystem_for("Cargo.toml"), None);
-        assert_eq!(ecosystem_for("go.sum"), None);
+        assert_eq!(ecosystem_for("go.mod"), None);
+        assert_eq!(ecosystem_for("pyproject.toml"), None);
+    }
+
+    fn fixture(rel: &str) -> Vec<u8> {
+        let path = Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../hylla-deps/tests/fixtures/lockfiles")
+            .join(rel);
+        std::fs::read(&path).unwrap_or_else(|e| panic!("read fixture {path}: {e}"))
+    }
+
+    /// A git source reads only tracked lockfiles, and the declared list keeps a
+    /// tracked lockfile under a skipped directory out, as the main walk does.
+    #[test]
+    fn a_git_source_discovers_tracked_lockfiles_outside_the_declared_list() {
+        let v1 = String::from_utf8(fixture("yarn-v1/yarn.lock")).unwrap();
+        let (_dir, root) =
+            crate::source::tests::repo_with(&[("yarn.lock", &v1)], &[("yarn.lock", &v1)]);
+        let source = SourceTree::open(&root, "main").expect("open");
+        assert!(source.tracked_files().is_some(), "a git source");
+
+        let paths = |skip: &SkipList| -> Vec<String> {
+            LockfileWalker
+                .discover_source(&source, skip)
+                .expect("discover")
+                .into_iter()
+                .map(|l| l.path.into_string())
+                .collect()
+        };
+        assert_eq!(
+            paths(&SkipList::from_literals(&[], &[], &[])),
+            vec!["src/yarn.lock", "yarn.lock"]
+        );
+        assert_eq!(
+            paths(&SkipList::from_literals(&[], &["src"], &[])),
+            vec!["yarn.lock"]
+        );
+    }
+
+    /// One real lockfile at `name` under a fresh root, walked into a surface.
+    fn surface_of(name: &str, fixture_rel: &str) -> LockfileSurface {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(name), fixture(fixture_rel)).unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        LockfileWalker
+            .walk_surface(&root, &artifact(), Snapshot::new(1))
+            .expect("walk_surface")
+    }
+
+    fn kinds(surface: &LockfileSurface) -> Vec<String> {
+        let mut out: Vec<String> = surface
+            .output
+            .nodes
+            .iter()
+            .map(|n| n.core.kind.to_string())
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    fn only_report(surface: &LockfileSurface) -> (&str, DepGraphReport) {
+        assert_eq!(
+            surface.dependency_reports.len(),
+            1,
+            "one lockfile, one report"
+        );
+        let r = &surface.dependency_reports[0];
+        (r.ecosystem.as_str(), r.graph)
+    }
+
+    #[test]
+    fn yarn_v1_lockfile_becomes_npm_packages_and_resolved_edges() {
+        let surface = surface_of("yarn.lock", "yarn-v1/yarn.lock");
+        assert_eq!(
+            kinds(&surface),
+            vec!["build.Lockfile.Yarn", "deps.Package.npm"]
+        );
+        let (eco, graph) = only_report(&surface);
+        assert_eq!(eco, "npm");
+        assert_eq!(graph.packages_written, 9);
+        assert_eq!(graph.edges_written, 7);
+        assert_eq!(graph.edges_unresolved, 0);
+    }
+
+    #[test]
+    fn yarn_berry_lockfile_becomes_npm_packages_and_resolved_edges() {
+        let surface = surface_of("yarn.lock", "yarn-berry/yarn.lock");
+        assert_eq!(
+            kinds(&surface),
+            vec!["build.Lockfile.Yarn", "deps.Package.npm"]
+        );
+        let (eco, graph) = only_report(&surface);
+        assert_eq!(eco, "npm");
+        assert_eq!(
+            graph.packages_written, 10,
+            "nine packages plus the workspace"
+        );
+        assert_eq!(graph.edges_written, 9);
+        assert_eq!(graph.edges_unresolved, 0);
+    }
+
+    /// `go.sum` records no dependency graph, so it pins packages and says so
+    /// with zero edges rather than inventing any.
+    #[test]
+    fn go_sum_becomes_go_packages_with_no_edges() {
+        let surface = surface_of("go.sum", "go/go.sum");
+        assert_eq!(
+            kinds(&surface),
+            vec!["build.Lockfile.Go", "deps.Package.go"]
+        );
+        let (eco, graph) = only_report(&surface);
+        assert_eq!(eco, "go");
+        assert_eq!(graph.packages_written, 4);
+        assert_eq!(graph.edges_written, 0);
+        assert_eq!(graph.edges_unresolved, 0);
+    }
+
+    #[test]
+    fn poetry_lock_becomes_pypi_packages_and_edges() {
+        let surface = surface_of("poetry.lock", "poetry/poetry.lock");
+        assert_eq!(
+            kinds(&surface),
+            vec!["build.Lockfile.Poetry", "deps.Package.pypi"]
+        );
+        let (eco, graph) = only_report(&surface);
+        assert_eq!(eco, "pypi");
+        assert_eq!(graph.packages_written, 4);
+        assert_eq!(
+            graph.edges_written, 2,
+            "click->colorama, python-dateutil->six"
+        );
+        assert_eq!(graph.edges_unresolved, 0);
+    }
+
+    /// A malformed lockfile of a new format fails the walk loud, naming it.
+    #[test]
+    fn a_malformed_yarn_lock_fails_loud_naming_the_file() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("yarn.lock"),
+            "left-pad@^1.0.0:\n  resolved \"x\"\n",
+        )
+        .unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let err = LockfileWalker
+            .walk_surface(&root, &artifact(), Snapshot::new(1))
+            .expect_err("a yarn entry with no version is refused");
+        assert!(
+            matches!(&err, LockfileError::Manifest { path, .. } if path == "yarn.lock"),
+            "{err:?}"
+        );
+    }
+
+    /// A lockfile inside a skipped directory is vendored code's, not the
+    /// artifact's: the declared list keeps it out of the dependency graph.
+    #[test]
+    fn a_lockfile_under_a_skipped_directory_is_not_read() {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir_all(dir.path().join("node_modules/uri-js")).unwrap();
+        std::fs::write(
+            dir.path().join("node_modules/uri-js/yarn.lock"),
+            fixture("yarn-v1/yarn.lock"),
+        )
+        .unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let surface = LockfileWalker
+            .walk_surface(&root, &artifact(), Snapshot::new(1))
+            .expect("walk_surface");
+        assert!(surface.output.nodes.is_empty(), "{:?}", kinds(&surface));
     }
 
     #[test]

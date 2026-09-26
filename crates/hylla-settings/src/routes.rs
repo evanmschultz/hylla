@@ -42,11 +42,13 @@ struct SeedRoute {
     upstream_command: String,
     upstream_args: Vec<String>,
     upstream_env_names: Vec<String>,
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 /// One declared route, keyed by [`AgentRouteRow::agent_type`].
 ///
-/// EXACTLY the ten persisted columns. A field of `hylla_harness::AgentRoute`
+/// EXACTLY the eleven persisted columns. A field of `hylla_harness::AgentRoute`
 /// absent here is absent because it is not per-route state — adding a column to
 /// hold one would mint the compiled-in policy HYLLA.md §1 forbids, or a second
 /// source of truth for something `harness_profiles` or the sealed policy
@@ -100,6 +102,10 @@ pub struct AgentRouteRow {
     /// the [`AgentRouteRow::upstream_args`] side of the boundary, not the
     /// [`AgentRouteRow::upstream_env_names`] side.
     pub deny_set_ref: Option<String>,
+    /// Reasoning effort the route's harness is launched at, in the harness's own vocabulary
+    /// (`low`, `high`, …) — no compiled list decides which levels exist. `None` declares none,
+    /// and the harness runs its own default.
+    pub effort: Option<String>,
 }
 
 impl SettingsDb {
@@ -113,6 +119,7 @@ impl SettingsDb {
     pub async fn routes_set(&self, route: &AgentRouteRow) -> Result<(), SettingsError> {
         check_route_key(&route.agent_type)?;
         reject_non_name_env_names(&route.upstream_env_names)?;
+        check_route_effort(route.effort.as_deref())?;
         let now = util::now_rfc3339()?;
         // Bound once and cloned per attempt: the retry re-executes the same
         // statement, so the values must outlive a single call.
@@ -263,6 +270,20 @@ fn check_route_key(agent_type: &str) -> Result<(), SettingsError> {
     Ok(())
 }
 
+/// Refuses a declared effort that is empty or holds whitespace. Nothing narrower: which levels
+/// exist is the harness's vocabulary, never a compiled list (HYLLA.md §1).
+fn check_route_effort(effort: Option<&str>) -> Result<(), SettingsError> {
+    match effort {
+        Some("") => Err(SettingsError::InvalidRouteEffort { reason: "empty" }),
+        Some(level) if level.chars().any(char::is_whitespace) => {
+            Err(SettingsError::InvalidRouteEffort {
+                reason: "holds whitespace",
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Refuses an `upstream_env_names` element that is not a canonical variable
 /// NAME, through the SAME [`EnvVarName::parse`] the config cascade resolves a
 /// declared key through — one definition, so this persistence door and the
@@ -294,19 +315,19 @@ fn reject_non_name_env_names(names: &[String]) -> Result<(), SettingsError> {
 /// declaration-site label cannot drift from the column they describe.
 const ENV_NAMES_COLUMN: &str = "upstream_env_names";
 
-/// The `SELECT` column list — 10 names, positions `0..=9`, EXACTLY the order
+/// The `SELECT` column list — 11 names, positions `0..=10`, EXACTLY the order
 /// [`row_to_route`] indexes. Index contract: a name moved/added/removed here
 /// silently misassigns every later field, so `route_columns_index_contract`
 /// locks the order against a real row's `column_name`.
 const ROUTE_COLUMNS: &str = "agent_type, kind, profile_name, model, base_policy_ref, \
-     upstream_command, upstream_args, upstream_env_names, updated_at, deny_set_ref";
+     upstream_command, upstream_args, upstream_env_names, updated_at, deny_set_ref, effort";
 
 /// One atomic statement, so the lock retry replays it whole without partial work.
 const ROUTE_UPSERT_SQL: &str = "INSERT INTO agent_routes (
         agent_type, kind, profile_name, model, base_policy_ref,
         upstream_command, upstream_args, upstream_env_names, updated_at,
-        deny_set_ref
-     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+        deny_set_ref, effort
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
      ON CONFLICT(agent_type) DO UPDATE SET
         kind = excluded.kind, profile_name = excluded.profile_name,
         model = excluded.model, base_policy_ref = excluded.base_policy_ref,
@@ -314,7 +335,8 @@ const ROUTE_UPSERT_SQL: &str = "INSERT INTO agent_routes (
         upstream_args = excluded.upstream_args,
         upstream_env_names = excluded.upstream_env_names,
         updated_at = excluded.updated_at,
-        deny_set_ref = excluded.deny_set_ref";
+        deny_set_ref = excluded.deny_set_ref,
+        effort = excluded.effort";
 
 const ROUTE_SEED_SET: &str = "agent_routes";
 
@@ -330,6 +352,7 @@ pub fn shipped_agent_routes() -> Result<Vec<AgentRouteRow>, SettingsError> {
         .map(|s| {
             check_route_key(&s.agent_type)?;
             reject_non_name_env_names(&s.upstream_env_names)?;
+            check_route_effort(s.effort.as_deref())?;
             Ok(AgentRouteRow {
                 agent_type: s.agent_type,
                 kind: s.kind,
@@ -341,6 +364,7 @@ pub fn shipped_agent_routes() -> Result<Vec<AgentRouteRow>, SettingsError> {
                 upstream_env_names: s.upstream_env_names,
                 updated_at: OffsetDateTime::UNIX_EPOCH,
                 deny_set_ref: Some(s.deny_set_ref),
+                effort: s.effort,
             })
         })
         .collect()
@@ -363,12 +387,19 @@ fn route_params(route: &AgentRouteRow, now: &str) -> Result<Vec<Value>, Settings
             Some(declared) => Value::Text(declared.clone()),
             None => Value::Null,
         },
+        match &route.effort {
+            Some(declared) => Value::Text(declared.clone()),
+            None => Value::Null,
+        },
     ])
 }
 
 /// The declared columns the conffile hash covers: everything but the key and the timestamp.
+///
+/// `effort` joins only when declared, so a row that declares none hashes as it did before the
+/// column existed and an unedited shipped route is not mistaken for an edited one.
 fn route_declared_json(r: &AgentRouteRow) -> Json {
-    serde_json::json!({
+    let mut declared = serde_json::json!({
         "kind": r.kind,
         "profile_name": r.profile_name,
         "model": r.model,
@@ -377,7 +408,11 @@ fn route_declared_json(r: &AgentRouteRow) -> Json {
         "upstream_args": r.upstream_args,
         "upstream_env_names": r.upstream_env_names,
         "deny_set_ref": r.deny_set_ref,
-    })
+    });
+    if let Some(effort) = &r.effort {
+        declared["effort"] = Json::String(effort.clone());
+    }
+    declared
 }
 
 /// The conffile hash of the stored route keyed `agent_type`, if one exists.
@@ -413,9 +448,11 @@ fn row_to_route(row: &Row) -> Result<AgentRouteRow, SettingsError> {
     let updated_at: String = row.get(8).seal()?;
     // NULL stays None: a coalesce here would report a declaration nobody made.
     let deny_set_ref: Option<String> = row.get(9).seal()?;
+    let effort: Option<String> = row.get(10).seal()?;
 
     Ok(AgentRouteRow {
         deny_set_ref,
+        effort,
         upstream_args: decode_string_array(&upstream_args, "upstream_args", &agent_type)?,
         upstream_env_names: decode_string_array(
             &upstream_env_names,
@@ -526,7 +563,65 @@ mod tests {
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
             updated_at: OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: Some("packaging/lagom/deny/researcher.toml".to_owned()),
+            effort: Some("medium".to_owned()),
         }
+    }
+
+    /// A declared effort survives the round trip, an undeclared one reads back ABSENT, and
+    /// declaring none leaves the conffile hash as it was before the column existed.
+    #[tokio::test]
+    async fn effort_round_trips_and_absent_stays_absent() {
+        let db = open_seeded().await;
+        db.routes_set(&sample("enricher")).await.expect("declared");
+        let mut absent = sample("auditor");
+        absent.effort = None;
+        db.routes_set(&absent).await.expect("absent");
+        let read = async |key: &str| db.routes_get(key).await.expect("get").expect("row").effort;
+        assert_eq!(read("enricher").await.as_deref(), Some("medium"));
+        assert_eq!(read("auditor").await, None);
+        assert!(
+            route_declared_json(&absent).get("effort").is_none(),
+            "an undeclared effort must not move the conffile hash"
+        );
+    }
+
+    /// A blank or whitespace effort is refused at the write door, typed and as caller input, and
+    /// writes nothing; a well-formed level in the same slot lands.
+    #[tokio::test]
+    async fn routes_set_refuses_a_blank_or_whitespace_effort() {
+        let db = open_seeded().await;
+        for (bad, reason) in [
+            ("", "empty"),
+            (" ", "holds whitespace"),
+            ("lo w", "holds whitespace"),
+            ("low\t", "holds whitespace"),
+        ] {
+            let mut route = sample("enricher");
+            route.effort = Some(bad.to_owned());
+            let err = db.routes_set(&route).await.expect_err("must refuse");
+            assert!(
+                matches!(&err, SettingsError::InvalidRouteEffort { reason: r } if *r == reason),
+                "{bad:?}: {err:?}"
+            );
+            assert!(err.is_declaration_refusal(), "{err:?}");
+            assert_eq!(
+                db.routes_get("enricher").await.expect("get"),
+                None,
+                "{bad:?}"
+            );
+        }
+        db.routes_set(&sample("enricher")).await.expect("control");
+    }
+
+    /// Every shipped route declares a well-formed effort or none.
+    #[test]
+    fn shipped_routes_carry_a_usable_effort() {
+        let shipped = shipped_agent_routes().expect("shipped routes parse");
+        let enrichment = shipped
+            .iter()
+            .find(|r| r.agent_type == "enrichment")
+            .expect("the enrichment route ships");
+        assert_eq!(enrichment.effort.as_deref(), Some("low"));
     }
 
     /// A written route reads back column-for-column, and `updated_at` is the
@@ -553,6 +648,7 @@ mod tests {
         assert_eq!(read.upstream_args, declared.upstream_args);
         assert_eq!(read.upstream_env_names, declared.upstream_env_names);
         assert_eq!(read.deny_set_ref, declared.deny_set_ref);
+        assert_eq!(read.effort, declared.effort);
         assert!(read.updated_at > declared.updated_at, "repo must stamp now");
     }
 
@@ -797,6 +893,7 @@ mod tests {
             "upstream_env_names",
             "updated_at",
             "deny_set_ref",
+            "effort",
         ]
         .into_iter()
         .enumerate()

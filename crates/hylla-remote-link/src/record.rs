@@ -34,6 +34,11 @@ pub const KIND_PAD: u8 = 0x06;
 /// Set on every record a sender seals while it is in an input burst. The desktop paces its
 /// output while the phone's latest record carries it. Inside the seal, so it costs no size.
 pub const BURST_FLAG: u8 = 0x80;
+/// The desktop's sealed CLOSE answering a PAIR once its owner chose. The code alone enrolls
+/// nothing: a PAIR is admitted only to wait, and only `PAIRING_APPROVED` means the phone was
+/// enrolled.
+pub const PAIRING_APPROVED: (u16, &str) = (4008, "pairing_approved");
+pub const PAIRING_DECLINED: (u16, &str) = (4009, "pairing_declined");
 /// `[kind][u16 BE body_len]`.
 pub const RECORD_HEADER_LEN: usize = 3;
 const CLOSE_CODE_LEN: usize = 2;

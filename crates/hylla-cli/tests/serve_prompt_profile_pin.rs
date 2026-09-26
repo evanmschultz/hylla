@@ -195,6 +195,10 @@ fn ingest_fixture(dir: &Path, config_path: &Path) {
             ARTIFACT,
             "--branch",
             "main",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
         ])
         .output()
         .expect("run hylla ingest");
@@ -381,6 +385,7 @@ fn the_serve_config_flag_carries_an_operator_node_type_declaration_into_the_taxo
             "version": "0.0.1",
             "blob_root": blob_root.to_str().expect("utf8 blob root"),
             "mode": "embeddings",
+            "artifact_type": "code",
             "prompt_profile": "default",
         })
     };
@@ -465,6 +470,10 @@ fn an_ingest_declared_profile_is_served_by_a_later_unpinned_serve() {
             }),
         );
     }
+    declaring.call(
+        "hylla_admin_prompt_set_types_set",
+        json!({"prompt_set": PROFILE, "artifact_types": ["code"]}),
+    );
     let ingested = declaring.call(
         "hylla_ingest",
         json!({
@@ -474,6 +483,7 @@ fn an_ingest_declared_profile_is_served_by_a_later_unpinned_serve() {
             "version": "0.0.1",
             "blob_root": blob_root.to_str().expect("utf8 blob root"),
             "mode": "embeddings",
+            "artifact_type": "code",
             "prompt_profile": PROFILE,
         }),
     );

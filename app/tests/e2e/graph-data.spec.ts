@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
-import { makeStandaloneRepo } from "./standalone-repo";
+import { CODE_DECLARATION, makeStandaloneRepo } from "./standalone-repo";
 
 /**
  * FE1b — graph data wiring @ corpus scale, vs the LIVE devserver (never a
@@ -168,6 +168,7 @@ test.describe("graph data wiring (live devserver)", () => {
     // the page never renders and this test would fail on someone else's defect.
     const ingest = await request.post(`http://${BACKEND}/ingest`, {
       data: {
+        ...CODE_DECLARATION,
         repo: exclusionRepo.path,
         artifact: EXCLUSION_ARTIFACT,
         // `Date.now() % 100_000` REPEATS every 100s and a re-mapped snapshot is
@@ -267,6 +268,7 @@ test.describe("graph data wiring (live devserver)", () => {
     async function ingestGrowth(): Promise<number> {
       const res = await request.post(`http://${BACKEND}/ingest`, {
         data: {
+          ...CODE_DECLARATION,
           repo: growthRepo.path,
           artifact: GROWTH_ARTIFACT,
           version: `0.1.${Date.now() % 100_000}`,

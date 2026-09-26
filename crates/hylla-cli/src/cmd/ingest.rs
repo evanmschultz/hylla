@@ -25,10 +25,8 @@
 //! command resolves the `doc.pdfium_lib_path` config key (`hylla-config`'s
 //! `HYLLA_DOC__PDFIUM_LIB_PATH` env convention) and, when set, binds
 //! [`PdfiumDocLoader`] at that path so PDFs in the walk are actually loaded.
-//! When the key is unset, `doc_loader` stays `None` and any PDF the walk
-//! encounters is reported as a `SkipReason::NoDocLoaderConfigured` skip
-//! rather than failing the whole ingest — the same behavior this command
-//! had before the key existed.
+//! When the key is unset, `doc_loader` stays `None` and a PDF in the walk
+//! refuses the whole ingest before any write, naming the key (SPEC INV-218).
 
 use std::num::{NonZeroU32, NonZeroUsize};
 
@@ -281,14 +279,22 @@ pub struct IngestArgs {
     /// splitting exists to prevent.
     #[arg(long)]
     pub split_max_chars: Option<NonZeroUsize>,
-    /// The prompt profile this corpus is summarized under (DL-253) — a
-    /// user-named set such as `math-books` or `rust-project`. Checked BEFORE
-    /// any write: a profile that is undeclared, or that holds no body for a
-    /// kind this ingest will summarize, refuses with the graph byte-identical.
-    /// OMITTED keeps whatever profile this artifact@branch was last ingested
-    /// under; the choice belongs to the corpus, not to one call.
+    /// What this artifact IS — `code`, `docs`, `paper`, `ebook`, or a type you
+    /// declared. Required: every kind the walk finds must be one it covers.
+    #[arg(long = "type")]
+    pub artifact_type: String,
+    /// The prompt set this corpus is summarized under (DL-253) — a user-named
+    /// set such as `math-books` or `rust-project`, declared to serve `--type`.
+    /// Required, every call: nothing is filled in for you. Checked BEFORE any
+    /// write: a set that is undeclared, serves another type, or holds no body
+    /// for a kind this ingest will summarize refuses with the graph
+    /// byte-identical.
     #[arg(long)]
-    pub prompt_profile: Option<String>,
+    pub prompt_profile: String,
+    /// A gitignore-style pattern to leave out of THIS ingest, beyond
+    /// `.gitignore`. Repeat for more. Not saved: pass it every call.
+    #[arg(long = "ignore")]
+    pub ignore: Vec<String>,
 }
 
 /// A per-ingest `--split-max-chars` this run has nowhere to apply.
@@ -389,6 +395,7 @@ pub async fn run(
         .map(parse_release_version)
         .transpose()?
         .map(Version::value);
+    let call_ignore = hylla_ingest::CallIgnore::new(&args.ignore)?;
 
     // Locations resolve through the app_data_dir model (INV-010, INV-011):
     // corpus db
@@ -424,13 +431,18 @@ pub async fn run(
     // after the walk and before the first write, on the kinds THIS ingest will
     // summarize. A body discovered missing after publication would leave a
     // graph only partly summarizable and nothing to say which nodes those are.
-    let prompt_profile = resolve_ingest_profile(
+    let declaration = resolve_ingest_declaration(
         config_path,
         &settings,
-        &artifact,
-        args.prompt_profile.as_deref(),
+        &args.artifact_type,
+        &args.prompt_profile,
     )
     .await?;
+    // Read before the corpus opens, so a malformed row refuses with nothing
+    // written.
+    let skip_list = hylla_mcp::tools::ingest::declared_skip_list(&settings)
+        .await
+        .context("read the declared ingest skip list")?;
     drop(settings);
     let write_contention = common::resolve_write_contention(&cascade)?;
     let vector_index = common::resolve_vector_index(&cascade)?;
@@ -452,14 +464,14 @@ pub async fn run(
     let blobs = FsBlobStore::new(dirs.blobs.path.clone());
 
     let doc_loader = resolve_doc_loader(config_path)?;
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs)
-        .with_language_servers(language_servers)
-        .with_language_containers(language_containers)
-        .with_embedding_units(embedding_units);
-    let pipeline = match &prompt_profile {
-        Some(gate) => pipeline.with_plan_gate(std::sync::Arc::new(gate.clone())),
-        None => pipeline,
-    };
+    let pipeline = declaration.install(
+        IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs)
+            .with_language_servers(language_servers)
+            .with_language_containers(language_containers)
+            .with_embedding_units(embedding_units)
+            .with_call_ignore(call_ignore)
+            .with_skip_list(skip_list),
+    );
     // A PRESENT declaration resolves through the SHARED
     // `resolve_content_embedding_runtime`, against the SAME cascade the corpus
     // width came from — the identical call `serve` makes at serve.rs:145, so
@@ -524,6 +536,8 @@ pub async fn run(
         .await
         .map_err(|err| match err {
             IngestError::LanguageServerMissing(missing) => anyhow::Error::new(missing),
+            IngestError::Unparseable(refusal) => anyhow::Error::new(refusal),
+            IngestError::TypeDoesNotCover(refusal) => anyhow::Error::new(refusal),
             IngestError::PlanRefused(refusal) => {
                 match refusal.downcast::<hylla_prompt::ProfileResolveError>() {
                     Ok(refused) => anyhow::Error::new(*refused),
@@ -572,16 +586,14 @@ pub async fn run(
     // ACCEPTED RESIDUAL: the pin lands AFTER publication and cannot join the
     // corpus transaction, because the corpus and settings are separate databases
     // by ruling. A failure here is loud and a re-ingest re-records it.
-    if let Some(resolved) = &prompt_profile {
-        settings
-            .artifact_prompt_profile_set(
-                artifact.artifact_id.as_str(),
-                artifact.branch.as_str(),
-                resolved.group(),
-            )
-            .await
-            .context("record the prompt profile this artifact is summarized under")?;
-    }
+    settings
+        .artifact_prompt_profile_set(
+            artifact.artifact_id.as_str(),
+            artifact.branch.as_str(),
+            declaration.group(),
+        )
+        .await
+        .context("record the prompt profile this artifact is summarized under")?;
 
     // OQ5 DOI binding: recorded AFTER a successful ingest so the `doc.Doc`
     // root it targets actually exists at HEAD. A binding failure (no root /
@@ -605,34 +617,34 @@ pub async fn run(
     })
 }
 
-/// The prompt gate this ingest installs, through the shared entry point every
-/// ingest host calls.
+/// The type and prompt set this ingest declared, through the shared entry
+/// point every ingest host calls.
 ///
 /// This function is the CLI's ADAPTER — it reads this surface's declarations and
 /// adds this surface's context to a refusal. The rule itself is `hylla-prompt`'s:
 /// a second copy here is how two ingest surfaces come to accept different
-/// profiles for one corpus.
+/// declarations for one corpus.
 ///
 /// # Errors
 /// Every refusal the shared resolution raises, each before any corpus write.
-async fn resolve_ingest_profile(
+async fn resolve_ingest_declaration(
     config_path: Option<&Utf8Path>,
     settings: &hylla_settings::SettingsDb,
-    artifact: &ArtifactRef,
-    declared: Option<&str>,
-) -> anyhow::Result<Option<hylla_prompt::IngestPromptGate>> {
+    artifact_type: &str,
+    prompt_set: &str,
+) -> anyhow::Result<hylla_prompt::IngestDeclaration> {
     let taxonomy = hylla_prompt::Taxonomy::resolve(config_path, Some(settings))
         .await
         .context("read the declared prompt node-type taxonomy")?;
-    hylla_prompt::resolve_ingest_profile(
+    hylla_prompt::resolve_ingest_declaration(
         &taxonomy,
         settings,
-        artifact,
-        declared,
+        artifact_type,
+        prompt_set,
         hylla_prompt::SUMMARIZE_ACTION,
     )
     .await
-    .context("resolve the prompt profile this ingest will be summarized under")
+    .context("resolve the type and prompt set this ingest declared")
 }
 
 /// A `--doi` bind could not resolve to exactly ONE `doc.Doc` root (DL-42) —
@@ -966,7 +978,9 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await
@@ -1027,7 +1041,9 @@ mod tests {
             allow_dirty: false,
             doi: None,
             split_max_chars: None,
-            prompt_profile: None,
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
         }
     }
 
@@ -1207,7 +1223,9 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await;
@@ -1270,7 +1288,9 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await
@@ -1337,7 +1357,9 @@ mod tests {
             allow_dirty: false,
             doi: None,
             split_max_chars: None,
-            prompt_profile: None,
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
         };
         let artifact = ArtifactRef::new("github.com/hylla-io/monotonic", "main").unwrap();
 
@@ -1387,7 +1409,9 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await
@@ -1431,7 +1455,9 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await
@@ -1470,7 +1496,9 @@ mod tests {
                 allow_dirty: true,
                 doi: None,
                 split_max_chars: None,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await
@@ -1510,7 +1538,9 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await
@@ -1568,7 +1598,9 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await
@@ -2057,7 +2089,9 @@ mod tests {
                 allow_dirty: false,
                 doi: Some("10.5/z".to_string()),
                 split_max_chars: None,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await
@@ -2341,6 +2375,10 @@ mod tests {
             repo.as_str(),
             "--artifact-id",
             artifact_id,
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
         ]);
         let crate::cmd::Commands::Ingest {
             action: IngestAction::Repo(args),
@@ -2464,6 +2502,10 @@ mod tests {
                 "github.com/me/foo",
                 "--mode",
                 token,
+                "--type",
+                "code",
+                "--prompt-profile",
+                "default",
             ]);
             let crate::cmd::Commands::Ingest {
                 action: IngestAction::Repo(args),
@@ -2491,8 +2533,14 @@ mod tests {
             "/tmp/repo",
             "--artifact-id",
             "github.com/me/foo",
+            "--type",
+            "code",
             "--prompt-profile",
             "math-books",
+            "--ignore",
+            "*.jl",
+            "--ignore",
+            "LICENSE",
         ]);
         let crate::cmd::Commands::Ingest {
             action: IngestAction::Repo(args),
@@ -2500,7 +2548,33 @@ mod tests {
         else {
             panic!("expected ingest repo");
         };
-        assert_eq!(args.prompt_profile.as_deref(), Some("math-books"));
+        assert_eq!(args.prompt_profile, "math-books");
+        assert_eq!(args.artifact_type, "code");
+        assert_eq!(args.ignore, ["*.jl", "LICENSE"]);
+    }
+
+    /// Neither the type nor the prompt set is ever filled in: leaving either
+    /// out is a usage error before anything runs.
+    #[test]
+    fn a_missing_type_or_prompt_set_is_refused() {
+        use clap::Parser as _;
+        let base = [
+            "hylla",
+            "ingest",
+            "repo",
+            "/tmp/repo",
+            "--artifact-id",
+            "github.com/me/foo",
+        ];
+        for (extra, missing) in [
+            (&["--prompt-profile", "default"][..], "--type"),
+            (&["--type", "code"][..], "--prompt-profile"),
+        ] {
+            let err = crate::cmd::Cli::try_parse_from(base.iter().chain(extra))
+                .expect_err("a required declaration is missing");
+            assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+            assert!(err.to_string().contains(missing), "{err}");
+        }
     }
 
     /// Declares `group` in `config_path`'s settings.db and gives it a body at
@@ -2519,6 +2593,12 @@ mod tests {
                 .await
                 .expect("seed body");
         }
+        db.prompt_group_types_set(
+            &name,
+            &[hylla_settings::ProfileName::parse("code").unwrap()],
+        )
+        .await
+        .expect("serve code");
     }
 
     async fn recorded_profile(config_path: &camino::Utf8Path, artifact_id: &str) -> Option<String> {
@@ -2531,9 +2611,8 @@ mod tests {
             .map(|p| p.as_str().to_owned())
     }
 
-    /// END TO END on the CLI surface: the declared profile is RECORDED, a second
-    /// run that names none keeps it, and an undeclared one is refused with the
-    /// corpus untouched.
+    /// END TO END on the CLI surface: the declared profile is RECORDED, and an
+    /// undeclared one is refused with the corpus untouched.
     #[tokio::test]
     async fn a_cli_declared_prompt_profile_is_recorded_and_an_undeclared_one_refuses() {
         const ARTIFACT: &str = "github.com/hylla-io/cli-prompt-profile-fixture";
@@ -2546,7 +2625,7 @@ mod tests {
         // graph byte-identical, or the accept half below proves only that a run
         // finished.
         let mut refused = ingest_args(repo.clone(), ARTIFACT);
-        refused.prompt_profile = Some("no-such-profile".to_owned());
+        refused.prompt_profile = "no-such-profile".to_owned();
         let err = run(Some(&config_path), refused)
             .await
             .expect_err("an undeclared profile cannot serve an ingest");
@@ -2567,8 +2646,8 @@ mod tests {
         );
         assert_eq!(recorded_profile(&config_path, ARTIFACT).await, None);
 
-        let mut accepted = ingest_args(repo.clone(), ARTIFACT);
-        accepted.prompt_profile = Some("math-books".to_owned());
+        let mut accepted = ingest_args(repo, ARTIFACT);
+        accepted.prompt_profile = "math-books".to_owned();
         run(Some(&config_path), accepted)
             .await
             .expect("a covered profile ingests");
@@ -2576,16 +2655,6 @@ mod tests {
             recorded_profile(&config_path, ARTIFACT).await.as_deref(),
             Some("math-books"),
             "the CLI ingest recorded no profile, so enrichment would run without one"
-        );
-
-        // OMITTED keeps the corpus's own choice rather than clearing it.
-        let again = ingest_args(repo, ARTIFACT);
-        run(Some(&config_path), again)
-            .await
-            .expect("a re-ingest naming no profile keeps the recorded one");
-        assert_eq!(
-            recorded_profile(&config_path, ARTIFACT).await.as_deref(),
-            Some("math-books")
         );
     }
 
@@ -2625,11 +2694,17 @@ mod tests {
                 .await
                 .expect("seed body");
         }
+        db.prompt_group_types_set(
+            &name,
+            &[hylla_settings::ProfileName::parse("code").unwrap()],
+        )
+        .await
+        .expect("serve code");
         drop(db);
 
         let mut args = ingest_args(repo, ARTIFACT);
         args.mode = IngestMode::Structural;
-        args.prompt_profile = Some("math-books".to_owned());
+        args.prompt_profile = "math-books".to_owned();
         let err = run(Some(&config_path), args)
             .await
             .expect_err("the declared coordinate has no body");

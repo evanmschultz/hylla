@@ -35,6 +35,12 @@ pub(crate) enum AdminRouteToolError {
         /// The offending element's index. The element itself is never carried.
         position: usize,
     },
+    /// The declared `effort` is blank or holds whitespace.
+    #[error("effort is not a usable level: {reason}")]
+    InvalidEffort {
+        /// Which property the level failed.
+        reason: &'static str,
+    },
     /// The route names a harness profile that is not declared. The column is a
     /// live foreign key, so without this the driver's constraint failure would
     /// reach the caller as an untyped server fault for what is caller input.
@@ -48,7 +54,7 @@ pub(crate) enum AdminRouteToolError {
     Settings(#[from] crate::tools::settings::SettingsModelToolError),
 }
 
-/// Intercepts the two route-specific refusals so they stay branchable at the
+/// Intercepts the route-specific refusals so they stay branchable at the
 /// wire rather than collapsing into the generic settings arm.
 impl From<hylla_settings::SettingsError> for AdminRouteToolError {
     fn from(err: hylla_settings::SettingsError) -> Self {
@@ -59,6 +65,9 @@ impl From<hylla_settings::SettingsError> for AdminRouteToolError {
             hylla_settings::SettingsError::InvalidRouteEnvName {
                 column, position, ..
             } => Self::InvalidEnvName { column, position },
+            hylla_settings::SettingsError::InvalidRouteEffort { reason } => {
+                Self::InvalidEffort { reason }
+            }
             other => Self::Settings(other.into()),
         }
     }
@@ -85,6 +94,13 @@ impl From<AdminRouteToolError> for rmcp::ErrorData {
                     })),
                 )
             }
+            AdminRouteToolError::InvalidEffort { reason } => rmcp::ErrorData::invalid_params(
+                message,
+                Some(serde_json::json!({
+                    "hylla_error": "invalid-route-effort",
+                    "reason": reason,
+                })),
+            ),
             AdminRouteToolError::UnknownProfile { profile_name } => {
                 rmcp::ErrorData::invalid_params(
                     message,
@@ -127,16 +143,24 @@ pub struct AgentRouteDeclarationWire {
     /// (DL-304), and an omitted key is refused rather than read as either.
     #[serde(deserialize_with = "Option::deserialize")]
     pub deny_set_ref: Option<String>,
+    /// Reasoning effort the harness is launched at, in its own vocabulary (`low`, `high`, …).
+    /// Required key, nullable value: `null` declares none and the harness runs its default.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub effort: Option<String>,
 }
 
-/// Lists `deny_set_ref` as required while keeping its nullable type:
+/// Lists `deny_set_ref` and `effort` as required while keeping their nullable type:
 /// `#[schemars(required)]` would advertise a bare string and hide `null`, the
 /// explicit no-declaration the parser accepts.
 fn require_deny_set_ref(schema: &mut schemars::Schema) {
+    let nullable_required = ["deny_set_ref", "effort"].map(serde_json::Value::from);
     if let Some(serde_json::Value::Array(required)) = schema.get_mut("required") {
-        required.push(serde_json::Value::from("deny_set_ref"));
+        required.extend(nullable_required);
     } else {
-        schema.insert("required".to_owned(), serde_json::json!(["deny_set_ref"]));
+        schema.insert(
+            "required".to_owned(),
+            serde_json::Value::Array(nullable_required.to_vec()),
+        );
     }
 }
 
@@ -157,6 +181,7 @@ impl AgentRouteDeclarationWire {
             upstream_env_names: self.upstream_env_names,
             updated_at: OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: self.deny_set_ref,
+            effort: self.effort,
         }
     }
 }
@@ -183,6 +208,8 @@ pub struct AgentRouteOutput {
     /// Reference to the builtin-tool deny-set asset; absent stays distinct from
     /// the empty-named asset.
     pub deny_set_ref: Option<String>,
+    /// Declared reasoning effort; absent means the harness default.
+    pub effort: Option<String>,
 }
 
 impl From<AgentRouteRow> for AgentRouteOutput {
@@ -197,6 +224,7 @@ impl From<AgentRouteRow> for AgentRouteOutput {
             upstream_args: row.upstream_args,
             upstream_env_names: row.upstream_env_names,
             deny_set_ref: row.deny_set_ref,
+            effort: row.effort,
         }
     }
 }
@@ -309,7 +337,12 @@ impl HyllaServer {
 mod tests {
     use super::*;
 
-    const DECLARED: [&str; 3] = ["upstream_args", "upstream_env_names", "deny_set_ref"];
+    const DECLARED: [&str; 4] = [
+        "upstream_args",
+        "upstream_env_names",
+        "deny_set_ref",
+        "effort",
+    ];
 
     fn declaration() -> serde_json::Value {
         serde_json::json!({
@@ -322,6 +355,7 @@ mod tests {
             "upstream_args": ["-p", "b c"],
             "upstream_env_names": ["SYNTHETIC_TOKEN_NAME"],
             "deny_set_ref": "packaging/lagom/deny/researcher.toml",
+            "effort": "low",
         })
     }
 
@@ -358,13 +392,41 @@ mod tests {
             Some("packaging/lagom/deny/researcher.toml")
         );
         assert_eq!(named.upstream_args, vec!["-p".to_owned(), "b c".to_owned()]);
+        assert_eq!(named.effort.as_deref(), Some("low"));
 
         let mut value = declaration();
         value["deny_set_ref"] = serde_json::Value::Null;
+        value["effort"] = serde_json::Value::Null;
         let absent = serde_json::from_value::<AgentRouteDeclarationWire>(value)
             .expect("null is a declaration")
             .lower();
         assert_eq!(absent.deny_set_ref, None);
+        assert_eq!(absent.effort, None);
+    }
+
+    /// A blank or whitespace effort refused by the store reaches the wire as invalid params,
+    /// branchable by its own tag.
+    #[tokio::test]
+    async fn a_blank_effort_is_an_invalid_params_refusal() {
+        let db = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open");
+        db.seed_default_harness_profiles().await.expect("seed");
+        for bad in ["", "lo w"] {
+            let mut value = declaration();
+            value["effort"] = serde_json::Value::from(bad);
+            let route = serde_json::from_value::<AgentRouteDeclarationWire>(value)
+                .expect("parses")
+                .lower();
+            let err = db.routes_set(&route).await.expect_err("must refuse");
+            let wire = rmcp::ErrorData::from(AdminRouteToolError::from(err));
+            assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS, "{bad:?}");
+            assert_eq!(
+                wire.data.as_ref().and_then(|d| d.get("hylla_error")),
+                Some(&serde_json::json!("invalid-route-effort")),
+                "{bad:?}: {wire:?}"
+            );
+        }
     }
 
     /// The advertised schema must agree with the parser, or a caller reading
@@ -380,10 +442,12 @@ mod tests {
                 "{field} not required: {schema}"
             );
         }
-        assert_eq!(
-            schema["properties"]["deny_set_ref"]["type"],
-            serde_json::json!(["string", "null"]),
-            "null must stay advertised as the explicit no-declaration: {schema}"
-        );
+        for nullable in ["deny_set_ref", "effort"] {
+            assert_eq!(
+                schema["properties"][nullable]["type"],
+                serde_json::json!(["string", "null"]),
+                "null must stay advertised as the explicit no-declaration: {schema}"
+            );
+        }
     }
 }

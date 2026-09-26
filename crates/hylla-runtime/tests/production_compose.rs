@@ -158,6 +158,7 @@ fn declared_route(base: &str) -> AgentRouteRow {
         upstream_env_names: Vec::new(),
         updated_at: OffsetDateTime::UNIX_EPOCH,
         deny_set_ref: Some(stub_floor(base)),
+        effort: None,
     }
 }
 
@@ -220,6 +221,7 @@ async fn composition(
             run_root: format!("{base}/runs-{slot}"),
             route_inputs: inputs,
             spawn_concurrency: 1,
+            serve: hylla_runtime::serve_binding::RunServe::new(format!("{base}/data"), None),
         },
     )
     .await
@@ -743,6 +745,7 @@ async fn an_unroutable_agent_promotes_nothing_and_leaves_no_audit_run() {
             run_root: format!("{base}/runs-unroutable"),
             route_inputs: spawn_inputs(),
             spawn_concurrency: 1,
+            serve: hylla_runtime::serve_binding::RunServe::new(format!("{base}/data"), None),
         },
     )
     .await

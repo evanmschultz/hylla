@@ -8,7 +8,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use hylla_remote_link::client::{ClientError, PinnedDesktop, SealedClient};
-use hylla_remote_link::handshake::{fingerprint, LinkError, StaticKeypair, KEY_LEN};
+use hylla_remote_link::handshake::{fingerprint, match_code, LinkError, StaticKeypair, KEY_LEN};
 use hylla_remote_link::link::{LinkFormatError, PairingLink};
 use hylla_remote_link::pacing::PacingError;
 use hylla_remote_link::record::Inbound;
@@ -63,6 +63,8 @@ pub enum LinkCommandError {
     NotOpen,
     RawBodyRequired,
     Locked,
+    /// The phone's user ended a pairing still waiting for the owner.
+    Cancelled,
 }
 
 impl std::fmt::Display for LinkCommandError {
@@ -84,6 +86,7 @@ impl std::fmt::Display for LinkCommandError {
             Self::NotOpen => f.write_str("no link is open"),
             Self::RawBodyRequired => f.write_str("link_send takes the frame as a raw byte body"),
             Self::Locked => f.write_str("the phone is locked; unlock it to reach the desktop"),
+            Self::Cancelled => f.write_str("pairing cancelled on this phone"),
         }
     }
 }
@@ -132,6 +135,7 @@ impl LinkCommandError {
             Self::NotOpen => "not-open",
             Self::RawBodyRequired => "raw-body-required",
             Self::Locked => "locked",
+            Self::Cancelled => "cancelled",
         }
     }
 }
@@ -245,6 +249,8 @@ enum Outgoing {
 #[derive(Default)]
 pub struct LinkSession {
     live: Mutex<Option<Sender<Outgoing>>>,
+    /// The pairing waiting for the owner, if any; dropping it ends that wait.
+    pairing: Mutex<Option<Sender<()>>>,
 }
 
 impl LinkSession {
@@ -263,23 +269,52 @@ impl LinkSession {
 }
 
 /// Pairs with the desktop named by a v2 link and pins it. `path` is the endpoint the desktop
-/// serves the link on; the handshake binds it, so it must match byte for byte.
+/// serves the link on; the handshake binds it, so it must match byte for byte. `on_code` gets
+/// the match code once the phone is waiting: the desktop lists this phone under the same code,
+/// which is how its owner tells this phone from one racing it.
 #[tauri::command]
 pub async fn link_pair(
     secrets: State<'_, Secrets>,
     lock: State<'_, PhoneLock>,
+    session: State<'_, LinkSession>,
     link: String,
     label: String,
     path: String,
+    on_code: Channel<String>,
 ) -> Result<Paired, LinkCommandError> {
     let link = PairingLink::parse(&link).map_err(LinkCommandError::BadLink)?;
     let store = secrets.0.as_ref();
     let device = device_key(store, &lock)?;
-    // Returns only once the desktop's ADMIT arrived, so a pair it refused never reaches the pin.
-    let client = SealedClient::pair(&link, &device, &label, &path)
+    let mut client = SealedClient::pair(&link, &device, &label, &path)
         .await
         .map_err(LinkCommandError::Client)?;
     let pin = client.pinned();
+    let code = match_code(client.session().handshake_hash()).map_err(LinkCommandError::Crypto)?;
+    if on_code.send(code).is_err() {
+        // A screen that cannot show the code leaves the owner nothing to check against.
+        let _ = client.close(PHONE_CLOSE_CODE, "").await;
+        return Err(LinkCommandError::Cancelled);
+    }
+    // Sealed in, but enrolled only once the owner allows this phone on the desktop. A newer
+    // pair or `link_pair_cancel` ends the wait: a stale sender is a cancelled wait.
+    let (tx, mut cancelled) = async_runtime::channel::<()>(1);
+    *session.pairing.lock().await = Some(tx);
+    let answer = {
+        let mut wait = std::pin::pin!(client.owner_answer());
+        std::future::poll_fn(|cx| {
+            if cancelled.poll_recv(cx).is_ready() {
+                return Poll::Ready(None);
+            }
+            wait.as_mut().poll(cx).map(Some)
+        })
+        .await
+    };
+    let Some(answer) = answer else {
+        // The user walked away from the wait; the desktop drops the request when this closes.
+        let _ = client.close(PHONE_CLOSE_CODE, "").await;
+        return Err(LinkCommandError::Cancelled);
+    };
+    answer.map_err(LinkCommandError::Client)?;
     store
         // The pin holds no secret and `link_status` reads it at every launch, so it never prompts.
         .write(
@@ -288,10 +323,15 @@ pub async fn link_pair(
             AccessPolicy::DeviceUnlocked,
         )
         .map_err(LinkCommandError::Identity)?;
-    // The desktop already enrolled this phone and the pin is written; a failed close ends a
-    // link nothing else uses, and reporting it would call a completed pairing a failure.
-    let _ = client.close(PHONE_CLOSE_CODE, "").await;
     describe(&pin)
+}
+
+/// Ends a `link_pair` still waiting for the owner. Nothing waiting is not an error: the wait may
+/// have ended the same instant.
+#[tauri::command]
+pub async fn link_pair_cancel(session: State<'_, LinkSession>) -> Result<(), LinkCommandError> {
+    session.pairing.lock().await.take();
+    Ok(())
 }
 
 /// RESUMEs against the pinned desktop and streams every received app frame to `channel` as raw
@@ -462,8 +502,10 @@ mod tests {
 
     use hylla_remote_link::handshake::{fingerprint, Mode, PSK_LEN};
     use hylla_remote_link::pacing::KeystrokePolicy;
-    use hylla_remote_link::record::{Inbound, LinkBounds, RecordBuckets, RecordError};
-    use hylla_remote_link::test_responder::InProcessDesktop;
+    use hylla_remote_link::record::{
+        Inbound, LinkBounds, RecordBuckets, RecordError, PAIRING_APPROVED, PAIRING_DECLINED,
+    };
+    use hylla_remote_link::test_responder::{Admitted, InProcessDesktop};
     use serde_json::{json, Value};
     use tauri::async_runtime::block_on;
     use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};
@@ -530,19 +572,18 @@ mod tests {
 
     fn pair(webview: &WebviewWindow<MockRuntime>, desktop: &InProcessDesktop) {
         let link = desktop.link(*desktop.public(), PSK).to_link_string();
-        invoke(
-            webview,
-            "link_pair",
-            InvokeBody::Json(json!({"link": link, "label": "test phone", "path": PATH})),
-        )
-        .expect("link_pair");
+        invoke(webview, "link_pair", pair_body(&link)).expect("link_pair");
     }
 
     #[test]
     fn a_locked_phone_is_refused_before_any_socket_or_key_and_unlocking_opens_the_link() {
         let store = Arc::new(MemoryStore::default());
         let (_app, webview, _frames) = link_app(store.clone(), shipped_lock());
-        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
         pair(&webview, &desktop);
         block_on(desktop.next_admitted());
         let locked = json!({"kind": "locked", "message": LinkCommandError::Locked.to_string()});
@@ -604,7 +645,11 @@ mod tests {
     fn a_redial_supersedes_the_live_link_instead_of_being_refused() {
         let store = Arc::new(MemoryStore::default());
         let (_app, webview, _frames) = link_app(store, shipped_lock());
-        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
         pair(&webview, &desktop);
         block_on(desktop.next_admitted());
         invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
@@ -643,7 +688,11 @@ mod tests {
     fn a_refused_resume_and_an_unreachable_desktop_fail_with_different_kinds() {
         let store = Arc::new(MemoryStore::default());
         let (_app, webview, _frames) = link_app(store.clone(), shipped_lock());
-        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
         pair(&webview, &desktop);
         block_on(desktop.next_admitted());
         invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
@@ -733,7 +782,11 @@ mod tests {
     fn an_endpoint_this_phone_asked_for_wrongly_is_not_reported_as_unreachable() {
         let store = Arc::new(MemoryStore::default());
         let (_app, webview, _frames) = link_app(store, shipped_lock());
-        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
         pair(&webview, &desktop);
         block_on(desktop.next_admitted());
         invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
@@ -758,7 +811,11 @@ mod tests {
     fn a_desktop_that_rekeyed_is_refused_rather_than_reported_unreachable() {
         let store = Arc::new(MemoryStore::default());
         let (_app, webview, _frames) = link_app(store.clone(), shipped_lock());
-        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
         pair(&webview, &desktop);
         block_on(desktop.next_admitted());
         invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
@@ -798,7 +855,24 @@ mod tests {
         }
     }
     const PSK: [u8; PSK_LEN] = [0x42; PSK_LEN];
+
+    /// A desktop whose owner allows every phone that scans its code.
+    fn owner_allows(desktop: InProcessDesktop) -> InProcessDesktop {
+        desktop.state().pair_answer = Some((PAIRING_APPROVED.0, PAIRING_APPROVED.1.to_owned()));
+        desktop
+    }
     const CHANNEL_ID: u32 = 7;
+    /// Where `link_pair` sends the match code.
+    const CODE_CHANNEL_ID: u32 = 9;
+
+    fn pair_body(link: &str) -> InvokeBody {
+        InvokeBody::Json(json!({
+            "link": link,
+            "label": "test phone",
+            "path": PATH,
+            "onCode": format!("__CHANNEL__:{CODE_CHANNEL_ID}"),
+        }))
+    }
     const WAIT: Duration = Duration::from_secs(5);
     const CLOSE_CODE: u16 = 4100;
     const CLOSE_REASON: &str = "desktop ended the session";
@@ -841,15 +915,15 @@ mod tests {
         let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .expect("webview");
-        let desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        let desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
         desktop.state().refuse_admission = true;
         let link = desktop.link(*desktop.public(), PSK).to_link_string();
 
-        let refused = invoke(
-            &webview,
-            "link_pair",
-            InvokeBody::Json(json!({"link": link, "label": "test phone", "path": PATH})),
-        );
+        let refused = invoke(&webview, "link_pair", pair_body(&link));
 
         assert!(refused.is_err(), "the refused pair reported success");
         assert_eq!(store.get(PIN_ACCOUNT), None, "a refused pair stored a pin");
@@ -858,13 +932,78 @@ mod tests {
 
         // Control: once the desktop admits, the same link pins it.
         desktop.state().refuse_admission = false;
-        invoke(
-            &webview,
-            "link_pair",
-            InvokeBody::Json(json!({"link": link, "label": "test phone", "path": PATH})),
-        )
-        .expect("admitted pair");
+        invoke(&webview, "link_pair", pair_body(&link)).expect("admitted pair");
         assert!(store.get(PIN_ACCOUNT).is_some());
+    }
+
+    /// Scanning the code is not pairing: only the owner's Allow on the desktop pins it, and a
+    /// Deny reaches the webview as a refusal carrying the desktop's own code. While it waits, the
+    /// webview is handed the match code the desktop derives from the same handshake.
+    #[test]
+    fn only_the_owners_allow_pins_the_desktop_and_a_deny_says_so() {
+        let store = Arc::new(MemoryStore::default());
+        let (to_webview, codes) = mpsc::channel::<String>();
+        let app = mock_builder()
+            .manage(Secrets(store.clone()))
+            .manage(shipped_lock())
+            .manage(LinkSession::default())
+            .channel_interceptor(move |_, callback, _, body| {
+                if callback.0 != CODE_CHANNEL_ID {
+                    return false;
+                }
+                let code: String = body.clone().deserialize().expect("a code");
+                to_webview.send(code).expect("test alive");
+                true
+            })
+            .invoke_handler(tauri::generate_handler![link_pair])
+            .build(mock_context(noop_assets()))
+            .expect("mock app");
+        let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("webview");
+        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        desktop.state().pair_answer = Some((PAIRING_DECLINED.0, PAIRING_DECLINED.1.to_owned()));
+        let link = desktop.link(*desktop.public(), PSK).to_link_string();
+        let desktop_code =
+            |admitted: Admitted| match_code(&admitted.handshake_hash).expect("a code");
+
+        let declined = refusal(invoke(&webview, "link_pair", pair_body(&link)));
+        let denied_codes = (
+            codes
+                .recv_timeout(WAIT)
+                .expect("the code reached the webview"),
+            desktop_code(block_on(desktop.next_admitted())),
+        );
+        let pinned_after_deny = store.get(PIN_ACCOUNT).is_some();
+        desktop.state().offer = Some(PSK);
+        desktop.state().pair_answer = Some((PAIRING_APPROVED.0, PAIRING_APPROVED.1.to_owned()));
+        let allowed = invoke(&webview, "link_pair", pair_body(&link)).is_ok();
+        let allowed_code = codes
+            .recv_timeout(WAIT)
+            .expect("the code reached the webview");
+
+        assert_eq!(
+            (
+                (&declined["kind"], &declined["code"], &declined["reason"]),
+                denied_codes.0 == denied_codes.1,
+                denied_codes.0 != allowed_code,
+                pinned_after_deny,
+                allowed,
+                store.get(PIN_ACCOUNT).is_some(),
+            ),
+            (
+                (
+                    &json!("refused"),
+                    &json!(PAIRING_DECLINED.0),
+                    &json!(PAIRING_DECLINED.1)
+                ),
+                true,
+                true,
+                false,
+                true,
+                true,
+            )
+        );
     }
 
     #[test]
@@ -880,16 +1019,16 @@ mod tests {
         let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .expect("webview");
-        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
         let whole = desktop.link(*desktop.public(), PSK).to_link_string();
         let (without_h, _) = whole.rsplit_once("&h=").expect("the link carries h");
 
-        let refused = invoke(
-            &webview,
-            "link_pair",
-            InvokeBody::Json(json!({"link": without_h, "label": "test phone", "path": PATH})),
-        )
-        .expect_err("a link without h is refused");
+        let refused = invoke(&webview, "link_pair", pair_body(without_h))
+            .expect_err("a link without h is refused");
 
         assert_eq!(
             refused,
@@ -908,12 +1047,7 @@ mod tests {
             "the refused link consumed the offer"
         );
         // Control: the whole link pairs.
-        invoke(
-            &webview,
-            "link_pair",
-            InvokeBody::Json(json!({"link": whole, "label": "test phone", "path": PATH})),
-        )
-        .expect("whole link pairs");
+        invoke(&webview, "link_pair", pair_body(&whole)).expect("whole link pairs");
         assert_eq!(block_on(desktop.next_admitted()).mode, Mode::Pair);
     }
 
@@ -948,7 +1082,11 @@ mod tests {
         let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .expect("webview");
-        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
         let expected = json!({
             "host": desktop.addr().to_string(),
             "fingerprint": fingerprint(desktop.public()).expect("fingerprint"),
@@ -956,12 +1094,7 @@ mod tests {
 
         // PAIR pins the desktop and reports it by host and fingerprint.
         let link = desktop.link(*desktop.public(), PSK).to_link_string();
-        let paired = invoke(
-            &webview,
-            "link_pair",
-            InvokeBody::Json(json!({"link": link, "label": "test phone", "path": PATH})),
-        )
-        .expect("link_pair");
+        let paired = invoke(&webview, "link_pair", pair_body(&link)).expect("link_pair");
         assert_eq!(json_of(paired), expected);
         let device = link_identity::decode(&store.get(link_identity::ACCOUNT).expect("device key"))
             .expect("device key decodes");

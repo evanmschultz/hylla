@@ -341,7 +341,7 @@ g_units[3]{id,unit,wave,detail}:
 Every merge to main: the `HYLLA.md` §11 pre-push gate green + Graphify refresh + the active runtime's audit
 artifacts reviewed.
 
-### Unit PARSE-REFUSE + TYPE-ARG (DL-383 items 3, 9; SPEC INV-218) — MVP, owed
+### Unit PARSE-REFUSE + TYPE-ARG (DL-383 item 3; SPEC INV-218) — MVP, owed
 
 - **Parse-or-refuse:** the ingest router today routes unrecognized extensions to `Lang::Text`
   (`crates/hylla-ingest/src/router.rs`, "unrecognized extensions silently fall back"). That

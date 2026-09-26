@@ -35,8 +35,10 @@ import type {
   HarnessAuthMode,
   HarnessOutputMode,
   HarnessProfile,
+  IngestChoices,
   IngestRequest,
   IngestSummary,
+  IngestTypeDefaultRequest,
   KanbanBoard,
   ModelSettingWire,
   Node as HyllaNode,
@@ -310,6 +312,10 @@ export interface HyllaClient {
   graphHead(scope: Scope | null): Promise<GraphHead>;
   /** Runs a code-only ingest SYNCHRONOUSLY; resolves only once the batch has landed. */
   ingestStart(request: IngestRequest): Promise<IngestSummary>;
+  /** Every artifact type and prompt set an ingest may declare. */
+  ingestChoices(): Promise<IngestChoices>;
+  /** Saves (or clears) the user's prompt set for one type. */
+  ingestTypeDefaultSet(request: IngestTypeDefaultRequest): Promise<void>;
   /** Bottom-up summary coverage for one artifact's scope. */
   enrichmentCoverage(artifact: ArtifactRef): Promise<EnrichmentCoverage>;
   /**
@@ -514,6 +520,22 @@ class HyllaTransportClient implements HyllaClient {
     return t.kind === "tauri"
       ? tauriInvoke("hylla_ingest_start", { request })
       : httpRequest(t.baseUrl, "/ingest", { body: request });
+  }
+
+  async ingestChoices(): Promise<IngestChoices> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_ingest_choices", {})
+      : httpRequest(t.baseUrl, "/ingest_choices");
+  }
+
+  async ingestTypeDefaultSet(request: IngestTypeDefaultRequest): Promise<void> {
+    const t = this.transport;
+    if (t.kind === "tauri") {
+      await tauriInvoke("hylla_ingest_type_default_set", { request });
+      return;
+    }
+    await httpRequest(t.baseUrl, "/ingest_type_default", { body: request });
   }
 
   async enrichmentCoverage(artifact: ArtifactRef): Promise<EnrichmentCoverage> {

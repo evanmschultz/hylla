@@ -6,7 +6,7 @@
 //! why the command failed. Stdout carries the JSON because that is the stream
 //! a `--json` caller already parses on success.
 
-use hylla_ingest::LanguageServerMissing;
+use hylla_ingest::{LanguageServerMissing, TypeDoesNotCover, Unparseable};
 use serde::Serialize;
 
 /// A failed run, tagged `kind: "Error"` so it shares the `--json` envelope
@@ -28,6 +28,10 @@ pub enum FailureKind {
     /// A walked code language's declared server cannot run; carries every
     /// candidate tried with its install hint.
     LanguageServerMissing(LanguageServerMissing),
+    /// The walk found files Hylla cannot parse; carries every file by format.
+    Unparseable(Unparseable),
+    /// The walk found kinds the declared type does not cover.
+    TypeDoesNotCover(TypeDoesNotCover),
     /// No typed refusal in the chain.
     Other,
 }
@@ -37,10 +41,18 @@ impl Failure {
     pub fn from_error(err: &anyhow::Error) -> Self {
         let error = err
             .chain()
-            .find_map(|cause| cause.downcast_ref::<LanguageServerMissing>())
-            .map_or(FailureKind::Other, |missing| {
-                FailureKind::LanguageServerMissing(missing.clone())
-            });
+            .find_map(|cause| {
+                if let Some(missing) = cause.downcast_ref::<LanguageServerMissing>() {
+                    Some(FailureKind::LanguageServerMissing(missing.clone()))
+                } else if let Some(refusal) = cause.downcast_ref::<Unparseable>() {
+                    Some(FailureKind::Unparseable(refusal.clone()))
+                } else {
+                    cause
+                        .downcast_ref::<TypeDoesNotCover>()
+                        .map(|refusal| FailureKind::TypeDoesNotCover(refusal.clone()))
+                }
+            })
+            .unwrap_or(FailureKind::Other);
         Self {
             message: format!("{err:#}"),
             error,
@@ -98,6 +110,16 @@ mod tests {
                 .message
                 .contains("rustup component add rust-analyzer")
         );
+    }
+
+    #[test]
+    fn an_unparseable_refusal_is_serialized_with_every_file() {
+        let refusal = Unparseable::from_files(&["solver.jl".into()], &[]).expect("refusal");
+        let err = anyhow::Error::new(refusal).context("ingest /repo");
+        let json = serde_json::to_value(Failure::from_error(&err)).expect("serialize");
+        assert_eq!(json["error"]["type"], "unparseable");
+        assert_eq!(json["error"]["formats"][0]["format"], "jl");
+        assert_eq!(json["error"]["formats"][0]["files"][0], "solver.jl");
     }
 
     #[test]

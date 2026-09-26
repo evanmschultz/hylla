@@ -24,6 +24,8 @@ fn ingest(data: &Path, repo: &Path, artifact: &str, profile: &str) -> Output {
             repo.to_str().expect("utf8 repo"),
             "--mode",
             "embeddings",
+            "--type",
+            "code",
             "--prompt-profile",
             profile,
             "--artifact-id",

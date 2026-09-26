@@ -102,6 +102,10 @@ fn ingest(data_dir: &Path, repo: &Path, json: bool) -> Output {
             ARTIFACT_ID,
             "--branch",
             "main",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
         ])
         .output()
         .expect("spawn hylla")

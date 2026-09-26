@@ -24,7 +24,6 @@ args = [
   "--disable-slash-commands",
   "--tools", "",
   "--no-session-persistence",
-  "--effort=low",
   "--max-turns=4",
 ]
 

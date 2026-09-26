@@ -83,9 +83,11 @@ function makeDisposableRepo(): string {
   return path;
 }
 
-/** Types `path` into the launcher + clicks Ingest. */
+/** Types `path`, chooses the type and prompt set, and clicks Ingest. */
 async function driveIngest(page: Page, path: string): Promise<void> {
   await page.getByTestId("ingest-repo-input").fill(path);
+  await page.getByTestId("ingest-type").selectOption("code");
+  await page.getByTestId("ingest-prompt-set").selectOption("default");
   await page.getByTestId("ingest-submit").click();
 }
 

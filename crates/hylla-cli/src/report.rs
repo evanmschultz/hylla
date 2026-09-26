@@ -90,9 +90,8 @@ impl Report {
         match self {
             Report::Ingest(r) => {
                 let mut line = format!(
-                    "ingested {} file(s) ({} skipped): {} node(s), {} edge(s), {} blob(s), {} version window(s) closed",
+                    "ingested {} file(s): {} node(s), {} edge(s), {} blob(s), {} version window(s) closed",
                     r.ingest.files_ingested,
-                    r.ingest.files_skipped,
                     r.ingest.nodes_written,
                     r.ingest.edges_written,
                     r.ingest.blobs_stored,
@@ -148,6 +147,9 @@ impl Report {
                         missing.join(", ")
                     ));
                 }
+                if let Some(skips) = skip_list_line(&r.ingest.skip_list) {
+                    line.push_str(&skips);
+                }
                 // A unit that became several nodes no longer answers to the id
                 // it had: the operator declared a size and must see what it did
                 // (SPEC §1.1.22 NO SILENT CAPS).
@@ -171,6 +173,10 @@ impl Report {
                         "; {} carried summary(ies) re-embedded",
                         r.ingest.carried_summary_vectors
                     ));
+                }
+                if !r.ingest.not_read.is_empty() {
+                    line.push('\n');
+                    line.push_str(&r.ingest.not_read.to_string());
                 }
                 line
             }
@@ -459,9 +465,50 @@ impl Report {
     }
 }
 
+/// The human line's skip-list clause: which lists a settings row changed.
+/// The files the list dropped are named once, under "On the skip list" in the
+/// not-read block. `None` when every list is the shipped one.
+fn skip_list_line(report: &hylla_ingest::skiplist::SkipListReport) -> Option<String> {
+    let default = hylla_config::Provenance::Default.to_string();
+    let changed: Vec<String> = report
+        .declared
+        .iter()
+        .flat_map(|list| {
+            [
+                ("filenames", &list.filenames),
+                ("dirs", &list.dirs),
+                ("extensions", &list.extensions),
+            ]
+        })
+        .filter(|(_, list)| list.provenance != default)
+        .map(|(name, list)| format!("{name} from {}", list.provenance))
+        .collect();
+    (!changed.is_empty()).then(|| format!("; skip list changed: {}", changed.join(", ")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_human_line_names_a_changed_list_only() {
+        use hylla_ingest::skiplist::{SkipList, SkipListReport};
+        assert_eq!(skip_list_line(&SkipListReport::default()), None);
+        let shipped = SkipListReport {
+            declared: Some(Box::new(SkipList::shipped())),
+        };
+        assert_eq!(skip_list_line(&shipped), None);
+
+        let mut declared = SkipList::shipped();
+        declared.dirs.provenance = "settings:ingest.skip".to_owned();
+        let report = SkipListReport {
+            declared: Some(Box::new(declared)),
+        };
+        assert_eq!(
+            skip_list_line(&report).unwrap(),
+            "; skip list changed: dirs from settings:ingest.skip"
+        );
+    }
 
     fn config_report() -> Report {
         Report::Config(ConfigReport {
@@ -904,6 +951,31 @@ mod tests {
         assert!(
             !line.contains("reconcile"),
             "clean sweep stays quiet: {line}"
+        );
+    }
+
+    /// Every file the walk left out is named on the human output too.
+    #[test]
+    fn ingest_human_output_names_files_left_out() {
+        let mut not_read = hylla_ingest::NotRead::default();
+        not_read.push(
+            hylla_ingest::NotReadReason::NeverIngested,
+            camino::Utf8PathBuf::from(".env"),
+        );
+        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                not_read,
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        let line = report.human();
+        assert!(!line.contains("skipped"), "no ingest skips a file: {line}");
+        assert!(
+            line.ends_with(
+                "\nNot read: 1 file.\n- Never ingested (may hold secrets): 1 file: `.env`."
+            ),
+            "{line}"
         );
     }
 

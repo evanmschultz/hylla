@@ -42,7 +42,7 @@ function view(
 
 /** `RemoteError::Bind` for an address this computer lacks. */
 const CANT_LISTEN =
-  "Can't listen on 100.99.1.1:4960. This computer doesn't have that address. Pick one below.";
+  "Can't listen on 100.99.1.1:4960. This computer doesn't have that address. Choose Change address.";
 
 /** One entry per line the summary shows. */
 function summaryLines(): string[] {
@@ -53,8 +53,8 @@ function summaryLines(): string[] {
 }
 
 const FOUND: AddressChoice[] = [
-  { kind: "tailscale", ip: "100.101.102.103" },
-  { kind: "lan", ip: "192.168.1.20" },
+  { kind: "tailscale", ip: "100.101.102.103", take: true },
+  { kind: "lan", ip: "192.168.1.20", take: true },
 ];
 
 /** The backend's own refusal text (`InvalidPhoneLink::ListenRequired`). */
@@ -99,79 +99,125 @@ function switchState() {
   };
 }
 
+const OFF_SAYS = "Off. Turn on to pair your phone.";
+
 describe("PhoneLinkSettingsForm: turning Pairing on", () => {
-  it("off, pick the Tailscale address, switch on: shows ON, and a reopen still shows ON", async () => {
+  it("off, switch on: takes the Tailscale address itself, shows ON, and a reopen still shows ON", async () => {
     const client = accepting(null, FOUND);
     await mount(client);
     const off = switchState();
 
-    await act(async () => {
-      fireEvent.click(
-        screen.getByRole("button", {
-          name: "Use Tailscale address 100.101.102.103:4960",
-        }),
-      );
-    });
-    const picked = (screen.getByLabelText("Address") as HTMLInputElement).value;
     await flip();
     const on = switchState();
+    const using = screen.getByTestId("pairing-address").textContent;
     cleanup();
     await mount(client);
 
     expect({
       off,
-      picked,
       on,
+      using,
       sent: client.saveSettings.mock.calls.map(([s]) => [s.enabled, s.listen]),
       reopened: switchState(),
+      more: (screen.getByTestId("pairing-more") as HTMLDetailsElement).open,
       alerts: screen.queryAllByRole("alert").length,
     }).toEqual({
-      off: { checked: "false", says: "Off. Pick an address below first." },
-      picked: "100.101.102.103:4960",
-      on: { checked: "true", says: "On. Pair your phone below." },
+      off: { checked: "false", says: OFF_SAYS },
+      on: { checked: "true", says: "On." },
+      using: "Using Tailscale 100.101.102.103:4960Change",
       sent: [[true, "100.101.102.103:4960"]],
-      reopened: { checked: "true", says: "On. Pair your phone below." },
+      reopened: { checked: "true", says: "On." },
+      more: false,
       alerts: 0,
     });
   });
 
-  it("on with no address: says so under the switch, focuses the field, sends nothing", async () => {
-    const client = accepting(null, FOUND);
+  // The order is the backend's declared setting; the form takes the first
+  // choice it marks and never one it leaves out.
+  it("takes the first address the declared order marks, and never one it leaves out", async () => {
+    const home = accepting(null, [
+      { kind: "other", ip: "100.72.3.4", take: false },
+      { kind: "tailscale", ip: "100.101.102.103", take: false },
+      { kind: "lan", ip: "192.168.1.20", take: true },
+    ]);
+    await mount(home);
+    await flip();
+    const sentHome = home.saveSettings.mock.calls.map(([s]) => s.listen);
+    cleanup();
+    const other = accepting(null, [
+      { kind: "other", ip: "100.72.3.4", take: false },
+    ]);
+    await mount(other);
+    await flip();
+
+    expect({
+      sentHome,
+      sentOther: other.saveSettings.mock.calls.length,
+    }).toEqual({ sentHome: ["192.168.1.20:4960"], sentOther: 0 });
+  });
+
+  it("with no address found: says so under the switch, opens the field under More, sends nothing", async () => {
+    const client = accepting(null, []);
     await mount(client);
 
     await flip();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
     const alert = screen.getByRole("alert");
-    const section = screen.getByTestId("phone-link-settings");
 
     expect({
       alert: Array.from(alert.children, (l) => l.textContent),
       tone: alert.getAttribute("data-tone"),
-      // Right under the switch, never below the fold at the bottom.
       beforeAddress: Boolean(
         alert.compareDocumentPosition(screen.getByLabelText("Address")) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ),
+      open: (screen.getByTestId("pairing-more") as HTMLDetailsElement).open,
       focused: document.activeElement === screen.getByLabelText("Address"),
       invalid: screen.getByLabelText("Address").getAttribute("aria-invalid"),
       state: switchState(),
-      enabled: !screen.getByRole("switch").hasAttribute("disabled"),
       sent: client.saveSettings.mock.calls.length,
-      inSection: section.contains(alert),
     }).toEqual({
-      alert: ["Pick an address first.", "Choose one below, or type ip:port."],
+      alert: [
+        "No Tailscale or home network found.",
+        "Join Wi-Fi and try again, or type an address under More settings.",
+      ],
       tone: "error",
       beforeAddress: true,
+      open: true,
       focused: true,
       invalid: "true",
-      state: { checked: "false", says: "Off. Pick an address below first." },
-      enabled: true,
+      state: { checked: "false", says: OFF_SAYS },
       sent: 0,
-      inSection: true,
     });
   });
 
-  it("keeps a typed port when an address is picked", async () => {
-    await mount(accepting({ ...SHIPPED, listen: "10.0.0.9:5050" }, FOUND));
+  it("Change opens More at the address field", async () => {
+    await mount(
+      accepting(
+        { ...SHIPPED, enabled: true, listen: "192.168.1.20:4960" },
+        FOUND,
+      ),
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Change address" }));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    expect({
+      open: (screen.getByTestId("pairing-more") as HTMLDetailsElement).open,
+      focused: document.activeElement === screen.getByLabelText("Address"),
+    }).toEqual({ open: true, focused: true });
+  });
+
+  it("picking an address saves it in one step, keeping a typed port", async () => {
+    const client = accepting(
+      { ...SHIPPED, enabled: true, listen: "10.0.0.9:5050" },
+      FOUND,
+    );
+    await mount(client);
 
     await act(async () => {
       fireEvent.click(
@@ -181,21 +227,120 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
       );
     });
 
-    expect((screen.getByLabelText("Address") as HTMLInputElement).value).toBe(
-      "192.168.1.20:5050",
-    );
+    expect({
+      field: (screen.getByLabelText("Address") as HTMLInputElement).value,
+      sent: client.saveSettings.mock.calls.map(([s]) => [s.enabled, s.listen]),
+      using: screen.getByTestId("pairing-address").textContent,
+      unsaved: screen.queryByTestId("phone-link-unsaved"),
+    }).toEqual({
+      field: "192.168.1.20:5050",
+      sent: [[true, "192.168.1.20:5050"]],
+      using: "Using Home network 192.168.1.20:5050Change",
+      unsaved: null,
+    });
   });
 
-  it("with nothing found, says to type the address and offers no buttons", async () => {
-    await mount(accepting(null, []));
+  // What the phone may start widens only on Save: a pick or the switch sends
+  // the stored list, and the unsaved edit stays on screen, still unsaved.
+  it("picking an address or flipping the switch never saves an unsaved list", async () => {
+    const client = accepting(
+      { ...SHIPPED, listen: "10.0.0.9:4960", commands: [] },
+      FOUND,
+    );
+    await mount(client);
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Allow the whole app" }),
+      );
+    });
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Use Home network address 192.168.1.20:4960",
+        }),
+      );
+    });
+    const afterPick = {
+      field: (
+        screen.getByLabelText("Commands, one per line") as HTMLTextAreaElement
+      ).value,
+      unsaved: screen.queryByTestId("phone-link-unsaved") !== null,
+    };
+    await flip();
+    await flip();
+    const afterSwitch = screen.queryByTestId("phone-link-unsaved") !== null;
 
     expect({
-      group: screen.queryByRole("group", { name: "This computer's addresses" }),
-      says: screen.getByText(/No Tailscale or home network found/).textContent,
+      sent: client.saveSettings.mock.calls.map(([s]) => [
+        s.enabled,
+        s.listen,
+        s.commands,
+      ]),
+      afterPick,
+      afterSwitch,
     }).toEqual({
-      group: null,
-      says: "No Tailscale or home network found. Type this computer's address and a port.",
+      sent: [
+        [false, "192.168.1.20:4960", []],
+        [true, "192.168.1.20:4960", []],
+        [false, "192.168.1.20:4960", []],
+      ],
+      afterPick: { field: "pty_open\nshell_run_command", unsaved: true },
+      afterSwitch: true,
     });
+  });
+
+  it("'Saved.' goes at the next edit, and never sits beside a link that failed", async () => {
+    let problem: string | null = null;
+    let row: PhoneLinkSettings = {
+      ...SHIPPED,
+      enabled: true,
+      listen: "100.64.0.1:4960",
+    };
+    const client = {
+      settings: vi.fn(async () => view(row, null, problem)),
+      saveSettings: vi.fn(async (s: PhoneLinkSettings) => {
+        row = s;
+        return view(s, null, problem);
+      }),
+      addresses: vi.fn(async () => FOUND),
+    } satisfies PhoneLinkSettingsClient;
+    const saved = () => screen.queryByText("Saved.") !== null;
+    await mount(client);
+    const pressSave = async () => {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      });
+    };
+
+    await pressSave();
+    const afterSave = saved();
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Address"), {
+        target: { value: "100.64.0.2:4960" },
+      });
+    });
+    const afterEdit = saved();
+    problem = CANT_LISTEN;
+    await pressSave();
+    const beside = {
+      saved: saved(),
+      says: screen.getByTestId("pairing-switch-state").textContent,
+    };
+
+    expect({ afterSave, afterEdit, beside }).toEqual({
+      afterSave: true,
+      afterEdit: false,
+      beside: { saved: false, says: "Not on. It couldn't start." },
+    });
+  });
+
+  it("with nothing found, offers no address buttons", async () => {
+    await mount(accepting(null, []));
+
+    expect(
+      screen.queryByRole("group", { name: "This computer's addresses" }),
+    ).toBe(null);
   });
 
   it("says it is turning on while the save is in flight, and keeps the form steady", async () => {
@@ -223,7 +368,7 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
 
     expect({ during, after: switchState() }).toEqual({
       during: { says: "Turning on…", busy: "true", address: false },
-      after: { checked: "true", says: "On. Pair your phone below." },
+      after: { checked: "true", says: "On." },
     });
   });
 
@@ -332,7 +477,7 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
       },
       problems: [null, CANT_LISTEN, null],
       sent: [true, false],
-      after: { checked: "false", says: "Off. Turn it on to pair a phone." },
+      after: { checked: "false", says: OFF_SAYS },
       focused: true,
       gone: [null, null],
     });
@@ -366,15 +511,15 @@ describe("PhoneLinkSettingsForm: turning Pairing on", () => {
       typed: (screen.getByLabelText("Address") as HTMLInputElement).value,
     }).toEqual({
       before: { checked: "false", says: "Not on. It couldn't start." },
-      after: { checked: "true", says: "On. Pair your phone below." },
+      after: { checked: "true", says: "On." },
       typed: "100.99.1",
     });
   });
 });
 
 describe("PhoneLinkSettingsForm: the address field", () => {
-  it("clears 'Pick an address first.' as soon as an address is typed", async () => {
-    await mount(accepting(null, FOUND));
+  it("clears 'No Tailscale or home network found.' as soon as an address is typed", async () => {
+    await mount(accepting(null, []));
     await flip();
     const shown = screen.queryAllByRole("alert").map((a) => a.textContent);
 
@@ -389,7 +534,9 @@ describe("PhoneLinkSettingsForm: the address field", () => {
       after: screen.queryAllByRole("alert").length,
       invalid: screen.getByLabelText("Address").getAttribute("aria-invalid"),
     }).toEqual({
-      shown: ["Pick an address first.Choose one below, or type ip:port."],
+      shown: [
+        "No Tailscale or home network found.Join Wi-Fi and try again, or type an address under More settings.",
+      ],
       after: 0,
       invalid: "false",
     });
@@ -442,8 +589,8 @@ describe("PhoneLinkSettingsForm: the address field", () => {
   it("names an address Tailscale does not claim by the address alone", async () => {
     await mount(
       accepting(null, [
-        { kind: "tailscale", ip: "100.101.102.103" },
-        { kind: "other", ip: "100.72.3.4" },
+        { kind: "tailscale", ip: "100.101.102.103", take: true },
+        { kind: "other", ip: "100.72.3.4", take: false },
       ]),
     );
 
@@ -485,13 +632,10 @@ describe("PhoneLinkSettingsForm: the address field", () => {
 
     expect({
       group: screen.queryByRole("group", { name: "This computer's addresses" }),
-      says: screen.queryByText(/Type this computer's address and a port/)
-        ?.textContent,
       field: screen.getByLabelText("Address").hasAttribute("disabled"),
       alerts: screen.queryAllByRole("alert").map((a) => a.textContent),
     }).toEqual({
       group: null,
-      says: "No Tailscale or home network found. Type this computer's address and a port.",
       field: false,
       alerts: [why],
     });
@@ -517,8 +661,8 @@ describe("PhoneLinkSettingsForm", () => {
       sent: client.saveSettings.mock.calls.map(([s]) => s.enabled),
       reread: onSaved.mock.calls.length,
     }).toEqual({
-      on: { checked: "true", says: "On. Pair your phone below." },
-      off: { checked: "false", says: "Off. Turn it on to pair a phone." },
+      on: { checked: "true", says: "On." },
+      off: { checked: "false", says: OFF_SAYS },
       live: "polite",
       sent: [true, false],
       reread: 2,
@@ -537,7 +681,9 @@ describe("PhoneLinkSettingsForm", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Allow nothing" }));
     });
-    await flip();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
 
     expect({
       listed,
@@ -610,7 +756,7 @@ describe("PhoneLinkSettingsForm", () => {
       sent: client.saveSettings.mock.calls.map(([s]) => s.listen),
     }).toEqual({
       before: null,
-      edited: "Not saved yet.Save keeps it. The switch saves it too.",
+      edited: "Not saved yet.",
       after: null,
       sent: ["100.64.0.2:4960"],
     });
@@ -687,10 +833,10 @@ describe("PhoneLinkSettingsForm", () => {
       ]),
       after: switchState(),
     }).toEqual({
-      before: { checked: "true", says: "On. Pair your phone below." },
-      told: { checked: "false", says: "Off. Turn it on to pair a phone." },
+      before: { checked: "true", says: "On." },
+      told: { checked: "false", says: OFF_SAYS },
       sent: [[false, "100.64.0.1:4960", ["pty_open"]]],
-      after: { checked: "false", says: "Off. Turn it on to pair a phone." },
+      after: { checked: "false", says: OFF_SAYS },
     });
   });
 

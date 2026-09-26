@@ -242,6 +242,43 @@ describe("tauriInvoke deadline (offline)", () => {
       name: "HyllaClientError",
       kind: "tauri",
       message: "FeError: no such workflow",
+      body: undefined,
     });
+  });
+
+  it("carries a structured rejection as its message and typed body", async () => {
+    const body = { error: "Hylla cannot parse 1 file.", unparseable: {} };
+    // The desktop rejects with the object; the phone relay with its JSON text.
+    for (const rejection of [body, JSON.stringify(body)]) {
+      vi.mocked(invoke).mockRejectedValue(rejection);
+      await expect(tauriInvoke("hylla_ingest_start")).rejects.toMatchObject({
+        kind: "tauri",
+        message: body.error,
+        body,
+      });
+    }
+  });
+});
+
+describe("http error body", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("parses a JSON error body into typed data and leaves prose alone", async () => {
+    const body = { error: "refused", unparseable: { formats: [] } };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify(body), { status: 400 }),
+    );
+    await expect(
+      httpRequest<unknown>(DEFAULT_FE_API_URL, "/ingest", { body: {} }),
+    ).rejects.toMatchObject({ kind: "http", status: 400, body });
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("plain words", { status: 500 }),
+    );
+    await expect(
+      httpRequest<unknown>(DEFAULT_FE_API_URL, "/ingest", { body: {} }),
+    ).rejects.toMatchObject({ kind: "http", body: undefined });
   });
 });

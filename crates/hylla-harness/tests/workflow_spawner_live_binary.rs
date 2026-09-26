@@ -187,6 +187,7 @@ fn claude_route(home: &Utf8PathBuf, api_key: String) -> AgentRoute {
         bind_gdd_identity: false,
         card_id: None,
         node: None,
+        effort: None,
         credentials: SpawnCredentials::None,
         // The agent protocol every production claude route seeds; the adapter refuses a run tree
         // without one.
@@ -228,8 +229,13 @@ async fn spawner_drives_real_claude_isolated_promotes_audit_and_gcs_rundir() {
 
     let mut routes = HashMap::new();
     routes.insert(AGENT_TYPE.to_string(), claude_route(&home, api_key));
-    let spawner =
-        WorkflowAgentSpawner::new(routes, SpawnEngine::new(1), audit.clone(), base.clone());
+    let spawner = WorkflowAgentSpawner::new(
+        routes,
+        SpawnEngine::new(1),
+        audit.clone(),
+        base.clone(),
+        BTreeMap::new(),
+    );
 
     let req = AgentSpawnRequest {
         run_id: "wf-run-live".into(),

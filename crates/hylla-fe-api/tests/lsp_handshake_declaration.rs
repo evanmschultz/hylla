@@ -88,6 +88,9 @@ fn bounds() -> SessionBounds {
         // What the translator emits; the candidate's declaration replaces both.
         process_id: None,
         initialization_options: None,
+        experimental_capabilities: None,
+        ready_failures: Vec::new(),
+        stderr_tail_bytes: 16 * 1024,
     }
 }
 

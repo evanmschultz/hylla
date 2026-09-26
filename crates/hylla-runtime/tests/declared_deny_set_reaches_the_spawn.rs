@@ -134,6 +134,7 @@ fn route_row(kind: &str, deny_set_ref: Option<&str>) -> AgentRouteRow {
         upstream_env_names: Vec::new(),
         updated_at: OffsetDateTime::UNIX_EPOCH,
         deny_set_ref: deny_set_ref.map(str::to_owned),
+        effort: None,
     }
 }
 
@@ -434,7 +435,6 @@ fn every_shipped_floor_is_exactly_this_document() {
         "--tools",
         "",
         "--no-session-persistence",
-        "--effort=low",
         "--max-turns=4",
     ];
     let table = [
@@ -982,6 +982,7 @@ async fn shipped_route(
         upstream_env_names: Vec::new(),
         updated_at: OffsetDateTime::UNIX_EPOCH,
         deny_set_ref: Some(deny.to_owned()),
+        effort: None,
     };
     db.routes_set(&row).await.expect("persist the route");
     to_agent_route(

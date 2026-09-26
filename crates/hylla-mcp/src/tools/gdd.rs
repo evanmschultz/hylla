@@ -39,7 +39,7 @@ use futures::StreamExt as _;
 use hylla_concept::handlers::corpus_concept_namespace;
 use hylla_gdd::reingest::reingest_intersection_working_set;
 use hylla_gdd::resolve::InMemoryLocatorResolver;
-use hylla_gdd::{AppliedEdit, CoordinatorError, EditResult, Lang, ReingestError};
+use hylla_gdd::{AppliedEdit, CoordinatorError, EditResult, Lang, ReingestError, Residue};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeError, EdgeFamily, EdgeQuery, HashHex, Locator, Node,
     NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
@@ -714,27 +714,22 @@ pub(crate) enum GddToolError {
     /// locator anchored against.
     #[error("region_hash conflict for {path:?}: {reason}")]
     RegionConflict { path: String, reason: String },
-    /// Any other `Coordinator`/`Session` failure (format/lint/parse/IO, and a
-    /// WAL failure outside the post-write clear) the shared edit-session
-    /// surfaced. From a region edit it left the file's bytes untouched, though
-    /// a reject whose rollback failed also leaves a WAL intent and says so.
-    /// From a whole-file leg it promises nothing: bage clears the WAL after
-    /// create/delete/move land and returns the same error either side of that.
+    /// Any other `Coordinator`/`Session` failure (format/lint/parse/IO/WAL)
+    /// the shared edit-session surfaced; bage undid the op, so the disk is as
+    /// the op found it — unless the message says `left behind`, which names
+    /// each path or intent the undo could not finish.
     #[error("gdd session error: {0}")]
     Session(String),
-    /// The edit LANDED on disk, bage then failed clearing its WAL intent, and
-    /// the graph was not folded. Carries its own tag because the recovery is
-    /// the opposite of a reject's: the caller owns a durable mutation to
-    /// reconcile, not a retry.
+    /// The change LANDED on disk, bage then failed clearing its WAL intent,
+    /// and the graph was not folded. Recovery keeps the change. Carries its
+    /// own tag because the recovery is the opposite of a reject's: the caller
+    /// owns a durable mutation to reconcile, not a retry.
     #[error("edit landed on {path:?} but the graph was not updated: {reason}")]
     PostEditWalDangling {
         /// The file whose new bytes landed.
         path: String,
-        /// The coordinator's report, naming the WAL failure and the bytes' fate.
+        /// The coordinator's report, naming the WAL failure.
         reason: String,
-        /// `true`: the intent survived and the next recovery reverts the
-        /// bytes. `false`: the intent is gone and the bytes stay.
-        intent_dangles: bool,
     },
     /// Folding the landed `EditResult` back into the node's locator failed.
     #[error(transparent)]
@@ -1156,16 +1151,18 @@ impl From<CoordinatorError> for GddToolError {
             CoordinatorError::Drift { path } => GddToolError::Drift { path },
             CoordinatorError::Exists { path } => GddToolError::Exists { path },
             CoordinatorError::NotFound { path } => GddToolError::NotFound { path },
-            ref e @ CoordinatorError::PostCommitWalClear {
-                ref path,
-                ref retry_failure,
-                ..
-            } => GddToolError::PostEditWalDangling {
-                path: path.clone(),
-                reason: e.to_string(),
-                intent_dangles: retry_failure.is_some(),
-            },
-            other => GddToolError::Session(other.to_string()),
+            ref e @ CoordinatorError::LandedWalNotCleared { ref path, .. } => {
+                GddToolError::PostEditWalDangling {
+                    path: path.clone(),
+                    reason: e.to_string(),
+                }
+            }
+            other @ (CoordinatorError::Resolve(_)
+            | CoordinatorError::Session(_)
+            | CoordinatorError::LeftBehind { .. }
+            | CoordinatorError::RecoverLeftPaths { .. }
+            | CoordinatorError::PostEditRead { .. }
+            | CoordinatorError::PostEditDrift { .. }) => GddToolError::Session(other.to_string()),
         }
     }
 }
@@ -1173,9 +1170,10 @@ impl From<CoordinatorError> for GddToolError {
 /// F3 (sol r2): TRUE iff a bage `apply_edit` outcome represents a DURABLE on-disk
 /// mutation — it SUCCEEDED (`Ok`: bytes written + read-back verified), or it failed
 /// AFTER the commit already wrote the file: the two read-back variants observe the
-/// POST-write bytes, and [`CoordinatorError::PostCommitWalClear`] is the commit's
-/// own WAL clear failing past the write. Every remaining reject is caught before
-/// that file's bytes land → FALSE. The reserve-settle consults this to RETAIN the
+/// POST-write bytes, [`CoordinatorError::LandedWalNotCleared`] is the WAL clear
+/// failing past the write, and a [`CoordinatorError::LeftBehind`] whose residue
+/// names a PATH may still hold this edit's bytes. Every remaining reject leaves
+/// the disk as found → FALSE. The reserve-settle consults this to RETAIN the
 /// trusted-root pin on ANY post-mutation edit failure (never release a root the
 /// artifact demonstrably wrote under to a rival).
 ///
@@ -1187,9 +1185,13 @@ fn applied_landed_disk(applied: &Result<AppliedEdit, CoordinatorError>) -> bool 
     match err {
         CoordinatorError::PostEditRead { .. }
         | CoordinatorError::PostEditDrift { .. }
-        | CoordinatorError::PostCommitWalClear { .. } => true,
+        | CoordinatorError::LandedWalNotCleared { .. } => true,
+        CoordinatorError::LeftBehind { residue, .. } => residue.iter().any(|r| match r {
+            Residue::NotUndone { .. } | Residue::ChangedSince { .. } => true,
+            Residue::IntentNotCleared { .. } => false,
+        }),
         CoordinatorError::Resolve(_)
-        | CoordinatorError::RejectRollback { .. }
+        | CoordinatorError::RecoverLeftPaths { .. }
         | CoordinatorError::RegionConflict { .. }
         | CoordinatorError::Drift { .. }
         | CoordinatorError::Exists { .. }
@@ -1300,21 +1302,17 @@ impl From<GddToolError> for rmcp::ErrorData {
             // fault, not caller-fault `invalid_params`), but now with a recovery
             // payload. The Display string still names the hash for logs.
             // The file write LANDED with no graph fold: machine-driven recovery
-            // must reconcile durable bytes, and whether the next `recover`
-            // reverts them decides how, so both travel as structured fields
-            // rather than making a client string-parse a generic session error.
-            ref e @ GddToolError::PostEditWalDangling {
-                ref path,
-                intent_dangles,
-                ..
-            } => rmcp::ErrorData::internal_error(
-                e.to_string(),
-                Some(serde_json::json!({
-                    "hylla_error": "post_edit_wal_dangling",
-                    "path": path,
-                    "intent_dangles": intent_dangles,
-                })),
-            ),
+            // must reconcile durable bytes, so the path travels as a structured
+            // field rather than making a client string-parse a session error.
+            ref e @ GddToolError::PostEditWalDangling { ref path, .. } => {
+                rmcp::ErrorData::internal_error(
+                    e.to_string(),
+                    Some(serde_json::json!({
+                        "hylla_error": "post_edit_wal_dangling",
+                        "path": path,
+                    })),
+                )
+            }
             ref e @ GddToolError::PromoteAfterCommit { ref commit, .. } => {
                 rmcp::ErrorData::internal_error(
                     e.to_string(),
@@ -2616,8 +2614,8 @@ impl HyllaServer {
         //
         // F3 (sol r2): drive it OUT of the settle body so the settle learns whether
         // bytes LANDED. `apply_edit`'s post-write variants (`PostEditRead`,
-        // `PostEditDrift`, `PostCommitWalClear`) mean the file was ALREADY
-        // rewritten — a subsequent re-ingest failure must RETAIN the trusted-root
+        // `PostEditDrift`, `LandedWalNotCleared`, a path-naming `LeftBehind`) mean
+        // the file may ALREADY be rewritten — a subsequent re-ingest failure must RETAIN the trusted-root
         // pin (never release it to a rival); every earlier reject leaves the bytes
         // untouched (`applied_landed_disk` = false → released).
         let applied = self.gdd().apply_edit(&resolver, &node_id, new_text);
@@ -13122,12 +13120,10 @@ mod tests {
         let landed = rmcp::ErrorData::from(GddToolError::PostEditWalDangling {
             path: "/repo/main.go".into(),
             reason: "wal: remove: Permission denied".into(),
-            intent_dangles: true,
         });
         let payload = landed.data.expect("structured recovery payload");
         assert_eq!(payload["hylla_error"], "post_edit_wal_dangling");
         assert_eq!(payload["path"], "/repo/main.go");
-        assert_eq!(payload["intent_dangles"], true);
 
         let clean = rmcp::ErrorData::from(GddToolError::Session("lint rejected".into()));
         assert!(
@@ -13140,50 +13136,52 @@ mod tests {
         );
     }
 
-    fn post_commit_wal_clear(intent_dangles: bool) -> CoordinatorError {
-        CoordinatorError::PostCommitWalClear {
+    fn wal_error() -> hylla_gdd::WalError {
+        hylla_gdd::WalError::Io {
+            op: "remove",
+            path: "bage-intent-00.wal".into(),
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        }
+    }
+
+    fn landed_wal_not_cleared() -> CoordinatorError {
+        CoordinatorError::LandedWalNotCleared {
             path: "/repo/main.go".into(),
-            source: hylla_gdd::SessionError::Conflict {
+            source: wal_error(),
+        }
+    }
+
+    fn left_behind(residue: Residue) -> CoordinatorError {
+        CoordinatorError::LeftBehind {
+            cause: Box::new(CoordinatorError::RegionConflict {
                 path: "/repo/main.go".into(),
-                reason: "stand-in source".into(),
-            },
-            retry_failure: intent_dangles.then(|| {
-                Box::new(hylla_gdd::SessionError::Conflict {
-                    path: "/repo/main.go".into(),
-                    reason: "stand-in retry".into(),
-                })
+                reason: "stale region".into(),
             }),
+            residue: vec![residue],
         }
     }
 
     /// The coordinator's landed-then-failed variant must reach the wire under
-    /// its own tag with the bytes' fate intact; falling through to the
-    /// generic session arm would tell the caller to retry an edit that landed.
+    /// its own tag; falling through to the generic session arm would tell the
+    /// caller to retry an edit that landed.
     #[test]
-    fn a_post_commit_wal_clear_maps_to_the_landed_tool_error() {
-        for dangles in [true, false] {
-            let err = GddToolError::from(post_commit_wal_clear(dangles));
-            assert!(
-                matches!(
-                    err,
-                    GddToolError::PostEditWalDangling {
-                        ref path,
-                        intent_dangles,
-                        ..
-                    } if path == "/repo/main.go" && intent_dangles == dangles
-                ),
-                "{err:?}"
-            );
-        }
+    fn a_landed_wal_not_cleared_maps_to_the_landed_tool_error() {
+        let err = GddToolError::from(landed_wal_not_cleared());
+        assert!(
+            matches!(
+                err,
+                GddToolError::PostEditWalDangling { ref path, .. } if path == "/repo/main.go"
+            ),
+            "{err:?}"
+        );
     }
 
     /// The settle keeps the trusted-root pin only when bytes landed, so the
     /// post-write clear failure must count as landed and a pre-write reject
     /// must not.
     #[test]
-    fn a_post_commit_wal_clear_counts_as_a_landed_edit() {
-        assert!(applied_landed_disk(&Err(post_commit_wal_clear(true))));
-        assert!(applied_landed_disk(&Err(post_commit_wal_clear(false))));
+    fn a_landed_wal_not_cleared_counts_as_a_landed_edit() {
+        assert!(applied_landed_disk(&Err(landed_wal_not_cleared())));
         assert!(!applied_landed_disk(&Err(
             CoordinatorError::RegionConflict {
                 path: "/repo/main.go".into(),
@@ -13198,36 +13196,35 @@ mod tests {
         ))));
     }
 
-    /// A reject whose rollback failed wrote no bytes, so the pin is released;
-    /// both causes must still reach the caller rather than the reject alone.
+    /// Residue naming a PATH may still hold the edit's bytes, so the pin is
+    /// kept; a stray intent alone left the disk as found, so it is released.
+    /// Either way the cause and the residue reach the caller.
     #[test]
-    fn a_reject_whose_rollback_failed_keeps_both_causes() {
-        let err = CoordinatorError::RejectRollback {
-            reject: Box::new(CoordinatorError::RegionConflict {
-                path: "/repo/main.go".into(),
-                reason: "stale region".into(),
-            }),
-            rollback: hylla_gdd::SessionError::Conflict {
-                path: "/repo/main.go".into(),
-                reason: "rollback clear refused".into(),
-            },
-        };
-        let landed = applied_landed_disk(&Err(err));
-        assert!(!landed, "no bytes landed");
+    fn a_left_behind_edit_counts_as_landed_only_when_a_path_was_left() {
+        let path = |p: &str| p.to_string();
+        assert!(applied_landed_disk(&Err(left_behind(
+            Residue::ChangedSince {
+                path: path("/repo/main.go")
+            }
+        ))));
+        assert!(applied_landed_disk(&Err(left_behind(Residue::NotUndone {
+            path: path("/repo/main.go"),
+            source: Box::new(hylla_gdd::SessionError::Usage("put-back refused".into())),
+        }))));
+        assert!(!applied_landed_disk(&Err(left_behind(
+            Residue::IntentNotCleared {
+                id: "00".into(),
+                source: wal_error(),
+            }
+        ))));
 
-        let err = CoordinatorError::RejectRollback {
-            reject: Box::new(CoordinatorError::RegionConflict {
-                path: "/repo/main.go".into(),
-                reason: "stale region".into(),
-            }),
-            rollback: hylla_gdd::SessionError::Conflict {
-                path: "/repo/main.go".into(),
-                reason: "rollback clear refused".into(),
-            },
-        };
-        let text = GddToolError::from(err).to_string();
+        let text = GddToolError::from(left_behind(Residue::ChangedSince {
+            path: path("/repo/main.go"),
+        }))
+        .to_string();
         assert!(text.contains("stale region"), "{text}");
-        assert!(text.contains("rollback clear refused"), "{text}");
+        assert!(text.contains("left behind"), "{text}");
+        assert!(text.contains("changed since"), "{text}");
     }
 
     /// F4 (sol BLOCKER): a trust decision REVOKED in the gate->write window must be
