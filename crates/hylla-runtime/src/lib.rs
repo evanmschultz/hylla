@@ -1139,7 +1139,7 @@ pub mod run {
             crate::routes::to_harness_profile(&stored).expect("row lowers")
         }
 
-        /// The SHIPPED omp floor. `BuiltinDenySet::default()` vouches no argv at all, so the
+        /// The SHIPPED omp floor. An empty `BuiltinDenySet` vouches no argv at all, so the
         /// vouch gate refuses a spawn at its own program name — which is the gate working, and
         /// not what this oracle is about.
         fn shipped_omp_floor() -> hylla_harness::BuiltinDenySet {
@@ -1174,7 +1174,7 @@ pub mod run {
                     &profile,
                     &run,
                     "task",
-                    &hylla_harness::BuiltinDenySet::default(),
+                    &hylla_harness::BuiltinDenySet::new(Vec::new()),
                 )
                 .expect_err("unresolved profile cannot authenticate");
 
