@@ -26,6 +26,6 @@ pub use join::{
 };
 pub use manifest::{
     CargoManifestParser, DeclaredDep, GoManifestParser, LockEdge, LockedDep, ManifestError,
-    ManifestParser, NpmManifestParser,
+    ManifestParser, NpmManifestParser, PoetryManifestParser, YarnManifestParser,
 };
 pub use nav::{DepGraphReport, DependencyGraph, build_dependency_graph, dep_package_id};

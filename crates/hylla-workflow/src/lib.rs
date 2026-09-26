@@ -71,9 +71,9 @@ pub use audit_agent::{
 pub use board::{Board, Column};
 pub use def::{
     Arm, COMPOSITE_KIND, CompositeDef, CompositeError, CompositeLibrary, DEFINITION_SCHEMA_VERSION,
-    Edge, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, SchemaShapeError, Subscription,
-    WorkflowDefinition, canonical_json, conditional_input_hash, definition_json_schema,
-    executable_node_kinds, input_hash,
+    Edge, ForEach, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, SchemaShapeError,
+    Subscription, WorkflowDefinition, canonical_json, conditional_input_hash,
+    definition_json_schema, executable_node_kinds, input_hash,
 };
 pub use defaults::{
     SeedError, SeedReport, ShippedComponent, ShippedProfile, ShippedPrompt, seed_shipped_defaults,
@@ -405,6 +405,7 @@ mod tests {
                     prompt: PromptKey::new("g", "enrichment", "summarize"),
                     inputs: Inputs::new(),
                     gate: None,
+                    for_each: None,
                 }],
                 edges: vec![],
             },
@@ -445,6 +446,7 @@ mod tests {
                     prompt: PromptKey::new("g", "enrichment", "summarize"),
                     inputs: Inputs::new(),
                     gate: None,
+                    for_each: None,
                 }],
                 edges: vec![],
             },
@@ -461,6 +463,7 @@ mod tests {
             prompt: PromptKey::new("g", "enrichment", "summarize"),
             inputs: Inputs::new(),
             gate: None,
+            for_each: None,
         });
         def
     }

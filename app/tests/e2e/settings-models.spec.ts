@@ -510,8 +510,20 @@ let backend: RealBackend;
 interface AlgoField {
   label: string;
   kind: "text" | "number" | "token";
-  key: keyof AlgoModelSetting | "algo_id";
+  key: keyof EditableSetting | "algo_id";
 }
+
+/**
+ * Fields the form has no control for. The panel carries them through a save
+ * untouched, so a round trip that never declares them must read them back absent.
+ */
+type UneditedField =
+  | "max_batch_items"
+  | "max_batch_bytes"
+  | "request_dimensions";
+
+/** Every field the form can write; `Required` makes the fixtures range over it. */
+type EditableSetting = Required<Omit<AlgoModelSetting, UneditedField>>;
 
 const ALGO_FIELDS: readonly AlgoField[] = [
   { label: "Algo id", kind: "text", key: "algo_id" },
@@ -706,7 +718,7 @@ async function selectToken(
 async function fillSetting(
   page: Page,
   algoId: string,
-  setting: Required<AlgoModelSetting>,
+  setting: EditableSetting,
   includeAlgoId: boolean,
 ): Promise<void> {
   for (const field of ALGO_FIELDS) {
@@ -823,7 +835,7 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
     const errors = collectPrefixedBrowserErrors(page);
     const algoId = freshAlgoId(testInfo);
     liveRows.add(algoId);
-    const first: Required<AlgoModelSetting> = {
+    const first: EditableSetting = {
       model: "openrouter/z-ai/glm-5.3-flash",
       reasoning_effort: "high",
       max_input_tokens: 8192,
@@ -833,7 +845,7 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
       fallback_policy: "split",
       margin: 256,
     };
-    const revised: Required<AlgoModelSetting> = {
+    const revised: EditableSetting = {
       model: "openrouter/deepseek/deepseek-v4.1-flash",
       reasoning_effort: "medium",
       max_input_tokens: 16384,

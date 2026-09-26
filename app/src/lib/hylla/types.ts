@@ -332,6 +332,31 @@ export interface IngestSummary {
    * language was served.
    */
   unserved_languages: UnservedLanguage[];
+  /** The skip list applied and every file it kept out of the walk. */
+  skip_list: SkipListReport;
+}
+
+/** One declared skip list and the layer that set it — `hylla_ingest::skiplist::DeclaredList`. */
+export interface DeclaredSkipList {
+  literals: string[];
+  /** `built-in default`, or `settings:ingest.skip` when a row changed it. */
+  provenance: string;
+}
+
+/** One file the skip list dropped — `hylla_ingest::skiplist::SkipListed`. */
+export interface SkipListed {
+  path: string;
+  rule: { list: "filename" | "dir" | "extension"; literal: string };
+}
+
+/** `hylla_ingest::skiplist::SkipListReport`; `declared` is null only on an old report. */
+export interface SkipListReport {
+  declared: {
+    filenames: DeclaredSkipList;
+    dirs: DeclaredSkipList;
+    extensions: DeclaredSkipList;
+  } | null;
+  skipped: SkipListed[];
 }
 
 /** One walked code language no server reached — `hylla_fe_api::UnservedLanguage`. */

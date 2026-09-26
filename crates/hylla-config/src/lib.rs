@@ -32,6 +32,7 @@ pub mod pdf_gate;
 pub mod prompts;
 pub mod provenance;
 pub mod providers;
+pub mod skip_list;
 pub mod split_size;
 pub mod storage_write;
 pub mod thresholds;
@@ -80,6 +81,10 @@ pub use providers::{
     EnvVarName, ProviderAuthMode, ProviderBaseUrl, ProviderConfig, ProviderModelRoute, ProviderRef,
     ProviderSetting, ResolvedProviderModel, WireModel, resolve_provider, resolve_provider_model,
     resolve_secret_from_env, split_provider_model,
+};
+pub use skip_list::{
+    SKIP_DIRS_FIELD, SKIP_EXTENSIONS_FIELD, SKIP_FILENAMES_FIELD, SKIP_LIST_ROW,
+    SKIP_LIST_SHIPPED_JSON, SkipListDeclaration, SkipListRow, resolve_skip_list,
 };
 // Keys stay module-scoped: `workflow_run`'s backoff keys already own the
 // crate-root names.
@@ -225,6 +230,25 @@ pub enum ConfigError {
          matches nothing (no `[] = disabled`)"
     )]
     EmptyInventory { key: String },
+
+    /// A literal list holds a blank entry, which as a path-name literal would
+    /// match nothing a user meant and hides the typo that produced it.
+    #[error("config key `{key}` holds a blank entry; remove it or name what it matches")]
+    BlankListEntry { key: String },
+
+    /// A literal list holds an entry the matcher can never equal, so the typo
+    /// would skip nothing and say nothing.
+    #[error("config key `{key}` holds {entry:?}, which can never match: {reason}")]
+    UnmatchableListEntry {
+        key: String,
+        entry: String,
+        reason: &'static str,
+    },
+
+    /// The `settings.db` skip-list row carries an unknown field, a wrongly
+    /// typed value, or is not an object. `detail` is serde's own message.
+    #[error("settings row `{key}` is not a valid skip list: {detail}")]
+    InvalidSkipListRow { key: String, detail: String },
 
     /// A weighted-graph tuning parameter (blend weight, UCB coefficient, or
     /// activation decay half-life/floor) resolved to a value outside its
