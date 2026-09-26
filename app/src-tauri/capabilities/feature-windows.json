@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "feature-windows",
+  "description": "Lets the main window open the Kanban and Graph windows. Those pages call only app commands, which need no capability; tests/feature_windows.rs fails if one starts using a plugin API.",
+  "platforms": ["macOS", "windows", "linux"],
+  "windows": ["main"],
+  "permissions": ["core:webview:allow-create-webview-window"]
+}
