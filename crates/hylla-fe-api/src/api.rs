@@ -304,6 +304,10 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
             FeError::MissingEmbeddingDeclaration { eligible_nodes }
         }
         IngestError::LanguageServerMissing(missing) => FeError::LanguageServerMissing(missing),
+        // The only gate this host installs is [`PromptProfileGate`]'s, and it
+        // runs on memory after the walk: every refusal it raises is about the
+        // declaration, never a store fault.
+        IngestError::PlanRefused(refusal) => FeError::PromptProfile(refusal),
         IngestError::ReadArtifact(source)
         | IngestError::Apply(source)
         | IngestError::UpsertArtifact(source)
@@ -414,13 +418,14 @@ pub trait ArtifactRootSink: Send + Sync {
 /// cannot drift into accepting three different profiles for one corpus.
 #[async_trait]
 pub trait PromptProfileGate: Send + Sync {
-    /// Refuses unless `artifact`'s recorded profile resolves to a body at every
-    /// coordinate the declared taxonomy requires. No recorded profile is not a
-    /// refusal: enrichment then runs with no prompt rather than one nobody chose.
-    async fn check_serving(
+    /// The gate an ingest of `artifact` installs on its pipeline, which runs it
+    /// after the walk and before the first write. `None` when the artifact
+    /// records no profile: enrichment then runs with no prompt rather than one
+    /// nobody chose.
+    async fn ingest_gate(
         &self,
         artifact: &hylla_model::ArtifactRef,
-    ) -> Result<(), crate::FeError>;
+    ) -> Result<Option<Arc<dyn hylla_ingest::PlanGate>>, crate::FeError>;
 }
 
 /// Splits the gate's ONE error type onto the two statuses it owes.
@@ -440,46 +445,62 @@ fn prompt_profile_error(err: hylla_prompt::ProfileResolveError) -> FeError {
 }
 
 /// settings.db holds both halves the gate reads — the artifact's pin and the
-/// bodies that profile declares.
+/// bodies that profile declares — plus the host's declared config file, the
+/// taxonomy's file layer.
+///
+/// The taxonomy resolves exactly as the MCP and CLI hosts resolve it: shipped
+/// declaration, then the host's config file, then the environment, then the
+/// stored rows. The HOST names the file, because the host resolved its own
+/// cascade; this contract crate owns no second reading of it.
 ///
 /// This surface takes no profile ARGUMENT: `IngestRequest` carries none, so a
 /// first ingest from the desktop records nothing and the gate has nothing to
 /// check. What it closes is re-ingest of an artifact somebody DID pin, which is
 /// where a profile edited since can stop serving.
 #[cfg(feature = "work-board")]
+#[derive(Clone)]
+pub struct SettingsPromptGate {
+    settings: hylla_settings::SettingsDb,
+    config_path: Option<camino::Utf8PathBuf>,
+}
+
+#[cfg(feature = "work-board")]
+impl SettingsPromptGate {
+    /// The gate over `settings`, with `config_path` as the taxonomy's file
+    /// layer — `None` for a host that declares no config file.
+    #[must_use]
+    pub fn new(
+        settings: hylla_settings::SettingsDb,
+        config_path: Option<camino::Utf8PathBuf>,
+    ) -> Self {
+        Self {
+            settings,
+            config_path,
+        }
+    }
+}
+
+#[cfg(feature = "work-board")]
 #[async_trait]
-impl PromptProfileGate for hylla_settings::SettingsDb {
-    async fn check_serving(
+impl PromptProfileGate for SettingsPromptGate {
+    async fn ingest_gate(
         &self,
         artifact: &hylla_model::ArtifactRef,
-    ) -> Result<(), crate::FeError> {
-        let box_err = prompt_profile_error;
-        // No config path: this host resolved its own cascade already and the
-        // contract crate owns no second reading of it, exactly as with the blend
-        // weights. A stored row is the route an operator has here.
-        let taxonomy = hylla_prompt::Taxonomy::resolve(None, Some(self))
-            .await
-            .map_err(box_err)?;
-        let rules = self
-            .unit_rules_all()
-            .await
-            .map_err(|e| FeError::UnitDeclarations(Box::new(e)))?;
-        let containers = self
-            .unit_language_containers()
-            .await
-            .map_err(|e| FeError::UnitDeclarations(Box::new(e)))?;
-        hylla_prompt::resolve_ingest_profile(
+    ) -> Result<Option<Arc<dyn hylla_ingest::PlanGate>>, crate::FeError> {
+        let taxonomy =
+            hylla_prompt::Taxonomy::resolve(self.config_path.as_deref(), Some(&self.settings))
+                .await
+                .map_err(prompt_profile_error)?;
+        let gate = hylla_prompt::resolve_ingest_profile(
             &taxonomy,
-            self,
+            &self.settings,
             artifact,
             None,
-            &rules,
-            &containers,
             hylla_prompt::SUMMARIZE_ACTION,
         )
         .await
-        .map(|_| ())
-        .map_err(box_err)
+        .map_err(prompt_profile_error)?;
+        Ok(gate.map(|g| Arc::new(g) as Arc<dyn hylla_ingest::PlanGate>))
     }
 }
 
@@ -928,13 +949,13 @@ impl LiveFeApi {
                 return Err(FeError::UnresolvableContentEmbedding(Arc::clone(error)));
             }
         };
-        // BEFORE any write, for the same reason the release identity below is
-        // parsed up front: a profile that can no longer serve this corpus must
-        // leave the graph byte-identical. THE SAME rule the MCP tool and the CLI
-        // command run, through the same entry point.
-        if let Some(gate) = &self.prompt_profiles {
-            gate.check_serving(&req.artifact).await?;
-        }
+        // Read BEFORE any write; the gate itself runs inside the pipeline, after
+        // the walk and before the first write. THE SAME gate the MCP tool and
+        // the CLI command install, through the same entry point.
+        let plan_gate = match &self.prompt_profiles {
+            Some(gate) => gate.ingest_gate(&req.artifact).await?,
+            None => None,
+        };
         // Bit-pack the release identity FIRST — before ANY ingest write —
         // through the shared semver→`Version` encoding (the exact path CLI/MCP
         // use). A malformed string fails HERE, stranding no rows; a well-formed
@@ -973,14 +994,19 @@ impl LiveFeApi {
             Some(root) => language_servers.in_workspace_root(root.clone()),
             None => language_servers,
         };
-        let report = code_only_pipeline(self.storage.clone(), runtime)
+        let pipeline = code_only_pipeline(self.storage.clone(), runtime)
             .with_language_servers(language_servers)
             .with_session_pool(self.lsp_session_pool.clone())
-            // The tier the gate above DEMANDS a body for. Without it this host
-            // drops every file into `ungrouped_files` while CLI and MCP build a
-            // package tier over the same repo.
+            // Without it this host drops every file into `ungrouped_files` while
+            // CLI and MCP build a package tier over the same repo, and the gate
+            // plans no container.
             .with_language_containers(language_containers)
-            .with_embedding_units(embedding_units)
+            .with_embedding_units(embedding_units);
+        let pipeline = match plan_gate {
+            Some(gate) => pipeline.with_plan_gate(gate),
+            None => pipeline,
+        };
+        let report = pipeline
             .ingest_with_publication(&req.repo, req.artifact.clone(), snapshot, Some(mapping))
             .await
             .map_err(map_code_ingest_error)?;
@@ -3119,14 +3145,15 @@ mod tests {
     /// The control is a second artifact through the SAME api with no pin, which
     /// must ingest — without it a gate that refused everything would look
     /// identical to one that read the pin.
+    #[cfg(feature = "work-board")]
     #[tokio::test]
     async fn a_pinned_profile_that_cannot_serve_refuses_before_any_node_is_published() {
         let storage = embedding_store().await;
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("open settings");
-        let api =
-            embedding_api(storage.clone()).with_prompt_profile_gate(Arc::new(settings.clone()));
+        let api = embedding_api(storage.clone())
+            .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(settings.clone(), None)));
 
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
@@ -3198,14 +3225,15 @@ mod tests {
     /// store cannot read answers `500`, never the `400` that sends an operator
     /// editing prompt bodies. A row naming another pair is the store fault
     /// producible on demand.
+    #[cfg(feature = "work-board")]
     #[tokio::test]
     async fn a_pin_row_the_store_cannot_read_answers_500_before_any_node_is_published() {
         let storage = embedding_store().await;
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("open settings");
-        let api =
-            embedding_api(storage.clone()).with_prompt_profile_gate(Arc::new(settings.clone()));
+        let api = embedding_api(storage.clone())
+            .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(settings.clone(), None)));
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
             .expect("write fixture");
@@ -3258,6 +3286,7 @@ mod tests {
     /// Driven through the production classifier rather than a wedged store,
     /// because both classes must be observable and only one of them is
     /// producible on demand.
+    #[cfg(feature = "work-board")]
     #[test]
     fn the_prompt_profile_gate_answers_a_store_fault_and_a_refused_declaration_apart() {
         let refusal =

@@ -590,8 +590,12 @@ fn desktop_api(
         // without it every disk leg on a freshly ingested artifact refuses.
         .with_artifact_root_sink(Arc::new(settings.clone()))
         // The SAME gate the MCP and CLI ingest hosts run: a profile that can no
-        // longer serve this artifact refuses before a node is published.
-        .with_prompt_profile_gate(Arc::new(settings.clone()))
+        // longer serve this artifact refuses before a node is published. No
+        // config file: this host's cascade declares none.
+        .with_prompt_profile_gate(Arc::new(hylla_fe_api::SettingsPromptGate::new(
+            settings.clone(),
+            None,
+        )))
         // Servers are rooted at a copy under this host's resolved data dir,
         // never at the repository: a server writes into the tree it is rooted
         // at, and ingest must leave the checkout exactly as it found it.

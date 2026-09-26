@@ -1396,8 +1396,7 @@ mod tests {
         }
         assert_eq!(served, 5, "the per-node lookup still reads the registry");
 
-        let gate =
-            prompt_profile::resolve_declared_profile(&taxonomy, &settings, group.as_str()).await;
+        let gate = prompt_profile::resolve_declared_profile(&settings, group.as_str()).await;
         assert!(
             matches!(
                 gate,

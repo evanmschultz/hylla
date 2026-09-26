@@ -27,13 +27,9 @@ use crate::provenance::Resolved;
 /// whose parser mints other raw kinds redeclares `prompts.node_types` in TOML
 /// and wins over this layer, kind by kind.
 ///
-/// AN ENTRY DECLARED AHEAD OF ITS EMITTER IS NOT FREE, which is why no `book.*`
-/// kind is declared here while the book builders are unbuilt. A `required` entry
-/// is a body the INGEST GATE demands of every operator profile, so declaring a
-/// kind nothing mints obliges a body for a node that cannot exist, and the
-/// operator has no way to tell which of their bodies are load-bearing. The
-/// reverse guard in `hylla-prompt` ranges over every demanded key for this
-/// reason. Declare a kind in the same change that mints it.
+/// A `required` entry is a body the ingest gate demands only of an ingest whose
+/// walk plans that kind, so an entry declared ahead of its emitter costs no
+/// profile anything.
 ///
 /// The required entries carry the EXPECTED registry key rather than leaving a
 /// consumer to derive one. A gate that authors its own pair-to-key table can
