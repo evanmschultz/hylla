@@ -99,7 +99,8 @@ pub use prompt::PromptTemplate;
 pub use prompt_group::{GroupDeleteError, PromptGroup, PromptGroupError, ReferencingTemplate};
 pub use prompt_profile::{Description, DescriptionError, PromptProfile, PromptProfileError};
 pub use prompt_seed::{
-    BodySeed, ComponentSeed, ProfileSeed, PromptSeedReport, SkippedBody, SkippedProfile,
+    BodySeed, ComponentSeed, ProfileSeed, PromptSeedReport, ShippedPromptLayer, SkippedBody,
+    SkippedProfile,
 };
 pub use retry::OpenLockBudget;
 pub use routes::{AgentRouteRow, shipped_agent_routes};

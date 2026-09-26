@@ -411,11 +411,6 @@ pub async fn run(
     // Opening seeds the shipped unit rules and server declarations, so the data
     // dir an ingest writes never lacks the declarations its graph is read by.
     let settings = common::open_settings_db(config_path).await?;
-    // The shipped prompt sets, so a fresh install can name one; insert-if-absent,
-    // so a user's edit survives.
-    hylla_workflow::seed_shipped_defaults(&settings)
-        .await
-        .context("seed the shipped prompt sets")?;
     // Servers are rooted at a copy under the resolved data dir, never at the
     // repository: a server writes into the tree it is rooted at, and ingest
     // must leave the checkout exactly as it found it.

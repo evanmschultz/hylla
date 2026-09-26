@@ -16,7 +16,8 @@ use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_config::{
-    models, resolve_data_dirs, resolve_policy_root, Cascade, Layer, POLICY_ROOT_KEY,
+    models, resolve_data_dirs, resolve_declared_policy_root, Cascade, Layer, LAGOM_ROW,
+    POLICY_ROOT_KEY,
 };
 use hylla_fe_api::card_answer::{CardAnswerError, CardAnswerRunner};
 use hylla_fe_api::workflow_start::WorkflowStarter;
@@ -33,7 +34,7 @@ use hylla_storage::{GraphHead, Storage};
 use hylla_storage_libsql::LibsqlStorage;
 use tauri::State;
 
-use crate::desktop_settings::{chain, env_var, DesktopSettings};
+use crate::desktop_settings::{chain, DesktopSettings};
 
 /// A store under the data root refused to open. The operator can only act on
 /// a refusal that names the file.
@@ -101,12 +102,19 @@ pub enum AnswerReadiness {
 }
 
 /// A resumed run spawns under the declared policy root; Hylla picks no default.
-fn answer_readiness(cascade: &Cascade) -> AnswerReadiness {
-    match resolve_policy_root(cascade) {
+async fn answer_readiness(cascade: &Cascade, settings: &SettingsDb) -> AnswerReadiness {
+    let row = match settings.setting_get(LAGOM_ROW).await {
+        Ok(entry) => entry.map(|e| e.value),
+        Err(e) => {
+            return AnswerReadiness::NotConfigured(format!(
+                "card answers are not configured: the {LAGOM_ROW} settings row did not read ({e})"
+            ))
+        }
+    };
+    match resolve_declared_policy_root(cascade, row.as_ref()) {
         Ok(_) => AnswerReadiness::Configured,
         Err(e) => AnswerReadiness::NotConfigured(format!(
-            "card answers are not configured: {POLICY_ROOT_KEY} did not resolve ({e}); declare it in the desktop settings file or as {} and relaunch",
-            env_var(POLICY_ROOT_KEY)
+            "card answers are not configured: {POLICY_ROOT_KEY} did not resolve ({e}); relaunch once it is declared"
         )),
     }
 }
@@ -693,7 +701,7 @@ async fn build_state_from(
     let work = WorkGraph::open(&dirs, cascade)
         .await
         .map_err(|e| StoreOpenError::at(&work_path, e))?;
-    let answers = answer_readiness(cascade);
+    let answers = answer_readiness(cascade, &settings).await;
     if let AnswerReadiness::NotConfigured(refusal) = &answers {
         log::warn!("hylla: {refusal}");
     }
@@ -951,7 +959,7 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Libsq
             ))),
     );
     let cascade = test_cascade(root);
-    let answers = answer_readiness(&cascade);
+    let answers = answer_readiness(&cascade, &settings).await;
     assert_eq!(answers, AnswerReadiness::Configured);
     let dirs = resolve_data_dirs(&cascade, None).expect("resolve");
     assert!(dirs.root.path.as_std_path().starts_with(root));
@@ -1947,7 +1955,7 @@ mod tests {
             panic!("an undeclared policy root read as configured");
         };
         assert!(
-            refusal.contains(POLICY_ROOT_KEY) && refusal.contains("HYLLA_LAGOM__POLICY_ROOT"),
+            refusal.contains(POLICY_ROOT_KEY) && refusal.contains("hylla settings set lagom"),
             "{refusal}"
         );
         let (card_id, question_id) = seed_board_question(state.work(), "unconfigured").await;
@@ -2049,6 +2057,35 @@ mod tests {
         ));
         let state = build_state_from(cascade, Some(base)).await.expect("open");
         assert_eq!(state.answer_readiness(), &AnswerReadiness::Configured);
+    }
+
+    /// DL-390: the `lagom` settings.db row alone configures answers, with no
+    /// file and no environment. The control is the same root before the row
+    /// is written.
+    #[tokio::test]
+    async fn a_stored_lagom_row_is_configured_at_launch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let before = build_state_from(explicit_cascade(""), Some(base.clone()))
+            .await
+            .expect("open");
+        assert!(matches!(
+            before.answer_readiness(),
+            AnswerReadiness::NotConfigured(_)
+        ));
+        before
+            .settings()
+            .setting_set(
+                LAGOM_ROW,
+                &serde_json::json!({"policy_root": dir.path().to_str().expect("utf-8 tempdir")}),
+            )
+            .await
+            .expect("store the row");
+        drop(before);
+        let after = build_state_from(explicit_cascade(""), Some(base))
+            .await
+            .expect("reopen");
+        assert_eq!(after.answer_readiness(), &AnswerReadiness::Configured);
     }
 
     /// A settings.db from a newer build is refused naming the file and both

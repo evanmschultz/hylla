@@ -191,6 +191,34 @@ async fn model_and_provider_rows_are_whole_and_validated() {
     );
 }
 
+/// DL-390: the lagom policy root is a row `hylla settings set` writes, read
+/// back naming the row; a relative root is refused before anything lands.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_lagom_policy_root_is_a_settings_row() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    let root = data.join("policies");
+    let declared = json!({"policy_root": root.to_str().expect("utf8")});
+
+    let got = json_out(data, &["get", "lagom"]);
+    assert_eq!(
+        field(&got, "lagom.policy_root")["value"],
+        Value::Null,
+        "{got}"
+    );
+
+    let stderr = refused(data, "lagom", r#"{"policy_root":"packaging/lagom"}"#);
+    assert!(stderr.contains("relative"), "{stderr}");
+    assert_eq!(stored(data, "lagom").await, None, "a refusal wrote");
+
+    settings_set(data, "lagom", &declared.to_string());
+    assert_eq!(stored(data, "lagom").await, Some(declared));
+    let got = json_out(data, &["get", "lagom"]);
+    let f = field(&got, "lagom.policy_root");
+    assert_eq!(f["value"], json!(root.to_str().expect("utf8")), "{got}");
+    assert_eq!(f["source"], json!("settings:lagom"), "{got}");
+}
+
 #[test]
 fn an_unknown_key_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");

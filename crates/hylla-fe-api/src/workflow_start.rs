@@ -42,9 +42,10 @@ pub enum WorkflowStartError {
 /// The host's runner for developer-started workflows.
 pub struct WorkflowStarter {
     host: DeclaredRunHost,
-    /// Why every start would fail on a declaration, `None` when none would. Resolved at
+    /// Why every start would fail on a run bound, `None` when none would. Resolved at
     /// construction because a cascade's layers are fixed when it is built, so the start-time value
-    /// is the same; shared because every refused start returns it.
+    /// is the same; shared because every refused start returns it. The policy root is a settings
+    /// row that can change while the host lives, so it is read per start instead.
     undeclared: Option<Arc<ConfigError>>,
 }
 
@@ -60,7 +61,6 @@ impl WorkflowStarter {
     ) -> Self {
         // Not a refusal to construct: a host nobody starts a run on needs neither declaration.
         let undeclared = hylla_config::resolve_workflow_run_bounds(&cascade)
-            .and_then(|_| hylla_config::resolve_policy_root(&cascade))
             .err()
             .map(Arc::new);
         Self {
@@ -95,6 +95,11 @@ impl WorkflowStarter {
         if let Some(undeclared) = &self.undeclared {
             return Err(WorkflowStartError::Config(undeclared.clone()));
         }
+        self.host
+            .policy_root()
+            .await
+            .map_err(|e| WorkflowStartError::Run(Box::new(e.into())))?
+            .map_err(|e| WorkflowStartError::Config(Arc::new(e)))?;
 
         let report = run_declared(
             &self.host,

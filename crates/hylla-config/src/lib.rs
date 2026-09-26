@@ -49,13 +49,14 @@ pub use board_channel::{
 };
 pub use cascade::Cascade;
 pub use components::{
-    BoardChannelRow, COMPONENTS, Component, ComponentOwner, NOTIFY_ROW, NOTIFY_SHIPPED_JSON,
-    NotifyRow, ResolvedField, component, component_layer, merge_row, resolve_components,
-    resolve_keys,
+    BoardChannelRow, COMPONENTS, Component, ComponentOwner, LAGOM_ROW, LagomRow, NOTIFY_ROW,
+    NOTIFY_SHIPPED_JSON, NotifyRow, ResolvedField, component, component_layer, merge_row,
+    resolve_components, resolve_keys,
 };
 pub use data_dir::{
     DATA_DIR_VAR, DataDirs, HYLLA_APP_ID, POLICY_ROOT_KEY, PathProvenance, ResolvedPath,
-    TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs, resolve_policy_root,
+    TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs, resolve_declared_policy_root,
+    resolve_policy_root,
 };
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
 pub use ingest::{INGEST_DEFAULTS_TOML, resolve_file_root_kinds};
@@ -199,10 +200,25 @@ pub enum ConfigError {
     /// a guessed location under the data root would silently seal agents
     /// against assets the operator never named.
     #[error(
-        "lagom policy root `{key}` was not declared in any layer; Hylla has no default \
-         policy-asset location (declare it, no silent default)"
+        "lagom policy root `{key}` is not declared; Hylla has no default policy-asset \
+         location. Declare it: hylla settings set lagom '{{\"policy_root\": \"<absolute dir>\"}}'"
     )]
     MissingPolicyRoot { key: String },
+
+    /// The lagom policy root came from the environment. It is an ordinary
+    /// setting, and ordinary settings are not overridable from env (DL-390
+    /// item 5); refused loudly rather than ignored, so a stale export cannot
+    /// sit unnoticed beside the row that actually governs.
+    #[error(
+        "`{var}` is not read: the lagom policy root is a settings.db row. Unset it and run \
+         hylla settings set lagom '{{\"policy_root\": \"<absolute dir>\"}}'"
+    )]
+    PolicyRootFromEnv { var: String },
+
+    /// A declared lagom policy root is relative, so every asset would load from
+    /// whatever directory the process happened to start in.
+    #[error("lagom policy root `{path}` is relative; declare an absolute directory")]
+    RelativePolicyRoot { path: Utf8PathBuf },
 
     /// A numeric bound resolved outside the range its own resolver declares.
     ///
