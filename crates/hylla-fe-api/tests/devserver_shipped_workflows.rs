@@ -33,8 +33,9 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// One GET, body parsed as JSON. `Connection: close` so the read ends on the server's EOF.
-fn get_json(addr: SocketAddr, target: &str) -> Value {
+/// One GET: the status line and the body parsed as JSON. `Connection: close` so the read ends
+/// on the server's EOF.
+fn get(addr: SocketAddr, target: &str) -> (String, Value) {
     let mut stream = TcpStream::connect(addr).expect("devserver accepts connections");
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
@@ -45,8 +46,16 @@ fn get_json(addr: SocketAddr, target: &str) -> Value {
     stream.read_to_end(&mut raw).expect("devserver responds");
     let text = String::from_utf8(raw).expect("utf8 response");
     let (head, body) = text.split_once("\r\n\r\n").expect("header/body split");
-    assert!(head.starts_with("HTTP/1.1 200"), "GET {target}: {head}");
-    serde_json::from_str(body).unwrap_or_else(|e| panic!("GET {target} body {body:?}: {e}"))
+    let status = head.lines().next().unwrap_or_default().to_owned();
+    let json =
+        serde_json::from_str(body).unwrap_or_else(|e| panic!("GET {target} body {body:?}: {e}"));
+    (status, json)
+}
+
+fn get_json(addr: SocketAddr, target: &str) -> Value {
+    let (status, body) = get(addr, target);
+    assert!(status.starts_with("HTTP/1.1 200"), "GET {target}: {status}");
+    body
 }
 
 /// Starts the devserver over a persistent settings.db under a fresh data dir.
@@ -128,4 +137,70 @@ async fn fresh_devserver_lists_the_shipped_default_and_keeps_an_edit() {
     let (_server, addr) = start_devserver(data.path());
     let def = get_json(addr, &format!("/workflow_def?id={SHIPPED_ID}"));
     assert_eq!(def["name"], json!("my edited process"), "{def}");
+}
+
+/// A declaration naming `composite`, stored verbatim as MCP stores it.
+fn composite_declaration(id: &str, composite: &str) -> Value {
+    json!({
+        "id": id,
+        "name": id,
+        "schema_version": hylla_workflow::DEFINITION_SCHEMA_VERSION,
+        "graph": {
+            "nodes": [
+                { "kind": "agent", "id": "draft", "agent_type": "enrichment",
+                  "prompt": { "group": "g", "node_type": "enrichment", "action": "summarize" },
+                  "inputs": {} },
+                { "kind": "composite", "id": "judge", "composite": composite,
+                  "inputs": { "candidates": { "step": "draft", "field": null } } }
+            ],
+            "edges": [ { "from": "draft", "to": "judge" } ]
+        }
+    })
+}
+
+/// A stored declaration naming the shipped `judge` composite reads back over HTTP as the
+/// resolved graph a run executes; one naming an undeclared composite is a 400 naming it, so a
+/// read path that accepted anything cannot pass.
+#[tokio::test]
+async fn a_stored_judge_declaration_reads_back_resolved() {
+    let data = tempfile::tempdir().expect("tempdir");
+    {
+        let db = SettingsDb::open(
+            data.path()
+                .join("settings.db")
+                .to_str()
+                .expect("utf8 tempdir"),
+        )
+        .await
+        .expect("open settings.db");
+        for (id, composite) in [("wf-judge", "judge"), ("wf-ghost", "no-such-composite")] {
+            db.workflow_upsert(
+                id,
+                id,
+                hylla_workflow::DEFINITION_SCHEMA_VERSION,
+                &composite_declaration(id, composite),
+            )
+            .await
+            .expect("verbatim store");
+        }
+    }
+
+    let (_server, addr) = start_devserver(data.path());
+    let def = get_json(addr, "/workflow_def?id=wf-judge");
+    assert_eq!(def["id"], json!("wf-judge"), "{def}");
+    let judge = def["graph"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|n| n["id"] == "judge")
+        .unwrap_or_else(|| panic!("judge step missing: {def}"));
+    assert_eq!(judge["kind"], json!("parallel"), "{def}");
+    assert!(
+        judge.to_string().contains(r#""agent_type":"judge""#),
+        "the judge body must be resolved in: {def}"
+    );
+
+    let (status, body) = get(addr, "/workflow_def?id=wf-ghost");
+    assert!(status.starts_with("HTTP/1.1 400"), "{status}: {body}");
+    assert!(body.to_string().contains("no-such-composite"), "{body}");
 }

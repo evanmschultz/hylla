@@ -42,7 +42,7 @@ use hylla_settings::{
     strip_provider_setting_prefix, AgentRouteRow, ApiAuthMode, EventRow, HarnessProfile,
     OutputMode, SettingsDb,
 };
-use hylla_workflow::{WorkflowDefinition, WorkflowPersistError};
+use hylla_workflow::{CompositeLibrary, WorkflowDefinition, WorkflowPersistError};
 use tauri::State;
 
 use crate::hylla::HyllaState;
@@ -721,7 +721,7 @@ pub async fn hylla_provider_settings_delete(
 ///
 /// The DAG body is deliberately absent — a list screen renders names, and
 /// shipping every body would hand the FE definitions that have not passed
-/// [`WorkflowDefinition::load`]'s gates. [`hylla_workflow_get`] is the gated
+/// [`WorkflowDefinition::load_declared`]'s gates. [`hylla_workflow_get`] is the gated
 /// door to a body.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WorkflowDefSummaryWire {
@@ -814,14 +814,19 @@ pub async fn hylla_workflow_list(
 }
 
 /// Off-Tauri core of [`hylla_workflow_get`]: reads through
-/// [`WorkflowDefinition::load`], so a stored body that no longer parses,
-/// agrees with its envelope, or validates is surfaced LOUD instead of handed
-/// back. Miss = `Ok(None)`.
+/// [`WorkflowDefinition::load_declared`] against the same shipped composite
+/// library a run resolves with, so a declaration naming `judge` or `fusion`
+/// reads back exactly when it would run, and a stored body that no longer
+/// parses, resolves, agrees with its envelope, or validates is surfaced LOUD
+/// instead of handed back. The body returned is the RESOLVED definition.
+/// Miss = `Ok(None)`.
 async fn workflow_get_impl(
     settings: &SettingsDb,
     id: &str,
 ) -> Result<Option<serde_json::Value>, String> {
-    let Some(def) = WorkflowDefinition::load(settings, id)
+    let composites = CompositeLibrary::shipped()
+        .map_err(|e| format!("shipped composite library is unusable: {e}"))?;
+    let Some(def) = WorkflowDefinition::load_declared(settings, id, &composites)
         .await
         .map_err(render_persist_error)?
     else {
@@ -1666,6 +1671,74 @@ mod tests {
             "only the accepted declaration may be listed"
         );
         assert_eq!(listed[0].name, "name-of-wf-good");
+    }
+
+    /// A declaration referencing the shipped `judge` composite, as MCP stores it
+    /// verbatim: an agent step feeding a composite reference.
+    fn composite_declaration(id: &str, composite: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "name": format!("name-of-{id}"),
+            "schema_version": hylla_workflow::DEFINITION_SCHEMA_VERSION,
+            "graph": {
+                "nodes": [
+                    { "kind": "agent", "id": "draft", "agent_type": "enrichment",
+                      "prompt": { "group": "g", "node_type": "enrichment", "action": "summarize" },
+                      "inputs": {} },
+                    { "kind": "composite", "id": "judge", "composite": composite,
+                      "inputs": { "candidates": { "step": "draft", "field": null } } }
+                ],
+                "edges": [ { "from": "draft", "to": "judge" } ]
+            }
+        })
+    }
+
+    /// A stored declaration naming `judge` reads back through the command as the
+    /// resolved graph a run would execute, and one naming an undeclared
+    /// composite is refused naming it — the negative arm keeps a read path that
+    /// accepted anything from passing.
+    #[tokio::test]
+    async fn a_stored_judge_declaration_reads_back_resolved() {
+        let db = db().await;
+        let schema = hylla_workflow::DEFINITION_SCHEMA_VERSION;
+        db.workflow_upsert(
+            "wf-judge",
+            "name-of-wf-judge",
+            schema,
+            &composite_declaration("wf-judge", "judge"),
+        )
+        .await
+        .expect("verbatim store");
+        db.workflow_upsert(
+            "wf-ghost",
+            "name-of-wf-ghost",
+            schema,
+            &composite_declaration("wf-ghost", "no-such-composite"),
+        )
+        .await
+        .expect("verbatim store");
+
+        let read = workflow_get_impl(&db, "wf-judge")
+            .await
+            .expect("a judge declaration must read back")
+            .expect("present");
+        assert_eq!(read["id"], "wf-judge");
+        let judge = read["graph"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|n| n["id"] == "judge")
+            .unwrap_or_else(|| panic!("judge step missing: {read}"));
+        assert_eq!(judge["kind"], "parallel", "{read}");
+        assert!(
+            judge.to_string().contains(r#""agent_type":"judge""#),
+            "the judge body must be resolved in: {read}"
+        );
+
+        let refusal = workflow_get_impl(&db, "wf-ghost")
+            .await
+            .expect_err("an undeclared composite must be refused");
+        assert!(refusal.contains("no-such-composite"), "got {refusal:?}");
     }
 
     /// A body that is not a DAG document at all is named as a shape error before

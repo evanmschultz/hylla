@@ -33,7 +33,7 @@ use hylla_settings::{
 };
 use hylla_storage::GraphHead;
 use hylla_work::WorkGraph;
-use hylla_workflow::{ValidationError, WorkflowDefinition, WorkflowPersistError};
+use hylla_workflow::{CompositeLibrary, ValidationError, WorkflowDefinition, WorkflowPersistError};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
@@ -1526,7 +1526,7 @@ async fn provider_settings_delete(
 ///
 /// The DAG body is absent by design — a list screen renders names, and shipping
 /// bodies here would hand out definitions that never passed
-/// [`WorkflowDefinition::load`]'s read gates. `GET /workflow_def` is the gated
+/// [`WorkflowDefinition::load_declared`]'s read gates. `GET /workflow_def` is the gated
 /// door to a body.
 #[derive(Serialize)]
 struct WorkflowDefSummary {
@@ -1631,14 +1631,20 @@ struct WorkflowIdParam {
 /// `GET /workflow_def?id=<id>`: one definition, or JSON `null` on a miss —
 /// never a substituted default.
 ///
-/// Reads through [`WorkflowDefinition::load`], so a stored body that no longer
-/// parses, agrees with its envelope, or validates is surfaced loud instead of
-/// handed back.
+/// Reads through [`WorkflowDefinition::load_declared`] against the same shipped
+/// composite library a run resolves with, so a declaration naming `judge` or
+/// `fusion` reads back exactly when it would run, and a stored body that no
+/// longer parses, resolves, agrees with its envelope, or validates is surfaced
+/// loud instead of handed back. The body served is the RESOLVED definition.
 async fn workflow_get(
     State(state): State<RouterState>,
     Query(q): Query<WorkflowIdParam>,
 ) -> Result<Json<Option<serde_json::Value>>, SettingsHttpError> {
-    let loaded = WorkflowDefinition::load(&state.settings, &q.id)
+    // A shipped asset that fails to parse is a build defect no request caused.
+    let composites = CompositeLibrary::shipped().map_err(|e| {
+        SettingsHttpError::Internal(format!("shipped composite library is unusable: {e}"))
+    })?;
+    let loaded = WorkflowDefinition::load_declared(&state.settings, &q.id, &composites)
         .await
         .map_err(workflow_http_error)?;
     let Some(def) = loaded else {
