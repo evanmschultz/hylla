@@ -153,6 +153,15 @@ each property. When you change it:
 - **Tailscale is guidance, not a dependency.** Documentation recommends binding to the Tailscale
   address; the link never relies on Tailscale for its security.
 
+## Open question: formats Hylla can't parse yet
+
+Help wanted. Today, if Hylla meets a file format it has no parser for, it stops the whole ingest and
+asks you to open an issue. It never guesses and never falls back to plain text.
+
+We want the community's ideas on what should happen later: graceful fallbacks, a warning instead of
+a failure, or rules users declare themselves. Until that's decided and recorded, the rule stays:
+**fail loud.** See roadmap item RM35 in `docs/DEFERRED.md`.
+
 ## Security issues
 
 Never as public issues — see [SECURITY.md](SECURITY.md).
