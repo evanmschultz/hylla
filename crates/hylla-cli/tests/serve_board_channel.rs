@@ -269,6 +269,77 @@ async fn an_answer_from_another_process_reaches_the_session_once() {
     assert!(channel_events(&rest).is_empty(), "stray events: {rest:?}");
 }
 
+/// A session that ends on an error exits non-zero on its own, its client still holding stdin, and
+/// closes its audit run as `failed`. The watcher is broken after a tool call opened the run: a
+/// question row it can no longer decode, then a write that moves the head so the next poll reads
+/// it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_fails_closes_its_audit_run_as_failed() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work).await;
+    ask(&work, "a-mine", ASKER).await;
+
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    serve.send(&json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "hylla_board_get", "arguments": {}},
+    }));
+    let answered = serve.recv();
+    assert_eq!(answered["id"], json!(2), "{answered}");
+
+    let conn = libsql::Builder::new_local(fixture.work_db.as_str())
+        .build()
+        .await
+        .expect("open work.db")
+        .connect()
+        .expect("connect");
+    let corrupted = conn
+        .execute(
+            "UPDATE nodes SET content = 'not a payload' WHERE kind = ?1",
+            [WorkNodeKind::Question.as_str()],
+        )
+        .await
+        .expect("corrupt the question");
+    assert_eq!(corrupted, 1, "exactly the one question row");
+    drop(conn);
+    ask(&work, "b-moves-the-head", "someone-else").await;
+
+    serve
+        .io
+        .wait_for_stderr(&mut serve.child, "board channel could not read work.db");
+    // A failed serve exits on its own, its client still holding stdin open.
+    let deadline = std::time::Instant::now() + response_ceiling();
+    let status = loop {
+        if let Some(status) = serve.child.try_wait().expect("poll hylla serve") {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = serve.child.kill();
+            let _ = serve.child.wait();
+            panic!("the serve outlived a broken watcher");
+        }
+        std::thread::sleep(Duration::from_millis(INTERVAL_MS));
+    };
+    assert!(!status.success(), "a broken watcher must end the serve");
+    drop(serve.stdin.take());
+    serve.io.join();
+
+    let audit = hylla_audit::AuditDb::open(
+        Utf8PathBuf::from_path_buf(fixture.data_dir.join("audit.db")).expect("utf8"),
+    )
+    .await
+    .expect("open audit.db");
+    let runs = audit
+        .runs_by_agent("board-channel-test", None)
+        .await
+        .expect("runs");
+    assert_eq!(runs.items.len(), 1, "{:?}", runs.items);
+    assert_eq!(runs.items[0].outcome, "failed", "{:?}", runs.items[0]);
+    assert!(runs.items[0].ended_ms.is_some(), "{:?}", runs.items[0]);
+}
+
 /// No flag: the cadence row alone declares nothing and sends nothing within
 /// forty intervals of an answer the on-test sees within one or two.
 #[tokio::test(flavor = "multi_thread")]

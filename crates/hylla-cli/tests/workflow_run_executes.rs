@@ -1074,6 +1074,195 @@ async fn a_step_whose_kind_has_no_route_is_refused_before_the_run_starts() {
     );
 }
 
+/// A run that was driven and FAILED exits non-zero, and the report it still prints carries the
+/// disposition and the reason: a script reading only the exit status must not take it for a
+/// success.
+#[tokio::test]
+async fn a_failed_run_exits_non_zero_and_reports_why() {
+    let sandbox = Sandbox::new();
+    let failing = sandbox.dir.path().join("failing-harness.sh");
+    write_script(&failing, "printf 'agent gave up\\n' >&2\nexit 7\n");
+    let upstream = stub_upstream(sandbox.dir.path());
+    let settings = sandbox.settings().await;
+    declared()
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    declare_route(&sandbox, &settings, &failing, &upstream).await;
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let output = sandbox.run_workflow(&minted.token);
+    let stdout = String::from_utf8(output.stdout.clone()).expect("stdout is utf8");
+    assert!(
+        !output.status.success(),
+        "a failed run exited zero: {stdout}"
+    );
+    let json: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|err| panic!("the report still prints ({err}): {stdout:?}"));
+    assert_eq!(json["status"], "failed", "{json}");
+    assert!(
+        json["error"].as_str().is_some_and(|why| !why.is_empty()),
+        "the failure reason is reported: {json}"
+    );
+}
+
+/// A stub harness that copies the MCP config its argv names to `copy_to`, writes its own value
+/// of `var` to `env_to`, then exits 0.
+fn mcp_capturing_harness(dir: &Path, copy_to: &Path, var: &str, env_to: &Path) -> PathBuf {
+    let path = dir.join("mcp-capturing-harness.sh");
+    write_script(
+        &path,
+        &format!(
+            "prev=\nfor arg in \"$@\"; do\n\
+             if [ \"$prev\" = --mcp-config ]; then /bin/cp \"$arg\" \"{}\"; fi\n\
+             prev=\"$arg\"\ndone\n\
+             printf '%s' \"${{{var}}}\" > \"{}\"\n\
+             printf 'stub harness done\\n'\n",
+            copy_to.display(),
+            env_to.display()
+        ),
+    );
+    path
+}
+
+/// A server refuses to start without its embedding provider's key, and every server a run
+/// starts begins from a cleared environment. The run passes the variable its own embedding
+/// declaration names, by that name, to each one: the probe starts the REAL `hylla serve`, which
+/// refuses without the key. The agent's MCP config names the key only as `${KEY}`, which Claude
+/// Code expands from the harness's own environment, and the harness process is the one place the
+/// value goes: no byte of it is written into the config. The route declares no variable at all.
+#[tokio::test]
+async fn the_declared_embedding_key_reaches_every_server_the_run_starts() {
+    const KEY: &str = "RUN_EXECUTES_EMBED_KEY_6B21";
+    const VALUE: &str = "embed-key-value-6b21";
+    let sandbox = Sandbox::new();
+    let captured = sandbox.dir.path().join("agent-mcp.json");
+    let harness_env = sandbox.dir.path().join("harness-key.txt");
+    let harness = mcp_capturing_harness(sandbox.dir.path(), &captured, KEY, &harness_env);
+
+    let settings = sandbox.settings().await;
+    for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
+        let mut row: serde_json::Value = serde_json::from_str(&row).expect("fixture row json");
+        if key.starts_with("providers.") {
+            row["auth_mode"] = "api_key".into();
+            row["key_env_var"] = KEY.into();
+        }
+        settings
+            .setting_set(key, &row)
+            .await
+            .expect("declare the embedding route");
+    }
+    definition_of(vec![step(STEP_ONE, ROUTED_AGENT, NODE_TYPE_ONE)])
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    let hylla = Path::new(env!("CARGO_BIN_EXE_hylla"));
+    declare_route(&sandbox, &settings, &harness, hylla).await;
+    let mut route = settings
+        .routes_get(ROUTED_AGENT)
+        .await
+        .expect("read the route")
+        .expect("declared");
+    route.upstream_args = vec!["--config".into(), sandbox.config.clone(), "serve".into()];
+    settings.routes_set(&route).await.expect("serve upstream");
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    command.env(KEY, VALUE);
+    let json = report(&sandbox.run_workflow_with(&minted.token, command));
+    assert_eq!(
+        json["status"], "completed",
+        "the run did not complete: {json}"
+    );
+
+    let written = std::fs::read_to_string(&captured).expect("the harness captured its MCP config");
+    assert!(
+        !written.contains(VALUE),
+        "the key's value was written to disk: {written}"
+    );
+    let mcp: serde_json::Value = serde_json::from_str(&written).expect("mcp config json");
+    let expected: serde_json::Map<String, serde_json::Value> = [
+        (
+            "HYLLA_DATA_DIR".to_owned(),
+            sandbox.state().to_str().expect("utf8").into(),
+        ),
+        (KEY.to_owned(), format!("${{{KEY}}}").into()),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        mcp["mcpServers"]["hylla"]["env"],
+        serde_json::Value::Object(expected),
+        "the agent's server entry: {mcp}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&harness_env).expect("the harness recorded its environment"),
+        VALUE,
+        "the reference resolves only where the harness process holds the value"
+    );
+}
+
+/// A server that exits before answering the probe is reported with its OWN reason, not as a
+/// silence the ceiling ended: the probe starts the real `hylla serve` with its embedding key
+/// withheld, and the refusal carries what serve printed.
+#[tokio::test]
+async fn an_upstream_that_exits_early_is_reported_with_its_own_stderr() {
+    const KEY: &str = "RUN_EXECUTES_EMBED_KEY_UNSET_6B21";
+    let sandbox = Sandbox::new();
+    let record_dir = sandbox.dir.path().join("records");
+    std::fs::create_dir_all(&record_dir).expect("create the record dir");
+    let harness = stub_harness(sandbox.dir.path(), &record_dir);
+
+    let settings = sandbox.settings().await;
+    for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
+        let mut row: serde_json::Value = serde_json::from_str(&row).expect("fixture row json");
+        if key.starts_with("providers.") {
+            row["auth_mode"] = "api_key".into();
+            row["key_env_var"] = KEY.into();
+        }
+        settings
+            .setting_set(key, &row)
+            .await
+            .expect("declare the embedding route");
+    }
+    definition_of(vec![step(STEP_ONE, ROUTED_AGENT, NODE_TYPE_ONE)])
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    // A wrapper that withholds the key from serve, as a route that dropped it would.
+    let upstream = sandbox.dir.path().join("keyless-serve.sh");
+    write_script(
+        &upstream,
+        &format!(
+            "unset {KEY}\nexec \"{}\" --config \"{}\" serve\n",
+            env!("CARGO_BIN_EXE_hylla"),
+            sandbox.config
+        ),
+    );
+    declare_route(&sandbox, &settings, &harness, &upstream).await;
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    command.env(KEY, "present-for-the-run-6b21");
+    let output = sandbox.run_workflow_with(&minted.token, command);
+    let stderr = String::from_utf8(output.stderr).expect("stderr is utf8");
+    assert!(!output.status.success(), "the probe must fail: {stderr}");
+    assert!(
+        stderr.contains("exited before answering") && stderr.contains(KEY),
+        "the refusal must carry serve's own reason, naming the unset key: {stderr}"
+    );
+    assert!(
+        !stderr.contains("no response before the caller's ceiling"),
+        "an exit was reported as silence: {stderr}"
+    );
+}
+
 /// THE ORACLE for the probe's environment. The upstream is probed under the
 /// variables its route DECLARES and nothing else: a declared name reaches it with
 /// its value set, and a variable merely present in the command's environment does

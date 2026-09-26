@@ -21,15 +21,9 @@ use thiserror::Error;
 use crate::embedding::{ContentEmbeddingRuntime, ContentFallback, EmbeddingRuntimeError};
 use crate::split::SplitSizeError;
 
-/// The ONE algo key every surface resolves `models.embed_content.*` under.
-///
-/// WHY A CONST HERE: this literal was copy-pasted into three surfaces
-/// (`hylla-cli/src/cmd/common.rs`, `hylla-fe-api/src/bin/devserver.rs`,
-/// `app/src-tauri/src/hylla.rs`), which drift independently — a rename or typo
-/// in one silently changes which declaration that surface reads, and DL-161
-/// requires IDENTICAL resolution everywhere. Single definition ⇒ divergence is
-/// a compile error, not a runtime vector-less publish.
-pub const EMBED_CONTENT_ALGO: &str = "embed_content";
+/// The ONE algo key every surface resolves `models.embed_content.*` under;
+/// defined in `hylla-config` so a run binding its servers reads it too.
+pub const EMBED_CONTENT_ALGO: &str = hylla_config::EMBED_CONTENT_ALGO;
 
 /// Fail-loud reasons a content-embedding runtime could not be resolved.
 ///

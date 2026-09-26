@@ -13,8 +13,8 @@ use std::collections::BTreeSet;
 
 use futures::future::join_all;
 use hylla_harness::{
-    AgentRoute, NodeScope, SnapshotPin, SpawnScope, UpstreamCommand, WorkflowAgentSpawner,
-    materialize_authority_upstream,
+    AgentRoute, CardScope, NodeScope, SnapshotPin, SpawnScope, UpstreamCommand,
+    WorkflowAgentSpawner, materialize_authority_upstream,
 };
 use hylla_workflow::{AgentOutcome, AgentSpawnError, AgentSpawnRequest, CancelToken, ForEach};
 use serde_json::{Value, json};
@@ -42,7 +42,32 @@ struct NodeResult {
 }
 
 /// Runs the drive to its end and reports it as the step's output.
+///
+/// The drive's server is pinned to the claim holder as its agent, so its audit run is keyed to
+/// it. Once the session is gone its server has exited or been killed, and a run still open was
+/// killed before it could close itself; it is closed here.
 pub(crate) async fn run_for_each(
+    inner: WorkflowAgentSpawner,
+    route: AgentRoute,
+    drive: Drive,
+    req: AgentSpawnRequest,
+    cancel: CancelToken,
+) -> Result<AgentOutcome, AgentSpawnError> {
+    let holder = drive.caller_id.clone();
+    let driven = drive_to_end(inner.clone(), route, drive, req, cancel).await;
+    let closed = inner.close_killed_serves(&holder).await;
+    match (driven, closed) {
+        (driven, Ok(_)) => driven,
+        (Err(driven), Err(closed)) => Err(AgentSpawnError::Spawn(format!(
+            "{driven}; also, close the drive's killed server run: {closed}"
+        ))),
+        (Ok(_), Err(closed)) => Err(AgentSpawnError::Spawn(format!(
+            "close the drive's killed server run: {closed}"
+        ))),
+    }
+}
+
+async fn drive_to_end(
     inner: WorkflowAgentSpawner,
     route: AgentRoute,
     drive: Drive,
@@ -54,7 +79,10 @@ pub(crate) async fn run_for_each(
         artifact_id: req.authority.artifact_id.clone(),
         branch: req.branch.clone(),
         snapshot: SnapshotPin::Concrete(req.snapshot),
-        card: None,
+        card: Some(CardScope {
+            card_id: drive.caller_id.clone(),
+            agent_id: drive.caller_id.clone(),
+        }),
         node: None,
     };
     let bound = materialize_authority_upstream(&scope, &drive.driver.upstream, None)
@@ -179,7 +207,8 @@ pub(crate) async fn run_for_each(
         session = next;
         released.map_err(fault)?;
     }
-    let (_, left) = call(session, feed_tool, authority).await;
+    let (session, left) = call(session, feed_tool, authority).await;
+    close(session).await;
     let frontier_empty = node_ids(&left.map_err(fault)?).is_empty();
 
     let report = json!({
@@ -233,6 +262,13 @@ async fn open(
         .map_err(|e| AgentSpawnError::Spawn(format!("open the drive's upstream: {e}")))
 }
 
+/// Ends the session off the async runtime: its drop waits, up to the ceiling, for the server to
+/// exit on EOF.
+async fn close(session: UpstreamSession) {
+    // A panic here is a drop that panicked; the session is gone either way.
+    let _ = tokio::task::spawn_blocking(move || drop(session)).await;
+}
+
 /// One blocking call, off the async runtime. The session moves in and back out so it is never
 /// shared across threads.
 async fn call(
@@ -252,6 +288,160 @@ async fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A route the drive never spawns: the feed below offers nothing.
+    fn unspawned_route() -> AgentRoute {
+        let profile = hylla_harness::HarnessProfile {
+            prefix: Vec::new(),
+            cmd: "claude".to_owned(),
+            headless_cmd: Vec::new(),
+            args: Vec::new(),
+            env: std::collections::BTreeMap::new(),
+            cwd: None,
+            config_seed: hylla_harness::ConfigSeed {
+                config_dir: "/unused".into(),
+                mcp_seed: json!({"mcpServers": {}}),
+            },
+            output_mode: hylla_harness::OutputMode::ClaudeJson,
+            timeout_ms: 1_000,
+            api: hylla_harness::ApiConfig {
+                auth_mode: hylla_harness::AuthMode::None,
+                key_env_var: String::new(),
+                base_url: None,
+            },
+        };
+        AgentRoute {
+            kind: hylla_harness::HarnessKind::Claude,
+            profile,
+            task_text: String::new(),
+            model: "m".to_owned(),
+            agent_id: "unused".to_owned(),
+            base_policy: serde_json::from_value(json!({"default_presence": "drop", "tools": {}}))
+                .expect("policy"),
+            deny_tools: hylla_harness::DenySetDocument {
+                deny: Vec::new(),
+                allow: Vec::new(),
+                args: Vec::new(),
+                settings: serde_json::Map::new(),
+                argv_allow: Vec::new(),
+                config_allow: Vec::new(),
+            }
+            .into(),
+            pin_tools: Vec::new(),
+            upstream: UpstreamCommand {
+                command: "unused".to_owned(),
+                args: Vec::new(),
+                env: Vec::new(),
+            },
+            bind_gdd_identity: false,
+            card_id: None,
+            node: None,
+            effort: None,
+            credentials: hylla_harness::SpawnCredentials::None,
+            extra_seed_files: Vec::new(),
+        }
+    }
+
+    /// A drive whose server outlives EOF is killed when the session drops, and cannot close its
+    /// own audit run. The drive closes it as killed, keyed to the holder its server was pinned to;
+    /// another agent's open run is left alone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_killed_drive_server_leaves_no_run_open() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = dir.path().to_str().expect("utf8").to_owned();
+        let argv_file = format!("{base}/argv");
+        let upstream = format!("{base}/upstream.sh");
+        let answer =
+            r#"{"jsonrpc":"2.0","id":0,"result":{"structuredContent":{"units":[]},"content":[]}}"#;
+        std::fs::write(
+            &upstream,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{argv_file}'\n\
+                 while IFS= read -r line; do case \"$line\" in *'\"id\"'*) printf '%s\\n' '{answer}';; esac; done\n\
+                 exec /bin/sleep 30\n"
+            ),
+        )
+        .expect("write the upstream");
+        let mut mode = std::fs::metadata(&upstream).expect("stat").permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
+        std::fs::set_permissions(&upstream, mode).expect("chmod");
+
+        let audit = hylla_audit::AuditDb::open(format!("{base}/audit.db").as_str())
+            .await
+            .expect("audit");
+        let holder = "run-1:enrich";
+        for (run_id, agent_id) in [("drive-serve", holder), ("other-serve", "another-agent")] {
+            audit
+                .start_live_run(&hylla_audit::LiveRunStart {
+                    run_id: run_id.to_owned(),
+                    workflow_id: None,
+                    agent_id: agent_id.to_owned(),
+                    run_kind: "mcp-serve".to_owned(),
+                    step_key: None,
+                    harness: "hylla-runtime-driver/0.1.0".to_owned(),
+                    model: String::new(),
+                    started_ms: 1,
+                })
+                .await
+                .expect("an open server run");
+        }
+        let spawner = WorkflowAgentSpawner::new(
+            std::collections::HashMap::new(),
+            hylla_harness::SpawnEngine::new(1),
+            audit.clone(),
+            format!("{base}/runs"),
+            std::collections::BTreeMap::new(),
+        );
+        let drive = Drive {
+            driver: RouteDriver {
+                upstream: UpstreamCommand {
+                    command: upstream.clone(),
+                    args: vec!["serve".to_owned()],
+                    env: Vec::new(),
+                },
+                ceiling: std::time::Duration::from_secs(5),
+            },
+            for_each: ForEach {
+                feed_tool: "feed".to_owned(),
+                context_tool: "ctx".to_owned(),
+                bind: hylla_harness::NODE_PIN_ARG.to_owned(),
+            },
+            claim_units: 1,
+            caller_id: holder.to_owned(),
+        };
+        let req = AgentSpawnRequest {
+            run_id: "run-1".to_owned(),
+            step_key: "enrich".to_owned(),
+            agent_type: "enrichment".to_owned(),
+            branch: "main".to_owned(),
+            snapshot: 5,
+            authority: hylla_workflow::SpawnAuthority {
+                workflow_id: "wf".to_owned(),
+                artifact_id: "github.com/me/foo".to_owned(),
+            },
+            prompt: None,
+            inputs: json!({}),
+            for_each: None,
+        };
+
+        let outcome = run_for_each(spawner, unspawned_route(), drive, req, CancelToken::new())
+            .await
+            .expect("an empty feed completes");
+        assert_eq!(outcome.output["frontier_empty"], json!(true));
+
+        let argv = std::fs::read_to_string(&argv_file).expect("the upstream ran");
+        let argv: Vec<&str> = argv.lines().collect();
+        let pinned = argv.windows(2).any(|pair| pair == ["--agent-id", holder]);
+        assert!(
+            pinned,
+            "the drive's server is pinned to its holder: {argv:?}"
+        );
+        let closed = audit.run("drive-serve").await.expect("read").expect("row");
+        assert_eq!(closed.outcome, "killed", "{closed:?}");
+        assert!(closed.ended_ms.is_some());
+        let other = audit.run("other-serve").await.expect("read").expect("row");
+        assert_eq!(other.outcome, "running", "{other:?}");
+    }
 
     #[test]
     fn node_ids_flattens_every_unit_in_order() {

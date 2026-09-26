@@ -9,10 +9,19 @@
 //! The prompt profile is the one the run's artifact was INGESTED under — the ingest's
 //! declaration, read back, never a compiled default. An artifact with none recorded binds none,
 //! and a server asked for a prompt then says so rather than guessing one.
+//!
+//! A server refuses to start without its embedding provider's key, so the run passes the variable
+//! its OWN embedding declaration names (`providers.<p>.key_env_var`), by that name, with the value
+//! read from this process's environment when the server environment is built. The name is the
+//! declaration's, never compiled; the provider-key parser already refuses the reserved `HYLLA_`
+//! prefix, so it can never shadow the root.
 
 use std::collections::BTreeMap;
 
-use hylla_config::{DATA_DIR_VAR, DataDirs, PathProvenance};
+use hylla_config::{
+    Cascade, DATA_DIR_VAR, DataDirs, EMBED_CONTENT_ALGO, EnvVarName, PathProvenance,
+    resolve_provider_model, resolve_secret_from_env,
+};
 use hylla_settings::{ProfileName, SettingsDb};
 
 use crate::RuntimeError;
@@ -25,27 +34,39 @@ pub const PROMPT_PROFILE_FLAG: &str = "--prompt-profile";
 pub struct RunServe {
     data_dir: String,
     prompt_profile: Option<ProfileName>,
+    embedding_key: Option<EnvVarName>,
 }
 
 impl RunServe {
     /// A binding over the resolved state root `data_dir` and an already-resolved
-    /// `prompt_profile`.
+    /// `prompt_profile`, passing no embedding key.
     pub fn new(data_dir: impl Into<String>, prompt_profile: Option<ProfileName>) -> Self {
         Self {
             data_dir: data_dir.into(),
             prompt_profile,
+            embedding_key: None,
         }
     }
 
-    /// The binding for a run over `(artifact_id, branch)`: `dirs`' root, and the profile that
-    /// pair was ingested under.
+    /// Passes the variable `name` to every server this run starts.
+    #[must_use]
+    pub fn with_embedding_key(mut self, name: EnvVarName) -> Self {
+        self.embedding_key = Some(name);
+        self
+    }
+
+    /// The binding for a run over `(artifact_id, branch)`: `dirs`' root, the profile that
+    /// pair was ingested under, and the key variable `cascade`'s embedding provider names.
     ///
     /// # Errors
     /// [`RuntimeError::CorpusDbOverridden`] when `dirs`' corpus db is not the one under the
-    /// root; [`RuntimeError::Settings`] on the read, including a corrupt recorded profile.
+    /// root; [`RuntimeError::Settings`] on the read, including a corrupt recorded profile;
+    /// [`RuntimeError::Config`] when the embedding route does not resolve — every server
+    /// refuses to start without one.
     pub async fn resolve(
         settings: &SettingsDb,
         dirs: &DataDirs,
+        cascade: &Cascade,
         artifact_id: &str,
         branch: &str,
     ) -> Result<Self, RuntimeError> {
@@ -53,7 +74,18 @@ impl RunServe {
         let prompt_profile = settings
             .artifact_prompt_profile_get(artifact_id, branch)
             .await?;
-        Ok(Self::new(dirs.root.path.as_str(), prompt_profile))
+        let key = embedding_key_name(cascade)?;
+        let serve = Self::new(dirs.root.path.as_str(), prompt_profile);
+        Ok(match key {
+            Some(name) => serve.with_embedding_key(name),
+            None => serve,
+        })
+    }
+
+    /// The embedding key variable every server this run starts is passed, if the provider
+    /// declares one.
+    pub fn embedding_key(&self) -> Option<&EnvVarName> {
+        self.embedding_key.as_ref()
     }
 
     /// The state root every server this run starts is pointed at.
@@ -66,9 +98,21 @@ impl RunServe {
         self.prompt_profile.as_ref()
     }
 
-    /// The environment a server this run starts is launched with.
+    /// The plain environment a server this run starts is launched with. Safe to write down.
     pub fn server_env(&self) -> BTreeMap<String, String> {
         BTreeMap::from([(DATA_DIR_VAR.to_owned(), self.data_dir.clone())])
+    }
+
+    /// The secret variables a server this run starts needs, name to value, read now. A value
+    /// rides process environments only and is never written to a file.
+    ///
+    /// # Errors
+    /// [`RuntimeError::Config`] naming the key variable when this environment does not hold it.
+    pub fn server_secrets(&self) -> Result<BTreeMap<String, String>, RuntimeError> {
+        self.embedding_key
+            .iter()
+            .map(|name| Ok((name.as_str().to_owned(), resolve_secret_from_env(name)?)))
+            .collect()
     }
 
     /// Appends the run's own server flags to a route's upstream `args`.
@@ -86,6 +130,23 @@ impl RunServe {
         }
         Ok(())
     }
+}
+
+/// The key variable `cascade`'s embedding provider names. No embedding model declared at all
+/// passes none: the server then refuses naming the missing declaration itself.
+///
+/// # Errors
+/// [`RuntimeError::Config`] for a declared route that does not resolve.
+fn embedding_key_name(cascade: &Cascade) -> Result<Option<EnvVarName>, RuntimeError> {
+    let model_key = format!("models.{EMBED_CONTENT_ALGO}.model");
+    if matches!(
+        cascade.resolve_raw(&model_key),
+        Err(hylla_config::ConfigError::MissingKey(_))
+    ) {
+        return Ok(None);
+    }
+    let resolved = resolve_provider_model(cascade, EMBED_CONTENT_ALGO)?;
+    Ok(resolved.provider.key_env_var.map(|name| name.value))
 }
 
 /// Refuses a corpus db resolved anywhere but under the root: the root is all a server is handed,
@@ -172,6 +233,60 @@ mod tests {
         }
     }
 
+    fn embedding_cascade(provider: &str) -> Cascade {
+        let mut cascade = Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(&format!(
+                "[models.embed_content]\nmodel = \"fx/m\"\n\n[providers.fx]\n{provider}"
+            ))
+            .expect("fixture toml"),
+        );
+        cascade
+    }
+
+    /// The key a server needs is the one the run's own embedding provider names; a keyless
+    /// provider and an undeclared model pass none, and a broken route refuses.
+    #[test]
+    fn the_embedding_key_name_comes_from_the_declared_provider() {
+        let keyed = embedding_cascade(
+            "base_url = \"http://127.0.0.1:1/v1\"\nauth_mode = \"api_key\"\n\
+             key_env_var = \"FX_EMBED_KEY\"\ntimeout_ms = 1000\nconnect_timeout_ms = 1000\n",
+        );
+        assert_eq!(
+            embedding_key_name(&keyed)
+                .expect("resolves")
+                .map(|n| n.as_str().to_owned()),
+            Some("FX_EMBED_KEY".to_owned())
+        );
+        let keyless = embedding_cascade(
+            "base_url = \"http://127.0.0.1:1/v1\"\nauth_mode = \"none\"\n\
+             timeout_ms = 1000\nconnect_timeout_ms = 1000\n",
+        );
+        assert_eq!(embedding_key_name(&keyless).expect("resolves"), None);
+        assert_eq!(
+            embedding_key_name(&Cascade::new()).expect("undeclared"),
+            None
+        );
+        let broken = embedding_cascade("auth_mode = \"api_key\"\n");
+        assert!(matches!(
+            embedding_key_name(&broken),
+            Err(RuntimeError::Config(_))
+        ));
+    }
+
+    /// The key is a server secret under its declared name, never part of the plain environment;
+    /// one this process does not hold refuses naming it rather than starting a server that will
+    /// refuse.
+    #[test]
+    fn an_unset_embedding_key_refuses_naming_it() {
+        const UNSET: &str = "FX_EMBED_KEY_NEVER_SET_7C1";
+        let name = EnvVarName::parse("test", UNSET.to_owned()).expect("name");
+        let serve = RunServe::new("/r", None).with_embedding_key(name);
+        assert!(!serve.server_env().contains_key(UNSET));
+        let err = serve.server_secrets().expect_err("unset");
+        assert!(err.to_string().contains(UNSET), "{err}");
+    }
+
     #[test]
     fn a_route_naming_the_prompt_profile_flag_is_refused_in_both_spellings() {
         for args in [
@@ -201,6 +316,7 @@ mod tests {
             serve.server_env(),
             BTreeMap::from([(DATA_DIR_VAR.to_owned(), "/scratch/root".to_owned())])
         );
+        assert!(serve.server_secrets().expect("no key to read").is_empty());
 
         let mut bare = vec!["serve".to_owned()];
         RunServe::new("/r", None)

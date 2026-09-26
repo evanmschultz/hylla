@@ -576,6 +576,74 @@ async fn inflight_cancel_treekills_promotes_and_returns_failed_audited() {
     );
 }
 
+/// A card-pinned agent's server keys its audit run to the agent. The tree-kill takes that server
+/// down before it can close the run, so the spawner closes it as killed, its unanswered call
+/// ending as an orphan. Another agent's open run is left alone.
+#[tokio::test]
+async fn a_tree_killed_agents_server_run_is_closed_as_killed() {
+    let dur = 97171u32;
+    let script = emit_script(&[INIT_LINE, TOOL_T1], Some(dur));
+    let mut pinned = route(claude_wrapper_profile(&script, 60_000), authority_base());
+    pinned.card_id = Some("card-k".to_owned());
+    let mut routes = HashMap::new();
+    routes.insert("hang".to_string(), pinned);
+    let (_tmp, _base, audit, spawner) = harness(routes, 4).await;
+
+    // What the agent's server wrote before the kill: its open run and a call it never answered.
+    for (run_id, agent_id) in [("agent-serve", "agent-a"), ("other-serve", "agent-b")] {
+        audit
+            .start_live_run(&hylla_audit::LiveRunStart {
+                run_id: run_id.to_owned(),
+                workflow_id: None,
+                agent_id: agent_id.to_owned(),
+                run_kind: "mcp-serve".to_owned(),
+                step_key: None,
+                harness: "claude-code/0".to_owned(),
+                model: String::new(),
+                started_ms: 1,
+            })
+            .await
+            .expect("an open server run");
+    }
+    audit
+        .start_live_tool_call(
+            "agent-serve",
+            &hylla_audit::LiveToolCallStart {
+                ts_ms: 2,
+                tool_name: "hylla_search".to_owned(),
+                args_json: "{}".to_owned(),
+            },
+        )
+        .await
+        .expect("an unanswered call");
+
+    let cancel = CancelToken::new();
+    let sp = spawner.clone();
+    let c = cancel.clone();
+    let handle = tokio::spawn(async move { sp.spawn(req("hang", "root/hang"), c).await });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    cancel.cancel();
+    match handle.await.expect("join") {
+        Err(AgentSpawnError::FailedAudited { .. }) => {}
+        other => panic!("expected FailedAudited, got {other:?}"),
+    }
+
+    let closed = audit.run("agent-serve").await.unwrap().expect("row");
+    assert_eq!(closed.outcome, "killed", "{closed:?}");
+    assert!(closed.ended_ms.is_some());
+    let calls = audit
+        .tool_call_lifecycles("agent-serve", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.items[0].lifecycle,
+        hylla_audit::ToolCallLifecycle::Finished
+    );
+    let other = audit.run("other-serve").await.unwrap().expect("row");
+    assert_eq!(other.outcome, "running", "{other:?}");
+    assert_eq!(pgrep_count(&format!("sleep {dur}")).await, 0);
+}
+
 /// AC6/AC7: a run cancelled WHILE QUEUED on the concurrency permit never starts a
 /// process, yet its (empty) terminal cancelled outcome is still promoted (zero
 /// tool calls) and returned as `FailedAudited`.
@@ -966,6 +1034,91 @@ async fn transcript_read_failure_retains_tree_and_names_path() {
             .is_empty(),
         "no promotion on the retained-infra-error leg"
     );
+}
+
+/// The terminal line Claude Code prints when it cannot find its login.
+const RESULT_NOT_LOGGED_IN: &str = r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}"#;
+
+/// A failed agent's own reason — its terminal result and its stderr — reaches audit.db AND the
+/// surfaced error, although the run dir holding them is deleted after promotion.
+#[tokio::test]
+async fn a_failed_agent_keeps_its_own_reason_in_audit_and_the_error() {
+    let script = format!(
+        "{}; printf '%s\\n' hylla_stderr_reason_marker >&2; exit 1",
+        emit_script(&[INIT_LINE, RESULT_NOT_LOGGED_IN], None)
+    );
+    let mut routes = HashMap::new();
+    routes.insert(
+        "enrichment".to_string(),
+        route(claude_wrapper_profile(&script, 30_000), authority_base()),
+    );
+    let (_tmp, base, audit, spawner) = harness(routes, 4).await;
+
+    let res = spawner
+        .spawn(req("enrichment", "root/login"), CancelToken::new())
+        .await;
+    let (detail, audit_id) = match res {
+        Err(AgentSpawnError::FailedAudited {
+            detail,
+            audit_run_id,
+        }) => (detail, audit_run_id),
+        other => panic!("expected FailedAudited, got {other:?}"),
+    };
+    for needle in [
+        "Not logged in",
+        "hylla_stderr_reason_marker",
+        "exit code: 1",
+    ] {
+        assert!(
+            detail.contains(needle),
+            "surfaced error lacks {needle}: {detail}"
+        );
+    }
+    let run = audit.run(&audit_id).await.unwrap().expect("promoted");
+    let stored = run.failure_detail.expect("a failed run records its reason");
+    for needle in ["Not logged in", "hylla_stderr_reason_marker"] {
+        assert!(stored.contains(needle), "audit lacks {needle}: {stored}");
+    }
+    let mut entries = tokio::fs::read_dir(base.join("runs").as_std_path())
+        .await
+        .expect("runs dir");
+    assert!(
+        entries.next_entry().await.expect("entry").is_none(),
+        "the run dir is gone, so audit.db is the only copy"
+    );
+}
+
+/// A reason longer than the bound keeps its END and states how much was cut — never a silent cap.
+#[tokio::test]
+async fn a_long_failure_reason_keeps_its_end_and_names_the_cut() {
+    let script = format!(
+        "{}; head -c 10000 /dev/zero | tr '\\000' a >&2; printf '%s\\n' hylla_tail_marker >&2; exit 3",
+        emit_script(&[INIT_LINE], None)
+    );
+    let mut routes = HashMap::new();
+    routes.insert(
+        "enrichment".to_string(),
+        route(claude_wrapper_profile(&script, 30_000), authority_base()),
+    );
+    let (_tmp, _base, audit, spawner) = harness(routes, 4).await;
+
+    let audit_id = match spawner
+        .spawn(req("enrichment", "root/long"), CancelToken::new())
+        .await
+    {
+        Err(AgentSpawnError::FailedAudited { audit_run_id, .. }) => audit_run_id,
+        other => panic!("expected FailedAudited, got {other:?}"),
+    };
+    let stored = audit
+        .run(&audit_id)
+        .await
+        .unwrap()
+        .expect("promoted")
+        .failure_detail
+        .expect("reason recorded");
+    assert!(stored.ends_with("hylla_tail_marker"), "{stored}");
+    assert!(stored.contains("earlier bytes cut"), "{stored}");
+    assert!(stored.len() < 5 * 1024, "bounded: {} bytes", stored.len());
 }
 
 /// FINDING 3: a SUCCESS disposition with MISSING terminal text is returned as a

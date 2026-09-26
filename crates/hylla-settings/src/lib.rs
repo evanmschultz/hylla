@@ -32,6 +32,7 @@ mod artifact_root;
 mod artifact_type;
 mod composite;
 mod enrich_claim;
+mod enrich_kinds;
 mod error;
 mod event_log;
 mod gate;
@@ -69,6 +70,9 @@ pub use composite::{CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
     InvalidClaimCaller, shipped_enrichment_claim_policy,
+};
+pub use enrich_kinds::{
+    ENRICHMENT_KIND_RULES_KEY, EnrichmentKindRules, shipped_enrichment_kind_rules,
 };
 pub(crate) use error::SealDriverError;
 pub use error::{BackendError, SettingsError};
