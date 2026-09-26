@@ -10,7 +10,7 @@
 //! anything richer would be speculative structure this unit was never asked
 //! to build.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -77,6 +77,16 @@ pub enum ManifestError {
     /// The manifest/lockfile was not well-formed JSON.
     #[error("manifest is not valid JSON: {0}")]
     InvalidJson(#[from] serde_json::Error),
+    /// A line-oriented lockfile broke its own grammar at `line` (1-based).
+    #[error("{format} is malformed at line {line}: {detail}")]
+    MalformedLock {
+        /// The lockfile format, e.g. `"yarn.lock"`.
+        format: &'static str,
+        /// 1-based line number.
+        line: usize,
+        /// What the line lacked.
+        detail: String,
+    },
 }
 
 /// Parses one ecosystem's manifest and lockfile into the plain
@@ -344,32 +354,371 @@ impl ManifestParser for GoManifestParser {
     }
 
     fn parse_lock(&self, content: &str) -> Result<Vec<LockedDep>, ManifestError> {
-        // go.sum carries one line per (module, version) AND one more per
-        // (module, version, "/go.mod") for the module file hash alone — the
-        // latter is deduplication noise for a drift check that only cares
-        // about "which version is locked", so it is skipped. A `BTreeMap`
-        // dedupes the two remaining lines (module zip hash + h1: hash
-        // variants) that share one version.
-        let mut by_module = BTreeMap::new();
-        for line in content.lines() {
-            let line = line.trim();
+        // A `/go.mod`-only line hashes a module file consulted for version
+        // selection whose code the build never fetches, so it pins nothing.
+        // One module can appear at several versions and each is a real pin;
+        // keying on the pair keeps them all.
+        let mut pins = BTreeSet::new();
+        for (index, raw) in content.lines().enumerate() {
+            let line = raw.trim();
             if line.is_empty() {
                 continue;
             }
             let mut parts = line.split_whitespace();
-            let (Some(module), Some(version)) = (parts.next(), parts.next()) else {
-                continue;
+            let (Some(module), Some(version), Some(_hash)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                return Err(ManifestError::MalformedLock {
+                    format: "go.sum",
+                    line: index + 1,
+                    detail: "expected `module version hash`".to_owned(),
+                });
             };
             if version.ends_with("/go.mod") {
                 continue;
             }
-            by_module.insert(module.to_string(), version.to_string());
+            pins.insert((module.to_string(), version.to_string()));
         }
-        Ok(by_module
+        Ok(pins
             .into_iter()
             .map(|(package, version)| LockedDep { package, version })
             .collect())
     }
+}
+
+/// [`ManifestParser`] for `package.json` / `yarn.lock`, both the classic v1
+/// format and the berry (v2+) YAML format.
+///
+/// Yarn installs from the npm registry, so its packages share the `npm`
+/// ecosystem: one package-version is one node whichever lockfile pinned it.
+/// Both formats share one indentation grammar — a column-0 descriptor list,
+/// fields at two spaces, dependency entries at four — so one line reader
+/// serves both, which is why no YAML crate is needed.
+pub struct YarnManifestParser;
+
+/// One `yarn.lock` entry: every descriptor that resolved to it, the version it
+/// resolved to, and its own dependency requests.
+struct YarnEntry {
+    package: String,
+    version: String,
+    requests: Vec<(String, String)>,
+}
+
+/// `descriptor → version` plus the entries, as read from one `yarn.lock`.
+struct YarnLock {
+    entries: Vec<YarnEntry>,
+    resolved: std::collections::HashMap<String, String>,
+}
+
+impl ManifestParser for YarnManifestParser {
+    fn ecosystem(&self) -> &'static str {
+        "npm"
+    }
+
+    fn parse_manifest(&self, content: &str) -> Result<Vec<DeclaredDep>, ManifestError> {
+        NpmManifestParser.parse_manifest(content)
+    }
+
+    fn parse_lock(&self, content: &str) -> Result<Vec<LockedDep>, ManifestError> {
+        Ok(parse_yarn_lock(content)?
+            .entries
+            .into_iter()
+            .map(|e| LockedDep {
+                package: e.package,
+                version: e.version,
+            })
+            .collect())
+    }
+
+    fn parse_lock_edges(&self, content: &str) -> Result<Vec<LockEdge>, ManifestError> {
+        let lock = parse_yarn_lock(content)?;
+        let mut edges = Vec::new();
+        for entry in &lock.entries {
+            for (name, range) in &entry.requests {
+                // v1 and berry v8 key a descriptor by the request verbatim;
+                // berry before v8 wrote the bare range and keyed `npm:range`.
+                let to_version = lock
+                    .resolved
+                    .get(&format!("{name}@{range}"))
+                    .or_else(|| lock.resolved.get(&format!("{name}@npm:{range}")))
+                    .cloned();
+                edges.push(LockEdge {
+                    from_package: entry.package.clone(),
+                    from_version: entry.version.clone(),
+                    to_package: name.clone(),
+                    to_version,
+                });
+            }
+        }
+        Ok(edges)
+    }
+}
+
+/// Dependency blocks whose requests the entry itself resolves. Peer requests
+/// are satisfied by the dependant's tree, never by this entry.
+const YARN_EDGE_BLOCKS: [&str; 2] = ["dependencies", "optionalDependencies"];
+
+fn parse_yarn_lock(content: &str) -> Result<YarnLock, ManifestError> {
+    let malformed = |line: usize, detail: &str| ManifestError::MalformedLock {
+        format: "yarn.lock",
+        line,
+        detail: detail.to_owned(),
+    };
+
+    struct Open {
+        header_line: usize,
+        descriptors: Vec<String>,
+        version: Option<String>,
+        requests: Vec<(String, String)>,
+    }
+
+    let mut lock = YarnLock {
+        entries: Vec::new(),
+        resolved: std::collections::HashMap::new(),
+    };
+    let close = |open: Open, lock: &mut YarnLock| -> Result<(), ManifestError> {
+        let version = open
+            .version
+            .ok_or_else(|| malformed(open.header_line, "entry has no `version`"))?;
+        let package = open
+            .descriptors
+            .first()
+            .and_then(|d| yarn_descriptor_name(d))
+            .ok_or_else(|| malformed(open.header_line, "descriptor names no package"))?
+            .to_owned();
+        for descriptor in open.descriptors {
+            lock.resolved.insert(descriptor, version.clone());
+        }
+        lock.entries.push(YarnEntry {
+            package,
+            version,
+            requests: open.requests,
+        });
+        Ok(())
+    };
+
+    let mut open: Option<Open> = None;
+    let mut skipping_metadata = false;
+    let mut block: Option<String> = None;
+    for (index, raw) in content.lines().enumerate() {
+        let line_no = index + 1;
+        if raw.trim().is_empty() || raw.trim_start().starts_with('#') {
+            continue;
+        }
+        let indent = raw.len() - raw.trim_start_matches(' ').len();
+        let text = raw.trim();
+        match indent {
+            0 => {
+                if let Some(done) = open.take() {
+                    close(done, &mut lock)?;
+                }
+                block = None;
+                let header = text
+                    .strip_suffix(':')
+                    .ok_or_else(|| malformed(line_no, "entry header does not end in `:`"))?;
+                let descriptors: Vec<String> = header
+                    .split(',')
+                    .map(|d| d.trim().trim_matches('"').to_owned())
+                    .filter(|d| !d.is_empty())
+                    .collect();
+                skipping_metadata = descriptors.iter().any(|d| d == "__metadata");
+                if !skipping_metadata {
+                    open = Some(Open {
+                        header_line: line_no,
+                        descriptors,
+                        version: None,
+                        requests: Vec::new(),
+                    });
+                }
+            }
+            _ if skipping_metadata => {}
+            2 => {
+                let current = open
+                    .as_mut()
+                    .ok_or_else(|| malformed(line_no, "field outside any entry"))?;
+                let (key, value) = yarn_key_value(text);
+                block = None;
+                match (key.as_str(), value) {
+                    ("version", Some(v)) => current.version = Some(v),
+                    (name, None) => block = Some(name.to_owned()),
+                    _ => {}
+                }
+            }
+            4 => {
+                let current = open
+                    .as_mut()
+                    .ok_or_else(|| malformed(line_no, "dependency outside any entry"))?;
+                if block
+                    .as_deref()
+                    .is_some_and(|b| YARN_EDGE_BLOCKS.contains(&b))
+                {
+                    let (name, range) = yarn_key_value(text);
+                    let range =
+                        range.ok_or_else(|| malformed(line_no, "dependency has no range"))?;
+                    current.requests.push((name, range));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(done) = open.take() {
+        close(done, &mut lock)?;
+    }
+    Ok(lock)
+}
+
+/// Splits a yarn field into key and optional value, for both `key "value"`
+/// (v1) and `key: value` (berry), with either side optionally quoted. `None`
+/// when the key opens a nested block.
+fn yarn_key_value(text: &str) -> (String, Option<String>) {
+    let (key, rest) = match text.strip_prefix('"') {
+        Some(quoted) => match quoted.split_once('"') {
+            Some((key, rest)) => (key, rest),
+            None => (quoted, ""),
+        },
+        None => {
+            let end = text
+                .find(|c: char| c == ':' || c.is_whitespace())
+                .unwrap_or(text.len());
+            text.split_at(end)
+        }
+    };
+    let value = rest.trim_start_matches(':').trim().trim_matches('"');
+    (
+        key.to_owned(),
+        (!value.is_empty()).then(|| value.to_owned()),
+    )
+}
+
+/// The package a descriptor names: everything before the `@` that opens its
+/// range. A scoped name's own leading `@` is not that one.
+fn yarn_descriptor_name(descriptor: &str) -> Option<&str> {
+    let at = descriptor.get(1..)?.find('@')? + 1;
+    Some(&descriptor[..at]).filter(|name| !name.is_empty())
+}
+
+/// [`ManifestParser`] for `pyproject.toml` / `poetry.lock`.
+///
+/// Names are PEP 503-normalized on both surfaces: Python treats `Foo_Bar` and
+/// `foo-bar` as one project, and a lockfile may spell a dependency differently
+/// from the package entry it resolves to.
+pub struct PoetryManifestParser;
+
+impl ManifestParser for PoetryManifestParser {
+    fn ecosystem(&self) -> &'static str {
+        "pypi"
+    }
+
+    fn parse_manifest(&self, content: &str) -> Result<Vec<DeclaredDep>, ManifestError> {
+        let doc: toml::Value = toml::from_str(content)?;
+        let mut deps = Vec::new();
+        let poetry = doc.get("tool").and_then(|t| t.get("poetry"));
+        let mut tables: Vec<&toml::Value> = ["dependencies", "dev-dependencies"]
+            .iter()
+            .filter_map(|name| poetry.and_then(|p| p.get(*name)))
+            .collect();
+        if let Some(groups) = poetry
+            .and_then(|p| p.get("group"))
+            .and_then(toml::Value::as_table)
+        {
+            tables.extend(groups.values().filter_map(|g| g.get("dependencies")));
+        }
+        for table in tables.into_iter().filter_map(toml::Value::as_table) {
+            for (name, value) in table {
+                // The interpreter constraint, not a package.
+                if name == "python" {
+                    continue;
+                }
+                if let Some(requirement) = cargo_dep_requirement(value) {
+                    deps.push(DeclaredDep {
+                        package: pep503_normalize(name),
+                        requirement,
+                    });
+                }
+            }
+        }
+        let pep621 = doc
+            .get("project")
+            .and_then(|p| p.get("dependencies"))
+            .and_then(toml::Value::as_array);
+        for spec in pep621.into_iter().flatten().filter_map(toml::Value::as_str) {
+            let spec = spec.split(';').next().unwrap_or_default().trim();
+            let end = spec
+                .find(|c: char| "<>=!~[( ".contains(c))
+                .unwrap_or(spec.len());
+            let (name, requirement) = spec.split_at(end);
+            if !name.is_empty() {
+                deps.push(DeclaredDep {
+                    package: pep503_normalize(name),
+                    requirement: requirement.trim().to_owned(),
+                });
+            }
+        }
+        Ok(deps)
+    }
+
+    fn parse_lock(&self, content: &str) -> Result<Vec<LockedDep>, ManifestError> {
+        Ok(poetry_packages(content)?
+            .into_iter()
+            .map(|p| LockedDep {
+                package: pep503_normalize(&p.name),
+                version: p.version,
+            })
+            .collect())
+    }
+
+    fn parse_lock_edges(&self, content: &str) -> Result<Vec<LockEdge>, ManifestError> {
+        let mut edges = Vec::new();
+        for pkg in poetry_packages(content)? {
+            let from_package = pep503_normalize(&pkg.name);
+            // A dependency's value is only a constraint; the child is the one
+            // version this lock pins for that name.
+            for child in pkg.dependencies.keys() {
+                edges.push(LockEdge {
+                    from_package: from_package.clone(),
+                    from_version: pkg.version.clone(),
+                    to_package: pep503_normalize(child),
+                    to_version: None,
+                });
+            }
+        }
+        Ok(edges)
+    }
+}
+
+#[derive(Deserialize)]
+struct PoetryPackage {
+    name: String,
+    version: String,
+    #[serde(default)]
+    dependencies: BTreeMap<String, toml::Value>,
+}
+
+fn poetry_packages(content: &str) -> Result<Vec<PoetryPackage>, ManifestError> {
+    #[derive(Deserialize)]
+    struct PoetryLock {
+        #[serde(default)]
+        package: Vec<PoetryPackage>,
+    }
+    Ok(toml::from_str::<PoetryLock>(content)?.package)
+}
+
+/// PEP 503: lowercase, with every run of `-`, `_` and `.` collapsed to `-`.
+fn pep503_normalize(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut in_run = false;
+    for c in name.chars() {
+        if matches!(c, '-' | '_' | '.') {
+            if !in_run {
+                out.push('-');
+            }
+            in_run = true;
+        } else {
+            out.push(c.to_ascii_lowercase());
+            in_run = false;
+        }
+    }
+    out
 }
 
 /// Strips a Go-style `//` line comment, if present, leaving the code part
@@ -594,6 +943,241 @@ require (
                     requirement: "v1.2.3".into(),
                 },
             ]
+        );
+    }
+
+    const YARN_V1: &str = include_str!("../tests/fixtures/lockfiles/yarn-v1/yarn.lock");
+    const YARN_BERRY: &str = include_str!("../tests/fixtures/lockfiles/yarn-berry/yarn.lock");
+    const POETRY: &str = include_str!("../tests/fixtures/lockfiles/poetry/poetry.lock");
+    const GO_SUM: &str = include_str!("../tests/fixtures/lockfiles/go/go.sum");
+
+    type Pin = (String, String);
+    type Edge = (String, String, Option<String>);
+
+    fn pins(deps: Vec<LockedDep>) -> Vec<Pin> {
+        let mut out: Vec<_> = deps.into_iter().map(|d| (d.package, d.version)).collect();
+        out.sort();
+        out
+    }
+
+    fn edges_of(edges: Vec<LockEdge>) -> Vec<Edge> {
+        let mut out: Vec<_> = edges
+            .into_iter()
+            .map(|e| (e.from_package, e.to_package, e.to_version))
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn pin(p: &str, v: &str) -> Pin {
+        (p.into(), v.into())
+    }
+
+    fn edge(from: &str, to: &str, v: &str) -> Edge {
+        (from.into(), to.into(), Some(v.into()))
+    }
+
+    /// The nine packages both real yarn fixtures lock, and the seven requests
+    /// between them, each resolved to the exact version its descriptor named.
+    fn yarn_graph() -> (Vec<Pin>, Vec<Edge>) {
+        (
+            vec![
+                pin("ansi-styles", "3.2.1"),
+                pin("chalk", "2.4.2"),
+                pin("color-convert", "1.9.3"),
+                pin("color-name", "1.1.3"),
+                pin("debug", "4.3.4"),
+                pin("escape-string-regexp", "1.0.5"),
+                pin("has-flag", "3.0.0"),
+                pin("ms", "2.1.2"),
+                pin("supports-color", "5.5.0"),
+            ],
+            vec![
+                edge("ansi-styles", "color-convert", "1.9.3"),
+                edge("chalk", "ansi-styles", "3.2.1"),
+                edge("chalk", "escape-string-regexp", "1.0.5"),
+                edge("chalk", "supports-color", "5.5.0"),
+                edge("color-convert", "color-name", "1.1.3"),
+                edge("debug", "ms", "2.1.2"),
+                edge("supports-color", "has-flag", "3.0.0"),
+            ],
+        )
+    }
+
+    #[test]
+    fn yarn_v1_lock_reads_pins_and_resolved_edges() {
+        let (packages, edges) = yarn_graph();
+        assert_eq!(
+            pins(YarnManifestParser.parse_lock(YARN_V1).unwrap()),
+            packages
+        );
+        assert_eq!(
+            edges_of(YarnManifestParser.parse_lock_edges(YARN_V1).unwrap()),
+            edges
+        );
+    }
+
+    /// Berry adds the workspace itself as an entry, with the project's own
+    /// requests as its edges; the peer-meta block under `debug` is not one.
+    #[test]
+    fn yarn_berry_lock_reads_pins_workspace_and_resolved_edges() {
+        let (mut packages, mut edges) = yarn_graph();
+        packages.push(pin("fixture-yarn-berry", "0.0.0-use.local"));
+        packages.sort();
+        edges.push(edge("fixture-yarn-berry", "chalk", "2.4.2"));
+        edges.push(edge("fixture-yarn-berry", "debug", "4.3.4"));
+        edges.sort();
+        assert_eq!(
+            pins(YarnManifestParser.parse_lock(YARN_BERRY).unwrap()),
+            packages
+        );
+        assert_eq!(
+            edges_of(YarnManifestParser.parse_lock_edges(YARN_BERRY).unwrap()),
+            edges
+        );
+    }
+
+    /// Berry before lockfile v8 wrote a bare range and keyed its descriptor
+    /// `name@npm:range`.
+    #[test]
+    fn yarn_berry_bare_range_resolves_through_the_npm_protocol_key() {
+        let lock = "__metadata:\n  version: 6\n\n\"a@npm:^1.0.0\":\n  version: 1.0.0\n  dependencies:\n    b: ^2.0.0\n\n\"b@npm:^2.0.0\":\n  version: 2.1.0\n";
+        assert_eq!(
+            edges_of(YarnManifestParser.parse_lock_edges(lock).unwrap()),
+            vec![edge("a", "b", "2.1.0")]
+        );
+    }
+
+    #[test]
+    fn yarn_scoped_names_and_shared_descriptors_resolve() {
+        let lock = "\"@scope/x@^1.0.0\", \"@scope/x@^1.1.0\":\n  version \"1.2.0\"\n  dependencies:\n    \"@scope/y\" \"~3.0.0\"\n\n\"@scope/y@~3.0.0\":\n  version \"3.0.4\"\n";
+        assert_eq!(
+            pins(YarnManifestParser.parse_lock(lock).unwrap()),
+            vec![pin("@scope/x", "1.2.0"), pin("@scope/y", "3.0.4")]
+        );
+        assert_eq!(
+            edges_of(YarnManifestParser.parse_lock_edges(lock).unwrap()),
+            vec![edge("@scope/x", "@scope/y", "3.0.4")]
+        );
+    }
+
+    #[test]
+    fn yarn_entry_without_a_version_fails_loud_naming_the_line() {
+        let lock = "# yarn lockfile v1\n\nleft-pad@^1.0.0:\n  resolved \"x\"\n";
+        let err = YarnManifestParser.parse_lock(lock).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ManifestError::MalformedLock {
+                    format: "yarn.lock",
+                    line: 3,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn poetry_lock_reads_pins_and_edges_from_both_dependency_shapes() {
+        assert_eq!(
+            pins(PoetryManifestParser.parse_lock(POETRY).unwrap()),
+            vec![
+                pin("click", "8.1.7"),
+                pin("colorama", "0.4.6"),
+                pin("python-dateutil", "2.9.0.post0"),
+                pin("six", "1.17.0"),
+            ]
+        );
+        // `colorama` is the inline-table form, `six` the bare-string form.
+        assert_eq!(
+            edges_of(PoetryManifestParser.parse_lock_edges(POETRY).unwrap()),
+            vec![
+                ("click".into(), "colorama".into(), None),
+                ("python-dateutil".into(), "six".into(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn poetry_names_normalize_so_a_respelled_dependency_still_matches() {
+        let lock = "[[package]]\nname = \"Foo_Bar\"\nversion = \"1.0\"\n\n[package.dependencies]\n\"Zope.Interface\" = \"*\"\n";
+        assert_eq!(
+            pins(PoetryManifestParser.parse_lock(lock).unwrap()),
+            vec![pin("foo-bar", "1.0")]
+        );
+        assert_eq!(
+            edges_of(PoetryManifestParser.parse_lock_edges(lock).unwrap()),
+            vec![("foo-bar".into(), "zope-interface".into(), None)]
+        );
+    }
+
+    #[test]
+    fn poetry_manifest_reads_poetry_tables_and_pep621_skipping_python() {
+        let pyproject = include_str!("../tests/fixtures/lockfiles/poetry/pyproject.toml");
+        let mut deps = PoetryManifestParser.parse_manifest(pyproject).unwrap();
+        deps.sort_by(|a, b| a.package.cmp(&b.package));
+        assert_eq!(
+            deps,
+            vec![
+                DeclaredDep {
+                    package: "click".into(),
+                    requirement: "8.1.7".into(),
+                },
+                DeclaredDep {
+                    package: "python-dateutil".into(),
+                    requirement: "2.9.0.post0".into(),
+                },
+            ]
+        );
+        let pep621 = "[project]\ndependencies = [\"Requests>=2.31 ; python_version > '3.8'\"]\n";
+        assert_eq!(
+            PoetryManifestParser.parse_manifest(pep621).unwrap(),
+            vec![DeclaredDep {
+                package: "requests".into(),
+                requirement: ">=2.31".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn go_sum_fixture_pins_every_module_zip_line() {
+        assert_eq!(
+            pins(GoManifestParser.parse_lock(GO_SUM).unwrap()),
+            vec![
+                pin("github.com/google/go-cmp", "v0.6.0"),
+                pin("golang.org/x/mod", "v0.41.0"),
+                pin("golang.org/x/sync", "v0.23.0"),
+                pin("golang.org/x/tools", "v0.49.0"),
+            ]
+        );
+    }
+
+    /// A module selected at two versions keeps both pins, and a module seen
+    /// only through its `/go.mod` hash pins nothing.
+    #[test]
+    fn go_sum_keeps_every_version_and_drops_go_mod_only_modules() {
+        let go_sum =
+            "a v1.0.0 h1:x=\na v1.0.0/go.mod h1:y=\na v1.2.0 h1:z=\nb v0.1.0/go.mod h1:w=\n";
+        assert_eq!(
+            pins(GoManifestParser.parse_lock(go_sum).unwrap()),
+            vec![pin("a", "v1.0.0"), pin("a", "v1.2.0")]
+        );
+    }
+
+    #[test]
+    fn go_sum_line_missing_its_hash_fails_loud() {
+        let err = GoManifestParser.parse_lock("a v1.0.0\n").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ManifestError::MalformedLock {
+                    format: "go.sum",
+                    line: 1,
+                    ..
+                }
+            ),
+            "{err:?}"
         );
     }
 

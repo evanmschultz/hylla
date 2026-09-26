@@ -3,10 +3,10 @@
 //! Ingest scope is *all-minus-binary-skip-list*, not an allow-list, so the
 //! walk itself must be permissive: it uses the `ignore` crate (ripgrep's
 //! walker) purely for `.gitignore`/`.ignore`/global-git-excludes awareness
-//! and deterministic ordering, then layers Hylla's own literal
-//! [`crate::skiplist`] on top — `ignore` knows nothing about lockfiles,
-//! vendored dirs, or binaries, and the skip-list knows nothing about a
-//! repo's own ignore rules, so neither alone is the full predicate set.
+//! and deterministic ordering, then layers the declared
+//! [`crate::skiplist::SkipList`] on top — `ignore` knows nothing about
+//! vendored dirs or binaries, and the skip-list knows nothing about a repo's
+//! own ignore rules, so neither alone is the full predicate set.
 //! Every surviving file is routed via [`crate::router::route`] so callers
 //! get one [`WalkedFile`] shape instead of re-deriving both decisions.
 
@@ -15,7 +15,7 @@ use ignore::WalkBuilder;
 use thiserror::Error;
 
 use crate::router::{self, Route};
-use crate::skiplist;
+use crate::skiplist::{SkipList, SkipListed};
 use crate::source::SourceTree;
 
 /// Errors surfaced while walking a repo root.
@@ -55,9 +55,47 @@ pub struct WalkedFile {
     pub route: Route,
 }
 
-/// Walks `root`, honoring `.gitignore`/`.ignore`/global git excludes plus
-/// Hylla's own literal [`skiplist::is_skipped`], and routes every surviving
-/// file via [`router::route`].
+/// What one walk yielded: the files to route, and every file the declared
+/// skip list kept out, so the ingest report can name each one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Walked {
+    /// Surviving files, routed, in path order.
+    pub files: Vec<WalkedFile>,
+    /// Files the skip list dropped, in path order.
+    pub skip_listed: Vec<SkipListed>,
+}
+
+impl Walked {
+    fn admit(&mut self, path: Utf8PathBuf, skip: &SkipList) {
+        // Tested on the root-relative path: an ancestor of the checkout named
+        // `build` or `target` must not empty the artifact.
+        if let Some(rule) = skip.matching_rule(&path) {
+            self.skip_listed.push(SkipListed { path, rule });
+            return;
+        }
+        // EXCLUSIVE routing (S4 seal): a Dockerfile, a root workflow or a
+        // lockfile is minted by its surface walker ONLY. Skipping it here — via
+        // the SAME matcher the walkers INCLUDE with — keeps the main walk from
+        // minting a bage node that clobbers the surface node at the same id.
+        if crate::surfaces::classify::is_surface_owned(&path) {
+            return;
+        }
+        let route = router::route(&path);
+        self.files.push(WalkedFile { path, route });
+    }
+}
+
+/// [`walk_declared`] under the shipped skip list.
+///
+/// # Errors
+/// As [`walk_declared`].
+pub fn walk(root: &Utf8Path) -> Result<Vec<WalkedFile>, WalkError> {
+    walk_declared(root, &SkipList::shipped()).map(|walked| walked.files)
+}
+
+/// Walks `root`, honoring `.gitignore`/`.ignore`/global git excludes plus the
+/// declared `skip` list, and routes every surviving file via
+/// [`router::route`].
 ///
 /// Entries are sorted by file name so ingest order is deterministic across
 /// runs on the same tree — downstream builders (a later ingest unit) rely on
@@ -66,7 +104,11 @@ pub struct WalkedFile {
 /// produces a `DirEntry` for a non-pruned directory itself (it only prunes
 /// its *contents* when ignored), so this filters to `file_type().is_file()`
 /// explicitly rather than trusting the walk to only hand back files.
-pub fn walk(root: &Utf8Path) -> Result<Vec<WalkedFile>, WalkError> {
+///
+/// # Errors
+/// [`WalkError`] when the walk cannot read an entry or yields a path it cannot
+/// key.
+pub fn walk_declared(root: &Utf8Path, skip: &SkipList) -> Result<Walked, WalkError> {
     let mut builder = WalkBuilder::new(root.as_std_path());
     builder.sort_by_file_name(|a, b| a.cmp(b));
     // `ignore` only honors `.gitignore`/local excludes when the walked root
@@ -76,7 +118,7 @@ pub fn walk(root: &Utf8Path) -> Result<Vec<WalkedFile>, WalkError> {
     // uniformly instead of silently going inert outside a git repo.
     builder.require_git(false);
 
-    let mut files = Vec::new();
+    let mut walked = Walked::default();
     for entry in builder.build() {
         let entry = entry?;
         if !entry
@@ -85,51 +127,31 @@ pub fn walk(root: &Utf8Path) -> Result<Vec<WalkedFile>, WalkError> {
         {
             continue;
         }
-        let walked = Utf8PathBuf::from_path_buf(entry.into_path()).map_err(WalkError::NonUtf8)?;
-        let path = root_relative(root, &walked)?;
-        // Tested on the root-relative path: an ancestor of the checkout named
-        // `build` or `target` must not empty the artifact.
-        if skiplist::is_skipped(&path) {
-            continue;
-        }
-        // EXCLUSIVE routing (S4 seal): a Dockerfile / `.github/workflows/*.yml`
-        // is minted by its surface walker ONLY. Skipping it here — via the SAME
-        // matcher the walkers INCLUDE with — is what makes routing exclusive,
-        // so the main walk never mints a bage node that silently clobbers the
-        // surface node at the same `(artifact, path)` id.
-        if crate::surfaces::classify::is_surface_owned(&path) {
-            continue;
-        }
-        let route = router::route(&path);
-        files.push(WalkedFile { path, route });
+        let path = Utf8PathBuf::from_path_buf(entry.into_path()).map_err(WalkError::NonUtf8)?;
+        walked.admit(root_relative(root, &path)?, skip);
     }
-    Ok(files)
+    Ok(walked)
 }
 
-/// The files one ingest reads from `source`, routed and in path order.
+/// The files one ingest reads from `source` under the declared `skip` list,
+/// routed and in path order.
 ///
 /// A git source lists the declared head's tree: tracked files are the branch
 /// whatever `.gitignore` says, and untracked ones never appear. The same
-/// hidden-path, skip-list and surface-ownership filters as [`walk`] apply, so
-/// one tree yields one file set whether read from git or from disk.
+/// hidden-path, skip-list and surface-ownership filters as [`walk_declared`]
+/// apply, so one tree yields one file set whether read from git or from disk.
 ///
 /// # Errors
-/// As [`walk`] for a directory source; a git source cannot fail here.
-pub fn walk_source(source: &SourceTree) -> Result<Vec<WalkedFile>, WalkError> {
+/// As [`walk_declared`] for a directory source; a git source cannot fail here.
+pub fn walk_source(source: &SourceTree, skip: &SkipList) -> Result<Walked, WalkError> {
     let Some(tracked) = source.tracked_files() else {
-        return walk(source.root());
+        return walk_declared(source.root(), skip);
     };
-    Ok(tracked
-        .filter(|path| {
-            !is_hidden(path)
-                && !skiplist::is_skipped(path)
-                && !crate::surfaces::classify::is_surface_owned(path)
-        })
-        .map(|path| WalkedFile {
-            path: path.to_owned(),
-            route: router::route(path),
-        })
-        .collect())
+    let mut walked = Walked::default();
+    for path in tracked.filter(|path| !is_hidden(path)) {
+        walked.admit(path.to_owned(), skip);
+    }
+    Ok(walked)
 }
 
 /// A path with a dot-named component: the set [`walk`]'s `ignore` walker
@@ -249,6 +271,39 @@ mod tests {
         // dotfile, excluded by `ignore`'s default hidden-file filter — not
         // part of the skip-list or gitignore contract this test targets.)
         assert!(names.contains(&"lib.rs"));
+    }
+
+    /// Every file the declared list drops comes back named with the literal
+    /// that dropped it; lockfiles are not among them.
+    #[test]
+    fn walk_declared_names_each_skip_listed_file_and_its_rule() {
+        use crate::skiplist::SkipRule;
+
+        let dir = fixture_repo();
+        std::fs::write(dir.path().join("notes.tmp"), "scratch").expect("write notes.tmp");
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf())
+            .expect("temp dir path is valid UTF-8");
+        let skip = SkipList::from_literals(&[], &["node_modules"], &["tmp"]);
+
+        let walked = walk_declared(&root, &skip).expect("walk fixture repo");
+
+        assert_eq!(
+            walked.skip_listed,
+            vec![
+                SkipListed {
+                    path: "node_modules/pkg/index.js".into(),
+                    rule: SkipRule::Dir("node_modules".into()),
+                },
+                SkipListed {
+                    path: "notes.tmp".into(),
+                    rule: SkipRule::Extension("tmp".into()),
+                },
+            ]
+        );
+        assert!(
+            !walked.files.iter().any(|f| f.path == "Cargo.lock"),
+            "a lockfile is the lockfile surface's, never a bage node"
+        );
     }
 
     /// Paths come back relative to the root, and a skip-list name ABOVE the

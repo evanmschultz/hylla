@@ -432,6 +432,10 @@ pub async fn run(
     )
     .await?;
     drop(settings);
+    // Resolved before the corpus opens, so a malformed `[ingest.skip]` refuses
+    // with nothing written.
+    let skip_list = hylla_ingest::skiplist::SkipList::resolve(&cascade)
+        .context("resolve the declared ingest skip list `[ingest.skip]`")?;
     let write_contention = common::resolve_write_contention(&cascade)?;
     let vector_index = common::resolve_vector_index(&cascade)?;
     let storage = common::open_corpus_storage_at_dim(
@@ -455,7 +459,8 @@ pub async fn run(
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs)
         .with_language_servers(language_servers)
         .with_language_containers(language_containers)
-        .with_embedding_units(embedding_units);
+        .with_embedding_units(embedding_units)
+        .with_skip_list(skip_list);
     let pipeline = match &prompt_profile {
         Some(gate) => pipeline.with_plan_gate(std::sync::Arc::new(gate.clone())),
         None => pipeline,
