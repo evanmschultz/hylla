@@ -3,7 +3,7 @@
 //! The `ignore` crate (ripgrep's walker) supplies `.gitignore`/`.ignore`/
 //! global-git-excludes awareness and deterministic order; what the user's own
 //! ignore rules leave out is theirs. Every file Hylla itself leaves out — the
-//! skip list, dot paths, build surfaces, `.env` — is counted and named in
+//! skip list, dot paths, build surfaces, lockfiles, `.env` — is counted and named in
 //! [`Walk::not_read`], never dropped silently. Every other file is routed via
 //! [`crate::router::route`].
 
@@ -71,7 +71,11 @@ pub struct Walk {
 
 impl Walk {
     fn push(&mut self, path: Utf8PathBuf, ignore: &CallIgnore) {
-        if let Some(reason) = NotReadReason::of(&path) {
+        let reason = NotReadReason::of(&path);
+        // The surface readers honour the call's ignore list too, so an
+        // ignored surface file is not read another way.
+        if let Some(reason) = reason.filter(|r| !r.is_read_another_way() || !ignore.ignores(&path))
+        {
             self.not_read.push(reason, path);
             return;
         }
@@ -196,7 +200,7 @@ mod tests {
     use super::*;
 
     /// Builds a small fixture repo: a `.gitignore`-excluded dir, a
-    /// skip-list-excluded lockfile/vendored dir, a manifest that must
+    /// surface-read lockfile, a skip-listed vendored dir, a manifest that must
     /// survive both, and a normal source file.
     fn fixture_repo() -> TempDir {
         let dir = TempDir::new().expect("create temp dir");
@@ -274,7 +278,7 @@ mod tests {
 
         // .gitignore-excluded content never appears.
         assert!(!names.contains(&"secret.txt"));
-        // skip-list-excluded lockfile and vendored dir never appear.
+        // The lockfile (read by its surface) and the vendored dir never appear.
         assert!(!names.contains(&"Cargo.lock"));
         assert!(!names.contains(&"index.js"));
 
@@ -282,9 +286,6 @@ mod tests {
         // alongside a lockfile the skip-list does exclude.
         assert!(names.contains(&"Cargo.toml"));
         assert!(names.contains(&"package.json"));
-        // Ordinary source survives too. (`.gitignore` itself is a hidden
-        // dotfile, excluded by `ignore`'s default hidden-file filter — not
-        // part of the skip-list or gitignore contract this test targets.)
         assert!(names.contains(&"lib.rs"));
     }
 
@@ -383,6 +384,7 @@ mod tests {
             (".env", "KEY=secret\n"),
             ("build/notes.md", "# notes\n"),
             ("Dockerfile", "FROM scratch\n"),
+            ("Cargo.lock", "version = 3\n"),
         ] {
             let full = root.join(path);
             std::fs::create_dir_all(full.parent().expect("parent")).expect("dir");
@@ -402,13 +404,14 @@ mod tests {
             named,
             [
                 (NotReadReason::NeverIngested, ".env"),
-                (NotReadReason::BuildSurface, "Dockerfile"),
                 (NotReadReason::SkipList, "archive.zip"),
                 (NotReadReason::SkipList, "build/notes.md"),
                 (NotReadReason::SkipList, "dist/app.jl"),
                 (NotReadReason::SkipList, "logo.png"),
                 (NotReadReason::SkipList, "vendor/solver.jl"),
                 (NotReadReason::Hidden, ".config/tool.jl"),
+                (NotReadReason::BuildSurface, "Dockerfile"),
+                (NotReadReason::DependencyData, "Cargo.lock"),
             ]
         );
 
@@ -433,6 +436,26 @@ mod tests {
         ]);
         let source = SourceTree::open(&root, "main").expect("git source");
         assert_eq!(walk_source(&source).expect("walk"), on_disk);
+        // The repository store is no file of the artifact: walking the same
+        // directory now that `.git` exists names nothing new.
+        assert!(root.join(".git/HEAD").is_file());
+        assert_eq!(walk(&root).expect("walk"), on_disk);
+    }
+
+    /// A surface file the call ignores is not read another way: it counts as
+    /// ignored, never as read.
+    #[test]
+    fn an_ignored_surface_file_is_not_reported_as_read() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+        std::fs::write(root.join("lib.rs"), "fn f() {}\n").expect("rs");
+        std::fs::write(root.join("Cargo.lock"), "version = 3\n").expect("lock");
+        std::fs::write(root.join("Dockerfile"), "FROM scratch\n").expect("docker");
+        let ignore = CallIgnore::new(&["Cargo.lock", "Dockerfile"]).expect("pattern");
+
+        let found = walk_ignoring(&root, &ignore).expect("walk");
+        assert!(found.not_read.is_empty(), "{found:?}");
+        assert_eq!(found.ignored_by_call, 2);
     }
 
     /// The call's ignore list removes a file from BOTH lists, on a directory

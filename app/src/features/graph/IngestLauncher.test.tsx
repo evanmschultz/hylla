@@ -200,6 +200,16 @@ describe("IngestLauncher", () => {
             group: "vendor/",
             files: ["vendor/a.jl", "vendor/b.jl"],
           },
+          {
+            reason: "build_surface",
+            group: "Dockerfile",
+            files: ["Dockerfile"],
+          },
+          {
+            reason: "dependency_data",
+            group: "Cargo.lock",
+            files: ["Cargo.lock"],
+          },
         ],
       },
     }));
@@ -214,6 +224,62 @@ describe("IngestLauncher", () => {
       "Never ingested (may hold secrets): .env",
     );
     expect(notRead.textContent).toContain("On the skip list: vendor/ (2)");
+    expect(notRead.textContent).not.toContain("Cargo.lock");
+    expect(notRead.textContent).not.toContain("Dockerfile");
+
+    const read = screen.getByTestId("ingest-read-another-way");
+    expect(within(read).getByText("Read another way: 2 files")).toBeTruthy();
+    expect(read.textContent).toContain("As a build surface: Dockerfile");
+    expect(read.textContent).toContain("As dependency data: Cargo.lock");
+  });
+
+  it("shows no not-read heading when every left-out file is read another way", async () => {
+    const ingestStart = vi.fn(async () => ({
+      nodes_written: 1,
+      not_read: {
+        groups: [
+          {
+            reason: "dependency_data",
+            group: "Cargo.lock",
+            files: ["Cargo.lock"],
+          },
+        ],
+      },
+    }));
+    const { client } = clientWith(ingestStart as never);
+    await renderLauncher(client);
+    await choose("ingest-type", "code");
+    await ingest("/work/rust");
+
+    await screen.findByTestId("ingest-read-another-way");
+    expect(screen.queryByTestId("ingest-not-read")).toBeNull();
+  });
+
+  it("opens the ignore box when the type does not cover a file", async () => {
+    const { client } = clientWith(
+      vi.fn(async () => {
+        const body = {
+          error: "The type `code` does not cover 1 file.",
+          type_does_not_cover: { artifact_type: "code" },
+        };
+        throw new HyllaClientError(
+          "http",
+          `400 /ingest: ${JSON.stringify(body)}`,
+          { body },
+        );
+      }) as never,
+    );
+    await renderLauncher(client);
+    await choose("ingest-type", "code");
+    await ingest("/work/mixed");
+    await screen.findByRole("alert");
+    expect(
+      (
+        screen
+          .getByLabelText("Patterns to leave out")
+          .closest("details") as HTMLDetailsElement
+      ).open,
+    ).toBe(true);
   });
 
   it("opens the ignore box from the typed refusal, never from its words", async () => {

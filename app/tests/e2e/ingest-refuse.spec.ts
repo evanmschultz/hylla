@@ -70,6 +70,11 @@ test.describe("ingest refuses what it cannot parse", () => {
     writeFileSync(join(juliaRepo.path, ".env"), "KEY=not-a-real-secret\n");
     mkdirSync(join(juliaRepo.path, "vendor"), { recursive: true });
     writeFileSync(join(juliaRepo.path, "vendor", "dep.jl"), "dep() = 1\n");
+    // Left out of the main walk but read as dependency data.
+    writeFileSync(
+      join(juliaRepo.path, "Cargo.lock"),
+      'version = 3\n\n[[package]]\nname = "hylla_e2e_ingest_refuse_julia"\nversion = "0.1.0"\n',
+    );
     const seed = await request.post(`http://${BACKEND}/trust_set`, {
       data: { path: juliaRepo.path, kind: "repo", decision: "trusted" },
     });
@@ -171,6 +176,8 @@ test.describe("ingest refuses what it cannot parse", () => {
     await expect(alert).toContainText("Not read: 2 files.");
     await expect(alert).toContainText(".env");
     await expect(alert).toContainText("vendor/dep.jl");
+    await expect(alert).toContainText("Read another way: 1 file.");
+    await expect(alert).toContainText("As dependency data: 1 file: Cargo.lock");
     // Opened by the typed refusal.
     await expect(page.getByTestId("ingest-ignore")).toBeVisible();
     await page.screenshot({
@@ -201,6 +208,11 @@ test.describe("ingest refuses what it cannot parse", () => {
       "Never ingested (may hold secrets): .env",
     );
     await expect(notRead).toContainText("On the skip list: vendor/dep.jl");
+    await expect(notRead).not.toContainText("Cargo.lock");
+    const readElsewhere = page.getByTestId("ingest-read-another-way");
+    await expect(readElsewhere).toContainText("Read another way: 1 file");
+    await readElsewhere.locator("summary").click();
+    await expect(readElsewhere).toContainText("As dependency data: Cargo.lock");
     await axeClean(page, FORM, '[data-testid="ingest-status"]');
     await page.screenshot({
       path: `.playwright-mcp/ingest-ignored-${testInfo.project.name}.png`,

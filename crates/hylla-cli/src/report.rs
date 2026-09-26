@@ -87,9 +87,8 @@ impl Report {
         match self {
             Report::Ingest(r) => {
                 let mut line = format!(
-                    "ingested {} file(s) ({} skipped): {} node(s), {} edge(s), {} blob(s), {} version window(s) closed",
+                    "ingested {} file(s): {} node(s), {} edge(s), {} blob(s), {} version window(s) closed",
                     r.ingest.files_ingested,
-                    r.ingest.files_skipped,
                     r.ingest.nodes_written,
                     r.ingest.edges_written,
                     r.ingest.blobs_stored,
@@ -923,6 +922,7 @@ mod tests {
             doi_bind_error: None,
         });
         let line = report.human();
+        assert!(!line.contains("skipped"), "no ingest skips a file: {line}");
         assert!(
             line.ends_with(
                 "\nNot read: 1 file.\n- Never ingested (may hold secrets): 1 file: `.env`."

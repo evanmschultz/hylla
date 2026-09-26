@@ -90,10 +90,17 @@ const DETAIL_LINES_SHOWN = 3;
 
 const NOT_READ_LABEL: Record<NotReadReason, string> = {
   never_ingested: "Never ingested (may hold secrets)",
-  build_surface: "Read as a build surface",
   skip_list: "On the skip list",
   hidden: "Dot paths",
+  build_surface: "As a build surface",
+  dependency_data: "As dependency data",
 };
+
+/** Reasons whose files another reader ingests. */
+const READ_ANOTHER_WAY: ReadonlySet<NotReadReason> = new Set<NotReadReason>([
+  "build_surface",
+  "dependency_data",
+]);
 
 /** `1 file` / `3 files`. */
 function files(n: number): string {
@@ -101,9 +108,9 @@ function files(n: number): string {
 }
 
 /** One line per reason: its label, then each group with its count. */
-function notReadLines(notRead: NotRead): string[] {
+function notReadLines(groups: NotReadGroup[]): string[] {
   const byReason = new Map<NotReadReason, NotReadGroup[]>();
-  for (const g of notRead.groups) {
+  for (const g of groups) {
     byReason.set(g.reason, [...(byReason.get(g.reason) ?? []), g]);
   }
   return [...byReason].map(
@@ -113,6 +120,31 @@ function notReadLines(notRead: NotRead): string[] {
           g.files.length === 1 ? g.files[0] : `${g.group} (${g.files.length})`,
         )
         .join(", ")}`,
+  );
+}
+
+/** A folded count of left-out files, one line per reason when opened. */
+function LeftOut({
+  heading,
+  groups,
+  testId,
+}: {
+  heading: string;
+  groups: NotReadGroup[];
+  testId: string;
+}): React.ReactElement | null {
+  if (groups.length === 0) return null;
+  return (
+    <details className="mt-1" data-testid={testId}>
+      <summary className="cursor-pointer">
+        {heading}: {files(groups.reduce((n, g) => n + g.files.length, 0))}
+      </summary>
+      <ul className="mt-1 list-disc pl-4">
+        {notReadLines(groups).map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
@@ -366,18 +398,23 @@ export function IngestLauncher({
           data-testid="ingest-status"
         >
           <p>{status}</p>
-          {notRead && notRead.groups.length > 0 && (
-            <details className="mt-1" data-testid="ingest-not-read">
-              <summary className="cursor-pointer">
-                Not read:{" "}
-                {files(notRead.groups.reduce((n, g) => n + g.files.length, 0))}
-              </summary>
-              <ul className="mt-1 list-disc pl-4">
-                {notReadLines(notRead).map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
-              </ul>
-            </details>
+          {notRead && (
+            <>
+              <LeftOut
+                heading="Not read"
+                groups={notRead.groups.filter(
+                  (g) => !READ_ANOTHER_WAY.has(g.reason),
+                )}
+                testId="ingest-not-read"
+              />
+              <LeftOut
+                heading="Read another way"
+                groups={notRead.groups.filter((g) =>
+                  READ_ANOTHER_WAY.has(g.reason),
+                )}
+                testId="ingest-read-another-way"
+              />
+            </>
           )}
         </div>
       )}

@@ -371,16 +371,17 @@ export interface IngestSummary {
   ignore_patterns: string[];
   /** Files those patterns left out; not counted in `files_walked`. */
   files_ignored_by_call: number;
-  /** Files Hylla itself left out before routing, each named. */
+  /** Files the main walk left out, each named: not read, or read another way. */
   not_read: NotRead;
 }
 
-/** Why the walk left a file out — `hylla_ingest::NotReadReason`. */
+/** Why the main walk left a file out — `hylla_ingest::NotReadReason`. */
 export type NotReadReason =
   | "never_ingested"
-  | "build_surface"
   | "skip_list"
-  | "hidden";
+  | "hidden"
+  | "build_surface"
+  | "dependency_data";
 
 /** Files under one top-level entry left out for one reason. */
 export interface NotReadGroup {

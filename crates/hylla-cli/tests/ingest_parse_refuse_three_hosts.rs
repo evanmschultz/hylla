@@ -423,12 +423,17 @@ const LEFT_OUT_REPO: &[(&str, &str)] = &[
     ("archive.zip", ""),
     (".env", "KEY=secret\n"),
     ("build/notes.md", "# notes\n"),
+    (
+        "Cargo.lock",
+        "version = 3\n\n[[package]]\nname = \"solver\"\nversion = \"0.1.0\"\n",
+    ),
 ];
 
 fn left_out_oracle() -> hylla_ingest::NotRead {
-    use hylla_ingest::NotReadReason::{Hidden, NeverIngested, SkipList};
+    use hylla_ingest::NotReadReason::{DependencyData, Hidden, NeverIngested, SkipList};
     let mut not_read = hylla_ingest::NotRead::default();
     for (reason, path) in [
+        (DependencyData, "Cargo.lock"),
         (NeverIngested, ".env"),
         (SkipList, "vendor/solver.jl"),
         (SkipList, "dist/app.jl"),
@@ -457,6 +462,8 @@ async fn files_left_out_before_routing_are_named_on_every_host() {
         "`.env`",
         "and 1 more",
         "`build/notes.md`",
+        "Read another way: 1 file.",
+        "As dependency data: 1 file: `Cargo.lock`.",
     ] {
         assert!(expected.contains(part), "{part:?} unnamed in {expected}");
     }
@@ -492,6 +499,18 @@ async fn files_left_out_before_routing_are_named_on_every_host() {
     let report: Value = serde_json::from_str(&stdout).expect("--json report");
     let report = report.get("ingest").unwrap_or(&report);
     assert_eq!(report["not_read"]["groups"], groups, "{report}");
+    // Reported as read another way, and read: the lockfile has a node.
+    assert!(
+        count(
+            &w,
+            "nodes",
+            "SELECT count(node_id) FROM nodes WHERE artifact_id = ?1 AND file_path = 'Cargo.lock'",
+            "github.com/hylla-io/left-out-cli",
+        )
+        .await
+            > 0,
+        "Cargo.lock reported as read but has no node"
+    );
 
     let response = mcp(&w, &with("github.com/hylla-io/left-out-mcp"));
     let out = response
@@ -520,7 +539,21 @@ async fn files_left_out_before_routing_are_named_on_every_host() {
             ("skip_list", "logo.png"),
             ("skip_list", "vendor/solver.jl"),
             ("hidden", ".config/tool.jl"),
+            ("dependency_data", "Cargo.lock"),
         ],
+        "{out}"
+    );
+    let read_another_way: Vec<bool> = out["not_read"]
+        .as_array()
+        .expect("not_read list")
+        .iter()
+        .map(|g| g["read_another_way"].as_bool().expect("flag"))
+        .collect();
+    assert_eq!(read_another_way.last(), Some(&true), "{out}");
+    assert!(
+        read_another_way[..read_another_way.len() - 1]
+            .iter()
+            .all(|r| !r),
         "{out}"
     );
 

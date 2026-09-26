@@ -829,29 +829,51 @@ impl From<SkippedFile> for SkippedFileDto {
     }
 }
 
-/// Files under one top-level entry the walk left out for one reason —
-/// mirrors [`hylla_ingest::NotReadGroup`].
+/// Files named per group before the rest are only counted, so a committed
+/// vendored tree of thousands of files cannot flood the tool result.
+const NOT_READ_FILES_NAMED: usize = 20;
+
+/// Files under one top-level entry the main walk left out for one reason —
+/// mirrors [`hylla_ingest::NotReadGroup`], with the file list folded.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct NotReadGroupDto {
-    /// `never_ingested` (`.env`), `build_surface`, `skip_list` or `hidden`.
+    /// `never_ingested` (`.env`), `skip_list`, `hidden`, `build_surface` or
+    /// `dependency_data` (a lockfile).
     pub reason: &'static str,
+    /// `true` when another reader ingests these files (`build_surface`,
+    /// `dependency_data`); `false` when nothing reads them.
+    pub read_another_way: bool,
     /// The top-level entry: `vendor/` for a directory, the name for a file.
     pub group: String,
-    /// Every such file, root-relative, in path order.
+    /// How many files the group holds.
+    pub file_count: usize,
+    /// The first files, root-relative, in path order.
     pub files: Vec<String>,
+    /// Files counted in `file_count` but not listed in `files`.
+    pub files_not_named: usize,
 }
 
 impl From<hylla_ingest::NotReadGroup> for NotReadGroupDto {
     fn from(group: hylla_ingest::NotReadGroup) -> Self {
+        let file_count = group.files.len();
         Self {
             reason: match group.reason {
                 hylla_ingest::NotReadReason::NeverIngested => "never_ingested",
-                hylla_ingest::NotReadReason::BuildSurface => "build_surface",
                 hylla_ingest::NotReadReason::SkipList => "skip_list",
                 hylla_ingest::NotReadReason::Hidden => "hidden",
+                hylla_ingest::NotReadReason::BuildSurface => "build_surface",
+                hylla_ingest::NotReadReason::DependencyData => "dependency_data",
             },
+            read_another_way: group.reason.is_read_another_way(),
             group: group.group,
-            files: group.files.into_iter().map(|f| f.to_string()).collect(),
+            file_count,
+            files: group
+                .files
+                .into_iter()
+                .take(NOT_READ_FILES_NAMED)
+                .map(|f| f.to_string())
+                .collect(),
+            files_not_named: file_count.saturating_sub(NOT_READ_FILES_NAMED),
         }
     }
 }
@@ -1125,8 +1147,8 @@ pub struct IngestOutput {
     pub ignore_patterns: Vec<String>,
     /// Files those patterns left out; not counted in `files_walked`.
     pub files_ignored_by_call: u64,
-    /// Files Hylla itself left out before routing, by reason and top-level
-    /// entry; not counted in `files_walked`.
+    /// Files the main walk left out, by reason and top-level entry — some not
+    /// read at all, some read another way; not counted in `files_walked`.
     pub not_read: Vec<NotReadGroupDto>,
     /// The prompt profile this artifact is summarized under after this ingest —
     /// declared here or recorded by an earlier one — normalized to the key the
@@ -1495,6 +1517,38 @@ mod tests {
 
     use super::*;
     use crate::ScopeBinding;
+
+    /// A large left-out group names its first files and counts the rest, so
+    /// the tool result stays small and still says how many were left out.
+    #[test]
+    fn a_large_not_read_group_is_folded_and_counted() {
+        let mut not_read = hylla_ingest::NotRead::default();
+        for i in 0..NOT_READ_FILES_NAMED + 7 {
+            not_read.push(
+                hylla_ingest::NotReadReason::SkipList,
+                camino::Utf8PathBuf::from(format!("vendor/f{i:03}.jl")),
+            );
+        }
+        not_read.push(
+            hylla_ingest::NotReadReason::DependencyData,
+            camino::Utf8PathBuf::from("Cargo.lock"),
+        );
+        let dtos: Vec<NotReadGroupDto> = not_read
+            .groups
+            .into_iter()
+            .map(NotReadGroupDto::from)
+            .collect();
+        let vendor = &dtos[0];
+        assert_eq!(vendor.reason, "skip_list");
+        assert!(!vendor.read_another_way);
+        assert_eq!(vendor.file_count, NOT_READ_FILES_NAMED + 7);
+        assert_eq!(vendor.files.len(), NOT_READ_FILES_NAMED);
+        assert_eq!(vendor.files_not_named, 7);
+        let lock = &dtos[1];
+        assert_eq!(lock.reason, "dependency_data");
+        assert!(lock.read_another_way);
+        assert_eq!((lock.file_count, lock.files_not_named), (1, 0));
+    }
 
     /// The pool policy an ingest observes is the one settings.db declares,
     /// and absent when the row is removed.

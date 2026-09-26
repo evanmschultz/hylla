@@ -49,6 +49,11 @@ fn ecosystem_for(name: &str) -> Option<&'static str> {
         .map(|(_, ecosystem)| *ecosystem)
 }
 
+/// True when `name` is a lockfile this surface owns.
+pub(crate) fn is_lockfile_name(name: &str) -> bool {
+    ecosystem_for(name).is_some()
+}
+
 /// The `hylla-deps` [`ManifestParser`] that reads a lockfile ecosystem's
 /// WITHIN-CORPUS dependency graph, or `None` when this crate has no edge
 /// parser for it yet.
