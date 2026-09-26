@@ -781,11 +781,16 @@ fn default_profiles() -> Vec<HarnessProfile> {
             api_base_url: None,
             updated_at: epoch,
         },
-        // omp: OpenRouter (good OSS model); API-key auth reads the key from the
-        // NAMED env var at spawn time; the profile persists that NAME only.
+        // omp: OpenRouter, model named so omp never picks its own; `@together`
+        // pins the upstream. API-key auth reads the key from the NAMED env var at
+        // spawn time; the profile persists that NAME only.
         HarnessProfile {
             name: "omp".into(),
-            argv: vec!["omp".into(), "-p".into()],
+            argv: vec![
+                "omp".into(),
+                "-p".into(),
+                "--model=z-ai/glm-5.3-flash@together".into(),
+            ],
             env: BTreeMap::new(),
             cwd: None,
             config_dir: Utf8PathBuf::from("omp"),

@@ -7,8 +7,8 @@
 //! The answer is written by a SEPARATE handle on `work.db`, opened exactly as
 //! the desktop opens it, because in production it is another process.
 
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::path::Path;
+use std::process::{Child, ChildStdin, Stdio};
 
 use camino::Utf8PathBuf;
 use hylla_audit::AuditDb;
@@ -19,6 +19,7 @@ use hylla_work::Author;
 use serde_json::{Value, json};
 
 mod common;
+mod settings_rows;
 
 use common::{ServeIo, response_ceiling, send_line};
 
@@ -34,32 +35,31 @@ const ANSWER: &str = "yes, ship it";
 
 struct Fixture {
     _dir: tempfile::TempDir,
-    config: PathBuf,
     data_dir: Utf8PathBuf,
 }
 
 impl Fixture {
-    /// A serve declaring the ntfy sink at `sink` and the board channel.
+    /// A data root declaring the ntfy sink at `sink` and the channel cadence,
+    /// through `hylla settings set` alone.
     fn new(sink: &str) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
-        let config = dir.path().join("hylla.toml");
         let data_dir = Utf8PathBuf::from_path_buf(dir.path().join("state")).expect("utf8 data dir");
         std::fs::create_dir_all(&data_dir).expect("data dir");
-        std::fs::write(
-            &config,
-            format!(
-                "data_dir = {data_dir:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}\n\
-                 [notify]\nenabled = true\nkind = \"ntfy\"\nurl = \"{sink}/{TOPIC}\"\n\
-                 timeout_ms = 5000\nconnect_timeout_ms = 5000\n\n\
-                 [board.channel]\nenabled = true\npoll_interval_ms = 50\nauthor = \"{ASKER}\"\n",
-                // Nothing here embeds; the declaration only lets serve start.
-                hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-            ),
-        )
-        .expect("write config");
+        settings_rows::declare_embedding(data_dir.as_std_path());
+        settings_rows::settings_set(
+            data_dir.as_std_path(),
+            "notify",
+            &json!({"enabled": true, "kind": "ntfy", "url": format!("{sink}/{TOPIC}"),
+                    "timeout_ms": 5000, "connect_timeout_ms": 5000})
+            .to_string(),
+        );
+        settings_rows::settings_set(
+            data_dir.as_std_path(),
+            "board.channel",
+            r#"{"poll_interval_ms":50}"#,
+        );
         Self {
             _dir: dir,
-            config,
             data_dir,
         }
     }
@@ -100,9 +100,9 @@ struct Serve {
 }
 
 impl Serve {
-    fn spawn(config: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
-            .args(["--config", config.to_str().expect("utf8"), "serve"])
+    fn spawn(data_dir: &Path) -> Self {
+        let mut child = settings_rows::hylla(data_dir)
+            .args(["serve", "--board-channel", ASKER])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -180,7 +180,7 @@ async fn ask_push_desktop_answer_and_the_session_wakes() {
         hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
     let fixture = Fixture::new(&sink);
 
-    let mut serve = Serve::spawn(&fixture.config);
+    let mut serve = Serve::spawn(fixture.data_dir.as_std_path());
     let init = serve.initialize();
     assert_eq!(
         init["capabilities"]["experimental"]["claude/channel"],

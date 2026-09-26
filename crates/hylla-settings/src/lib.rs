@@ -436,7 +436,7 @@ mod tests {
         let db = SettingsDb::open_in_memory().await.expect("open");
         db.setting_set(
             &model_setting_key("summaries"),
-            &serde_json::json!({"model": "openai/gpt-x"}),
+            &serde_json::json!({"model": "openrouter/z-ai/glm-5.3-flash"}),
         )
         .await
         .expect("set");

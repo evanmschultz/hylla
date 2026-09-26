@@ -10,8 +10,8 @@
 //! sole env authority; the caller resolves+injects `env`, per module docs on
 //! [`crate::profile`] and [`crate::rundir`]).
 //!
-//! Model IDs are pinned snapshots verified live against provider docs on 2026-07-12
-//! (never assumed from training data — see citations per constant below).
+//! Model IDs are pinned snapshots verified against the provider's own catalog, never assumed
+//! from training data.
 
 use std::collections::BTreeMap;
 
@@ -26,18 +26,15 @@ use crate::profile::{ApiConfig, AuthMode, ConfigSeed, HarnessProfile, OutputMode
 /// (fetched 2026-07-12), "Claude API ID" row = `claude-sonnet-5`.
 const CLAUDE_DEFAULT_MODEL: &str = "claude-sonnet-5";
 
-/// OpenRouter slug for GLM 5.2 (Z.ai) — the current open-weight quality leader per
-/// OpenRouter's own June 2026 open-weight roundup, used here as omp's "good OSS model".
-/// Verified: `openrouter.ai/z-ai/glm-5.2` model page (fetched 2026-07-12) +
-/// `openrouter.ai/blog/insights/the-open-weight-models-that-matter-june-2026/`.
-const OMP_DEFAULT_MODEL: &str = "z-ai/glm-5.2";
+/// The OpenAI-compatible chat model Hylla's own dev and test routes declare: GLM 5.3 Flash on
+/// OpenRouter, pinned to Together AI. omp's `@<upstream>` selector sends
+/// `provider: {"only": ["together"]}`, and a single-entry `only` leaves OpenRouter nothing to fall
+/// back to. `require_parameters` has no omp argv or `openRouterRouting` spelling, so this route
+/// cannot carry it; an openai-compat route declares it through `request_extra`.
+const OMP_DEFAULT_MODEL: &str = "z-ai/glm-5.3-flash@together";
 
-/// OpenRouter slug for DeepSeek V4 Flash — an efficiency-optimized MoE model (284B
-/// total / 13B activated params) priced well below [`OMP_DEFAULT_MODEL`], used as the
-/// mid-tier cheaper ingestion default (DES-185's per-algorithm tiering, whose specific
-/// opinion is a BELIEF, not a contract). Verified: `openrouter.ai/deepseek/deepseek-v4-flash` model page (fetched
-/// 2026-07-12).
-const INGESTION_DEFAULT_MODEL: &str = "deepseek/deepseek-v4-flash";
+/// Ingestion runs on the same declared model: one route to prove, one model to measure.
+const INGESTION_DEFAULT_MODEL: &str = OMP_DEFAULT_MODEL;
 
 /// Env var NAME carrying an OpenRouter API key (never the value — [`ApiConfig::key_env_var`]
 /// docs). Conventional name OpenRouter's own docs use for OpenAI-compat client setup.
@@ -183,14 +180,11 @@ pub fn default_omp() -> HarnessProfile {
 }
 
 /// Default `HarnessProfile` for ingestion workloads — same omp/OpenRouter transport as
-/// [`default_omp`], swapped to [`INGESTION_DEFAULT_MODEL`]: a mid-tier model priced well
-/// below the general-purpose OSS default, matched to ingestion's higher-volume,
-/// lower-per-call-stakes workload (DES-185's per-algorithm tiering, whose specific
-/// opinion is a BELIEF, not a contract). A longer `timeout_ms` accommodates larger batch documents than an
+/// [`default_omp`], with a longer `timeout_ms` for larger batch documents than an
 /// interactive `default_omp` turn.
 pub fn default_ingestion() -> HarnessProfile {
     HarnessProfile {
-        args: vec!["--model".to_string(), INGESTION_DEFAULT_MODEL.to_string()],
+        args: vec![format!("--model={INGESTION_DEFAULT_MODEL}")],
         timeout_ms: 600_000,
         ..default_omp()
     }
@@ -292,18 +286,13 @@ mod tests {
     }
 
     #[test]
-    fn ingestion_default_is_cheaper_than_omp_default_model() {
+    fn omp_defaults_declare_glm_5_3_flash_pinned_to_together() {
         let omp = default_omp();
         let ingestion = default_ingestion();
-        assert_ne!(
-            omp.args, ingestion.args,
-            "ingestion must pin a different model"
-        );
-        assert!(
-            ingestion
-                .args
-                .contains(&INGESTION_DEFAULT_MODEL.to_string())
-        );
+        let declared = vec!["--model=z-ai/glm-5.3-flash@together".to_string()];
+        assert_eq!(omp.args, declared);
+        assert_eq!(ingestion.args, declared);
+        assert!(ingestion.timeout_ms > omp.timeout_ms);
         // Same transport as omp: OpenRouter, api-key auth, name-only env var.
         assert_eq!(ingestion.api.auth_mode, AuthMode::ApiKey);
         assert_eq!(ingestion.api.key_env_var, OPENROUTER_API_KEY_ENV_VAR);
