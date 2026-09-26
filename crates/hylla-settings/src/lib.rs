@@ -39,6 +39,7 @@ mod harness;
 mod lsp;
 mod lsp_session;
 mod migrate;
+mod node_type;
 mod profile_name;
 mod prompt;
 mod prompt_group;
@@ -72,6 +73,7 @@ pub use lsp_session::{
     shipped_lsp_session_bounds, shipped_lsp_session_pool,
 };
 pub use migrate::SCHEMA_VERSION;
+pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
 pub use prompt_group::{PromptGroup, PromptGroupError, ReferencingTemplate};

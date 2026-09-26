@@ -81,6 +81,15 @@ impl From<SettingsModelToolError> for rmcp::ErrorData {
                 err.to_string(),
                 Some(serde_json::json!({ "hylla_error": "invalid-claim-policy" })),
             ),
+            // A value the CALLER declared, refused before anything was written:
+            // theirs to fix, and an internal error would send them to file a bug
+            // about their own declaration.
+            SettingsModelToolError::Settings(inner) if inner.is_declaration_refusal() => {
+                rmcp::ErrorData::invalid_params(
+                    err.to_string(),
+                    Some(serde_json::json!({ "hylla_error": "invalid-declaration" })),
+                )
+            }
             SettingsModelToolError::SettingsNotConfigured
             | SettingsModelToolError::Settings(_)
             | SettingsModelToolError::Corrupt { .. } => {

@@ -28,6 +28,9 @@ hylla-concept = { path = "../hylla-concept" }
 hylla-gdd = { path = "../hylla-gdd" }
 hylla-llm = { path = "../hylla-llm" }
 hylla-mcp = { path = "../hylla-mcp" }
+# Named directly rather than reached through hylla-mcp: this is an ingest host in
+# its own right, and the rule sits below all three of them.
+hylla-prompt = { path = "../hylla-prompt" }
 hylla-config = { path = "../hylla-config" }
 # The one log seam, shared rather than re-implemented: a per-host filter drifts,
 # and this host is the one that may not log on stdout.

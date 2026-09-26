@@ -654,11 +654,7 @@ mod tests {
         assert_eq!(
             (heard.about(id), desktop_now),
             (
-                vec![
-                    (Some(4), 400),
-                    (None, 400),
-                    (Some(DESKTOP_CONNECTION), 400),
-                ],
+                vec![(Some(4), 400), (None, 400), (Some(DESKTOP_CONNECTION), 400),],
                 Ok(()),
             ),
         );

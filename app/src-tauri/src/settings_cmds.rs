@@ -1047,7 +1047,10 @@ mod tests {
             .await
             .expect("read")
             .expect("declared");
-        assert_eq!((stored.lease_ms.get(), stored.foreign_submit), (45_000, false));
+        assert_eq!(
+            (stored.lease_ms.get(), stored.foreign_submit),
+            (45_000, false)
+        );
 
         let refused = claim_policy_set_impl(
             &db,

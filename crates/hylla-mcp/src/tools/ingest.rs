@@ -55,12 +55,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::HyllaServer;
-use crate::prompt_profile::{
-    ProfileResolveError, check_summarized_kind_coverage, resolve_declared_profile,
-};
-
-/// The action a profile's summary bodies are declared under.
-const SUMMARIZE_ACTION: &str = "summarize";
+use crate::prompt_profile::{ProfileResolveError, SUMMARIZE_ACTION};
 
 /// Every `hylla_ingest` failure mode.
 #[derive(Debug, thiserror::Error)]
@@ -973,6 +968,17 @@ impl HyllaServer {
         // only partly summarizable and nothing to tell which nodes those are.
         // An omitted declaration keeps the profile this artifact was last
         // ingested under: the choice belongs to the corpus, not to one call.
+        // The declared container above the file, read ONCE: the gate below
+        // enforces a prompt for every container the pipeline will mint, so a
+        // second read could enforce against a declaration the pipeline never
+        // sees.
+        let language_containers = match &self.settings {
+            Some(settings) => settings
+                .unit_language_containers()
+                .await
+                .map_err(ProfileResolveError::Settings)?,
+            None => Default::default(),
+        };
         let prompt_profile = match (&params.prompt_profile, &self.settings) {
             (None, None) => None,
             (Some(declared), None) => {
@@ -980,30 +986,24 @@ impl HyllaServer {
                     profile: declared.clone(),
                 });
             }
-            (Some(declared), Some(settings)) => {
-                Some(resolve_declared_profile(settings, declared).await?)
-            }
-            (None, Some(settings)) => match settings
-                .artifact_prompt_profile_get(
-                    artifact.artifact_id.as_str(),
-                    artifact.branch.as_str(),
+            (declared, Some(settings)) => {
+                let taxonomy = self.prompt_taxonomy().await?;
+                let rules = settings
+                    .unit_rules_all()
+                    .await
+                    .map_err(ProfileResolveError::Settings)?;
+                hylla_prompt::resolve_ingest_profile(
+                    &taxonomy,
+                    settings,
+                    &artifact,
+                    declared.as_deref(),
+                    &rules,
+                    &language_containers,
+                    SUMMARIZE_ACTION,
                 )
-                .await
-                .map_err(ProfileResolveError::Settings)?
-            {
-                Some(recorded) => {
-                    Some(resolve_declared_profile(settings, recorded.as_str()).await?)
-                }
-                None => None,
-            },
+                .await?
+            }
         };
-        if let (Some(_), Some(settings)) = (&prompt_profile, &self.settings) {
-            let rules = settings
-                .unit_rules_all()
-                .await
-                .map_err(ProfileResolveError::Settings)?;
-            check_summarized_kind_coverage(&rules, SUMMARIZE_ACTION)?;
-        }
 
         let storage = self.storage_arc();
 
@@ -1043,6 +1043,7 @@ impl HyllaServer {
         let mut pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(adapter, doc_loader, blobs)
             .with_language_servers(language_servers)
             .with_session_pool(self.lsp_session_pool.clone())
+            .with_language_containers(language_containers)
             .with_embedding_units(embedding_units);
         // Withholding the embedder is what makes `structural` structural; the
         // pipeline still fail-louds on eligible content rather than publishing
@@ -1094,6 +1095,10 @@ impl HyllaServer {
                 )
                 .await
                 .map_err(|e| IngestToolError::ArtifactRoot(Box::new(e)))?;
+            // ACCEPTED RESIDUAL: the pin lands AFTER publication and cannot join
+            // the corpus transaction, because the corpus and settings are
+            // separate databases by ruling. A failure here is loud and a
+            // re-ingest re-records it.
             if let Some(resolved) = &prompt_profile {
                 settings
                     .artifact_prompt_profile_set(
@@ -2638,8 +2643,9 @@ mod tests {
         group: &hylla_settings::ProfileName,
     ) {
         settings.group_create(group).await.expect("create profile");
-        for (node_type, action) in
-            crate::prompt_profile::required_coordinates().expect("the shipped taxonomy reads")
+        for (node_type, action) in crate::prompt_profile::Taxonomy::shipped()
+            .expect("the shipped taxonomy reads")
+            .required_coordinates()
         {
             settings
                 .prompt_upsert(group, &node_type, &action, "declared body")

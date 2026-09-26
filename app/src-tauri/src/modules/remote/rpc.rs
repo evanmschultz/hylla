@@ -1540,9 +1540,7 @@ mod tests {
         // Each phone is told which connection it IS, and no two share one:
         // without it neither can tell its own hold from the other end's.
         let named_apart = match (a_connection, attach_connection(&mut b_attached)) {
-            (Some(a), Some(b)) => {
-                a != b && a != crate::modules::remote::share::DESKTOP_CONNECTION
-            }
+            (Some(a), Some(b)) => a != b && a != crate::modules::remote::share::DESKTOP_CONNECTION,
             _ => false,
         };
         let b_wrote = ask(&mut b, &mut seen_b, typed(2, PTY, b"x-from-b\n")).await;

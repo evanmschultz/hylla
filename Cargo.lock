@@ -2525,6 +2525,7 @@ dependencies = [
  "hylla-log",
  "hylla-mcp",
  "hylla-model",
+ "hylla-prompt",
  "hylla-runtime",
  "hylla-search",
  "hylla-settings",
@@ -2675,6 +2676,7 @@ dependencies = [
  "hylla-llm",
  "hylla-log",
  "hylla-model",
+ "hylla-prompt",
  "hylla-runtime",
  "hylla-search",
  "hylla-settings",
@@ -2867,6 +2869,7 @@ dependencies = [
  "hylla-ingest",
  "hylla-llm",
  "hylla-model",
+ "hylla-prompt",
  "hylla-search",
  "hylla-settings",
  "hylla-skill",
@@ -2902,6 +2905,22 @@ dependencies = [
  "thiserror 2.0.20",
  "time",
  "xxhash-rust",
+]
+
+[[package]]
+name = "hylla-prompt"
+version = "0.0.1"
+dependencies = [
+ "camino",
+ "hylla-config",
+ "hylla-ingest",
+ "hylla-llm",
+ "hylla-model",
+ "hylla-settings",
+ "pretty_assertions",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
 ]
 
 [[package]]
@@ -2971,6 +2990,7 @@ dependencies = [
  "camino",
  "focaccia",
  "hylla-config",
+ "hylla-llm",
  "hylla-model",
  "libsql",
  "pretty_assertions",

@@ -3894,6 +3894,7 @@ dependencies = [
  "hylla-llm",
  "hylla-log",
  "hylla-model",
+ "hylla-prompt",
  "hylla-runtime",
  "hylla-search",
  "hylla-settings",
@@ -4009,6 +4010,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hylla-prompt"
+version = "0.0.1"
+dependencies = [
+ "camino",
+ "hylla-config",
+ "hylla-ingest",
+ "hylla-llm",
+ "hylla-model",
+ "hylla-settings",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "hylla-remote-link"
 version = "0.0.1"
 dependencies = [
@@ -4064,6 +4078,7 @@ dependencies = [
  "camino",
  "focaccia",
  "hylla-config",
+ "hylla-llm",
  "hylla-model",
  "libsql",
  "serde",

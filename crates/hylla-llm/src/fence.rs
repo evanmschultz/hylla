@@ -36,6 +36,50 @@ pub const CLAUSE_MARKER: &str = "⟦HYLLA_CLAUSE⟧";
 /// itself, so a caller structurally cannot place corpus text outside the fence.
 pub const UNTRUSTED_SLOT: &str = "⟦HYLLA_CONTENT⟧";
 
+/// The part of `body` a model may see: everything after [`CLAUSE_MARKER`], or
+/// the whole body when it declares none.
+///
+/// Every route that puts a stored body in front of a model owes this cut, not
+/// just [`render_body`] — the WHY paragraph is written to the editor and reads
+/// as an instruction to anything else.
+///
+/// ```
+/// use hylla_llm::fence::rendered_region;
+///
+/// assert_eq!(
+///     rendered_region("WHY: for you, not the model.\n⟦HYLLA_CLAUSE⟧summarize it."),
+///     "summarize it."
+/// );
+/// assert_eq!(rendered_region("summarize it."), "summarize it.");
+/// ```
+#[must_use]
+pub fn rendered_region(body: &str) -> &str {
+    match body.find(CLAUSE_MARKER) {
+        Some(at) => &body[at + CLAUSE_MARKER.len()..],
+        None => body,
+    }
+}
+
+/// Whether `body` would reach a model with nothing to act on.
+///
+/// Judged on the RENDERED region: a body that is only the editor-facing WHY
+/// carries bytes and still instructs nothing, so a stored-bytes check cannot see
+/// it. ONE function because the store that accepts a body and the resolver that
+/// serves it must agree — a store accepting what its reader refuses strands the
+/// operator with a row nothing explains.
+///
+/// ```
+/// use hylla_llm::fence::instructs_nothing;
+///
+/// assert!(instructs_nothing("   \n\t "));
+/// assert!(instructs_nothing("WHY: for the editor.⟦HYLLA_CLAUSE⟧  "));
+/// assert!(!instructs_nothing("summarize it."));
+/// ```
+#[must_use]
+pub fn instructs_nothing(body: &str) -> bool {
+    rendered_region(body).trim().is_empty()
+}
+
 /// Renders a template `body`: drops the editor-facing WHY ahead of
 /// [`CLAUSE_MARKER`] and substitutes `content` into [`UNTRUSTED_SLOT`].
 ///
@@ -45,11 +89,7 @@ pub const UNTRUSTED_SLOT: &str = "⟦HYLLA_CONTENT⟧";
 /// synthesises markers a stored body does not carry.
 #[must_use]
 pub fn render_body(body: &str, content: &str) -> String {
-    let rendered = match body.find(CLAUSE_MARKER) {
-        Some(at) => &body[at + CLAUSE_MARKER.len()..],
-        None => body,
-    };
-    rendered.replace(UNTRUSTED_SLOT, content)
+    rendered_region(body).replace(UNTRUSTED_SLOT, content)
 }
 
 /// Wraps `content` in the injection fence behind `task`, emitting the exact
