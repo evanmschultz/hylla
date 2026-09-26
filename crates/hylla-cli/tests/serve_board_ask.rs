@@ -33,8 +33,13 @@ struct Env {
 
 /// A data root holding only the embedding route serve requires.
 fn env() -> Env {
+    env_at("state")
+}
+
+/// [`env`] under a root whose leaf is `leaf`.
+fn env_at(leaf: &str) -> Env {
     let dir = tempfile::tempdir().expect("tempdir");
-    let data_dir = dir.path().join("state");
+    let data_dir = dir.path().join(leaf);
     std::fs::create_dir_all(&data_dir).expect("data dir");
     settings_rows::declare_embedding(&data_dir);
     let work_db = data_dir.join("work.db");
@@ -663,7 +668,12 @@ fn the_board_lists_questions_in_the_order_they_were_asked() {
 
 /// A serve whose notify sink is the recording fixture at `base`.
 fn env_notifying(base: &str, enabled: bool) -> Env {
-    let env = env();
+    env_notifying_at("state", base, enabled)
+}
+
+/// [`env_notifying`] under a root whose leaf is `leaf`.
+fn env_notifying_at(leaf: &str, base: &str, enabled: bool) -> Env {
+    let env = env_at(leaf);
     settings_rows::settings_set(
         &env.data_dir,
         "notify",
@@ -722,6 +732,49 @@ fn an_enabled_sink_gets_one_post_per_question_carrying_only_its_title() {
             req.request_line
         );
         assert_eq!(String::from_utf8(req.body.clone()).expect("utf8"), title);
+    }
+}
+
+/// `application/x-www-form-urlencoded`, the encoding a URL query pair takes.
+fn form_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
+                (b as char).to_string()
+            }
+            b' ' => "+".to_owned(),
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
+/// The tap target follows the ROOT the question was written to, and this test
+/// binary's `hylla` is a debug build: the installed app's root still opens only
+/// the stable phone app, and the dev app's root only the dev one.
+#[test]
+fn each_root_links_its_own_phone_app_and_never_the_other() {
+    for (leaf, scheme) in [("io.hylla.app", "hylla"), ("io.hylla.app-dev", "hylla-dev")] {
+        let (base, log) =
+            hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+        let env = env_notifying_at(leaf, &base, true);
+
+        let (_, _, question, follow_id) = ask_and_follow_up(&env.data_dir, "Run cards too?");
+
+        let seen = log.lock().expect("log");
+        let clicks: Vec<Vec<String>> = seen
+            .iter()
+            .map(|r| {
+                r.header_values("click")
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .collect();
+        let want: Vec<Vec<String>> = [&question, &follow_id]
+            .iter()
+            .map(|id| vec![format!("{scheme}://question?id={}", form_encode(id))])
+            .collect();
+        assert_eq!(clicks, want, "{leaf}");
     }
 }
 

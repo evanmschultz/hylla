@@ -49,6 +49,7 @@ mod prompt;
 mod prompt_group;
 mod prompt_profile;
 mod prompt_seed;
+mod question_link;
 mod retry;
 mod routes;
 mod seed;
@@ -106,6 +107,7 @@ pub use prompt_seed::{
     BodySeed, ComponentSeed, ProfileSeed, PromptSeedReport, ShippedPromptLayer, SkippedBody,
     SkippedProfile,
 };
+pub use question_link::{QUESTION_LINK_KEY, QuestionLink, shipped_question_link};
 pub use retry::OpenLockBudget;
 pub use routes::{AgentRouteRow, shipped_agent_routes};
 pub use seed::ShippedSeedReport;

@@ -434,11 +434,48 @@ fn resolve_corpus_db(
     })
 }
 
+/// The leaf marker a dev build's data root carries.
+const DEV_SUFFIX: &str = "-dev";
+
+/// Which build a data root belongs to.
+///
+/// Read from the root, never from the running binary: a debug CLI pointed at
+/// the installed app's root is a stable host, and one pointed at a `-dev` root
+/// is a dev host. Anything that must not cross between the two — a push link
+/// that opens the stable or the dev phone app — keys on this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataFlavor {
+    /// The installed release's root, and any root named without the marker.
+    Stable,
+    /// A root whose leaf carries the `-dev` marker a debug build appends.
+    Dev,
+}
+
+impl DataFlavor {
+    /// Dev iff the root's leaf ends in the marker [`resolve_data_dirs`] appends
+    /// for a debug build — the same constant, so the two cannot disagree.
+    #[must_use]
+    pub fn of_root(root: &Utf8Path) -> Self {
+        match root.file_name() {
+            Some(leaf) if leaf.ends_with(DEV_SUFFIX) => Self::Dev,
+            _ => Self::Stable,
+        }
+    }
+}
+
+impl DataDirs {
+    /// Which build this root belongs to; see [`DataFlavor`].
+    #[must_use]
+    pub fn flavor(&self) -> DataFlavor {
+        DataFlavor::of_root(&self.root.path)
+    }
+}
+
 /// Append `-dev` to `leaf` in debug builds, leave it unchanged in release —
 /// so dev-mode data (repo-cloners) never collides with an installed release.
 fn with_dev_suffix(leaf: &str) -> String {
     if cfg!(debug_assertions) {
-        format!("{leaf}-dev")
+        format!("{leaf}{DEV_SUFFIX}")
     } else {
         leaf.to_owned()
     }
@@ -476,6 +513,39 @@ mod tests {
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
         ));
         cascade
+    }
+
+    /// The flavor follows the root a host resolved, whatever the binary: a
+    /// debug test binary naming the installed app's root is a stable host.
+    #[test]
+    fn the_flavor_is_read_from_the_root_not_the_binary() {
+        let stable = cascade_from(&[(DATA_DIR_VAR, "/Library/io.hylla.app")]);
+        let dev = cascade_from(&[(DATA_DIR_VAR, "/Library/io.hylla.app-dev")]);
+        assert_eq!(
+            resolve_data_dirs(&stable, None).unwrap().flavor(),
+            DataFlavor::Stable
+        );
+        assert_eq!(
+            resolve_data_dirs(&dev, None).unwrap().flavor(),
+            DataFlavor::Dev
+        );
+        // A fed base takes the build's own marker, and reads back as that build.
+        let fed = resolve_data_dirs(
+            &Cascade::new(),
+            Some(Utf8Path::new("/Library/io.hylla.app")),
+        )
+        .unwrap();
+        let built = if cfg!(debug_assertions) {
+            DataFlavor::Dev
+        } else {
+            DataFlavor::Stable
+        };
+        assert_eq!(fed.flavor(), built);
+        // Only the leaf counts: a `-dev` parent does not make a stable root dev.
+        assert_eq!(
+            DataFlavor::of_root(Utf8Path::new("/x-dev/io.hylla.app")),
+            DataFlavor::Stable
+        );
     }
 
     /// A child handed [`DATA_DIR_VAR`] resolves the root its parent resolved, verbatim.

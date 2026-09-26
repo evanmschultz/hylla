@@ -402,6 +402,9 @@ pub struct HyllaServer {
     /// Where a question to the developer is pushed. `None` = questions refuse
     /// by name, so an unwired push is never mistaken for a disabled one.
     notify: Option<hylla_config::NotifyConfig>,
+    /// The phone app a push opens, read from this root's settings. `None` =
+    /// pushes carry no tap target rather than a guessed one.
+    question_link: Option<hylla_settings::QuestionLink>,
     /// The card and author this serve's agent is pinned to. `None` = no card
     /// pin: agent card tools refuse, and only then may `hylla_board_get` answer.
     card_pin: Option<tools::card::CardPin>,
@@ -623,6 +626,7 @@ impl HyllaServer {
             work: None,
             work_limits: None,
             notify: None,
+            question_link: None,
             card_pin: None,
             board_channel: None,
             prompt_profile: None,
@@ -820,6 +824,18 @@ impl HyllaServer {
 
     pub(crate) fn notify(&self) -> Option<&hylla_config::NotifyConfig> {
         self.notify.as_ref()
+    }
+
+    /// Wires the phone app a question push opens when tapped; `None`, the
+    /// root declares none, sends pushes with no tap target.
+    #[must_use]
+    pub fn with_question_link(mut self, link: Option<hylla_settings::QuestionLink>) -> Self {
+        self.question_link = link;
+        self
+    }
+
+    pub(crate) fn question_link(&self) -> Option<&hylla_settings::QuestionLink> {
+        self.question_link.as_ref()
     }
 
     /// Pins this serve to one card and author; every card call is checked

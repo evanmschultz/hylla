@@ -1,4 +1,14 @@
 {
   "identifier": "io.hylla.mobile.dev",
-  "productName": "Hylla Dev"
+  "productName": "Hylla Dev",
+  "bundle": {
+    "iOS": {
+      "infoPlist": "ios-template/Info.dev.plist"
+    }
+  },
+  "plugins": {
+    "hylla-link": {
+      "scheme": "hylla-dev"
+    }
+  }
 }

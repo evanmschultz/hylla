@@ -697,6 +697,9 @@ async fn build_state_from(
     // Open + migrate `settings.db` at the same persistent root; held for life.
     let settings = open_settings(cascade, &dirs.settings_db.path).await?;
     let harness_ts_donor = seed_and_capture_donor(&settings).await?;
+    // This build's own root decides which phone app a question push opens:
+    // Hylla's root seeds the stable scheme, Hylla Dev's `-dev` root the dev one.
+    settings.seed_question_link(dirs.flavor()).await?;
     let work_path = dirs.work_db().path;
     let work = WorkGraph::open(&dirs, cascade)
         .await
@@ -1162,6 +1165,34 @@ mod tests {
         }
         assert!(dirs.corpus_db.path.exists(), "corpus hylla.db created");
         assert!(dirs.settings_db.path.exists(), "settings.db created");
+    }
+
+    /// The desktop seeds its own root's question link: a push from the dev
+    /// app's root opens the dev phone app, from the installed app's root the
+    /// stable one.
+    #[tokio::test]
+    async fn build_state_seeds_the_question_link_of_its_own_root() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let dirs =
+            resolve_data_dirs(&build_cascade(&no_file()), Some(base.as_path())).expect("resolve");
+
+        let state = build_state_with(&no_file(), Some(base))
+            .await
+            .expect("open");
+
+        let want = match dirs.flavor() {
+            hylla_config::DataFlavor::Stable => "hylla",
+            hylla_config::DataFlavor::Dev => "hylla-dev",
+        };
+        let link = state
+            .settings
+            .question_link()
+            .await
+            .expect("read")
+            .expect("seeded on launch");
+        assert_eq!(link.scheme(), want);
     }
 
     /// A fresh install lists the shipped default workflow, and a reopen never reverts an edit.

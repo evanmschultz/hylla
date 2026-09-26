@@ -401,6 +401,11 @@ pub async fn open_settings_db(config_path: Option<&Utf8Path>) -> anyhow::Result<
     db.seed_default_ingest_declarations()
         .await
         .with_context(|| format!("seed the shipped unit rules and language servers into {path}"))?;
+    // From the root's flavor, not this binary's: a debug `hylla` writing to the
+    // installed app's root still sends links that open the stable phone app.
+    db.seed_question_link(dirs.flavor())
+        .await
+        .with_context(|| format!("seed the question link into {path}"))?;
     Ok(db)
 }
 
@@ -1171,6 +1176,50 @@ mod tests {
         );
         assert_eq!(provider.timeout_ms.value.get(), 30_000);
         assert_eq!(provider.connect_timeout_ms.value.get(), 5_000);
+    }
+
+    /// The question link `hylla serve` wires, opened through the one settings
+    /// path every CLI host takes, under a root named by a declaration file.
+    async fn served_link(dir: &std::path::Path, leaf: &str) -> String {
+        let config = camino::Utf8PathBuf::from_path_buf(dir.join(format!("{leaf}.toml"))).unwrap();
+        let root = dir.join(leaf);
+        std::fs::write(
+            &config,
+            format!(
+                "data_dir = {:?}\n",
+                root.to_str().expect("utf8 tempdir path")
+            ),
+        )
+        .unwrap();
+        let db = open_settings_db(Some(&config))
+            .await
+            .expect("open settings");
+        let link = db
+            .question_link()
+            .await
+            .expect("read")
+            .expect("seeded on open");
+        hylla_mcp::notify::question_url(&link, "hylla-work@main/question/q1")
+            .expect("link")
+            .to_string()
+    }
+
+    /// Whichever build this binary is, the installed app's root sends only
+    /// stable links and the dev app's root only dev ones: under a debug test
+    /// build the stable half is the one a binary-keyed rule would get wrong.
+    #[tokio::test]
+    async fn a_stable_root_never_sends_a_dev_link_and_a_dev_root_never_a_stable_one() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+
+        let stable = "hylla://question?id=hylla-work%40main%2Fquestion%2Fq1";
+        let dev = "hylla-dev://question?id=hylla-work%40main%2Fquestion%2Fq1";
+        assert_eq!(served_link(dir.path(), "io.hylla.app").await, stable);
+        assert_eq!(served_link(dir.path(), "io.hylla.app-dev").await, dev);
+
+        // A second open of each root, by any binary, leaves its scheme alone.
+        assert_eq!(served_link(dir.path(), "io.hylla.app").await, stable);
+        assert_eq!(served_link(dir.path(), "io.hylla.app-dev").await, dev);
     }
 
     /// A component row sits above the shipped definition and below env: the row

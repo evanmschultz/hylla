@@ -398,6 +398,12 @@ async fn build_server(
     // rather than surfacing on the first question.
     let notify =
         hylla_config::resolve_notify_config(&cascade).context("resolve the notify declaration")?;
+    // Seeded from this root's flavor when `settings` was opened, so the link
+    // opens the phone app paired with this root, never the binary's build.
+    let question_link = settings
+        .question_link()
+        .await
+        .context("read the question link")?;
     // Bounds and the policy root resolve per run off this cascade, so a serve that never drives a
     // workflow is not refused for a declaration only a run needs.
     let workflow_host = hylla_runtime::run::DeclaredRunHost::new(
@@ -416,6 +422,7 @@ async fn build_server(
         .with_work(work)
         .with_work_limits(work_limits)
         .with_notify(notify)
+        .with_question_link(question_link)
         .with_workflow_control(RuntimeWorkflowControl(workflow_host))
         .with_trust(TrustGate::new(settings.clone()))
         // Servers are rooted at a copy under this host's resolved data dir,
