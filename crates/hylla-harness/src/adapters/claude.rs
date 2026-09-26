@@ -1603,7 +1603,7 @@ mod tests {
         let (_tmp, run) = seeded();
         assert_eq!(
             ClaudeAdapter
-                .prepare(&profile(), &run, "hi", &BuiltinDenySet::default())
+                .prepare(&profile(), &run, "hi", &BuiltinDenySet::new(Vec::new()))
                 .unwrap_err(),
             AdapterError::UnvouchedArg {
                 kind: HarnessKind::Claude,
