@@ -287,6 +287,13 @@ pub struct ProviderConfig {
     /// adapter parses this once when it builds its client, so an unparseable
     /// declaration is refused before any request leaves.
     pub response_format: Option<Resolved<String>>,
+    /// DECLARED extra request-body fields, carried as the operator's own JSON
+    /// object text and merged into every chat request unchanged.
+    ///
+    /// Carries what one provider needs and Hylla must not know, such as
+    /// OpenRouter's `provider` routing object and `reasoning` budget. Absent
+    /// means the body carries nothing extra.
+    pub request_extra: Option<Resolved<String>>,
 }
 
 /// Complete algorithm-model setting plus its parsed route and provider metadata.
@@ -337,6 +344,10 @@ pub struct ProviderSetting {
     /// carried verbatim. Absent = the request sends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_format: Option<String>,
+    /// DECLARED extra request-body fields as the operator's own JSON object
+    /// text, carried verbatim. Absent = nothing extra is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_extra: Option<String>,
 }
 
 impl ProviderSetting {
@@ -397,17 +408,16 @@ impl ProviderSetting {
         // refuses at the moment the operator types it, rather than at the first
         // model call hours later.
         if let Some(declared) = &self.response_format {
-            let parsed: serde_json::Value =
-                serde_json::from_str(declared).map_err(|e| ConfigError::InvalidResponseFormat {
-                    provider: provider.as_str().to_owned(),
-                    reason: e.to_string(),
-                })?;
-            if !parsed.is_object() {
-                return Err(ConfigError::InvalidResponseFormat {
-                    provider: provider.as_str().to_owned(),
-                    reason: "must be a JSON object".to_owned(),
-                });
-            }
+            json_object_shape(declared).map_err(|reason| ConfigError::InvalidResponseFormat {
+                provider: provider.as_str().to_owned(),
+                reason,
+            })?;
+        }
+        if let Some(declared) = &self.request_extra {
+            json_object_shape(declared).map_err(|reason| ConfigError::InvalidRequestExtra {
+                provider: provider.as_str().to_owned(),
+                reason,
+            })?;
         }
         Ok(())
     }
@@ -462,7 +472,21 @@ impl ProviderSetting {
             // read `{"type":"json_object"}` as a structure to re-serialize.
             pairs.push((key("RESPONSE_FORMAT"), PinnedLeaf::Str(declared.clone())));
         }
+        if let Some(declared) = &self.request_extra {
+            pairs.push((key("REQUEST_EXTRA"), PinnedLeaf::Str(declared.clone())));
+        }
         Ok(pairs)
+    }
+}
+
+/// Shape-only check shared by every JSON-object declaration on a provider row.
+/// The reason is the parser's own or a fixed phrase, never the declared text.
+fn json_object_shape(declared: &str) -> Result<(), String> {
+    let parsed: serde_json::Value = serde_json::from_str(declared).map_err(|e| e.to_string())?;
+    if parsed.is_object() {
+        Ok(())
+    } else {
+        Err("must be a JSON object".to_owned())
     }
 }
 
@@ -551,6 +575,7 @@ pub fn resolve_provider(
         timeout_ms,
         connect_timeout_ms,
         response_format: cascade.resolve_optional(&format!("{root}.response_format"))?,
+        request_extra: cascade.resolve_optional(&format!("{root}.request_extra"))?,
     })
 }
 
@@ -674,6 +699,7 @@ mod tests {
             timeout_ms: 30_000,
             connect_timeout_ms: 5_000,
             response_format: None,
+            request_extra: None,
         }
     }
 
@@ -734,15 +760,17 @@ mod tests {
             timeout_ms,
             connect_timeout_ms,
             response_format,
+            request_extra,
         } = c;
         format!(
-            "|{provider:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|",
+            "|{provider:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|",
             base_url.value,
             auth_mode.value,
             key_env_var.map(|r| r.value),
             timeout_ms.value,
             connect_timeout_ms.value,
             response_format.map(|r| r.value),
+            request_extra.map(|r| r.value),
         )
     }
 
@@ -776,6 +804,7 @@ mod tests {
         // Every OPTIONAL leaf populated: an absent one cannot witness a
         // projection that drops it.
         setting.response_format = Some(r#"{"type":"json_object"}"#.to_owned());
+        setting.request_extra = Some(OPENROUTER_PIN.to_owned());
         setting.validate("openrouter").expect("valid");
 
         let pairs = setting.to_layer_pairs("openrouter").expect("projects");
@@ -796,6 +825,7 @@ mod tests {
             timeout_ms = 30000
             connect_timeout_ms = 5000
             response_format = '{"type":"json_object"}'
+            request_extra = '{"provider":{"only":["together"],"allow_fallbacks":false,"require_parameters":true}}'
             "#,
         );
         let from_toml = resolve_provider(&declared, &id).expect("the TOML declaration resolves");
@@ -840,6 +870,62 @@ mod tests {
             .expect("a JSON object is accepted");
     }
 
+    /// OpenRouter's provider pin, the declaration `request_extra` exists for.
+    const OPENROUTER_PIN: &str =
+        r#"{"provider":{"only":["together"],"allow_fallbacks":false,"require_parameters":true}}"#;
+
+    /// `request_extra` is refused at the settings surface on the same two
+    /// shape causes, under its OWN variant so the operator is told which field.
+    #[test]
+    fn an_unusable_request_extra_is_refused_by_the_settings_surface() {
+        for declared in ["{nope", "\"text\"", "[]", "7", "null"] {
+            let mut setting = openrouter();
+            setting.request_extra = Some(declared.to_owned());
+            let err = setting
+                .validate("openrouter")
+                .expect_err("an unusable declaration must be refused");
+            assert!(
+                matches!(&err, ConfigError::InvalidRequestExtra { provider, .. }
+                    if provider == "openrouter"),
+                "{declared}: {err:?}"
+            );
+        }
+
+        let mut usable = openrouter();
+        usable.request_extra = Some(OPENROUTER_PIN.to_owned());
+        usable
+            .validate("openrouter")
+            .expect("a JSON object is accepted");
+    }
+
+    /// Resolved verbatim from TOML, and absence stays absent.
+    #[test]
+    fn a_declared_request_extra_resolves_verbatim_and_absence_stays_absent() {
+        let provider = ProviderRef::parse("p").unwrap();
+        let base = r#"
+            [providers.p]
+            base_url = "https://example.test/v1"
+            auth_mode = "none"
+            timeout_ms = 30000
+            connect_timeout_ms = 5000
+            "#;
+        let declared = cascade(&format!("{base}request_extra = '{OPENROUTER_PIN}'\n"));
+        assert_eq!(
+            resolve_provider(&declared, &provider)
+                .unwrap()
+                .request_extra
+                .map(|r| r.value)
+                .as_deref(),
+            Some(OPENROUTER_PIN)
+        );
+        assert!(
+            resolve_provider(&cascade(base), &provider)
+                .unwrap()
+                .request_extra
+                .is_none()
+        );
+    }
+
     /// `auth_mode = "none"` emits NO key leaf, so the round trip does not trip
     /// the forbidden-key refusal on a setting `validate` accepted.
     #[test]
@@ -851,6 +937,7 @@ mod tests {
             timeout_ms: 60_000,
             connect_timeout_ms: 2_000,
             response_format: None,
+            request_extra: None,
         };
         setting.validate("ollama").expect("valid");
         let pairs = setting.to_layer_pairs("ollama").expect("projects");

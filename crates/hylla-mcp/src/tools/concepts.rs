@@ -278,7 +278,10 @@ impl From<ConceptToolError> for rmcp::ErrorData {
             other @ ConceptToolError::Llm(
                 hylla_llm::LlmError::UnknownTokenizer { .. }
                 | hylla_llm::LlmError::UnparseableResponseFormat { .. }
-                | hylla_llm::LlmError::NonObjectResponseFormat { .. },
+                | hylla_llm::LlmError::NonObjectResponseFormat { .. }
+                | hylla_llm::LlmError::UnparseableRequestExtra { .. }
+                | hylla_llm::LlmError::NonObjectRequestExtra { .. }
+                | hylla_llm::LlmError::RequestExtraCollision { .. },
             ) => caller_submit_error(other.to_string(), "invalid-declaration"),
             // The same split one carrier deeper. `link_corpus` reads both
             // per-model thresholds and the over-cap fallback policy out of the
@@ -328,6 +331,7 @@ impl From<ConceptToolError> for rmcp::ErrorData {
                 | hylla_llm::LlmError::Status { .. }
                 | hylla_llm::LlmError::Decode(_)
                 | hylla_llm::LlmError::EmptyResult(_)
+                | hylla_llm::LlmError::NoContent { .. }
                 | hylla_llm::LlmError::WidthMismatch { .. }
                 | hylla_llm::LlmError::Prompt(_),
             )
