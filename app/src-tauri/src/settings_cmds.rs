@@ -1407,7 +1407,7 @@ mod tests {
     async fn model_settings_crud_and_validation_no_leak() {
         let db = db().await;
 
-        let mut s = model_setting("openai/gpt-x");
+        let mut s = model_setting("openrouter/z-ai/glm-5.3-flash");
         s.reasoning_effort = Some("low".into());
         model_settings_upsert_impl(
             &db,
@@ -1424,7 +1424,7 @@ mod tests {
         let listed = model_settings_list_impl(&db).await.expect("list");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].algo_id, "summary");
-        assert_eq!(listed[0].setting.model, "openai/gpt-x");
+        assert_eq!(listed[0].setting.model, "openrouter/z-ai/glm-5.3-flash");
         assert_eq!(listed[0].setting.reasoning_effort.as_deref(), Some("low"));
         assert!(listed[0].updated_at > 0, "upsert stamped updated_at");
 

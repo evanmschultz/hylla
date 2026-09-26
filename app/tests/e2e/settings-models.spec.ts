@@ -824,7 +824,7 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
     const algoId = freshAlgoId(testInfo);
     liveRows.add(algoId);
     const first: Required<AlgoModelSetting> = {
-      model: "openai/gpt-5-mini",
+      model: "openrouter/z-ai/glm-5.3-flash",
       reasoning_effort: "high",
       max_input_tokens: 8192,
       max_batch_tokens: 65536,
@@ -834,7 +834,7 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
       margin: 256,
     };
     const revised: Required<AlgoModelSetting> = {
-      model: "openai/gpt-5.6",
+      model: "openrouter/deepseek/deepseek-v4.1-flash",
       reasoning_effort: "medium",
       max_input_tokens: 16384,
       max_batch_tokens: 131072,
