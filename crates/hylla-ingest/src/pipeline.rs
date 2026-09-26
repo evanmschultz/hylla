@@ -4893,9 +4893,6 @@ mod tests {
     /// `implements`, because its shipped rules class no declaration
     /// implementable. Zero `implements` edges alone cannot tell that from a
     /// server that found nothing; the report line is what does.
-    ///
-    /// Functions only: the call pass asks gopls about every Go `unit`, and
-    /// gopls refuses a type declaration as "not a function".
     #[tokio::test(flavor = "multi_thread")]
     async fn a_served_language_never_asked_for_implements_is_named_in_the_report() {
         let dir = TempDir::new().expect("tempdir");
@@ -4961,6 +4958,160 @@ mod tests {
             implements.is_empty(),
             "Go is never asked, so no implements edge can exist: {implements:?}"
         );
+    }
+
+    /// Go with types ingests under gopls, and its calls join. A Go type is a
+    /// `unit` yet names no callable, and gopls REFUSES a call hierarchy on one
+    /// ("Square is not a function") instead of answering it empty, so asking
+    /// about every unit failed the whole ingest. Only the declared
+    /// call-hierarchy kinds are asked.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn go_types_are_not_asked_for_calls_and_calls_still_join() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        for (path, text) in [
+            ("go.mod", "module example.com/shapes\n\ngo 1.22\n"),
+            (
+                "shapes.go",
+                "package shapes\n\ntype Shape interface {\n\tArea() int\n}\n\n\
+                 type Square struct{ Side int }\n\n\
+                 func (s Square) Area() int {\n\treturn s.Side * s.Side\n}\n\n\
+                 func Double(n int) int {\n\treturn n * 2\n}\n\n\
+                 func Total(shapes []Shape) int {\n\tsum := 0\n\tfor _, s := range shapes {\n\t\tsum += s.Area()\n\t}\n\treturn Double(sum)\n}\n",
+            ),
+        ] {
+            std::fs::write(root.join(path), text).expect("write fixture");
+        }
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/go-typed-calls", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+        bounds.ready_deadline = std::time::Duration::from_secs(120);
+        let gopls = LanguageServers::new([(
+            "go".to_owned(),
+            vec![crate::lsp::detect::ServerCandidate::new(
+                "gopls",
+                Vec::new(),
+            )],
+        )]);
+        let report = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(
+                gopls
+                    .in_workspace_root(workspace)
+                    .with_session_bounds(bounds)
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+            )
+            .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"))
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("Go with types ingests under gopls");
+        assert_eq!(report.files_ingested, 1, "shapes.go: {report:?}");
+
+        let scope = Scope::Artifact(artifact);
+        let mut nodes = Vec::new();
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            nodes.push(node.expect("node row"));
+        }
+        let id = |name: &str, kind: &str| {
+            let hits: Vec<&Node> = nodes
+                .iter()
+                .filter(|n| n.core.name == name && n.core.kind == kind)
+                .collect();
+            assert_eq!(hits.len(), 1, "one {kind} `{name}`: {hits:?}");
+            hits[0].core.id.to_string()
+        };
+        id("Shape", "code.type_declaration");
+        id("Square", "code.type_declaration");
+        let mut calls = Vec::new();
+        let mut rows = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(scope),
+            ..Default::default()
+        });
+        while let Some(edge) = rows.next().await {
+            let edge = edge.expect("edge row");
+            if edge.relation_kind.as_deref() == Some("calls") {
+                calls.push((edge.from.to_string(), edge.to.to_string()));
+            }
+        }
+        calls.sort();
+        let total = id("Total", "code.function_declaration");
+        let mut expected = vec![
+            (total.clone(), id("Double", "code.function_declaration")),
+            (total, id("Area", "code.method_elem")),
+        ];
+        expected.sort();
+        assert_eq!(calls, expected);
+    }
+
+    /// A served language that declares no call-hierarchy kind refuses before
+    /// any write: asking about nothing would publish a graph with every call
+    /// edge silently missing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_served_language_declaring_no_call_hierarchy_kind_refuses() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        for (path, text) in [
+            ("go.mod", "module example.com/shapes\n\ngo 1.22\n"),
+            (
+                "shapes.go",
+                "package shapes\n\nfunc Double(n int) int {\n\treturn n * 2\n}\n",
+            ),
+        ] {
+            std::fs::write(root.join(path), text).expect("write fixture");
+        }
+        let units = EmbeddingUnits::new(
+            hylla_settings::shipped_unit_rules()
+                .expect("shipped seed parses")
+                .into_iter()
+                .map(|rules| {
+                    if rules.language() == "go" {
+                        rules.with_call_hierarchy([])
+                    } else {
+                        rules
+                    }
+                }),
+        )
+        .expect("one declaration per language");
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/go-no-call-kinds", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let gopls = LanguageServers::new([(
+            "go".to_owned(),
+            vec![crate::lsp::detect::ServerCandidate::new(
+                "gopls",
+                Vec::new(),
+            )],
+        )]);
+        let err = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
+            .with_embedding_units(units)
+            .with_language_servers(
+                gopls
+                    .in_workspace_root(workspace)
+                    .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+            )
+            .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"))
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("no declared call-hierarchy kind refuses");
+        assert!(
+            matches!(
+                &err,
+                IngestError::CallEdges(CallEdgeError::NoCallHierarchyKinds { language })
+                    if language == "go"
+            ),
+            "{err}"
+        );
+        assert_untouched(&storage, &artifact).await;
     }
 
     /// Everything a refused ingest could have written, read back: no node, no
