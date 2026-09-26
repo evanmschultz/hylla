@@ -337,3 +337,124 @@ impl HyllaServer {
             .map_err(rmcp::ErrorData::from)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use hylla_settings::SettingsDb;
+    use hylla_storage_libsql::LibsqlStorage;
+
+    use super::*;
+    use crate::ScopeBinding;
+
+    async fn orch_server(settings: SettingsDb) -> HyllaServer {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open storage");
+        storage.ensure_schema().await.expect("ensure_schema");
+        HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage)).with_settings(settings)
+    }
+
+    fn upsert(template: &str) -> AdminPromptUpsertParams {
+        AdminPromptUpsertParams {
+            prompt_group: None,
+            node_type: "code.function".to_owned(),
+            action: "summarize".to_owned(),
+            template: template.to_owned(),
+        }
+    }
+
+    /// A body the store refuses is the CALLER'S OWN declaration, so it must reach
+    /// them as `invalid_params`: `internal_error` says the server broke and sends
+    /// an operator to file a bug about the text they just typed.
+    ///
+    /// BOTH refusal shapes, because [`SettingsError::is_declaration_refusal`]'s
+    /// exhaustive match protects the INVENTORY and not the CLASSIFICATION — a
+    /// variant moved to the wrong arm compiles, and until now only
+    /// `BlankNodeTypeDeclaration` had a guard watching where it landed.
+    ///
+    /// The control is an unwired server, whose refusal IS the server's and must
+    /// stay internal — without it a route answering `invalid_params` to
+    /// everything would pass.
+    #[tokio::test]
+    async fn a_body_the_store_refuses_is_reported_as_the_callers_fault_and_writes_no_row() {
+        use hylla_llm::fence::{CLAUSE_MARKER, UNTRUSTED_SLOT};
+
+        let db = SettingsDb::open_in_memory()
+            .await
+            .expect("in-memory settings.db");
+        let server = orch_server(db.clone()).await;
+
+        for body in [
+            // BlankPromptTemplate: a WHY with nothing after the clause marker
+            // renders to nothing, which stored bytes alone cannot see.
+            format!("WHY: for the editor.{CLAUSE_MARKER}  "),
+            // UnservablePromptTemplate: a content slot the fence does not enclose.
+            format!("summarize this: {UNTRUSTED_SLOT}"),
+        ] {
+            let wire: rmcp::ErrorData = server
+                .run_admin_prompt_upsert(upsert(&body))
+                .await
+                .expect_err("the store refuses this body")
+                .into();
+            assert_eq!(
+                wire.code,
+                rmcp::model::ErrorCode::INVALID_PARAMS,
+                "{body:?} was reported as a server fault: {wire:?}"
+            );
+        }
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open storage");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let unwired = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        let server_fault: rmcp::ErrorData = unwired
+            .run_admin_prompt_upsert(upsert("summarize it."))
+            .await
+            .expect_err("no settings.db is wired")
+            .into();
+        assert_eq!(
+            server_fault.code,
+            rmcp::model::ErrorCode::INTERNAL_ERROR,
+            "the control must stay a server fault, or the assertions above prove nothing"
+        );
+
+        assert!(
+            db.prompt_list(None, None)
+                .await
+                .expect("list")
+                .items
+                .is_empty(),
+            "a refused body still wrote a row"
+        );
+    }
+
+    /// THE ACCEPT HALF: a body that instructs and fences its slot is written and
+    /// reads back byte-identical. Without it the refusals above are satisfied by
+    /// a route that refuses everything.
+    #[tokio::test]
+    async fn a_servable_body_is_written_through_the_tool_and_reads_back_verbatim() {
+        let db = SettingsDb::open_in_memory()
+            .await
+            .expect("in-memory settings.db");
+        let server = orch_server(db.clone()).await;
+        let body = "summarize it.";
+
+        let key = server
+            .run_admin_prompt_upsert(upsert(body))
+            .await
+            .expect("a servable body is accepted");
+        assert_eq!(key.prompt_group, DEFAULT_PROFILE.as_str());
+
+        assert_eq!(
+            server
+                .run_admin_prompt_get(AdminPromptKeyParams {
+                    prompt_group: None,
+                    node_type: "code.function".to_owned(),
+                    action: "summarize".to_owned(),
+                })
+                .await
+                .expect("the row reads back")
+                .template,
+            body
+        );
+    }
+}

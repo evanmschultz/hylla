@@ -2,13 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   FIT_MIN_FONT,
   followsCursor,
-  pinsToCursor,
   gridFontSize,
   gridPans,
   MAX_FONT,
   panScrollLeft,
   pinScrollTop,
+  pinsToCursor,
   READ_MIN_FONT,
+  screenGrid,
 } from "./gridFit";
 import { barKeyBytes, ctrlChord } from "./keys";
 import { viewportBox } from "./viewport";
@@ -21,6 +22,30 @@ const LANDSCAPE = { width: 874, height: 230 };
 const TALL = { width: 874, height: 2000 };
 
 const rowsHeight = (rows: number, font: number) => rows * CELL.line * font;
+
+describe("screenGrid", () => {
+  /** What the terminal becomes when this phone takes control. */
+  it("is the whole cells the screen holds at the reader's font", () => {
+    expect([
+      screenGrid(PORTRAIT, CELL, 13),
+      screenGrid(LANDSCAPE, CELL, 13),
+      screenGrid(PORTRAIT, CELL, 11),
+    ]).toEqual([
+      { cols: 51, rows: 33 },
+      { cols: 112, rows: 14 },
+      { cols: 60, rows: 39 },
+    ]);
+  });
+
+  it("says nothing until laid out, so no zero grid reaches the desktop", () => {
+    expect([
+      screenGrid({ width: 0, height: 540 }, CELL, 13),
+      screenGrid(PORTRAIT, { advance: 0, line: 1.25 }, 13),
+      screenGrid(PORTRAIT, CELL, 0),
+      screenGrid({ width: 5, height: 5 }, CELL, 13),
+    ]).toEqual([null, null, null, null]);
+  });
+});
 
 describe("gridFontSize", () => {
   it("read keeps a wide desktop grid legible, so it pans", () => {

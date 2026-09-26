@@ -25,10 +25,11 @@ use hylla_concept::handlers::submit::{
     SelectedSubmitConceptRequest, concept_node_id, submit_selected_concepts,
 };
 use hylla_concept::handlers::{
-    ResolveSenseError, ResolveSlugResult, SubmitConceptRequest, SubmitConceptsError, link_corpus,
-    resolve_exact, resolve_slug, submit_concepts,
+    LinkConcept, LinkCorpusError, LinkSense, ResolveSenseError, ResolveSlugResult,
+    SubmitConceptRequest, SubmitConceptsError, link_corpus, resolve_exact, resolve_slug,
+    submit_concepts,
 };
-use hylla_concept::{Concept, ConceptSenseId, ConceptSlug, SenseSelection};
+use hylla_concept::{ConceptSenseId, ConceptSlug, SenseSelection};
 use hylla_config::ThresholdTable;
 use hylla_llm::{
     AnalogyJudge, BatchLimits, CL100K_BASE, ConceptCard, Embedder, GuardConfig, LlmError,
@@ -2521,12 +2522,329 @@ fn permissive_guard() -> EmbedGuard {
     }
 }
 
-fn concept(slug: &str, summary: &str, domain: &str) -> Concept {
-    Concept {
-        slug: hylla_concept::ConceptSlug::derive(slug),
+fn link_card(sense: LinkSense, summary: &str, domain: &str) -> LinkConcept {
+    LinkConcept {
+        sense,
         summary: SmolStr::from(summary),
         domain: SmolStr::from(domain),
     }
+}
+
+/// Mints one sense through the production submit path, so link resolves
+/// against registry rows shaped exactly as production writes them.
+async fn submit_sense(
+    store: &LibsqlAdapter,
+    name: &str,
+    summary: &str,
+    domain: &str,
+    selection: SenseSelection,
+) -> ConceptSenseId {
+    submit_selected_concepts(
+        store,
+        &artifact("github.com/me/link-senses"),
+        Snapshot::new(Snapshot::SCALE),
+        vec![selected_request(
+            name,
+            summary,
+            domain,
+            Vec::new(),
+            selection,
+        )],
+    )
+    .await
+    .expect("submit sense")
+    .remove(0)
+    .sense_id
+}
+
+/// A slug card for a sense that exists and is the only one carrying its slug.
+async fn slug_card(store: &LibsqlAdapter, name: &str, summary: &str, domain: &str) -> LinkConcept {
+    submit_sense(store, name, summary, domain, SenseSelection::Auto).await;
+    link_card(LinkSense::Slug(ConceptSlug::derive(name)), summary, domain)
+}
+
+async fn analogy_edges(store: &LibsqlAdapter) -> Vec<Edge> {
+    futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("analogous-to")],
+        ..Default::default()
+    }))
+    .await
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()
+    .expect("read analogy edges")
+}
+
+fn yes_judge() -> FixedJudge {
+    FixedJudge {
+        verdict: Verdict {
+            analogous: true,
+            confidence: 0.9,
+            rationale: "same shape".to_string(),
+        },
+        model_id: "test-judge",
+        prompt_version: "v1-test",
+    }
+}
+
+/// Two senses sharing the slug `closure`, minted with distinct caller keys.
+async fn closure_homonyms(store: &LibsqlAdapter) -> (ConceptSenseId, ConceptSenseId) {
+    let code = submit_sense(
+        store,
+        "closure",
+        CODE_CLOSURE,
+        "rust-source",
+        SenseSelection::new(uuid::Uuid::from_u128(
+            0x6a1e_0c11_7b3d_4e2f_9a8b_1c2d_3e4f_5a01,
+        ))
+        .expect("v4 key"),
+    )
+    .await;
+    let topology = submit_sense(
+        store,
+        "closure",
+        TOPOLOGY_CLOSURE,
+        "paper-pdf",
+        SenseSelection::new(uuid::Uuid::from_u128(
+            0x6a1e_0c11_7b3d_4e2f_9a8b_1c2d_3e4f_5a02,
+        ))
+        .expect("v4 key"),
+    )
+    .await;
+    assert_ne!(code, topology, "precondition: two distinct senses");
+    (code, topology)
+}
+
+const CODE_CLOSURE: &str = "A function value that captures variables from its defining scope.";
+const TOPOLOGY_CLOSURE: &str = "The smallest closed set containing a given subset of a space.";
+const LAMBDA_LIFTING: &str = "Rewrites nested functions so captured variables become parameters.";
+
+/// PROVING OBSERVABLE: two homonym senses named by exact id link to EACH
+/// OTHER, one edge between their own uuid ids — never collapsed onto the
+/// slug's legacy id, never a self-edge.
+#[tokio::test]
+async fn link_corpus_links_two_homonym_senses_by_exact_id() {
+    let store = store().await;
+    let (code, topology) = closure_homonyms(&store).await;
+    let legacy = concept_node_id(&ConceptSlug::from_raw("closure"));
+    let concepts = vec![
+        link_card(LinkSense::Exact(code.clone()), CODE_CLOSURE, "rust-source"),
+        link_card(
+            LinkSense::Exact(topology.clone()),
+            TOPOLOGY_CLOSURE,
+            "paper-pdf",
+        ),
+    ];
+    let embedder = identical_vector_embedder(&[CODE_CLOSURE, TOPOLOGY_CLOSURE]);
+
+    let outcome = link_corpus(
+        &store,
+        &embedder,
+        &yes_judge(),
+        &concepts,
+        &link_thresholds(),
+        10,
+        &permissive_guard(),
+    )
+    .await
+    .expect("exact homonym cards link");
+
+    assert_eq!(outcome.accepted, 1);
+    let edges = analogy_edges(&store).await;
+    assert_eq!(edges.len(), 1, "exactly one edge");
+    let mut ends = [edges[0].from.clone(), edges[0].to.clone()];
+    ends.sort();
+    let mut want = [code.as_node_id().clone(), topology.as_node_id().clone()];
+    want.sort();
+    assert_eq!(ends, want, "the edge joins the two exact senses");
+    assert!(
+        edges[0].from != legacy && edges[0].to != legacy,
+        "no endpoint is the slug-derived legacy id"
+    );
+}
+
+/// PROVING OBSERVABLE: with two `closure` senses live, an exact card lands
+/// its edge on THAT sense; the other homonym is never touched.
+#[tokio::test]
+async fn link_corpus_edge_lands_on_the_selected_homonym_only() {
+    let store = store().await;
+    let (code, topology) = closure_homonyms(&store).await;
+    let lifting = slug_card(&store, "lambda-lifting", LAMBDA_LIFTING, "paper-pdf").await;
+    let concepts = vec![
+        link_card(LinkSense::Exact(code.clone()), CODE_CLOSURE, "rust-source"),
+        lifting,
+    ];
+    let embedder = identical_vector_embedder(&[CODE_CLOSURE, LAMBDA_LIFTING]);
+
+    link_corpus(
+        &store,
+        &embedder,
+        &yes_judge(),
+        &concepts,
+        &link_thresholds(),
+        10,
+        &permissive_guard(),
+    )
+    .await
+    .expect("exact card plus unique slug card link");
+
+    let edges = analogy_edges(&store).await;
+    assert_eq!(edges.len(), 1, "exactly one edge");
+    let lifting_id = concept_node_id(&ConceptSlug::derive("lambda-lifting"));
+    let ends = [&edges[0].from, &edges[0].to];
+    assert!(
+        ends.contains(&code.as_node_id()),
+        "edge lands on the code sense"
+    );
+    assert!(ends.contains(&&lifting_id), "edge lands on lambda-lifting");
+    assert!(
+        !ends.contains(&topology.as_node_id()),
+        "the other homonym is untouched"
+    );
+}
+
+/// An ambiguous slug is refused before any embedder call or write; it is
+/// never narrowed to one sense by guessing.
+#[tokio::test]
+async fn link_corpus_refuses_an_ambiguous_slug() {
+    let store = store().await;
+    let (code, topology) = closure_homonyms(&store).await;
+    let lifting = slug_card(&store, "lambda-lifting", LAMBDA_LIFTING, "paper-pdf").await;
+    let concepts = vec![
+        link_card(
+            LinkSense::Slug(ConceptSlug::from_raw("closure")),
+            CODE_CLOSURE,
+            "rust-source",
+        ),
+        lifting,
+    ];
+    // No vectors: an embedder call would fail with a decode error instead.
+    let embedder = identical_vector_embedder(&[]);
+
+    let err = link_corpus(
+        &store,
+        &embedder,
+        &yes_judge(),
+        &concepts,
+        &link_thresholds(),
+        10,
+        &permissive_guard(),
+    )
+    .await
+    .expect_err("ambiguous slug must refuse");
+
+    let LinkCorpusError::Ambiguous { slug, candidates } = err else {
+        panic!("expected Ambiguous, got {err:?}");
+    };
+    assert_eq!(slug.as_str(), "closure");
+    let mut got: Vec<_> = candidates
+        .as_slice()
+        .iter()
+        .map(|c| c.sense_id.clone())
+        .collect();
+    got.sort();
+    let mut want = vec![code, topology];
+    want.sort();
+    assert_eq!(got, want, "every live homonym is reported");
+    assert!(analogy_edges(&store).await.is_empty(), "nothing written");
+}
+
+#[tokio::test]
+async fn link_corpus_refuses_a_slug_with_no_live_sense() {
+    let store = store().await;
+    let lifting = slug_card(&store, "lambda-lifting", LAMBDA_LIFTING, "paper-pdf").await;
+    let concepts = vec![
+        link_card(
+            LinkSense::Slug(ConceptSlug::from_raw("never-submitted")),
+            CODE_CLOSURE,
+            "rust-source",
+        ),
+        lifting,
+    ];
+
+    let err = link_corpus(
+        &store,
+        &identical_vector_embedder(&[]),
+        &yes_judge(),
+        &concepts,
+        &link_thresholds(),
+        10,
+        &permissive_guard(),
+    )
+    .await
+    .expect_err("missing slug must refuse");
+
+    assert!(
+        matches!(&err, LinkCorpusError::NoLiveSense { slug } if slug.as_str() == "never-submitted"),
+        "got {err:?}"
+    );
+    assert!(analogy_edges(&store).await.is_empty(), "nothing written");
+}
+
+#[tokio::test]
+async fn link_corpus_refuses_an_exact_id_with_no_live_node() {
+    let store = store().await;
+    let lifting = slug_card(&store, "lambda-lifting", LAMBDA_LIFTING, "paper-pdf").await;
+    let ghost = sense_id(0xdead);
+    let concepts = vec![
+        link_card(LinkSense::Exact(ghost.clone()), CODE_CLOSURE, "rust-source"),
+        lifting,
+    ];
+
+    let err = link_corpus(
+        &store,
+        &identical_vector_embedder(&[]),
+        &yes_judge(),
+        &concepts,
+        &link_thresholds(),
+        10,
+        &permissive_guard(),
+    )
+    .await
+    .expect_err("dead exact id must refuse");
+
+    assert!(
+        matches!(
+            &err,
+            LinkCorpusError::Resolve(ResolveSenseError::ExactNotLive { sense_id }) if *sense_id == ghost
+        ),
+        "got {err:?}"
+    );
+}
+
+/// A sense named twice (here once by slug, once by exact id) would pair with
+/// itself; refused.
+#[tokio::test]
+async fn link_corpus_refuses_one_sense_named_twice() {
+    let store = store().await;
+    let lifting = slug_card(&store, "lambda-lifting", LAMBDA_LIFTING, "paper-pdf").await;
+    let lifting_id =
+        ConceptSenseId::new(concept_node_id(&ConceptSlug::derive("lambda-lifting"))).unwrap();
+    let concepts = vec![
+        link_card(
+            LinkSense::Exact(lifting_id.clone()),
+            LAMBDA_LIFTING,
+            "rust-source",
+        ),
+        lifting,
+    ];
+
+    let err = link_corpus(
+        &store,
+        &identical_vector_embedder(&[]),
+        &yes_judge(),
+        &concepts,
+        &link_thresholds(),
+        10,
+        &permissive_guard(),
+    )
+    .await
+    .expect_err("duplicate sense must refuse");
+
+    assert!(
+        matches!(&err, LinkCorpusError::DuplicateSense { sense_id } if *sense_id == lifting_id),
+        "got {err:?}"
+    );
 }
 
 /// Same identical-vector trick `rank_pairs`'s own unit tests use: two
@@ -2553,16 +2871,20 @@ fn identical_vector_embedder(summaries: &[&'static str]) -> FixedVectorEmbedder 
 async fn link_corpus_persists_a_new_analogous_to_edge_with_provenance() {
     let store = store().await;
     let concepts = vec![
-        concept(
+        slug_card(
+            &store,
             "Binary Search",
             "A search algorithm that repeatedly halves a sorted range.",
             "rust-source",
-        ),
-        concept(
+        )
+        .await,
+        slug_card(
+            &store,
             "Bisection Method",
             "A root-finding method that repeatedly halves a bracketing interval.",
             "paper-pdf",
-        ),
+        )
+        .await,
     ];
     let embedder = identical_vector_embedder(&[
         "A search algorithm that repeatedly halves a sorted range.",
@@ -2632,6 +2954,151 @@ async fn link_corpus_persists_a_new_analogous_to_edge_with_provenance() {
     assert!(candidates.is_empty());
 }
 
+const HALVES_CODE: &str = "A search algorithm that repeatedly halves a sorted range.";
+const HALVES_PAPER: &str = "A root-finding method that repeatedly halves a bracketing interval.";
+const HALVES_BOOK: &str = "A guessing strategy that repeatedly halves the remaining candidates.";
+
+/// PROVING OBSERVABLE: every accepted verdict mints its edge between ITS OWN
+/// pair's endpoints.
+///
+/// Two cards make exactly one pair, so a lookup pinned to index 0 satisfies
+/// every other link test here. Three cross-domain cards make three pairs, and
+/// only a per-verdict lookup lands three DISTINCT endpoint pairs.
+#[tokio::test]
+async fn link_corpus_mints_each_accepted_verdict_on_its_own_pair() {
+    let store = store().await;
+    let mut senses = Vec::new();
+    let mut concepts = Vec::new();
+    for (name, summary, domain) in [
+        ("Binary Search", HALVES_CODE, "rust-source"),
+        ("Bisection Method", HALVES_PAPER, "paper-pdf"),
+        ("Twenty Questions", HALVES_BOOK, "book-epub"),
+    ] {
+        senses.push(submit_sense(&store, name, summary, domain, SenseSelection::Auto).await);
+        concepts.push(link_card(
+            LinkSense::Slug(ConceptSlug::derive(name)),
+            summary,
+            domain,
+        ));
+    }
+    let embedder = identical_vector_embedder(&[HALVES_CODE, HALVES_PAPER, HALVES_BOOK]);
+
+    let outcome = link_corpus(
+        &store,
+        &embedder,
+        &yes_judge(),
+        &concepts,
+        &link_thresholds(),
+        10,
+        &permissive_guard(),
+    )
+    .await
+    .expect("three cross-domain cards link");
+
+    assert_eq!(outcome.accepted, 3, "every cross-domain pair was accepted");
+    assert_eq!(outcome.demoted, 0);
+
+    let sorted_pair = |a: &NodeId, b: &NodeId| {
+        let mut pair = [a.clone(), b.clone()];
+        pair.sort();
+        pair
+    };
+    let mut got: Vec<[NodeId; 2]> = analogy_edges(&store)
+        .await
+        .iter()
+        .map(|edge| sorted_pair(&edge.from, &edge.to))
+        .collect();
+    got.sort();
+    let mut want: Vec<[NodeId; 2]> = [(0, 1), (0, 2), (1, 2)]
+        .into_iter()
+        .map(|(i, j)| sorted_pair(senses[i].as_node_id(), senses[j].as_node_id()))
+        .collect();
+    want.sort();
+    assert_eq!(got, want, "each verdict lands on its own pair's endpoints");
+}
+
+/// A judge that accepts a pair only when NEITHER card comes from
+/// `skip_domain` — the content-aware counterpart to [`FixedJudge`], so a
+/// batch can carry accepted verdicts at nonzero indices.
+struct DomainJudge {
+    skip_domain: &'static str,
+}
+
+#[async_trait]
+impl AnalogyJudge for DomainJudge {
+    async fn judge(&self, a: &ConceptCard<'_>, b: &ConceptCard<'_>) -> Result<Verdict, LlmError> {
+        let analogous = a.domain != self.skip_domain && b.domain != self.skip_domain;
+        Ok(Verdict {
+            analogous,
+            confidence: if analogous { 0.9 } else { 0.1 },
+            rationale: "domain-selective test judge".to_string(),
+        })
+    }
+
+    fn model_id(&self) -> &str {
+        "test-judge"
+    }
+
+    fn prompt_version(&self) -> &str {
+        "v1-test"
+    }
+}
+
+/// PROVING OBSERVABLE: ONE accepted verdict at a NONZERO batch index mints
+/// its edge between ITS OWN endpoints.
+///
+/// The sibling above fails loud on a duplicate identity when every verdict
+/// collapses onto one pair; a single accepted verdict writes a well-formed
+/// edge either way, so only the endpoints say whether the verdict's own pair
+/// was read.
+#[tokio::test]
+async fn link_corpus_mints_a_lone_accepted_verdict_on_its_own_pair() {
+    let store = store().await;
+    let mut senses = Vec::new();
+    let mut concepts = Vec::new();
+    for (name, summary, domain) in [
+        ("Binary Search", HALVES_CODE, "rust-source"),
+        ("Bisection Method", HALVES_PAPER, "paper-pdf"),
+        ("Twenty Questions", HALVES_BOOK, "book-epub"),
+    ] {
+        senses.push(submit_sense(&store, name, summary, domain, SenseSelection::Auto).await);
+        concepts.push(link_card(
+            LinkSense::Slug(ConceptSlug::derive(name)),
+            summary,
+            domain,
+        ));
+    }
+    let embedder = identical_vector_embedder(&[HALVES_CODE, HALVES_PAPER, HALVES_BOOK]);
+
+    let outcome = link_corpus(
+        &store,
+        &embedder,
+        &DomainJudge {
+            skip_domain: "rust-source",
+        },
+        &concepts,
+        &link_thresholds(),
+        10,
+        &permissive_guard(),
+    )
+    .await
+    .expect("three cross-domain cards link");
+
+    assert_eq!(outcome.accepted, 1, "only the rust-source-free pair");
+    assert_eq!(outcome.rejected, 2);
+
+    let edges = analogy_edges(&store).await;
+    assert_eq!(edges.len(), 1, "exactly one edge");
+    let mut got = [edges[0].from.clone(), edges[0].to.clone()];
+    got.sort();
+    let mut want = [
+        senses[1].as_node_id().clone(),
+        senses[2].as_node_id().clone(),
+    ];
+    want.sort();
+    assert_eq!(got, want, "the edge joins the pair the judge accepted");
+}
+
 /// A judge rejection must persist NOTHING — proves the "rejected" path never
 /// touches `Storage::apply` at all, which the accepted-only test above
 /// cannot distinguish from "an empty edges_to_write batch happened to be a
@@ -2640,8 +3107,8 @@ async fn link_corpus_persists_a_new_analogous_to_edge_with_provenance() {
 async fn link_corpus_writes_no_edge_when_the_judge_rejects_the_pair() {
     let store = store().await;
     let concepts = vec![
-        concept("Alpha", "An alpha concept summary.", "rust-source"),
-        concept("Beta", "A beta concept summary.", "paper-pdf"),
+        slug_card(&store, "Alpha", "An alpha concept summary.", "rust-source").await,
+        slug_card(&store, "Beta", "A beta concept summary.", "paper-pdf").await,
     ];
     let embedder =
         identical_vector_embedder(&["An alpha concept summary.", "A beta concept summary."]);
@@ -2723,8 +3190,8 @@ async fn identical_summaries_still_need_the_judge_and_its_no_mints_nothing() {
     let store = store().await;
     const SHARED: &str = "Repeatedly halves the space it is searching.";
     let concepts = vec![
-        concept("Binary Search", SHARED, "rust-source"),
-        concept("Bisection Method", SHARED, "paper-pdf"),
+        slug_card(&store, "Binary Search", SHARED, "rust-source").await,
+        slug_card(&store, "Bisection Method", SHARED, "paper-pdf").await,
     ];
     let embedder = identical_vector_embedder(&[SHARED]);
     let judge = RecordingRejectJudge {
@@ -2777,23 +3244,26 @@ async fn identical_summaries_still_need_the_judge_and_its_no_mints_nothing() {
 async fn link_corpus_preserves_a_human_curated_edge_and_demotes_the_losing_candidate() {
     let store = store().await;
     let concepts = vec![
-        concept(
+        slug_card(
+            &store,
             "Binary Search",
             "A search algorithm that repeatedly halves a sorted range.",
             "rust-source",
-        ),
-        concept(
+        )
+        .await,
+        slug_card(
+            &store,
             "Bisection Method",
             "A root-finding method that repeatedly halves a bracketing interval.",
             "paper-pdf",
-        ),
+        )
+        .await,
     ];
 
-    // Pre-seed a human-curated canonical edge at exactly the node-id pair
-    // `link_corpus` itself would derive for this slug pair, using the same
-    // `concept_node_id` function it calls internally.
-    let a_id = hylla_concept::handlers::submit::concept_node_id(&concepts[0].slug);
-    let b_id = hylla_concept::handlers::submit::concept_node_id(&concepts[1].slug);
+    // Pre-seed a human-curated canonical edge between the two senses those
+    // unique slugs resolve to.
+    let a_id = concept_node_id(&ConceptSlug::derive("Binary Search"));
+    let b_id = concept_node_id(&ConceptSlug::derive("Bisection Method"));
     let (from, to) = if a_id.as_str() <= b_id.as_str() {
         (a_id, b_id)
     } else {

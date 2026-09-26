@@ -2251,10 +2251,11 @@ fn embedding_row_to_hit(row: &Row, approximate: bool) -> Result<SearchHit, Libsq
         // and distance-order agree. `f32` to match `SearchHit::score`. NULL
         // (undefined cosine, zero-magnitude vector) ⇒ worst score, ranked last.
         score: distance.map_or(0.0, |d| (1.0 - d) as f32),
-        #[allow(clippy::cast_possible_truncation)]
-        veracity: veracity.map(|v| v as f32),
+        veracity: crate::search::hit_veracity(veracity, &node_id)?,
         matched_facet: Some(facet),
         approximate: Some(approximate),
+        match_tier: hylla_model::MatchTier::Blended,
+        explored: None,
     })
 }
 
@@ -6169,7 +6170,11 @@ mod tests {
     }
 
     fn projection(hit: &SearchHit) -> (String, String, Option<f32>) {
-        (hit.kind.to_string(), hit.name.to_string(), hit.veracity)
+        (
+            hit.kind.to_string(),
+            hit.name.to_string(),
+            hit.veracity.map(hylla_model::Veracity::get),
+        )
     }
 
     /// Exact vector hits carry the open node row's kind, name and veracity,

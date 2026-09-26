@@ -16,6 +16,10 @@ const Toaster = ({ ...props }: ToasterProps) => {
           "--border-radius": "var(--radius)",
         } as React.CSSProperties
       }
+      // sonner paints descriptions a fixed grey that ignores the theme; the
+      // theme's muted text is the colour every shipped theme is AA-tested for.
+      // `!` because sonner's attribute selector outranks one class.
+      toastOptions={{ classNames: { description: "text-muted-foreground!" } }}
       {...props}
     />
   );

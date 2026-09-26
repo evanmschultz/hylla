@@ -11,7 +11,7 @@ import {
   SERIALIZE_TO_IPC_FN,
 } from "@tauri-apps/api/core";
 import type { WebSocketLike } from "./connection";
-import { CLOSE } from "./frames";
+import { CLOSE, type CloseInfo, decodeClose } from "./frames";
 import {
   type DesktopFrame,
   decodeDesktopFrame,
@@ -27,6 +27,8 @@ export class RemoteError extends Error {
   constructor(
     readonly kind: RemoteErrorKind,
     message: string,
+    /** The link's own close, when the desktop ended it: what tells a pause or a revocation from a drop. */
+    readonly close?: CloseInfo,
   ) {
     super(message);
   }
@@ -231,6 +233,7 @@ export function createRpcClient(
         ev.code === CLOSE.PAUSED
           ? "the desktop paused the link"
           : `link to the desktop closed (${ev.code}${ev.reason ? ` ${ev.reason}` : ""})`,
+        decodeClose(ev.code, ev.reason),
       ),
     );
   });

@@ -10,12 +10,12 @@ use libsql::{Row, Value};
 use serde_json::Value as Json;
 use time::OffsetDateTime;
 
-use crate::retry::execute_with_lock_retry;
 #[cfg(test)]
 use crate::retry::{
     LOCK_RETRY_MAX_ATTEMPTS as SETTING_CREATE_LOCK_MAX_ATTEMPTS,
     is_retryable_lock as is_retryable_setting_create_lock,
 };
+use crate::retry::{execute_with_lock_retry, query_first_row_with_lock_retry};
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
 
@@ -107,21 +107,26 @@ impl SettingsDb {
     /// Fetches one setting; a miss is `Ok(None)` (not an error — settings are
     /// optional, callers layer defaults elsewhere).
     ///
+    /// A read contends too: under `journal_mode=delete` a rival holding
+    /// `EXCLUSIVE` refuses readers, so the read spends the per-statement lock
+    /// budget before a brief lock can read as a fault.
+    ///
     /// # Errors
-    /// JSON/timestamp reconstruction or driver failures.
+    /// JSON/timestamp reconstruction, driver failures, or
+    /// [`SettingsError::LockRetryExhausted`].
     pub async fn setting_get(&self, key: &str) -> Result<Option<SettingEntry>, SettingsError> {
-        let mut rows = self
-            .conn()
-            .query(
-                "SELECT key, value, updated_at FROM settings WHERE key = ?1",
-                [Value::Text(key.to_string())],
-            )
-            .await
-            .seal()?;
-        match rows.next().await.seal()? {
-            Some(row) => Ok(Some(row_to_setting(&row)?)),
-            None => Ok(None),
-        }
+        let params = vec![Value::Text(key.to_string())];
+        let row = query_first_row_with_lock_retry(
+            || {
+                self.conn().query(
+                    "SELECT key, value, updated_at FROM settings WHERE key = ?1",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
+        row.map(|row| row_to_setting(&row)).transpose()
     }
 
     /// Deletes a setting; returns `true` if a row was removed.
@@ -160,6 +165,59 @@ impl SettingsDb {
         )
         .await
     }
+
+    /// Every setting whose key starts with `prefix`, ordered by key and drained.
+    ///
+    /// Narrowed in SQL rather than after the read: a whole-table drain
+    /// reconstructs and JSON-parses every unrelated row, and a caller resolving
+    /// one family per node pays that for each. `LIKE` is deliberately avoided —
+    /// `prompts.node_types.` carries a `_`, which `LIKE` reads as a wildcard, so
+    /// the bound is the half-open key RANGE the primary index already orders by.
+    ///
+    /// The range is an upper bound on WORK, never on CORRECTNESS: a prefix with
+    /// no computable successor widens to the whole table rather than cutting
+    /// rows, and every caller still matches the prefix on what comes back.
+    ///
+    /// # Errors
+    /// As [`Self::setting_list`].
+    pub(crate) async fn setting_list_prefix(
+        &self,
+        prefix: &str,
+    ) -> Result<Listing<SettingEntry>, SettingsError> {
+        let Some(upper) = key_prefix_successor(prefix) else {
+            return self.setting_list(None).await;
+        };
+        util::list_drained_params(
+            self.conn(),
+            "SELECT key, value, updated_at FROM settings WHERE key >= ?1 AND key < ?2 \
+             ORDER BY key",
+            vec![Value::Text(prefix.to_string()), Value::Text(upper)],
+            None,
+            row_to_setting,
+        )
+        .await
+    }
+}
+
+/// A key strictly greater than every key starting with `prefix`, or `None` for
+/// the empty prefix, which bounds nothing.
+///
+/// Stepped by CODE POINT even though SQLite's default collation compares TEXT
+/// by bytes: UTF-8 byte order and code-point order agree, so the next code point
+/// is also the next key, and a byte-wise step would have to invent the encoding
+/// back (`U+007F`'s successor is two bytes, not one). A trailing `char::MAX`
+/// drops and the step moves left — a shorter bound is LOOSER, never tighter, and
+/// loose costs rows while tight would lose them.
+fn key_prefix_successor(prefix: &str) -> Option<String> {
+    let mut head = prefix;
+    while let Some(last) = head.chars().next_back() {
+        head = &head[..head.len() - last.len_utf8()];
+        // Surrogates are not `char`s, so `from_u32` steps over the whole block.
+        if let Some(next) = (u32::from(last) + 1..=u32::from(char::MAX)).find_map(char::from_u32) {
+            return Some(format!("{head}{next}"));
+        }
+    }
+    None
 }
 
 /// Reconstructs a [`SettingEntry`] from a `(key, value, updated_at)` row.
@@ -184,8 +242,69 @@ mod tests {
     };
     use tokio::sync::Barrier;
 
+    /// A reader meets a rival's EXCLUSIVE lock that clears inside the
+    /// per-statement budget: the read succeeds rather than surfacing the lock.
+    #[tokio::test]
+    async fn a_read_waits_out_a_brief_exclusive_lock() {
+        use crate::retry::contention::{
+            hold_exclusive_lock_forever, open_contending_pair, release_write_lock,
+        };
+        let (_dir, holder, reader) = open_contending_pair().await;
+        holder.setting_set("k", &json!(1)).await.expect("seed");
+        hold_exclusive_lock_forever(&holder).await;
+
+        let (read, ()) = tokio::join!(reader.setting_get("k"), async {
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+            release_write_lock(&holder).await;
+        });
+
+        assert_eq!(read.expect("read").map(|e| e.value), Some(json!(1)));
+    }
+
+    /// A lock held past the budget is the typed exhaustion, never a backend
+    /// fault a caller would read as a broken file.
+    #[tokio::test]
+    async fn a_read_under_a_held_exclusive_lock_exhausts_the_budget() {
+        use crate::retry::contention::{hold_exclusive_lock_forever, open_contending_pair};
+        let (_dir, holder, reader) = open_contending_pair().await;
+        hold_exclusive_lock_forever(&holder).await;
+
+        let read = reader.setting_get("k").await;
+
+        assert!(
+            matches!(read, Err(SettingsError::LockRetryExhausted { .. })),
+            "{read:?}"
+        );
+    }
+
     fn settings_path(dir: &tempfile::TempDir) -> camino::Utf8PathBuf {
         camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path")
+    }
+
+    /// The bound is strictly greater than the prefix and than the greatest key
+    /// extending it — the property the `WHERE` clause rests on. The subjects are
+    /// the boundaries a step can get wrong: the last one-byte code point, the
+    /// last before the surrogate block, and a trailing `char::MAX` that must
+    /// drop. The empty prefix bounds nothing and says so.
+    #[test]
+    fn a_key_prefix_successor_bounds_every_key_it_covers() {
+        for prefix in [
+            "a",
+            "prompts.node_types.",
+            "\u{7f}",
+            "é",
+            "\u{7ff}",
+            "\u{d7ff}",
+            "a\u{10ffff}",
+        ] {
+            let upper = key_prefix_successor(prefix).expect("a non-empty prefix has a bound");
+            assert!(upper.as_str() > prefix, "{prefix:?} -> {upper:?}");
+            assert!(
+                upper.as_str() > format!("{prefix}\u{10ffff}").as_str(),
+                "{prefix:?} -> {upper:?} admits no extension"
+            );
+        }
+        assert_eq!(key_prefix_successor(""), None);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

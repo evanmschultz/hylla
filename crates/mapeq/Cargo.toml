@@ -1,0 +1,13 @@
+[package]
+name = "mapeq"
+description = "Deterministic community detection by the hierarchical map equation on undirected weighted graphs"
+# Spelled inline rather than inherited: the crate is meant to lift out of this workspace unchanged.
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.90"
+license = "Apache-2.0"
+repository = "https://github.com/evanmschultz/hylla"
+authors = ["Evan Schultz <evan@hylla.io>"]
+
+[lints.clippy]
+uninlined_format_args = "warn"

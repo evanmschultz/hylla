@@ -4,7 +4,7 @@ WHY THIS EXISTS: `PostToolUse` DOES NOT FIRE when a tool call is denied, blocked
 errors. Measured with three deliberate canaries (nonzero exit, permission-system denial,
 `subagent_gate.py` block): ALL produced a `PreToolUse` record and NO `PostToolUse` record --
 byte-identical in signature to a genuine recording gap. So `agent_record.py`'s `ok` field only
-ever exists on the success path, and HYLLA.md §5's load-bearing rule ("a denied attempt outside
+ever exists on the success path, and HYLLA.md §4's load-bearing rule ("a denied attempt outside
 the allowlist still FAILS the dispatch") is UNENFORCEABLE from the record: an auditor can see
 that a call was attempted but never what was adjudicated.
 
@@ -13,7 +13,7 @@ NOT guess one. It makes the GAP EXPLICIT and machine-detectable instead of impli
 absence: join Pre against Post by `tool_use_id`, and stamp every unjoined `PreToolUse`.
 
 FAIL-CLOSED, AND THE RECORD SAYS SO. `outcome: "UNKNOWN"` + `acceptance_evidence: false` means
-NO ACCEPTANCE EVIDENCE (HYLLA.md §5), NEVER "probably just failed" and NEVER "probably fine". A
+NO ACCEPTANCE EVIDENCE (HYLLA.md §4), NEVER "probably just failed" and NEVER "probably fine". A
 reader treating an unresolved call as benign is the exact failure this exists to prevent. Note
 the deliberate ABSENCE of `ok`: `ok: false` would read as an adjudicated failure, which is a
 claim we cannot make. No field is better than a false one.
@@ -132,7 +132,7 @@ def main():
                 "acceptance_evidence": False,
                 "reason": "PreToolUse with no matching PostToolUse. PostToolUse does not fire on "
                           "deny/hook-block/error, so cause is unrecoverable and NOT guessed.",
-                "audit": "NO_ACCEPTANCE_EVIDENCE (HYLLA.md §5) -- fail closed. This call is NOT "
+                "audit": "NO_ACCEPTANCE_EVIDENCE (HYLLA.md §4) -- fail closed. This call is NOT "
                          "evidence the agent behaved, and is NOT to be read as benign.",
             }, ensure_ascii=False))
         if malformed and "__malformed_lines__" not in stamped:
@@ -142,7 +142,7 @@ def main():
                 "outcome": "UNKNOWN", "acceptance_evidence": False,
                 "malformed_line_count": malformed,
                 "reason": "Unparseable JSONL lines in this stream.",
-                "audit": "NO_ACCEPTANCE_EVIDENCE (HYLLA.md §5) -- truncated/interleaved record "
+                "audit": "NO_ACCEPTANCE_EVIDENCE (HYLLA.md §4) -- truncated/interleaved record "
                          "is a RECORDING GAP, never evidence of what the agent did.",
             }, ensure_ascii=False))
         if not lines:

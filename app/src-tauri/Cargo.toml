@@ -152,3 +152,9 @@ lto = "fat"
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# WHY: stripping proc-macro dylibs breaks the dlopen rustc does at compile time
+# on macOS, reported as a bogus E0463 (rust-lang/rust#110536). Build-time units
+# never ship, so there is nothing to strip.
+[profile.release.build-override]
+strip = false

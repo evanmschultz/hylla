@@ -20,6 +20,9 @@ hylla-checks = { path = "../hylla-checks" }
 hylla-deps = { path = "../hylla-deps" }
 hylla-findings = { path = "../hylla-findings" }
 hylla-enrich = { path = "../hylla-enrich" }
+# The ingest profile rule. BELOW this crate because the CLI and the FE launcher
+# start ingests too, and a rule parked in one host is a rule the other two copy.
+hylla-prompt = { path = "../hylla-prompt" }
 hylla-concept = { path = "../hylla-concept" }
 hylla-ingest = { path = "../hylla-ingest" }
 hylla-doc = { path = "../hylla-doc" }
@@ -36,6 +39,9 @@ hylla-work = { path = "../hylla-work" }
 # GDD commit leg (D5b hylla_gdd_commit): commit_as w/ explicit SignatureRef — never commit()
 gix = { workspace = true, features = ["revision", "status", "sha1", "tree-editor", "index"] }
 rmcp = { workspace = true }
+# The question-notify POST; the workspace pin hylla-llm already builds.
+reqwest = { workspace = true }
+url = { workspace = true }
 schemars = { workspace = true }
 uuid = { workspace = true }
 tokio = { workspace = true }

@@ -11,21 +11,27 @@
 import {
   type KanbanBoard,
   type KanbanCard,
+  type KanbanFreeCard,
+  type KanbanQuestion,
   SEEDED_WORKFLOW_EVENT_NAMES,
   type WorkflowEvent,
   type WorkflowEventName,
 } from "@/lib/hylla/types";
 
-/** One declared column with the selected run's cards in it. */
-export interface LaidOutColumn {
-  name: string;
+/** The cards one column holds: the selected run's steps, and every board card. */
+interface ColumnCards {
   cards: KanbanCard[];
+  boardCards: KanbanFreeCard[];
+}
+
+/** One declared column with its cards. */
+export interface LaidOutColumn extends ColumnCards {
+  name: string;
 }
 
 /** Cards naming a column the declaration lacks, grouped by that column. */
-export interface UndeclaredColumn {
+export interface UndeclaredColumn extends ColumnCards {
   column: string;
-  cards: KanbanCard[];
 }
 
 /** {@link layoutBoard}'s result: declared columns in order, plus the refusals. */
@@ -34,33 +40,70 @@ export interface BoardLayout {
   undeclared: UndeclaredColumn[];
 }
 
+/** A board card is tied to no run, so it carries a title where a step carries a key. */
+export function isBoardCard(
+  card: KanbanCard | KanbanFreeCard,
+): card is KanbanFreeCard {
+  return !("run_id" in card);
+}
+
 /**
- * Groups ONE run's cards under the declared columns, in declared order. A card
- * whose column is undeclared lands in `undeclared` — never dropped, never given
- * a column of its own — so the viewer can refuse it loudly by name.
+ * Groups ONE run's cards, plus every board card, under the declared columns in
+ * declared order. `runId` null shows board cards only. A card whose column is
+ * undeclared lands in `undeclared` — never dropped, never given a column of its
+ * own — so the viewer can refuse it loudly by name.
  */
-export function layoutBoard(board: KanbanBoard, runId: string): BoardLayout {
-  const byColumn = new Map<string, KanbanCard[]>();
-  for (const col of board.columns) byColumn.set(col.name, []);
-  const undeclared = new Map<string, KanbanCard[]>();
+export function layoutBoard(
+  board: KanbanBoard,
+  runId: string | null,
+): BoardLayout {
+  const byColumn = new Map<string, ColumnCards>();
+  for (const col of board.columns)
+    byColumn.set(col.name, { cards: [], boardCards: [] });
+  const undeclared = new Map<string, ColumnCards>();
+  const slot = (column: string): ColumnCards => {
+    const declared = byColumn.get(column);
+    if (declared !== undefined) return declared;
+    const refused = undeclared.get(column) ?? { cards: [], boardCards: [] };
+    undeclared.set(column, refused);
+    return refused;
+  };
+  for (const card of board.free_cards) slot(card.column).boardCards.push(card);
   for (const card of board.cards) {
-    if (card.run_id !== runId) continue;
-    const declared = byColumn.get(card.column);
-    if (declared !== undefined) {
-      declared.push(card);
-    } else {
-      const refused = undeclared.get(card.column) ?? [];
-      refused.push(card);
-      undeclared.set(card.column, refused);
-    }
+    if (card.run_id === runId) slot(card.column).cards.push(card);
   }
   return {
     columns: board.columns.map((col) => ({
       name: col.name,
-      cards: byColumn.get(col.name) ?? [],
+      ...(byColumn.get(col.name) ?? { cards: [], boardCards: [] }),
     })),
-    undeclared: [...undeclared].map(([column, cards]) => ({ column, cards })),
+    undeclared: [...undeclared].map(([column, held]) => ({
+      column,
+      ...held,
+    })),
   };
+}
+
+/** A question as the reader meets it: one line first, the rest on request. */
+export interface QuestionText {
+  headline: string;
+  /** `null` when the headline already says everything. */
+  detail: string | null;
+}
+
+/**
+ * The one line a question leads with. A question written without a title
+ * leads with its first line, so a long body never lands on the reader first.
+ */
+export function questionText(q: KanbanQuestion): QuestionText {
+  const body = q.body.trim();
+  if (q.title !== null && q.title.trim() !== "") {
+    return { headline: q.title, detail: body === "" ? null : body };
+  }
+  const cut = body.indexOf("\n");
+  if (cut === -1) return { headline: body, detail: null };
+  const rest = body.slice(cut + 1).trim();
+  return { headline: body.slice(0, cut).trim(), detail: rest || null };
 }
 
 /**

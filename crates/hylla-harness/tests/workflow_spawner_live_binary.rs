@@ -170,7 +170,7 @@ fn claude_route(home: &Utf8PathBuf, api_key: String) -> AgentRoute {
         // EMPTY: the smoke prompt needs no builtin tool, and this probe asserts the gate SEAM.
         // What a declared set stamps is locked in
         // `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`.
-        deny_tools: hylla_harness::BuiltinDenySet::default(),
+        deny_tools: hylla_harness::BuiltinDenySet::new(Vec::new()),
         pin_tools: authority_pin_tools(),
         // lagom wraps a no-op upstream — the gate SEAM is exercised end-to-end
         // without a live `hylla serve` MCP; the smoke prompt needs no tool.
@@ -183,7 +183,12 @@ fn claude_route(home: &Utf8PathBuf, api_key: String) -> AgentRoute {
         bind_gdd_identity: false,
         card_id: None,
         credentials: SpawnCredentials::None,
-        extra_seed_files: Vec::new(),
+        // The agent protocol every production claude route seeds; the adapter refuses a run tree
+        // without one.
+        extra_seed_files: vec![hylla_harness::ExtraSeedFile {
+            dest: hylla_agent_skill::SkillHarness::Claude.rundir_dest().into(),
+            bytes: b"# protocol\n".to_vec(),
+        }],
     }
 }
 

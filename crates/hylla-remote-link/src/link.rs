@@ -108,6 +108,12 @@ impl fmt::Debug for PairingSecret {
     }
 }
 
+/// Canonical first: `::ffff:0.0.0.0` is the IPv4 wildcard spelled as IPv6, and
+/// `Ipv6Addr::is_unspecified` answers only for `::`.
+pub fn is_unspecified_host(addr: SocketAddr) -> bool {
+    addr.ip().to_canonical().is_unspecified()
+}
+
 /// No `Display`: the rendered link holds the secret, so producing it is an explicit call.
 #[derive(Clone, Debug)]
 pub struct PairingLink {
@@ -126,7 +132,7 @@ impl PairingLink {
         secret: PairingSecret,
         handshake_timeout: Duration,
     ) -> Result<Self, LinkFormatError> {
-        if addr.ip().is_unspecified() {
+        if is_unspecified_host(addr) {
             return Err(LinkFormatError::UnspecifiedHost);
         }
         let handshake_timeout_ms =

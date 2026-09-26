@@ -18,6 +18,7 @@ use crate::cursor::Cursor;
 use crate::ids::NodeId;
 use crate::query::SnapshotPredicate;
 use crate::scope::Scope;
+use crate::veracity::Veracity;
 
 /// A search request against the storage `search` capability.
 ///
@@ -97,8 +98,13 @@ pub struct SearchHit {
     /// row so the rank blend never per-hit-fetches the node to read it; the
     /// imports facet does not read it and leaves `None`.
     /// `#[serde(default)]` keeps pre-veracity hit JSON deserializing to `None`.
+    ///
+    /// A [`Veracity`] and not an `f32`, because the rank blend's range
+    /// guarantee is a statement about THIS number and a projection reaches the
+    /// ranker without passing the node write boundary that checks the other
+    /// one. Decoding is a constructor too, and it checks.
     #[serde(default)]
-    pub veracity: Option<f32>,
+    pub veracity: Option<Veracity>,
     /// Which stored vector produced this hit, `None` on a non-vector path. A
     /// node holding several facets is reported once, at its nearest one, so a
     /// caller can tell a content match from a summary match.
@@ -110,6 +116,58 @@ pub struct SearchHit {
     /// path. Per hit, so a merged or re-ranked list cannot lose the statement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approximate: Option<bool>,
+    /// Which rank TIER this hit sits in. Keyword ranking sets it; every other
+    /// path leaves [`MatchTier::Blended`]. Per hit, for the same reason
+    /// `approximate` is: a merged or re-ranked list must not lose it.
+    #[serde(default, skip_serializing_if = "MatchTier::is_blended")]
+    pub match_tier: MatchTier,
+    /// `Some(true)` = the exploration stage placed this hit here; it is served
+    /// because the ranker is exploring, not because it scored. A caller that
+    /// cannot tell the two apart is being silently capped in the other
+    /// direction — a result present for a reason it cannot detect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explored: Option<bool>,
+}
+
+/// Whether a hit's `name` IS what the caller named, as a rank TIER sitting
+/// ABOVE the blended score rather than inside it.
+///
+/// A name the caller literally wrote is a different KIND of answer from a
+/// relevance number, and the adapter's relevance has no ceiling — it rises with
+/// the term's rarity and the corpus can always hold a rarer one. So no additive
+/// bonus can mean "ranks above" without a constant that some legitimate score
+/// eventually beats.
+///
+/// Ordered least-to-most specific, so `Ord` IS the tier order.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Hash,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchTier {
+    /// Ranked by the weighted blend alone.
+    #[default]
+    Blended,
+    /// `name` is the identifier a qualified query named (`Foo` in `pkg.Foo`).
+    QualifiedSegment,
+    /// `name` is the whole query text.
+    ExactQuery,
+}
+
+impl MatchTier {
+    /// Rank of this tier, `0` for [`MatchTier::Blended`] — the multiplicand the
+    /// veracity gate scales so a retracted hit cannot ride a tier past a clean
+    /// one (the same reason the gate covers the exploration bonus).
+    #[must_use]
+    pub fn rank(self) -> u8 {
+        self as u8
+    }
+
+    /// `true` for the default tier — the `skip_serializing_if` predicate, so a
+    /// hit that matched no name serializes exactly as it did before this field.
+    #[must_use]
+    pub fn is_blended(&self) -> bool {
+        matches!(self, MatchTier::Blended)
+    }
 }
 
 /// How a vector search chooses its neighbours.
@@ -424,14 +482,16 @@ mod tests {
             name: SmolStr::from("HandleRequest"),
             language: Some(SmolStr::from("go")),
             score: 0.87,
-            veracity: Some(0.5),
+            veracity: Some(Veracity::new(0.5).unwrap()),
             matched_facet: None,
             approximate: None,
+            match_tier: MatchTier::Blended,
+            explored: None,
         };
         assert_eq!(hit.id, id);
         assert_eq!(hit.language.as_deref(), Some("go"));
         assert!(hit.score > 0.0);
-        assert_eq!(hit.veracity, Some(0.5));
+        assert_eq!(hit.veracity.map(Veracity::get), Some(0.5));
     }
 
     /// A non-vector hit keeps its wire shape; a vector hit names its facet,
@@ -448,9 +508,22 @@ mod tests {
             veracity: None,
             matched_facet: None,
             approximate: None,
+            match_tier: MatchTier::Blended,
+            explored: None,
         };
         let plain = serde_json::to_value(&hit).unwrap();
         assert!(plain.get("matched_facet").is_none());
+        assert!(
+            plain.get("match_tier").is_none() && plain.get("explored").is_none(),
+            "an ordinary hit keeps the wire shape it had before the pipeline"
+        );
+        let mut explored = hit.clone();
+        explored.explored = Some(true);
+        explored.match_tier = MatchTier::ExactQuery;
+        let wire = serde_json::to_value(&explored).unwrap();
+        assert_eq!(wire["explored"], true);
+        assert_eq!(wire["match_tier"], "exact_query");
+        assert_eq!(serde_json::from_value::<SearchHit>(wire).unwrap(), explored);
         hit.matched_facet = Some(EmbeddingFacet::Summary);
         let faceted = serde_json::to_value(&hit).unwrap();
         assert_eq!(faceted["matched_facet"], "summary");
