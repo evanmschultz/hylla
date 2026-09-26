@@ -26,8 +26,9 @@ use super::AnalogyError;
 /// cross-module edit.
 #[derive(Debug, Clone, Copy)]
 pub struct PrefilterConcept<'a> {
-    /// Stable concept identity (`ConceptSlug::as_str()`).
-    pub slug: &'a str,
+    /// Exact concept identity. Never a slug: homonym senses share one, and a
+    /// pair keyed by slug cannot say which sense it names.
+    pub id: &'a str,
     /// The domain this concept instance was extracted from — only
     /// cross-domain pairs are analogy candidates; same-domain slug matches
     /// are the cheap floor this pipeline is not for (SPEC §4.3.2).
@@ -43,9 +44,9 @@ pub struct PrefilterConcept<'a> {
 /// similarity, ready for the LLM pairwise verdict.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RankedPair {
-    /// The first concept's slug.
+    /// The first concept's [`PrefilterConcept::id`].
     pub a: SmolStr,
-    /// The second concept's slug.
+    /// The second concept's [`PrefilterConcept::id`].
     pub b: SmolStr,
     /// Cosine similarity between the two concepts' summary embeddings, in
     /// `[-1.0, 1.0]`.
@@ -145,8 +146,8 @@ pub fn rank_pairs(
             let score = cosine_similarity(&embeddings[i], &embeddings[j]);
             if score >= embed_threshold {
                 scored.push(RankedPair {
-                    a: SmolStr::from(concepts[i].slug),
-                    b: SmolStr::from(concepts[j].slug),
+                    a: SmolStr::from(concepts[i].id),
+                    b: SmolStr::from(concepts[j].id),
                     score,
                 });
             }
@@ -267,7 +268,7 @@ fn over_cap_event(
         guard.resummarize_attempt,
     )?;
     Ok(FallbackEvent {
-        node: concept.slug.to_owned(),
+        node: concept.id.to_owned(),
         field: FallbackField::Summary,
         model: model.to_owned(),
         tokens: tokens.map(|t| t as u64),
@@ -345,17 +346,17 @@ mod tests {
     fn concepts() -> Vec<PrefilterConcept<'static>> {
         vec![
             PrefilterConcept {
-                slug: "binary-search",
+                id: "binary-search",
                 domain: "rust-source",
                 summary: "A search algorithm over sorted collections.",
             },
             PrefilterConcept {
-                slug: "bisection-method",
+                id: "bisection-method",
                 domain: "paper-pdf",
                 summary: "A root-finding method that halves the search interval.",
             },
             PrefilterConcept {
-                slug: "quick-sort",
+                id: "quick-sort",
                 domain: "rust-source",
                 summary: "A divide-and-conquer sorting algorithm.",
             },
@@ -418,22 +419,22 @@ mod tests {
     fn budget_truncates_and_reports_truncation() {
         let concepts = vec![
             PrefilterConcept {
-                slug: "a",
+                id: "a",
                 domain: "d1",
                 summary: "s",
             },
             PrefilterConcept {
-                slug: "b",
+                id: "b",
                 domain: "d1",
                 summary: "s",
             },
             PrefilterConcept {
-                slug: "c",
+                id: "c",
                 domain: "d2",
                 summary: "s",
             },
             PrefilterConcept {
-                slug: "d",
+                id: "d",
                 domain: "d2",
                 summary: "s",
             },
@@ -591,17 +592,17 @@ mod tests {
 
         let concepts = vec![
             PrefilterConcept {
-                slug: "keep-a",
+                id: "keep-a",
                 domain: "d1",
                 summary: "a",
             },
             PrefilterConcept {
-                slug: "too-long",
+                id: "too-long",
                 domain: "d2",
                 summary: long.as_str(),
             },
             PrefilterConcept {
-                slug: "keep-b",
+                id: "keep-b",
                 domain: "d2",
                 summary: "b",
             },

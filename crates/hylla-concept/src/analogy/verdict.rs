@@ -25,9 +25,13 @@ use hylla_llm::{AnalogyJudge, ChatModel, ConceptCard, LlmError, Verdict};
 /// confidence cleared the per-model judge threshold.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcceptedPair {
-    /// The first concept's slug.
+    /// Index of this pair in the `pairs` slice [`judge_pairs`] was given —
+    /// the caller's route back to exact identity, since homonym senses share
+    /// a slug.
+    pub pair: usize,
+    /// The first concept's slug, a label only.
     pub a: SmolStr,
-    /// The second concept's slug.
+    /// The second concept's slug, a label only.
     pub b: SmolStr,
     /// The judge's verdict for this pair.
     pub verdict: Verdict,
@@ -51,9 +55,11 @@ pub enum RejectReason {
 /// evaluation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RejectedPair {
-    /// The first concept's slug.
+    /// Index of this pair in the `pairs` slice [`judge_pairs`] was given.
+    pub pair: usize,
+    /// The first concept's slug, a label only.
     pub a: SmolStr,
-    /// The second concept's slug.
+    /// The second concept's slug, a label only.
     pub b: SmolStr,
     /// The judge's verdict for this pair.
     pub verdict: Verdict,
@@ -107,17 +113,19 @@ pub async fn judge_pairs(
     judge_threshold: f64,
 ) -> Result<VerdictOutcome, LlmError> {
     let mut outcome = VerdictOutcome::default();
-    for (a, b) in pairs {
+    for (pair, (a, b)) in pairs.iter().enumerate() {
         let verdict = judge.judge(a, b).await?;
         let a_slug = SmolStr::from(a.slug);
         let b_slug = SmolStr::from(b.slug);
         match classify(&verdict, judge_threshold) {
             None => outcome.accepted.push(AcceptedPair {
+                pair,
                 a: a_slug,
                 b: b_slug,
                 verdict,
             }),
             Some(reason) => outcome.rejected.push(RejectedPair {
+                pair,
                 a: a_slug,
                 b: b_slug,
                 verdict,
@@ -510,7 +518,10 @@ mod tests {
         let outcome = judge_pairs(&judge, &pairs, 0.8).await.expect("judge batch");
         assert_eq!(outcome.accepted.len(), 1);
         assert_eq!(outcome.accepted[0].a, "a1");
+        assert_eq!(outcome.accepted[0].pair, 0);
         assert_eq!(outcome.rejected.len(), 2);
+        assert_eq!(outcome.rejected[0].pair, 1);
+        assert_eq!(outcome.rejected[1].pair, 2);
         assert_eq!(outcome.rejected[0].reason, RejectReason::NotAnalogous);
         assert_eq!(outcome.rejected[1].reason, RejectReason::BelowThreshold);
     }

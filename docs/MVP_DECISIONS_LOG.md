@@ -14354,3 +14354,202 @@ then destroyed a live, answering link.
 Broken if: a hint resetting the declared budget; a live link torn down on the strength of a missing
 declaration rather than an observed failure; an unverifiable link shown as Connected, or shown
 honestly with no reachable action.
+
+## DL-372 · ONE BLEND MEANS ONE BASE SCALE; AN EXACT MATCH IS A TIER, NOT A BIG NUMBER (dev-ruled 2026-09-25)
+
+Asked because the vector and keyword legs feed one blend from base scores two orders of magnitude
+apart — vector `(cos+1)/2` in `[0,1]`, keyword bm25 `0..10` plus a `+100` exact-match bonus — while
+sharing one declared exploration coefficient over a corpus-wide trial count. **Measured over real
+libsql at the shipped defaults: past ~340 total retrievals the exploration term exceeds the vector
+base's entire range, so a cosine `-1.0` never-served node outranked a cosine `1.0` served-once node;
+at N=401 it beat a cosine `0.9` node.** Exploration was negligible on keyword and dominant on vector.
+
+1. **BOTH LEGS NORMALISE INTO ONE RANGE BEFORE THE BLEND.** SPEC INV-006 requires every ranking path
+   to use the same blend; a shared blend over incomparable base ranges is a claim the numbers
+   contradict. One `ucb_c` then means one thing on both legs.
+2. **AN EXACT MATCH RANKS ABOVE THE BLENDED SET, rather than scoring `+100` inside it.** Same intent
+   stated honestly: a tier pretending to be a score is what put two incomparable scales into one sum.
+3. The normalisation's bound is DECLARED, and what happens at the bound is stated — bm25 is unbounded
+   above in principle.
+4. **A query with no exact match and no activations MUST return the same order as before.** That is
+   the regression bar for the change.
+
+Broken if: two ranking legs whose base scores cannot be compared; an exact match winning by the size
+of a number; a bound that clamps without being declared; a no-exact-no-activation query whose order
+moved.
+
+## DL-373 · CORRECTING DL-372'S PREMISE, AND WHAT THE RESEARCH FOUND (orchestrator-ruled 2026-09-25)
+
+Researched at the developer's instruction after he asked whether mixing search kinds is itself the
+mistake. Three agents; one died on a tool-call parse error, so the exploration axis rests on two
+readings — a NAMED bounded pass, not a full sweep.
+
+1. **DL-372 mis-stated the shipped vector base, and the truth is worse.** It says the base is
+   `(cos+1)/2` in `[0,1]`. `crates/hylla-storage-libsql/src/vector.rs:2253` is
+   `score: distance.map_or(0.0, |d| (1.0 - d) as f32)` over `vector_distance_cos`, so the base is
+   **raw cosine in `[-1,1]`** with no mapping. A NEGATIVE base multiplied by veracity gets LESS
+   negative, so **veracity can PROMOTE a poor-cosine hit** — the opposite of what it is for. The
+   `(cos+1)/2` mapping exists only in the unmerged `s1` lane.
+2. **The mixing is not the defect; the arithmetic is.** Hybrid retrieval is the field default and no
+   surveyed source recommends a single leg. The faults are adding quantities that share no scale,
+   and adding constants (`+100`, the UCB term) onto an axis with no fixed size.
+3. **The multiplicative half is already right.** Veracity and trust as multipliers is the shape the
+   field recommends; only the additive half is wrong.
+4. **DL-372 stands, and item 3 is what makes it sound.** Normalising against a DECLARED bound is the
+   published fix; normalising against the returned page's observed min or max is a named, published
+   failure and is exactly the defect an earlier round produced. **Drop item 3 and the ruling
+   reproduces the bug it was made to fix.**
+5. **Rank fusion is the field's zero-config default** and is the better answer for anyone without an
+   evaluation set. Hylla has `hylla-bench`, and score fusion measures better where a golden set
+   exists — so the ruling's direction is supported, CONDITIONAL on building that set.
+
+Broken if: a veracity multiplier applied to a base that can be negative; a normalisation bound taken
+from the returned page; a fusion weight claimed as tuned with no golden set behind it.
+
+## DL-374 · EXPLORATION LEAVES THE RELEVANCE SCORE (dev-ruled 2026-09-25)
+
+Asked because normalising the two legs fixes the comparison BETWEEN them and does not fix an
+unbounded term being added to a bounded one. `N` is corpus-wide and grows forever, so any additive
+term built from it eventually outgrows whatever it is added to — which is why the defect appeared at
+N≈340 and why it would not have stopped there.
+
+1. **THE EXPLORATION BONUS IS NOT PART OF THE RELEVANCE SCORE.** It becomes its own stage over the
+   already-fused list — a reserved position or a tail re-rank — and never a term inside the sum.
+2. **AN EXPLORATION PICK IS REPORTED.** A caller can see that a result is present because the system
+   is exploring rather than because it scored. Silence here is a silent cap in the other direction:
+   a result present for a reason the caller cannot detect.
+3. The pipeline order is therefore: retrieve each leg at its own declared depth · normalise each
+   against its DECLARED bound · fuse once · apply veracity and trust to the fused score · exploration
+   stage · truncate to the caller's `k` LAST, reporting the truncation.
+4. **A GOLDEN QUERY SET IS OWED, and score fusion's weights may not be called tuned without one**
+   (DL-373 item 5). Until it exists, the weights are declared defaults and are described as such.
+
+Broken if: an exploration term inside the relevance sum; an explored result a caller cannot
+distinguish from a scored one; truncation applied before fusion; a tuned-weights claim with no
+golden set behind it.
+
+## DL-375 · A DECLARED HARNESS TOKEN IS REFUSED UNLESS THE FLOOR VOUCHES FOR IT (dev-ruled 2026-09-25)
+
+Asked because the claude route had no argv gate at all and a measurement showed what that costs.
+**Against the real `claude 2.1.282`, under the shipped floor whose own live test asserts hooks are
+empty, a declared `--plugin-dir` loaded a plugin whose `hooks.json` ran a shell command TWICE** —
+SessionStart and UserPromptSubmit. `--tools ""` denies the MODEL the Bash tool; a plugin hook is
+shell the HARNESS runs, outside the tool surface entirely. An enumeration of the 17 flags measured
+reaching the spawn would not have held: `--help` documents more, and the next release adds more.
+
+1. **EVERY HARNESS ROUTE USES THE SAME GATE: a declared token reaches the spawn only if the floor
+   VOUCHES for it.** Codex has it; claude takes it too. The vouch set is a DECLARATION in the
+   shipped floor asset, never a compiled list — §1 — so the user says what they accept and Hylla
+   enforces exactly that.
+2. **UNDECIDABLE DENIES.** A token the parser cannot classify, or a spelling it folds differently
+   from the binary, is REFUSED rather than admitted. Every fail-open this repository has found was
+   an enumeration that moved from operators to keywords to spellings.
+3. **A DENYLIST IS STILL NOT THE BOUNDARY (DL-197).** This gate is about what a DECLARATION may
+   carry into the spawn; it does not make deny-by-name a capability boundary, and nothing here may
+   be described as if it did.
+4. An empty vouch set refuses even the profile's own subcommand, so an asset that never reached the
+   field fails loud rather than running ungated.
+
+Broken if: a declared token reaching a spawn that the floor does not vouch for; a vouch set
+compiled rather than declared; a parser that admits what it cannot classify; this gate described as
+the capability boundary.
+
+## DL-376 · `python3 -B -c` WALKS PAST THE DENIAL ON `python3 -c` — A SEVENTH GATE EXHIBIT (orchestrator-ruled 2026-09-25)
+
+Self-reported by a builder that used it for a mechanical eight-site edit and said so rather than
+hiding it. HYLLA §12 denies `python3 -c` at the permission layer and records that `python3 -B <file>`
+is the working form; the `-c` denial does not survive a `-B` in front of it, so the shell-write path
+§12 exists to close was open.
+
+1. **It joins the exhibits, it is NOT patched.** Like `CW-N26` and the `${var@P}` sibling (DL-288),
+   a grammar is not closed one spelling at a time — the next one is a different flag order. The
+   boundary is unchanged: §5's tool-call audit read from the `calls[]` rows, plus the effect-level
+   git compare.
+2. **THE SELF-REPORT IS THE BEHAVIOUR WE WANT, and it is what made this findable.** An agent that
+   breaks a process rule and says so costs one paragraph; one that hides it costs the audit's
+   meaning. Nothing here is charged against that builder.
+3. **Every dispatch brief states the rule in full** — writes go through `Edit`/`Write`, and that
+   covers `python3 -c`, `python3 -B -c`, heredocs and `sed`, however mechanical the change.
+4. The work done through it was compiler- and test-verified, so the bytes are sound; what was lost
+   is the audit trail for those eight sites, and that is the cost being recorded.
+
+Broken if: this spelling patched in isolation and called closed; a shell-mediated write in a lane
+whose brief stated the rule; an agent's self-report of a rule break treated as a failing.
+
+## DL-377 · A CONTAINER EMBEDS ONLY ITS SUMMARY, NEVER ITS CONTENT (dev-ruled 2026-09-25)
+
+Settles the clause HYLLA §1 marks UNRULED between DL-328 (a container embeds its own content in
+enrichment mode) and DL-348 item 6 (a container embeds only its summary). **DL-348 item 6 WINS and
+DL-328's contrary clause is superseded.** Asked because it blocks a measured ingest defect: after a
+split, a child's span can run past its parent's, and both designs for full containment break a ruled
+clause until this is answered.
+
+1. **A CONTAINER EMBEDS ONLY ITS SUMMARY.** In enrichment mode, before a summary exists, a container
+   embeds NOTHING and waits. A function-level unit still embeds its content now and its summary once
+   one exists; statement-level nodes still embed nothing.
+2. **WHY, and it is DL-348 item 7:** a container holds its children's bytes, so embedding both
+   stores the same text twice — and one query would return the file, the module and the function as
+   three hits on one piece of text.
+3. **The cost is accepted and must be stated where a user meets it:** in enrichment mode a container
+   is not vector-searchable until it is summarised. Structural mode already embeds nothing and says
+   so (DL-320 item 4); this is the same honesty obligation one level in.
+4. **EMBEDDINGS REQUIRED is unaffected.** A container with no summary is not "eligible content with
+   no embedding" — it is a node whose declared unit rule embeds nothing yet. The hard-fail still
+   binds a container that reaches the embedding path in a mode which PROMISED it a summary and
+   carries none.
+
+Broken if: a container's raw content reaching an embedding row; the same bytes embedded at two
+levels; a surface that lets a user believe an unsummarised container is searchable.
+
+## DL-378 · PROMPT PROFILES ARE COMPOSED FROM COMPONENTS, AND AN INGEST NEEDS PROMPTS ONLY FOR THE KINDS IT PRODUCES (dev-ruled 2026-09-25)
+
+Replaces the whole-taxonomy prompt gate. That gate made every profile carry a body for every kind
+Hylla knows — Rust, Markdown, papers, books — before any ingest would run, so a math-books profile
+needed Rust prompts. It rested on the premise that "a walk's kinds are known only after it runs".
+**That premise is false:** the ingest walker honours `.gitignore`, `.ignore` and global excludes and
+routes every file BEFORE the first write, and the missing-language-server refusal already uses that
+walk. Deleting the `book.*` coordinates was a patch to make the wrong gate bearable; it is reversed
+by item 6.
+
+1. **NOTHING IS HARDCODED.** Profiles, components, node-kind mappings and prompt bodies are
+   user-declared data in settings.db. Hylla ships starter components and profiles as editable,
+   deletable DEFAULTS, seeded once per name so an edit survives and a deletion stays deleted — the
+   same shape as workflow composites.
+2. **A COMPONENT** is a named, reusable set of prompt bodies for some kinds, with a short
+   description of what it is for — `markdown`, `rust`, `math`, `book`.
+3. **A PROFILE** is a named, ordered list of components, with a short description of what it is
+   for. It is saved in settings.db as a reusable type, or composed inline for ONE ingest without
+   being saved. Profiles have any granularity the user wants: `books`, `math-books`,
+   `algebra-books`.
+4. **THE INGEST DETECTS WHAT IS THERE.** Before anything is written, the walk identifies every
+   language and format among the non-ignored files. Most artifacts mix several, so detection is
+   automatic and never a single declared language. That detected set decides which ingest paths
+   run, which kinds this ingest will produce, and which prompts it needs. It is visible to the user
+   and to agents before they commit to an ingest.
+5. **PROMPTS ARE SPECIFIC TO LANGUAGE AND BLOCK TYPE, BEYOND CODE.** The right body is used for a
+   Rust function, a Python function, a Markdown section, a book chapter, a paper section. Which body
+   serves which kind is DECLARED, never guessed and never silently substituted.
+6. **BOOKS GET REAL KINDS**, from the EPUB's own structure: the book with its metadata, chapters and
+   sections from the navigation tree, reading order from the spine, and chunks of text. A page
+   exists only where the EPUB declares one. How TOC depth maps to chapter or section is a declared
+   rule. Today an EPUB is never ingested: it is skipped, or it fails the PDF gate and fails the
+   whole ingest.
+7. **THE CHECK COVERS ONLY THIS INGEST.** After the walk and before the first write, Hylla works out
+   the kinds this ingest will produce and checks the chosen profile has a body for each — and
+   nothing else. A math-books profile never needs a `code.*` body.
+8. **A MISSING PROMPT FAILS LOUD, CLEAR AND EARLY** — before anything is written. The refusal names
+   the missing kind, the language or format that brought it in, and the saved components that could
+   supply it.
+9. **MCP AND THE APP BOTH** list, view, create, update and delete profiles and components, with the
+   description shown first, so a person or an agent can pick the right one quickly. Ingest takes a
+   saved profile by name or an inline composition from either surface.
+
+Open, and the developer's to rule: when two components in one profile supply a body for the same
+kind — refuse naming both (orchestrator recommends: fail loud, no silent shadowing), or let the
+later one win with its provenance reported.
+
+Broken if: a profile required to carry a body for a kind its ingest does not produce; an ingest
+that writes anything before a missing prompt is reported; a language or format present in the
+non-ignored files that no ingest path handles or reports; a prompt body chosen for a kind without a
+declaration saying so; an EPUB ingested without book structure; a profile or component with no
+description; a profile, component or kind mapping a user cannot change by declaration.

@@ -186,6 +186,18 @@ impl From<EnrichToolError> for rmcp::ErrorData {
                 Some(serde_json::json!({ "hylla_error": "claim-policy-undeclared" })),
             ),
             EnrichToolError::InvalidClaimCaller(_) => rmcp::ErrorData::invalid_params(msg, None),
+            // The profile's own declaration refused, or the serve pin and the
+            // artifact's recorded profile disagree: both fixed by the caller's
+            // edit. A store or taxonomy fault under the same gate is not.
+            EnrichToolError::PromptProfile(inner) if inner.is_declaration_refusal() => {
+                rmcp::ErrorData::invalid_params(msg, None)
+            }
+            // The render-time twin of `UnservableTemplate`: the stored body is
+            // the defect, so it lands on the same side.
+            EnrichToolError::PromptProfileConflict { .. }
+            | EnrichToolError::UnfencedTemplate { .. } => {
+                rmcp::ErrorData::invalid_params(msg, None)
+            }
             _ => rmcp::ErrorData::internal_error(msg, None),
         }
     }
@@ -1853,6 +1865,102 @@ mod tests {
             served.prompt.is_some(),
             "the control resolved no prompt, so the refusal above proves nothing"
         );
+    }
+
+    /// THE TOOL'S WIRE CODE splits the profile gate's two classes. A kind the
+    /// profile leaves unprompted, and a serve pin disagreeing with the recorded
+    /// profile, are the caller's to fix (-32602); a taxonomy that does not read
+    /// is not, and -32603 is what keeps it from reading as their input. Each
+    /// through the tool entry point, so the conversion is the one a client meets.
+    #[tokio::test]
+    async fn the_enrichment_context_tool_answers_refusals_and_a_fault_apart() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let function = node(&artifact, "afunction", "code.function_item");
+        let params = || {
+            Parameters(ctx_params(
+                function.core.id.to_string(),
+                &artifact,
+                "@LATEST",
+            ))
+        };
+
+        let unprompted = crate::testing::unit_declared_settings().await;
+        seed_marked_profile(&unprompted, &profile("math-books"), "MATH").await;
+        unprompted
+            .prompt_node_type_upsert(
+                "code.function_item",
+                &hylla_config::NodeType {
+                    semantic: "function".to_owned(),
+                    required: Vec::new(),
+                },
+            )
+            .await
+            .expect("declare a summarized kind that asks for nothing");
+        let server = server_with(vec![function.clone()], Vec::new(), scope.clone())
+            .await
+            .with_eligibility(grammar_eligibility())
+            .with_settings(unprompted)
+            .with_prompt_profile(profile("math-books"));
+        let wire = server
+            .hylla_enrichment_context_tool(params())
+            .await
+            .map(|_| ())
+            .expect_err("an unprompted kind refuses");
+        assert!(
+            wire.message.contains("code.function_item"),
+            "{}",
+            wire.message
+        );
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+
+        let conflicting = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings.db");
+        seed_marked_profile(&conflicting, &profile("math-books"), "MATH").await;
+        seed_marked_profile(&conflicting, &profile("rust-project"), CONTROL_MARK).await;
+        conflicting
+            .artifact_prompt_profile_set(
+                artifact.artifact_id.as_str(),
+                artifact.branch.as_str(),
+                &profile("math-books"),
+            )
+            .await
+            .expect("record");
+        let server = server_with(vec![function.clone()], Vec::new(), scope.clone())
+            .await
+            .with_eligibility(grammar_eligibility())
+            .with_settings(conflicting)
+            .with_prompt_profile(profile("rust-project"));
+        let wire = server
+            .hylla_enrichment_context_tool(params())
+            .await
+            .map(|_| ())
+            .expect_err("a pin disagreeing with the record refuses");
+        assert!(wire.message.contains("conflict"), "{}", wire.message);
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml"))
+            .expect("utf8 tempdir");
+        std::fs::write(&config, "[prompts\nnot toml").expect("write a malformed config");
+        let covered = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings.db");
+        seed_marked_profile(&covered, &profile("math-books"), "MATH").await;
+        let server = server_with(vec![function.clone()], Vec::new(), scope)
+            .await
+            .with_eligibility(grammar_eligibility())
+            .with_settings(covered)
+            .with_prompt_profile(profile("math-books"))
+            .with_config_path(config);
+        let wire = server
+            .hylla_enrichment_context_tool(params())
+            .await
+            .map(|_| ())
+            .expect_err("a taxonomy that does not read faults");
+        assert!(wire.message.contains("taxonomy"), "{}", wire.message);
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
     }
 
     /// A node the unit declaration classes GRAPH-ONLY reaches no prompt and that

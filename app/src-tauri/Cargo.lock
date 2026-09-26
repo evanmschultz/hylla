@@ -3926,6 +3926,7 @@ name = "hylla-harness"
 version = "0.0.1"
 dependencies = [
  "camino",
+ "hylla-agent-skill",
  "hylla-audit",
  "hylla-llm",
  "hylla-workflow",

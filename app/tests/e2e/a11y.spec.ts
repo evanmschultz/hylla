@@ -327,17 +327,14 @@ test.describe("accessibility floor", () => {
   }, testInfo) => {
     await openHome(page);
 
-    // EXCLUDED, AND THE EXCLUSION IS A FINDING, NOT A PASS: sonner's toast
-    // body is #929293 on #ffffff = 3.1:1, measured. It is left out because it
-    // RACES — the toast auto-dismisses, so it lands in the scan at some
-    // viewports and not others, and a gate that reports a different answer per
-    // run teaches the next person to re-run until green.
-    //
-    // This screen no longer raises one: `openHome` installs the shell bridge,
-    // whose `secrets_get_all` arm answers every slot absent, so the keyring
-    // read succeeds. The exclusion is DEFENSIVE against a toast another surface
-    // raises. The CONTRAST debt is still real and is owed a fix at the Toaster
-    // component, where it will be deterministic to assert.
+    // Toasts are excluded because they RACE: a toast fading in or out lands in
+    // the scan at some viewports and not others, and axe reads its partial
+    // opacity as low contrast. A gate that answers differently per run teaches
+    // the next person to re-run until green. Toast colours are pinned
+    // deterministically instead: the Toaster draws descriptions in the theme's
+    // muted text (`src/components/ui/sonner.test.tsx`), and every shipped
+    // theme's muted text is AA-tested (`themes/contrast.test.ts`).
+    // `openHome` raises no toast: its shell bridge answers the keyring read.
     const { violations } = await new AxeBuilder({ page })
       .withRules(["color-contrast"])
       .exclude("[data-sonner-toaster]")

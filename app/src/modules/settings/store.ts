@@ -274,7 +274,7 @@ export const TERMINAL_FONT_SIZE_MIN = 8;
 export const TERMINAL_FONT_SIZE_MAX = 32;
 
 export const TERMINAL_FONT_SIZES = [
-  10, 12, 13, 14, 15, 16, 18, 20, 22, 24,
+  10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24,
 ] as const;
 
 export const EDITOR_FONT_SIZE_DEFAULT = 13;
@@ -753,7 +753,21 @@ export async function setTerminalFontFamily(value: string): Promise<void> {
   await writePref(KEY_TERMINAL_FONT_FAMILY, value.trim());
 }
 
-const TERMINAL_FONT_WEIGHT_VALUES = new Set(["normal", "500", "600", "bold"]);
+/** One list feeds both the picker and the allowlist, so a weight offered is a
+ * weight that survives reload. */
+export const TERMINAL_FONT_WEIGHTS = [
+  { value: "100", label: "Thin" },
+  { value: "200", label: "Extra-Light" },
+  { value: "300", label: "Light" },
+  { value: "normal", label: "Normal" },
+  { value: "500", label: "Medium" },
+  { value: "600", label: "Semi-Bold" },
+  { value: "bold", label: "Bold" },
+] as const;
+
+const TERMINAL_FONT_WEIGHT_VALUES = new Set<string>(
+  TERMINAL_FONT_WEIGHTS.map((w) => w.value),
+);
 
 export function coerceFontWeight(value: string): string {
   const v = value.trim();

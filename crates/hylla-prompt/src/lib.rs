@@ -712,6 +712,118 @@ mod tests {
         ProfileName::parse(raw).expect("usable profile name")
     }
 
+    /// One instance of every variant, each with the side it MUST land on:
+    /// `true` = the caller's declaration (-32602 / 400), `false` = a fault
+    /// (-32603 / 500). The exhaustive match in the impl only proves the variants
+    /// exist; this is what fails when an arm moves sides.
+    fn every_variant_with_its_side() -> Vec<(ProfileResolveError, bool)> {
+        let bodies = || {
+            MissingBodies(vec![MissingBody {
+                node_type: "code.Function".into(),
+                action: "summarize".into(),
+            }])
+        };
+        vec![
+            (
+                ProfileResolveError::Name {
+                    declared: "   ".into(),
+                    source: ProfileName::parse("   ").expect_err("blank is not a name"),
+                },
+                true,
+            ),
+            (
+                ProfileResolveError::MissingGroup {
+                    group: name("math-books"),
+                },
+                true,
+            ),
+            (
+                ProfileResolveError::MissingTemplate {
+                    group: name("math-books"),
+                    missing: bodies(),
+                },
+                true,
+            ),
+            (
+                ProfileResolveError::BlankTemplate {
+                    group: name("math-books"),
+                    blank: bodies(),
+                },
+                true,
+            ),
+            (
+                ProfileResolveError::UnservableTemplate {
+                    group: name("math-books"),
+                    unservable: bodies(),
+                },
+                true,
+            ),
+            (
+                ProfileResolveError::UndeclaredKind {
+                    raw_kind: "nowhere.Kind".into(),
+                    source: Box::new(ConfigError::MissingKey("prompts.node_types".into())),
+                },
+                true,
+            ),
+            (
+                ProfileResolveError::UnpromptedUnitKinds {
+                    kinds: vec!["code.Macro".into()],
+                },
+                true,
+            ),
+            (
+                ProfileResolveError::Taxonomy(ConfigError::MissingKey("prompts.node_types".into())),
+                false,
+            ),
+            (
+                ProfileResolveError::Settings(SettingsError::CorruptRow("torn".into())),
+                false,
+            ),
+            (
+                ProfileResolveError::Group(PromptGroupError::InUse {
+                    name: name("math-books"),
+                    templates: Vec::new(),
+                }),
+                false,
+            ),
+        ]
+    }
+
+    /// A new variant fails to compile here, so it cannot join the enum without
+    /// a row above.
+    fn variant_index(err: &ProfileResolveError) -> usize {
+        match err {
+            ProfileResolveError::Name { .. } => 0,
+            ProfileResolveError::MissingGroup { .. } => 1,
+            ProfileResolveError::MissingTemplate { .. } => 2,
+            ProfileResolveError::BlankTemplate { .. } => 3,
+            ProfileResolveError::UnservableTemplate { .. } => 4,
+            ProfileResolveError::UndeclaredKind { .. } => 5,
+            ProfileResolveError::UnpromptedUnitKinds { .. } => 6,
+            ProfileResolveError::Taxonomy(_) => 7,
+            ProfileResolveError::Settings(_) => 8,
+            ProfileResolveError::Group(_) => 9,
+        }
+    }
+
+    #[test]
+    fn every_variant_lands_on_its_declared_side() {
+        let cases = every_variant_with_its_side();
+        let covered: BTreeSet<usize> = cases.iter().map(|(e, _)| variant_index(e)).collect();
+        assert_eq!(
+            covered,
+            (0..10).collect::<BTreeSet<_>>(),
+            "the table must hold exactly one row per variant"
+        );
+        for (err, refusal) in &cases {
+            assert_eq!(
+                err.is_declaration_refusal(),
+                *refusal,
+                "{err:?} is on the wrong side"
+            );
+        }
+    }
+
     /// The builder's kinds are inside the coverage check's universe, not only
     /// the parser's — with no language declaration at all the artifact node is
     /// still minted, and a declared container label resolves through the

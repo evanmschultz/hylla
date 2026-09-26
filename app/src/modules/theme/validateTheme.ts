@@ -25,6 +25,7 @@ const COLOR_KEYS: readonly (keyof ThemeColors)[] = [
   "accent",
   "accentForeground",
   "destructive",
+  "destructiveForeground",
   "border",
   "input",
   "ring",

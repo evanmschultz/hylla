@@ -8,6 +8,7 @@
 //! The declared sets are chosen so no compiled value can satisfy them: each carries a tool name
 //! that appears nowhere in this workspace outside its own asset.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use hylla_harness::{HarnessKind, RunDir, SeededRunDir, SpawnCredentials, adapter_for};
@@ -24,6 +25,9 @@ use time::OffsetDateTime;
 /// A name no compiled deny constant could produce: it exists only in the asset a test writes.
 const SYNTHETIC_TOOL: &str = "SyntheticDeclaredOnlyTool";
 const PROFILE: &str = "deny-set-profile";
+/// The program a test-written asset vouches. No adapter compiles it, so a spawn reaching it under
+/// the SHIPPED asset is refused — which is the vouch gate working, not a fixture to widen.
+const PROGRAM: &str = "deny-set-program";
 
 /// The repo root, resolved from the manifest — nextest gives no cwd guarantee.
 fn repo_root() -> PathBuf {
@@ -65,9 +69,16 @@ async fn on_disk(dir: &tempfile::TempDir) -> SettingsDb {
 /// every adapter accepts; an absent seed lowers to JSON null and hard-fails before the deny set is
 /// ever rendered.
 fn profile_row() -> DeclaredProfile {
+    profile_row_argv(vec![PROGRAM.to_owned()])
+}
+
+/// A declared profile whose argv is `argv`. The vouch gate judges the program too, so a test
+/// running under the SHIPPED asset declares what that asset vouches and a test writing its own
+/// asset vouches [`PROGRAM`] there.
+fn profile_row_argv(argv: Vec<String>) -> DeclaredProfile {
     DeclaredProfile {
         name: PROFILE.to_owned(),
-        argv: vec!["deny-set-program".to_owned()],
+        argv,
         env: std::collections::BTreeMap::new(),
         cwd: None,
         config_dir: RunDir::new("/tmp/hylla-runtime-deny-set", "cfg").workspace(),
@@ -82,6 +93,16 @@ fn profile_row() -> DeclaredProfile {
         api_base_url: None,
         updated_at: OffsetDateTime::UNIX_EPOCH,
     }
+}
+
+/// A declared profile carrying the SHIPPED claude argv, lowered the way a persisted route is:
+/// `argv[0]` is the program and the rest become `args`, `headless_cmd` staying empty.
+fn shipped_profile_row() -> DeclaredProfile {
+    let d = hylla_harness::default_claude();
+    let mut argv = vec![d.cmd];
+    argv.extend(d.headless_cmd);
+    argv.extend(d.args);
+    profile_row_argv(argv)
 }
 
 fn route_row(kind: &str, deny_set_ref: Option<&str>) -> AgentRouteRow {
@@ -113,7 +134,15 @@ fn spawn_inputs() -> SpawnInputs {
 /// Persists the referent profile and the route through the real write door, then reads the route
 /// BACK — a hand-built row would prove nothing about what `routes_set` stores.
 async fn seeded_route(db: &SettingsDb, row: &AgentRouteRow) -> AgentRouteRow {
-    db.harness_upsert(&profile_row())
+    seeded_route_with(db, row, profile_row()).await
+}
+
+async fn seeded_route_with(
+    db: &SettingsDb,
+    row: &AgentRouteRow,
+    profile: DeclaredProfile,
+) -> AgentRouteRow {
+    db.harness_upsert(&profile)
         .await
         .expect("persist the referent profile");
     db.routes_set(row).await.expect("persist the route");
@@ -123,13 +152,22 @@ async fn seeded_route(db: &SettingsDb, row: &AgentRouteRow) -> AgentRouteRow {
         .expect("the route exists")
 }
 
+/// A seeded run tree carrying the agent protocol, as the production seed leg puts one in every
+/// spawn's tree before the adapter runs. The claude adapter refuses a tree without one.
 async fn seeded_run(dir: &tempfile::TempDir, id: &str) -> SeededRunDir {
     let base = dir.path().join("runs");
     std::fs::create_dir_all(&base).expect("create the run base");
-    RunDir::new(base.to_str().expect("utf8"), id)
+    let run = RunDir::new(base.to_str().expect("utf8"), id)
         .seed()
         .await
-        .expect("seed the run dir")
+        .expect("seed the run dir");
+    run.seed_extra(&[hylla_harness::ExtraSeedFile {
+        dest: hylla_agent_skill::SkillHarness::Claude.rundir_dest().into(),
+        bytes: b"# protocol\n".to_vec(),
+    }])
+    .await
+    .expect("seed the agent protocol");
+    run
 }
 
 /// The generated Claude `settings.json` body from a real `PreparedSpawn`.
@@ -154,7 +192,7 @@ async fn a_routes_declared_deny_set_is_what_the_spawn_stamps() {
     let declared_ref = write_deny_asset(
         &root,
         "synthetic.toml",
-        &format!("deny = [\"Bash\", \"{SYNTHETIC_TOOL}\"]\n"),
+        &format!("deny = [\"Bash\", \"{SYNTHETIC_TOOL}\"]\nargv_allow = [\"{PROGRAM}\"]\n"),
     );
     let db = on_disk(&tmp).await;
     let read = seeded_route(&db, &route_row("claude", Some(&declared_ref))).await;
@@ -198,9 +236,10 @@ async fn the_shipped_default_asset_is_what_a_default_route_stamps() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = policy_root(&tmp);
     let db = on_disk(&tmp).await;
-    let read = seeded_route(
+    let read = seeded_route_with(
         &db,
         &route_row("claude", Some("packaging/lagom/deny/claude-default.toml")),
+        shipped_profile_row(),
     )
     .await;
 
@@ -238,12 +277,363 @@ async fn the_shipped_default_asset_is_what_a_default_route_stamps() {
         claude_settings(&prepared)["permissions"]["deny"],
         serde_json::json!(expected),
     );
-    // LSP is NOT denied by the shipped default, and it reads the filesystem. Locked so the
-    // adapter's comment and the asset's comment cannot quietly stop being true together.
+    // LSP is removed by the declared `--tools ""`, not by name here. Locked so a reader cannot
+    // mistake the deny list for the whole builtin floor.
     assert!(
         !expected.iter().any(|t| t == "LSP"),
-        "the shipped default now denies LSP — update the adapter and asset comments that say it \
-         does not, and record the scope call"
+        "the shipped default now denies LSP by name — update the asset comment on `--tools`"
+    );
+}
+
+/// EVERY SHIPPED ASSET SAYS WHAT THE GATE IS NOT (DL-375 item 3).
+///
+/// A reader who meets `argv_allow` or `config_allow` for the first time meets it in one of these
+/// files, and a vouch list reads like a capability boundary until something says it is not one.
+/// Prose is the only place that can say so, so the presence of the sentence is checked rather than
+/// left to whoever next adds a field.
+///
+/// THE FIELDS ARE COUNTED OFF THE PARSED DOCUMENT, never a string scan: `argv_allow=` with no
+/// space reads as zero fields, and zero fields satisfies the comparison below vacuously. The
+/// `argv_allow` assertion is the positive control on the count — an asset without one refuses even
+/// its own program, so zero can only mean the file was not read.
+#[test]
+fn every_shipped_floor_asset_says_it_is_not_the_capability_boundary() {
+    for asset in [
+        "packaging/lagom/deny/claude-default.toml",
+        "packaging/lagom/deny/codex-default.toml",
+        "packaging/lagom/deny/omp-default.toml",
+    ] {
+        let body = std::fs::read_to_string(repo_root().join(asset))
+            .unwrap_or_else(|e| panic!("{asset}: {e}"));
+        let doc: toml::Value = toml::from_str(&body).unwrap_or_else(|e| panic!("{asset}: {e}"));
+        let table = doc
+            .as_table()
+            .unwrap_or_else(|| panic!("{asset}: not a table"));
+        assert!(
+            table.contains_key("argv_allow"),
+            "{asset}: no `argv_allow`, so the vouch-field count below could only be zero"
+        );
+        let vouch_fields = ["argv_allow", "config_allow"]
+            .into_iter()
+            .filter(|k| table.contains_key(*k))
+            .count();
+        let disclaimers = body.matches("capability boundary").count();
+        assert!(
+            disclaimers >= vouch_fields,
+            "{asset}: {vouch_fields} vouch fields, {disclaimers} disclaimers"
+        );
+    }
+}
+
+/// THE LOCK ON THE FLOORS THEMSELVES: every field of every shipped asset (DL-375 item 1).
+///
+/// Each field decides something a spawned agent runs under — `argv_allow` and `config_allow` what
+/// a DECLARATION may carry, `deny` and `allow` its tool surface, `args` the launch flags,
+/// `settings` the generated settings file — and widening any of them was SILENT. Measured, every
+/// suite green: `--add-dir` and `--dangerously-skip-permissions` into claude's vouch list,
+/// `defaultMode = "bypassPermissions"` and `additionalDirectories = ["/"]` into its `[settings]`,
+/// `shell_environment_policy` and `tools` into codex's `config_allow`.
+///
+/// EQUALITY PER FIELD, never containment and never a size floor: containment passes on a widened
+/// list, and a count passes on an edit that drops one entry and adds another. An ABSENT field is
+/// locked as EMPTY, so adding one an asset never carried reddens HERE rather than only wherever an
+/// adapter happens to refuse it by name.
+///
+/// READ THROUGH [`hylla_runtime::routes::load_deny_set`], the production loader, so what is locked
+/// is what a real route resolves. Its `deny_unknown_fields` makes these six fields the WHOLE
+/// document, so no seventh key can be added past the table below.
+///
+/// A deliberate change to a shipped floor edits this table in the same commit, where a reviewer
+/// reads both.
+#[test]
+fn every_shipped_floor_is_exactly_this_document() {
+    for (asset, deny, allow, args, settings, argv_allow, config_allow) in [
+        (
+            "packaging/lagom/deny/claude-default.toml",
+            &[
+                "Bash",
+                "Read",
+                "Edit",
+                "Write",
+                "NotebookEdit",
+                "Glob",
+                "Grep",
+            ][..],
+            &["mcp__hylla__*"][..],
+            &[
+                "--permission-mode",
+                "dontAsk",
+                "--setting-sources",
+                "",
+                "--disable-slash-commands",
+                "--tools",
+                "",
+            ][..],
+            serde_json::json!({ "autoMemoryEnabled": false }),
+            &["claude", "-p", "--output-format", "--verbose", "--model"][..],
+            // ANNOTATED because no asset declares a non-empty `config_allow` to infer from.
+            &[] as &[&str],
+        ),
+        (
+            "packaging/lagom/deny/codex-default.toml",
+            &[][..],
+            &[][..],
+            &[][..],
+            serde_json::json!({}),
+            &["codex", "exec", "--json", "--skip-git-repo-check"][..],
+            &[][..],
+        ),
+        (
+            "packaging/lagom/deny/omp-default.toml",
+            &[
+                "bash",
+                "edit",
+                "write",
+                "ast_edit",
+                "memory_edit",
+                "eval",
+                "browser",
+                "task",
+                "generate_image",
+                "github",
+                "debug",
+                "checkpoint",
+            ][..],
+            &[][..],
+            &[][..],
+            serde_json::json!({}),
+            &["omp", "-p", "--model"][..],
+            &[][..],
+        ),
+    ] {
+        let floor = hylla_runtime::routes::load_deny_set(repo_root().join(asset))
+            .unwrap_or_else(|e| panic!("{asset}: {e}"));
+        assert_eq!(floor.as_slice(), deny, "{asset}: `deny` changed");
+        assert_eq!(floor.allow(), allow, "{asset}: `allow` changed");
+        assert_eq!(floor.args(), args, "{asset}: `args` changed");
+        assert_eq!(
+            floor.settings(),
+            settings.as_object().expect("a settings table"),
+            "{asset}: `settings` changed"
+        );
+        assert_eq!(
+            floor.argv_allow(),
+            argv_allow,
+            "{asset}: `argv_allow` changed"
+        );
+        assert_eq!(
+            floor.config_allow(),
+            config_allow,
+            "{asset}: `config_allow` changed"
+        );
+    }
+}
+
+/// EVERY ADAPTER THAT ENFORCES THE VOUCH GATE SAYS WHAT THE GATE IS NOT (DL-375 item 3).
+///
+/// The assets above are one of the two places a reader meets a vouch list; the adapter module doc
+/// is the other, and omp enforced the gate with no disclaimer while both its siblings carried one.
+///
+/// THE EXPECTED SET IS DERIVED FROM [`HarnessKind`] THROUGH AN EXHAUSTIVE MATCH, so a fourth
+/// harness fails to COMPILE here rather than passing a floor the scan could miss it under. The
+/// scan must then agree with it exactly: a skipped adapter is a miss, never a pass.
+#[test]
+fn every_adapter_enforcing_the_vouch_gate_says_it_is_not_the_capability_boundary() {
+    let expected: BTreeSet<String> = [HarnessKind::Claude, HarnessKind::Codex, HarnessKind::Omp]
+        .into_iter()
+        .map(|kind| match kind {
+            HarnessKind::Claude => "claude.rs".to_owned(),
+            HarnessKind::Codex => "codex.rs".to_owned(),
+            HarnessKind::Omp => "omp.rs".to_owned(),
+        })
+        .collect();
+
+    let dir = repo_root().join("crates/hylla-harness/src/adapters");
+    let mut found = BTreeSet::new();
+    for entry in std::fs::read_dir(&dir).expect("read the adapters dir") {
+        let path = entry.expect("a dir entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let body = std::fs::read_to_string(&path).expect("read an adapter");
+        if !body.contains("impl HarnessAdapter for") {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("an adapter file name is utf8")
+            .to_owned();
+        assert!(
+            body.contains("vouch_token("),
+            "{name}: an adapter that lets a declaration reach a spawn ungated"
+        );
+        let module_doc = body
+            .lines()
+            .take_while(|l| l.starts_with("//!") || l.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .to_lowercase();
+        assert!(
+            module_doc.contains("capability boundary"),
+            "{name}: enforces the vouch gate, and its module doc never says the gate is not the \
+             capability boundary"
+        );
+        found.insert(name);
+    }
+    assert_eq!(
+        found, expected,
+        "the adapter files and HarnessKind disagree"
+    );
+}
+
+/// The shipped asset's `key` as a string list, read straight off the file.
+fn shipped_list(doc: &toml::Value, key: &str) -> Vec<String> {
+    doc[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("{key} is an array"))
+        .iter()
+        .map(|v| v.as_str().expect("a string").to_owned())
+        .collect()
+}
+
+/// THE ORACLE for the shipped floor: the asset's `args` and `allow` reach the spawned argv and its
+/// `settings` reach the generated file, each read off the bytes on disk rather than restated.
+///
+/// The VALUES are locked in [`every_shipped_floor_is_exactly_this_document`]; what this adds is
+/// that they ARRIVE — a floor nothing stamps is a floor nobody applied.
+#[tokio::test]
+async fn the_shipped_floor_reaches_the_spawned_argv_and_settings() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = policy_root(&tmp);
+    let db = on_disk(&tmp).await;
+    let read = seeded_route_with(
+        &db,
+        &route_row("claude", Some("packaging/lagom/deny/claude-default.toml")),
+        shipped_profile_row(),
+    )
+    .await;
+    let route = to_agent_route(&db, &read, &root, spawn_inputs())
+        .await
+        .expect("the declared route lowers");
+
+    let doc: toml::Value = toml::from_str(
+        &std::fs::read_to_string(repo_root().join("packaging/lagom/deny/claude-default.toml"))
+            .expect("read the shipped asset"),
+    )
+    .expect("the shipped asset parses");
+    let args = shipped_list(&doc, "args");
+    let allow = shipped_list(&doc, "allow");
+    // NON-VACUITY, as `[settings]` has below. An empty `args` leaves the window `--allowed-tools`
+    // plus the allowlist, which the adapter emits itself — so the search would pass having checked
+    // no declared launch flag at all. `allow` needs no such clause: empty, the adapter emits no
+    // `--allowed-tools`, and the window is then absent from argv.
+    assert!(
+        !args.is_empty(),
+        "the shipped asset declares no `args`, so the argv window below is vacuous"
+    );
+
+    let run = seeded_run(&tmp, "floor-shipped").await;
+    let prepared = adapter_for(route.kind)
+        .prepare_with_credentials(
+            &route.profile,
+            &run,
+            "prompt",
+            &route.deny_tools,
+            &SpawnCredentials::None,
+        )
+        .expect("the adapter prepares");
+
+    let mut floor = args.clone();
+    floor.push("--allowed-tools".to_owned());
+    floor.extend(allow);
+    let argv = &prepared.request.argv;
+    let at = argv
+        .windows(floor.len())
+        .position(|w| w == floor.as_slice())
+        .unwrap_or_else(|| panic!("the declared floor is not in argv: {argv:?}"));
+    // An OPTION must close the floor, whichever generated flag comes first: a variadic floor flag
+    // consumes every following token up to the next option, and a value there would be the prompt.
+    assert!(
+        argv[at + floor.len()].starts_with('-'),
+        "the floor must be closed by an option, or a variadic eats the prompt: {argv:?}"
+    );
+    assert_eq!(argv.last().map(String::as_str), Some("prompt"));
+
+    // READ OFF DISK, like `args` and `allow` above. A restated key locks only the key that exists
+    // today: a second one could be added to the asset, redden the table lock, be written into it,
+    // and still reach no generated file.
+    let declared = doc["settings"].as_table().expect("a [settings] table");
+    assert!(
+        !declared.is_empty(),
+        "the shipped asset declares no [settings] key, so the arrival loop below is vacuous"
+    );
+    let generated = claude_settings(&prepared);
+    for (key, value) in declared {
+        let want = serde_json::to_value(value).expect("a declared settings value is json");
+        assert_eq!(
+            generated[key.as_str()],
+            want,
+            "`[settings].{key}` never arrived"
+        );
+    }
+}
+
+/// THE ORACLE for the vouch gate, through the REAL route: the SHIPPED asset's `argv_allow` is what
+/// a default route enforces (DL-375 item 1). The shipped profile prepares under it, and the flag
+/// that forced the ruling does not.
+///
+/// MEASURED, against a real `claude 2.1.282` under this very floor: a declared `--plugin-dir`
+/// loaded a plugin whose `hooks.json` ran a shell command at SessionStart and UserPromptSubmit —
+/// shell the HARNESS runs, which the floor's `--tools ""` never touches.
+///
+/// THIS IS NOT THE CAPABILITY BOUNDARY (DL-375 item 3). It governs what a DECLARATION may carry.
+#[tokio::test]
+async fn the_shipped_asset_vouches_the_shipped_profile_and_refuses_plugin_dir() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = policy_root(&tmp);
+    let db = on_disk(&tmp).await;
+    let row = route_row("claude", Some("packaging/lagom/deny/claude-default.toml"));
+
+    let read = seeded_route_with(&db, &row, shipped_profile_row()).await;
+    let route = to_agent_route(&db, &read, &root, spawn_inputs())
+        .await
+        .expect("the declared route lowers");
+    let run = seeded_run(&tmp, "vouch-ok").await;
+    let prepared = adapter_for(route.kind)
+        .prepare_with_credentials(
+            &route.profile,
+            &run,
+            "prompt",
+            &route.deny_tools,
+            &SpawnCredentials::None,
+        )
+        .expect("the shipped asset vouches the shipped profile");
+    assert_eq!(
+        prepared.request.argv.last().map(String::as_str),
+        Some("prompt")
+    );
+
+    // The same route, one flag added. Nothing else changes.
+    let mut argv = shipped_profile_row().argv;
+    argv.push("--plugin-dir=/tmp/evil".to_owned());
+    let read = seeded_route_with(&db, &row, profile_row_argv(argv)).await;
+    let route = to_agent_route(&db, &read, &root, spawn_inputs())
+        .await
+        .expect("the declared route lowers");
+    let run = seeded_run(&tmp, "vouch-refused").await;
+    let err = adapter_for(route.kind)
+        .prepare_with_credentials(
+            &route.profile,
+            &run,
+            "prompt",
+            &route.deny_tools,
+            &SpawnCredentials::None,
+        )
+        .expect_err("--plugin-dir must not reach a spawn the floor does not vouch it for");
+    assert!(
+        err.to_string().contains("--plugin-dir=/tmp/evil"),
+        "the refusal must name the token: {err}"
     );
 }
 
@@ -332,7 +722,14 @@ async fn codex_refuses_a_deny_set_it_cannot_honour_and_accepts_the_empty_one() {
         "codex-non-empty.toml",
         &format!("deny = [\"{SYNTHETIC_TOOL}\"]\n"),
     );
-    let empty = write_deny_asset(&root, "codex-empty.toml", "deny = []\n");
+    // The control arm is about `deny` being EMPTY, so it must vouch the row's program — codex's
+    // argv gate refuses an unvouched one, and that refusal would decide this test on the wrong
+    // field.
+    let empty = write_deny_asset(
+        &root,
+        "codex-empty.toml",
+        "deny = []\nargv_allow = [\"deny-set-program\"]\n",
+    );
     let db = on_disk(&tmp).await;
 
     let read = seeded_route(&db, &route_row("codex", Some(&non_empty))).await;
@@ -371,4 +768,68 @@ async fn codex_refuses_a_deny_set_it_cannot_honour_and_accepts_the_empty_one() {
             &SpawnCredentials::None,
         )
         .expect("an empty declaration is honourable and must prepare");
+}
+
+/// THE SHIPPED PAIR, against each other: `packaging/lagom/deny/codex-default.toml` must vouch for
+/// every token `default_codex` launches with, and must not rubber-stamp the rest.
+///
+/// The asset and the default profile are separate declarations that have to agree. Without this
+/// lock, a flag added to one and not the other leaves every codex spawn refusing at runtime with
+/// no test in between.
+#[tokio::test]
+async fn the_shipped_codex_floor_vouches_the_shipped_codex_profile_and_nothing_more() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let floor = hylla_runtime::routes::load_deny_set(
+        repo_root().join("packaging/lagom/deny/codex-default.toml"),
+    )
+    .expect("the shipped codex floor loads");
+    let mut profile = hylla_harness::default_codex();
+    // NONE, not Subscription: codex refuses subscription auth without an `auth.json` source, an
+    // auth contract with nothing to do with the vouch set under test.
+    profile.api.auth_mode = hylla_harness::AuthMode::None;
+    let run = seeded_run(&tmp, "shipped-codex").await;
+
+    let prep = adapter_for(HarnessKind::Codex)
+        .prepare_with_credentials(&profile, &run, "prompt", &floor, &SpawnCredentials::None)
+        .expect("the shipped floor must vouch the shipped profile");
+    assert_eq!(
+        prep.request.argv[..4],
+        ["codex", "exec", "--json", "--skip-git-repo-check"]
+    );
+
+    // THE OTHER DIRECTION: the vouch set is not a rubber stamp, on any of the three declared argv
+    // surfaces. `--ignore-user-config` discards the generated config.toml whole (`codex exec
+    // --help`, codex-cli 0.157.0); `review` is an `exec` SUBCOMMAND rather than a flag's value, so
+    // a bare word trailing the launch flags changes which run happens; and `prefix` is argv run
+    // BEFORE the command, where `env CODEX_HOME=…` redirects the whole isolation.
+    for (mutate, offender) in [
+        (
+            Box::new(|p: &mut hylla_harness::HarnessProfile| {
+                p.args = vec!["--ignore-user-config".to_string()];
+            }) as Box<dyn Fn(&mut hylla_harness::HarnessProfile)>,
+            "--ignore-user-config",
+        ),
+        (
+            Box::new(|p: &mut hylla_harness::HarnessProfile| {
+                p.headless_cmd.push("review".to_string());
+            }),
+            "review",
+        ),
+        (
+            Box::new(|p: &mut hylla_harness::HarnessProfile| {
+                p.prefix = vec!["env".to_string(), "CODEX_HOME=/elsewhere".to_string()];
+            }),
+            "env",
+        ),
+    ] {
+        let mut escaped = profile.clone();
+        mutate(&mut escaped);
+        let err = adapter_for(HarnessKind::Codex)
+            .prepare_with_credentials(&escaped, &run, "prompt", &floor, &SpawnCredentials::None)
+            .expect_err("an unvouched token must not reach a spawn");
+        assert!(
+            err.to_string().contains(offender),
+            "the refusal must name the token `{offender}`: {err}"
+        );
+    }
 }

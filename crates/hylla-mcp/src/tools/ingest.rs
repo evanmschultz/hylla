@@ -327,14 +327,17 @@ impl From<IngestToolError> for rmcp::ErrorData {
         if matches!(err, IngestToolError::EnrichmentUnavailable) {
             return rmcp::ErrorData::invalid_params(message, None);
         }
-        // An unresolved profile is fixed by the caller — create the profile,
-        // write the missing body, or correct the spelling — and the message
-        // already names which.
-        if matches!(
-            err,
-            IngestToolError::PromptProfile(_) | IngestToolError::PromptProfileUnresolvable { .. }
-        ) {
-            return rmcp::ErrorData::invalid_params(message, None);
+        // A refused profile is fixed by the caller — create the profile, write
+        // the missing body, or correct the spelling — and the message already
+        // names which. A store or taxonomy fault under the same gate is not.
+        match &err {
+            IngestToolError::PromptProfile(inner) if inner.is_declaration_refusal() => {
+                return rmcp::ErrorData::invalid_params(message, None);
+            }
+            IngestToolError::PromptProfileUnresolvable { .. } => {
+                return rmcp::ErrorData::invalid_params(message, None);
+            }
+            _ => {}
         }
         // An absent server is fixed by installing it, which the caller does.
         if let IngestToolError::Ingest(inner) = &err
@@ -976,7 +979,7 @@ impl HyllaServer {
             Some(settings) => settings
                 .unit_language_containers()
                 .await
-                .map_err(ProfileResolveError::Settings)?,
+                .map_err(|e| IngestToolError::UnitDeclarations(e.into()))?,
             None => Default::default(),
         };
         let prompt_profile = match (&params.prompt_profile, &self.settings) {
@@ -991,7 +994,7 @@ impl HyllaServer {
                 let rules = settings
                     .unit_rules_all()
                     .await
-                    .map_err(ProfileResolveError::Settings)?;
+                    .map_err(|e| IngestToolError::UnitDeclarations(e.into()))?;
                 hylla_prompt::resolve_ingest_profile(
                     &taxonomy,
                     settings,
@@ -2834,5 +2837,81 @@ mod tests {
             published_nodes(&storage, &artifact).await.is_empty(),
             "a refused ingest writes nothing"
         );
+    }
+
+    /// THE TOOL'S WIRE CODE splits the profile gate's two classes. A profile
+    /// holding no body is the caller's to fix (-32602); a pin row the store
+    /// cannot read is not, and -32602 there sends them editing bodies against a
+    /// fault no edit reaches (-32603). Both through the tool entry point, so the
+    /// conversion is the one a client meets.
+    #[tokio::test]
+    async fn the_ingest_tool_answers_a_refused_profile_and_a_store_fault_apart() {
+        let settings = crate::testing::unit_declared_settings().await;
+        let group = hylla_settings::ProfileName::parse("math-books").expect("profile name");
+        settings.group_create(&group).await.expect("create group");
+        let faulted = "github.com/hylla-io/mcp-profile-corrupt-pin";
+        settings
+            .setting_set(
+                &hylla_settings::artifact_prompt_profile_key(faulted, "main").expect("key"),
+                &serde_json::json!({"artifact_id": "elsewhere", "branch": "main", "profile": "x"}),
+            )
+            .await
+            .expect("plant a pin row naming another pair");
+        let (server, storage, blob_dir) = server_over_settings(settings).await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+
+        let refused = "github.com/hylla-io/mcp-profile-refused";
+        let wire = server
+            .hylla_ingest_tool(Parameters(declared_profile_params(
+                &repo_path,
+                refused,
+                &blob_root,
+                "math-books",
+            )))
+            .await
+            .map(|_| ())
+            .expect_err("a profile holding no body refuses");
+        assert_eq!(
+            wire.code,
+            rmcp::model::ErrorCode::INVALID_PARAMS,
+            "{}",
+            wire.message
+        );
+
+        let params: IngestParams = serde_json::from_value(serde_json::json!({
+            "repo": repo_path,
+            "artifact_id": faulted,
+            "branch": "main",
+            "version": "0.0.1",
+            "blob_root": blob_root,
+            "mode": "embeddings",
+        }))
+        .expect("params");
+        let wire = server
+            .hylla_ingest_tool(Parameters(params))
+            .await
+            .map(|_| ())
+            .expect_err("an unreadable pin row faults");
+        assert!(wire.message.contains("settings"), "{}", wire.message);
+        assert_eq!(
+            wire.code,
+            rmcp::model::ErrorCode::INTERNAL_ERROR,
+            "{}",
+            wire.message
+        );
+
+        for artifact_id in [refused, faulted] {
+            let artifact = ArtifactRef::new(artifact_id, "main").expect("artifact ref");
+            assert!(
+                published_nodes(&storage, &artifact).await.is_empty(),
+                "{artifact_id}: a gated ingest writes nothing"
+            );
+        }
     }
 }

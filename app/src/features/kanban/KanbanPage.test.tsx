@@ -42,6 +42,7 @@ function board(answered: boolean): KanbanBoard {
         outcomes: [],
       },
     ],
+    free_cards: [],
   };
 }
 

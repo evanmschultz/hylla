@@ -46,6 +46,10 @@ static SEARCH_BLEND_WEIGHTS: std::sync::LazyLock<hylla_search::BlendWeights> =
             ucb_c: w.ucb_c.value,
             decay_half_life_snapshots: w.decay_half_life_snapshots.value,
             decay_floor: w.decay_floor.value,
+            base_scale: w.base_scale.value,
+            relevance_half_saturation: w.relevance_half_saturation.value,
+            explore_tail_fraction: w.explore_tail_fraction.value,
+            retrieve_depth: w.retrieve_depth.value,
         }
     });
 
@@ -70,8 +74,8 @@ pub trait FeApi: Send + Sync {
     /// Absent `mode`: `hylla_search::search_weighted` (imports facet +
     /// qualified-identifier ranking, then the weighted-graph blend), the leg
     /// the MCP search tool's keyword mode also serves. Present `mode`:
-    /// `hylla_search::vector_search` over the host's declared embedding route,
-    /// ranking outside the blend, with the same fail-loud contract
+    /// `hylla_search::vector_search_weighted` over the host's declared
+    /// embedding route, ranked through the same blend, with the same fail-loud contract
     /// `hylla_search` already promises — a vector request NEVER falls back to
     /// keyword.
     async fn search(&self, q: SearchRequest) -> Result<Page<SearchHit>, FeError>;
@@ -864,15 +868,18 @@ impl LiveFeApi {
             .into_iter()
             .next()
             .ok_or(FeError::EmptyQueryEmbedding)?;
-        let hits = hylla_search::vector_search(
+        // The index is HEAD-only, so recency decays from HEAD.
+        let now = Snapshot::new(self.storage.graph_head(q.scope.clone()).await?.max_snapshot);
+        Ok(hylla_search::vector_search_weighted(
             self.storage.as_ref(),
             &embedding,
             k,
             q.scope.as_ref(),
             self.vector_search,
+            &self.weights,
+            now,
         )
-        .await?;
-        Ok(Page::complete(hits))
+        .await?)
     }
 
     /// The whole refusal-producing body of [`FeApi::ingest_start`], split out so
@@ -2219,13 +2226,19 @@ mod tests {
         assert_eq!(fe.items[1].id, retracted.core.id);
 
         let w = &*SEARCH_BLEND_WEIGHTS;
-        let r = (1.0 - w.activation_weight) + w.activation_weight * w.decay_floor;
+        let (activation_weight, veracity_weight) =
+            (w.activation_weight.get(), w.veracity_weight.get());
+        let r = (1.0 - activation_weight) + activation_weight * w.decay_floor.get();
+        // The adapter's relevance is expressed on the shared range BEFORE the
+        // gate multiplies, so the expectation must normalise too.
         let blended = |base: f32, veracity: Option<f32>| {
             let g = match veracity {
                 None => 1.0,
-                Some(v) => (1.0 - w.veracity_weight) + w.veracity_weight * v as f64,
+                Some(v) => (1.0 - veracity_weight) + veracity_weight * v as f64,
             };
-            base as f64 * g * r
+            let normalised =
+                hylla_search::normalize_relevance(base, w.relevance_half_saturation, w.base_scale);
+            normalised as f64 * g * r
         };
         let expected_clean = blended(plain_clean.score, None);
         assert!(
@@ -2489,7 +2502,7 @@ mod tests {
     async fn search_honours_host_injected_blend_weights() {
         let storage = store().await;
         let operator = hylla_search::BlendWeights {
-            veracity_weight: 0.0,
+            veracity_weight: hylla_model::UnitWeight::new(0.0).unwrap(),
             ..*SEARCH_BLEND_WEIGHTS
         };
         let api = LiveFeApi::new(storage.clone()).with_blend_weights(operator);
@@ -2531,7 +2544,7 @@ mod tests {
     async fn search_keeps_a_retracted_node_under_a_served_one_despite_exploration() {
         let storage = store().await;
         let api = LiveFeApi::new(storage.clone()).with_blend_weights(hylla_search::BlendWeights {
-            ucb_c: 100.0,
+            ucb_c: hylla_model::NonNegativeWeight::new(100.0).unwrap(),
             ..*SEARCH_BLEND_WEIGHTS
         });
         let artifact = artifact();
@@ -2570,6 +2583,81 @@ mod tests {
             "retracted {} must score strictly under live {}",
             page.items[1].score,
             page.items[0].score
+        );
+    }
+
+    /// The mark must reach the FE, not just the ranker. `/search` serialises
+    /// `Page<SearchHit>` with no DTO in between; a DTO introduced later that
+    /// omits the field drops the mark silently, which is how a surface loses it.
+    #[tokio::test]
+    async fn an_exploration_pick_reaches_the_api_and_its_json_carrying_the_mark() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        // The name must NOT equal the query, or every hit lands a tier above
+        // `Blended` and exploration correctly has no claim on any of them.
+        let nodes: Vec<_> = (0..12)
+            .map(|i| {
+                node(
+                    &artifact,
+                    &format!("fe{i}.rs"),
+                    "code.Function",
+                    &format!("feexploreterm item{i}"),
+                )
+            })
+            .collect();
+        let coldest = nodes[11].core.id.clone();
+        let warm: Vec<_> = nodes[..11].iter().map(|n| n.core.id.clone()).collect();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: nodes.clone(),
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+        for _ in 0..60 {
+            storage
+                .record_activation(&warm, Snapshot::new(1))
+                .await
+                .expect("record_activation");
+        }
+
+        let page = api
+            .search(SearchRequest {
+                query: "feexploreterm".to_string(),
+                scope: Some(scope),
+                ..Default::default()
+            })
+            .await
+            .expect("search");
+        let lifted: Vec<_> = page
+            .items
+            .iter()
+            .filter(|hit| hit.explored == Some(true))
+            .collect();
+        assert_eq!(
+            lifted.len(),
+            1,
+            "control: exactly one pick: {:?}",
+            page.items
+        );
+        assert_eq!(lifted[0].id, coldest);
+
+        let wire = serde_json::to_value(&page).expect("serialize the page the route returns");
+        let marked: Vec<_> = wire["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .filter(|hit| hit["explored"] == serde_json::json!(true))
+            .collect();
+        assert_eq!(
+            marked.len(),
+            1,
+            "the mark must survive to JSON, where the FE reads it: {wire}"
         );
     }
 
@@ -3104,6 +3192,62 @@ mod tests {
             .await
             .expect("an artifact nobody pinned ingests");
         assert!(summary.nodes_written > 0, "the control published nothing");
+    }
+
+    /// The fault half of the test above, through the same host: a pin row the
+    /// store cannot read answers `500`, never the `400` that sends an operator
+    /// editing prompt bodies. A row naming another pair is the store fault
+    /// producible on demand.
+    #[tokio::test]
+    async fn a_pin_row_the_store_cannot_read_answers_500_before_any_node_is_published() {
+        let storage = embedding_store().await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        let api =
+            embedding_api(storage.clone()).with_prompt_profile_gate(Arc::new(settings.clone()));
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        let faulted = ArtifactRef::new("github.com/hylla-io/fe-corrupt-pin", "main").unwrap();
+        settings
+            .setting_set(
+                &hylla_settings::artifact_prompt_profile_key(
+                    faulted.artifact_id.as_str(),
+                    faulted.branch.as_str(),
+                )
+                .expect("key"),
+                &serde_json::json!({"artifact_id": "elsewhere", "branch": "main", "profile": "x"}),
+            )
+            .await
+            .expect("plant a pin row naming another pair");
+
+        let error = api
+            .ingest_start(IngestRequest {
+                repo,
+                artifact: faulted.clone(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect_err("an unreadable pin row faults");
+        assert!(
+            matches!(&error, FeError::PromptProfileFault(_)),
+            "expected FeError::PromptProfileFault, got {error:?}"
+        );
+        assert_eq!(
+            error.into_response().status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            storage
+                .graph_head(Some(Scope::Artifact(faulted)))
+                .await
+                .expect("read the faulted artifact's head")
+                .node_count,
+            0,
+            "a faulted gate published nodes"
+        );
     }
 
     /// The gate's two fault classes take two statuses. A locked store or an
@@ -4331,6 +4475,80 @@ mod tests {
             keyword.items.is_empty(),
             "control: the keyword leg must find nothing for this term"
         );
+    }
+
+    /// The vector leg ranks through the same blend as the keyword leg: over
+    /// real libsql, a refuted node at the SAME distance as a clean one is
+    /// served below it, though the index's own tie-break serves it first.
+    #[tokio::test]
+    async fn vector_mode_ranks_a_refuted_hit_below_an_equal_distance_clean_hit() {
+        use hylla_test_support::fixtures::{make_changeset, make_node};
+
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone());
+        let artifact = ArtifactRef::new("github.com/hylla-io/fe-vector-blend", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut refuted = make_node(&artifact, "a_refuted", 1);
+        refuted.core.content = Some("refuted body".into());
+        refuted.core.veracity = Some(0.0);
+        let mut clean = make_node(&artifact, "b_clean", 1);
+        clean.core.content = Some("clean body".into());
+        // The fixture embedder answers every query with this vector, so both
+        // nodes sit at the same distance from it.
+        let writes = [&refuted, &clean]
+            .iter()
+            .map(|n| hylla_storage::EmbeddingWrite {
+                node_id: n.core.id.clone(),
+                facet: hylla_storage::EmbeddingFacet::Content,
+                expected_version_start: n.version.version_start,
+                expected_content_fingerprint: n.core.content_fingerprint(),
+                outcome: hylla_storage::EmbeddingOutcome::Embedded(
+                    hylla_ingest::testing::expected_vector(),
+                ),
+            })
+            .collect();
+        storage
+            .apply(make_changeset(
+                scope.clone(),
+                vec![refuted.clone(), clean.clone()],
+            ))
+            .await
+            .expect("seed nodes");
+        hylla_search::vector::apply_embedding_outcomes(storage.as_ref(), &scope, writes)
+            .await
+            .expect("seed embeddings");
+
+        let raw = hylla_search::vector_search(
+            storage.as_ref(),
+            &hylla_ingest::testing::expected_vector(),
+            std::num::NonZeroU32::new(8).expect("non-zero"),
+            Some(&scope),
+            VectorSearchMode::Exact,
+        )
+        .await
+        .expect("raw top-k");
+        assert_eq!(
+            raw.iter().map(|h| h.id.clone()).collect::<Vec<_>>(),
+            vec![refuted.core.id.clone(), clean.core.id.clone()],
+            "control: unblended, the index serves the refuted node first"
+        );
+        assert_eq!(raw[0].score, raw[1].score, "control: equal distance");
+
+        let page = api
+            .search(SearchRequest {
+                query: "anything".to_string(),
+                scope: Some(scope),
+                mode: Some(VectorMode { k: 8 }),
+                ..Default::default()
+            })
+            .await
+            .expect("vector search");
+        assert_eq!(
+            page.items.iter().map(|h| h.id.clone()).collect::<Vec<_>>(),
+            vec![clean.core.id, refuted.core.id],
+            "the refuted node is demoted by rank and still served"
+        );
+        assert!(page.items[1].score < page.items[0].score);
     }
 
     /// Vector mode with NO declared embedding route refuses LOUDLY. The keyword

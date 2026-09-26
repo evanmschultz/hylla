@@ -622,20 +622,36 @@ mod tests {
         drop(pty);
     }
 
-    /// A DA1 query is answered and stripped by the production reader, so
-    /// neither side ever sees it raw.
+    /// A startup DA1 query is answered and stripped by the production reader,
+    /// so neither side ever sees it raw. It must be the session's FIRST output:
+    /// the reader answers only at startup, so echo is off and the query waits
+    /// for a line written after the phone attached.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_phone_reads_what_the_production_pty_reader_filtered() {
         const ID: u32 = 4545;
-        let (pty, desktop) = cat(ID);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ready = dir.path().join("ready");
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "stty -echo; : > \"$READY\"; read _go; printf '\\033[c'; echo da-done",
+        ]);
+        cmd.env("READY", &ready);
+        let (channel, desktop) = desktop_channel();
+        let pty = test_support::spawn(ID, cmd, channel);
         let server = server().await;
         let (mut ws, _) = authed(&server).await;
         attach(&mut ws, ID).await.expect("attached");
         let (_tx, phone, _reader) = collect_output(ws);
 
-        test_support::desktop_write(ID, b"\x1b[c\nda-done\n").expect("desktop write");
-        wait_for("desktop caught up", &desktop, b"da-done\r\n", 2).await;
-        wait_for("phone caught up", &phone, b"da-done\r\n", 2).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready.exists() {
+            assert!(Instant::now() < deadline, "shell never turned echo off");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        test_support::desktop_write(ID, b"go\n").expect("desktop write");
+        wait_for("desktop caught up", &desktop, b"da-done\r\n", 1).await;
+        wait_for("phone caught up", &phone, b"da-done\r\n", 1).await;
 
         let desktop = desktop.lock().unwrap().clone();
         let phone = phone.lock().unwrap().clone();

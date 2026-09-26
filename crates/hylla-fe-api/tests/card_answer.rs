@@ -15,7 +15,7 @@ use hylla_config::{
 use hylla_fe_api::card_answer::{CardAnswerError, CardAnswerRunner};
 use hylla_fe_api::parse_node_id;
 use hylla_runtime::work_projection::card_key;
-use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkNodeKind};
+use hylla_work::{Author, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkNodeKind};
 use hylla_workflow::EventEmitter;
 
 /// THE NAMED TEST. The developer answers the question on the suspended step's card: the answer
@@ -253,6 +253,56 @@ async fn card_answer_refuses_a_question_on_a_step_with_no_gate() {
         matches!(&err, CardAnswerError::GateNotWaiting { step_key, state: "absent", .. }
             if step_key == AFTER),
         "{err:?}"
+    );
+}
+
+/// A board card tied to no run has no gate to resume: refused by name, nothing written.
+#[tokio::test(flavor = "multi_thread")]
+async fn card_answer_refuses_a_card_tied_to_no_run() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let work = fixture.work().await;
+    let author = || Author::new("orchestrator").expect("author");
+    let card = work
+        .create_card(
+            NewCard {
+                key: "free".to_owned(),
+                author: author(),
+                title: "free card".to_owned(),
+                column: "todo".to_owned(),
+                body: String::new(),
+            },
+            &DeclaredColumns::new(["todo"]).expect("columns"),
+        )
+        .await
+        .expect("free card");
+    let question = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "q-free".to_owned(),
+                author: author(),
+                body: "which?".to_owned(),
+            },
+            &[(WorkEdgeKind::On, card.id.clone())],
+        )
+        .await
+        .expect("a question on it");
+
+    let err = fixture
+        .runner()
+        .await
+        .answer(card.id.as_str(), question.id.as_str(), ANSWER)
+        .await
+        .expect_err("no run behind the card");
+    assert!(
+        matches!(&err, CardAnswerError::NoRun { card_id } if card_id == card.id.as_str()),
+        "{err:?}"
+    );
+    assert!(
+        work.nodes_of(WorkNodeKind::Answer)
+            .await
+            .expect("answers")
+            .is_empty()
     );
 }
 

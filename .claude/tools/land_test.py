@@ -1,5 +1,6 @@
 """The subject guard must refuse exactly what the commit rules refuse."""
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -127,6 +128,44 @@ def orphan_lane_failures() -> list[str]:
     return bad
 
 
+def build_dir_failures() -> list[str]:
+    """Reaping a lane cleans every build dir it owned, and only those.
+
+    Built with real cargo artifacts: a `cargo clean` that silently did nothing
+    is the failure this exists to catch, and a stub cannot show it.
+    """
+    bad = []
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        repo, scratch = root / "main", root / "scratch"
+        (repo / "src").mkdir(parents=True)
+        scratch.mkdir()
+        (repo / "Cargo.toml").write_text('[package]\nname = "probe"\nversion = "0.0.0"\nedition = "2021"\n')
+        (repo / "src" / "lib.rs").write_text("pub fn f() {}\n")
+        owned = [scratch / f"hylla-gate-lane-probe{s}" for s in ("", "-tauri", "-mobile")]
+        # A lane whose name merely STARTS with this one's must survive.
+        other = scratch / "hylla-gate-lane-probe2"
+        for target in (*owned, other):
+            done = subprocess.run(
+                ["cargo", "build", "-q", "--offline"],
+                cwd=repo,
+                env={**os.environ, "CARGO_TARGET_DIR": str(target)},
+                capture_output=True,
+                text=True,
+            )
+            if done.returncode != 0:
+                return [f"could not build a real target dir to clean: {done.stderr.strip()}"]
+        land.REPO = repo
+        if land.clean_build_dirs("probe", root=scratch) != 0:
+            bad.append("clean_build_dirs reported a failure on real target dirs")
+        for target in owned:
+            if target.exists() and any(target.rglob("*.rlib")):
+                bad.append(f"reap left cargo artifacts in {target.name}")
+        if not any(other.rglob("*.rlib")):
+            bad.append("reap cleaned a DIFFERENT lane's build dir that shares a name prefix")
+    return bad
+
+
 REFUSED = [
     ("Feat(x): capitalised type", "not a conventional type"),
     ("banana(x): unknown type", "not a conventional type"),
@@ -216,6 +255,7 @@ def main() -> int:
 
     failures.extend(reap_guard_failures())
     failures.extend(orphan_lane_failures())
+    failures.extend(build_dir_failures())
     failures.extend(scratch_guard_failures())
 
     for line in failures:

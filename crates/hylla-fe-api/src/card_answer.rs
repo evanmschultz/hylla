@@ -46,6 +46,12 @@ pub enum CardAnswerError {
         /// The card named.
         card_id: String,
     },
+    /// The card is tied to no run, so no gate waits for this answer.
+    #[error("card {card_id:?} is tied to no run; no gate waits for an answer")]
+    NoRun {
+        /// The card named.
+        card_id: String,
+    },
     /// No gate of the card's run waits at the card's step: none opened, or it was already
     /// answered or expired.
     #[error("run {run_id:?} is not waiting at step {step_key:?} (gate {state})")]
@@ -170,6 +176,12 @@ impl CardAnswerRunner {
             });
         }
 
+        // A card with its own column is a board card: the board shows it, but it has no step.
+        if card.column.is_some() {
+            return Err(CardAnswerError::NoRun {
+                card_id: card_id.to_owned(),
+            });
+        }
         let (run_id, step_key) = card_run_step(&self.work, &card.id).await?;
         let gate_uuid = self.waiting_gate(&run_id, &step_key).await?;
         // The resume resolves these after the answer lands; an absent one would strand it.

@@ -1840,6 +1840,25 @@ pub trait Storage: Send + Sync {
         Err(StorageError::ActivationUnsupported)
     }
 
+    /// `Σ usage_count` over the WHOLE activation side-table — the UCB trial
+    /// count `N` the rank blend explores against.
+    ///
+    /// A property of the CORPUS, never of a page. Summing the rows a query
+    /// happened to return makes one node's exploration bonus differ between two
+    /// queries that both returned it, and makes the served order of a shared
+    /// pair a function of `k`.
+    ///
+    /// # Errors
+    /// - [`StorageError::ActivationUnsupported`] from this DEFAULT — an adapter
+    ///   with no side-table cannot answer, and a fabricated `0` would silently
+    ///   zero every exploration bonus, so the read fails LOUD and the caller
+    ///   ranks with no blend term missing rather than with one dropped.
+    /// - [`StorageError::Backend`] on a backend failure, or a corrupt (negative)
+    ///   stored sum.
+    async fn total_retrievals(&self) -> Result<u64, StorageError> {
+        Err(StorageError::ActivationUnsupported)
+    }
+
     /// The SOLE write primitive: applies `cs` atomically — every node/edge
     /// upsert and every file eviction in the batch lands, or none of it
     /// does. Adapters validate the whole batch (see
@@ -3089,6 +3108,12 @@ mod tests {
         ));
         assert!(matches!(
             store.activations(std::slice::from_ref(&node_id)).await,
+            Err(StorageError::ActivationUnsupported)
+        ));
+        // A `0` here reads as "nothing has ever been retrieved" and silently
+        // zeroes every exploration bonus, so the trial count refuses too.
+        assert!(matches!(
+            store.total_retrievals().await,
             Err(StorageError::ActivationUnsupported)
         ));
     }
