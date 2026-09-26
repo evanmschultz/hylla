@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::report::{
-    ContentSplitReport, EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError,
-    ImplementsGap, IngestReport, SkippedFile, UnservedLanguage,
+    ContentSplitReport, DeclaredBodyGap, EmbeddingReceiptSeed, EmbeddingRuleProvenance,
+    EmbeddingRunReportError, ImplementsGap, IngestReport, SkippedFile, UnservedLanguage,
 };
 use crate::skiplist::SkipListReport;
 use crate::surfaces::lockfile::LockfileDependencyReport;
@@ -36,6 +36,9 @@ pub(crate) struct ReceiptSeed {
     /// Defaulted for the same reason as `unserved_languages`.
     #[serde(default)]
     pub(crate) implements_gaps: Vec<ImplementsGap>,
+    /// Defaulted for the same reason as `unserved_languages`.
+    #[serde(default)]
+    pub(crate) declared_body_gaps: Vec<DeclaredBodyGap>,
     pub(crate) lockfile_dependencies: Vec<LockfileDependencyReport>,
     /// Defaulted for the same reason as `unserved_languages`.
     #[serde(default)]
@@ -125,6 +128,7 @@ pub(crate) fn assemble_report(
         reconcile: seed.reconcile,
         unserved_languages: seed.unserved_languages,
         implements_gaps: seed.implements_gaps,
+        declared_body_gaps: seed.declared_body_gaps,
         lockfile_dependencies: seed.lockfile_dependencies,
         skip_list: seed.skip_list,
         embedding: seed.embedding.finish(content_applied)?,
@@ -215,6 +219,7 @@ mod tests {
             "the binary that wrote it reported none: {seed:?}"
         );
         assert!(seed.implements_gaps.is_empty(), "{seed:?}");
+        assert!(seed.declared_body_gaps.is_empty(), "{seed:?}");
         assert_eq!(seed.carried_summary_vectors, 0);
     }
 
@@ -236,6 +241,24 @@ mod tests {
         assert_eq!(report.implements_gaps, [gap]);
     }
 
+    /// A resumed ingest names the same body-less declaration the interrupted
+    /// one could not link to its body.
+    #[test]
+    fn a_declared_body_gap_survives_the_checkpoint_into_the_report() {
+        let gap = DeclaredBodyGap {
+            node_id: "example/foo@main::src/lib.rs/report".into(),
+            reason: crate::report::DeclaredBodyGapReason::ServerPlacedNowhere,
+        };
+        let seed = ReceiptSeed {
+            declared_body_gaps: vec![gap.clone()],
+            ..seed_carrying(0)
+        };
+        let decoded = decode_seed(&encode_seed(&seed).expect("encode")).expect("decode");
+        let report =
+            assemble_report(decoded, ApplyReport::default(), applied(0)).expect("assemble");
+        assert_eq!(report.declared_body_gaps, [gap]);
+    }
+
     fn seed_carrying(carried_summary_vectors: u64) -> ReceiptSeed {
         ReceiptSeed {
             files_walked: 0,
@@ -246,6 +269,7 @@ mod tests {
             reconcile: ReconcileReport::default(),
             unserved_languages: Vec::new(),
             implements_gaps: Vec::new(),
+            declared_body_gaps: Vec::new(),
             lockfile_dependencies: Vec::new(),
             skip_list: SkipListReport::default(),
             embedding: EmbeddingReceiptSeed::vectorless(0),

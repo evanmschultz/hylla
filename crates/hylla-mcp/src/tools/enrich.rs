@@ -677,6 +677,34 @@ pub struct EnrichmentReadyOutput {
     /// The `release` ids this caller actually held and gave back; ids it did
     /// not hold are absent. `None` on a read-only call.
     pub released: Option<Vec<String>>,
+    /// Where the whole frontier stands, claimed or not.
+    pub totals: FrontierTotals,
+}
+
+/// Node counts over the whole pinned frontier, of the nodes this caller may see.
+/// `eligible = done + ready + blocked`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct FrontierTotals {
+    /// Nodes a summary is owed for.
+    pub eligible: u64,
+    /// Of those, the ones carrying a summary.
+    pub done: u64,
+    /// Unsummarised and offerable now, to any caller.
+    pub ready: u64,
+    /// Unsummarised and waiting on a node that is not yet summarised.
+    pub blocked: u64,
+}
+
+/// The totals from what the snapshot owes, what it holds, and what it offers now: whatever is
+/// owed and neither done nor offered is waiting on something.
+fn frontier_totals(eligible: usize, done: usize, ready: usize) -> FrontierTotals {
+    let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+    FrontierTotals {
+        eligible: count(eligible),
+        done: count(done),
+        ready: count(ready),
+        blocked: count(eligible.saturating_sub(done).saturating_sub(ready)),
+    }
 }
 
 #[tool_router(router = enrich_tool_router, vis = "pub(crate)")]
@@ -1241,17 +1269,20 @@ impl HyllaServer {
         let hylla_enrich::handlers::ready::AuthorizationReadySnapshot {
             candidates,
             node_cores,
+            summarizable,
+            summarized,
         } = snapshot;
+        let visible = |id: &NodeId| {
+            node_cores
+                .get(id)
+                .is_some_and(|core| self.scope().allows_kind(core.kind.as_str()))
+        };
         let units = candidates
             .into_iter()
             .filter(|candidate| {
                 // Never publish the visible remainder of a hidden mixed SCC;
                 // the count itself can be a side channel.
-                candidate.original_member_ids.iter().all(|id| {
-                    node_cores
-                        .get(id)
-                        .is_some_and(|core| self.scope().allows_kind(core.kind.as_str()))
-                })
+                candidate.original_member_ids.iter().all(visible)
             })
             .map(|candidate| ReadyUnitDto {
                 node_ids: candidate
@@ -1264,14 +1295,20 @@ impl HyllaServer {
                 claim_expires_at_ms: None,
             })
             .collect::<Vec<_>>();
+        let totals = frontier_totals(
+            summarizable.iter().filter(|id| visible(id)).count(),
+            summarized.iter().filter(|id| visible(id)).count(),
+            units.iter().map(|u| u.node_ids.len()).sum(),
+        );
 
         let Some(request) = params.claim else {
             return Ok(EnrichmentReadyOutput {
                 units,
                 released: None,
+                totals,
             });
         };
-        self.claim_units(&bounded.artifact_ref, request, units)
+        self.claim_units(&bounded.artifact_ref, request, units, totals)
             .await
     }
 
@@ -1283,6 +1320,7 @@ impl HyllaServer {
         artifact: &hylla_model::ArtifactRef,
         request: ClaimRequestParam,
         frontier: Vec<ReadyUnitDto>,
+        totals: FrontierTotals,
     ) -> Result<EnrichmentReadyOutput, EnrichToolError> {
         let caller = hylla_settings::ClaimCaller::new(request.caller_id)?;
         let db = self
@@ -1331,6 +1369,7 @@ impl HyllaServer {
         Ok(EnrichmentReadyOutput {
             units,
             released: Some(released),
+            totals,
         })
     }
 
@@ -3898,6 +3937,30 @@ mod tests {
 
         let ready_ids: Vec<String> = out.units.iter().flat_map(|u| u.node_ids.clone()).collect();
         assert_eq!(ready_ids, vec![child.core.id.to_string()]);
+        // Counted, never derived by the reader: the parent waits on the child.
+        assert_eq!(
+            out.totals,
+            FrontierTotals {
+                eligible: 2,
+                done: 0,
+                ready: 1,
+                blocked: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn frontier_totals_count_what_is_neither_done_nor_offered_as_blocked() {
+        assert_eq!(
+            frontier_totals(69, 63, 3),
+            FrontierTotals {
+                eligible: 69,
+                done: 63,
+                ready: 3,
+                blocked: 3,
+            }
+        );
+        assert_eq!(frontier_totals(2, 2, 0).blocked, 0);
     }
 
     /// Authority is checked against the original SCC, before the ready

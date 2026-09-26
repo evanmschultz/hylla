@@ -511,6 +511,55 @@ impl AuditDb {
         Ok(closed)
     }
 
+    /// Records why a finished run is judged failed by its caller after the run itself
+    /// ended well — an agent that exited cleanly without doing what it was spawned to do.
+    /// Written once: a run that already carries a reason keeps it.
+    ///
+    /// # Errors
+    /// [`AuditError::RunNotFound`] for an absent run; [`AuditError::InvalidRunCompletion`]
+    /// for one still running or already carrying a reason; backend failure.
+    pub async fn record_failure_detail(
+        &self,
+        run_id: &str,
+        detail: &str,
+    ) -> Result<(), AuditError> {
+        let conn = self.acquire().await?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .seal()?;
+        let run = run_in_tx(&tx, run_id)
+            .await?
+            .ok_or_else(|| AuditError::RunNotFound {
+                run_id: run_id.to_owned(),
+            })?;
+        let refused = |reason: &str| AuditError::InvalidRunCompletion {
+            run_id: run_id.to_owned(),
+            reason: reason.to_owned(),
+        };
+        if run.ended_ms.is_none() {
+            return Err(refused("the run has not ended"));
+        }
+        if run.failure_detail.is_some() {
+            return Err(refused("the run already carries a failure detail"));
+        }
+        let changed = tx
+            .execute(
+                "UPDATE runs SET failure_detail = ?2
+                 WHERE run_id = ?1 AND ended_ms IS NOT NULL AND failure_detail IS NULL",
+                params![run_id, detail],
+            )
+            .await
+            .seal()?;
+        if changed != 1 {
+            return Err(AuditError::CorruptRow(format!(
+                "run {run_id} changed {changed} rows recording its failure detail"
+            )));
+        }
+        tx.commit().await.seal()?;
+        Ok(())
+    }
+
     /// Verbatim-ingests a completed run: its [`RunMeta`] row plus its full
     /// tool-call stream and per-agent contributions, all in ONE `IMMEDIATE`
     /// transaction. The returned [`PromoteReport`] counts equal the input slice
@@ -2423,6 +2472,51 @@ mod tests {
         assert_eq!(read.failure_detail.as_deref(), Some(reason));
         let ok = db.run("r-ok").await.expect("read").expect("row");
         assert_eq!(ok.failure_detail, None);
+    }
+
+    /// A run that ended well but that its caller judged failed takes the caller's reason, once;
+    /// a second reason, an absent run and a still-running run are refused.
+    #[tokio::test]
+    async fn a_caller_records_why_a_finished_run_failed_exactly_once() {
+        let db = AuditDb::open_in_memory().await.expect("open");
+        db.promote(&run("r-ok", Some("wf1"), "a", 400), &[], &[])
+            .await
+            .expect("promote ok");
+        let reason = "the agent finished without an accepted submit\nresult: submitted: true";
+        db.record_failure_detail("r-ok", reason)
+            .await
+            .expect("record");
+        let read = db.run("r-ok").await.expect("read").expect("row");
+        assert_eq!(read.failure_detail.as_deref(), Some(reason));
+        assert_eq!(read.outcome, "ok", "the harness's own outcome is kept");
+
+        assert!(matches!(
+            db.record_failure_detail("r-ok", "again").await,
+            Err(AuditError::InvalidRunCompletion { .. })
+        ));
+        let kept = db.run("r-ok").await.expect("read").expect("row");
+        assert_eq!(kept.failure_detail.as_deref(), Some(reason));
+        assert!(matches!(
+            db.record_failure_detail("absent", reason).await,
+            Err(AuditError::RunNotFound { .. })
+        ));
+
+        db.start_live_run(&LiveRunStart {
+            run_id: "live".to_owned(),
+            workflow_id: None,
+            agent_id: "a".to_owned(),
+            run_kind: "mcp-serve".to_owned(),
+            step_key: None,
+            harness: "h".to_owned(),
+            model: String::new(),
+            started_ms: 1,
+        })
+        .await
+        .expect("start");
+        assert!(matches!(
+            db.record_failure_detail("live", reason).await,
+            Err(AuditError::InvalidRunCompletion { .. })
+        ));
     }
 
     /// A same-run_id retry with a DIVERGENT `transcript_xxh64` is fail-loud

@@ -96,6 +96,11 @@ pub fn scope() -> Scope {
 
 /// Reads the checked-in fixture tree.
 pub fn fixture_files() -> Files {
+    files_under(FIXTURE_DIR)
+}
+
+/// Every file under a checked-in tree, keyed by its path relative to `dir`.
+pub fn files_under(dir: &str) -> Files {
     fn walk(root: &Utf8Path, dir: &Utf8Path, out: &mut Files) {
         for entry in std::fs::read_dir(dir).expect("setup: read fixture dir") {
             let entry = entry.expect("setup: fixture dir entry");
@@ -116,7 +121,7 @@ pub fn fixture_files() -> Files {
             }
         }
     }
-    let root = Utf8PathBuf::from(FIXTURE_DIR);
+    let root = Utf8PathBuf::from(dir);
     let mut out = Files::new();
     walk(&root, &root, &mut out);
     assert!(!out.is_empty(), "setup: fixture tree at {root} is empty");

@@ -1584,7 +1584,7 @@ async fn run_node<S: AgentSpawner + 'static>(
                 inputs,
                 supplied: None,
                 step_def_hash,
-                for_each,
+                for_each: for_each.map(|f| *f),
             };
             let (output, done) =
                 run_leaf(ctx.clone(), key.clone(), leaf, scopes.clone(), cause).await?;
@@ -2117,7 +2117,7 @@ async fn take_expiry<S: AgentSpawner + 'static>(
             "timeout_ms": timeout_ms,
         })),
         step_def_hash: handler_def_hash,
-        for_each,
+        for_each: for_each.map(|f| *f),
     };
     let key = site.scope_key.push(StepSeg::Step(id));
     let (answer, handled) = run_leaf(ctx, key, leaf, scopes, cause).await?;
