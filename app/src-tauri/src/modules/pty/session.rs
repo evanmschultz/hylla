@@ -22,9 +22,11 @@ const AGENT_EVENT: &str = "terax:agent-signal";
 const FLUSH_COALESCE: Duration = Duration::from_millis(4);
 const FLUSH_MAX_IDLE: Duration = Duration::from_millis(50);
 const READ_BUF: usize = 16 * 1024;
-/// A ring evicts whole chunks; one smaller than a read can empty itself and
-/// still report output as trimmed.
-pub(crate) const MIN_RELOAD_RING_BYTES: usize = READ_BUF;
+/// Any ring keeps the newest output, however large one flush is; this floor
+/// makes a reload bring back at least 16 KiB of it, several full screens,
+/// rather than a fragment of the last line. `REPLAY_RING_MIN` in
+/// `app/src/modules/settings/replayRing.ts` must match.
+pub(crate) const MIN_RELOAD_RING_BYTES: usize = 16 * 1024;
 // Cap on buffered-but-not-yet-flushed bytes. On overflow we discard the
 // entire pending buffer and emit an SGR-reset + notice in its place.
 // Dropping a partial prefix would slice a CSI sequence in half and corrupt
@@ -469,6 +471,47 @@ pub(super) fn spawn_command(
         .expect("spawn pty waiter thread");
 
     Ok((session, size))
+}
+
+#[cfg(test)]
+mod ring_tests {
+    use super::*;
+
+    #[test]
+    fn reload_ring_keeps_the_newest_bytes_of_a_burst_larger_than_itself() {
+        let mut sink = Sink {
+            reload: Some(ReplayRing::new(MIN_RELOAD_RING_BYTES)),
+            ..Sink::default()
+        };
+        sink.send(b"before".to_vec());
+        let line = b"\x1b[32mok\x1b[0m build step \xe2\x9c\x93\n";
+        let big: Vec<u8> = line.iter().copied().cycle().take(MAX_PENDING).collect();
+        sink.send(big.clone());
+        let got = sink.reload.as_ref().expect("ring").snapshot();
+        assert!(got.truncated);
+        assert!(!got.bytes.is_empty() && got.bytes.len() <= MIN_RELOAD_RING_BYTES);
+        assert!(big.ends_with(&got.bytes));
+        assert!(got.bytes.starts_with(b"\x1b[32mok"), "cut at a line start");
+        assert!(MIN_RELOAD_RING_BYTES - got.bytes.len() < line.len());
+    }
+
+    /// The settings page refuses what the desktop would refuse at spawn only
+    /// while both sides agree on the floor.
+    #[test]
+    fn ts_replay_ring_min_matches_the_rust_floor() {
+        let src = include_str!("../../../../src/modules/settings/replayRing.ts");
+        let expr = src
+            .lines()
+            .find_map(|l| l.strip_prefix("export const REPLAY_RING_MIN ="))
+            .expect("REPLAY_RING_MIN declared in replayRing.ts");
+        let value: usize = expr
+            .trim()
+            .trim_end_matches(';')
+            .split('*')
+            .map(|f| f.trim().parse::<usize>().expect("an integer product"))
+            .product();
+        assert_eq!(value, MIN_RELOAD_RING_BYTES);
+    }
 }
 
 #[cfg(all(test, unix))]

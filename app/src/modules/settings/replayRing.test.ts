@@ -33,8 +33,8 @@ describe("the terminal's replay ring setting", () => {
     expect(checkReplayRing(262_144)).toBe(262_144);
   });
 
-  it("refuses a size below one read, naming the minimum", () => {
-    // Smaller than a chunk, the ring can end up empty yet report trimmed output.
+  it("refuses a size below the minimum, naming it", () => {
+    // The desktop refuses it at spawn; storing it would break every terminal.
     expect(() => checkReplayRing(REPLAY_RING_MIN - 1)).toThrow(
       `at least ${REPLAY_RING_MIN}`,
     );

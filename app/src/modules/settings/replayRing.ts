@@ -8,8 +8,9 @@ export const REPLAY_RING_KEY = "terminal.replay_ring_bytes";
 export const REPLAY_RING_DEFAULT = 1024 * 1024;
 
 /**
- * One pty read (`READ_BUF`, `session.rs`). The ring evicts whole chunks, so a
- * smaller one can empty itself and still say output was trimmed.
+ * Any ring keeps the newest output; this floor makes a reload bring back at
+ * least 16 KiB of it, several full screens. Must equal
+ * `MIN_RELOAD_RING_BYTES` in `session.rs`; a Rust test reads this line.
  */
 export const REPLAY_RING_MIN = 16 * 1024;
 

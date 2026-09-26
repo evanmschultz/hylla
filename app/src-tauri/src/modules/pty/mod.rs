@@ -1041,8 +1041,8 @@ mod tests {
             false,
             Some(session::MIN_RELOAD_RING_BYTES),
         );
-        // Separate writes, so the reader flushes them as separate chunks: the
-        // ring evicts whole chunks only. One short line per write stays under
+        // Separate writes, so the reader flushes them as separate chunks the
+        // ring evicts whole. One short line per write stays under
         // the tty's input limits; echo plus cat's copy overflows the ring.
         let line = format!("{}\n", "x".repeat(500));
         for _ in 0..40 {
@@ -1091,7 +1091,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reload_ring_below_one_read_is_refused_naming_its_key_and_minimum() {
+    fn a_reload_ring_below_the_minimum_is_refused_naming_its_key_and_minimum() {
         let min = session::MIN_RELOAD_RING_BYTES;
         for bytes in [0, 1, min - 1] {
             let host = session::SessionHost {

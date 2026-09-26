@@ -121,10 +121,21 @@ impl ReplayRing {
         }
     }
 
+    /// Evicts whole chunks, since slicing one could split an escape sequence.
+    /// A chunk larger than the ring is the exception: its newest `cap` bytes
+    /// are kept, cut at [`tail_start`], so output written is never lost whole.
     pub fn push(&mut self, chunk: Arc<[u8]>) {
+        if chunk.len() > self.cap {
+            let cut = chunk.len() - self.cap;
+            let tail: Arc<[u8]> = Arc::from(&chunk[tail_start(&chunk, cut)..]);
+            self.chunks.clear();
+            self.bytes = tail.len();
+            self.chunks.push_back(tail);
+            self.truncated = true;
+            return;
+        }
         self.bytes += chunk.len();
         self.chunks.push_back(chunk);
-        // Whole-chunk eviction: slicing a chunk could split an escape sequence.
         while self.bytes > self.cap {
             let Some(old) = self.chunks.pop_front() else {
                 break;
@@ -143,6 +154,25 @@ impl ReplayRing {
             bytes,
             truncated: self.truncated,
         }
+    }
+}
+
+/// Where a kept tail begins, at or after `cut`. First choice: just past the
+/// first line feed, so the replay opens on a line start rather than inside an
+/// escape sequence or a half-drawn line. With no line feed that leaves bytes,
+/// the first byte that is not a UTF-8 continuation, so no character is split.
+/// With neither, `cut` itself: the tail is never empty.
+fn tail_start(chunk: &[u8], cut: usize) -> usize {
+    let tail = &chunk[cut..];
+    if let Some(lf) = tail.iter().position(|&b| b == b'\n') {
+        if lf + 1 < tail.len() {
+            return cut + lf + 1;
+        }
+    }
+    let continuation = |b: u8| b & 0xC0 == 0x80;
+    match tail.iter().position(|&b| !continuation(b)) {
+        Some(i) => cut + i,
+        None => cut,
     }
 }
 
@@ -285,6 +315,52 @@ mod tests {
                 truncated: true
             }
         );
+    }
+
+    /// One flush can carry up to the pending cap; `line` repeats past it.
+    fn burst(total: usize, line: &[u8]) -> Vec<u8> {
+        line.iter().copied().cycle().take(total).collect()
+    }
+
+    #[test]
+    fn fanout_burst_larger_than_the_ring_keeps_its_newest_bytes_from_a_line_start() {
+        let cap = 16 * 1024;
+        let fanout = Fanout::new(limits(cap, 8));
+        fanout.publish(b"older");
+        let line = b"\x1b[31mred\x1b[0m line \xc3\xa9\n";
+        let big = burst(4 * 1024 * 1024, line);
+        fanout.publish(&big);
+        let (replay, _sub) = fanout.attach();
+        assert!(replay.truncated);
+        assert!(!replay.bytes.is_empty() && replay.bytes.len() <= cap);
+        assert!(big.ends_with(&replay.bytes));
+        assert!(
+            replay.bytes.starts_with(b"\x1b[31mred"),
+            "cut at a line start"
+        );
+        assert!(
+            cap - replay.bytes.len() < line.len(),
+            "at most one line lost"
+        );
+    }
+
+    #[test]
+    fn ring_tail_without_a_line_feed_never_splits_a_character() {
+        let mut ring = ReplayRing::new(5);
+        // "éééé" is 8 bytes; the last 5 start mid-character.
+        ring.push(Arc::from("éééé".as_bytes()));
+        let got = ring.snapshot();
+        assert_eq!(
+            (got.bytes.as_slice(), got.truncated),
+            ("éé".as_bytes(), true)
+        );
+    }
+
+    #[test]
+    fn ring_tail_of_bare_continuation_bytes_is_still_kept() {
+        let mut ring = ReplayRing::new(3);
+        ring.push(Arc::from(&[0x80u8; 10][..]));
+        assert_eq!(ring.snapshot().bytes, vec![0x80; 3]);
     }
 
     #[test]
