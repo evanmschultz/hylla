@@ -3575,6 +3575,9 @@ mod tests {
             exit_poll: Duration::from_millis(20),
             process_id: Some(std::process::id()),
             initialization_options: None,
+            experimental_capabilities: None,
+            ready_failures: Vec::new(),
+            stderr_tail_bytes: 16 * 1024,
         }
     }
 
