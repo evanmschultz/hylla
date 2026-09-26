@@ -1,0 +1,672 @@
+"""Warm lanes: every lane builds its OWN branch into its OWN target dir, starting from a warm seed.
+
+    python3 -B lanes.py seed status
+    python3 -B lanes.py seed refresh [--set S]... [--steps a,b] [--base main]
+    python3 -B lanes.py new <job> [--set S]... [--allow-stale-seed] [--no-pnpm]
+    python3 -B lanes.py env <job>
+    python3 -B lanes.py cli <job>                      build the lane's `hylla`; print how to run it
+    python3 -B lanes.py app <job> [--no-launch]        build + launch the lane's desktop app
+    python3 -B lanes.py sim <job> --app <path.app> [--device-type T] [--runtime R] [--ttl-minutes N]
+    python3 -B lanes.py release <job>                  what land.py runs: processes, sims, data
+
+SETS are the three package sets, each its own cargo resolve and so its own target dir:
+    workspace  <root>/hylla-gate-lane-<job>          Cargo.lock
+    tauri      <root>/hylla-gate-lane-<job>-tauri    app/src-tauri/Cargo.lock
+    mobile     <root>/hylla-gate-lane-<job>-mobile   mobile/src-tauri/Cargo.lock
+
+WHY A CLONE PER LANE AND NEVER A SHARED DIR: a shared target dir was measured running one lane's code
+in another lane's tests. A lane's dir is an APFS clone (`cp -c`) of the seed, so it costs no bytes
+until the lane writes, and it is the lane's alone.
+
+WHY `cargo clean -p` ON EVERY LOCAL PACKAGE: cargo hashes a path package by its path RELATIVE to the
+workspace root, so main's `hylla-model` and a lane's share one artifact name. Freshness then rests on
+mtimes alone, and a clone made after the lane's checkout carries NEWER outputs than the lane's
+sources: main's code would pass as the lane's. Cleaning every package whose source is a path (the
+workspace members and every path dependency) makes the lane compile its own. Registry packages keep
+their seed artifacts, which is the whole saving. `cp -p` keeps the seed's mtimes, so outputs stay
+older than a checkout made after the seed was built: a second line, not a guarantee. Measured: a
+lane under the gate's CARGO_INCREMENTAL=0 (the seed's) with older sources ran main's code without
+the clean; under the default incremental the profile alone happened to force a rebuild.
+
+WHY A STAMP: a seed built from another Cargo.lock or toolchain rebuilds silently in every lane.
+`<seed>/.hylla-seed.json` records the lock hash, `rustc -vV`, main's commit and the steps built.
+`new` REFUSES a stale seed and names `seed refresh`; `--allow-stale-seed` uses it with a warning.
+
+WHY REFRESH IS SAFE WHILE LANES RUN: lanes hold clones, never the seed. A refresh builds in
+`hylla-seeds/build-<set>-<pid>` (itself a clone of the current seed, so only what changed rebuilds),
+from a detached worktree of <base>, and swaps it in under an exclusive lock that every clone takes
+shared. A failed build leaves the current seed untouched.
+
+`seed refresh` and `new` write git state (`worktree add`); only the orchestrator runs them.
+"""
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lanetest  # noqa: E402
+import reap  # noqa: E402
+import worktrees  # noqa: E402
+
+SEEDS = reap.SEEDS_DIR
+STAMP = ".hylla-seed.json"
+LOCK = ".lock"
+REFRESH_LOCK = ".refresh.lock"
+CARGO_BIN = os.path.expanduser("~/.cargo/bin")
+# How long a clone waits for a refresh's swap. The swap is two renames; waiting longer means a
+# refresh died holding the lock, which is a loud failure, not a reason to wait forever.
+LOCK_WAIT_S = 120.0
+
+SETS = {
+    "workspace": {"suffix": "", "manifest": None, "lock": "Cargo.lock"},
+    "tauri": {"suffix": "-tauri", "manifest": "app/src-tauri/Cargo.toml",
+              "lock": "app/src-tauri/Cargo.lock"},
+    "mobile": {"suffix": "-mobile", "manifest": "mobile/src-tauri/Cargo.toml",
+               "lock": "mobile/src-tauri/Cargo.lock"},
+}
+
+# THE argv a lane runs, declared once: a lane step is Fresh on the seed only when its argv (so its
+# feature set and profile) is byte-identical to the seed's. `cli` is what `lanes.py cli` runs; the
+# rest are what a builder's gate runs.
+STEPS = {
+    "workspace": [
+        ("cli", ["cargo", "build", "--locked", "-p", "hylla-cli", "--bins"]),
+        ("bins", ["cargo", "build", "--locked", "--workspace", "--all-features", "--bins"]),
+        ("tests", ["cargo", "nextest", "run", "--locked", "--workspace", "--all-features",
+                   "--no-run"]),
+        ("clippy", ["cargo", "clippy", "--locked", "--workspace", "--all-targets",
+                    "--all-features"]),
+    ],
+    # `app` goes through the tauri CLI itself, never an equivalent `cargo build`: the CLI exports
+    # MACOSX_DEPLOYMENT_TARGET and TAURI_ENV_* into the build, and every build script tracking
+    # them (cc, objc2, tauri, libsql-ffi, the tree-sitter grammars) reran on a plain-cargo seed —
+    # measured, 65 dependency units recompiled in the lane. `{override}` is the seed's own
+    # identity; a lane passes its own.
+    "tauri": [
+        ("app", ["pnpm", "tauri", "build", "--debug", "--no-bundle", "--config", "{override}"]),
+        ("tests", ["cargo", "nextest", "run", "--locked", "--no-run"]),
+    ],
+    "mobile": [
+        ("tests", ["cargo", "nextest", "run", "--locked", "--no-run"]),
+    ],
+}
+
+# The frontend dirs `tauri/custom-protocol` embeds at compile time. A seed needs only that they
+# exist: the app crate is local, so every lane recompiles it against its own frontend.
+FRONTEND_DIST = {"tauri": "app/dist", "mobile": "app/dist-mobile"}
+
+
+class LaneError(RuntimeError):
+    pass
+
+
+def _say(msg):
+    print(msg, flush=True)
+
+
+# ------------------------------------------------------------------ plumbing
+
+
+def cargo_env(target, extra=None):
+    """The env every cargo child gets: its target dir pinned, nothing able to point it elsewhere."""
+    env = {k: v for k, v in os.environ.items() if k not in reap.CARGO_DIR_ENV}
+    env["CARGO_TARGET_DIR"] = target
+    env["PATH"] = CARGO_BIN + os.pathsep + env.get("PATH", "")
+    env.update(extra or {})
+    return env
+
+
+def _argv(set_name, argv, override=None):
+    """(argv, cwd relative to the checkout). Cargo runs from the root with the set's manifest; the
+    tauri CLI runs from `app/`, where its package.json is."""
+    if argv[0] != "cargo":
+        return [override if a == "{override}" else a for a in argv], "app"
+    manifest = SETS[set_name]["manifest"]
+    return argv + (["--manifest-path", manifest] if manifest else []), ""
+
+
+SEED_OVERRIDE = {"identifier": "app.hylla.test.seed", "productName": "Hylla Test seed",
+                 "mainBinaryName": "Hylla Test seed",
+                 # The app crate is local, so every lane rebuilds it against its own frontend.
+                 "build": {"beforeBuildCommand": "true"}}
+
+
+def _run(argv, cwd, env=None, log=None):
+    """Run to completion; raise naming the command and its tail on failure. Returns seconds."""
+    t0 = time.monotonic()
+    out = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True)
+    secs = time.monotonic() - t0
+    if log:
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(f"$ {' '.join(argv)}  ({secs:.1f}s, exit {out.returncode})\n")
+            fh.write(out.stdout + out.stderr)
+    if out.returncode:
+        tail = "\n".join((out.stderr or out.stdout).strip().splitlines()[-25:])
+        raise LaneError(f"`{' '.join(argv)}` in {cwd} failed (exit {out.returncode}):\n{tail}")
+    return secs
+
+
+def _git(repo, *args):
+    p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+    if p.returncode:
+        raise LaneError(f"git {' '.join(args)}: {(p.stderr or p.stdout).strip()}")
+    return p.stdout
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def toolchain(cwd):
+    """`rustc -vV` as the rustup shim resolves it in `cwd`, so `rust-toolchain.toml` counts."""
+    p = subprocess.run(["rustc", "-vV"], cwd=cwd, capture_output=True, text=True,
+                       env=cargo_env(os.devnull))
+    if p.returncode:
+        raise LaneError(f"rustc -vV in {cwd}: {(p.stderr or p.stdout).strip()}")
+    return p.stdout.strip()
+
+
+def seeds_dir(root):
+    return os.path.join(root, SEEDS)
+
+
+def seed_path(root, set_name):
+    return os.path.join(seeds_dir(root), set_name)
+
+
+def lane_target(root, job, set_name):
+    return os.path.join(root, reap.LANE_PREFIX + job + SETS[set_name]["suffix"])
+
+
+@contextlib.contextmanager
+def _seed_lock(root, exclusive, wait_s=None):
+    """The lock clones take shared and a refresh's swap takes exclusive. Raises on timeout."""
+    wait_s = LOCK_WAIT_S if wait_s is None else wait_s
+    os.makedirs(seeds_dir(root), exist_ok=True)
+    with open(os.path.join(seeds_dir(root), LOCK), "a") as fh:
+        mode = (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB
+        deadline = time.monotonic() + wait_s
+        while True:
+            try:
+                fcntl.flock(fh, mode)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise LaneError(f"seed lock {fh.name} still held after {wait_s:g}s: a refresh "
+                                    "is swapping, or died holding it") from None
+                time.sleep(0.2)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def clone(src, dest):
+    """APFS clone of `src` to `dest`, mtimes kept. `dest` must not exist."""
+    if os.path.lexists(dest):
+        raise LaneError(f"{dest} already exists; refusing to clone over it")
+    reap._confine(dest)
+    p = subprocess.run(["cp", "-c", "-p", "-R", src, dest], capture_output=True, text=True)
+    if p.returncode:
+        raise LaneError(f"cp -c -p -R {src} {dest}: {(p.stderr or p.stdout).strip()}")
+
+
+# ------------------------------------------------------------------ seeds
+
+
+def read_stamp(target):
+    try:
+        with open(os.path.join(target, STAMP), encoding="utf-8") as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise LaneError(f"{target}/{STAMP} unreadable ({e})") from None
+
+
+def lock_sha_at(repo, base, set_name):
+    """sha256 of the set's Cargo.lock as committed at `base`: what a lane cut from it builds."""
+    p = subprocess.run(["git", "-C", repo, "show", f"{base}:{SETS[set_name]['lock']}"],
+                       capture_output=True)
+    if p.returncode:
+        raise LaneError(f"git show {base}:{SETS[set_name]['lock']}: "
+                        f"{p.stderr.decode(errors='replace').strip()}")
+    return hashlib.sha256(p.stdout).hexdigest()
+
+
+def seed_status(root, set_name, repo, base="main"):
+    """("missing" | "stale" | "fresh", why) of the set's seed against `base`'s lock + toolchain."""
+    seed = seed_path(root, set_name)
+    if not os.path.isdir(seed):
+        return "missing", f"no seed at {seed}"
+    stamp = read_stamp(seed)
+    if stamp is None:
+        return "stale", f"{seed} has no {STAMP}: built by nothing this tool can vouch for"
+    want = lock_sha_at(repo, base, set_name)
+    if stamp.get("lock_sha256") != want:
+        return "stale", (f"built from Cargo.lock {stamp.get('lock_sha256', '?')[:12]} at "
+                         f"{stamp.get('commit', '?')[:12]}; {base}'s {SETS[set_name]['lock']} is "
+                         f"{want[:12]}")
+    if stamp.get("toolchain") != toolchain(repo):
+        return "stale", "built by a different rustc than this checkout resolves"
+    return "fresh", f"lock {stamp['lock_sha256'][:12]}, commit {stamp.get('commit', '?')[:12]}, " \
+                    f"steps {','.join(stamp.get('steps', []))}"
+
+
+def _placeholder_frontend(src, set_name):
+    rel = FRONTEND_DIST.get(set_name)
+    if not rel:
+        return
+    dist = os.path.join(src, rel)
+    if not os.path.isdir(dist):
+        os.makedirs(dist)
+        for page in ("index.html", "mobile.html"):
+            with open(os.path.join(dist, page), "w", encoding="utf-8") as fh:
+                fh.write("<!doctype html><title>seed</title>\n")
+
+
+def _minted_seed_child(root, path, prefix):
+    """Refuse deleting anything under hylla-seeds this module did not name."""
+    name = os.path.basename(path)
+    if (os.path.realpath(os.path.dirname(path)) != os.path.realpath(seeds_dir(root))
+            or os.path.islink(path) or not name.startswith(prefix)
+            or not re.fullmatch(r"[a-z]+-\d+", name[len(prefix):] or "x")):
+        raise LaneError(f"{path} is not a {prefix}<set>-<pid> dir this tool minted; refusing")
+    reap._confine(path)
+
+
+def _clear_dead_refreshes(repo, root):
+    """What a killed refresh left: `build-`/`old-`/`src-<...>-<pid>` whose pid is gone.
+
+    Called under the refresh lock, so no live refresh owns any of them; the pid check is a second
+    guard, never the only one.
+    """
+    for name in sorted(os.listdir(seeds_dir(root))):
+        m = re.fullmatch(r"(build|old)-[a-z]+-(\d+)|src-(\d+)", name)
+        if not m:
+            continue
+        pid = int(m.group(2) or m.group(3))
+        if lanetest._alive(pid) and pid != os.getpid():
+            continue
+        path = os.path.join(seeds_dir(root), name)
+        if name.startswith("src-"):
+            subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", path],
+                           capture_output=True)
+            subprocess.run(["git", "-C", repo, "worktree", "prune"], capture_output=True)
+        if os.path.lexists(path):
+            if name.startswith("src-"):
+                reap._confine(path)
+            else:
+                _minted_seed_child(root, path, name.split("-", 1)[0] + "-")
+            shutil.rmtree(path)
+        _say(f"ok removed {name}, left by a refresh that died")
+
+
+def refresh(repo, sets, root=None, steps=None, base="main", log=None):
+    """Rebuild each set's seed from `base` and swap it in. Returns {set: {step: seconds}}."""
+    root = reap._root(root)
+    os.makedirs(seeds_dir(root), exist_ok=True)
+    times = {}
+    with open(os.path.join(seeds_dir(root), REFRESH_LOCK), "a") as guard:
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise LaneError("another seed refresh is running; refusing a second") from None
+        _clear_dead_refreshes(repo, root)
+        pid = os.getpid()
+        src = os.path.join(seeds_dir(root), f"src-{pid}")
+        commit = _git(repo, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
+        _git(repo, "worktree", "add", "--detach", src, commit)
+        try:
+            for set_name in sets:
+                times[set_name] = _refresh_one(root, src, set_name, commit, steps, pid, log)
+        finally:
+            _git(repo, "worktree", "remove", "--force", src)
+            _git(repo, "worktree", "prune")
+    return times
+
+
+def _refresh_one(root, src, set_name, commit, steps, pid, log):
+    wanted = [(n, a) for n, a in STEPS[set_name] if steps is None or n in steps]
+    if not wanted:
+        raise LaneError(f"no step of {set_name} is in {sorted(steps)}; known: "
+                        f"{[n for n, _ in STEPS[set_name]]}")
+    seed = seed_path(root, set_name)
+    build = os.path.join(seeds_dir(root), f"build-{set_name}-{pid}")
+    _minted_seed_child(root, build, "build-")
+    if os.path.isdir(seed):
+        with _seed_lock(root, exclusive=False):
+            clone(seed, build)
+    else:
+        os.mkdir(build)
+    _placeholder_frontend(src, set_name)
+    times = {}
+    try:
+        # Incremental state belongs to local packages, which every lane cleans: it is pure weight.
+        env = cargo_env(build, {"CARGO_INCREMENTAL": "0"})
+        override = os.path.join(src, f".seed-override-{set_name}.json")
+        with open(override, "w", encoding="utf-8") as fh:
+            json.dump(SEED_OVERRIDE, fh)
+        installed = False
+        for name, argv in wanted:
+            argv, rel = _argv(set_name, argv, override)
+            if rel and not installed:
+                _run(["pnpm", "install", "--frozen-lockfile"], os.path.join(src, rel), env, log)
+                installed = True
+            _say(f"seed {set_name}: {name} ...")
+            times[name] = _run(argv, os.path.join(src, rel), env, log)
+            _say(f"seed {set_name}: {name} {times[name]:.0f}s")
+        prior = read_stamp(build) or {}
+        lock_sha, rustc = _sha256(os.path.join(src, SETS[set_name]["lock"])), toolchain(src)
+        # Steps a prior seed built still count only if they were built against this same resolve.
+        same = prior.get("lock_sha256") == lock_sha and prior.get("toolchain") == rustc
+        built = sorted(set(prior.get("steps", [])) | set(times)) if same else sorted(times)
+        with open(os.path.join(build, STAMP), "w", encoding="utf-8") as fh:
+            json.dump({"lock_sha256": lock_sha, "toolchain": rustc, "commit": commit,
+                       "steps": built,
+                       "built_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, fh, indent=1)
+    except BaseException:
+        shutil.rmtree(build, ignore_errors=True)
+        raise
+    old = os.path.join(seeds_dir(root), f"old-{set_name}-{pid}")
+    _minted_seed_child(root, old, "old-")
+    with _seed_lock(root, exclusive=True):
+        if os.path.isdir(seed):
+            os.rename(seed, old)
+        os.rename(build, seed)
+    if os.path.isdir(old):
+        shutil.rmtree(old)
+    return times
+
+
+# ------------------------------------------------------------------ lanes
+
+
+def local_packages(checkout, set_name):
+    """Every package in the set's resolve whose source is a path: workspace members + path deps."""
+    manifest = SETS[set_name]["manifest"]
+    argv = ["cargo", "metadata", "--format-version", "1", "--locked"]
+    if manifest:
+        argv += ["--manifest-path", manifest]
+    p = subprocess.run(argv, cwd=checkout, capture_output=True, text=True,
+                       env=cargo_env(os.devnull))
+    if p.returncode:
+        raise LaneError(f"cargo metadata ({set_name}) in {checkout}: {p.stderr.strip()[-2000:]}")
+    names = sorted({pkg["name"] for pkg in json.loads(p.stdout)["packages"]
+                    if pkg.get("source") is None})
+    if not names:
+        raise LaneError(f"cargo metadata ({set_name}) named no local package: refusing to call "
+                        "a clone clean")
+    return names
+
+
+def clean_local(checkout, target, set_name):
+    """`cargo clean -p` every local package in `target`. Returns the names cleaned."""
+    names = local_packages(checkout, set_name)
+    argv = ["cargo", "clean"]
+    for n in names:
+        argv += ["-p", n]
+    _run(_argv(set_name, argv)[0], checkout, cargo_env(target))
+    return names
+
+
+def _lane_path(repo, job):
+    return os.path.join(worktrees.lanes_root(repo), worktrees.PREFIX + job)
+
+
+def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main"):
+    """Worktree + warm build dirs + node_modules for `job`. Returns (lane path, {set: target})."""
+    worktrees._check_job(job)
+    reap._check_id("lane", job)
+    lanetest.check_job(job)
+    root = reap._root(root)
+    lane = _lane_path(repo, job)
+    targets = {s: lane_target(root, job, s) for s in sets}
+    for s, t in targets.items():
+        why = reap.protected_refusal(t)
+        if why:
+            raise LaneError(f"{t}: {why}; pick another job name")
+        if os.path.lexists(t):
+            raise LaneError(f"{t} already exists: another lane of that name, or one not reaped; "
+                            "refusing to clone over it")
+    if os.path.lexists(lane):
+        raise LaneError(f"{lane} already exists; a job name is never reused while its lane lives")
+    verdicts = {s: seed_status(root, s, repo, base) for s in sets}
+    for s, (state, why) in verdicts.items():
+        if state == "missing":
+            raise LaneError(f"{s} seed missing ({why}): run `lanes.py seed refresh --set {s}`")
+        if state == "stale" and not allow_stale:
+            raise LaneError(f"{s} seed STALE ({why}): run `lanes.py seed refresh --set {s}`, or "
+                            "pass --allow-stale-seed to build from it anyway")
+        if state == "stale":
+            _say(f"WARN {s} seed STALE ({why}); cloned anyway: this lane rebuilds what changed")
+    # Clones first, git second: a clone that cannot take the lock leaves no worktree behind, and
+    # the dirs it made are removed here because nothing else has seen them yet.
+    # Inside the lock the sweep lists lanes under: a build dir with no worktree yet is exactly what
+    # the sweep deletes on sight.
+    made = []
+    try:
+        with reap.worktrees_lock(repo), _seed_lock(root, exclusive=False):
+            for s, t in targets.items():
+                t0 = time.monotonic()
+                clone(seed_path(root, s), t)
+                made.append(t)
+                _say(f"ok {s}: cloned in {time.monotonic() - t0:.1f}s -> {t}")
+            _git(repo, "worktree", "add", lane, "-b", worktrees.BRANCH_PREFIX + job, base)
+    except BaseException:
+        for t in made:
+            reap._confine(t)
+            shutil.rmtree(t, ignore_errors=True)
+        raise
+    for s, t in targets.items():
+        names = clean_local(lane, t, s)
+        _say(f"ok {s}: cleaned {len(names)} local packages")
+    if pnpm:
+        for sub, needed in (("app", "tauri" in sets or "workspace" in sets),
+                            ("mobile", "mobile" in sets)):
+            if needed and os.path.isfile(os.path.join(lane, sub, "package.json")):
+                secs = _run(["pnpm", "install", "--frozen-lockfile"], os.path.join(lane, sub),
+                            cargo_env(os.devnull))
+                _say(f"ok pnpm install {sub} ({secs:.1f}s)")
+    return lane, targets
+
+
+def env_lines(job, root=None):
+    root = reap._root(root)
+    lines = [f"export PATH={CARGO_BIN}:$PATH CARGO_TARGET_DIR={lane_target(root, job, 'workspace')}"]
+    for s in ("tauri", "mobile"):
+        lines.append(f"# {s}: CARGO_TARGET_DIR={lane_target(root, job, s)}")
+    lines.append(f"# test data: HYLLA_DATA_DIR={os.path.join(lanetest.testdir(job, root), lanetest.DATA)}")
+    return lines
+
+
+# ------------------------------------------------------------------ lane binaries
+
+
+def _step(set_name, name):
+    for n, argv in STEPS[set_name]:
+        if n == name:
+            return argv
+    raise LaneError(f"no {set_name} step {name}")
+
+
+def app_identity(job):
+    """(identifier, product name) no other lane, stable (`app.hylla`) or dev shares.
+
+    The job IS the identifier's tail, never a slug of it: a slug maps several jobs to one id, and
+    release deletes OS state by id.
+    """
+    lanetest.check_job(job)
+    ident = f"app.hylla.test.{job}"
+    if not lanetest.TEST_ID.fullmatch(ident):
+        raise LaneError(f"job {job!r} does not make a valid test identifier; refusing")
+    return ident, f"Hylla Test {job}"
+
+
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def write_override(job, root=None, platform="desktop"):
+    """The Tauri `--config` file for this lane, in its test dir: identity, name, and a free port."""
+    root = reap._root(root)
+    path, data = lanetest.ensure(job, root)
+    ident, product = app_identity(job)
+    if platform == "mobile":
+        ident = ident.replace("app.hylla.test.", "io.hylla.mobile.test.")
+    lanetest.record_identifier(job, ident, root)
+    port = _free_port()
+    conf = {"identifier": ident, "productName": product, "mainBinaryName": product,
+            "build": {"devUrl": f"http://localhost:{port}" + ("/mobile.html" if platform == "mobile"
+                                                              else "")}}
+    out = os.path.join(path, f"tauri.{platform}.lane.json")
+    with open(out, "w", encoding="utf-8") as fh:
+        json.dump(conf, fh, indent=1)
+    return out, conf, data, port
+
+
+def build_cli(repo, job, root=None):
+    root = reap._root(root)
+    lane = _lane_path(repo, job)
+    target = lane_target(root, job, "workspace")
+    secs = _run(_step("workspace", "cli"), lane, cargo_env(target))
+    _, data = lanetest.ensure(job, root)
+    return os.path.join(target, "debug", "hylla"), data, secs
+
+
+def build_app(repo, job, root=None):
+    """`tauri build --debug --bundles app` under the lane's override. Returns (.app, conf, data)."""
+    root = reap._root(root)
+    lane = _lane_path(repo, job)
+    target = lane_target(root, job, "tauri")
+    override, conf, data, port = write_override(job, root)
+    # The seed's own argv, so the dependency build is Fresh; only the bundle step is added.
+    argv, rel = _argv("tauri", _step("tauri", "app"), override)
+    argv = [x for a in argv for x in (["--bundles", "app"] if a == "--no-bundle" else [a])]
+    secs = _run(argv, os.path.join(lane, rel), cargo_env(target, {"HYLLA_VITE_PORT": str(port)}),
+                log=os.path.join(os.path.dirname(override), "app-build.log"))
+    bundle = os.path.join(target, "debug", "bundle", "macos", conf["productName"] + ".app")
+    if not os.path.isdir(bundle):
+        raise LaneError(f"tauri build reported success but left no bundle at {bundle}")
+    return bundle, conf, data, secs
+
+
+def launch_app(job, bundle, conf, data, root=None):
+    exe = os.path.join(bundle, "Contents", "MacOS", conf["mainBinaryName"])
+    if not os.access(exe, os.X_OK):
+        raise LaneError(f"no executable at {exe}")
+    env = dict(os.environ, HYLLA_DATA_DIR=data)
+    return lanetest.spawn(job, [exe], "app", root, env=env)
+
+
+def sim_run(job, app, bundle_id, device_type, runtime, ttl_s, root=None, runner=None):
+    """Create an owned simulator, install `app`, launch it. Returns (udid, keeper pid, launch line)."""
+    import devices
+    keeper = lanetest.spawn_keeper(job, ttl_s, root)
+    udid = devices.sim_create(job, device_type, runtime, boot=True, runner=runner, pid=keeper)
+    for argv in (["xcrun", "simctl", "install", udid, app],
+                 ["xcrun", "simctl", "launch", udid, bundle_id]):
+        code, out, err = devices._run(argv, runner)
+        if code:
+            raise LaneError(f"{' '.join(argv)}: {(err or out).strip()}")
+    return udid, keeper, out.strip()
+
+
+# ------------------------------------------------------------------ CLI
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="lanes.py", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--repo", default=reap.REPO)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    seed = sub.add_parser("seed")
+    seed.add_argument("action", choices=("status", "refresh"))
+    seed.add_argument("--set", action="append", choices=sorted(SETS), dest="sets")
+    seed.add_argument("--steps")
+    seed.add_argument("--base", default="main")
+    n = sub.add_parser("new")
+    n.add_argument("job")
+    n.add_argument("--set", action="append", choices=sorted(SETS), dest="sets")
+    n.add_argument("--allow-stale-seed", action="store_true")
+    n.add_argument("--no-pnpm", action="store_true")
+    n.add_argument("--base", default="main")
+    for verb in ("env", "cli", "release"):
+        sub.add_parser(verb).add_argument("job")
+    a = sub.add_parser("app")
+    a.add_argument("job")
+    a.add_argument("--no-launch", action="store_true")
+    s = sub.add_parser("sim")
+    s.add_argument("job")
+    s.add_argument("--app", required=True)
+    s.add_argument("--bundle-id", required=True)
+    s.add_argument("--device-type", default="iPhone 17")
+    s.add_argument("--runtime", default="com.apple.CoreSimulator.SimRuntime.iOS-26-4")
+    s.add_argument("--ttl-minutes", type=float, default=120)
+    args = ap.parse_args(argv)
+    repo = os.path.realpath(args.repo)
+
+    if args.cmd == "seed" and args.action == "status":
+        for set_name in args.sets or sorted(SETS):
+            state, why = seed_status(reap._root(None), set_name, repo, args.base)
+            print(f"{set_name:<9} {state:<7} {why}")
+        return 0
+    if args.cmd == "seed":
+        steps = set(args.steps.split(",")) if args.steps else None
+        times = refresh(repo, args.sets or sorted(SETS), steps=steps, base=args.base)
+        for set_name, t in times.items():
+            print(f"seed {set_name} refreshed: " + ", ".join(f"{k} {v:.0f}s" for k, v in t.items()))
+        return 0
+    if args.cmd == "new":
+        lane, _ = new(repo, args.job, args.sets or sorted(SETS), allow_stale=args.allow_stale_seed,
+                      pnpm=not args.no_pnpm, base=args.base)
+        print(f"lane {lane}")
+        print("\n".join(env_lines(args.job)))
+        return 0
+    if args.cmd == "env":
+        print("\n".join(env_lines(args.job)))
+        return 0
+    if args.cmd == "cli":
+        exe, data, secs = build_cli(repo, args.job)
+        print(f"built in {secs:.0f}s\nHYLLA_DATA_DIR={data} {exe}")
+        return 0
+    if args.cmd == "app":
+        bundle, conf, data, secs = build_app(repo, args.job)
+        print(f"built {bundle} in {secs:.0f}s ({conf['identifier']})")
+        if not args.no_launch:
+            pid = launch_app(args.job, bundle, conf, data)
+            print(f"launched pid {pid}, HYLLA_DATA_DIR={data}; `lanes.py release {args.job}` stops it")
+        return 0
+    if args.cmd == "sim":
+        udid, keeper, line = sim_run(args.job, args.app, args.bundle_id, args.device_type,
+                                     args.runtime, args.ttl_minutes * 60)
+        print(f"simulator {udid} owned by keeper pid {keeper}; launched: {line}")
+        return 0
+    if args.cmd == "release":
+        report = lanetest.release(args.job)
+        print(lanetest.format_release(report) or f"nothing recorded for {args.job}")
+        return 1 if report["failed"] else 0
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (LaneError, reap.ReapError, lanetest.LaneTestError, worktrees.WorktreeError) as e:
+        print(f"lanes: {e}", file=sys.stderr)
+        sys.exit(1)
