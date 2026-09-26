@@ -456,8 +456,17 @@ export interface AlgoModelSetting {
    * silently falls the resolver back to the shipped definition (HYLLA.md §1).
    */
   max_batch_tokens?: number;
+  /** Per-request item cap; MUST be `> 0` (backend fail-loud). */
+  max_batch_items?: number;
+  /** Per-request UTF-8 byte cap; MUST be `> 0` (backend fail-loud). */
+  max_batch_bytes?: number;
   /** Vector-index dimensionality; MUST be `1..=u32::MAX` (backend fail-loud, fixed width). */
   embedding_dim?: number;
+  /**
+   * Send `dimensions = embedding_dim` on the embeddings request. Only
+   * shortening-capable models accept it; `true` needs `embedding_dim`.
+   */
+  request_dimensions?: boolean;
   /** Tokenizer name for the pre-flight guard (embedding algos only). */
   tokenizer?: string;
   /** Over-cap fallback token (`resummarize|split|reject`). */

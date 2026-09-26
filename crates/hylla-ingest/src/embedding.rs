@@ -1952,6 +1952,10 @@ mod tests {
             None,
             Duration::from_millis(30_000),
             Duration::from_millis(5_000),
+            hylla_llm::DeclaredWidth {
+                width: NonZeroU32::new(8).unwrap(),
+                request: false,
+            },
         )
         .unwrap();
         let from_production = ContentEmbeddingRuntime::new(

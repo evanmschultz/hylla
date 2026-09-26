@@ -871,6 +871,10 @@ fn run_pipe_helper(mode: &str) {
             None,
             Duration::from_secs(1),
             Duration::from_secs(1),
+            hylla_llm::DeclaredWidth {
+                width: NonZeroU32::new(8).expect("nonzero embedding dimension"),
+                request: false,
+            },
         )
         .expect("bounded helper embedder");
         let embedding = ContentEmbeddingRuntime::new(

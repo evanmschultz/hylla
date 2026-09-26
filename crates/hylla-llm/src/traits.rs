@@ -84,6 +84,21 @@ pub enum LlmError {
     #[error("llm returned an empty or short result: {0}")]
     EmptyResult(String),
 
+    /// A returned vector's width differs from the declared width. A provider
+    /// that ignores `dimensions`, or a swapped model, would otherwise reach the
+    /// index with the wrong shape.
+    #[error(
+        "embedding width mismatch: declared {declared}, provider returned {returned} (input {index})"
+    )]
+    WidthMismatch {
+        /// Width the operator declared.
+        declared: u32,
+        /// Width the provider returned.
+        returned: usize,
+        /// Position of the first offending vector in the request.
+        index: usize,
+    },
+
     /// A prompt template required for this call could not be resolved from the
     /// per-node-type registry (`crate::prompts`) — a fail-loud configuration/
     /// registry error surfaced before any model call, kept distinct so callers
