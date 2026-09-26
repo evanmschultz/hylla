@@ -23,13 +23,21 @@ function basename(p: string): string {
   return parts[parts.length - 1] || p;
 }
 
+/** A run of refusal detail lines: an optional heading, then its items. */
+export interface RefusalSection {
+  heading: string | null;
+  items: string[];
+}
+
 /**
- * A refusal as a headline and its detail lines. An HTTP error carries the
- * server's JSON body; only its `error` text is for the reader.
+ * A refusal as a headline and its detail sections. A `- ` line is an item;
+ * any other line heads the items after it. An HTTP error carries the server's
+ * JSON body; only its `error` text is for the reader.
  */
 export function splitRefusal(message: string): {
   headline: string;
-  details: string[];
+  sections: RefusalSection[];
+  lineCount: number;
 } {
   let text = message;
   const http = /^\d{3} \/[^:]*: ([\s\S]*)$/.exec(message);
@@ -43,10 +51,50 @@ export function splitRefusal(message: string): {
     }
   }
   const [headline = "", ...rest] = text.split("\n");
-  return {
-    headline,
-    details: rest.map((line) => line.replace(/^- /, "")).filter(Boolean),
-  };
+  const sections: RefusalSection[] = [];
+  let lineCount = 0;
+  for (const line of rest) {
+    if (!line) continue;
+    lineCount += 1;
+    if (line.startsWith("- ")) {
+      const last = sections[sections.length - 1];
+      if (last) last.items.push(line.slice(2));
+      else sections.push({ heading: null, items: [line.slice(2)] });
+    } else {
+      sections.push({ heading: line, items: [] });
+    }
+  }
+  return { headline, sections, lineCount };
+}
+
+/** Each section's heading as a line of its own, its items as a list. */
+function RefusalSections({
+  sections,
+}: {
+  sections: RefusalSection[];
+}): React.ReactElement {
+  return (
+    <>
+      {sections.map((s, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: sections are positional and never reordered.
+        <div key={i} className="mt-2">
+          {s.heading && (
+            // A div: the alert's `p` spacing would part a heading from its items.
+            <div className="font-semibold" data-testid="ingest-error-heading">
+              {withCode(s.heading)}
+            </div>
+          )}
+          {s.items.length > 0 && (
+            <ul className="list-disc pl-4">
+              {s.items.map((line) => (
+                <li key={line}>{withCode(line)}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ))}
+    </>
+  );
 }
 
 /** `text` with each backtick span shown as code, so a pattern reads as one. */
@@ -429,24 +477,16 @@ export function IngestLauncher({
             <p data-testid="ingest-error-headline">
               {withCode(refusal.headline)}
             </p>
-            {refusal.details.length > 0 &&
-              refusal.details.length <= DETAIL_LINES_SHOWN && (
-                <ul className="mt-1 list-disc pl-4">
-                  {refusal.details.map((line) => (
-                    <li key={line}>{withCode(line)}</li>
-                  ))}
-                </ul>
+            {refusal.lineCount > 0 &&
+              refusal.lineCount <= DETAIL_LINES_SHOWN && (
+                <RefusalSections sections={refusal.sections} />
               )}
-            {refusal.details.length > DETAIL_LINES_SHOWN && (
+            {refusal.lineCount > DETAIL_LINES_SHOWN && (
               <details className="mt-1">
                 <summary className="cursor-pointer">
-                  Show all {refusal.details.length}
+                  Show all {refusal.lineCount}
                 </summary>
-                <ul className="mt-1 list-disc pl-4">
-                  {refusal.details.map((line) => (
-                    <li key={line}>{withCode(line)}</li>
-                  ))}
-                </ul>
+                <RefusalSections sections={refusal.sections} />
               </details>
             )}
           </AlertDescription>

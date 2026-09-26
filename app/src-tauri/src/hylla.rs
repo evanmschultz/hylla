@@ -800,9 +800,17 @@ async fn open_corpus(
 async fn seed_and_capture_donor(
     settings: &SettingsDb,
 ) -> Result<HarnessProfile, Box<dyn std::error::Error>> {
-    settings.seed_default_harness_profiles().await?;
-    // Insert-if-absent: a user's edit to a shipped default survives every launch.
     hylla_workflow::seed_shipped_defaults(settings).await?;
+    // Conffile rule: an unedited shipped row moves to a newer shipped
+    // declaration, an edited one is kept and named, so the operator learns a
+    // fix exists that their edit is holding back.
+    let seeded = settings.seed_default_agent_routes().await?;
+    for key in &seeded.edited_kept {
+        log::warn!(
+            "hylla: stored row {key} differs from the shipped default and was kept as \
+             edited; a newer shipped declaration is available"
+        );
+    }
     settings.seed_default_ingest_declarations().await?;
     settings.seed_default_phone_link().await?;
     settings

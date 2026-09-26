@@ -36,21 +36,27 @@ impl NotReadReason {
     /// Why `path` is left out of the main walk, or `None` when the main walk
     /// reads it. Most specific reason first: `.env` and `.github/workflows`
     /// are dot paths too, and a lockfile may sit under a skip-listed folder.
+    /// The Dockerfile and lockfile surfaces skip dot paths, so a hidden one
+    /// falls through to a reason that reads nothing; the workflow surface reads
+    /// `.github/workflows` by name.
     #[must_use]
     pub fn of(path: &Utf8Path) -> Option<Self> {
         let hidden = crate::walker::is_hidden(path);
-        if path.file_name() == Some(Self::NEVER_INGESTED_NAME) {
+        let name = path.file_name();
+        if name == Some(Self::NEVER_INGESTED_NAME) {
             Some(Self::NeverIngested)
-        } else if crate::surfaces::classify::is_surface_owned(path) {
-            Some(Self::BuildSurface)
-        } else if !hidden
-            && path
-                .file_name()
-                .is_some_and(crate::surfaces::lockfile::is_lockfile_name)
+        } else if crate::surfaces::classify::is_surface_owned(path)
+            && !(hidden && name.is_some_and(crate::surfaces::dockerfile::is_dockerfile_name))
         {
-            // The lockfile surface skips dot paths, so a hidden lockfile
-            // falls through to a reason that reads nothing.
-            Some(Self::DependencyData)
+            Some(Self::BuildSurface)
+        } else if name.is_some_and(crate::surfaces::lockfile::is_lockfile_name) {
+            // A lockfile name is on the skip list, so a hidden one must not
+            // fall through to it: the dot is why it is not read.
+            Some(if hidden {
+                Self::Hidden
+            } else {
+                Self::DependencyData
+            })
         } else if crate::skiplist::is_skipped(path) {
             Some(Self::SkipList)
         } else if hidden {
@@ -251,8 +257,7 @@ mod tests {
             assert_eq!(of(path), Some(NotReadReason::DependencyData), "{path}");
             assert!(NotReadReason::DependencyData.is_read_another_way());
         }
-        let hidden = of(".config/Cargo.lock").expect("left out");
-        assert!(!hidden.is_read_another_way(), "{hidden:?}");
+        assert_eq!(of(".config/Cargo.lock"), Some(NotReadReason::Hidden));
         for reason in [
             NotReadReason::NeverIngested,
             NotReadReason::SkipList,
@@ -260,6 +265,25 @@ mod tests {
         ] {
             assert!(!reason.is_read_another_way(), "{reason:?}");
         }
+    }
+
+    /// The Dockerfile surface skips dot paths, so a hidden Dockerfile is not
+    /// read; the workflow surface reads `.github/workflows` by name.
+    #[test]
+    fn a_hidden_dockerfile_is_not_read_but_a_workflow_is() {
+        let of = |p: &str| NotReadReason::of(Utf8Path::new(p));
+        for path in [
+            ".devcontainer/Dockerfile",
+            ".docker/api.Dockerfile",
+            ".github/workflows/Dockerfile",
+        ] {
+            assert_eq!(of(path), Some(NotReadReason::Hidden), "{path}");
+        }
+        assert_eq!(of("vendor/Dockerfile"), Some(NotReadReason::BuildSurface));
+        assert_eq!(
+            of(".github/workflows/ci.yml"),
+            Some(NotReadReason::BuildSurface)
+        );
     }
 
     #[test]

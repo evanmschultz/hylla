@@ -146,18 +146,26 @@ pub async fn render_step_prompts(
 
 /// The profile a spawn runs under and the credential it presents, read from the environment NOW.
 ///
-/// An api-key profile gets its declared variable's value on a spawn-scoped clone
+/// The spawn clears the child's environment, so exactly the variables the profile passes
+/// ([`DeclaredRoute::passed_env`]) are copied onto a spawn-scoped clone, each read now; anything
+/// undeclared stays out. An api-key profile then gets its declared variable's value
 /// ([`with_resolved_api_key`]) and presents [`SpawnCredentials::ApiKey`]; every other declared
 /// mode presents none and authenticates the way its harness does. Values are never stored here
 /// and never rendered by any error, which carries the variable NAME only.
 ///
 /// # Errors
-/// Whatever [`with_resolved_api_key`] refuses — a refused NAME, or a variable the environment
-/// does not hold, named.
+/// [`RuntimeError::Config`] naming a passed variable that is refused as a name or that the
+/// environment does not hold, and whatever [`with_resolved_api_key`] refuses.
 pub fn resolve_step_credentials(
-    profile: &HarnessProfile,
+    route: &DeclaredRoute,
 ) -> Result<(HarnessProfile, SpawnCredentials), RuntimeError> {
-    let resolved = with_resolved_api_key(profile)?;
+    let mut passed = route.profile().clone();
+    for name in route.passed_env() {
+        let var = EnvVarName::parse(PROFILE_DECLARED_BY, name.clone())?;
+        let value = resolve_secret_from_env(&var)?;
+        passed.env.insert(var.as_str().to_owned(), value);
+    }
+    let resolved = with_resolved_api_key(&passed)?;
     let credentials = match resolved.api.auth_mode {
         AuthMode::ApiKey => SpawnCredentials::ApiKey,
         AuthMode::Subscription | AuthMode::None => SpawnCredentials::None,
@@ -168,6 +176,9 @@ pub fn resolve_step_credentials(
 /// Declaration-site label for an upstream variable NAME read off an `agent_routes` row. Rendered
 /// only in a refusal, and held to the canonical config-key domain by [`EnvVarName::parse`].
 const ROUTE_DECLARED_BY: &str = "agent_route";
+
+/// Declaration-site label for a passed variable NAME read off a `harness_profiles` row.
+const PROFILE_DECLARED_BY: &str = "harness_profile";
 
 /// The persisted route of every agent kind the definition's steps name, keyed by kind.
 ///
@@ -337,7 +348,7 @@ impl StepSpawner {
             )
         })?;
         let (profile, credentials) =
-            resolve_step_credentials(declared.profile()).map_err(|err| err.to_string())?;
+            resolve_step_credentials(declared).map_err(|err| err.to_string())?;
         let mut extra_seed_files = route_inputs.extra_seed_files.clone();
         extra_seed_files.push(agent_protocol_seed(
             declared.kind(),

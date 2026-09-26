@@ -17,10 +17,9 @@
 //! the claude adapter stats the seeded agent protocol, because a spawn that
 //! would carry none must be refused rather than reported `Ok`.
 //!
-//! The default profiles (unit H7, [`crate::defaults`]) carry the harness-fixed
-//! flags in `headless_cmd` (`-p --output-format stream-json --verbose` for
-//! claude, `exec --json --skip-git-repo-check` for codex, `-p` for omp — the last
-//! two moved from test-only workarounds in unit W9-B). The adapter appends ONLY the flags it
+//! The shipped profiles (hylla-settings `seed/harness_profiles.json`) carry the
+//! harness-fixed flags (`-p --output-format=stream-json --verbose` for claude,
+//! `exec --json --skip-git-repo-check` for codex, `-p` for omp). The adapter appends ONLY the flags it
 //! must generate at spawn time — the ones that need a per-run [`SeededRunDir`]
 //! path or an isolation env var the default cannot know.
 //!

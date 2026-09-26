@@ -71,6 +71,43 @@ pub enum LlmError {
         found: &'static str,
     },
 
+    /// A DECLARED `request_extra` is not JSON. Local and pre-request, like
+    /// [`LlmError::UnparseableResponseFormat`], and its own variant so the
+    /// caller learns which declaration to fix.
+    #[error("declared request_extra is not JSON: {reason}")]
+    UnparseableRequestExtra {
+        /// The parser's own reason, positioned in the declared text.
+        reason: String,
+    },
+
+    /// A DECLARED `request_extra` parsed but is not a JSON object, so it has no
+    /// keys to merge into a request body.
+    #[error("declared request_extra must be a JSON object, got a JSON {found}")]
+    NonObjectRequestExtra {
+        /// The declared value's JSON kind — never the declaration itself.
+        found: &'static str,
+    },
+
+    /// A DECLARED `request_extra` names a key the adapter itself sets. Merging
+    /// it would either send a duplicate key, whose winner is the provider's
+    /// parser's choice, or silently override Hylla's own field.
+    #[error(
+        "declared request_extra sets `{key}`, which Hylla sets itself; declare it through its own setting"
+    )]
+    RequestExtraCollision {
+        /// The colliding top-level key.
+        key: String,
+    },
+
+    /// The first choice carried no text: `content` null or empty. A reasoning
+    /// model that spends its whole budget thinking answers this way, and
+    /// `finish_reason` is what tells the operator why.
+    #[error("llm returned no content (finish_reason={})", finish_reason.as_deref().unwrap_or("<absent>"))]
+    NoContent {
+        /// The provider's stated reason, or `None` when it sent none.
+        finish_reason: Option<String>,
+    },
+
     /// The response body could not be deserialized into the expected shape —
     /// distinct from `Transport`/`Status` because the request succeeded but the
     /// provider's response shape didn't match what this adapter expects.

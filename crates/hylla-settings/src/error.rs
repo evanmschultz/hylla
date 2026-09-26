@@ -404,6 +404,18 @@ pub enum SettingsError {
         source: Box<hylla_config::ConfigError>,
     },
 
+    /// A `harness_profiles.env_names` element is not a canonical variable NAME.
+    /// Same contract as [`SettingsError::InvalidRouteEnvName`]: the element is
+    /// never carried, `position` locates it.
+    #[error("harness_profiles.env_names element {position} is not a variable name: {source}")]
+    InvalidProfileEnvName {
+        /// The offending element's index in the declared vector.
+        position: usize,
+        /// The shared validator's refusal, naming the column and the rule only.
+        #[source]
+        source: Box<hylla_config::ConfigError>,
+    },
+
     /// `harness_delete` targeted a profile that `agent_routes` rows still name.
     /// Deleting it would strand every one of those declarations with a referent
     /// the assembly path cannot resolve at spawn time, so the delete is refused
@@ -523,7 +535,8 @@ impl SettingsError {
             | Self::EnvValuesNotPersistable { .. }
             | Self::InvalidApiKeyEnvVar { .. }
             | Self::InvalidRouteKey { .. }
-            | Self::InvalidRouteEnvName { .. } => true,
+            | Self::InvalidRouteEnvName { .. }
+            | Self::InvalidProfileEnvName { .. } => true,
             Self::PromptNotFound { .. }
             | Self::UnsupportedSchemaVersion { .. }
             | Self::CorruptRow(_)

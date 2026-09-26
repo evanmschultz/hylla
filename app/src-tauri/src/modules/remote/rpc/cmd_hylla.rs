@@ -590,7 +590,7 @@ mod tests {
                 "agent_type": agent, "kind": "claude-code", "profile_name": "phone-h",
                 "model": "claude-opus-5", "base_policy_ref": "default",
                 "upstream_command": "claude", "upstream_args": ["-p"],
-                "upstream_env_names": ["ANTHROPIC_API_KEY"]
+                "upstream_env_names": ["ANTHROPIC_API_KEY"], "deny_set_ref": null
             })
         };
         let r = p
@@ -718,7 +718,7 @@ mod tests {
         pairs.push(("hylla_group_delete", r, d));
 
         // Model settings.
-        let model = |algo: &str| json!({"algo_id": algo, "setting": {"model": "openai/gpt-5", "reasoning_effort": "medium"}});
+        let model = |algo: &str| json!({"algo_id": algo, "setting": {"model": "openrouter/z-ai/glm-5.3-flash", "reasoning_effort": "medium"}});
         let r = p
             .call(
                 "hylla_model_settings_upsert",

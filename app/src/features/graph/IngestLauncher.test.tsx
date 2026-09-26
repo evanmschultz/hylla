@@ -354,11 +354,56 @@ describe("splitRefusal", () => {
   it("keeps the first line apart and folds nothing away", () => {
     expect(splitRefusal("one\n- two\n- three")).toEqual({
       headline: "one",
-      details: ["two", "three"],
+      sections: [{ heading: null, items: ["two", "three"] }],
+      lineCount: 2,
     });
     expect(splitRefusal('400 /ingest: {"error":"bad"}')).toEqual({
       headline: "bad",
-      details: [],
+      sections: [],
+      lineCount: 0,
     });
+  });
+
+  it("makes a line without a bullet the heading of the items after it", () => {
+    expect(
+      splitRefusal(
+        "Cannot parse.\n- .jl: 1 file\nNot read: 2 files.\n- On the skip list: 1 file\n- Dot paths: 1 file\nRead another way: 1 file.\n- As dependency data: 1 file",
+      ).sections,
+    ).toEqual([
+      { heading: null, items: [".jl: 1 file"] },
+      {
+        heading: "Not read: 2 files.",
+        items: ["On the skip list: 1 file", "Dot paths: 1 file"],
+      },
+      {
+        heading: "Read another way: 1 file.",
+        items: ["As dependency data: 1 file"],
+      },
+    ]);
+  });
+});
+
+describe("refusal headings", () => {
+  it("renders each section heading outside the bullet list", async () => {
+    const message =
+      "Hylla cannot parse 1 file. Nothing was ingested.\n- .jl: 1 file\nNot read: 1 file.\n- Dot paths: 1 file: `.config/tool.jl`.\nRead another way: 1 file.\n- As dependency data: 1 file: `Cargo.lock`.";
+    const { client } = clientWith(
+      vi.fn(async () => {
+        throw new HyllaClientError("tauri", message);
+      }) as never,
+    );
+    await renderLauncher(client);
+    await choose("ingest-type", "code");
+    await ingest("/work/julia");
+    const alert = await screen.findByRole("alert");
+    const headings = within(alert).getAllByTestId("ingest-error-heading");
+    expect(headings.map((h) => h.textContent)).toEqual([
+      "Not read: 1 file.",
+      "Read another way: 1 file.",
+    ]);
+    for (const h of headings) expect(h.closest("li")).toBeNull();
+    const items = [...alert.querySelectorAll("li")].map((li) => li.textContent);
+    expect(items).not.toContain("Not read: 1 file.");
+    expect(items).toContain("As dependency data: 1 file: Cargo.lock.");
   });
 });

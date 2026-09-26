@@ -451,6 +451,12 @@ export interface HarnessProfile {
   argv: string[];
   /** Environment overrides (default `{}`). */
   env: Record<string, string>;
+  /**
+   * Variable NAMES the spawn passes from its environment, never values.
+   * Required on every write: the upsert replaces the row, so leaving it out
+   * would clear the pass-through (`PATH`, `HOME`) and break the next spawn.
+   */
+  env_names: string[];
   /** Working directory; `null` = per-run tmp dir (SPEC §14.1 isolation). */
   cwd: string | null;
   /** Config dir seeded with a clean MCP profile (defeats parent inherit). */

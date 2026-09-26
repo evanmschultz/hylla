@@ -545,7 +545,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_board_get",
-        summary: "Orch-only: lists every kanban card with its comments, open questions and outcomes.",
+        summary: "Orch-only: lists every kanban card with its comments, open questions and outcomes. Archived cards are left out unless include_archived is true.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -555,7 +555,35 @@ pub const REGISTRY: &[ToolSpec] = &[
     // the author is a free argument rather than a pin.
     ToolSpec {
         wire_name: "hylla_card_create",
-        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, and optional refs to corpus nodes and work nodes.",
+        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    // Board state writes. `Sm` like create: they take the card as a free
+    // argument, so an agent's card-pinned serve reaches none of them, not even
+    // for its own card. Archive is the one way a card leaves the board; there
+    // is no delete.
+    ToolSpec {
+        wire_name: "hylla_card_move",
+        summary: "Orch-only: moves a board card to a declared column. Refuses an undeclared column.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_archive",
+        summary: "Orch-only: archives a board card. It leaves the default board read; the card, its history and its thread stay stored and readable with include_archived.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_unarchive",
+        summary: "Orch-only: returns an archived board card to the default board read.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1050,6 +1078,9 @@ mod tests {
             "hylla_admin_phone_link_set",
             "hylla_board_get",
             "hylla_card_create",
+            "hylla_card_move",
+            "hylla_card_archive",
+            "hylla_card_unarchive",
             "hylla_question_ask",
             "hylla_question_answer",
             "hylla_workflow_run",
@@ -1185,6 +1216,9 @@ mod tests {
             ("hylla_card_outcome", Wc),
             ("hylla_board_get", Sm),
             ("hylla_card_create", Sm),
+            ("hylla_card_move", Sm),
+            ("hylla_card_archive", Sm),
+            ("hylla_card_unarchive", Sm),
             ("hylla_question_ask", Sm),
             ("hylla_question_answer", Sm),
             ("hylla_workflow_run", Sm),

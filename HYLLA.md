@@ -116,8 +116,13 @@ Decided, load-bearing every wave:
   language server, and non-code formats (ebooks, PDF, docx), follow their own DECLARED rules (DL-348
   item 1). **WHAT HYLLA CANNOT PARSE, IT REFUSES — THE WHOLE INGEST, LOUDLY, BEFORE ANY WRITE
   (DL-383 item 3).** A missing server says which to install and to try again; a format Hylla does not
-  support says so and asks for an issue. Never "ingest what fits", never a plain-text fallback for an
-  unsupported format. Parsing is not user-configurable; prompts are — a parsable kind with no
+  support says so and asks for an issue. Never "ingest what fits", never a SILENT plain-text fallback.
+  **THE ONE WAY OUT IS DECLARED, OPT-IN AND LOUD (DL-386):** the refusal names a flag; re-run with it
+  and text files go through the generic plain-text splitter (zero overlap, declared size), the
+  ingest report warns that the result is weaker, and every such node is labelled `plain-text` with
+  the splitter version and size. Files with a real structure get a real route, chosen by declared
+  file rules and never by a model: lock files are dependency data, `.jsonl` splits one record per
+  line. `.env` is never ingested. Beyond that, parsing is not user-configurable; prompts are — a parsable kind with no
   prompt-set body is a separate loud refusal the user fixes by declaring rules or ignoring files.
   Every ingest names an artifact TYPE and a prompt set, both required. (2) **LEVEL MEANS DEPENDENCY LEVEL, never nesting**: level 0 relies on no code defined
   inside the artifact (stdlib and third-party do not count), and level n is ALWAYS the artifact
@@ -500,16 +505,20 @@ cargo xtask ci      # merge gate, in the order xtask/src/main.rs:74-102 runs the
                     #   Coverage floor is NOT hard — degrades to a REPORTED SKIP when
                     #   cargo-llvm-cov is absent, xtask/src/main.rs:157-164. Nightly
                     #   .github/workflows/coverage.yml IS blocking where it runs.
-# EVERY cargo command needs CARGO_TARGET_DIR under the declared scratch root. A build into
-# `<workspace>/target` or a session scratchpad is REFUSED by `.claude/hooks/cargo_target_guard.py`,
-# and the refusal names the declared root. WHY: 65 GiB of cargo target dirs accumulated in Claude
-# session scratch — outside every sweep's reach, because the reaper only governs the declared root.
+# EVERY cargo build lands under the declared scratch root. `.claude/hooks/cargo_target_guard.py`
+# REFUSES a Bash call that INVOKES cargo or a `cargo-<sub>` binary unless a target-dir override
+# (CARGO_TARGET_DIR, `--target-dir`, `--config build.target-dir`) or the cargo config cargo reads
+# puts it inside the root, and every other artefact dir it names lands there too; the refusal names
+# the root. A command that only MENTIONS cargo (`rg cargo`, a commit message) passes. Assigning
+# CARGO_HOME, unsetting the target var, and `env -i` are refused. Known-open spellings are listed in
+# the hook's docstring. WHY: 65 GiB of cargo target dirs accumulated in Claude session scratch —
+# outside every sweep's reach, because the reaper only governs the declared root.
 export CARGO_TARGET_DIR="$(python3 -B .claude/tools/reap.py root)/hylla-gate-lane-<lane>"
 cargo check --locked -q          # quick sanity
 cargo nextest run -p <crate>     # focused tests
 ```
-`cargo fmt`, `cargo --version` and `cargo locate-project` need no target dir — they write no
-artefacts, and the guard lets them through. Machine-specific paths live in `.hylla/MACHINE.md`
+`cargo fmt`, `cargo-fmt`, `cargo --version`, `--help`, `--list` and `cargo locate-project` need no
+target dir — they write no artefacts, and the guard lets them through. Machine-specific paths live in `.hylla/MACHINE.md`
 (untracked), never here.
 
 **EVERY DEPENDENCY IS PINNED EXACTLY, BY US, IN EVERY MANIFEST (dev-ruled 2026-09-21, DL-357).**

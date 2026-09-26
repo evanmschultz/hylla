@@ -1,0 +1,108 @@
+[
+  {
+    "name": "claude",
+    "declaration": {
+      "argv": ["claude", "-p", "--output-format=stream-json", "--verbose", "--model={model}"],
+      "env_names": ["PATH", "HOME"],
+      "cwd": null,
+      "config_dir": "claude",
+      "mcp_seed": { "mcpServers": {} },
+      "output_mode": "json",
+      "timeout_ms": 300000,
+      "api_auth_mode": "subscription",
+      "api_key_env_var": null,
+      "api_base_url": null
+    },
+    "previously_shipped": [
+      {
+        "argv": ["claude", "-p"],
+        "cwd": null,
+        "config_dir": "claude",
+        "mcp_seed": null,
+        "output_mode": "json",
+        "timeout_ms": 120000,
+        "api_auth_mode": "subscription",
+        "api_key_env_var": null,
+        "api_base_url": null
+      },
+      {
+        "argv": ["claude", "--bare", "-p"],
+        "cwd": null,
+        "config_dir": "claude",
+        "mcp_seed": null,
+        "output_mode": "json",
+        "timeout_ms": 120000,
+        "api_auth_mode": "subscription",
+        "api_key_env_var": null,
+        "api_base_url": null
+      }
+    ]
+  },
+  {
+    "name": "codex",
+    "declaration": {
+      "argv": ["codex", "exec", "--json", "--skip-git-repo-check", "--model={model}"],
+      "env_names": ["PATH", "HOME"],
+      "cwd": null,
+      "config_dir": "codex",
+      "mcp_seed": { "mcpServers": {} },
+      "output_mode": "jsonl",
+      "timeout_ms": 300000,
+      "api_auth_mode": "subscription",
+      "api_key_env_var": null,
+      "api_base_url": null
+    },
+    "previously_shipped": [
+      {
+        "argv": ["codex", "exec", "--json"],
+        "cwd": null,
+        "config_dir": "codex",
+        "mcp_seed": null,
+        "output_mode": "jsonl",
+        "timeout_ms": 120000,
+        "api_auth_mode": "subscription",
+        "api_key_env_var": null,
+        "api_base_url": null
+      }
+    ]
+  },
+  {
+    "name": "omp",
+    "declaration": {
+      "argv": ["omp", "-p", "--model={model}"],
+      "env_names": ["PATH", "HOME"],
+      "cwd": null,
+      "config_dir": "omp",
+      "mcp_seed": { "mcpServers": {} },
+      "output_mode": "text",
+      "timeout_ms": 300000,
+      "api_auth_mode": "api_key",
+      "api_key_env_var": "OPENROUTER_API_KEY",
+      "api_base_url": "https://openrouter.ai/api/v1"
+    },
+    "previously_shipped": [
+      {
+        "argv": ["omp", "-p"],
+        "cwd": null,
+        "config_dir": "omp",
+        "mcp_seed": null,
+        "output_mode": "text",
+        "timeout_ms": 120000,
+        "api_auth_mode": "api_key",
+        "api_key_env_var": "OPENROUTER_API_KEY",
+        "api_base_url": "https://openrouter.ai/api/v1"
+      },
+      {
+        "argv": ["omp", "-p", "--model=z-ai/glm-5.3-flash@together"],
+        "cwd": null,
+        "config_dir": "omp",
+        "mcp_seed": null,
+        "output_mode": "text",
+        "timeout_ms": 120000,
+        "api_auth_mode": "api_key",
+        "api_key_env_var": "OPENROUTER_API_KEY",
+        "api_base_url": "https://openrouter.ai/api/v1"
+      }
+    ]
+  }
+]

@@ -1,6 +1,15 @@
 //! Kanban card tools over the work graph: `hylla_card_{get,comment,ask,outcome}`
-//! for a card-pinned agent; `hylla_board_get`, `hylla_card_create` and
+//! for a card-pinned agent; `hylla_board_get`, `hylla_card_create`,
+//! `hylla_card_move`, `hylla_card_{archive,unarchive}` and
 //! `hylla_question_{ask,answer}` for the orchestrator.
+//!
+//! Archive is the one way a card leaves the board: it hides the card from the
+//! default board read and deletes nothing. There is no delete tool, because a
+//! deleted node would take its questions and answers with it.
+//!
+//! The orchestrator-only tools name their target `card_key`, never `card_id`:
+//! the lagom gate treats any tool declaring `card_id` as one needing a card
+//! pin, which an orchestrator ceiling never carries.
 //!
 //! The card and the author are PINNED: lagom injects `card_id` and `agent_id`
 //! as fixed arguments, and the serve that hosts the agent carries the same pair
@@ -169,6 +178,7 @@ impl CardToolError {
             WorkError::UndeclaredColumn { .. } => "column-undeclared",
             WorkError::InvalidRef { .. } | WorkError::DuplicateRef { .. } => "ref-invalid",
             WorkError::UnknownRef { .. } => "ref-not-found",
+            WorkError::UnknownParent { .. } => "parent-not-found",
             WorkError::EmptyTitle | WorkError::BadTitle { .. } => "title-invalid",
             WorkError::EmptyBody { .. } => "body-empty",
             WorkError::TooLong { .. } => "too-long",
@@ -190,6 +200,20 @@ impl CardToolError {
     }
 }
 
+/// Refusal code for an agent reaching a board-state write.
+pub(crate) const BOARD_WRITE_FORBIDDEN: &str = "board-write-forbidden";
+
+/// Board-state writes: no agent reaches one, its own card included.
+const BOARD_STATE_WRITES: [&str; 3] = [
+    "hylla_card_move",
+    "hylla_card_archive",
+    "hylla_card_unarchive",
+];
+
+pub(crate) fn is_board_state_write(tool: &str) -> bool {
+    BOARD_STATE_WRITES.contains(&tool)
+}
+
 impl CardToolError {
     fn code(&self) -> &'static str {
         match self {
@@ -198,6 +222,7 @@ impl CardToolError {
             Self::CardOutsidePin { .. } => "card-outside-pin",
             Self::AgentOutsidePin { .. } => "agent-outside-pin",
             Self::CardNotFound { .. } => "card-not-found",
+            Self::OrchOnly { tool, .. } if is_board_state_write(tool) => BOARD_WRITE_FORBIDDEN,
             Self::OrchOnly { .. } => "settings-admin-forbidden",
             Self::Work { .. } => "work-graph-failed",
             Self::QuestionNotFound { .. } => "question-not-found",
@@ -219,6 +244,7 @@ impl CardToolError {
             Self::Refused { source, .. } => match source.as_ref() {
                 WorkError::UndeclaredColumn { column, .. } => Some(("column", column.clone())),
                 WorkError::UnknownRef { id } => Some(("work_ref", id.to_string())),
+                WorkError::UnknownParent { id } => Some(("parent", id.to_string())),
                 WorkError::TooLong { field, .. } | WorkError::EmptyBody { field } => {
                     Some(("field", (*field).to_owned()))
                 }
@@ -277,6 +303,46 @@ pub struct BoardGetParams {
     /// Explicit card cap; omitted reads every card. A cut is reported as
     /// `truncated`.
     pub limit: Option<u32>,
+    /// `true` also returns archived cards, each marked `archived`.
+    #[serde(default)]
+    pub include_archived: bool,
+}
+
+/// `hylla_card_move` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardMoveParams {
+    /// The card's key, as `card_id` in `hylla_board_get`.
+    pub card_key: String,
+    /// Who moves it.
+    pub author: String,
+    /// A declared board column.
+    pub column: String,
+}
+
+/// `hylla_card_archive` and `hylla_card_unarchive` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardArchiveParams {
+    /// The card's key, as `card_id` in `hylla_board_get`.
+    pub card_key: String,
+    /// Who archives or restores it.
+    pub author: String,
+}
+
+/// A card's board state after a move, archive or unarchive.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CardStateOutput {
+    /// Card key.
+    pub card_id: String,
+    /// Card node id.
+    pub node_id: String,
+    /// Its column now.
+    pub column: String,
+    /// Whether the default board read hides it.
+    pub archived: bool,
+    /// Who wrote this version.
+    pub author: String,
 }
 
 /// A pointer to one corpus node. Give `path_id` or `uuid`, never both.
@@ -344,6 +410,9 @@ pub struct CardCreateParams {
     /// Work node ids it concerns.
     #[serde(default)]
     pub work_refs: Vec<String>,
+    /// Key of the board card this one belongs to, e.g. the decision a lane's
+    /// card carries out. Fixed at creation.
+    pub parent_card_id: Option<String>,
 }
 
 /// `hylla_question_ask` input.
@@ -536,6 +605,11 @@ pub struct CardDto {
     /// Branch the card's work happens on, once linked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Key of the card this one belongs to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_card_id: Option<String>,
+    /// Hidden from the default board read; nothing on it is deleted.
+    pub archived: bool,
     /// Corpus nodes it concerns.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<CorpusRefWire>,
@@ -657,7 +731,13 @@ async fn card_view(work: &WorkGraph, card_key: &str, card: WorkNode) -> Result<C
     }
     questions.sort_by(|(a, qa), (b, qb)| a.cmp(b).then_with(|| qa.node_id.cmp(&qb.node_id)));
     let questions = questions.into_iter().map(|(_, q)| q).collect();
+    let parent_card_id = match work.parent_of(&card.id).await? {
+        Some(parent) => Some(work.key_of(&parent).await?),
+        None => None,
+    };
     Ok(CardDto {
+        parent_card_id,
+        archived: card.archived,
         work_refs: targets_from(work, &card.id, WorkEdgeKind::RefersTo).await?,
         refs: card.refs.iter().map(CorpusRefWire::of).collect(),
         card_id: card_key.to_owned(),
@@ -750,6 +830,12 @@ impl HyllaServer {
         let work = self.work_for(tool)?;
         self.check_card_pin(tool, &params.card_id, Some(&params.agent_id))?;
         let card = Self::existing_card(work, tool, &params.card_id).await?;
+        if params.body.trim().is_empty() {
+            return Err(CardToolError::refused_or_work(
+                tool,
+                WorkError::EmptyBody { field: "body" },
+            ));
+        }
         let work_err = |source| CardToolError::work(tool, source);
         let author = Author::new(params.agent_id).map_err(work_err)?;
         let key = uuid::Uuid::new_v4().to_string();
@@ -798,21 +884,25 @@ impl HyllaServer {
             .await
             .map_err(|e| work_err(WorkError::Storage(e)))?;
         rows.sort_by(|a, b| a.core.id.as_str().cmp(b.core.id.as_str()));
+        let mut shown = Vec::with_capacity(rows.len());
+        for row in rows {
+            let card = work.node(&row.core.id).await.map_err(work_err)?;
+            if params.include_archived || !card.archived {
+                shown.push((row.core.name.to_string(), card));
+            }
+        }
+        // The cap applies to what the caller asked to see, so an archived card
+        // never spends it.
         let truncated = match params.limit.map(|l| l as usize) {
-            Some(limit) if rows.len() > limit => {
-                rows.truncate(limit);
+            Some(limit) if shown.len() > limit => {
+                shown.truncate(limit);
                 true
             }
             _ => false,
         };
-        let mut cards = Vec::with_capacity(rows.len());
-        for row in rows {
-            let card = work.node(&row.core.id).await.map_err(work_err)?;
-            cards.push(
-                card_view(work, row.core.name.as_str(), card)
-                    .await
-                    .map_err(work_err)?,
-            );
+        let mut cards = Vec::with_capacity(shown.len());
+        for (key, card) in shown {
+            cards.push(card_view(work, &key, card).await.map_err(work_err)?);
         }
         Ok(BoardOutput { cards, truncated })
     }
@@ -863,6 +953,12 @@ impl HyllaServer {
         let author = Author::new(params.author).map_err(refuse)?;
         let refs = parse_refs(params.refs).map_err(refuse)?;
         let related = parse_work_refs(params.work_refs);
+        let parent = params
+            .parent_card_id
+            .as_deref()
+            .map(|key| work.id_for(WorkNodeKind::Card, key))
+            .transpose()
+            .map_err(refuse)?;
         let columns = self.declared_columns(TOOL).await?;
         let limits = self.limits_for(TOOL)?;
         // The limit governs keys a caller chooses; a minted key is ours.
@@ -886,6 +982,7 @@ impl HyllaServer {
                 limits,
                 refs,
                 &related,
+                parent.as_ref(),
             )
             .await
             .map_err(refuse)?;
@@ -897,6 +994,44 @@ impl HyllaServer {
             author: card.author.as_str().to_owned(),
             notify: None,
         })
+    }
+
+    pub(crate) async fn run_card_move(
+        &self,
+        params: CardMoveParams,
+    ) -> Result<CardStateOutput, CardToolError> {
+        const TOOL: &str = "hylla_card_move";
+        self.refuse_pinned(TOOL)?;
+        let work = self.work_for(TOOL)?;
+        let refuse = |source| CardToolError::refused_or_work(TOOL, source);
+        let author = Author::new(params.author).map_err(refuse)?;
+        let card = Self::existing_card(work, TOOL, &params.card_key).await?;
+        let columns = self.declared_columns(TOOL).await?;
+        let moved = work
+            .move_card(&card, author, params.column, &columns)
+            .await
+            .map_err(refuse)?;
+        Ok(card_state(params.card_key, moved))
+    }
+
+    pub(crate) async fn run_card_archive(
+        &self,
+        tool: &'static str,
+        archived: bool,
+        params: CardArchiveParams,
+    ) -> Result<CardStateOutput, CardToolError> {
+        self.refuse_pinned(tool)?;
+        let work = self.work_for(tool)?;
+        let refuse = |source| CardToolError::refused_or_work(tool, source);
+        let author = Author::new(params.author).map_err(refuse)?;
+        let card = Self::existing_card(work, tool, &params.card_key).await?;
+        let written = if archived {
+            work.archive_card(&card, author).await
+        } else {
+            work.unarchive_card(&card, author).await
+        }
+        .map_err(refuse)?;
+        Ok(card_state(params.card_key, written))
     }
 
     fn notify_for(&self, tool: &'static str) -> Result<&hylla_config::NotifyConfig, CardToolError> {
@@ -1010,6 +1145,18 @@ impl HyllaServer {
     }
 }
 
+/// Only a board card reaches here: the work graph refuses a run's card, the
+/// one kind with no column of its own.
+fn card_state(card_id: String, card: WorkNode) -> CardStateOutput {
+    CardStateOutput {
+        card_id,
+        node_id: card.id.to_string(),
+        column: card.column.unwrap_or_default(),
+        archived: card.archived,
+        author: card.author.as_str().to_owned(),
+    }
+}
+
 fn parse_refs(refs: Vec<CorpusRefWire>) -> Result<Vec<CorpusRef>, WorkError> {
     refs.into_iter().map(CorpusRefWire::parse).collect()
 }
@@ -1083,7 +1230,7 @@ impl HyllaServer {
     /// Lists every card on the board with its comments and questions.
     #[tool(
         name = "hylla_board_get",
-        description = "Orch-only: lists every kanban card with its comments, open questions and outcomes."
+        description = "Orch-only: lists every kanban card with its comments, open questions and outcomes. Archived cards are left out unless include_archived is true."
     )]
     async fn hylla_board_get_tool(
         &self,
@@ -1098,13 +1245,58 @@ impl HyllaServer {
     /// Posts a card to a declared column.
     #[tool(
         name = "hylla_card_create",
-        description = "Orch-only: posts a kanban card to a declared column, with a title, full text, and optional refs to corpus nodes and work nodes."
+        description = "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card."
     )]
     async fn hylla_card_create_tool(
         &self,
         Parameters(params): Parameters<CardCreateParams>,
     ) -> Result<Json<CardWriteOutput>, rmcp::ErrorData> {
         self.run_card_create(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Moves a board card to a declared column.
+    #[tool(
+        name = "hylla_card_move",
+        description = "Orch-only: moves a board card to a declared column. Refuses an undeclared column."
+    )]
+    async fn hylla_card_move_tool(
+        &self,
+        Parameters(params): Parameters<CardMoveParams>,
+    ) -> Result<Json<CardStateOutput>, rmcp::ErrorData> {
+        self.run_card_move(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Hides a board card from the default board read.
+    #[tool(
+        name = "hylla_card_archive",
+        description = "Orch-only: archives a board card. It leaves the default board read; the card, its history and its thread stay stored and readable with include_archived."
+    )]
+    async fn hylla_card_archive_tool(
+        &self,
+        Parameters(params): Parameters<CardArchiveParams>,
+    ) -> Result<Json<CardStateOutput>, rmcp::ErrorData> {
+        self.run_card_archive("hylla_card_archive", true, params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Returns an archived card to the board.
+    #[tool(
+        name = "hylla_card_unarchive",
+        description = "Orch-only: returns an archived board card to the default board read."
+    )]
+    async fn hylla_card_unarchive_tool(
+        &self,
+        Parameters(params): Parameters<CardArchiveParams>,
+    ) -> Result<Json<CardStateOutput>, rmcp::ErrorData> {
+        self.run_card_archive("hylla_card_unarchive", false, params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -1296,7 +1488,10 @@ mod tests {
         assert_eq!(card.outcomes[0].author, AGENT);
 
         let refused = pinned
-            .run_board_get(BoardGetParams { limit: None })
+            .run_board_get(BoardGetParams {
+                limit: None,
+                include_archived: false,
+            })
             .await
             .unwrap_err();
         assert!(
@@ -1306,13 +1501,19 @@ mod tests {
 
         let orch = server(Some(work_graph_reopen(&dir).await), None).await;
         let board = orch
-            .run_board_get(BoardGetParams { limit: None })
+            .run_board_get(BoardGetParams {
+                limit: None,
+                include_archived: false,
+            })
             .await
             .expect("board");
         assert_eq!(board.cards.len(), 1);
         assert!(!board.truncated);
         let cut = orch
-            .run_board_get(BoardGetParams { limit: Some(0) })
+            .run_board_get(BoardGetParams {
+                limit: Some(0),
+                include_archived: false,
+            })
             .await
             .expect("limited board");
         assert!(cut.cards.is_empty() && cut.truncated, "a cut is reported");
@@ -1346,7 +1547,10 @@ mod tests {
             .expect("link");
         let board = server(Some(work), None)
             .await
-            .run_board_get(BoardGetParams { limit: None })
+            .run_board_get(BoardGetParams {
+                limit: None,
+                include_archived: false,
+            })
             .await
             .expect("board");
         let [run_card, free] = board.cards.as_slice() else {
@@ -1367,6 +1571,63 @@ mod tests {
         }
     }
 
+    /// The default board read leaves an archived card out, including from the
+    /// cap; `include_archived` returns it marked. A child names its parent.
+    #[tokio::test]
+    async fn the_board_hides_archived_cards_unless_asked_and_names_a_parent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let author = || Author::new("orchestrator").expect("author");
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("columns");
+        let new = |key: &str| hylla_work::NewCard {
+            key: key.into(),
+            author: author(),
+            title: key.into(),
+            column: "todo".into(),
+            body: "b".into(),
+        };
+        let parent = work.create_card(new("a-parent"), &cols).await.expect("a");
+        let limits = hylla_work::WorkLimits::resolve(&{
+            let mut c = Cascade::new();
+            c.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+            c
+        })
+        .expect("limits");
+        work.create_card_referencing(
+            new("b-child"),
+            &cols,
+            &limits,
+            Vec::new(),
+            &[],
+            Some(&parent.id),
+        )
+        .await
+        .expect("child");
+        work.archive_card(&parent, author()).await.expect("archive");
+        let orch = server(Some(work), None).await;
+        let read = |limit, include_archived| {
+            orch.run_board_get(BoardGetParams {
+                limit,
+                include_archived,
+            })
+        };
+
+        let board = read(None, false).await.expect("board");
+        let keys: Vec<&str> = board.cards.iter().map(|c| c.card_id.as_str()).collect();
+        assert_eq!(keys, ["b-child", CARD], "archived parent hidden");
+        assert_eq!(board.cards[0].parent_card_id.as_deref(), Some("a-parent"));
+        assert!(board.cards.iter().all(|c| !c.archived));
+
+        let all = read(None, true).await.expect("all");
+        let keys: Vec<&str> = all.cards.iter().map(|c| c.card_id.as_str()).collect();
+        assert_eq!(keys, ["a-parent", "b-child", CARD]);
+        assert!(all.cards[0].archived);
+
+        let capped = read(Some(2), false).await.expect("capped");
+        assert_eq!(capped.cards.len(), 2);
+        assert!(!capped.truncated, "an archived card does not spend the cap");
+    }
+
     /// The handler refuses a pinned serve on its own, with no dispatcher in
     /// front of it.
     #[tokio::test]
@@ -1382,7 +1643,28 @@ mod tests {
                 body: "b".into(),
                 refs: Vec::new(),
                 work_refs: Vec::new(),
+                parent_card_id: None,
             })
+            .await
+            .unwrap_err();
+        let own_card = || CardArchiveParams {
+            card_key: CARD.into(),
+            author: AGENT.into(),
+        };
+        let moved = pinned
+            .run_card_move(CardMoveParams {
+                card_key: CARD.into(),
+                author: AGENT.into(),
+                column: "backlog".into(),
+            })
+            .await
+            .unwrap_err();
+        let archived = pinned
+            .run_card_archive("hylla_card_archive", true, own_card())
+            .await
+            .unwrap_err();
+        let unarchived = pinned
+            .run_card_archive("hylla_card_unarchive", false, own_card())
             .await
             .unwrap_err();
         let ask = pinned
@@ -1405,8 +1687,17 @@ mod tests {
             })
             .await
             .unwrap_err();
-        for err in [create, ask, answer] {
+        // Even its own card: an agent never archives or moves a card.
+        for (err, code) in [
+            (create, "settings-admin-forbidden"),
+            (moved, BOARD_WRITE_FORBIDDEN),
+            (archived, BOARD_WRITE_FORBIDDEN),
+            (unarchived, BOARD_WRITE_FORBIDDEN),
+            (ask, "settings-admin-forbidden"),
+            (answer, "settings-admin-forbidden"),
+        ] {
             assert!(matches!(err, CardToolError::OrchOnly { .. }), "{err:?}");
+            assert_eq!(err.code(), code, "{err:?}");
         }
     }
 

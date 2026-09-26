@@ -635,12 +635,21 @@ async fn main() -> Result<(), BoxError> {
     // Opened before the api so every ingest, the fixture seed included, is
     // checked against the declared language servers.
     let dirs = declared_data_dirs(&cascade)?;
-    // Default harness profiles are seeded idempotently so the FE harness list
-    // is never empty and the router state has its `updated_at` donor.
+    // Default harness profiles are seeded so the FE harness list is never empty
+    // and the router state has its `updated_at` donor.
     let settings = open_settings(dirs.as_ref(), &cascade).await?;
-    settings.seed_default_harness_profiles().await?;
-    // Insert-if-absent: a user's edit to a shipped default survives every restart.
     hylla_workflow::seed_shipped_defaults(&settings).await?;
+    // Conffile rule: an unedited shipped row moves to a newer shipped
+    // declaration, an edited one is kept and named, so the operator learns a
+    // fix exists that their edit is holding back.
+    let seeded = settings.seed_default_agent_routes().await?;
+    for key in &seeded.edited_kept {
+        tracing::warn!(
+            row = %key,
+            "stored row differs from the shipped default and was kept as edited; \
+             a newer shipped declaration is available"
+        );
+    }
     settings.seed_default_ingest_declarations().await?;
 
     let api = live_api(&cascade, storage, &settings)?.with_content_embedding(Ok(content_embedding));

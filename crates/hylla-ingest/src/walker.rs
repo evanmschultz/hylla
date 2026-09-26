@@ -385,6 +385,9 @@ mod tests {
             ("build/notes.md", "# notes\n"),
             ("Dockerfile", "FROM scratch\n"),
             ("Cargo.lock", "version = 3\n"),
+            (".devcontainer/Dockerfile", "FROM scratch\n"),
+            (".cargo/Cargo.lock", "version = 3\n"),
+            (".github/workflows/ci.yml", "on: push\n"),
         ] {
             let full = root.join(path);
             std::fs::create_dir_all(full.parent().expect("parent")).expect("dir");
@@ -409,7 +412,10 @@ mod tests {
                 (NotReadReason::SkipList, "dist/app.jl"),
                 (NotReadReason::SkipList, "logo.png"),
                 (NotReadReason::SkipList, "vendor/solver.jl"),
+                (NotReadReason::Hidden, ".cargo/Cargo.lock"),
                 (NotReadReason::Hidden, ".config/tool.jl"),
+                (NotReadReason::Hidden, ".devcontainer/Dockerfile"),
+                (NotReadReason::BuildSurface, ".github/workflows/ci.yml"),
                 (NotReadReason::BuildSurface, "Dockerfile"),
                 (NotReadReason::DependencyData, "Cargo.lock"),
             ]

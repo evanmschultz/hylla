@@ -853,17 +853,73 @@ pub struct NotReadGroupDto {
     pub files_not_named: usize,
 }
 
+/// Groups listed per reason before the rest are only counted: a root of
+/// thousands of skip-listed files is thousands of one-file groups.
+const NOT_READ_GROUPS_NAMED: usize = 20;
+
+/// The groups of one reason past [`NOT_READ_GROUPS_NAMED`], counted, not listed.
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct NotReadFoldedDto {
+    /// As [`NotReadGroupDto::reason`].
+    pub reason: &'static str,
+    /// As [`NotReadGroupDto::read_another_way`].
+    pub read_another_way: bool,
+    /// Groups of this reason not listed in `not_read`.
+    pub groups: usize,
+    /// Files in those groups.
+    pub files: usize,
+}
+
+fn not_read_reason_name(reason: hylla_ingest::NotReadReason) -> &'static str {
+    match reason {
+        hylla_ingest::NotReadReason::NeverIngested => "never_ingested",
+        hylla_ingest::NotReadReason::SkipList => "skip_list",
+        hylla_ingest::NotReadReason::Hidden => "hidden",
+        hylla_ingest::NotReadReason::BuildSurface => "build_surface",
+        hylla_ingest::NotReadReason::DependencyData => "dependency_data",
+    }
+}
+
+/// Lists the first [`NOT_READ_GROUPS_NAMED`] groups of each reason and counts
+/// the rest per reason. Groups arrive sorted by reason.
+fn fold_not_read(
+    groups: Vec<hylla_ingest::NotReadGroup>,
+) -> (Vec<NotReadGroupDto>, Vec<NotReadFoldedDto>) {
+    let mut listed = Vec::new();
+    let mut folded: Vec<NotReadFoldedDto> = Vec::new();
+    let mut run: Option<(hylla_ingest::NotReadReason, usize)> = None;
+    for group in groups {
+        let seen = match run {
+            Some((reason, n)) if reason == group.reason => n,
+            _ => 0,
+        };
+        run = Some((group.reason, seen + 1));
+        if seen < NOT_READ_GROUPS_NAMED {
+            listed.push(NotReadGroupDto::from(group));
+            continue;
+        }
+        let reason = not_read_reason_name(group.reason);
+        match folded.last_mut() {
+            Some(last) if last.reason == reason => {
+                last.groups += 1;
+                last.files += group.files.len();
+            }
+            _ => folded.push(NotReadFoldedDto {
+                reason,
+                read_another_way: group.reason.is_read_another_way(),
+                groups: 1,
+                files: group.files.len(),
+            }),
+        }
+    }
+    (listed, folded)
+}
+
 impl From<hylla_ingest::NotReadGroup> for NotReadGroupDto {
     fn from(group: hylla_ingest::NotReadGroup) -> Self {
         let file_count = group.files.len();
         Self {
-            reason: match group.reason {
-                hylla_ingest::NotReadReason::NeverIngested => "never_ingested",
-                hylla_ingest::NotReadReason::SkipList => "skip_list",
-                hylla_ingest::NotReadReason::Hidden => "hidden",
-                hylla_ingest::NotReadReason::BuildSurface => "build_surface",
-                hylla_ingest::NotReadReason::DependencyData => "dependency_data",
-            },
+            reason: not_read_reason_name(group.reason),
             read_another_way: group.reason.is_read_another_way(),
             group: group.group,
             file_count,
@@ -1150,6 +1206,9 @@ pub struct IngestOutput {
     /// Files the main walk left out, by reason and top-level entry — some not
     /// read at all, some read another way; not counted in `files_walked`.
     pub not_read: Vec<NotReadGroupDto>,
+    /// Per reason, how many groups and files `not_read` does not list. Empty
+    /// means `not_read` lists every group.
+    pub not_read_folded: Vec<NotReadFoldedDto>,
     /// The prompt profile this artifact is summarized under after this ingest —
     /// declared here or recorded by an earlier one — normalized to the key the
     /// registry compares on. `None` means neither exists; never a profile this
@@ -1173,6 +1232,7 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             .embedding
             .ineligible()
             .map(|omissions| omissions.iter().map(IneligibleOmissionDto::from).collect());
+        let (not_read, not_read_folded) = fold_not_read(r.not_read.groups);
         Self {
             files_walked: r.files_walked,
             files_ingested: r.files_ingested,
@@ -1203,12 +1263,8 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             carried_summary_vectors: r.carried_summary_vectors,
             ignore_patterns: r.ignore_patterns,
             files_ignored_by_call: r.files_ignored_by_call,
-            not_read: r
-                .not_read
-                .groups
-                .into_iter()
-                .map(NotReadGroupDto::from)
-                .collect(),
+            not_read,
+            not_read_folded,
             // A report knows nothing about profiles; the tool sets this from
             // what the caller declared and this crate resolved.
             prompt_profile: None,
@@ -1548,6 +1604,54 @@ mod tests {
         assert_eq!(lock.reason, "dependency_data");
         assert!(lock.read_another_way);
         assert_eq!((lock.file_count, lock.files_not_named), (1, 0));
+    }
+
+    /// Thousands of one-file groups at the root list the first groups of each
+    /// reason and count the rest, reason by reason.
+    #[test]
+    fn many_not_read_groups_are_folded_per_reason_and_counted() {
+        let mut not_read = hylla_ingest::NotRead::default();
+        for i in 0..NOT_READ_GROUPS_NAMED + 3000 {
+            not_read.push(
+                hylla_ingest::NotReadReason::SkipList,
+                camino::Utf8PathBuf::from(format!("img{i:05}.png")),
+            );
+        }
+        for i in 0..NOT_READ_GROUPS_NAMED + 2 {
+            not_read.push(
+                hylla_ingest::NotReadReason::Hidden,
+                camino::Utf8PathBuf::from(format!(".d{i:03}/a")),
+            );
+            not_read.push(
+                hylla_ingest::NotReadReason::Hidden,
+                camino::Utf8PathBuf::from(format!(".d{i:03}/b")),
+            );
+        }
+        not_read.push(
+            hylla_ingest::NotReadReason::DependencyData,
+            camino::Utf8PathBuf::from("Cargo.lock"),
+        );
+
+        let (listed, folded) = fold_not_read(not_read.groups);
+        assert_eq!(listed.len(), 2 * NOT_READ_GROUPS_NAMED + 1);
+        assert_eq!(listed.last().map(|g| g.reason), Some("dependency_data"));
+        assert_eq!(
+            folded,
+            [
+                NotReadFoldedDto {
+                    reason: "skip_list",
+                    read_another_way: false,
+                    groups: 3000,
+                    files: 3000,
+                },
+                NotReadFoldedDto {
+                    reason: "hidden",
+                    read_another_way: false,
+                    groups: 2,
+                    files: 4,
+                },
+            ]
+        );
     }
 
     /// The pool policy an ingest observes is the one settings.db declares,

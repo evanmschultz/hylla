@@ -68,8 +68,19 @@ async fn on_disk(dir: &tempfile::TempDir) -> SettingsDb {
 /// A declared profile whose `mcp_seed` is an EMPTY server map — valid zero-server isolation, which
 /// every adapter accepts; an absent seed lowers to JSON null and hard-fails before the deny set is
 /// ever rendered.
+///
+/// `text`: [`PROGRAM`] asks for no stream-json, and a `json` claude profile whose argv never asks
+/// for it is refused at lowering.
 fn profile_row() -> DeclaredProfile {
-    profile_row_argv(vec![PROGRAM.to_owned()])
+    DeclaredProfile {
+        output_mode: DeclaredOutputMode::Text,
+        ..profile_row_argv(vec![PROGRAM.to_owned(), placed_model()])
+    }
+}
+
+/// Where every profile here places the route's model: attached, as the vouch gate requires.
+fn placed_model() -> String {
+    format!("--model={}", hylla_settings::MODEL_PLACEHOLDER)
 }
 
 /// A declared profile whose argv is `argv`. The vouch gate judges the program too, so a test
@@ -80,6 +91,7 @@ fn profile_row_argv(argv: Vec<String>) -> DeclaredProfile {
         name: PROFILE.to_owned(),
         argv,
         env: std::collections::BTreeMap::new(),
+        env_names: Vec::new(),
         cwd: None,
         config_dir: RunDir::new("/tmp/hylla-runtime-deny-set", "cfg").workspace(),
         mcp_seed: Some(serde_json::json!({ "mcpServers": {} })),
@@ -95,14 +107,19 @@ fn profile_row_argv(argv: Vec<String>) -> DeclaredProfile {
     }
 }
 
+/// The SHIPPED profile named `name`, exactly as `seed/harness_profiles.json` declares it.
+fn shipped(name: &str) -> DeclaredProfile {
+    hylla_settings::shipped_harness_profiles()
+        .expect("the shipped profiles parse")
+        .into_iter()
+        .find(|p| p.name == name)
+        .unwrap_or_else(|| panic!("{name} ships"))
+}
+
 /// A declared profile carrying the SHIPPED claude argv, lowered the way a persisted route is:
 /// `argv[0]` is the program and the rest become `args`, `headless_cmd` staying empty.
 fn shipped_profile_row() -> DeclaredProfile {
-    let d = hylla_harness::default_claude();
-    let mut argv = vec![d.cmd];
-    argv.extend(d.headless_cmd);
-    argv.extend(d.args);
-    profile_row_argv(argv)
+    profile_row_argv(shipped("claude").argv)
 }
 
 fn route_row(kind: &str, deny_set_ref: Option<&str>) -> AgentRouteRow {
@@ -192,7 +209,9 @@ async fn a_routes_declared_deny_set_is_what_the_spawn_stamps() {
     let declared_ref = write_deny_asset(
         &root,
         "synthetic.toml",
-        &format!("deny = [\"Bash\", \"{SYNTHETIC_TOOL}\"]\nargv_allow = [\"{PROGRAM}\"]\n"),
+        &format!(
+            "deny = [\"Bash\", \"{SYNTHETIC_TOOL}\"]\nargv_allow = [\"{PROGRAM}\", \"--model\"]\n"
+        ),
     );
     let db = on_disk(&tmp).await;
     let read = seeded_route(&db, &route_row("claude", Some(&declared_ref))).await;
@@ -380,7 +399,13 @@ fn every_shipped_floor_is_exactly_this_document() {
             &[][..],
             &[][..],
             serde_json::json!({}),
-            &["codex", "exec", "--json", "--skip-git-repo-check"][..],
+            &[
+                "codex",
+                "exec",
+                "--json",
+                "--skip-git-repo-check",
+                "--model",
+            ][..],
             &[][..],
         ),
         (
@@ -728,7 +753,7 @@ async fn codex_refuses_a_deny_set_it_cannot_honour_and_accepts_the_empty_one() {
     let empty = write_deny_asset(
         &root,
         "codex-empty.toml",
-        "deny = []\nargv_allow = [\"deny-set-program\"]\n",
+        "deny = []\nargv_allow = [\"deny-set-program\", \"--model\"]\n",
     );
     let db = on_disk(&tmp).await;
 
@@ -770,8 +795,43 @@ async fn codex_refuses_a_deny_set_it_cannot_honour_and_accepts_the_empty_one() {
         .expect("an empty declaration is honourable and must prepare");
 }
 
+/// The SHIPPED `profile`, lowered through the REAL route lowering under the SHIPPED floor `deny`
+/// and the shipped policy root, the way a route over it spawns — model placed and all.
+async fn shipped_route(
+    tmp: &tempfile::TempDir,
+    kind: &str,
+    profile: &str,
+    deny: &str,
+) -> hylla_harness::AgentRoute {
+    let db = on_disk(tmp).await;
+    db.seed_default_harness_profiles()
+        .await
+        .expect("seed the shipped profiles");
+    let row = AgentRouteRow {
+        agent_type: "enricher".to_owned(),
+        kind: kind.to_owned(),
+        profile_name: profile.to_owned(),
+        model: "declared-shipped-model".to_owned(),
+        base_policy_ref: "enrichment.toml".to_owned(),
+        upstream_command: "declared-upstream".to_owned(),
+        upstream_args: Vec::new(),
+        upstream_env_names: Vec::new(),
+        updated_at: OffsetDateTime::UNIX_EPOCH,
+        deny_set_ref: Some(deny.to_owned()),
+    };
+    db.routes_set(&row).await.expect("persist the route");
+    to_agent_route(
+        &db,
+        &row,
+        &repo_root().join("packaging/lagom"),
+        spawn_inputs(),
+    )
+    .await
+    .expect("the shipped profile lowers under a route")
+}
+
 /// THE SHIPPED PAIR, against each other: `packaging/lagom/deny/codex-default.toml` must vouch for
-/// every token `default_codex` launches with, and must not rubber-stamp the rest.
+/// every token the shipped codex profile launches with, and must not rubber-stamp the rest.
 ///
 /// The asset and the default profile are separate declarations that have to agree. Without this
 /// lock, a flag added to one and not the other leaves every codex spawn refusing at runtime with
@@ -779,11 +839,9 @@ async fn codex_refuses_a_deny_set_it_cannot_honour_and_accepts_the_empty_one() {
 #[tokio::test]
 async fn the_shipped_codex_floor_vouches_the_shipped_codex_profile_and_nothing_more() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let floor = hylla_runtime::routes::load_deny_set(
-        repo_root().join("packaging/lagom/deny/codex-default.toml"),
-    )
-    .expect("the shipped codex floor loads");
-    let mut profile = hylla_harness::default_codex();
+    let route = shipped_route(&tmp, "codex", "codex", "deny/codex-default.toml").await;
+    let floor = route.deny_tools.clone();
+    let mut profile = route.profile.clone();
     // NONE, not Subscription: codex refuses subscription auth without an `auth.json` source, an
     // auth contract with nothing to do with the vouch set under test.
     profile.api.auth_mode = hylla_harness::AuthMode::None;
@@ -793,8 +851,14 @@ async fn the_shipped_codex_floor_vouches_the_shipped_codex_profile_and_nothing_m
         .prepare_with_credentials(&profile, &run, "prompt", &floor, &SpawnCredentials::None)
         .expect("the shipped floor must vouch the shipped profile");
     assert_eq!(
-        prep.request.argv[..4],
-        ["codex", "exec", "--json", "--skip-git-repo-check"]
+        prep.request.argv[..5],
+        [
+            "codex",
+            "exec",
+            "--json",
+            "--skip-git-repo-check",
+            "--model=declared-shipped-model"
+        ]
     );
 
     // THE OTHER DIRECTION: the vouch set is not a rubber stamp, on any of the three declared argv
@@ -805,13 +869,16 @@ async fn the_shipped_codex_floor_vouches_the_shipped_codex_profile_and_nothing_m
     for (mutate, offender) in [
         (
             Box::new(|p: &mut hylla_harness::HarnessProfile| {
-                p.args = vec!["--ignore-user-config".to_string()];
+                p.args.push("--ignore-user-config".to_string());
             }) as Box<dyn Fn(&mut hylla_harness::HarnessProfile)>,
             "--ignore-user-config",
         ),
         (
             Box::new(|p: &mut hylla_harness::HarnessProfile| {
-                p.headless_cmd.push("review".to_string());
+                // Lowering puts `exec` in `args`; it moves to `headless_cmd` so the bare word
+                // rides that surface, not `args`.
+                p.args.retain(|a| a != "exec");
+                p.headless_cmd = vec!["exec".to_string(), "review".to_string()];
             }),
             "review",
         ),
@@ -832,4 +899,132 @@ async fn the_shipped_codex_floor_vouches_the_shipped_codex_profile_and_nothing_m
             "the refusal must name the token `{offender}`: {err}"
         );
     }
+}
+
+/// THE SHIPPED PAIR for omp: `packaging/lagom/deny/omp-default.toml` vouches every token the
+/// shipped omp profile launches with, the route's model placed.
+#[tokio::test]
+async fn the_shipped_omp_floor_vouches_the_shipped_omp_profile() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let route = shipped_route(&tmp, "omp", "omp", "deny/omp-default.toml").await;
+    let mut profile = route.profile.clone();
+    // The key VALUE arrives at spawn from the environment; a stand-in here, since the auth
+    // contract is not what this test is about.
+    profile
+        .env
+        .insert("OPENROUTER_API_KEY".to_owned(), "test-only-key".to_owned());
+    let run = seeded_run(&tmp, "shipped-omp").await;
+    let prep = adapter_for(HarnessKind::Omp)
+        .prepare_with_credentials(
+            &profile,
+            &run,
+            "prompt",
+            &route.deny_tools,
+            &SpawnCredentials::None,
+        )
+        .expect("the shipped floor must vouch the shipped profile");
+    assert_eq!(prep.request.argv.first().map(String::as_str), Some("omp"));
+    assert!(
+        prep.request
+            .argv
+            .iter()
+            .any(|a| a == "--model=declared-shipped-model"),
+        "{:?}",
+        prep.request.argv
+    );
+}
+
+/// THE ORACLE FOR THE SHIPPED ENRICHMENT ROUTE: on a fresh `settings.db`, the SEEDED `enrichment`
+/// route, over the SEEDED profile it names, lowered through the real route lowering against the
+/// SHIPPED `packaging/lagom` root, prepares through the claude adapter — so the default a fresh
+/// install spawns is one its own shipped floor accepts.
+///
+/// The prepared argv carries `--output-format=stream-json --verbose`, because the seeded profile
+/// declares the `json` output mode and that lowers to the stream-json parser, which reads nothing
+/// else.
+///
+/// MUTATION ARM: the same seeded profile with its model placed as a separate token — the
+/// `--model {model}` spelling — is refused by the shipped floor, naming the bare model value. So
+/// this passes only because the seed places the model ATTACHED.
+#[tokio::test]
+async fn the_seeded_enrichment_route_prepares_under_the_shipped_floor() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = on_disk(&tmp).await;
+    assert!(
+        db.routes_get("enrichment").await.expect("read").is_none(),
+        "a fresh db declares no route before seeding"
+    );
+    db.seed_default_agent_routes().await.expect("seed");
+    let row = db
+        .routes_get("enrichment")
+        .await
+        .expect("read")
+        .expect("the enrichment route ships");
+    let policy_root = repo_root().join("packaging/lagom");
+
+    let route = to_agent_route(&db, &row, &policy_root, spawn_inputs())
+        .await
+        .expect("the seeded route lowers");
+    assert_eq!(route.kind, HarnessKind::Claude);
+    assert_eq!(
+        route.profile.output_mode,
+        hylla_harness::OutputMode::ClaudeJson
+    );
+    let run = seeded_run(&tmp, "seeded-enrichment").await;
+    let prepared = adapter_for(route.kind)
+        .prepare_with_credentials(
+            &route.profile,
+            &run,
+            "prompt",
+            &route.deny_tools,
+            &SpawnCredentials::None,
+        )
+        .expect("the shipped floor must accept the seeded route");
+    let argv = &prepared.request.argv;
+    let placed = format!("--model={}", row.model);
+    for want in ["--output-format=stream-json", "--verbose", placed.as_str()] {
+        assert!(argv.iter().any(|a| a == want), "{want} missing: {argv:?}");
+    }
+    assert!(
+        !argv
+            .iter()
+            .any(|a| a.contains(hylla_settings::MODEL_PLACEHOLDER)),
+        "an unsubstituted placeholder reached argv: {argv:?}"
+    );
+
+    let mut bare = db
+        .harness_get(&row.profile_name)
+        .await
+        .expect("read")
+        .expect("the seeded profile");
+    let at = bare
+        .argv
+        .iter()
+        .position(|a| *a == format!("--model={}", hylla_settings::MODEL_PLACEHOLDER))
+        .expect("the seed places the model attached");
+    bare.argv.splice(
+        at..=at,
+        [
+            "--model".to_owned(),
+            hylla_settings::MODEL_PLACEHOLDER.to_owned(),
+        ],
+    );
+    db.harness_upsert(&bare).await.expect("respell the model");
+    let route = to_agent_route(&db, &row, &policy_root, spawn_inputs())
+        .await
+        .expect("the respelled route still lowers");
+    let run = seeded_run(&tmp, "seeded-enrichment-bare").await;
+    let err = adapter_for(route.kind)
+        .prepare_with_credentials(
+            &route.profile,
+            &run,
+            "prompt",
+            &route.deny_tools,
+            &SpawnCredentials::None,
+        )
+        .expect_err("a bare model value must be refused by the shipped floor");
+    assert!(
+        err.to_string().contains(&row.model),
+        "the refusal must name the bare model value: {err}"
+    );
 }

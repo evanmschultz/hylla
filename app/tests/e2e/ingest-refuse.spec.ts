@@ -178,6 +178,15 @@ test.describe("ingest refuses what it cannot parse", () => {
     await expect(alert).toContainText("vendor/dep.jl");
     await expect(alert).toContainText("Read another way: 1 file.");
     await expect(alert).toContainText("As dependency data: 1 file: Cargo.lock");
+    // Section headings stand apart from the items they head.
+    await expect(alert.getByTestId("ingest-error-heading")).toHaveText([
+      "Not read: 2 files.",
+      "Read another way: 1 file.",
+    ]);
+    await expect(alert.locator("li", { hasText: /^Not read/ })).toHaveCount(0);
+    await expect(
+      alert.locator("li", { hasText: /^Read another way/ }),
+    ).toHaveCount(0);
     // Opened by the typed refusal.
     await expect(page.getByTestId("ingest-ignore")).toBeVisible();
     await page.screenshot({

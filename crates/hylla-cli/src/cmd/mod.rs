@@ -28,6 +28,7 @@ pub mod retraction;
 pub mod routes;
 pub mod search;
 pub mod serve;
+pub mod settings;
 pub mod skill;
 pub mod trust;
 pub mod workflow;
@@ -90,6 +91,8 @@ pub enum Commands {
     Lsp(lsp::LspArgs),
     /// Agent-route declarations `workflow run` resolves a spawn through.
     Routes(routes::RoutesArgs),
+    /// Settings rows: notify, board.channel, models, providers.
+    Settings(settings::SettingsArgs),
     /// Keyword search over the corpus; omit a pin for open windows only.
     Search(search::SearchArgs),
     /// Workflow surface: run a DECLARED workflow definition by id.
@@ -187,6 +190,9 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
         Commands::Lsp(args) => Ok(Some(Report::Lsp(lsp::run(config_path, args).await?))),
         Commands::Routes(args) => Ok(Some(Report::Routes(routes::run(config_path, args).await?))),
         Commands::Search(args) => Ok(Some(Report::Search(search::run(config_path, args).await?))),
+        Commands::Settings(args) => Ok(Some(Report::Settings(
+            settings::run(config_path, args).await?,
+        ))),
         Commands::Workflow { action } => match action {
             // The handler drives the run and returns what it did; the report
             // carries the resolved identity plus the run id and disposition, and
