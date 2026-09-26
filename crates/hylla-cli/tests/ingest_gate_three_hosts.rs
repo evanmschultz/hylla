@@ -148,6 +148,19 @@ fn cli_answer(s: &Setup) -> String {
 }
 
 fn mcp_answer(s: &Setup) -> String {
+    let response = mcp_ingest(s);
+    let error = response
+        .get("error")
+        .unwrap_or_else(|| panic!("the MCP ingest did not refuse: {response}"));
+    assert_eq!(
+        error["code"], -32602,
+        "a refused declaration is the caller's: {response}"
+    );
+    error["message"].as_str().expect("message").to_owned()
+}
+
+/// The JSON-RPC response to one `hylla_ingest` call over `hylla serve`.
+fn mcp_ingest(s: &Setup) -> Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
         .args(["--config", s.config.as_str(), "serve"])
         .stdin(Stdio::piped())
@@ -193,20 +206,12 @@ fn mcp_answer(s: &Setup) -> String {
     }
     drop(stdin);
     let output = child.wait_with_output().expect("wait for serve");
-    let response = response.unwrap_or_else(|| {
+    response.unwrap_or_else(|| {
         panic!(
             "no answer; stderr={}",
             String::from_utf8_lossy(&output.stderr)
         )
-    });
-    let error = response
-        .get("error")
-        .unwrap_or_else(|| panic!("the MCP ingest did not refuse: {response}"));
-    assert_eq!(
-        error["code"], -32602,
-        "a refused declaration is the caller's: {response}"
-    );
-    error["message"].as_str().expect("message").to_owned()
+    })
 }
 
 async fn fe_answer(s: &Setup) -> String {
@@ -254,6 +259,46 @@ async fn the_three_ingest_hosts_refuse_one_malformed_skip_row_alike() {
             "{host} did not refuse on the row.\nexpected to contain: {expected}\ngot: {answer}"
         );
     }
+}
+
+/// A VALID row is applied, not only read: the row skips both files, so a
+/// structural ingest has no embeddable content and publishes, while an MCP host
+/// that fell back to the shipped list would walk `lib.rs` and refuse on the
+/// code body the pinned profile lacks.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mcp_ingest_applies_a_valid_skip_row() {
+    let s = setup().await;
+    let row = json!({"filenames": ["lib.rs", "README.md"]});
+    s.settings
+        .setting_set(hylla_config::SKIP_LIST_ROW, &row)
+        .await
+        .expect("write the skip-list row");
+
+    let response = mcp_ingest(&s);
+    assert!(
+        response.get("error").is_none(),
+        "the skip row did not reach the walk: {response}"
+    );
+    let result = &response["result"];
+    let output: Value = match result.get("structuredContent") {
+        Some(structured) => structured.clone(),
+        None => serde_json::from_str(result["content"][0]["text"].as_str().expect("text"))
+            .expect("JSON tool output"),
+    };
+    let skip = &output["skip_list"];
+    assert_eq!(
+        skip["declared"]["filenames"],
+        json!({"literals": ["lib.rs", "README.md"], "provenance": "settings:ingest.skip"}),
+        "{output}"
+    );
+    let mut skipped: Vec<&str> = skip["skipped"]
+        .as_array()
+        .expect("skipped list")
+        .iter()
+        .map(|entry| entry["path"].as_str().expect("path"))
+        .collect();
+    skipped.sort_unstable();
+    assert_eq!(skipped, ["README.md", "lib.rs"], "{output}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

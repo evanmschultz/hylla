@@ -2965,6 +2965,124 @@ mod tests {
         }
     }
 
+    /// The fixed servers, with the skip list read through settings.db's own
+    /// source impl: the one leg under test is the row reaching the walk.
+    #[cfg(feature = "work-board")]
+    struct SettingsSkipList {
+        fixed: FixedServers,
+        settings: hylla_settings::SettingsDb,
+    }
+
+    #[cfg(feature = "work-board")]
+    #[async_trait]
+    impl LanguageServerSource for SettingsSkipList {
+        async fn language_servers(&self) -> Result<hylla_ingest::LanguageServers, FeError> {
+            self.fixed.language_servers().await
+        }
+
+        async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError> {
+            self.fixed.embedding_units().await
+        }
+
+        async fn language_containers(
+            &self,
+        ) -> Result<hylla_ingest::builder::LanguageContainers, FeError> {
+            self.fixed.language_containers().await
+        }
+
+        async fn skip_list(&self) -> Result<hylla_ingest::skiplist::SkipList, FeError> {
+            LanguageServerSource::skip_list(&self.settings).await
+        }
+    }
+
+    /// An FE api whose skip list is `row` in a fresh settings.db.
+    #[cfg(feature = "work-board")]
+    async fn api_with_skip_row(storage: Arc<dyn Storage>, row: serde_json::Value) -> LiveFeApi {
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        settings
+            .setting_set(hylla_config::SKIP_LIST_ROW, &row)
+            .await
+            .expect("write the skip-list row");
+        embedding_api(storage).with_language_server_source(Arc::new(SettingsSkipList {
+            fixed: FixedServers::new(hylla_ingest::LanguageServers::default()),
+            settings,
+        }))
+    }
+
+    /// A VALID row is applied, not only read: the declared directory drops out
+    /// of the walk and the summary names the file and the layer that skipped it.
+    #[cfg(feature = "work-board")]
+    #[tokio::test]
+    async fn ingest_start_applies_a_valid_settings_skip_row() {
+        let storage = embedding_store().await;
+        let api = api_with_skip_row(storage, serde_json::json!({"dirs": ["generated"]})).await;
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        std::fs::create_dir(dir.path().join("generated")).expect("generated dir");
+        std::fs::write(
+            dir.path().join("generated/out.rs"),
+            "fn bar() -> i32 {\n    2\n}\n",
+        )
+        .expect("write generated fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        let summary = api
+            .ingest_start(IngestRequest {
+                repo,
+                artifact: ArtifactRef::new("github.com/hylla-io/fe-skip-row", "main").unwrap(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect("a valid skip row ingests");
+        assert_eq!(summary.files_ingested, 1, "{:?}", summary.skip_list);
+        let declared = summary.skip_list.declared.expect("the applied list");
+        assert_eq!(declared.dirs.literals, vec!["generated"]);
+        assert_eq!(declared.dirs.provenance, "settings:ingest.skip");
+        assert_eq!(
+            summary.skip_list.skipped,
+            vec![hylla_ingest::skiplist::SkipListed {
+                path: "generated/out.rs".into(),
+                rule: hylla_ingest::skiplist::SkipRule::Dir("generated".to_owned()),
+            }]
+        );
+    }
+
+    /// A malformed row is the OPERATOR's to fix, and the message names the key:
+    /// a 500 sends them to file a bug about their own declaration.
+    #[cfg(feature = "work-board")]
+    #[tokio::test]
+    async fn a_malformed_skip_row_answers_400_before_the_walk() {
+        let storage = embedding_store().await;
+        let api = api_with_skip_row(storage, serde_json::json!({"dirs": ["a/b"]})).await;
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        let error = api
+            .ingest_start(IngestRequest {
+                repo,
+                artifact: ArtifactRef::new("github.com/hylla-io/fe-bad-skip-row", "main").unwrap(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect_err("a separator in a dir name never matches");
+        assert!(
+            matches!(&error, FeError::SkipListDeclaration(_)),
+            "expected FeError::SkipListDeclaration, got {error:?}"
+        );
+        assert!(
+            error.to_string().contains("ingest.skip.dirs"),
+            "the refusal names the key, got {error}"
+        );
+        assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+    }
+
     /// settings.db's declared root markers reach the desktop and devserver
     /// ingest declaration.
     #[cfg(feature = "work-board")]
