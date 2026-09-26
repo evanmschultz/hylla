@@ -150,14 +150,20 @@ impl HarnessAdapter for CodexAdapter {
         HarnessKind::Codex
     }
 
-    fn prepare_with_credentials(
+    fn prepare_spawn(
         &self,
         profile: &HarnessProfile,
         run: &SeededRunDir,
         prompt: &str,
         deny: &BuiltinDenySet,
         credentials: &SpawnCredentials,
+        effort: Option<&str>,
     ) -> Result<PreparedSpawn, AdapterError> {
+        if effort.is_some() {
+            return Err(AdapterError::EffortUnsupported {
+                kind: HarnessKind::Codex,
+            });
+        }
         // codex exposes NO per-tool deny surface: the shipped containment is an
         // OS sandbox plus whole-FEATURE switches (`shell_tool`, `unified_exec`),
         // and there is no `tools.<name> = deny` key to stamp a declared list
@@ -679,6 +685,26 @@ mod tests {
                 "{args:?} overrode the generated isolation"
             );
         }
+    }
+
+    /// A route's declared effort has no codex surface here, so it is refused, never dropped.
+    #[test]
+    fn a_declared_route_effort_is_refused() {
+        let (_tmp, run) = seeded();
+        let err = CodexAdapter
+            .prepare_spawn(
+                &profile(),
+                &run,
+                "x",
+                &floor_plus(&[], &[]),
+                &SpawnCredentials::None,
+                Some("low"),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, AdapterError::EffortUnsupported { .. }),
+            "{err:?}"
+        );
     }
 
     /// The control: a config key the adapter does not write stays declarable ONCE VOUCHED, so the

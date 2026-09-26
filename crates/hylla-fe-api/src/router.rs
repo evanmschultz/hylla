@@ -628,6 +628,8 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::InvalidRouteEnvName { .. }
                     // The same refusal for a profile's passed variable NAMES.
                     | SettingsError::InvalidProfileEnvName { .. }
+                    // A blank or whitespace effort: the caller's level to fix.
+                    | SettingsError::InvalidRouteEffort { .. }
                     // The caller declared a node type with a blank half, which
                     // only the caller can correct. The variant carries the raw
                     // kind the caller itself sent and a `&'static str` naming
@@ -1753,6 +1755,10 @@ struct AgentRouteWire {
     /// either.
     #[serde(deserialize_with = "Option::deserialize")]
     deny_set_ref: Option<String>,
+    /// Required key, nullable value: `null` declares no effort; an omitted key is refused so a
+    /// write cannot silently drop a stored one.
+    #[serde(deserialize_with = "Option::deserialize")]
+    effort: Option<String>,
     #[serde(default)]
     updated_at: i64,
 }
@@ -1770,6 +1776,7 @@ impl AgentRouteWire {
             upstream_args: r.upstream_args,
             upstream_env_names: r.upstream_env_names,
             deny_set_ref: r.deny_set_ref,
+            effort: r.effort,
             updated_at: r.updated_at.unix_timestamp(),
         }
     }
@@ -1789,6 +1796,7 @@ impl AgentRouteWire {
             upstream_env_names: self.upstream_env_names,
             updated_at: donor.updated_at,
             deny_set_ref: self.deny_set_ref,
+            effort: self.effort,
         }
     }
 }
@@ -2337,6 +2345,7 @@ mod tests {
             upstream_env_names: vec!["ENV_NAME_SENTINEL".to_owned()],
             updated_at: stamp,
             deny_set_ref: None,
+            effort: None,
         };
         db.routes_set(&route("claude")).await.expect("route");
 
@@ -2424,6 +2433,7 @@ mod tests {
             upstream_env_names: vec!["ENV_NAME_SENTINEL".to_owned()],
             updated_at: donor.updated_at,
             deny_set_ref: None,
+            effort: None,
         })
         .await
         .expect("route");
@@ -2526,6 +2536,7 @@ mod tests {
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned(), placeholder.to_owned()],
             updated_at: donor.updated_at,
             deny_set_ref: None,
+            effort: None,
         };
 
         let err = db.routes_set(&route).await.expect_err("must refuse");
@@ -2551,6 +2562,35 @@ mod tests {
             !text.contains(placeholder),
             "400 body echoed the rejected element: {text}"
         );
+    }
+
+    /// A blank or whitespace effort is the caller's to fix: a 400 naming the column, and the
+    /// stored row keeps its declared effort.
+    #[tokio::test]
+    async fn route_blank_effort_is_a_400_and_keeps_the_row() {
+        for bad in ["", "lo w"] {
+            let (app, db) = harness_app().await;
+            let stored = seeded_route(&db).await;
+            let mut body =
+                serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("json");
+            body["effort"] = serde_json::Value::from(bad);
+            let response = oneshot(app, route_post(&body)).await.expect("infallible");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad:?}");
+            let text = String::from_utf8(
+                axum::body::to_bytes(response.into_body(), 64 * 1024)
+                    .await
+                    .expect("body")
+                    .to_vec(),
+            )
+            .expect("utf8");
+            assert!(text.contains("agent_routes.effort"), "{bad:?}: {text}");
+            let after = db
+                .routes_get(&stored.agent_type)
+                .await
+                .expect("get")
+                .expect("row");
+            assert_eq!(after.effort, stored.effort, "{bad:?}");
+        }
     }
 
     /// A router over a seeded settings db, plus a handle to read that db back.
@@ -2658,6 +2698,7 @@ mod tests {
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
             updated_at: donor.updated_at,
             deny_set_ref: Some("packaging/lagom/deny/researcher.toml".to_owned()),
+            effort: Some("low".to_owned()),
         };
         db.routes_set(&stored).await.expect("seed route");
         db.routes_get("enricher").await.expect("get").expect("row")
@@ -2685,6 +2726,7 @@ mod tests {
         assert_eq!(after.upstream_args, stored.upstream_args);
         assert_eq!(after.upstream_env_names, stored.upstream_env_names);
         assert_eq!(after.deny_set_ref, stored.deny_set_ref);
+        assert_eq!(after.effort, stored.effort);
     }
 
     /// A route update omitting any declared column is refused, not read as
@@ -2692,7 +2734,12 @@ mod tests {
     /// what is stored. `deny_set_ref: null` stays a valid explicit absence.
     #[tokio::test]
     async fn route_post_omitting_a_declared_column_is_refused_and_keeps_the_row() {
-        for field in ["upstream_args", "upstream_env_names", "deny_set_ref"] {
+        for field in [
+            "upstream_args",
+            "upstream_env_names",
+            "deny_set_ref",
+            "effort",
+        ] {
             let (app, db) = harness_app().await;
             let stored = seeded_route(&db).await;
             let mut body =
@@ -2719,6 +2766,7 @@ mod tests {
                 "{field}"
             );
             assert_eq!(after.deny_set_ref, stored.deny_set_ref, "{field}");
+            assert_eq!(after.effort, stored.effort, "{field}");
         }
 
         let (app, db) = harness_app().await;
@@ -3317,6 +3365,7 @@ mod tests {
             upstream_args: vec!["-p".to_owned(), "b c".to_owned()],
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
             deny_set_ref: Some("packaging/lagom/deny/researcher.toml".to_owned()),
+            effort: None,
             updated_at: 0,
         }
     }

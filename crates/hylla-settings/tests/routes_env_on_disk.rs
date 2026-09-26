@@ -203,6 +203,7 @@ fn route(agent_type: &str, args: Vec<String>, env_names: Vec<String>) -> AgentRo
         upstream_env_names: env_names,
         updated_at: OffsetDateTime::UNIX_EPOCH,
         deny_set_ref: None,
+        effort: None,
     }
 }
 

@@ -34,6 +34,7 @@ use hylla_runtime::admission::admit;
 use hylla_runtime::run::{
     RunComposition, SpawnerComposition, admit_run, resolve_spawner, run_admitted_projected,
 };
+use hylla_runtime::serve_binding::RunServe;
 use hylla_runtime::step::{probe_route_inputs, render_step_prompts};
 use hylla_runtime::work_projection::WorkProjection;
 use hylla_work::{Author, WorkGraph};
@@ -181,6 +182,8 @@ pub async fn run(
         .context("construct ArtifactRef from --artifact-id/--branch")?;
     let id = args.workflow_id;
     let dirs = common::resolve_dirs(config_path)?;
+    // First, so a split corpus spends no grant and mints no state.
+    hylla_runtime::serve_binding::refuse_corpus_override(&dirs)?;
     let audit_path = dirs.audit_db().path;
     let audit = AuditDb::open(&audit_path)
         .await
@@ -254,10 +257,16 @@ pub async fn run(
     let prompts = render_step_prompts(&db, admitted.definition())
         .await
         .context("render the declared steps' prompts")?;
+    // Every server this run starts reads THIS process's store, under the profile its artifact
+    // was ingested with — never the platform default a cleared environment would resolve.
+    let serve = RunServe::resolve(&db, &dirs, &artifact.artifact_id, &artifact.branch)
+        .await
+        .context("resolve what this run binds on every server it starts")?;
     let route_inputs = probe_route_inputs(
         &db,
         admitted.definition(),
         Duration::from_millis(bounds.upstream_probe_ms.value),
+        &serve,
     )
     .await
     .context("probe the declared routes' upstream tool schemas")?;
@@ -271,6 +280,7 @@ pub async fn run(
             run_root: dirs.agent_runs().path.into_string(),
             route_inputs,
             spawn_concurrency: bound(&bounds.spawn_concurrency.value, "spawn_concurrency")?,
+            serve,
         },
     )
     .await
@@ -423,6 +433,7 @@ mod tests {
                 upstream_env_names: Vec::new(),
                 updated_at: profile.updated_at,
                 deny_set_ref: Some("deny/claude-default.toml".to_owned()),
+                effort: None,
             })
             .await
             .expect("declare the route");

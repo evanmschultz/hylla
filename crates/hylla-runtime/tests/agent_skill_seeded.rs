@@ -184,6 +184,7 @@ fn declared_route(deny_set_ref: String) -> AgentRouteRow {
         upstream_env_names: Vec::new(),
         updated_at: OffsetDateTime::UNIX_EPOCH,
         deny_set_ref: Some(deny_set_ref),
+        effort: None,
     }
 }
 
@@ -279,6 +280,7 @@ async fn a_spawned_agent_finds_the_protocol_skill_in_its_own_cwd() {
             run_root: format!("{base}/runs"),
             route_inputs,
             spawn_concurrency: 1,
+            serve: hylla_runtime::serve_binding::RunServe::new(format!("{base}/data"), None),
         },
     )
     .await

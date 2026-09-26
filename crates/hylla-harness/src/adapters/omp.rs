@@ -82,14 +82,20 @@ impl HarnessAdapter for OmpAdapter {
         HarnessKind::Omp
     }
 
-    fn prepare_with_credentials(
+    fn prepare_spawn(
         &self,
         profile: &HarnessProfile,
         run: &SeededRunDir,
         prompt: &str,
         deny: &BuiltinDenySet,
         credentials: &SpawnCredentials,
+        effort: Option<&str>,
     ) -> Result<PreparedSpawn, AdapterError> {
+        if effort.is_some() {
+            return Err(AdapterError::EffortUnsupported {
+                kind: HarnessKind::Omp,
+            });
+        }
         // omp unseeded ⇒ hard fail: an empty config_dir means the caller never
         // finalized the profile for a run; omp would auto-inherit parent state.
         if profile.config_seed.config_dir.as_str().is_empty() {
@@ -676,6 +682,26 @@ mod tests {
             .expect("the shipped floor must vouch the fixture shape");
         assert_eq!(prep.request.argv.first().map(String::as_str), Some("omp"));
         assert_eq!(prep.request.argv.last().map(String::as_str), Some("x"));
+    }
+
+    /// A route's declared effort has no omp surface here, so it is refused, never dropped.
+    #[test]
+    fn a_declared_route_effort_is_refused() {
+        let (_tmp, run) = seeded();
+        let err = OmpAdapter
+            .prepare_spawn(
+                &profile(),
+                &run,
+                "x",
+                &deny_set(),
+                &SpawnCredentials::None,
+                Some("low"),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, AdapterError::EffortUnsupported { .. }),
+            "{err:?}"
+        );
     }
 
     /// The other direction: a token the floor DOES vouch for reaches argv.

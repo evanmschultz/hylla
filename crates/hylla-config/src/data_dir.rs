@@ -39,6 +39,10 @@ pub const HYLLA_APP_ID: &str = "io.hylla.app";
 /// (`HYLLA_DATA_DIR` env / `data_dir` TOML).
 const DATA_DIR_KEY: &str = "data_dir";
 
+/// The environment spelling of [`DATA_DIR_KEY`]. Named so a process handing its OWN resolved
+/// root to a child it spawns writes the one variable this cascade reads, never a copy of it.
+pub const DATA_DIR_VAR: &str = "HYLLA_DATA_DIR";
+
 /// The cascade key holding a most-specific corpus-db path override.
 const DB_PATH_KEY: &str = "storage.db_path";
 
@@ -435,6 +439,14 @@ mod tests {
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
         ));
         cascade
+    }
+
+    /// A child handed [`DATA_DIR_VAR`] resolves the root its parent resolved, verbatim.
+    #[test]
+    fn the_data_dir_var_is_the_spelling_this_cascade_reads() {
+        let cascade = cascade_from(&[(DATA_DIR_VAR, "/parent/resolved/root")]);
+        let dirs = resolve_data_dirs(&cascade, None).expect("resolves");
+        assert_eq!(dirs.root.path, Utf8PathBuf::from("/parent/resolved/root"));
     }
 
     /// (a) An injected `HYLLA_DATA_DIR` is the root verbatim, with NO `-dev`

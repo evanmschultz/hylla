@@ -886,6 +886,10 @@ pub struct AgentRouteWire {
     /// an omitted key is refused rather than read as either.
     #[serde(deserialize_with = "Option::deserialize")]
     pub deny_set_ref: Option<String>,
+    /// Reasoning effort the harness is launched at. Required key, nullable value: `null`
+    /// declares none, and an omitted key is refused so a write cannot drop a stored one.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub effort: Option<String>,
     /// Last-write time (Unix seconds), OUTPUT-only (restamped on write).
     #[serde(default)]
     pub updated_at: i64,
@@ -903,6 +907,7 @@ fn to_wire_route(r: AgentRouteRow) -> AgentRouteWire {
         upstream_args: r.upstream_args,
         upstream_env_names: r.upstream_env_names,
         deny_set_ref: r.deny_set_ref,
+        effort: r.effort,
         updated_at: r.updated_at.unix_timestamp(),
     }
 }
@@ -922,6 +927,7 @@ fn from_wire_route(wire: AgentRouteWire, donor: &HarnessProfile) -> AgentRouteRo
         upstream_env_names: wire.upstream_env_names,
         updated_at: donor.updated_at,
         deny_set_ref: wire.deny_set_ref,
+        effort: wire.effort,
     }
 }
 
@@ -1984,6 +1990,7 @@ mod tests {
             // credential appears here.
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".into()],
             deny_set_ref: Some("packaging/lagom/deny/researcher.toml".into()),
+            effort: Some("low".into()),
             updated_at: 0,
         }
     }
@@ -2017,6 +2024,7 @@ mod tests {
             got.deny_set_ref.as_deref(),
             Some("packaging/lagom/deny/researcher.toml")
         );
+        assert_eq!(got.effort.as_deref(), Some("low"));
         assert!(
             got.updated_at > 0,
             "the repo must restamp, not carry the caller's 0"
@@ -2053,6 +2061,29 @@ mod tests {
         );
     }
 
+    /// A blank or whitespace effort is refused at the IPC write, naming the column, and no row
+    /// lands.
+    #[tokio::test]
+    async fn a_blank_or_whitespace_route_effort_is_refused() {
+        let db = db().await;
+        let donor = seeded_with_donor(&db).await;
+        for bad in ["", " ", "lo w"] {
+            let mut wire = route_wire("enricher");
+            wire.effort = Some(bad.into());
+            let refusal = routes_set_impl(&db, &donor, wire)
+                .await
+                .expect_err("a malformed effort must be refused");
+            assert!(
+                refusal.contains("agent_routes.effort"),
+                "{bad:?}: {refusal}"
+            );
+            assert!(
+                routes_list_impl(&db).await.expect("list").is_empty(),
+                "{bad:?} left a row"
+            );
+        }
+    }
+
     /// An IPC route payload omitting any declared column is refused at
     /// deserialization, never read as "none": the set replaces the row, so a
     /// default would silently strip what is stored.
@@ -2060,7 +2091,12 @@ mod tests {
     fn a_route_wire_omitting_a_declared_column_is_refused() {
         let value = serde_json::to_value(route_wire("omit")).expect("to json");
         serde_json::from_value::<AgentRouteWire>(value.clone()).expect("control parses");
-        for field in ["upstream_args", "upstream_env_names", "deny_set_ref"] {
+        for field in [
+            "upstream_args",
+            "upstream_env_names",
+            "deny_set_ref",
+            "effort",
+        ] {
             let mut omitted = value.clone();
             omitted
                 .as_object_mut()
@@ -2095,5 +2131,7 @@ mod tests {
         assert_eq!(after.upstream_env_names, before.upstream_env_names);
         assert_eq!(after.deny_set_ref, before.deny_set_ref);
         assert!(before.deny_set_ref.is_some(), "precondition: declared");
+        assert_eq!(after.effort, before.effort);
+        assert!(before.effort.is_some(), "precondition: declared");
     }
 }

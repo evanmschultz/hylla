@@ -31,6 +31,9 @@ pub struct RoutesArgs {
 }
 
 /// `hylla routes` actions — thin projections of the route repo.
+///
+/// Parsed once per process, so `Set`'s size costs nothing a box would buy back.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, clap::Subcommand)]
 pub enum RoutesAction {
     /// Lists every declared route (drained; `--limit` reports truncation).
@@ -76,6 +79,10 @@ pub enum RoutesAction {
         /// spawn, never given a compiled default.
         #[arg(long = "deny-set-ref")]
         deny_set_ref: Option<String>,
+        /// Reasoning effort the harness is launched at, in its own vocabulary (`low`, `high`,
+        /// …). Omit to declare none: the harness runs its own default.
+        #[arg(long)]
+        effort: Option<String>,
     },
 }
 
@@ -102,6 +109,8 @@ pub struct RouteEntry {
     /// Reference to the deny-set asset; `null` is ABSENT, `""` is the
     /// empty-named asset.
     pub deny_set_ref: Option<String>,
+    /// Declared reasoning effort; `null` is none declared.
+    pub effort: Option<String>,
     /// Last-write time the repo stamped, RFC 3339.
     pub updated_at: String,
 }
@@ -158,6 +167,7 @@ async fn dispatch(db: &SettingsDb, action: RoutesAction) -> anyhow::Result<Route
             args,
             env_names,
             deny_set_ref,
+            effort,
         } => {
             let route = AgentRouteRow {
                 agent_type,
@@ -172,6 +182,7 @@ async fn dispatch(db: &SettingsDb, action: RoutesAction) -> anyhow::Result<Route
                 // write, so a caller cannot backdate a declaration through here.
                 updated_at: OffsetDateTime::UNIX_EPOCH,
                 deny_set_ref,
+                effort,
             };
             // The probe does not REPLACE the foreign key and is not claimed to:
             // a profile retired between the probe and the write still fails the
@@ -214,6 +225,7 @@ fn to_entry(row: AgentRouteRow) -> RouteEntry {
         upstream_args: row.upstream_args,
         upstream_env_names: row.upstream_env_names,
         deny_set_ref: row.deny_set_ref,
+        effort: row.effort,
         updated_at: row
             .updated_at
             .format(&time::format_description::well_known::Rfc3339)
@@ -250,6 +262,7 @@ mod tests {
             // credential appears here.
             env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
             deny_set_ref: Some("packaging/lagom/deny/researcher.toml".to_owned()),
+            effort: Some("low".to_owned()),
         }
     }
 
@@ -277,6 +290,7 @@ mod tests {
                     e.deny_set_ref.as_deref(),
                     Some("packaging/lagom/deny/researcher.toml")
                 );
+                assert_eq!(e.effort.as_deref(), Some("low"));
             }
             other => panic!("expected Declared, got {other:?}"),
         }
@@ -342,6 +356,31 @@ mod tests {
             .await
             .expect("control");
         assert_eq!(db.routes_list(None).await.expect("list").items.len(), 1);
+    }
+
+    /// A blank or whitespace effort is refused at the write, naming the column, and writes
+    /// nothing; the control lands a well-formed level straight afterwards.
+    #[tokio::test]
+    async fn a_blank_or_whitespace_effort_is_refused_and_writes_nothing() {
+        let db = open_seeded().await;
+        for bad in ["", " ", "lo w", "low\n"] {
+            let mut action = set("enrichment", "claude");
+            if let RoutesAction::Set { effort, .. } = &mut action {
+                *effort = Some(bad.to_owned());
+            }
+            let err = dispatch(&db, action).await.expect_err("must refuse");
+            assert!(
+                format!("{err:#}").contains("agent_routes.effort"),
+                "{bad:?}: {err:#}"
+            );
+            assert!(
+                db.routes_list(None).await.expect("list").items.is_empty(),
+                "{bad:?} left a row"
+            );
+        }
+        dispatch(&db, set("enrichment", "claude"))
+            .await
+            .expect("control");
     }
 
     /// ABSENT and EMPTY stay different declarations across the CLI seam: omitted
@@ -431,6 +470,8 @@ mod tests {
             "--arg=-p",
             "--env-name",
             "SYNTHETIC_TOKEN_NAME",
+            "--effort",
+            "low",
         ]);
         match cli.command {
             Commands::Routes(RoutesArgs {
@@ -445,8 +486,10 @@ mod tests {
                         args,
                         env_names,
                         deny_set_ref,
+                        effort,
                     },
             }) => {
+                assert_eq!(effort.as_deref(), Some("low"));
                 assert_eq!(agent_type, "enrichment");
                 assert_eq!(kind, "claude-code");
                 assert_eq!(profile_name, "claude");

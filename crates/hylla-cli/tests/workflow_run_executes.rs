@@ -414,6 +414,7 @@ async fn declare_route_with(
                 .collect(),
             updated_at: profile.updated_at,
             deny_set_ref: Some("claude-default.toml".to_owned()),
+            effort: None,
         })
         .await
         .expect("declare the route");

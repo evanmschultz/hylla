@@ -41,7 +41,7 @@
 //! ([`recover_pending_promotions`]); every per-run recovery error is surfaced in
 //! the returned report, never silently dropped.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -139,6 +139,9 @@ pub struct AgentRoute {
     /// every kept tool declaring them, and a ceiling keeping no `node_id` tool then
     /// refuses ([`GateError::UnpinnableNodeScope`]); `None` binds no node.
     pub node: Option<NodeScope>,
+    /// The route's DECLARED reasoning effort, handed to the adapter verbatim. `None` declares
+    /// none and the harness runs its own default.
+    pub effort: Option<String>,
     /// Spawn-time auth (NON-serialized; redacted Debug) reconciled by the adapter.
     pub credentials: SpawnCredentials,
     /// Extra OPAQUE files seeded into the run tree BEFORE spawn (DL-88 usage-skills wiring,
@@ -192,6 +195,14 @@ pub enum WorkflowSpawnError {
     /// Promoting the finished run's transcript to `audit.db` failed.
     #[error("audit promotion: {0}")]
     Promote(#[from] PromoteError),
+    /// The minted MCP seed has no object entry for the server the host environment is for, or
+    /// that entry already names an environment — refused rather than spawn a server reading a
+    /// store nobody chose.
+    #[error("minted MCP seed has no `{server}` entry free to take the host environment")]
+    ServerEntryMissing {
+        /// The server key looked for.
+        server: String,
+    },
     /// A SUCCESS-disposition run produced no terminal text (DF-5) — the run WAS
     /// promoted, so the caller receives this via [`AgentSpawnError::FailedAudited`].
     #[error("successful run produced no terminal text (DF-5)")]
@@ -231,7 +242,8 @@ fn as_spawn_retained(rundir: Utf8PathBuf, cause: WorkflowSpawnError) -> AgentSpa
 }
 
 /// The concrete [`AgentSpawner`]: a resolved route table + shared spawn engine +
-/// open `audit.db` + the run-tree base dir (caller-resolved — no env reads here).
+/// open `audit.db` + the run-tree base dir + the environment every agent's MCP
+/// server is launched with (all caller-resolved — no env reads here).
 ///
 /// No `Debug`: [`AuditDb`] is a live db handle that does not implement it. Cheap
 /// to [`Clone`] (engine semaphore + audit handle are `Arc`-shared).
@@ -241,23 +253,31 @@ pub struct WorkflowAgentSpawner {
     engine: SpawnEngine,
     audit: AuditDb,
     base: Utf8PathBuf,
+    server_env: BTreeMap<String, String>,
 }
 
 impl WorkflowAgentSpawner {
     /// Build the spawner from a fully-resolved route table (keyed by `agent_type`),
-    /// a bounded [`SpawnEngine`], an open [`AuditDb`], and the run-tree `base`
-    /// directory (all resolved by the caller — DF-4).
+    /// a bounded [`SpawnEngine`], an open [`AuditDb`], the run-tree `base`
+    /// directory, and `server_env` (all resolved by the caller — DF-4).
+    ///
+    /// `server_env` is what the SPAWNING host hands every agent's MCP server — its own
+    /// resolved state root, so an agent reads and writes the store its run does. It lands in
+    /// the generated MCP config's server entry and nowhere else: not the harness process's
+    /// environment, not the persisted mint. A route cannot reach it.
     pub fn new(
         routes: HashMap<String, AgentRoute>,
         engine: SpawnEngine,
         audit: AuditDb,
         base: impl Into<Utf8PathBuf>,
+        server_env: BTreeMap<String, String>,
     ) -> Self {
         Self {
             routes,
             engine,
             audit,
             base: base.into(),
+            server_env,
         }
     }
 
@@ -282,6 +302,7 @@ impl WorkflowAgentSpawner {
             self.engine.clone(),
             self.audit.clone(),
             self.base.clone(),
+            self.server_env.clone(),
             route,
             req,
             cancel,
@@ -300,12 +321,13 @@ impl AgentSpawner for WorkflowAgentSpawner {
         let engine = self.engine.clone();
         let audit = self.audit.clone();
         let base = self.base.clone();
+        let server_env = self.server_env.clone();
         let route = self.routes.get(&req.agent_type).cloned();
         async move {
             let route = route.ok_or_else(|| {
                 as_spawn(WorkflowSpawnError::UnknownAgentType(req.agent_type.clone()))
             })?;
-            spawn_one(engine, audit, base, route, req, cancel).await
+            spawn_one(engine, audit, base, server_env, route, req, cancel).await
         }
     }
 }
@@ -318,6 +340,7 @@ async fn spawn_one(
     engine: SpawnEngine,
     audit: AuditDb,
     base: Utf8PathBuf,
+    server_env: BTreeMap<String, String>,
     route: AgentRoute,
     req: AgentSpawnRequest,
     cancel: CancelToken,
@@ -388,7 +411,8 @@ async fn spawn_one(
     // seeded tree; the minted lagom seed replaces the route's placeholder mcp_seed.
     let mut profile = route.profile.clone();
     profile.cwd = None; // ⇒ adapters resolve cwd to the seeded workspace
-    profile.config_seed.mcp_seed = gate.mcp_seed.clone();
+    profile.config_seed.mcp_seed =
+        with_server_env(gate.mcp_seed.clone(), SERVER_NAME, &server_env).map_err(as_spawn)?;
     profile.config_seed.config_dir = run_config_dir(route.kind, &seeded);
     let output_mode = profile.output_mode;
 
@@ -402,12 +426,13 @@ async fn spawn_one(
     let prepared = {
         let adapter = adapter_for(route.kind);
         adapter
-            .prepare_with_credentials(
+            .prepare_spawn(
                 &profile,
                 &seeded,
                 &prompt,
                 &route.deny_tools,
                 &route.credentials,
+                route.effort.as_deref(),
             )
             .map_err(as_spawn)?
     };
@@ -527,6 +552,40 @@ async fn spawn_one(
             audit_run_id: child_run_id,
         }),
     }
+}
+
+/// `seed` with `env` set as the `server` entry's `env` table — the MCP-config channel a harness
+/// launches that server with. An empty `env` leaves the seed as it was. A seed with no object
+/// entry under `server`, or one already carrying `env`, is refused: either would hand the
+/// server an environment nobody chose.
+fn with_server_env(
+    mut seed: Value,
+    server: &str,
+    env: &BTreeMap<String, String>,
+) -> Result<Value, WorkflowSpawnError> {
+    if env.is_empty() {
+        return Ok(seed);
+    }
+    let missing = || WorkflowSpawnError::ServerEntryMissing {
+        server: server.to_owned(),
+    };
+    let entry = seed
+        .get_mut("mcpServers")
+        .and_then(|servers| servers.get_mut(server))
+        .and_then(Value::as_object_mut)
+        .ok_or_else(missing)?;
+    if entry.contains_key("env") {
+        return Err(missing());
+    }
+    entry.insert(
+        "env".to_owned(),
+        Value::Object(
+            env.iter()
+                .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                .collect(),
+        ),
+    );
+    Ok(seed)
 }
 
 /// Parse a success run's terminal text as JSON when it is valid, else preserve it
@@ -652,6 +711,35 @@ async fn write_seed(f: &SeedFile) -> Result<(), WorkflowSpawnError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The host environment lands on the named server's entry, and a seed with nowhere free to
+    /// take it is refused rather than spawned without it.
+    #[test]
+    fn server_env_lands_on_the_named_entry_or_refuses() {
+        let seed = serde_json::json!({ "mcpServers": { "hylla": { "command": "lagom" } } });
+        let env = BTreeMap::from([("K".to_owned(), "/v".to_owned())]);
+        let out = with_server_env(seed.clone(), "hylla", &env).expect("entry present");
+        assert_eq!(
+            out["mcpServers"]["hylla"]["env"],
+            serde_json::json!({ "K": "/v" })
+        );
+        assert_eq!(out["mcpServers"]["hylla"]["command"], "lagom");
+
+        assert_eq!(
+            with_server_env(seed.clone(), "hylla", &BTreeMap::new()).expect("empty"),
+            seed
+        );
+        for refused in [
+            serde_json::json!({ "mcpServers": {} }),
+            serde_json::json!({ "mcpServers": { "hylla": "lagom" } }),
+            serde_json::json!({ "mcpServers": { "hylla": { "env": {} } } }),
+        ] {
+            assert!(matches!(
+                with_server_env(refused, "hylla", &env),
+                Err(WorkflowSpawnError::ServerEntryMissing { .. })
+            ));
+        }
+    }
 
     /// DF-5 JSON branch: valid JSON terminal text becomes that JSON value.
     #[test]
