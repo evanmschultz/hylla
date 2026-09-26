@@ -1,6 +1,8 @@
 """The subject guard must refuse exactly what the commit rules refuse."""
 
+import atexit
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,7 +12,17 @@ TOOL = Path(__file__).with_name("land.py")
 sys.path.insert(0, str(TOOL.parent))
 
 import land  # noqa: E402
+import reap  # noqa: E402
 from land import subject_problem  # noqa: E402
+
+# `land.reap` cleans build dirs under whatever `reap.py root` resolves, in a child process that
+# inherits this env: without a box of its own, this suite would reach the real scratch root.
+BOX = tempfile.mkdtemp(dir="/private/tmp", prefix="land-test-box-")
+atexit.register(shutil.rmtree, BOX, True)
+os.environ[reap.CONFINE_VAR] = BOX
+os.environ[reap.SCRATCH_VAR] = BOX
+os.environ.pop(reap.REQUIRE_MOUNT_VAR, None)
+reap.init_root(BOX)
 
 
 def git(*args, cwd):
@@ -135,26 +147,42 @@ def build_dir_failures() -> list[str]:
     is the failure this exists to catch, and a stub cannot show it.
     """
     bad = []
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
         root = Path(tmp)
-        repo, scratch = root / "main", root / "scratch"
+        repo, scratch, lanes = root / "main", root / "scratch", root / "lanes"
         (repo / "src").mkdir(parents=True)
         scratch.mkdir()
+        # A real git repo: the ownership check lists its worktrees.
+        git("init", "-q", "-b", "main", cwd=repo)
+        git("config", "user.email", "t@t", cwd=repo)
+        git("config", "user.name", "t", cwd=repo)
         (repo / "Cargo.toml").write_text('[package]\nname = "probe"\nversion = "0.0.0"\nedition = "2021"\n')
         (repo / "src" / "lib.rs").write_text("pub fn f() {}\n")
-        owned = [scratch / f"hylla-gate-lane-probe{s}" for s in ("", "-tauri", "-mobile")]
+        (repo / ".gitignore").write_text("/target\n")
+        git("add", "-A", cwd=repo)
+        git("commit", "-q", "-m", "feat(x): crate", cwd=repo)
+        seed = root / "seed"
+        done = subprocess.run(
+            ["cargo", "build", "-q", "--offline"],
+            cwd=repo,
+            env={**os.environ, "CARGO_TARGET_DIR": str(seed)},
+            capture_output=True,
+            text=True,
+        )
+        if done.returncode != 0:
+            return [f"could not build a real target dir to clean: {done.stderr.strip()}"]
+
+        def built(name: str) -> Path:
+            target = scratch / name
+            shutil.rmtree(target, ignore_errors=True)
+            shutil.copytree(seed, target, symlinks=True)
+            return target
+
+        # Spelled out, never read from reap's list, so shrinking that list turns this red.
+        owned = [built(f"hylla-gate-lane-probe{s}")
+                 for s in ("", "-tauri", "-mobile", "-rel", "-doclint", "-docwarn")]
         # A lane whose name merely STARTS with this one's must survive.
-        other = scratch / "hylla-gate-lane-probe2"
-        for target in (*owned, other):
-            done = subprocess.run(
-                ["cargo", "build", "-q", "--offline"],
-                cwd=repo,
-                env={**os.environ, "CARGO_TARGET_DIR": str(target)},
-                capture_output=True,
-                text=True,
-            )
-            if done.returncode != 0:
-                return [f"could not build a real target dir to clean: {done.stderr.strip()}"]
+        other = built("hylla-gate-lane-probe2")
         land.REPO = repo
         if land.clean_build_dirs("probe", root=scratch) != 0:
             bad.append("clean_build_dirs reported a failure on real target dirs")
@@ -163,6 +191,33 @@ def build_dir_failures() -> list[str]:
                 bad.append(f"reap left cargo artifacts in {target.name}")
         if not any(other.rglob("*.rlib")):
             bad.append("reap cleaned a DIFFERENT lane's build dir that shares a name prefix")
+
+        # `probe-rel` is `probe`'s -rel dir OR a live lane of its own: a registered lane owns it.
+        git("worktree", "add", "-q", "-b", f"{land.BRANCH_PREFIX}probe-rel",
+            str(lanes / f"{land.PREFIX}probe-rel"), cwd=repo)
+        owned = [built(f"hylla-gate-lane-probe{s}") for s in ("", "-rel")]
+        land.clean_build_dirs("probe", root=scratch)
+        if not any(owned[1].rglob("*.rlib")):
+            bad.append("landing probe cleaned hylla-gate-lane-probe-rel, which live lane probe-rel owns")
+        if any(owned[0].rglob("*.rlib")):
+            bad.append("control: with probe-rel live, probe's own dir was not cleaned")
+
+        # The developer's Dev app runs from this dir; nothing holds it between runs.
+        dev = built("hylla-gate-lane-dev-phone-tauri")
+        land.clean_build_dirs("dev-phone", root=scratch)
+        if not any(dev.rglob("*.rlib")):
+            bad.append("landing dev-phone cleaned the Dev app's build dir")
+
+        # A listing that fails cannot say who owns what: nothing is cleaned, and it says so.
+        target = built("hylla-gate-lane-probe")
+        # A crate but not a repo, so `cargo clean` itself would succeed: only the listing refuses.
+        land.REPO = root / "not-a-repo"
+        shutil.copytree(repo, land.REPO, ignore=shutil.ignore_patterns(".git"))
+        rc = land.clean_build_dirs("probe", root=scratch)
+        if not any(target.rglob("*.rlib")):
+            bad.append("a failed worktree listing still let land clean a build dir")
+        if rc == 0:
+            bad.append("a failed worktree listing was reported as success")
     return bad
 
 
