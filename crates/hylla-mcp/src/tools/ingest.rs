@@ -305,6 +305,12 @@ pub fn session_bounds(declared: &hylla_settings::LspSessionBounds) -> hylla_inge
         // both before any session is configured; nothing reads what is set here.
         process_id: None,
         initialization_options: None,
+        // Server status extensions have no declaration surface yet, so none is
+        // sent and readiness is decided by probing alone.
+        experimental_capabilities: None,
+        ready_failures: Vec::new(),
+        // No declared bound yet: bage's own default tail.
+        stderr_tail_bytes: hylla_ingest::SessionBounds::default().stderr_tail_bytes,
     }
 }
 

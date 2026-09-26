@@ -1,10 +1,14 @@
-# bage — DIGEST IS STALE, PINNED TAG IS `v0.8.4`
+# bage — DIGEST IS STALE, PINNED TAG IS `v0.10.0`
 
-> **This digest documents `v0.7.0`. `Cargo.toml:43` pins `tag = "v0.8.4"`.** HYLLA.md §7 requires
+> **This digest documents `v0.7.0`. `Cargo.toml:47` pins `tag = "v0.10.0"`.** HYLLA.md §7 requires
 > reading `HYLLA_NODE_CONTRACT.md` in the bage repo AT THE PINNED TAG, never at `main` and never from
-> a digest that has fallen behind. Three places send readers here — `Cargo.toml:42`,
+> a digest that has fallen behind. Three places send readers here — `Cargo.toml:46`,
 > `crates/hylla-model/src/locator.rs:169`, `crates/hylla-ingest/src/builder/ids.rs:5` — so treat
-> everything below as v0.7.0-era until it is re-derived against v0.8.4.
+> everything below as v0.7.0-era until it is re-derived against v0.10.0.
+>
+> **The `Session` signatures below are v0.7.0's.** From v0.10.0 the WAL is one file per intent,
+> bage undoes a failed op itself, and `Session::recover` returns a `RecoverReport` of paths it left
+> as found. The contract is bage's `SPEC.md` §4.6-4.7 at the pinned tag.
 >
 > The normalization order and xxh64 parity vectors below are version-independent constants and are
 > still correct; the API surface is what may have moved.

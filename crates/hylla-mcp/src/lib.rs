@@ -901,10 +901,11 @@ impl HyllaServer {
         prompt_profile::Taxonomy::over(declaration, self.settings.as_ref()).await
     }
 
-    /// Replays any GDD edit-session WAL intent a prior process left dangling
-    /// (crash between a prepare and its commit), converging every affected
-    /// file + the graph and clearing the WAL. A no-op on a clean/empty home,
-    /// so it is always safe to call once on startup.
+    /// Replays any GDD edit-session WAL intent a prior process left, keeping
+    /// landed changes, undoing unfinished ones, and clearing the WAL. A no-op
+    /// on a clean/empty home, so it is always safe to call once on startup.
+    /// A path recovery left as found fails it with
+    /// [`hylla_gdd::CoordinatorError::RecoverLeftPaths`], the only record of it.
     pub fn recover_gdd(&self) -> Result<(), hylla_gdd::CoordinatorError> {
         self.gdd.recover()
     }

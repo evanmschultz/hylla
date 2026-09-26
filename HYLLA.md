@@ -1250,7 +1250,7 @@ deleted; `git show <sha>:<path>` still reads them.
      because instrumented tests always execute.
   **What IS floor:** 185 test executables averaging ~19.9 MiB, each statically linking libsql-ffi,
   20 tree-sitter grammars, pdfium and rustls. **Steady state ~20-25 GB, NOT single digits.**
-  (bage `v0.8.7` ships **19** grammar crates — `tree-sitter-typescript` supplies two languages — so
+  (bage `v0.10.0` ships **19** grammar crates — `tree-sitter-typescript` supplies two languages — so
   20 grammars and `Lang::ALL` = 21 variants counting the grammar-free `Text` fallback.)
   **NO ECOSYSTEM ANSWER IS BEING MISSED:** ripgrep, rust-lang/cargo and tokio ship no local build
   tuning at all; rustc-dev-guide's own advice is to "check the size of the build directory from time
