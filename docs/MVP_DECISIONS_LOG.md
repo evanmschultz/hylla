@@ -14963,3 +14963,24 @@ Answered as board questions (DL-391 item 1).
 
 Broken if: a Go repo that must ignore go.mod after the bage bump lands; a `hylla-*.json` app settings
 file; a lagom limit read from a file at run time.
+
+## DL-395 · APPROXIMATE SEARCH PICK BY RESEARCH; PHONE READS THE THEME; A TYPE DECLARES ITS SPLITTER; YAML REFUSE-THEN-PARSE (dev-ruled 2026-09-26)
+
+Answered as board questions (DL-391 item 1).
+
+1. **Approximate vector search (DL-348 item 8) after the SQLite move:** pick whichever of sqlite-vec's
+   approximate mode or a Rust HNSW crate gives the BETTER RESULTS once stable, and it must have
+   strong community support and hard, active development. Chosen by research and benchmark, not
+   by age; if the pick is young its docs say it may be flaky. Until it lands, asking for approximate
+   search fails loudly.
+2. **Every paired phone may READ the desktop theme by default** (`theme_authority_snapshot`,
+   read-only). Changing it still needs a declaration.
+3. **An artifact TYPE declares its splitter and size** — this is what DL-383 item 3's "break points
+   connected and checked together" means. Ingest refuses a type / prompt set / splitter mismatch
+   before any write.
+4. **The workflow-YAML check refuses YAML features it cannot read now** (anchors, aliases), and is
+   rewritten on a real YAML parser as its own lane, after checking which parser keeps the comments
+   the checks read.
+
+Broken if: an approximate index picked without a benchmark; a phone refused a theme read; an
+artifact type with no declared splitter; a workflow YAML alias silently accepted.
