@@ -1157,6 +1157,31 @@ impl From<hylla_ingest::ImplementsGap> for ImplementsGapDto {
     }
 }
 
+/// One body-less container declaration with no edge to its body: its summary,
+/// and every summary above it, is grounded in nothing the body says.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DeclaredBodyGapDto {
+    /// The declaration's node id.
+    pub node_id: String,
+    /// `server_placed_nowhere`: the server named no body inside the ingested
+    /// tree. `name_absent_from_span`: the declaration's name is not in its own
+    /// bytes, so there was nowhere to ask.
+    pub reason: String,
+}
+
+impl From<hylla_ingest::DeclaredBodyGap> for DeclaredBodyGapDto {
+    fn from(g: hylla_ingest::DeclaredBodyGap) -> Self {
+        let reason = match g.reason {
+            hylla_ingest::DeclaredBodyGapReason::ServerPlacedNowhere => "server_placed_nowhere",
+            hylla_ingest::DeclaredBodyGapReason::NameAbsentFromSpan => "name_absent_from_span",
+        };
+        Self {
+            node_id: g.node_id,
+            reason: reason.into(),
+        }
+    }
+}
+
 /// One declared skip-list list, wire-shaped.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct DeclaredSkipListDto {
@@ -1300,6 +1325,10 @@ pub struct IngestOutput {
     /// Served languages whose `implements` edges were never asked for, and why.
     /// Empty means every served language was asked.
     pub implements_gaps: Vec<ImplementsGapDto>,
+    /// Body-less container declarations (Rust's `mod x;`) left with no edge to
+    /// their body. Each is summarised from nothing, and so is every container
+    /// above it. Empty means every such declaration was linked.
+    pub declared_body_gaps: Vec<DeclaredBodyGapDto>,
     /// The skip list applied and every file it kept out of the walk.
     pub skip_list: SkipListDto,
     /// The declared character size units were split at, and every unit that
@@ -1368,6 +1397,11 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
                 .implements_gaps
                 .into_iter()
                 .map(ImplementsGapDto::from)
+                .collect(),
+            declared_body_gaps: r
+                .declared_body_gaps
+                .into_iter()
+                .map(DeclaredBodyGapDto::from)
                 .collect(),
             skip_list: r.skip_list.into(),
             split_max_chars: r.content_splits.limit_chars,
@@ -2274,6 +2308,37 @@ mod tests {
         );
         assert_eq!(json["implements_gaps"][1]["language"], "zig");
         assert_eq!(json["implements_gaps"][1]["reason"], "server_cannot_answer");
+    }
+
+    /// A body-less declaration left with no edge to its body is named on the
+    /// wire with the reason, so its ungrounded summary is never read as complete.
+    #[test]
+    fn ingest_output_names_every_declared_body_gap_on_the_wire() {
+        let report = hylla_ingest::IngestReport {
+            declared_body_gaps: vec![
+                hylla_ingest::DeclaredBodyGap {
+                    node_id: "a".to_owned(),
+                    reason: hylla_ingest::DeclaredBodyGapReason::NameAbsentFromSpan,
+                },
+                hylla_ingest::DeclaredBodyGap {
+                    node_id: "b".to_owned(),
+                    reason: hylla_ingest::DeclaredBodyGapReason::ServerPlacedNowhere,
+                },
+            ],
+            ..Default::default()
+        };
+        let out: IngestOutput = report.into();
+        let json = serde_json::to_value(&out).expect("serialize");
+        assert_eq!(json["declared_body_gaps"][0]["node_id"], "a");
+        assert_eq!(
+            json["declared_body_gaps"][0]["reason"],
+            "name_absent_from_span"
+        );
+        assert_eq!(json["declared_body_gaps"][1]["node_id"], "b");
+        assert_eq!(
+            json["declared_body_gaps"][1]["reason"],
+            "server_placed_nowhere"
+        );
     }
 
     /// The load-bearing acceptance behavior: ingesting a real fixture

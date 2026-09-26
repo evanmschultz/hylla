@@ -173,6 +173,31 @@ impl Report {
                         unasked.join(", ")
                     ));
                 }
+                // A body-less declaration with no edge to its body is summarised
+                // from nothing, and so is every container above it.
+                if !r.ingest.declared_body_gaps.is_empty() {
+                    let unlinked: Vec<String> = r
+                        .ingest
+                        .declared_body_gaps
+                        .iter()
+                        .map(|g| {
+                            let why = match g.reason {
+                                hylla_ingest::DeclaredBodyGapReason::ServerPlacedNowhere => {
+                                    "server placed it nowhere"
+                                }
+                                hylla_ingest::DeclaredBodyGapReason::NameAbsentFromSpan => {
+                                    "name not in its span"
+                                }
+                            };
+                            format!("{} ({why})", g.node_id)
+                        })
+                        .collect();
+                    line.push_str(&format!(
+                        "; WARNING: NO body found for declaration(s), summaries above them are \
+                         ungrounded: {}",
+                        unlinked.join(", ")
+                    ));
+                }
                 if let Some(skips) = skip_list_line(&r.ingest.skip_list) {
                     line.push_str(&skips);
                 }
@@ -1218,6 +1243,27 @@ mod tests {
         let line = report.human();
         assert!(
             line.contains("NO implements edges asked for: go (no type declared implementable)"),
+            "{line}"
+        );
+    }
+
+    /// A `mod x;` the server placed nowhere reaches the human line as a warning, named.
+    #[test]
+    fn ingest_human_line_warns_on_declared_body_gaps() {
+        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                declared_body_gaps: vec![hylla_ingest::DeclaredBodyGap {
+                    node_id: "x@main::src/lib.rs/report".to_string(),
+                    reason: hylla_ingest::DeclaredBodyGapReason::ServerPlacedNowhere,
+                }],
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        let line = report.human();
+        assert!(line.contains("WARNING: NO body found"), "{line}");
+        assert!(
+            line.contains("x@main::src/lib.rs/report (server placed it nowhere)"),
             "{line}"
         );
     }

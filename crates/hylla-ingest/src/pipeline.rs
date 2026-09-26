@@ -51,6 +51,7 @@ use crate::embedding::{
     resolve_embedding_inputs,
 };
 use crate::ignore_list::CallIgnore;
+use crate::lsp::bodies::{self as lsp_bodies, DeclaredBodyError};
 #[cfg(test)]
 use crate::lsp::calls::LSP_CALLS_PROVENANCE;
 use crate::lsp::calls::{self as lsp_calls, CallEdgeError};
@@ -473,6 +474,10 @@ where
     /// the graph's `implements` edges cannot be built.
     #[error("build `implements` edges from the language servers: {0}")]
     ImplementsEdges(#[from] ImplementsEdgeError),
+    /// A ready server could not say where a body-less container declaration's
+    /// body is, so the edge grounding its summary cannot be built.
+    #[error("build declared-body `references` edges from the language servers: {0}")]
+    DeclaredBodyEdges(#[from] DeclaredBodyError),
     /// The lockfile build-surface walk failed (unreadable lockfile, malformed
     /// dependency surface). Fail-loud: a swallowed lockfile
     /// error would silently drop the within-corpus `deps.Package`/`depends_on`
@@ -1773,6 +1778,7 @@ where
         // candidate that would be refused anyway; before the request digest,
         // so the edges are part of what a checkpoint authenticates.
         let mut implements_gaps = Vec::new();
+        let mut declared_body_gaps = Vec::new();
         if let Some(lease) = lease.as_mut() {
             let root = lease.checkout_root().to_owned();
             let parallelism = lease.policy().query_parallelism;
@@ -1881,6 +1887,43 @@ where
             }
             implements_gaps = implements.gaps();
             cs.edges.extend(implements.edges);
+
+            let phase = PhaseClock::start(&artifact, "lsp.declared_bodies");
+            let bodies = lsp_bodies::build(
+                lease.sessions(),
+                &root,
+                parallelism,
+                &self.embedding_units,
+                &source,
+                &import_uses,
+                &artifact,
+                version,
+                &cs.nodes,
+                &cs.edges,
+                &depth,
+            )
+            .await?;
+            phase.finish(bodies.edges.len());
+            declared_body_gaps = bodies.gaps();
+            // Warn, not info: each gap is a summary grounded in nothing, and every container
+            // above it waits on that summary.
+            if !bodies.unresolved.is_empty() {
+                tracing::warn!(
+                    artifact = %artifact,
+                    unresolved = ?bodies.unresolved,
+                    "declared bodies: body-less containers the server placed nowhere in the \
+                     tree; each is offered with nothing below it"
+                );
+            }
+            if !bodies.unnamed.is_empty() {
+                tracing::warn!(
+                    artifact = %artifact,
+                    unnamed = ?bodies.unnamed,
+                    "declared bodies: body-less containers whose name is absent from their span \
+                     were not queried; each is offered with nothing below it"
+                );
+            }
+            cs.edges.extend(bodies.edges);
         }
 
         // After the last edge lands, so the dependency graph the carry-over
@@ -2080,6 +2123,7 @@ where
             reconcile,
             unserved_languages,
             implements_gaps,
+            declared_body_gaps,
             lockfile_dependencies,
             skip_list: SkipListReport {
                 declared: Some(Box::new(self.skip_list.clone())),

@@ -360,6 +360,41 @@ impl WorkflowAgentSpawner {
     ) -> Result<Vec<String>, hylla_audit::AuditError> {
         close_killed_serves(&self.audit, agent_id).await
     }
+
+    /// Records on `audit_run_id` why its caller judged a run failed that ended well — `verdict`,
+    /// then the end of the agent's own final text — and returns that reason, so the audit row and
+    /// the surfaced error say the same thing.
+    ///
+    /// # Errors
+    /// The audit write failed or was refused; the reason is not recorded.
+    pub async fn record_caller_verdict(
+        &self,
+        audit_run_id: &str,
+        verdict: &str,
+        output: &Value,
+    ) -> Result<String, hylla_audit::AuditError> {
+        let detail = caller_verdict_detail(verdict, output);
+        self.audit
+            .record_failure_detail(audit_run_id, &detail)
+            .await?;
+        Ok(detail)
+    }
+}
+
+/// `verdict`, then the end of the agent's final text: the words it finished on.
+fn caller_verdict_detail(verdict: &str, output: &Value) -> String {
+    let text = match output {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    if text.trim().is_empty() {
+        format!("{verdict}\nresult: empty")
+    } else {
+        format!(
+            "{verdict}\n{}",
+            failure_section("result", text.as_bytes(), 0)
+        )
+    }
 }
 
 /// The outcome a run gets when its server was killed rather than let close it.
@@ -902,6 +937,38 @@ async fn write_seed(f: &SeedFile) -> Result<(), WorkflowSpawnError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A caller's verdict carries the END of the agent's final text, bounded, naming what was
+    /// cut; JSON output is quoted as the agent wrote it.
+    #[test]
+    fn a_caller_verdict_keeps_the_end_of_the_agents_final_text() {
+        let verdict = "the agent finished without an accepted submit";
+        let said = serde_json::json!({ "submitted": true, "summary": "prices a quote" });
+        let detail = caller_verdict_detail(verdict, &said);
+        assert_eq!(detail, format!("{verdict}\nresult: {said}"));
+
+        let long = format!("{}TAIL", "x".repeat(FAILURE_SECTION_LIMIT * 2));
+        let detail = caller_verdict_detail(verdict, &Value::String(long.clone()));
+        assert!(detail.starts_with(verdict), "{detail}");
+        assert!(detail.ends_with("TAIL"), "the end is kept");
+        assert!(
+            detail.len() < verdict.len() + FAILURE_SECTION_LIMIT + 100,
+            "bounded: {}",
+            detail.len()
+        );
+        assert!(
+            detail.contains(&format!(
+                "{} earlier bytes cut",
+                long.len() - FAILURE_SECTION_LIMIT
+            )),
+            "{detail}"
+        );
+
+        assert_eq!(
+            caller_verdict_detail(verdict, &Value::String("  ".into())),
+            format!("{verdict}\nresult: empty")
+        );
+    }
 
     /// The host environment lands on the named server's entry, and a seed with nowhere free to
     /// take it is refused rather than spawned without it.

@@ -71,8 +71,8 @@ pub use audit_agent::{
 pub use board::{Board, Column};
 pub use def::{
     Arm, COMPOSITE_KIND, CompositeDef, CompositeError, CompositeLibrary, DEFINITION_SCHEMA_VERSION,
-    Edge, ForEach, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, SchemaShapeError,
-    Subscription, WorkflowDefinition, canonical_json, conditional_input_hash,
+    Edge, ForEach, Gate, GateExpiry, Graph, Inputs, ItemExhausted, ItemRetry, Node, PromptKey,
+    SchemaShapeError, Subscription, WorkflowDefinition, canonical_json, conditional_input_hash,
     definition_json_schema, executable_node_kinds, input_hash,
 };
 pub use defaults::{

@@ -507,6 +507,7 @@ mod tests {
             feed_tool: "feed".into(),
             context_tool: "ctx".into(),
             bind: NODE_PIN_ARG.into(),
+            retry: None,
         };
         assert_eq!(pinnable_bind("s", &for_each), Ok(()));
         for_each.bind = "item_id".into();

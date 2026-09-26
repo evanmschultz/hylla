@@ -15,6 +15,7 @@ pub mod not_read;
 pub mod lsp {
     //! Language servers a code ingest builds its edges from.
 
+    pub mod bodies;
     pub mod calls;
     pub mod detect;
     pub mod implements;
@@ -87,8 +88,8 @@ pub use refutation::{
     dependants_of, mark_refuted, review_due_nodes,
 };
 pub use report::{
-    ContentSplitReport, ImplementsGap, ImplementsGapReason, IngestReport, SkipReason, SkippedFile,
-    UnservedLanguage,
+    ContentSplitReport, DeclaredBodyGap, DeclaredBodyGapReason, ImplementsGap, ImplementsGapReason,
+    IngestReport, SkipReason, SkippedFile, UnservedLanguage,
 };
 pub use retraction::{
     RetractionError, RetractionEvent, RetractionKind, RetractionSource, normalize_doi,

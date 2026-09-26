@@ -13,7 +13,8 @@
         "for_each": {
           "feed_tool": "hylla_enrichment_ready",
           "context_tool": "hylla_enrichment_context",
-          "bind": "node_id"
+          "bind": "node_id",
+          "retry": { "max_retries": 2, "on_exhausted": "fail_step" }
         }
       }
     ],
