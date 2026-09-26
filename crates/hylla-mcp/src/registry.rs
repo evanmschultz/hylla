@@ -391,6 +391,24 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    // The phone link's settings.db row: the same declaration the desktop app's
+    // Settings > Phone link writes, through the same validated write.
+    ToolSpec {
+        wire_name: "hylla_admin_phone_link_get",
+        summary: "Orch-only: reads the phone link settings (on/off, listen address, commands).",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_phone_link_set",
+        summary: "Orch-only: validates and saves the phone link settings; a running desktop applies them without a relaunch.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     // Kanban card surface over work.db. card_id and agent_id are pinned per
     // spawn and checked against the serve's own pin: the read is `O`, the three
     // writes `Wc`. The board is `Sm`: only the orchestrator's unpinned serve
@@ -890,6 +908,8 @@ mod tests {
             "hylla_admin_harness_delete",
             "hylla_admin_routes_set",
             "hylla_admin_routes_list",
+            "hylla_admin_phone_link_get",
+            "hylla_admin_phone_link_set",
             "hylla_board_get",
             "hylla_workflow_run",
             "hylla_workflow_resume",
@@ -1004,6 +1024,8 @@ mod tests {
             ("hylla_admin_harness_delete", Sm),
             ("hylla_admin_routes_set", Sm),
             ("hylla_admin_routes_list", Sm),
+            ("hylla_admin_phone_link_get", Sm),
+            ("hylla_admin_phone_link_set", Sm),
             ("hylla_card_get", O),
             ("hylla_card_comment", Wc),
             ("hylla_card_ask", Wc),

@@ -7,6 +7,11 @@ import {
   usePhoneLink,
 } from "@/lib/remote/phoneLink";
 import { SectionHeader } from "@/settings/components/SectionHeader";
+import {
+  type PhoneLinkSettingsClient,
+  PhoneLinkSettingsForm,
+  tauriPhoneLinkSettingsClient,
+} from "./PhoneLinkSettings";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { type JSX, useEffect, useState } from "react";
@@ -48,11 +53,8 @@ export type PairingView =
       autoRevoked: AutoRevoked[];
     }
   | {
-      /** Nothing declares a bind: a state to explain, not a fault. */
+      /** The link is off in settings: a state, not a fault. */
       state: "off";
-      settingsFile: string;
-      key: string;
-      envVar: string;
     };
 
 export type { LiveConnection } from "@/lib/remote/phoneLink";
@@ -95,8 +97,10 @@ function when(unix: number): string {
 
 export function PairingPanel({
   client = tauriPairingClient,
+  settingsClient = tauriPhoneLinkSettingsClient,
 }: {
   client?: PairingClient;
+  settingsClient?: PhoneLinkSettingsClient;
 }): JSX.Element {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [busy, setBusy] = useState(false);
@@ -141,6 +145,12 @@ export function PairingPanel({
     }
   };
 
+  const reshow = () =>
+    client.show().then(
+      (view) => setState({ kind: "ready", view }),
+      (e) => setState({ kind: "error", message: message(e) }),
+    );
+
   const rotate = async () => {
     setConfirming(false);
     await perform(() => client.rotate());
@@ -156,11 +166,15 @@ export function PairingPanel({
     <div className="flex flex-col gap-5">
       <div className="flex items-start justify-between gap-3">
         <SectionHeader
-          title="Pair a phone"
-          description="Open this link in the phone app to reach this desktop's terminals."
+          title="Phone link"
+          description="Use this computer's terminals from your phone."
         />
         <PhoneLinkDot client={client} always />
       </div>
+      <PhoneLinkSettingsForm
+        client={settingsClient}
+        onSaved={() => void reshow()}
+      />
       {state.kind === "loading" && (
         <div role="status" className="text-sm text-muted-foreground">
           Loading pairing code…
@@ -188,23 +202,9 @@ export function PairingPanel({
         <div
           role="status"
           data-testid="pairing-off"
-          className="flex flex-col gap-2 text-[12px] text-muted-foreground"
+          className="text-[12px] text-muted-foreground"
         >
-          <span>
-            The remote terminal is off: nothing declares{" "}
-            <code className="font-mono">{state.view.key}</code>.
-          </span>
-          <span>
-            Uncomment <code className="font-mono">bind</code> in{" "}
-            <code
-              data-testid="pairing-settings-file"
-              className="select-text break-all font-mono"
-            >
-              {state.view.settingsFile}
-            </code>{" "}
-            (or set <code className="font-mono">{state.view.envVar}</code> in
-            the launch environment), then relaunch Hylla.
-          </span>
+          Turn the phone link on to get a pairing code.
         </div>
       )}
       {state.kind === "ready" &&

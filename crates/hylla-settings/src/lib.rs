@@ -38,6 +38,7 @@ mod harness;
 mod lsp;
 mod lsp_session;
 mod migrate;
+mod phone_link;
 mod profile_name;
 mod prompt;
 mod prompt_group;
@@ -70,6 +71,10 @@ pub use lsp_session::{
     shipped_lsp_session_bounds, shipped_lsp_session_pool,
 };
 pub use migrate::SCHEMA_VERSION;
+pub use phone_link::{
+    InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError, PhoneLinkTuning,
+    is_unspecified_host, shipped_full_app_commands, shipped_phone_link,
+};
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
 pub use prompt_group::{PromptGroup, PromptGroupError, ReferencingTemplate};
