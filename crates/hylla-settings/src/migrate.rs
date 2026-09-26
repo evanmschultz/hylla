@@ -49,10 +49,12 @@
 //! the server rather than to a timing bound, v30 `artifact_roots`, the checkout
 //! an artifact was last ingested from — the machine-local anchor a root-relative
 //! path id resolves against, v31 a `uuid` on every row of every table created
-//! before `uuid` was part of each new table's shape, and the prompt-profiles
-//! step ([`PROMPT_PROFILES_STEP_FROM`]) a `description` on every prompt group
-//! (component) and `prompt_profiles`, the named ordered lists of components).
-//! Each
+//! before `uuid` was part of each new table's shape, then [`SEEDED_HASH_STEP`]
+//! `shipped_seed_rows.seeded_hash`, the hash of the body a seed last wrote, so
+//! an unedited shipped row can take a newer shipped body, then the
+//! prompt-profiles step ([`PROMPT_PROFILES_STEP_FROM`]) a `description` on
+//! every prompt group (component) and `prompt_profiles`, the named ordered
+//! lists of components). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -69,9 +71,13 @@ use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retr
 /// The schema version this build produces. Bumped once per shipped migration.
 pub const SCHEMA_VERSION: i64 = PROMPT_PROFILES_STEP_FROM + 1;
 
+/// The version the `seeded_hash` step produces. The ONE place its number
+/// lives: the step arm, the DDL and the tests all derive from it.
+pub(crate) const SEEDED_HASH_STEP: i64 = 32;
+
 /// The pre-step version of the prompt-profiles step: the ONE place its number
 /// lives, so a renumber at landing edits this line alone.
-const PROMPT_PROFILES_STEP_FROM: i64 = 31;
+const PROMPT_PROFILES_STEP_FROM: i64 = 32;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -1035,6 +1041,19 @@ CREATE TABLE IF NOT EXISTS artifact_roots (
 );
 "#;
 
+/// The [`SEEDED_HASH_STEP`] column: `shipped_seed_rows.seeded_hash`, the hash
+/// of the body a seed last wrote under a key.
+///
+/// A later seed compares it with the row's CURRENT body: equal means the user
+/// never edited the row, so a newer shipped body may replace it; different
+/// means the edit is theirs and is kept. NULLABLE with no backfill: a key
+/// seeded before this column existed has no record of what was written, and
+/// guessing one would let a later seed overwrite a user's edit. FROZEN once
+/// shipped.
+const DDL_SEEDED_HASH: &str = r#"
+ALTER TABLE shipped_seed_rows ADD COLUMN seeded_hash TEXT;
+"#;
+
 /// An RFC 4122 v4 uuid minted in SQL — the expression every `uuid DEFAULT`
 /// from v18 on spells inline, so a row gets one on every write path, raw
 /// inserts included, without a dependency this crate does not have.
@@ -1817,6 +1836,13 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                 tx.execute_batch(&v31_uuid_ddl(table)).await.seal()?;
             }
         }
+        from if from == SEEDED_HASH_STEP - 1 => {
+            // Guarded as on the `4` arm: `ALTER ADD COLUMN` is not
+            // self-idempotent. The table exists wherever the `22` arm ran.
+            if !column_exists(tx, "shipped_seed_rows", "seeded_hash").await? {
+                tx.execute_batch(DDL_SEEDED_HASH).await.seal()?;
+            }
+        }
         PROMPT_PROFILES_STEP_FROM => {
             // TABLE guard as on the `15` arm, then the column probe as on the
             // `4` arm, so a part-applied file re-enters cleanly.
@@ -1829,7 +1855,7 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             }
             tx.execute_batch(DDL_PROMPT_PROFILES).await.seal()?;
         }
-        // Unreachable: every gap below SCHEMA_VERSION has a step above.
+        // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
@@ -5091,13 +5117,19 @@ mod tests {
                  INSERT INTO prompt_templates (prompt_group, node_type, action, template, updated_at)
                      VALUES ('rust', 'code.function', 'summarize', 'rust body', '2020-01-01T00:00:00Z');
                  INSERT INTO prompt_templates (prompt_group, node_type, action, template, updated_at)
-                     VALUES ('math-books', 'book.chapter', 'summarize', 'math body', '2020-01-02T00:00:00Z');",
+                     VALUES ('math-books', 'book.chapter', 'summarize', 'math body', '2020-01-02T00:00:00Z');
+                 INSERT INTO workflow_composites (name, body, created_at, updated_at)
+                     VALUES ('judge', '{\"k\":1}', '2020-01-03T00:00:00Z', '2020-01-03T00:00:00Z');
+                 INSERT INTO shipped_seed_rows (seed_set, seed_key, seeded_at, seeded_hash)
+                     VALUES ('workflow_composites', 'judge', '2020-01-03T00:00:00Z', 'abc123');
+                 INSERT INTO shipped_seed_rows (seed_set, seed_key, seeded_at)
+                     VALUES ('lsp_servers', 'rust', '2020-01-03T00:00:00Z');",
             )
             .await
             .expect("pre-step rows");
         }
         let before = template_rows(&path).await;
-        assert_eq!(before.len(), 2);
+        assert_eq!(before.len(), 5, "two templates, one composite, two records");
 
         let db = crate::SettingsDb::open(&path)
             .await
@@ -5135,29 +5167,41 @@ mod tests {
         assert_eq!(db.profile_list(None).await.expect("list").items.len(), 1);
     }
 
-    /// Every template row, whole, in key order — read from a second connection
-    /// so nothing the repo caches can stand in for the bytes.
+    /// Every template, composite and seed-record row, whole, in key order —
+    /// read from a second connection so nothing the repo caches can stand in
+    /// for the bytes.
     async fn template_rows(path: &camino::Utf8Path) -> Vec<Vec<String>> {
         let raw = Builder::new_local(path.as_std_path())
             .build()
             .await
             .expect("build");
         let conn = raw.connect().expect("connect");
-        let mut rows = conn
-            .query(
+        let mut out = Vec::new();
+        for (sql, width) in [
+            (
                 "SELECT prompt_group, node_type, action, template, updated_at, uuid
                  FROM prompt_templates ORDER BY prompt_group, node_type, action",
-                (),
-            )
-            .await
-            .expect("read templates");
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().await.expect("next") {
-            out.push(
-                (0..6)
-                    .map(|i| row.get::<String>(i).expect("text cell"))
-                    .collect(),
-            );
+                6,
+            ),
+            (
+                "SELECT name, body, created_at, updated_at, uuid
+                 FROM workflow_composites ORDER BY name",
+                5,
+            ),
+            (
+                "SELECT seed_set, seed_key, seeded_at, coalesce(seeded_hash, '<null>'), uuid
+                 FROM shipped_seed_rows ORDER BY seed_set, seed_key",
+                5,
+            ),
+        ] {
+            let mut rows = conn.query(sql, ()).await.expect("read rows");
+            while let Some(row) = rows.next().await.expect("next") {
+                out.push(
+                    (0..width)
+                        .map(|i| row.get::<String>(i).expect("text cell"))
+                        .collect(),
+                );
+            }
         }
         out
     }

@@ -2187,8 +2187,10 @@ mod tests {
             camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
         let db = AuditDb::open(&path).await.expect("open file db");
 
+        let empty_floor =
+            r#"{"deny":[],"allow":[],"args":[],"settings":{},"argv_allow":[],"config_allow":[]}"#;
         let mut declared_empty = run("r-empty", Some("wf1"), "a", 100);
-        declared_empty.applied_deny_json = Some("[]".to_owned());
+        declared_empty.applied_deny_json = Some(empty_floor.to_owned());
         db.promote(&declared_empty, &[], &[])
             .await
             .expect("promote a run that denied nothing, deliberately");
@@ -2201,7 +2203,7 @@ mod tests {
 
         let read_empty = db.run("r-empty").await.expect("read").expect("empty row");
         let read_absent = db.run("r-absent").await.expect("read").expect("absent row");
-        assert_eq!(read_empty.applied_deny_json, Some("[]".to_owned()));
+        assert_eq!(read_empty.applied_deny_json.as_deref(), Some(empty_floor));
         assert_eq!(read_absent.applied_deny_json, None);
         assert_ne!(
             read_empty.applied_deny_json, read_absent.applied_deny_json,

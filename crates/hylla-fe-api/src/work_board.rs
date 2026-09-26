@@ -128,10 +128,13 @@ async fn card_thread(
                 for answer in incoming(work, scope, &node.id, WorkEdgeKind::Answers).await? {
                     answers.push(entry(work.node(&answer).await?));
                 }
+                let caused_by = followed_up(work, &node.id).await?;
                 thread.questions.push(KanbanQuestion {
                     id: node.id.as_str().to_owned(),
                     author: node.author.as_str().to_owned(),
+                    title: node.title,
                     body: node.body,
+                    caused_by,
                     answers,
                 });
             }
@@ -140,6 +143,30 @@ async fn card_thread(
         }
     }
     Ok(thread)
+}
+
+/// The question `question` follows up. `caused_by` admits any target, so only
+/// a question target makes a follow-up; two would leave the viewer unable to
+/// say which one it replies to.
+async fn followed_up(
+    work: &WorkGraph,
+    question: &NodeId,
+) -> Result<Option<String>, KanbanBoardError> {
+    let mut prior = None;
+    for edge in work.edges_from(question).await? {
+        if edge.kind != WorkEdgeKind::CausedBy
+            || work.node(&edge.to).await?.kind != WorkNodeKind::Question
+        {
+            continue;
+        }
+        if prior.replace(edge.to.as_str().to_owned()).is_some() {
+            return Err(corrupt(
+                question,
+                "question follows up more than one question",
+            ));
+        }
+    }
+    Ok(prior)
 }
 
 /// Sources of `kind` edges into `to`, in id order so a card reads the same on every poll.
@@ -447,7 +474,9 @@ mod tests {
         let question = |id: &NodeId, body: &str, answers: Vec<KanbanEntry>| KanbanQuestion {
             id: id.as_str().to_owned(),
             author: "board-test".into(),
+            title: None,
             body: body.into(),
+            caused_by: None,
             answers,
         };
         let alpha_card = &board.cards[0];
@@ -565,7 +594,9 @@ mod tests {
                 questions: vec![KanbanQuestion {
                     id: q.id.as_str().to_owned(),
                     author: "board-test".into(),
+                    title: None,
                     body: "which?".into(),
+                    caused_by: None,
                     answers: vec![KanbanEntry {
                         id: a.id.as_str().to_owned(),
                         author: "orch".into(),
@@ -574,6 +605,73 @@ mod tests {
                 }],
                 outcomes: Vec::new(),
             }]
+        );
+    }
+
+    /// A follow-up names the question it replies to; a `caused_by` edge to
+    /// anything but a question makes no follow-up.
+    #[tokio::test]
+    async fn follow_up_question_names_the_question_it_follows() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "k".into(),
+                    author: Author::new("orch").unwrap(),
+                    title: "K".into(),
+                    column: "todo".into(),
+                    body: String::new(),
+                },
+                &cols,
+            )
+            .await
+            .unwrap();
+        let on = (WorkEdgeKind::On, card.id.clone());
+        let first = work
+            .create(
+                node(WorkNodeKind::Question, "q1", "which?"),
+                std::slice::from_ref(&on),
+            )
+            .await
+            .unwrap();
+        let note = work
+            .create(
+                node(WorkNodeKind::Comment, "c", "fyi"),
+                std::slice::from_ref(&on),
+            )
+            .await
+            .unwrap();
+        let follow = work
+            .create(
+                node(WorkNodeKind::Question, "q2", "and then?"),
+                &[on.clone(), (WorkEdgeKind::CausedBy, first.id.clone())],
+            )
+            .await
+            .unwrap();
+        let prompted = work
+            .create(
+                node(WorkNodeKind::Question, "q3", "prompted by a comment"),
+                &[on, (WorkEdgeKind::CausedBy, note.id.clone())],
+            )
+            .await
+            .unwrap();
+
+        let board = kanban_board(&work, &settings).await.expect("board");
+
+        let links: Vec<(&str, Option<&str>)> = board.free_cards[0]
+            .questions
+            .iter()
+            .map(|q| (q.id.as_str(), q.caused_by.as_deref()))
+            .collect();
+        assert_eq!(
+            links,
+            [
+                (first.id.as_str(), None),
+                (follow.id.as_str(), Some(first.id.as_str())),
+                (prompted.id.as_str(), None),
+            ]
         );
     }
 

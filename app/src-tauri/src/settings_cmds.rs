@@ -721,7 +721,7 @@ pub async fn hylla_provider_settings_delete(
 ///
 /// The DAG body is deliberately absent — a list screen renders names, and
 /// shipping every body would hand the FE definitions that have not passed
-/// [`WorkflowDefinition::load`]'s gates. [`hylla_workflow_get`] is the gated
+/// [`WorkflowDefinition::load_stored`]'s gates. [`hylla_workflow_get`] is the gated
 /// door to a body.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WorkflowDefSummaryWire {
@@ -814,14 +814,16 @@ pub async fn hylla_workflow_list(
 }
 
 /// Off-Tauri core of [`hylla_workflow_get`]: reads through
-/// [`WorkflowDefinition::load`], so a stored body that no longer parses,
-/// agrees with its envelope, or validates is surfaced LOUD instead of handed
-/// back. Miss = `Ok(None)`.
+/// [`WorkflowDefinition::load_stored`] — the same call a run resolves with — so a
+/// declaration naming a stored composite reads back as the graph that WOULD run,
+/// and a stored body that no longer parses, resolves, agrees with its envelope,
+/// or validates is surfaced LOUD instead of handed back. The body returned is the
+/// RESOLVED definition. Miss = `Ok(None)`.
 async fn workflow_get_impl(
     settings: &SettingsDb,
     id: &str,
 ) -> Result<Option<serde_json::Value>, String> {
-    let Some(def) = WorkflowDefinition::load(settings, id)
+    let Some(def) = WorkflowDefinition::load_stored(settings, id)
         .await
         .map_err(render_persist_error)?
     else {
@@ -1764,6 +1766,87 @@ mod tests {
             "only the accepted declaration may be listed"
         );
         assert_eq!(listed[0].name, "name-of-wf-good");
+    }
+
+    /// THE ORACLE for THIS host's composite resolution source: a declaration
+    /// naming a composite NOBODY COMPILED reads back through the command as the
+    /// resolved graph a run would execute, and DELETING the row turns the same
+    /// read into a refusal naming it.
+    ///
+    /// `triage-never-shipped` is not a shipped asset, so the accept arm cannot
+    /// pass against the shipped set; and an EMPTY library refuses both arms, so it
+    /// cannot pass either.
+    #[tokio::test]
+    async fn a_stored_composite_reads_back_resolved_and_a_deletion_is_refused() {
+        const WF: &str = "wf-tauri-composite-2d78";
+        const COMPOSITE: &str = "triage-never-shipped-2d78";
+
+        let db = db().await;
+        db.composite_upsert(
+            COMPOSITE,
+            &serde_json::json!({
+                "name": COMPOSITE,
+                "schema_version": hylla_workflow::DEFINITION_SCHEMA_VERSION,
+                "body": {
+                    "nodes": [ { "kind": "agent", "id": "score", "agent_type": "triager",
+                                 "prompt": { "group": "g", "node_type": "triager",
+                                             "action": "score" },
+                                 "inputs": { "candidates": { "step": "candidates",
+                                                             "field": null } } } ],
+                    "edges": []
+                }
+            }),
+        )
+        .await
+        .expect("store the composite");
+        db.workflow_upsert(
+            WF,
+            WF,
+            hylla_workflow::DEFINITION_SCHEMA_VERSION,
+            &serde_json::json!({
+                "id": WF,
+                "name": WF,
+                "schema_version": hylla_workflow::DEFINITION_SCHEMA_VERSION,
+                "graph": {
+                    "nodes": [
+                        { "kind": "agent", "id": "draft", "agent_type": "enrichment",
+                          "prompt": { "group": "g", "node_type": "enrichment",
+                                      "action": "summarize" },
+                          "inputs": {} },
+                        { "kind": "composite", "id": "review", "composite": COMPOSITE,
+                          "inputs": { "candidates": { "step": "draft", "field": null } } }
+                    ],
+                    "edges": [ { "from": "draft", "to": "review" } ]
+                }
+            }),
+        )
+        .await
+        .expect("store the declaration verbatim");
+
+        let read = workflow_get_impl(&db, WF)
+            .await
+            .expect("a stored composite must resolve")
+            .expect("present");
+        let review = read["graph"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|n| n["id"] == "review")
+            .unwrap_or_else(|| panic!("review step missing: {read}"));
+        assert_eq!(
+            review["kind"], "parallel",
+            "the composite was handed back unresolved: {read}"
+        );
+        assert!(
+            review.to_string().contains(r#""agent_type":"triager""#),
+            "the stored body must be resolved in: {read}"
+        );
+
+        assert!(db.composite_delete(COMPOSITE).await.expect("delete"));
+        let refusal = workflow_get_impl(&db, WF)
+            .await
+            .expect_err("a deleted composite must refuse the read");
+        assert!(refusal.contains(COMPOSITE), "got {refusal:?}");
     }
 
     /// A body that is not a DAG document at all is named as a shape error before

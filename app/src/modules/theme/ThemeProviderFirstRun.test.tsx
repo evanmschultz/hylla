@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // The authority never answers here, so the seed the provider starts from is
 // the only thing on screen — which is exactly the frame a first launch shows.
 vi.mock("@/modules/settings/store", () => ({
-  DEFAULT_THEME_ID: "terax-default",
+  DEFAULT_THEME_ID: "catppuccin",
   loadPreferences: vi.fn(() => new Promise(() => {})),
   onPreferencesChange: vi.fn(() => new Promise(() => {})),
   setTheme: vi.fn(),
@@ -28,6 +28,7 @@ vi.mock("./SurfaceLayer", () => ({ SurfaceLayer: () => null }));
 vi.mock("./applyTheme", () => ({ applyTheme: vi.fn(), clearTheme: vi.fn() }));
 
 import { applyMobileTheme } from "@/mobile/mobileTheme";
+import { applyTheme, clearTheme } from "./applyTheme";
 import { FIRST_RUN_MODE, resolveFastMode } from "./fastPath";
 import { ThemeProvider, useTheme } from "./ThemeProvider";
 
@@ -89,6 +90,25 @@ describe("ThemeProvider first run", () => {
       expect(document.documentElement.classList.contains(expected)).toBe(true);
     });
   }
+
+  // The stylesheet tokens are Terax's; a default that clears to them shows
+  // Terax under the Catppuccin name.
+  it("paints the default's own palette, never the stylesheet's", () => {
+    systemPrefers(true);
+    vi.mocked(applyTheme).mockClear();
+    vi.mocked(clearTheme).mockClear();
+    render(
+      <ThemeProvider>
+        <Probe />
+      </ThemeProvider>,
+    );
+
+    expect(clearTheme).not.toHaveBeenCalled();
+    const [theme, mode] = vi.mocked(applyTheme).mock.lastCall ?? [];
+    expect(theme?.id).toBe("catppuccin");
+    expect(mode).toBe("dark");
+    expect(theme?.variants.dark?.colors?.background).toBe("#1e1e2e");
+  });
 });
 
 const BOOT_SCRIPT = readFileSync(

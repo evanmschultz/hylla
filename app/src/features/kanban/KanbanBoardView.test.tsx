@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { KanbanBoard } from "@/lib/hylla";
+import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
 import {
   cleanup,
   fireEvent,
@@ -41,11 +41,20 @@ describe("StepCard", () => {
     const b = board(["triage"]);
     b.cards[0].comments = [{ id: "c1", author: "a", body: "x" }];
     b.cards[0].questions = [
-      { id: "q1", author: "a", body: "open?", answers: [] },
+      {
+        id: "q1",
+        author: "a",
+        title: null,
+        body: "open?",
+        caused_by: null,
+        answers: [],
+      },
       {
         id: "q2",
         author: "a",
+        title: null,
         body: "done?",
+        caused_by: null,
         answers: [{ id: "a1", author: "d", body: "yes" }],
       },
     ];
@@ -98,16 +107,90 @@ describe("KanbanBoardView", () => {
   });
 });
 
+function freeCard(id: string, column: string): KanbanFreeCard {
+  return {
+    id,
+    title: `Title ${id}`,
+    column,
+    branch: null,
+    body: "",
+    comments: [],
+    questions: [
+      {
+        id: `${id}-q`,
+        author: "orch",
+        title: null,
+        body: "which?",
+        caused_by: null,
+        answers: [],
+      },
+    ],
+    outcomes: [],
+  };
+}
+
+describe("BoardCard", () => {
+  it("sits in its declared column beside the run's steps, whatever run is selected", () => {
+    const b = board(["triage"]);
+    b.free_cards = [freeCard("k1", "triage")];
+    const onOpenCard = vi.fn();
+    render(<KanbanBoardView board={b} runId="r1" onOpenCard={onOpenCard} />);
+
+    const triage = document.querySelector(
+      '[data-column="triage"]',
+    ) as HTMLElement;
+    const button = within(triage).getByRole("button", {
+      name: "Open Title k1, 1 open question",
+    });
+    expect(button.getAttribute("data-board-card-id")).toBe("k1");
+    // A board card is not a step: step selectors never pick it up.
+    expect(button.hasAttribute("data-card-id")).toBe(false);
+    expect(within(triage).getByText("s0")).toBeTruthy();
+    expect(screen.getByTestId("kanban-count-triage").textContent).toBe("2");
+    fireEvent.click(button);
+    expect(onOpenCard).toHaveBeenCalledWith("k1", button);
+  });
+
+  it("shows with no run selected", () => {
+    const b = board(["triage"]);
+    b.free_cards = [freeCard("k1", "shipped")];
+    render(<KanbanBoardView board={b} runId={null} />);
+    expect(screen.queryByText("s0")).toBeNull();
+    expect(
+      within(
+        document.querySelector('[data-column="shipped"]') as HTMLElement,
+      ).getByText("Title k1"),
+    ).toBeTruthy();
+  });
+
+  it("in an undeclared column is named in the alert, never dropped", () => {
+    const b = board([]);
+    b.free_cards = [freeCard("k1", "limbo")];
+    render(<KanbanBoardView board={b} runId="r1" />);
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("limbo");
+    expect(within(alert).getByText("Title k1")).toBeTruthy();
+  });
+});
+
 describe("layoutBoard", () => {
   it("groups by declared column and separates undeclared ones", () => {
-    const layout = layoutBoard(board(["shipped", "limbo", "limbo"]), "r1");
-    expect(layout.columns.map((c) => [c.name, c.cards.length])).toEqual([
-      ["intake", 0],
-      ["triage", 0],
-      ["shipped", 1],
+    const b = board(["shipped", "limbo", "limbo"]);
+    b.free_cards = [freeCard("k1", "intake"), freeCard("k2", "limbo")];
+    const layout = layoutBoard(b, "r1");
+    expect(
+      layout.columns.map((c) => [c.name, c.cards.length, c.boardCards.length]),
+    ).toEqual([
+      ["intake", 0, 1],
+      ["triage", 0, 0],
+      ["shipped", 1, 0],
     ]);
-    expect(layout.undeclared.map((u) => [u.column, u.cards.length])).toEqual([
-      ["limbo", 2],
-    ]);
+    expect(
+      layout.undeclared.map((u) => [
+        u.column,
+        u.cards.length,
+        u.boardCards.length,
+      ]),
+    ).toEqual([["limbo", 2, 1]]);
   });
 });

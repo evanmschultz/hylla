@@ -1,11 +1,15 @@
 //! Hylla's own default process, seeded into `settings.db` as ordinary
-//! user-editable rows (HYLLA.md §1 first rule): the shipped workflow definitions
-//! and the prompt templates every shipped definition and composite references.
+//! user-editable rows (HYLLA.md §1 first rule): the shipped workflow definitions,
+//! the shipped composites, and the prompt templates every shipped definition and
+//! composite references.
 //!
 //! The assets are JSON beside the composites, so changing our default is an
 //! edit to data. A row a user edited, or wrote before seeding ever ran, is
 //! never touched. Prompt components, bodies and profiles seed ONCE PER NAME
-//! (DL-378 item 1): a shipped one the user deleted stays deleted.
+//! (DL-378 item 1): a shipped one the user deleted stays deleted. Composites
+//! follow the dpkg conffile rule instead: a deleted one is not resurrected, an
+//! unedited one takes a changed shipped body, and an edited one is kept and
+//! reported.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -92,8 +96,7 @@ impl ShippedPrompt {
     }
 }
 
-/// What one seeding pass wrote. Zero on every count means every shipped row
-/// was already present, edited, or deleted by the user.
+/// What one seeding pass wrote, and what it declined to overwrite.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SeedReport {
     /// Workflow definitions inserted.
@@ -108,6 +111,12 @@ pub struct SeedReport {
     pub prompts_skipped: Vec<SkippedBody>,
     /// Shipped profiles left out because the user deleted a component.
     pub profiles_skipped: Vec<SkippedProfile>,
+    /// Composites inserted.
+    pub composites_inserted: usize,
+    /// Unedited composites moved to a changed shipped body.
+    pub composites_updated: Vec<String>,
+    /// User-edited composites kept although a newer shipped body exists.
+    pub composites_newer_shipped: Vec<String>,
 }
 
 /// Why the shipped defaults could not be seeded. Every variant is raised BEFORE
@@ -344,6 +353,10 @@ fn shipped_prompt_seeds_from(
 /// `db`. Definitions are inserted only when absent; prompt rows seed once per
 /// name, so a shipped one the user deleted stays deleted.
 ///
+/// COMPOSITES follow the conffile rule (`composite_seed_shipped`): a user's
+/// DELETION stays deleted, an unedited row follows the shipped body across a
+/// body or format change, and a kept edit is reported and logged at WARN.
+///
 /// Every asset is parsed and cross-checked before the first write: a shipped
 /// definition or composite naming a prompt no shipped template supplies is
 /// refused, so a fresh install can never hold a default that fails to render.
@@ -389,6 +402,21 @@ pub async fn seed_shipped_defaults(db: &SettingsDb) -> Result<SeedReport, SeedEr
             report.definitions_inserted += 1;
         }
     }
+    let rows = composites
+        .defs()
+        .map(|c| Ok((c.name.clone(), serde_json::to_value(c)?)))
+        .collect::<Result<Vec<_>, serde_json::Error>>()?;
+    let seeded = db.composite_seed_shipped(&rows).await?;
+    for name in &seeded.edited_kept {
+        tracing::warn!(
+            composite = %name,
+            "stored composite differs from the shipped one and was kept as edited; \
+             a newer shipped body is available"
+        );
+    }
+    report.composites_inserted = seeded.inserted;
+    report.composites_updated = seeded.updated;
+    report.composites_newer_shipped = seeded.edited_kept;
     Ok(report)
 }
 
