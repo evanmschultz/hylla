@@ -1238,6 +1238,7 @@ where
 
         // Walked ahead of reconcile, which writes: every refusal about what the
         // walk found must leave the store untouched.
+        let phase = PhaseClock::start(&artifact, "walk");
         let walk = walker::walk_source_declared(&source, &self.skip_list, &self.call_ignore)
             .map_err(|source| IngestError::Walk {
                 repo: repo.to_owned(),
@@ -1305,7 +1306,9 @@ where
             source.is_committed_tree(),
             |path| source.has_file(path),
         )?;
+        phase.finish(walked.len());
         if let Some(first) = detected.first() {
+            let phase = PhaseClock::start(&artifact, "lsp.start");
             let bounds = self.language_servers.session_bounds().ok_or_else(|| {
                 LanguageServerSessionError::BoundsUndeclared {
                     language: first.language.clone(),
@@ -1344,6 +1347,7 @@ where
                     )
                     .await?,
             );
+            phase.finish(detected.len());
         }
 
         // V7 reconcile: sweep any stranded GDD working-band residue (crashed/
@@ -1413,6 +1417,7 @@ where
         // AFTER every worker finishes.
         let mut per_file_facts: Vec<Option<FileFacts>> = (0..walked.len()).map(|_| None).collect();
 
+        let phase = PhaseClock::start(&artifact, "parse");
         // `Route::Doc` stays serial: its `DocLoader` is not `Send`, so it
         // cannot cross a `JoinSet` task boundary. These are the minority
         // (papers/PDFs) and pdfium is a process-global `OnceCell` anyway.
@@ -1534,6 +1539,8 @@ where
             return Err(IngestError::CancelledAfterReconcile { reconcile });
         }
 
+        phase.finish(walked.len());
+        let phase = PhaseClock::start(&artifact, "assemble");
         // Fold per-file results in walk order — identical accumulation order
         // to the original serial for-loop.
         let scope = Scope::Artifact(artifact.clone());
@@ -1681,6 +1688,7 @@ where
             nodes,
             edges,
         };
+        phase.finish(cs.nodes.len());
 
         // Built from the nodes this ingest actually produced, so the report
         // names the rule that governed THIS walk rather than the whole
@@ -1714,6 +1722,7 @@ where
         // Provider-independent preparation completes before the request digest.
         // A matching durable checkpoint can therefore be authenticated without
         // contacting a nondeterministic or costly provider again.
+        let phase = PhaseClock::start(&artifact, "embedding.plan");
         let prepared = match self.content_embedding.as_ref() {
             None => None,
             Some(runtime) => {
@@ -1758,6 +1767,7 @@ where
                 source: EmbeddingExecutionError::Preflight(Box::new(source)),
             })?;
         }
+        phase.finish(prepared.as_ref().map_or(0, |p| p.inputs().len()));
 
         // After every local refusal, so a server query is never spent on a
         // candidate that would be refused anyway; before the request digest,
@@ -1769,6 +1779,7 @@ where
             // Read once, before the passes add edges of their own: only
             // `contains` feeds it, and no pass emits one.
             let depth = ContainmentDepth::of(&cs.edges);
+            let phase = PhaseClock::start(&artifact, "lsp.calls");
             let calls = lsp_calls::build(
                 lease.sessions(),
                 &root,
@@ -1782,6 +1793,7 @@ where
                 &depth,
             )
             .await?;
+            phase.finish(calls.edges.len());
             if !calls.unnamed_units.is_empty() {
                 tracing::info!(
                     artifact = %artifact,
@@ -1802,6 +1814,7 @@ where
             cs.edges.extend(calls.edges);
 
             let facts: Vec<FileFacts> = per_file_facts.iter().flatten().cloned().collect();
+            let phase = PhaseClock::start(&artifact, "lsp.imports");
             let imports = lsp_imports::build(
                 lease.sessions(),
                 &root,
@@ -1815,6 +1828,7 @@ where
                 &depth,
             )
             .await?;
+            phase.finish(imports.edges.len());
             if !imports.external.is_empty() {
                 tracing::info!(
                     artifact = %artifact,
@@ -1824,6 +1838,7 @@ where
             }
             cs.edges.extend(imports.edges);
 
+            let phase = PhaseClock::start(&artifact, "lsp.implements");
             let implements = lsp_implements::build(
                 lease.sessions(),
                 &root,
@@ -1837,6 +1852,7 @@ where
                 &depth,
             )
             .await?;
+            phase.finish(implements.edges.len());
             if !implements.unsupported_languages.is_empty() {
                 tracing::info!(
                     artifact = %artifact,
@@ -1962,6 +1978,7 @@ where
             (Some(runtime), Some(prepared)) => {
                 let inputs: Vec<&str> =
                     prepared.inputs().iter().map(|input| input.text()).collect();
+                let phase = PhaseClock::start(&artifact, "embed");
                 let outcomes = hylla_llm::guard_embed(
                     runtime.embedder().as_ref(),
                     &inputs,
@@ -1973,6 +1990,7 @@ where
                     reconcile: Box::new(reconcile.clone()),
                     source: EmbeddingExecutionError::Provider(Box::new(source)),
                 })?;
+                phase.finish(inputs.len());
                 let plan = lower_content_outcomes(
                     prepared,
                     outcomes,
@@ -2007,6 +2025,7 @@ where
                 let carried = carried_vectors;
                 if !carried.is_empty() {
                     let texts: Vec<&str> = carried.iter().map(|c| c.text()).collect();
+                    let phase = PhaseClock::start(&artifact, "embed.carried");
                     let outcomes = hylla_llm::guard_embed(
                         runtime.embedder().as_ref(),
                         &texts,
@@ -2020,6 +2039,7 @@ where
                             source: EmbeddingExecutionError::Provider(Box::new(source)),
                         }
                     })?;
+                    phase.finish(texts.len());
                     writes.extend(
                         crate::carryover::lower_carried_summaries(
                             carried,
@@ -2083,6 +2103,8 @@ where
         .map_err(|source| IngestError::CheckpointDigest {
             detail: source.to_string(),
         })?;
+        let applying = cs.nodes.len();
+        let phase = PhaseClock::start(&artifact, "apply");
         let outcome = self
             .storage
             .apply_ingest_candidate(IngestCandidateApply {
@@ -2100,6 +2122,7 @@ where
             })
             .await
             .map_err(IngestError::CheckpointApply)?;
+        phase.finish(applying);
 
         Self::validate_checkpoint_payload(&outcome.checkpoint)?;
         if outcome.checkpoint.state == IngestCheckpointState::Finalized {
@@ -2188,6 +2211,39 @@ where
             .map_err(IngestError::CheckpointFinalize)?;
         Self::validate_checkpoint_payload(&finalized.checkpoint)?;
         Self::decode_finalized_checkpoint(&finalized.checkpoint)
+    }
+}
+
+/// Logs one ingest phase at its start and its end. A large ingest spends
+/// minutes to hours in single phases, and with no signal a long phase reads
+/// exactly like a hang, so a stall report could never name where the time went.
+struct PhaseClock {
+    artifact: String,
+    phase: &'static str,
+    started: std::time::Instant,
+}
+
+impl PhaseClock {
+    fn start(artifact: &ArtifactRef, phase: &'static str) -> Self {
+        let artifact = artifact.to_string();
+        tracing::info!(artifact = %artifact, phase, "ingest phase started");
+        Self {
+            artifact,
+            phase,
+            started: std::time::Instant::now(),
+        }
+    }
+
+    /// `items` is the phase's own output count, so a finished phase can be
+    /// told from one that finished having done nothing.
+    fn finish(self, items: usize) {
+        tracing::info!(
+            artifact = %self.artifact,
+            phase = self.phase,
+            items,
+            elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "ingest phase finished"
+        );
     }
 }
 

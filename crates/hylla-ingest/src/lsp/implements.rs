@@ -152,7 +152,7 @@ pub async fn build(
                 else {
                     return Ok(Answered::default());
                 };
-                implementors(client, &absolute, plan, declared)
+                implementors(client, &absolute, language, plan, declared)
             })
             .await
     };
@@ -236,6 +236,7 @@ fn unqueried(served: &HashSet<String>, queries: &BTreeMap<String, Plan>) -> Vec<
 fn implementors(
     client: &mut Client,
     root: &Utf8Path,
+    language: &str,
     plan: &Plan,
     declared: &LanguageSymbols,
 ) -> Result<Answered, LspError> {
@@ -256,7 +257,9 @@ fn implementors(
         probe.character,
     )?;
     let mut found = Vec::new();
+    let mut progress = symbols::QueryProgress::new("implements", language, plan.queries.len());
     for query in &plan.queries {
+        progress.tick();
         let sites = match client.implementation(
             root.join(&query.path).as_str(),
             text(&query.path),

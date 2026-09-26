@@ -315,6 +315,58 @@ pub(crate) fn name_offset(text: &str, symbol: &Symbol) -> Option<usize> {
     })
 }
 
+/// How many progress lines one server pass emits across its queries.
+const PROGRESS_REPORTS: usize = 20;
+
+/// A server pass asks one question per declaration, serially per server, so
+/// on a large tree it runs for hours; this reports how far it has got at each
+/// twentieth of its queries, which is what separates slow from stuck.
+pub(crate) struct QueryProgress<'a> {
+    pass: &'static str,
+    language: &'a str,
+    total: usize,
+    done: usize,
+    started: std::time::Instant,
+}
+
+impl<'a> QueryProgress<'a> {
+    pub(crate) fn new(pass: &'static str, language: &'a str, total: usize) -> Self {
+        tracing::info!(pass, language, total, "language server pass started");
+        Self {
+            pass,
+            language,
+            total,
+            done: 0,
+            started: std::time::Instant::now(),
+        }
+    }
+
+    /// Counts one answered query, reporting when it crosses a milestone.
+    pub(crate) fn tick(&mut self) {
+        self.done += 1;
+        if milestone_crossed(self.done, self.total) {
+            tracing::info!(
+                pass = self.pass,
+                language = self.language,
+                done = self.done,
+                total = self.total,
+                elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "language server pass progress"
+            );
+        }
+    }
+}
+
+/// Whether answering query number `done` of `total` crosses one of the
+/// [`PROGRESS_REPORTS`] evenly spaced milestones; the last query always does.
+fn milestone_crossed(done: usize, total: usize) -> bool {
+    if total == 0 || done == 0 || done > total {
+        return false;
+    }
+    let bucket = |n: usize| n * PROGRESS_REPORTS / total;
+    done == total || bucket(done) != bucket(done - 1)
+}
+
 /// The DEEPEST declaration whose span holds `byte`, by [`ContainmentDepth`].
 ///
 /// Width is only the tie-break containment cannot make. It was the whole rule,
@@ -383,6 +435,31 @@ mod tests {
         assert_eq!(name_offset(text, &symbol("area", 21, 37)), Some(28));
         assert_eq!(name_offset(text, &symbol("area", 0, 20)), None);
         assert_eq!(name_offset(text, &symbol("area_sum", 0, 20)), Some(7));
+    }
+
+    fn reports(total: usize) -> Vec<usize> {
+        (1..=total)
+            .filter(|&done| milestone_crossed(done, total))
+            .collect()
+    }
+
+    /// A long pass reports at evenly spaced points and always at its end, so
+    /// its log shows movement throughout rather than only on completion.
+    #[test]
+    fn progress_reports_twenty_evenly_spaced_milestones() {
+        let at = reports(12_000);
+        assert_eq!(at.len(), PROGRESS_REPORTS);
+        assert_eq!(at.first(), Some(&600));
+        assert_eq!(at.last(), Some(&12_000));
+        assert!(at.windows(2).all(|w| w[1] - w[0] == 600), "{at:?}");
+    }
+
+    /// A pass with fewer queries than milestones reports every query, once.
+    #[test]
+    fn progress_on_a_short_pass_reports_each_query_once() {
+        assert_eq!(reports(3), vec![1, 2, 3]);
+        assert!(reports(0).is_empty());
+        assert!(!milestone_crossed(4, 3));
     }
 
     #[test]
