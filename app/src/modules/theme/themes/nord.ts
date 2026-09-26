@@ -42,6 +42,9 @@ export const nord: Theme = {
         accent: "#434c5e",
         accentForeground: "#eceff4",
         destructive: "#bf616a",
+        // No Polar Night or Snow Storm swatch clears AA on nord11; a darker
+        // Polar Night does.
+        destructiveForeground: "#0b0d12",
         border: "rgba(255,255,255,0.08)",
         input: "rgba(255,255,255,0.12)",
         ring: "#88c0d0",
@@ -78,6 +81,9 @@ export const nord: Theme = {
         accent: "#e5e9f0",
         accentForeground: "#2e3440",
         destructive: "#bf616a",
+        // No Polar Night or Snow Storm swatch clears AA on nord11; a darker
+        // Polar Night does.
+        destructiveForeground: "#0b0d12",
         border: "rgba(46,52,64,0.12)",
         input: "rgba(46,52,64,0.16)",
         ring: "#5e81ac",

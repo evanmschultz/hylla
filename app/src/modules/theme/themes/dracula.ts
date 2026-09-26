@@ -23,6 +23,7 @@ export const dracula: Theme = {
         accent: "#44475a",
         accentForeground: "#f8f8f2",
         destructive: "#ff5555",
+        destructiveForeground: "#21222c",
         border: "rgba(248,248,242,0.08)",
         input: "rgba(248,248,242,0.12)",
         ring: "#bd93f9",

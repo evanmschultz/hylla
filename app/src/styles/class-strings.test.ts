@@ -21,12 +21,7 @@ const MARKERS = /^(?:group|peer)(?:\/[A-Za-z0-9_-]+)?$|^(?:is-user|not-prose)$/;
 // none of the three should exist, so the oracle ranges over all of them: every
 // token in a class string must resolve to a rule. This list may only SHRINK —
 // an entry is a named defect, never a permanent exemption.
-const KNOWN_DEAD = [
-  // No --destructive-foreground is declared in globals.css or in any theme in
-  // src/modules/theme/themes, so this emits nothing and the label colour on the
-  // red "Reset All" button falls through to inherited text.
-  "text-destructive-foreground",
-];
+const KNOWN_DEAD: readonly string[] = [];
 
 /** Tokens that could syntactically be a class at all. */
 const TOKENISH = /^[A-Za-z0-9[\]!@#$%&*_:./>~+()'"=-]+$/;
@@ -137,7 +132,8 @@ describe("Tailwind class strings", () => {
   });
 
   it("finds no class token in src/ that matches no rule", async () => {
-    const { unknown, classStrings, tokensChecked } = await collectUnknownTokens();
+    const { unknown, classStrings, tokensChecked } =
+      await collectUnknownTokens();
     expect(classStrings).toBeGreaterThan(500);
     expect(tokensChecked).toBeGreaterThan(5_000);
 
