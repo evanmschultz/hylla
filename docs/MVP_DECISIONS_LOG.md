@@ -14922,3 +14922,23 @@ read only tasks and I mean simple! The rest of all workflow agents need to be op
 
 Broken if: a workflow agent that builds, reviews, verifies, plans or researches dispatched on anything
 but Opus.
+
+## DL-393 · RUSQLITE APPROVED; iOS WAKE-UP RELAY ALLOWED; CONCEPT AGENTS ON CONTAINERS, VERDICT WITH CONFIDENCE (dev-ruled 2026-09-26)
+
+Answered as board questions (DL-391 item 1).
+
+1. **rusqlite `=0.40.2` with `libsqlite3-sys =0.38.2`, `bundled`, is APPROVED** as the stock-SQLite
+   binding for DL-363 (DL-382 approval). Building it for iOS is still unproven; the first mobile unit
+   proves it or reports why not.
+2. **Phone push AMENDS DL-391 item 3:** the self-hosted ntfy may send the iOS wake-up through
+   ntfy.sh (`upstream-base-url`). What leaves the developer's machines is a topic hash, message ids
+   and timing only; the question text never does, and the phone fetches it from the Mac over
+   Tailscale. Everything else in DL-391 item 3 stands. Go is already installed; nothing to add.
+   Hylla's own Apple push remains a later option.
+3. **Concept extract agents run on CONTAINERS only** — modules, packages, files and up — never on
+   every unit and never one per artifact (answers the DL-383 item 5 plan).
+4. **A concept verdict is yes/no PLUS a confidence 0-1**, kept only above a per-model threshold, as
+   the existing `Verdict` type already carries.
+
+Broken if: a second SQLite binding added without approval; question text in a relay payload; an
+extract agent spawned per function-level unit; a verdict stored with no confidence.
