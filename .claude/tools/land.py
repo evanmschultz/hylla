@@ -22,7 +22,6 @@ Never passes --no-verify: the hooks are the point.
 """
 
 import argparse
-import os
 import re
 import shutil
 import subprocess
@@ -33,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # ONE source of truth for the lane naming. Four files used to hardcode it, which is why the
 # rename off cascade's `cas-` prefix never took: deleting the docs left the tools minting it.
 from worktrees import BRANCH_PREFIX, PREFIX  # noqa: E402
+import reap as reaptool  # noqa: E402  (`reap` is this module's own verb)
 
 REPO = Path("/Users/evanschultz/Developer/hylla/hylla/main")
 LANES = REPO.parent / "lanes"
@@ -203,18 +203,13 @@ def reap(lane: Path, branch: str) -> int:
     return clean_build_dirs(lane.name[len(PREFIX):])
 
 
-# One lane owns one dir per package set. `app/src-tauri` and `mobile/src-tauri`
-# resolve different packages from the workspace, so each gets its own, and a
-# reap that cleans one strands the others — measured at 9.7 GiB on one lane.
-BUILD_DIR_SUFFIXES = ("", "-tauri", "-mobile", "-rel", "-doclint", "-docwarn")
-
-
 def clean_build_dirs(job: str, root: Path | None = None) -> int:
-    """`cargo clean` every build dir this lane owned.
+    """`cargo clean` every build dir this lane owned, as `reaptool.lane_build_dirs` names them.
 
-    `cargo clean` rather than a delete: it takes cargo's own build lock, so it
-    waits behind a build still using the dir instead of pulling files out from
-    under it, and it can only remove cargo's own artifacts.
+    Which names are this lane's, and which another live lane or the Dev app owns,
+    is decided there for `reap_lane` too. `reaptool.cargo_clean` refuses a held
+    build lock and a dir cargo did not make. A kept dir is reported, not a
+    failure; an ownership listing that cannot be trusted is a failure.
     """
     if root is None:
         found = run([sys.executable, "-B", str(Path(__file__).with_name("reap.py")), "root"], REPO)
@@ -222,17 +217,23 @@ def clean_build_dirs(job: str, root: Path | None = None) -> int:
             print(f"FAILED at clean build dirs: no declared scratch root: {found.stderr.strip()}", file=sys.stderr)
             return 1
         root = Path(found.stdout.strip())
-    for suffix in BUILD_DIR_SUFFIXES:
-        target = root / f"hylla-gate-lane-{job}{suffix}"
+    dirs, undecidable = reaptool.lane_build_dirs(job, REPO)
+    if undecidable:
+        print(f"FAILED at clean build dirs: {undecidable}; cleaned nothing", file=sys.stderr)
+        return 1
+    for name, why in dirs:
+        target = root / name
         if not target.is_dir():
             continue
-        env = {**os.environ, "CARGO_TARGET_DIR": str(target)}
-        done = subprocess.run(["cargo", "clean"], cwd=REPO, env=env, capture_output=True, text=True)
-        if done.returncode != 0:
-            print(f"FAILED at clean {target.name}: {done.stderr.strip()}", file=sys.stderr)
+        if why:
+            print(f"kept {name}: {why}")
+            continue
+        status, detail = reaptool.cargo_clean(str(target), REPO)
+        if status == "failed":
+            print(f"FAILED at clean {target.name}: {detail}", file=sys.stderr)
             return 1
-        freed = (done.stderr.strip().splitlines() or ["cleaned"])[-1].strip()
-        print(f"ok clean {target.name} ({freed})")
+        print(f"ok clean {target.name} ({detail})" if status == "cleaned"
+              else f"kept {target.name}: {detail}")
     return 0
 
 
