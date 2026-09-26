@@ -32,6 +32,9 @@ hylla-gdd = { path = "../hylla-gdd" }
 hylla-llm = { path = "../hylla-llm" }
 hylla-config = { path = "../hylla-config" }
 hylla-settings = { path = "../hylla-settings" }
+# The declared-provider model client, shared with the openai-compat ingest route. Acyclic: DL-286
+# bars only the reverse edge, and hylla-runtime reaches no hylla-mcp.
+hylla-runtime = { path = "../hylla-runtime" }
 # audit.db read surface: hylla_audit_query_* MCP tools (§14.5)
 hylla-audit = { path = "../hylla-audit" }
 # work.db card surface: hylla_card_* / hylla_board_get.
