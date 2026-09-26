@@ -17,6 +17,7 @@
 //!   embedding/judge models have different score distributions).
 
 pub mod batch_budget;
+pub mod board_channel;
 pub mod cascade;
 pub mod data_dir;
 pub mod git_identity;
@@ -25,6 +26,7 @@ pub mod layered;
 pub mod layers;
 pub mod log_directive;
 pub mod models;
+pub mod notify;
 pub mod pdf_gate;
 pub mod prompts;
 pub mod provenance;
@@ -38,6 +40,10 @@ pub mod work_limits;
 pub mod workflow_run;
 
 pub use batch_budget::{EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens};
+pub use board_channel::{
+    BOARD_CHANNEL_AUTHOR_KEY, BOARD_CHANNEL_ENABLED_KEY, BOARD_CHANNEL_POLL_INTERVAL_MS_KEY,
+    BoardChannelDeclaration, resolve_board_channel,
+};
 pub use cascade::Cascade;
 pub use data_dir::{
     DataDirs, HYLLA_APP_ID, POLICY_ROOT_KEY, PathProvenance, ResolvedPath,
@@ -50,6 +56,11 @@ pub use layers::{ENV_PREFIX, Layer, PinnedLeaf};
 pub use log_directive::{RUST_LOG, resolve_log_directive};
 pub use models::{
     AlgoModelSetting, FallbackPolicy, ModelEntry, ReasoningEffort, resolve_algo_model,
+};
+pub use notify::{
+    NOTIFY_CONNECT_TIMEOUT_MS_KEY, NOTIFY_DEFAULTS_TOML, NOTIFY_ENABLED_KEY, NOTIFY_KIND_KEY,
+    NOTIFY_TIMEOUT_MS_KEY, NOTIFY_TOKEN_ENV_VAR_KEY, NOTIFY_URL_KEY, NotifyConfig, NotifyKind,
+    NotifySink, resolve_notify_config,
 };
 pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML, PdfGateCaps, resolve_pdf_gate_caps};
 pub use prompts::{
@@ -249,6 +260,18 @@ pub enum ConfigError {
         value: String,
         reason: String,
     },
+
+    /// A board-channel setting was declared while the channel is not turned
+    /// on. Nothing would read it.
+    #[error(
+        "config key `{key}` tunes the board channel, but `board.channel.enabled` is not \
+         true; nothing would read it"
+    )]
+    BoardChannelParameterWithoutEnabled { key: String },
+
+    /// A board-channel author that is blank or padded names no one who can ask.
+    #[error("board channel author {value:?} must be non-blank and unpadded")]
+    InvalidBoardChannelAuthor { value: String },
 
     /// The git commit identity was PARTIALLY configured — exactly one of
     /// `gdd.commit_name` / `gdd.commit_email` was set. The GDD-commit signature
@@ -513,6 +536,15 @@ pub enum ConfigError {
          fix the declaration (its value is never rendered here)"
     )]
     NonUtf8EnvVar { var: String },
+
+    /// `notify.url` has the wrong shape. The URL is never rendered: an ntfy
+    /// topic name is itself a credential on a public server.
+    #[error("notify.url is invalid: {reason}")]
+    InvalidNotifyUrl { reason: &'static str },
+
+    /// `notify.kind` names a sink Hylla cannot speak.
+    #[error("notify.kind `{value}` is not a supported sink (supported: ntfy)")]
+    UnsupportedNotifyKind { value: String },
 }
 
 /// The ONE lock every env-touching test in this crate takes — readers as well

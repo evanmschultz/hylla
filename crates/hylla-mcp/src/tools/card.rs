@@ -131,6 +131,10 @@ pub(crate) enum CardToolError {
     /// No size limits are wired, so nothing bounds what would be written.
     #[error("`{tool}` unavailable: no work.limits declaration is wired on this server")]
     LimitsNotConfigured { tool: &'static str },
+    /// No notify declaration is wired, so a question could not say whether it
+    /// reached the developer.
+    #[error("`{tool}` unavailable: no notify declaration is wired on this server")]
+    NotifyNotConfigured { tool: &'static str },
     /// No settings.db is wired, so no column is declared.
     #[error("`{tool}` unavailable: no settings.db configured, so no column is declared")]
     SettingsNotConfigured { tool: &'static str },
@@ -200,6 +204,7 @@ impl CardToolError {
             Self::SettingsNotConfigured { .. } => "settings-not-configured",
             Self::Settings { .. } => "settings-failed",
             Self::LimitsNotConfigured { .. } => "limits-not-configured",
+            Self::NotifyNotConfigured { .. } => "notify-not-configured",
             Self::Refused { code, .. } => code,
         }
     }
@@ -236,6 +241,7 @@ impl From<CardToolError> for rmcp::ErrorData {
             | CardToolError::WorkNotConfigured { .. }
             | CardToolError::SettingsNotConfigured { .. }
             | CardToolError::LimitsNotConfigured { .. }
+            | CardToolError::NotifyNotConfigured { .. }
             | CardToolError::Settings { .. } => {
                 rmcp::ErrorData::internal_error(err.to_string(), data)
             }
@@ -400,6 +406,9 @@ pub struct ReplyOutput {
     pub question_id: String,
     /// Who replied.
     pub author: String,
+    /// The push for a follow-up question; absent for an answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notify: Option<NotifyOutcome>,
 }
 
 /// A node written by a card tool.
@@ -415,6 +424,55 @@ pub struct CardWriteOutput {
     pub card_id: String,
     /// Who wrote it.
     pub author: String,
+    /// The push for a question to the developer; absent for other writes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notify: Option<NotifyOutcome>,
+}
+
+/// What the push did. A failed push never fails the call: the question is
+/// already on the board.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct NotifyOutcome {
+    /// `sent`, `disabled` or `failed`.
+    pub status: NotifyStatus,
+    /// Why it failed; present only for `failed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Push result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum NotifyStatus {
+    /// The sink accepted it.
+    Sent,
+    /// The declaration turns pushes off; nothing was sent.
+    Disabled,
+    /// The push failed; `error` says why.
+    Failed,
+}
+
+/// Pushes a written question's one-line title to the declared sink.
+async fn push_question(config: &hylla_config::NotifyConfig, title: &str) -> NotifyOutcome {
+    let failed = |e: crate::notify::NotifyError| NotifyOutcome {
+        status: NotifyStatus::Failed,
+        error: Some(e.to_string()),
+    };
+    let summary = match crate::notify::QuestionSummary::new(title, None) {
+        Ok(s) => s,
+        Err(e) => return failed(e),
+    };
+    match crate::notify::notify_question(config, &summary).await {
+        Ok(crate::notify::NotifyReceipt::Sent { .. }) => NotifyOutcome {
+            status: NotifyStatus::Sent,
+            error: None,
+        },
+        Ok(crate::notify::NotifyReceipt::Disabled) => NotifyOutcome {
+            status: NotifyStatus::Disabled,
+            error: None,
+        },
+        Err(e) => failed(e),
+    }
 }
 
 /// One comment, outcome, or answer.
@@ -713,6 +771,7 @@ impl HyllaServer {
             kind: kind.as_str().to_owned(),
             card_id: params.card_id,
             author: node.author.as_str().to_owned(),
+            notify: None,
         })
     }
 
@@ -836,7 +895,13 @@ impl HyllaServer {
             kind: WorkNodeKind::Card.as_str().to_owned(),
             card_id: key,
             author: card.author.as_str().to_owned(),
+            notify: None,
         })
+    }
+
+    fn notify_for(&self, tool: &'static str) -> Result<&hylla_config::NotifyConfig, CardToolError> {
+        self.notify()
+            .ok_or(CardToolError::NotifyNotConfigured { tool })
     }
 
     pub(crate) async fn run_question_ask(
@@ -852,6 +917,7 @@ impl HyllaServer {
         let related = parse_work_refs(params.work_refs);
         let card = Self::existing_card(work, TOOL, &params.card_id).await?;
         let limits = self.limits_for(TOOL)?;
+        let notify = self.notify_for(TOOL)?;
         let key = uuid::Uuid::new_v4().to_string();
         let question = work
             .ask(
@@ -868,12 +934,14 @@ impl HyllaServer {
             )
             .await
             .map_err(refuse)?;
+        let pushed = push_question(notify, question.title.as_deref().unwrap_or_default()).await;
         Ok(CardWriteOutput {
             node_id: question.id.to_string(),
             key,
             kind: WorkNodeKind::Question.as_str().to_owned(),
             card_id: params.card_id,
             author: question.author.as_str().to_owned(),
+            notify: Some(pushed),
         })
     }
 
@@ -899,30 +967,37 @@ impl HyllaServer {
             Err(source) => return Err(CardToolError::work(TOOL, source)),
         };
         let limits = self.limits_for(TOOL)?;
-        let reply = match params.follow_up {
+        let (reply, pushed) = match params.follow_up {
             None => {
                 limits.check_body("answer", &params.body).map_err(refuse)?;
-                work.answer(&question, author, params.body)
+                let answer = work
+                    .answer(&question, author, params.body)
                     .await
-                    .map_err(refuse)?
+                    .map_err(refuse)?;
+                (answer, None)
             }
             Some(follow_up) => {
+                let notify = self.notify_for(TOOL)?;
                 let refs = parse_refs(follow_up.refs).map_err(refuse)?;
                 let related = parse_work_refs(follow_up.work_refs);
-                work.follow_up(
-                    &question.id,
-                    NewQuestion {
-                        key: uuid::Uuid::new_v4().to_string(),
-                        author,
-                        title: follow_up.title,
-                        body: params.body,
-                        refs,
-                    },
-                    limits,
-                    &related,
-                )
-                .await
-                .map_err(refuse)?
+                let asked = work
+                    .follow_up(
+                        &question.id,
+                        NewQuestion {
+                            key: uuid::Uuid::new_v4().to_string(),
+                            author,
+                            title: follow_up.title,
+                            body: params.body,
+                            refs,
+                        },
+                        limits,
+                        &related,
+                    )
+                    .await
+                    .map_err(refuse)?;
+                let pushed =
+                    push_question(notify, asked.title.as_deref().unwrap_or_default()).await;
+                (asked, Some(pushed))
             }
         };
         Ok(ReplyOutput {
@@ -930,6 +1005,7 @@ impl HyllaServer {
             kind: reply.kind.as_str().to_owned(),
             question_id: params.question_id,
             author: reply.author.as_str().to_owned(),
+            notify: pushed,
         })
     }
 }

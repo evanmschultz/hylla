@@ -1,19 +1,19 @@
-//! A refusal raised inside Tauri setup exits through the running app, whose
-//! runtime drops the requested code; only the process status shows whether the
-//! refusal survived that path.
+//! One bad setting must not hold the whole desktop app hostage. A phone-link
+//! row that cannot be read is read inside Tauri setup, where a refusal would
+//! exit the app; only the running process shows that it did not.
 //!
-//! The Native dialog itself is unreachable headless: nobody can dismiss it, so
-//! `record` witnesses the call instead. The pre-build `none` path is locked by
-//! `desktop_settings_refusal.rs`.
+//! The config windows are `visible: false` and only the frontend shows them,
+//! which a test build pointed at an absent dev server never loads, so the
+//! spawn opens nothing on the machine running it. The pre-build `none` path
+//! is locked by `desktop_settings_refusal.rs`.
 
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// An unreadable phone-link row is refused by `RemoteHost::start`, which runs
-/// in setup. The config windows are `visible: false` and setup destroys them
-/// before any paint, so the spawn opens nothing on the machine running it.
 #[test]
-fn a_setup_refusal_exits_one_with_the_dialog_shown_the_refusal() {
+fn an_unreadable_phone_link_row_launches_with_the_link_off_and_the_row_named() {
     let data_root = tempfile::tempdir().expect("a temp data root");
     let record = tempfile::tempdir().expect("a temp record dir");
     let record_file = record.path().join("dialog.txt");
@@ -44,35 +44,60 @@ fn a_setup_refusal_exits_one_with_the_dialog_shown_the_refusal() {
         .spawn()
         .expect("the built binary spawns");
 
-    let deadline = Instant::now() + Duration::from_secs(90);
-    loop {
-        match child.try_wait().expect("the child is waitable") {
-            Some(_) => break,
-            None if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("the launch did not stop at the setup refusal within the deadline");
+    let (lines, seen) = mpsc::channel();
+    let stdout = child.stdout.take().expect("stdout is piped");
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if lines.send(line).is_err() {
+                return;
             }
-            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    });
+    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let stderr = std::thread::spawn(move || {
+        let mut text = String::new();
+        // Diagnostics only: a read error leaves what was read.
+        let _ = stderr.read_to_string(&mut text);
+        text
+    });
+
+    let names_row = |line: &str| {
+        line.contains("remote terminal:")
+            && line.contains(&format!("`{}`", hylla_settings::PHONE_LINK_KEY))
+            && line.contains("Settings > Phone link")
+    };
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut logged = Vec::new();
+    let mut named = None;
+    while named.is_none() && Instant::now() < deadline {
+        match seen.recv_timeout(Duration::from_millis(100)) {
+            Ok(line) => {
+                if names_row(&line) {
+                    named = Some(line.clone());
+                }
+                logged.push(line);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if child.try_wait().expect("the child is waitable").is_some() {
+            break;
         }
     }
-    let out = child
-        .wait_with_output()
-        .expect("the child's output is readable");
-    let stderr = String::from_utf8(out.stderr).expect("stderr is utf-8");
-    let written =
-        std::fs::read_to_string(data_root.path().join("startup-refusal.txt")).unwrap_or_default();
+    // The line lands in setup; a launch that is going to refuse has exited by
+    // the time the app would have settled.
+    std::thread::sleep(Duration::from_secs(2));
+    let status = child.try_wait().expect("the child is waitable");
+    // Tidy-up of a child the assertion is already about.
+    let _ = child.kill();
+    let _ = child.wait();
+    let stderr = stderr.join().unwrap_or_default();
+    let refused = data_root.path().join("startup-refusal.txt").exists();
     let shown = std::fs::read_to_string(&record_file).unwrap_or_default();
 
     assert_eq!(
-        (
-            out.status.code(),
-            shown.starts_with("Hylla could not start"),
-            shown.contains(hylla_settings::PHONE_LINK_KEY),
-            shown == written,
-            stderr.contains("panicked at"),
-        ),
-        (Some(1), true, true, true, false),
-        "dialog: {shown:?}\nstderr: {stderr}"
+        (named.is_some(), status, refused, shown.as_str()),
+        (true, None, false, ""),
+        "stdout: {logged:#?}\nstderr: {stderr}"
     );
 }

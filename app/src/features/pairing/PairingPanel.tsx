@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { LinkDot } from "@/lib/remote/LinkDot";
 import { PhoneLinkDot } from "@/lib/remote/PhoneLinkDot";
+import { REMOTE_FAULT_EVENT } from "@/lib/remote/PhoneLinkFault";
 import {
   type PhoneLinkClient,
   tauriPhoneLinkClient,
@@ -15,9 +16,6 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { type JSX, useEffect, useState } from "react";
-
-/** `REMOTE_FAULT_EVENT` in `src-tauri/src/lib.rs`. */
-const REMOTE_FAULT_EVENT = "hylla:remote-terminal-fault";
 
 /** `FaultKind::name` in `src-tauri/src/modules/remote/pairing.rs`. */
 export type FaultKind = "wrongKey" | "desktopPaused";

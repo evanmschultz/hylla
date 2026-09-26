@@ -5,9 +5,9 @@ import * as React from "react";
  * enough to notice, quiet enough to ignore, and tappable for the detail and
  * the two things anyone wants in a hurry — hold the link, or drop the device.
  * Never a banner and never alarming: an encrypted link that is working is not
- * a warning.
+ * a warning. `fault` is the one exception: a link that is broken is.
  */
-export type LinkTone = "live" | "waiting" | "off";
+export type LinkTone = "live" | "waiting" | "off" | "fault";
 
 export type LinkAction = {
   label: string;
@@ -20,6 +20,7 @@ const TONE: Record<LinkTone, string> = {
   live: "bg-emerald-500",
   waiting: "bg-amber-500",
   off: "bg-muted-foreground/50",
+  fault: "bg-destructive",
 };
 
 export function LinkDot({
@@ -51,8 +52,37 @@ export function LinkDot({
     setOpen((was) => !was);
   }
 
+  const wrap = React.useRef<HTMLSpanElement>(null);
+  const panel = React.useRef<HTMLSpanElement>(null);
+
+  /** Keyboard and action closes hand focus back to the dot that opened it. */
+  const close = React.useCallback((returnFocus: boolean) => {
+    setOpen(false);
+    if (returnFocus) trigger.current?.focus();
+  }, []);
+
+  // Focus lands on the panel so its detail is read first and Tab reaches the
+  // actions. An outside click closes without pulling focus back: the click
+  // already put it where the user wanted.
+  React.useEffect(() => {
+    if (!open) return;
+    panel.current?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close(true);
+    };
+    const onDown = (event: PointerEvent) => {
+      if (!wrap.current?.contains(event.target as Node)) close(false);
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onDown);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onDown);
+    };
+  }, [open, close]);
+
   return (
-    <span className="relative inline-flex items-center">
+    <span ref={wrap} className="relative inline-flex items-center">
       <button
         ref={trigger}
         type="button"
@@ -72,7 +102,9 @@ export function LinkDot({
       </button>
       {open ? (
         <span
+          ref={panel}
           role="dialog"
+          tabIndex={-1}
           aria-label={`${label} detail`}
           data-place={place}
           className={`absolute right-0 z-50 flex w-56 flex-col gap-1 rounded-md border bg-popover p-2 text-[11px] shadow-md ${
@@ -93,7 +125,7 @@ export function LinkDot({
                   key={action.label}
                   type="button"
                   onClick={() => {
-                    setOpen(false);
+                    close(true);
                     action.onClick();
                   }}
                   className={`rounded border px-2 py-0.5 hover:bg-muted ${

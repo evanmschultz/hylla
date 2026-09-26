@@ -16,7 +16,8 @@ use hylla_config::cascade::Cascade;
 use hylla_config::layers::Layer;
 use hylla_config::prompts::{PROMPT_TAXONOMY_DEFAULTS_TOML, resolve_declared_node_types};
 use hylla_mcp::prompt_profile::{
-    ProfileResolveError, Taxonomy, resolve_declared_profile, resolve_node_body,
+    ProfileResolveError, Taxonomy, resolve_declared_profile, resolve_ingest_profile,
+    resolve_node_body,
 };
 use hylla_model::UnitClass;
 use hylla_settings::{DEFAULT_PROFILE, SettingsDb};
@@ -53,13 +54,50 @@ async fn seeded_settings() -> SettingsDb {
     db
 }
 
-/// A fresh install's own default profile resolves WHOLE — the INGEST gate's
-/// property, asserted once here so the per-kind reads below start from a
-/// profile known to serve.
+/// A fresh install's own default profile is registered, so the per-kind reads
+/// below start from a profile an ingest can name.
 async fn the_whole_profile_serves(db: &SettingsDb) {
-    resolve_declared_profile(&shipped_taxonomy(), db, DEFAULT_PROFILE.as_str())
+    resolve_declared_profile(db, DEFAULT_PROFILE.as_str())
         .await
         .expect("a fresh install's own default profile resolves");
+}
+
+/// The ingest gate a rust walk runs under the default profile.
+async fn rust_walk_gate(db: &SettingsDb) -> Result<(), ProfileResolveError> {
+    db.seed_default_ingest_declarations()
+        .await
+        .expect("seed the shipped unit declarations");
+    let units = hylla_ingest::EmbeddingUnits::new(db.unit_rules_all().await.expect("rules"))
+        .expect("one declaration per language");
+    let containers = db
+        .unit_language_containers()
+        .await
+        .expect("read the declared containers");
+    let path = camino::Utf8PathBuf::from("src/lib.rs");
+    let walked = [hylla_ingest::WalkedFile {
+        route: hylla_ingest::router::route(&path),
+        path,
+    }];
+    let plan = hylla_ingest::plan_kinds(
+        &hylla_ingest::FileParser::new(),
+        &walked,
+        &|_| Ok(b"pub fn f() -> u32 {\n    1\n}\n".to_vec()),
+        &units,
+        &containers,
+    )
+    .expect("the walk parses");
+    let artifact = hylla_model::ArtifactRef::new("github.com/hylla-io/rust-walk", "main")
+        .expect("artifact ref");
+    resolve_ingest_profile(
+        &shipped_taxonomy(),
+        db,
+        &artifact,
+        Some(DEFAULT_PROFILE.as_str()),
+        SUMMARIZE,
+    )
+    .await?
+    .expect("a declared profile yields a gate")
+    .check_plan(&plan)
 }
 
 /// Every raw kind the shipped declaration says ingest summarizes.
@@ -184,9 +222,9 @@ async fn a_missing_body_refuses_naming_the_profile_and_the_coordinate() {
 
     // BOTH paths, because they refuse at different moments: the gate before an
     // ingest publishes, and the per-node read when that node is asked for.
-    let gate = resolve_declared_profile(&shipped_taxonomy(), &db, DEFAULT_PROFILE.as_str())
+    let gate = rust_walk_gate(&db)
         .await
-        .expect_err("a profile missing a required body cannot serve an ingest");
+        .expect_err("a profile missing a body a rust walk needs cannot serve it");
     let node = body_for(&db, &shipped_taxonomy(), "code.function_item")
         .await
         .expect_err("a node whose own body is gone cannot be served");

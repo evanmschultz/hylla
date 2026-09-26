@@ -25,7 +25,7 @@
 //! refuses every token they do not cover. An enumeration of known-bad spellings
 //! is not a guard — undecidable must deny.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// A spawned agent's declared builtin-tool floor, in DECLARED order.
@@ -38,7 +38,22 @@ use serde_json::{Map, Value};
 /// builtin surface, shell included (DL-304 item 1a). It is never a stand-in for
 /// "undeclared": an absent `deny_set_ref` never reaches this type, because the
 /// resolve layer refuses it.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+///
+/// No `Default`: a route that forgot its floor would otherwise get the empty one
+/// and record it as a choice. Every empty floor is spelled at its call site.
+///
+/// ```
+/// let _ = hylla_harness::BuiltinDenySet::new(Vec::new());
+/// ```
+///
+/// ```compile_fail
+/// let _ = hylla_harness::BuiltinDenySet::default();
+/// ```
+///
+/// `Serialize` so the audit row carries every field by construction — a field
+/// added here and missed by a hand-written record would be a floor applied and
+/// never audited.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BuiltinDenySet {
     deny: Vec<String>,
     allow: Vec<String>,
@@ -54,8 +69,19 @@ impl BuiltinDenySet {
     pub fn new(tools: Vec<String>) -> Self {
         Self {
             deny: tools,
-            ..Self::default()
+            allow: Vec::new(),
+            args: Vec::new(),
+            settings: Map::new(),
+            argv_allow: Vec::new(),
+            config_allow: Vec::new(),
         }
+    }
+
+    /// The whole floor as the audit row's JSON object, one key per field.
+    #[must_use]
+    pub fn audit_json(&self) -> String {
+        serde_json::to_string(self)
+            .expect("strings and a JSON map always serialize: no non-string key, no fallible impl")
     }
 
     /// The declared tool names to deny.

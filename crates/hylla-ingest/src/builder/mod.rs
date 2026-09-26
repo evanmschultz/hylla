@@ -30,19 +30,5 @@ pub use doc::{
 pub use docload::{
     DocLoadBuildError, DocLoadBuilder, DocLoadOutput, PAGED_DOC_KIND, PAGED_PAGE_KIND, PageContent,
 };
-
-/// Every kind the DOCUMENT builders mint and the enrichment tree summarizes.
-///
-/// Spelled from the constants the builders mint with, so a rename moves both at
-/// once. BOUND, stated because a guard hiding its bound is worse than none: a
-/// SIXTH document kind added to a builder without being added here is invisible
-/// to every consumer of this list.
-pub const DOC_SUMMARIZED_KINDS: &[&str] = &[
-    MARKDOWN_FILE_KIND,
-    MARKDOWN_SECTION_KIND,
-    PAGED_DOC_KIND,
-    PAGED_PAGE_KIND,
-    PAGE_CHUNK_KIND,
-];
 pub use ids::{BlockPos, build_id, nest};
 pub use registry::{NodeLookup, SlotResolution};

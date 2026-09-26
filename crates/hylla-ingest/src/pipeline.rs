@@ -62,6 +62,7 @@ use crate::lsp::pool::{LspSessionPool, SessionKey, SessionLease, warn_close_fail
 use crate::lsp::session::LanguageServerSessionError;
 use crate::lsp::symbols::{ContainmentDepth, first_import_uses};
 use crate::parser::{FileFacts, FileParser};
+use crate::plan::{PlanGate, PlanRefusal, plan_kinds};
 use crate::report::{
     ContentSplitReport, EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError,
     IngestReport, SkippedFile, UnservedLanguage,
@@ -148,6 +149,10 @@ where
         #[source]
         source: WalkError,
     },
+    /// The host's [`PlanGate`] refused what the walk found. Raised after the
+    /// walk and before the first write, so the store is untouched.
+    #[error(transparent)]
+    PlanRefused(PlanRefusal),
     /// Reading the artifact's prior recorded version failed for a reason
     /// other than "no such artifact yet" — that expected first-ingest case
     /// is handled without erroring, see [`IngestPipeline::ingest`].
@@ -590,6 +595,7 @@ where
     language_containers: LanguageContainers,
     session_pool: Arc<LspSessionPool>,
     embedding_units: EmbeddingUnits,
+    plan_gate: Option<Arc<dyn PlanGate>>,
     #[cfg(test)]
     stop_after_candidate_apply_once: AtomicBool,
 }
@@ -627,9 +633,20 @@ where
             language_containers: LanguageContainers::default(),
             session_pool: LspSessionPool::new(),
             embedding_units: EmbeddingUnits::default(),
+            plan_gate: None,
             #[cfg(test)]
             stop_after_candidate_apply_once: AtomicBool::new(false),
         }
+    }
+
+    /// The host's check on what this ingest will produce, run after the walk
+    /// and before the first write. The plan it sees is built from THIS
+    /// pipeline's unit rules and containers, so the gate judges the same
+    /// declarations the builders use.
+    #[must_use]
+    pub fn with_plan_gate(mut self, gate: Arc<dyn PlanGate>) -> Self {
+        self.plan_gate = Some(gate);
+        self
     }
 
     /// The pool this pipeline's ingests lease language-server sessions from.
@@ -1095,6 +1112,25 @@ where
             repo: repo.to_owned(),
             source,
         })?;
+        // Ahead of the server probe too: the plan is a parse, and an ingest it
+        // refuses should buy no process spawn. A paged document with no loader
+        // is skipped and reported, never built, so it plans nothing.
+        if let Some(gate) = &self.plan_gate {
+            let built: Vec<WalkedFile> = walked
+                .iter()
+                .filter(|file| file.route != Route::Doc || self.doc_loader.is_some())
+                .cloned()
+                .collect();
+            let plan = plan_kinds(
+                &self.parser,
+                &built,
+                &|path| source.read(path),
+                &self.embedding_units,
+                &self.language_containers,
+            )
+            .map_err(IngestError::from_bage)?;
+            gate.check(&plan).map_err(IngestError::PlanRefused)?;
+        }
         let detected = lsp_detect::detect(
             walked.iter().filter_map(|file| match file.route {
                 Route::Bage(lang) => Some(lang.name()),

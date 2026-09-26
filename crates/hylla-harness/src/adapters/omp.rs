@@ -655,7 +655,7 @@ mod tests {
         }
         assert_eq!(
             OmpAdapter
-                .prepare(&profile(), &run, "x", &BuiltinDenySet::default())
+                .prepare(&profile(), &run, "x", &BuiltinDenySet::new(Vec::new()))
                 .unwrap_err(),
             AdapterError::UnvouchedArg {
                 kind: HarnessKind::Omp,

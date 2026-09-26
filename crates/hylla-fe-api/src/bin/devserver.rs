@@ -31,6 +31,9 @@
 //! without an extraction run dialling a model. See [`concept_seed`] for what
 //! that does and does not represent.
 //!
+//! `--seed-board <path>` writes the board cards and questions a declared file
+//! names into the work graph; see [`board_seed`].
+//!
 //! `--db <path>` opens a persistent on-disk corpus at `path` instead of
 //! the default in-memory store, mirroring the Tauri shell's
 //! `build_state_from` (`app/src-tauri/src/hylla.rs`) sequence —
@@ -42,6 +45,9 @@
 // `src/bin/concept_seed.rs` is auto-discovered by cargo as a SECOND binary.
 #[path = "devserver/concept_seed.rs"]
 mod concept_seed;
+
+#[path = "devserver/board_seed.rs"]
+mod board_seed;
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -346,8 +352,12 @@ fn live_api(
         .with_language_server_source(Arc::new(settings.clone()))
         .with_artifact_root_sink(Arc::new(settings.clone()))
         // The SAME gate the MCP and CLI ingest hosts run: a profile that can no
-        // longer serve this artifact refuses before a node is published.
-        .with_prompt_profile_gate(Arc::new(settings.clone())))
+        // longer serve this artifact refuses before a node is published. No
+        // config file: this host's cascade declares none.
+        .with_prompt_profile_gate(Arc::new(hylla_fe_api::SettingsPromptGate::new(
+            settings.clone(),
+            None,
+        ))))
 }
 
 /// The ONE algorithm id whose configured vector width bootstraps the devserver
@@ -662,6 +672,9 @@ async fn main() -> Result<(), BoxError> {
     }
 
     let work = open_work(dirs.as_ref(), &cascade).await?;
+    if let Some(path) = board_seed::seed_board_arg()? {
+        board_seed::seed_board(&work, &settings, &path).await?;
+    }
 
     let state = hylla_fe_api::router::RouterState::new(api, settings.clone(), work).await?;
     // The policy root and run bounds are NOT required here: the runner refuses an answer naming

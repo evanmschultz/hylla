@@ -648,3 +648,118 @@ fn the_board_lists_questions_in_the_order_they_were_asked() {
         .collect();
     assert_eq!(listed, asked, "{board}");
 }
+
+/// A serve whose notify sink is the recording fixture at `base`.
+fn env_notifying(base: &str, enabled: bool) -> Env {
+    env_declaring(&format!(
+        "[notify]\nenabled = {enabled}\nkind = \"ntfy\"\nurl = \"{base}/hylla-q\"\n\
+         timeout_ms = 5000\nconnect_timeout_ms = 5000\n"
+    ))
+}
+
+/// Posts the card, asks `TITLE`, then raises a follow-up titled `follow`;
+/// returns both responses' `notify` objects and the two question ids.
+fn ask_and_follow_up(config: &Path, follow: &str) -> (Value, Value, String, String) {
+    ok(
+        config,
+        "hylla_card_create",
+        json!({"card_id": CARD, "author": ORCH, "column": COLUMN, "title": "t", "body": "b"}),
+    );
+    let asked = ok(
+        config,
+        "hylla_question_ask",
+        json!({"card_id": CARD, "author": ORCH, "title": TITLE, "body": BODY}),
+    );
+    let question = text(&asked["node_id"]).to_owned();
+    let followed = ok(
+        config,
+        "hylla_question_answer",
+        json!({"question_id": question, "author": "developer", "body": "which lane?",
+               "follow_up": {"title": follow}}),
+    );
+    let follow_id = text(&followed["node_id"]).to_owned();
+    (
+        asked["notify"].clone(),
+        followed["notify"].clone(),
+        question,
+        follow_id,
+    )
+}
+
+#[test]
+fn an_enabled_sink_gets_one_post_per_question_carrying_only_its_title() {
+    let (base, log) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let env = env_notifying(&base, true);
+
+    let (asked, followed, _, _) = ask_and_follow_up(&env.config, "Run cards too?");
+
+    assert_eq!(asked, json!({"status": "sent"}));
+    assert_eq!(followed, json!({"status": "sent"}));
+    let seen = log.lock().expect("log");
+    assert_eq!(seen.len(), 2, "one POST per question: {seen:?}");
+    for (req, title) in seen.iter().zip([TITLE, "Run cards too?"]) {
+        assert!(
+            req.request_line.starts_with("POST /hylla-q "),
+            "{}",
+            req.request_line
+        );
+        assert_eq!(String::from_utf8(req.body.clone()).expect("utf8"), title);
+    }
+}
+
+#[test]
+fn a_disabled_sink_gets_no_request_and_says_disabled() {
+    let (base, log) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let env = env_notifying(&base, false);
+
+    let (asked, followed, _, _) = ask_and_follow_up(&env.config, "Run cards too?");
+
+    assert_eq!(asked, json!({"status": "disabled"}));
+    assert_eq!(followed, json!({"status": "disabled"}));
+    assert!(log.lock().expect("log").is_empty());
+}
+
+/// The question is written before the push, so a sink that refuses leaves the
+/// question on the board and says why the push failed.
+#[test]
+fn a_failing_sink_keeps_the_question_and_reports_the_failure() {
+    let (base, log) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(500, Vec::new());
+    let env = env_notifying(&base, true);
+
+    let (asked, followed, question, follow_id) = ask_and_follow_up(&env.config, "Run cards too?");
+
+    for notify in [&asked, &followed] {
+        assert_eq!(notify["status"], json!("failed"), "{notify}");
+        assert!(
+            text(&notify["error"]).contains("HTTP 500"),
+            "the failure names why: {notify}"
+        );
+    }
+    assert_eq!(log.lock().expect("log").len(), 2);
+    let board = ok(&env.config, "hylla_board_get", json!({}));
+    let ids: Vec<&Value> = board["cards"][0]["questions"]
+        .as_array()
+        .expect("questions")
+        .iter()
+        .map(|q| &q["node_id"])
+        .collect();
+    assert_eq!(ids, [&json!(question), &json!(follow_id)], "{board}");
+}
+
+#[test]
+fn an_undeclarable_sink_refuses_serve_startup() {
+    let env = env_declaring("[notify]\nenabled = true\nkind = \"ntfy\"\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        .args(["--config", env.config.to_str().expect("utf8"), "serve"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run serve");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "serve must refuse: {stderr}");
+    assert!(stderr.contains("notify"), "{stderr}");
+}

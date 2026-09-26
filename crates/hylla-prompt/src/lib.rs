@@ -25,24 +25,26 @@
 //! nothing rather than reaching for the reserved `default` one, whose bodies are
 //! a shipped starting point and not this corpus's declared choice.
 //!
-//! # Bound
+//! # Bound: this ingest, and nothing else (DL-378 item 7)
 //!
-//! Coverage is required over the WHOLE declared taxonomy, not over the kinds
-//! one walk happens to mint. A walk's kinds are known only after it runs, and a
-//! body discovered missing then leaves a published, partly-summarizable graph —
-//! the state the refusal exists to prevent. Entries requiring no template (a
-//! namespace fallback) are excluded, because nothing selects a body for them.
+//! The ingest walks and parses every file before the first write, so the kinds
+//! one ingest will summarize are known then ([`hylla_ingest::plan_kinds`]). The
+//! gate ([`IngestPromptGate`]) runs on that plan inside the pipeline, after the
+//! walk and before the first write, and asks the profile for a body at each
+//! planned kind's coordinate — never at a coordinate this ingest cannot reach.
+//! A math-books profile never needs a `code.*` body.
 //!
-//! That whole-taxonomy pass belongs to the INGEST GATE and nowhere else. It
-//! cannot differ between two nodes of one run, so the per-node path reads the
-//! ONE coordinate its node needs ([`resolve_node_body`]) rather than proving
-//! coverage again for every node.
+//! The gate is SYNCHRONOUS: the profile's bodies and every other profile's
+//! holdings are read once, before the ingest starts, so the gate cannot fault
+//! on a store mid-ingest. The per-node path reads the ONE coordinate its node
+//! needs ([`resolve_node_body`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use camino::Utf8Path;
 use hylla_config::{ConfigError, NodeType};
+use hylla_ingest::{IngestPlan, KindSource, PlanGate, PlanRefusal};
 use hylla_settings::{ProfileName, ProfileNameError, PromptGroupError, SettingsDb, SettingsError};
 
 /// The action half of the coordinate every summary prompt is filed under.
@@ -52,22 +54,84 @@ use hylla_settings::{ProfileName, ProfileNameError, PromptGroupError, SettingsDb
 /// coordinate nothing files a body at.
 pub const SUMMARIZE_ACTION: &str = "summarize";
 
-/// One `(node_type, action)` coordinate a declared profile holds no body for.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// One planned kind that needs a coordinate, and what brought it into the
+/// ingest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NeededBy {
+    /// The raw kind the builders will mint.
+    pub kind: String,
+    /// The languages or formats that brought it in.
+    pub brought_in_by: Vec<KindSource>,
+}
+
+/// One `(node_type, action)` coordinate a declared profile holds no usable
+/// body for.
+///
+/// Carries what the user needs to fix it without a second lookup: the kinds
+/// that need it, the files that brought them in, and the saved profiles that
+/// already hold a body for the key. The last two are empty on the per-node
+/// path, which has no walk to name.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MissingBody {
     /// Semantic node type half of the key.
     pub node_type: String,
     /// Action half of the key.
     pub action: String,
+    /// The planned kinds that need this coordinate.
+    pub needed_by: Vec<NeededBy>,
+    /// Other saved profiles holding a usable body at this coordinate.
+    pub held_by: Vec<ProfileName>,
+}
+
+impl MissingBody {
+    /// A coordinate with no ingest context.
+    #[must_use]
+    pub fn bare(node_type: impl Into<String>, action: impl Into<String>) -> Self {
+        Self {
+            node_type: node_type.into(),
+            action: action.into(),
+            needed_by: Vec::new(),
+            held_by: Vec::new(),
+        }
+    }
 }
 
 impl fmt::Display for MissingBody {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.node_type, self.action)
+        write!(f, "{}/{}", self.node_type, self.action)?;
+        if self.needed_by.is_empty() {
+            return Ok(());
+        }
+        f.write_str(" — needed by ")?;
+        for (i, need) in self.needed_by.iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{} (", need.kind)?;
+            for (j, source) in need.brought_in_by.iter().enumerate() {
+                if j > 0 {
+                    f.write_str(" and ")?;
+                }
+                write!(f, "{source}")?;
+            }
+            f.write_str(")")?;
+        }
+        if self.held_by.is_empty() {
+            f.write_str(" — in no saved profile")
+        } else {
+            f.write_str(" — saved in ")?;
+            for (i, group) in self.held_by.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                write!(f, "{}", group.as_str())?;
+            }
+            Ok(())
+        }
     }
 }
 
-/// Every missing coordinate of one resolution, rendered as one list so an
+/// Every missing coordinate of one resolution, rendered one per line so an
 /// operator fixes the whole profile in a single pass rather than re-running an
 /// ingest per absent body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,15 +143,17 @@ impl MissingBodies {
     pub fn as_slice(&self) -> &[MissingBody] {
         &self.0
     }
+
+    fn sorted(mut bodies: Vec<MissingBody>) -> Self {
+        bodies.sort_by(|a, b| (&a.node_type, &a.action).cmp(&(&b.node_type, &b.action)));
+        Self(bodies)
+    }
 }
 
 impl fmt::Display for MissingBodies {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, missing) in self.0.iter().enumerate() {
-            if i > 0 {
-                f.write_str(", ")?;
-            }
-            write!(f, "{missing}")?;
+        for missing in &self.0 {
+            write!(f, "\n  - {missing}")?;
         }
         Ok(())
     }
@@ -116,9 +182,10 @@ pub enum ProfileResolveError {
         /// The profile the ingest declared, normalized.
         group: ProfileName,
     },
-    /// The profile exists and holds no body for coordinates the taxonomy
-    /// requires. Never satisfied from another profile.
-    #[error("prompt profile {group:?} declares no template for {missing}")]
+    /// The profile exists and holds no body at coordinates this ingest's
+    /// planned kinds reach. Never satisfied from another profile: the refusal
+    /// names the profiles holding one, and the user chooses.
+    #[error("prompt profile \"{}\" has no body for:{missing}", group.as_str())]
     MissingTemplate {
         /// The profile the ingest declared, normalized.
         group: ProfileName,
@@ -131,7 +198,7 @@ pub enum ProfileResolveError {
     /// the emptiness is judged on the RENDERED region, never the stored bytes.
     /// Every write path refuses this body, so the row reaching here is one the
     /// store never saw: `settings.db` is a file an operator can edit by hand.
-    #[error("prompt profile {group:?} holds an empty template for {blank}")]
+    #[error("prompt profile \"{}\" has an empty body for:{blank}", group.as_str())]
     BlankTemplate {
         /// The profile the coordinate was read under, normalized.
         group: ProfileName,
@@ -143,7 +210,10 @@ pub enum ProfileResolveError {
     /// cannot render leaves every node of that kind unsummarizable and the
     /// graph already published. Same provenance as [`Self::BlankTemplate`]: the
     /// write refuses this body, so a row reaching here is a hand-edited one.
-    #[error("prompt profile {group:?} holds an unservable template for {unservable}")]
+    #[error(
+        "prompt profile \"{}\" has a body that cannot render for:{unservable}",
+        group.as_str()
+    )]
     UnservableTemplate {
         /// The profile the coordinate was read under, normalized.
         group: ProfileName,
@@ -162,9 +232,9 @@ pub enum ProfileResolveError {
         /// a path taken once per node.
         source: Box<ConfigError>,
     },
-    /// The unit declaration says these kinds are summarized, and the prompt
-    /// taxonomy asks nothing of them — a namespace fallback absorbed them. Every
-    /// such node would reach an agent with no prompt at all.
+    /// This ingest will summarize these kinds, and the prompt taxonomy asks
+    /// nothing of them — a namespace fallback absorbed them. Every such node
+    /// would reach an agent with no prompt at all.
     #[error(
         "summarized node kinds with no prompt in the taxonomy: {}; declare each in prompts.node_types",
         kinds.join(", ")
@@ -211,15 +281,40 @@ impl ProfileResolveError {
     }
 }
 
-/// A declared profile plus the body it holds at every required coordinate.
+/// Whether a stored body can be served: it instructs something once the
+/// editor-facing WHY is cut, and its fence encloses its slot.
+fn servable(body: &str) -> Result<(), BodyDefect> {
+    // Judged on what a model would SEE: a body that is only a WHY carries bytes
+    // and instructs nothing. Both arms exist for the row the store never saw —
+    // `settings.db` is a file, and a hand-edited row is still a row.
+    if hylla_llm::fence::instructs_nothing(body) {
+        return Err(BodyDefect::Blank);
+    }
+    if hylla_llm::prompts::render::check_body(body).is_err() {
+        return Err(BodyDefect::Unservable);
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodyDefect {
+    Blank,
+    Unservable,
+}
+
+/// A declared profile, every body it holds, and which OTHER saved profiles
+/// hold a usable body at each coordinate.
 ///
 /// Carries the BODIES, not a count: the property a declaration has to be able
 /// to prove is that THIS profile's body was selected, and two profiles covering
-/// the same coordinates are indistinguishable by count.
+/// the same coordinates are indistinguishable by count. The other profiles'
+/// holdings are read here, once, so a refusal can name where a missing body
+/// already lives without a store read inside the ingest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedProfile {
     group: ProfileName,
     bodies: BTreeMap<(String, String), String>,
+    holders: BTreeMap<(String, String), Vec<ProfileName>>,
 }
 
 impl ResolvedProfile {
@@ -237,16 +332,20 @@ impl ResolvedProfile {
             .map(String::as_str)
     }
 
-    /// How many coordinates resolved.
+    /// How many coordinates this profile holds a body for.
     #[must_use]
     pub fn len(&self) -> usize {
         self.bodies.len()
     }
 
-    /// Whether the profile resolved no coordinate at all.
+    /// Whether the profile holds no body at all.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.bodies.is_empty()
+    }
+
+    fn held_by(&self, coordinate: &(String, String)) -> Vec<ProfileName> {
+        self.holders.get(coordinate).cloned().unwrap_or_default()
     }
 }
 
@@ -341,9 +440,13 @@ impl Taxonomy {
         })
     }
 
-    /// Every `(registry key, action)` this taxonomy requires a body for,
+    /// Every `(registry key, action)` some declared kind requires a body for,
     /// deduplicated: many raw kinds may require one key, and that is ONE
     /// coordinate, not many.
+    ///
+    /// For an editor or fixture enumerating the whole taxonomy. No gate demands
+    /// all of these: an ingest owes a body only at the coordinates its own
+    /// planned kinds reach ([`IngestPromptGate`]).
     ///
     /// Ranges over the UNION of every layer, so a file redeclaring one kind
     /// cannot hide the rest from an enumerating consumer while the per-kind
@@ -400,85 +503,114 @@ impl Taxonomy {
     }
 }
 
-/// Every RAW kind a code ingest under these declarations will MINT AND
-/// SUMMARIZE: the per-language units, the per-file holder, the artifact node and
-/// every declared container.
+/// The prompt check one ingest runs on its own plan: a usable body for every
+/// kind it will summarize, and nothing else (DL-378 item 7).
 ///
-/// ONE construction, read by the coverage gate and by the reverse question —
-/// whether a demanded coordinate is reachable at all. A second spelling of this
-/// universe would let the two disagree about what exists.
-#[must_use]
-pub(crate) fn summarized_kinds(
-    rules: &[hylla_model::UnitRules],
-    containers: &hylla_ingest::builder::LanguageContainers,
-) -> BTreeSet<String> {
-    let mut summarized: BTreeSet<String> = BTreeSet::new();
-    for language in rules {
-        for (kind, class) in language.iter() {
-            if class == hylla_model::UnitClass::GraphOnly {
-                continue;
-            }
-            summarized.insert(if kind == hylla_model::node::SOURCE_FILE_KIND {
-                kind.to_owned()
-            } else {
-                format!("code.{kind}")
-            });
-        }
-    }
-    // Minted on every ingest, whatever the corpus holds, so it is present even
-    // when no language declares a container.
-    summarized.insert(hylla_ingest::builder::ARTIFACT_KIND.to_owned());
-    for rule in containers.values() {
-        summarized.insert(format!(
-            "{}{}",
-            hylla_ingest::builder::CONTAINER_KIND_PREFIX,
-            rule.kind
-        ));
-    }
-    summarized
+/// ONE implementation, installed by every ingest host through
+/// [`resolve_ingest_profile`]. The pipeline runs it after the walk and before
+/// the first write, on a plan built from the pipeline's OWN unit rules and
+/// containers, so the gate and the builders judge one declaration.
+#[derive(Debug, Clone)]
+pub struct IngestPromptGate {
+    taxonomy: Taxonomy,
+    profile: ResolvedProfile,
+    action: String,
 }
 
-/// Refuses when a kind this ingest will MINT AND SUMMARIZE reaches no prompt
-/// coordinate.
-///
-/// The taxonomy's namespace fallback exists for graph-only kinds and requires
-/// nothing, so on its own it cannot tell a graph-only kind from a summarized
-/// one nobody mapped. The declarations can: between them the unit rules and the
-/// container rules name every summarized kind, so crossing them with the
-/// taxonomy makes coverage checkable before an ingest publishes nodes no agent
-/// can be asked about.
-///
-/// The containers are half the universe and the easier half to forget — they
-/// are minted by the BUILDER under its own prefix rather than by a parser, so a
-/// check ranged over parser kinds alone passes while the top of every
-/// containment chain reaches no body.
-///
-/// # Errors
-/// [`ProfileResolveError::UnpromptedUnitKinds`] naming every such kind;
-/// [`ProfileResolveError::UndeclaredKind`] for a kind the taxonomy cannot
-/// resolve at all; [`ProfileResolveError::Taxonomy`] when it does not read.
-pub fn check_summarized_kind_coverage(
-    taxonomy: &Taxonomy,
-    rules: &[hylla_model::UnitRules],
-    containers: &hylla_ingest::builder::LanguageContainers,
-    action: &str,
-) -> Result<(), ProfileResolveError> {
-    let mut unprompted = BTreeSet::new();
-    let summarized = summarized_kinds(rules, containers);
-    for raw in summarized {
-        if taxonomy
-            .required_coordinate_for_kind(&raw, action)?
-            .is_none()
-        {
-            unprompted.insert(raw);
-        }
+impl IngestPromptGate {
+    /// The profile this ingest will be summarized under.
+    #[must_use]
+    pub fn profile(&self) -> &ResolvedProfile {
+        &self.profile
     }
-    if unprompted.is_empty() {
+
+    /// The normalized profile key, for recording against the artifact.
+    #[must_use]
+    pub fn group(&self) -> &ProfileName {
+        self.profile.group()
+    }
+
+    /// Refuses unless the profile holds a usable body at the coordinate of
+    /// every kind `plan` will summarize.
+    ///
+    /// # Errors
+    /// In this order, so the first fix named is the one that unblocks the rest:
+    /// [`ProfileResolveError::UndeclaredKind`] for a planned kind the taxonomy
+    /// cannot resolve at all; [`ProfileResolveError::UnpromptedUnitKinds`] for
+    /// planned kinds a namespace fallback absorbed; then
+    /// [`ProfileResolveError::MissingTemplate`],
+    /// [`ProfileResolveError::BlankTemplate`] and
+    /// [`ProfileResolveError::UnservableTemplate`], each naming every coordinate,
+    /// the kinds and files that need it, and the saved profiles holding one.
+    pub fn check_plan(&self, plan: &IngestPlan) -> Result<(), ProfileResolveError> {
+        let mut needs: BTreeMap<(String, String), Vec<NeededBy>> = BTreeMap::new();
+        let mut unprompted = Vec::new();
+        for (kind, sources) in plan.kinds() {
+            match self
+                .taxonomy
+                .required_coordinate_for_kind(kind, &self.action)?
+            {
+                Some(coordinate) => needs.entry(coordinate).or_default().push(NeededBy {
+                    kind: kind.to_owned(),
+                    brought_in_by: sources.iter().cloned().collect(),
+                }),
+                None => unprompted.push(kind.to_owned()),
+            }
+        }
+        if !unprompted.is_empty() {
+            return Err(ProfileResolveError::UnpromptedUnitKinds { kinds: unprompted });
+        }
+
+        let mut missing = Vec::new();
+        let mut blank = Vec::new();
+        let mut unservable = Vec::new();
+        for (coordinate, needed_by) in needs {
+            let defect = match self.profile.body(&coordinate.0, &coordinate.1) {
+                None => &mut missing,
+                Some(body) => match servable(body) {
+                    Ok(()) => continue,
+                    Err(BodyDefect::Blank) => &mut blank,
+                    Err(BodyDefect::Unservable) => &mut unservable,
+                },
+            };
+            let held_by = self.profile.held_by(&coordinate);
+            let (node_type, action) = coordinate;
+            defect.push(MissingBody {
+                node_type,
+                action,
+                needed_by,
+                held_by,
+            });
+        }
+
+        // ABSENCE FIRST: a profile nobody has written bodies for would otherwise
+        // be reported by whichever defect the first coordinate happened to carry.
+        let group = self.profile.group.clone();
+        if !missing.is_empty() {
+            return Err(ProfileResolveError::MissingTemplate {
+                group,
+                missing: MissingBodies::sorted(missing),
+            });
+        }
+        if !blank.is_empty() {
+            return Err(ProfileResolveError::BlankTemplate {
+                group,
+                blank: MissingBodies::sorted(blank),
+            });
+        }
+        if !unservable.is_empty() {
+            return Err(ProfileResolveError::UnservableTemplate {
+                group,
+                unservable: MissingBodies::sorted(unservable),
+            });
+        }
         Ok(())
-    } else {
-        Err(ProfileResolveError::UnpromptedUnitKinds {
-            kinds: unprompted.into_iter().collect(),
-        })
+    }
+}
+
+impl PlanGate for IngestPromptGate {
+    fn check(&self, plan: &IngestPlan) -> Result<(), PlanRefusal> {
+        self.check_plan(plan).map_err(PlanRefusal::from)
     }
 }
 
@@ -511,10 +643,8 @@ async fn declared_group(
 
 /// The body ONE node needs, read at that node's own coordinate alone.
 ///
-/// The per-node counterpart of [`resolve_declared_profile`]. Whole-profile
-/// coverage is the INGEST gate's obligation and cannot differ between two nodes
-/// of one run, so proving it again here reads every coordinate the taxonomy
-/// declares in order to use one of them.
+/// The per-node counterpart of [`IngestPromptGate`], which already proved
+/// every coordinate this ingest reaches before anything was written.
 ///
 /// Returns the registry key the body was filed under, which is the coordinate
 /// every other per-kind declaration keys on too. `Ok(None)` = the taxonomy asks
@@ -527,8 +657,10 @@ async fn declared_group(
 /// [`resolve_declared_profile`], which runs once per ingest.
 ///
 /// # Errors
-/// [`resolve_declared_profile`]'s refusals, narrowed to this coordinate, plus
-/// [`ProfileResolveError::UndeclaredKind`] for a kind no layer declares.
+/// [`ProfileResolveError::MissingTemplate`], [`ProfileResolveError::BlankTemplate`]
+/// or [`ProfileResolveError::UnservableTemplate`] for this coordinate,
+/// [`ProfileResolveError::UndeclaredKind`] for a kind no layer declares, and
+/// [`ProfileResolveError::Settings`] for a store fault.
 pub async fn resolve_node_body(
     taxonomy: &Taxonomy,
     settings: &SettingsDb,
@@ -540,12 +672,7 @@ pub async fn resolve_node_body(
     let Some((node_type, action)) = taxonomy.required_coordinate_for_kind(raw_kind, action)? else {
         return Ok(None);
     };
-    let missed = || {
-        MissingBodies(vec![MissingBody {
-            node_type: node_type.clone(),
-            action: action.clone(),
-        }])
-    };
+    let missed = || MissingBodies(vec![MissingBody::bare(&node_type, &action)]);
     let row = match settings.prompt_get(&group, &node_type, &action).await {
         Ok(row) => row,
         Err(SettingsError::PromptNotFound { .. }) => {
@@ -556,26 +683,24 @@ pub async fn resolve_node_body(
         }
         Err(other) => return Err(ProfileResolveError::Settings(other)),
     };
-    // Judged on what a model would SEE: the editor-facing WHY is cut before
-    // rendering, so a body that is only a WHY carries bytes and instructs
-    // nothing. Both arms exist for the row the store never saw — `settings.db`
-    // is a file, and a hand-edited row is still a row.
-    if hylla_llm::fence::instructs_nothing(&row.template) {
-        return Err(ProfileResolveError::BlankTemplate {
+    match servable(&row.template) {
+        Ok(()) => Ok(Some((node_type, row.template))),
+        Err(BodyDefect::Blank) => Err(ProfileResolveError::BlankTemplate {
             group,
             blank: missed(),
-        });
-    }
-    if hylla_llm::prompts::render::check_body(&row.template).is_err() {
-        return Err(ProfileResolveError::UnservableTemplate {
+        }),
+        Err(BodyDefect::Unservable) => Err(ProfileResolveError::UnservableTemplate {
             group,
             unservable: missed(),
-        });
+        }),
     }
-    Ok(Some((node_type, row.template)))
 }
 
-/// Resolves the profile an ingest declared to the bodies it holds.
+/// Reads the profile an ingest declared: every body it holds, plus which other
+/// saved profiles hold a usable body at each coordinate.
+///
+/// Demands NO coverage: which coordinates a profile owes is decided by the
+/// ingest's own walk, in [`IngestPromptGate::check_plan`].
 ///
 /// Matching is [`ProfileName::parse`]'s: NFC, then EXACT — never case-folded,
 /// so `Math-Books` and `math-books` are two profiles and a case typo mints a
@@ -587,81 +712,44 @@ pub async fn resolve_node_body(
 /// # Errors
 /// [`ProfileResolveError::Name`] for an unusable declaration;
 /// [`ProfileResolveError::MissingGroup`] when no such profile exists;
-/// [`ProfileResolveError::MissingTemplate`] naming the profile and every
-/// coordinate it holds no body for; [`ProfileResolveError::BlankTemplate`] for a
-/// body that renders to nothing and [`ProfileResolveError::UnservableTemplate`]
-/// for one whose fence does not enclose its slot; [`ProfileResolveError::Taxonomy`],
 /// [`ProfileResolveError::Settings`] or [`ProfileResolveError::Group`] for a
-/// declaration or storage fault.
+/// storage fault.
 pub async fn resolve_declared_profile(
-    taxonomy: &Taxonomy,
     settings: &SettingsDb,
     declared: &str,
 ) -> Result<ResolvedProfile, ProfileResolveError> {
     let group = declared_group(settings, declared).await?;
 
     let mut bodies = BTreeMap::new();
-    let mut missing = Vec::new();
-    let mut blank = Vec::new();
-    let mut unservable = Vec::new();
-    for (node_type, action) in taxonomy.required_coordinates() {
-        match settings.prompt_get(&group, &node_type, &action).await {
-            Ok(row) => {
-                // Judged on what a model would SEE: the editor-facing WHY is cut
-                // before rendering, so a body that is only a WHY carries bytes
-                // and still instructs nothing.
-                if hylla_llm::fence::instructs_nothing(&row.template) {
-                    blank.push(MissingBody { node_type, action });
-                    continue;
-                }
-                if hylla_llm::prompts::render::check_body(&row.template).is_err() {
-                    unservable.push(MissingBody { node_type, action });
-                    continue;
-                }
-                bodies.insert((node_type, action), row.template);
-            }
-            Err(SettingsError::PromptNotFound { .. }) => {
-                missing.push(MissingBody { node_type, action });
-            }
-            Err(other) => return Err(ProfileResolveError::Settings(other)),
+    let mut holders: BTreeMap<(String, String), Vec<ProfileName>> = BTreeMap::new();
+    for row in settings.prompt_list(None, None).await?.items {
+        let coordinate = (row.node_type, row.action);
+        if row.prompt_group == group {
+            bodies.insert(coordinate, row.template);
+        } else if servable(&row.template).is_ok() {
+            holders
+                .entry(coordinate)
+                .or_default()
+                .push(row.prompt_group);
         }
     }
-
-    // ABSENCE FIRST: a profile nobody has written bodies for would otherwise be
-    // reported by whichever defect the first coordinate happened to carry.
-    if !missing.is_empty() {
-        missing.sort();
-        return Err(ProfileResolveError::MissingTemplate {
-            group,
-            missing: MissingBodies(missing),
-        });
-    }
-    if !blank.is_empty() {
-        blank.sort();
-        return Err(ProfileResolveError::BlankTemplate {
-            group,
-            blank: MissingBodies(blank),
-        });
-    }
-    if !unservable.is_empty() {
-        unservable.sort();
-        return Err(ProfileResolveError::UnservableTemplate {
-            group,
-            unservable: MissingBodies(unservable),
-        });
-    }
-
-    Ok(ResolvedProfile { group, bodies })
+    Ok(ResolvedProfile {
+        group,
+        bodies,
+        holders,
+    })
 }
 
-/// The profile an ingest of `artifact` will be summarized under, resolved
-/// against the bodies it holds and the kinds this corpus will summarize —
-/// BEFORE any corpus write.
+/// The prompt gate an ingest of `artifact` runs, or `None` when the corpus
+/// names no profile.
 ///
-/// The ONE entry point every ingest host calls. A host that assembled these
-/// steps itself would be a second copy of the rule, and the order matters: a
-/// body discovered missing after publication leaves a graph only partly
-/// summarizable and nothing to say which nodes those are.
+/// The ONE entry point every ingest host calls, and the gate it returns is the
+/// one check every host installs on its pipeline
+/// ([`hylla_ingest::IngestPipeline::with_plan_gate`]). A host that assembled
+/// these steps itself would be a second copy of the rule.
+///
+/// Reads the store HERE, before the ingest starts, so the gate itself runs on
+/// memory after the walk and cannot fault mid-ingest.
 ///
 /// `declared` omitted keeps the profile this artifact@branch was last ingested
 /// under — the choice belongs to the corpus, not to one call. `Ok(None)` = the
@@ -669,18 +757,15 @@ pub async fn resolve_declared_profile(
 /// reaching for a profile nobody chose.
 ///
 /// # Errors
-/// Every refusal [`resolve_declared_profile`] and
-/// [`check_summarized_kind_coverage`] raise, plus
+/// Every refusal [`resolve_declared_profile`] raises, plus
 /// [`ProfileResolveError::Settings`] when the recorded pin does not read.
 pub async fn resolve_ingest_profile(
     taxonomy: &Taxonomy,
     settings: &SettingsDb,
     artifact: &hylla_model::ArtifactRef,
     declared: Option<&str>,
-    rules: &[hylla_model::UnitRules],
-    containers: &hylla_ingest::builder::LanguageContainers,
     action: &str,
-) -> Result<Option<ResolvedProfile>, ProfileResolveError> {
+) -> Result<Option<IngestPromptGate>, ProfileResolveError> {
     let recorded = settings
         .artifact_prompt_profile_get(artifact.artifact_id.as_str(), artifact.branch.as_str())
         .await
@@ -691,9 +776,11 @@ pub async fn resolve_ingest_profile(
     else {
         return Ok(None);
     };
-    let resolved = resolve_declared_profile(taxonomy, settings, &name).await?;
-    check_summarized_kind_coverage(taxonomy, rules, containers, action)?;
-    Ok(Some(resolved))
+    Ok(Some(IngestPromptGate {
+        taxonomy: taxonomy.clone(),
+        profile: resolve_declared_profile(settings, &name).await?,
+        action: action.to_owned(),
+    }))
 }
 
 #[cfg(test)]
@@ -717,12 +804,7 @@ mod tests {
     /// (-32603 / 500). The exhaustive match in the impl only proves the variants
     /// exist; this is what fails when an arm moves sides.
     fn every_variant_with_its_side() -> Vec<(ProfileResolveError, bool)> {
-        let bodies = || {
-            MissingBodies(vec![MissingBody {
-                node_type: "code.Function".into(),
-                action: "summarize".into(),
-            }])
-        };
+        let bodies = || MissingBodies(vec![MissingBody::bare("code.Function", "summarize")]);
         vec![
             (
                 ProfileResolveError::Name {
@@ -824,16 +906,15 @@ mod tests {
         }
     }
 
-    /// The builder's kinds are inside the coverage check's universe, not only
-    /// the parser's — with no language declaration at all the artifact node is
-    /// still minted, and a declared container label resolves through the
-    /// namespace fallback whatever word the user chose for it.
     fn shipped() -> Taxonomy {
         Taxonomy::shipped().expect("the shipped taxonomy reads")
     }
 
+    /// A declared container label resolves through the namespace fallback
+    /// whatever word the user chose for it, and the artifact node every ingest
+    /// mints reaches a coordinate of its own.
     #[test]
-    fn the_coverage_check_ranges_over_the_kinds_the_builder_mints() {
+    fn the_builders_own_kinds_reach_a_prompt_coordinate() {
         let taxonomy = shipped();
         for raw in [
             hylla_ingest::builder::ARTIFACT_KIND,
@@ -844,61 +925,275 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{raw}: {e}"));
             assert!(coordinate.is_some(), "{raw} reaches no prompt coordinate");
         }
-        check_summarized_kind_coverage(&taxonomy, &[], &Default::default(), "summarize")
-            .expect("the artifact node alone must already be covered");
     }
 
-    /// THE REVERSE OF THE COVERAGE GATE. The gate demands a body at every
-    /// coordinate the taxonomy requires, so a coordinate no minted kind can
-    /// reach is a body an operator must write for a node that cannot exist.
-    ///
-    /// Ranges over EVERY demanded coordinate, never one namespace's: a filter
-    /// narrowed to `code.` leaves every document key demanding a body with
-    /// nothing checking that anything mints it. The document half of the minted
-    /// universe comes from [`hylla_ingest::builder::DOC_SUMMARIZED_KINDS`],
-    /// whose own bound that constant states.
-    #[tokio::test]
-    async fn every_demanded_coordinate_is_reachable_from_a_kind_ingest_mints() {
+    /// The shipped unit rules and containers, as a seeded install holds them.
+    async fn seeded_units() -> (
+        hylla_ingest::EmbeddingUnits,
+        hylla_ingest::builder::LanguageContainers,
+    ) {
         let db = settings().await;
         db.seed_default_ingest_declarations()
             .await
             .expect("seed the shipped unit declarations");
-        let rules = db.unit_rules_all().await.expect("read the unit rules");
+        let units = hylla_ingest::EmbeddingUnits::new(db.unit_rules_all().await.expect("rules"))
+            .expect("one declaration per language");
         let containers = db
             .unit_language_containers()
             .await
             .expect("read the declared containers");
-        let taxonomy = shipped();
+        (units, containers)
+    }
 
-        let mut minted = summarized_kinds(&rules, &containers);
-        minted.extend(
-            hylla_ingest::builder::DOC_SUMMARIZED_KINDS
-                .iter()
-                .map(|k| (*k).to_owned()),
-        );
-        let mut reachable = BTreeSet::new();
-        for raw in minted {
-            if let Some(coordinate) = taxonomy
-                .required_coordinate_for_kind(&raw, SUMMARIZE_ACTION)
-                .unwrap_or_else(|e| panic!("{raw}: {e}"))
-            {
-                reachable.insert(coordinate);
-            }
-        }
-        assert!(
-            !reachable.is_empty(),
-            "no kind resolved, so the assertion below is vacuous"
-        );
-
-        let demanded: Vec<_> = taxonomy
-            .required_coordinates()
-            .into_iter()
-            .filter(|coordinate| !reachable.contains(coordinate))
+    /// The plan a walk over `files` (`path`, `source`) produces.
+    fn plan_for(
+        files: &[(&str, &str)],
+        units: &hylla_ingest::EmbeddingUnits,
+        containers: &hylla_ingest::builder::LanguageContainers,
+    ) -> IngestPlan {
+        let walked: Vec<hylla_ingest::WalkedFile> = files
+            .iter()
+            .map(|(p, _)| {
+                let path = camino::Utf8PathBuf::from(*p);
+                hylla_ingest::WalkedFile {
+                    route: hylla_ingest::router::route(&path),
+                    path,
+                }
+            })
             .collect();
-        assert!(
-            demanded.is_empty(),
-            "the gate demands bodies no minted kind reaches: {demanded:?}"
+        let read = |path: &Utf8Path| -> std::io::Result<Vec<u8>> {
+            files
+                .iter()
+                .find(|(p, _)| *p == path.as_str())
+                .map(|(_, src)| src.as_bytes().to_vec())
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+        };
+        hylla_ingest::plan_kinds(
+            &hylla_ingest::FileParser::new(),
+            &walked,
+            &read,
+            units,
+            containers,
+        )
+        .expect("every fixture file parses")
+    }
+
+    const PYTHON: (&str, &str) = ("app/main.py", "def f():\n    return 1\n");
+    const TYPESCRIPT: (&str, &str) = ("web/index.ts", "export function f() {\n  return 1;\n}\n");
+    const RUST_FNS: (&str, &str) = (
+        "src/lib.rs",
+        "pub fn a() -> u32 {\n    1\n}\n\npub fn b() {}\n",
+    );
+
+    /// A gate over `group` in `db`, under the shipped taxonomy.
+    async fn gate(db: &SettingsDb, group: &str) -> IngestPromptGate {
+        IngestPromptGate {
+            taxonomy: shipped(),
+            profile: resolve_declared_profile(db, group)
+                .await
+                .expect("the profile resolves"),
+            action: SUMMARIZE_ACTION.to_owned(),
+        }
+    }
+
+    /// Every coordinate `plan` reaches, read off an EMPTY profile's refusal —
+    /// the gate's own answer to "what does this ingest need".
+    async fn needed(plan: &IngestPlan) -> BTreeSet<String> {
+        let db = settings().await;
+        db.group_create(&name("empty")).await.expect("create");
+        match gate(&db, "empty").await.check_plan(plan) {
+            Err(ProfileResolveError::MissingTemplate { missing, .. }) => missing
+                .as_slice()
+                .iter()
+                .map(|m| m.node_type.clone())
+                .collect(),
+            other => panic!("an empty profile must miss every coordinate: {other:?}"),
+        }
+    }
+
+    /// DL-378 item 7: a mixed Python + TypeScript walk needs EXACTLY those
+    /// languages' coordinates plus the artifact's, and nothing from any other
+    /// language the taxonomy declares.
+    #[tokio::test]
+    async fn a_python_and_typescript_walk_needs_exactly_their_coordinates() {
+        let (units, containers) = seeded_units().await;
+        let mixed = plan_for(&[PYTHON, TYPESCRIPT], &units, &containers);
+        let python = plan_for(&[PYTHON], &units, &containers);
+        let typescript = plan_for(&[TYPESCRIPT], &units, &containers);
+
+        let need = needed(&mixed).await;
+        let mut union = needed(&python).await;
+        union.extend(needed(&typescript).await);
+        assert_eq!(
+            need, union,
+            "the mixed walk needs a key neither language brought"
         );
+        assert!(need.contains("code.function"), "{need:?}");
+        for foreign in [
+            "code.impl_block",
+            "code.macro",
+            "markdown.document",
+            "paper.paper",
+        ] {
+            assert!(
+                !need.contains(foreign),
+                "{foreign} demanded of py+ts: {need:?}"
+            );
+        }
+
+        // The accept half: a profile holding exactly that set passes.
+        let db = settings().await;
+        let group = name("py-ts");
+        db.group_create(&group).await.expect("create");
+        for key in &need {
+            db.prompt_upsert(&group, key, SUMMARIZE_ACTION, &format!("summarize {key}"))
+                .await
+                .expect("seed body");
+        }
+        gate(&db, "py-ts")
+            .await
+            .check_plan(&mixed)
+            .expect("exactly the planned bodies serve the plan");
+    }
+
+    /// The refusal names the kind, the key, the language that brought it in,
+    /// and the saved profiles that hold a body for it.
+    #[tokio::test]
+    async fn a_missing_body_is_refused_naming_kind_key_language_and_holders() {
+        let (units, containers) = seeded_units().await;
+        let plan = plan_for(&[RUST_FNS], &units, &containers);
+        let db = settings().await;
+        seed_full_profile(&db, &name("rust-project"), "holder").await;
+        seed_full_profile(&db, &name("math-books"), "accept").await;
+        db.prompt_delete(&name("math-books"), "code.function", SUMMARIZE_ACTION)
+            .await
+            .expect("delete one body");
+
+        let err = gate(&db, "math-books")
+            .await
+            .check_plan(&plan)
+            .expect_err("the rust walk needs code.function");
+        let rendered = err.to_string();
+        for part in [
+            "math-books",
+            "code.function",
+            "code.function_item",
+            "rust files",
+            "rust-project",
+        ] {
+            assert!(rendered.contains(part), "{part:?} unnamed in: {rendered}");
+        }
+        match &err {
+            ProfileResolveError::MissingTemplate { missing, .. } => {
+                assert_eq!(missing.as_slice().len(), 1, "{rendered}");
+                assert_eq!(missing.as_slice()[0].held_by, vec![name("rust-project")]);
+            }
+            other => panic!("expected a missing-template refusal, got {other:?}"),
+        }
+    }
+
+    /// DL-378 item 7, "and nothing else": under the SHIPPED rules a crate of
+    /// functions owes the function, file, any declared container and artifact
+    /// coordinates, and no body for a trait or macro it does not hold.
+    #[tokio::test]
+    async fn a_functions_only_crate_needs_only_the_kinds_it_holds() {
+        let (units, containers) = seeded_units().await;
+        let plan = plan_for(&[RUST_FNS], &units, &containers);
+        let mut expected: BTreeSet<String> = [
+            hylla_ingest::builder::ARTIFACT_KIND,
+            hylla_model::node::SOURCE_FILE_KIND,
+            "code.function_item",
+        ]
+        .map(str::to_owned)
+        .into();
+        if let Some(container) = containers.get("rust") {
+            expected.insert(format!(
+                "{}{}",
+                hylla_ingest::builder::CONTAINER_KIND_PREFIX,
+                container.kind
+            ));
+        }
+        let raw: BTreeSet<String> = plan.kinds().map(|(k, _)| k.to_owned()).collect();
+        assert_eq!(raw, expected);
+
+        let taxonomy = shipped();
+        let key = |raw: &str| {
+            taxonomy
+                .required_coordinate_for_kind(raw, SUMMARIZE_ACTION)
+                .expect("declared")
+                .map(|(key, _)| key)
+        };
+        let need = needed(&plan).await;
+        for absent in ["code.trait_item", "code.macro_definition"] {
+            let absent_key = key(absent).expect("the shipped rules summarize it");
+            assert!(
+                !need.contains(&absent_key),
+                "{absent} is not in the crate yet {absent_key} is demanded: {need:?}"
+            );
+        }
+        assert_eq!(
+            need,
+            raw.iter().filter_map(|k| key(k)).collect::<BTreeSet<_>>()
+        );
+    }
+
+    /// A body row written past the store's own guard, the way a hand edit of
+    /// `settings.db` reaches the gate.
+    async fn tampered_profile(body: &str) -> (tempfile::TempDir, SettingsDb) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open(&path).await.expect("settings.db");
+        seed_full_profile(&db, &name("math-books"), "accept").await;
+        let raw = libsql::Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("open settings file")
+            .connect()
+            .expect("connect");
+        let changed = raw
+            .execute(
+                "UPDATE prompt_templates SET template = ?1 \
+                 WHERE prompt_group = ?2 AND node_type = ?3 AND action = ?4",
+                libsql::params![body, "math-books", "code.function", SUMMARIZE_ACTION],
+            )
+            .await
+            .expect("tamper the row");
+        assert_eq!(changed, 1, "no row was tampered, so nothing is tested");
+        (dir, db)
+    }
+
+    /// The two defect branches of the gate, each against the SAME plan and a
+    /// profile identical but for one tampered body; the untampered profile is
+    /// the control that passes.
+    #[tokio::test]
+    async fn a_blank_or_unservable_body_is_refused_naming_its_coordinate() {
+        let (units, containers) = seeded_units().await;
+        let plan = plan_for(&[RUST_FNS], &units, &containers);
+        let (_control_dir, control) = tampered_profile("accept: still a body").await;
+        gate(&control, "math-books")
+            .await
+            .check_plan(&plan)
+            .expect("the control profile serves");
+
+        let (_blank_dir, blank) = tampered_profile("   \n\t ").await;
+        match gate(&blank, "math-books").await.check_plan(&plan) {
+            Err(ProfileResolveError::BlankTemplate { blank, .. }) => {
+                assert_eq!(blank.as_slice().len(), 1, "{blank}");
+                assert_eq!(blank.as_slice()[0].node_type, "code.function");
+            }
+            other => panic!("expected a blank-template refusal, got {other:?}"),
+        }
+
+        let unfenced = format!("summarize this: {}", hylla_llm::fence::UNTRUSTED_SLOT);
+        let (_unservable_dir, unservable) = tampered_profile(&unfenced).await;
+        match gate(&unservable, "math-books").await.check_plan(&plan) {
+            Err(ProfileResolveError::UnservableTemplate { unservable, .. }) => {
+                assert_eq!(unservable.as_slice().len(), 1, "{unservable}");
+                assert_eq!(unservable.as_slice()[0].node_type, "code.function");
+            }
+            other => panic!("expected an unservable-template refusal, got {other:?}"),
+        }
     }
 
     /// Declares `group` and gives every required coordinate a body carrying
@@ -929,10 +1224,10 @@ mod tests {
         seed_full_profile(&db, &accept, "accept").await;
         seed_full_profile(&db, &control, "control").await;
 
-        let resolved = resolve_declared_profile(&shipped(), &db, "math-books")
+        let resolved = resolve_declared_profile(&db, "math-books")
             .await
             .expect("a fully covered profile resolves");
-        let controlled = resolve_declared_profile(&shipped(), &db, "rust-project")
+        let controlled = resolve_declared_profile(&db, "rust-project")
             .await
             .expect("the control profile resolves too");
 
@@ -956,53 +1251,13 @@ mod tests {
         }
     }
 
-    /// The refusal names the profile AND every coordinate it holds no body for.
-    #[tokio::test]
-    async fn a_profile_missing_one_body_refuses_naming_the_profile_and_the_node_type() {
-        let db = settings().await;
-        let group = name("math-books");
-        seed_full_profile(&db, &group, "accept").await;
-        let (node_type, action) = shipped()
-            .required_coordinates()
-            .into_iter()
-            .next()
-            .expect("the taxonomy requires at least one coordinate");
-        db.prompt_delete(&group, &node_type, &action)
-            .await
-            .expect("delete one body");
-
-        let err = resolve_declared_profile(&shipped(), &db, "math-books")
-            .await
-            .expect_err("a profile missing a required body cannot serve an ingest");
-
-        match &err {
-            ProfileResolveError::MissingTemplate {
-                group: named,
-                missing,
-            } => {
-                assert_eq!(named, &group);
-                assert_eq!(
-                    missing.as_slice(),
-                    &[MissingBody {
-                        node_type: node_type.clone(),
-                        action: action.clone()
-                    }]
-                );
-            }
-            other => panic!("expected a missing-template refusal, got {other:?}"),
-        }
-        let rendered = err.to_string();
-        assert!(rendered.contains("math-books"), "{rendered}");
-        assert!(rendered.contains(&node_type), "{rendered}");
-    }
-
     /// An undeclared profile is its own refusal: creating it and writing a body
     /// under it are different fixes.
     #[tokio::test]
     async fn an_undeclared_profile_is_refused_as_a_missing_profile() {
         let db = settings().await;
 
-        let err = resolve_declared_profile(&shipped(), &db, "math-books")
+        let err = resolve_declared_profile(&db, "math-books")
             .await
             .expect_err("no such profile");
 
@@ -1019,7 +1274,7 @@ mod tests {
         let db = settings().await;
         seed_full_profile(&db, &name("math-books"), "accept").await;
 
-        let err = resolve_declared_profile(&shipped(), &db, "Math-Books")
+        let err = resolve_declared_profile(&db, "Math-Books")
             .await
             .expect_err("case folding would silently serve another profile's bodies");
 
@@ -1067,7 +1322,7 @@ mod tests {
             assert!(rendered.contains(&node_type), "{rendered}");
 
             // The refusal left the profile serving, rather than half-writing it.
-            resolve_declared_profile(&shipped(), &db, "math-books")
+            resolve_declared_profile(&db, "math-books")
                 .await
                 .expect("the refused write left the seeded body in place");
             assert_eq!(
@@ -1113,7 +1368,7 @@ mod tests {
             "{err:?}"
         );
         // The refusal left the profile serving, rather than half-writing it.
-        let resolved = resolve_declared_profile(&shipped(), &db, "math-books")
+        let resolved = resolve_declared_profile(&db, "math-books")
             .await
             .expect("the refused write left the seeded body in place");
         assert_eq!(
@@ -1129,7 +1384,7 @@ mod tests {
             .await
             .expect("the same body inside its fence is a template");
         assert_eq!(
-            resolve_declared_profile(&shipped(), &db, "math-books")
+            resolve_declared_profile(&db, "math-books")
                 .await
                 .expect("a fenced body resolves")
                 .body(&node_type, &action),
@@ -1143,7 +1398,7 @@ mod tests {
     async fn a_blank_declaration_is_refused_by_name() {
         let db = settings().await;
 
-        let err = resolve_declared_profile(&shipped(), &db, "   ")
+        let err = resolve_declared_profile(&db, "   ")
             .await
             .expect_err("a blank profile key names nothing");
 
@@ -1334,16 +1589,7 @@ mod tests {
             .expect("record the pin");
 
         let resolve = async |artifact: &hylla_model::ArtifactRef, declared: Option<&str>| {
-            resolve_ingest_profile(
-                &shipped(),
-                &db,
-                artifact,
-                declared,
-                &[],
-                &Default::default(),
-                SUMMARIZE,
-            )
-            .await
+            resolve_ingest_profile(&shipped(), &db, artifact, declared, SUMMARIZE).await
         };
 
         assert_eq!(

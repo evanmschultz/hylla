@@ -550,23 +550,55 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 
 /// Refused by the HANDLER while VALIDATING a declaration whose shape deserialized but whose
 /// CONTENT no registry admits — a schema-synthesized string is a valid `String` and is not a
-/// declared mode token, group name, variable name or workflow identity. Reaching any of these
-/// proves the parameters deserialized. The board tools' card, column and question refusals come
-/// from the same stage: a synthesized string names no declared column and no stored card or
-/// question.
+/// declared mode token, group name, variable name or workflow identity — nor a phone link a
+/// synthesized `enabled: true` with no address could declare. Reaching any of these proves the
+/// parameters deserialized. The board tools' card, column and question refusals come from the
+/// same stage: a synthesized string names no declared column and no stored card or question.
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 8] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 9] = [
     ("card-not-found", "card_id"),
     ("column-undeclared", "column"),
     ("question-not-found", "question_id"),
     ("invalid-harness-mode", "field"),
+    ("invalid-phone-link", "refused"),
     ("invalid-prompt-group", "hylla_error"),
     ("invalid-route-env-name", "column"),
     ("unknown-harness-profile", "profile_name"),
     ("workflow-definition-invalid", "field"),
 ];
+
+/// The one tag whose naming field is a LIST: a phone-link save reports every refusal at once.
+/// Named, so a list anywhere else is still refused.
+const WITNESS_NAMES_AS_LIST: &str = "invalid-phone-link";
+
+/// Whether `tag`'s naming field names something: a nonempty string, or — for
+/// [`WITNESS_NAMES_AS_LIST`] only — a nonempty list of them.
+fn names_something(tag: &str, value: Option<&Value>) -> bool {
+    let named = |v: &Value| v.as_str().is_some_and(|s| !s.is_empty());
+    value.is_some_and(|v| {
+        named(v)
+            || (tag == WITNESS_NAMES_AS_LIST
+                && v.as_array()
+                    .is_some_and(|all| !all.is_empty() && all.iter().all(named)))
+    })
+}
+
+/// A positive control on the oracle itself, run inside the one test this binary may hold:
+/// the helper spawn pins `0 filtered out`, so a second `#[test]` here breaks it.
+fn only_the_phone_link_refusal_may_name_what_it_refused_with_a_list() {
+    let list = json!(["listen: set an address"]);
+    assert_eq!(
+        (
+            names_something("invalid-phone-link", Some(&list)),
+            names_something("invalid-harness-mode", Some(&list)),
+            names_something("invalid-phone-link", Some(&json!([]))),
+            names_something("invalid-harness-mode", Some(&json!("mode"))),
+        ),
+        (true, false, false, true)
+    );
+}
 
 fn assert_unbound_valid_response(wire_name: &str, response: &Value) {
     if response.pointer("/error/data/hylla_error") == Some(&json!(WITNESS_UNDECLARED)) {
@@ -666,10 +698,7 @@ fn assert_unbound_valid_response(wire_name: &str, response: &Value) {
             "{wire_name}: {tag} refusal changed code: {response}"
         );
         assert!(
-            response
-                .pointer(&format!("/error/data/{names}"))
-                .and_then(Value::as_str)
-                .is_some_and(|value| !value.is_empty()),
+            names_something(tag, response.pointer(&format!("/error/data/{names}"))),
             "{wire_name}: {tag} refusal does not name what it refused via {names}: {response}"
         );
         return;
@@ -875,6 +904,7 @@ fn every_sm_op_refuses_before_deserialization() {
         run_pipe_helper(&mode);
         return;
     }
+    only_the_phone_link_refusal_may_name_what_it_refused_with_a_list();
 
     let bound_root = tempfile::tempdir().expect("bound serve tempdir");
     let unbound_root = tempfile::tempdir().expect("unbound serve tempdir");

@@ -260,6 +260,19 @@ impl ServeIo {
             .unwrap_or_else(|e| panic!("response line is not valid JSON: {line:?}: {e}"))
     }
 
+    /// Every stdout line not yet received, read to the end of the pipe. Call
+    /// only once the child has exited: it blocks until stdout closes.
+    #[allow(dead_code)]
+    pub fn remaining_after_exit(&self) -> Vec<Value> {
+        self.rx
+            .iter()
+            .map(|line| {
+                serde_json::from_str(&line)
+                    .unwrap_or_else(|e| panic!("stdout line is not valid JSON: {line:?}: {e}"))
+            })
+            .collect()
+    }
+
     /// Joins both reader threads, surfacing a panic in either.
     pub fn join(self) {
         self.stdout_reader

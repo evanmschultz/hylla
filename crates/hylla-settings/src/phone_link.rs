@@ -43,6 +43,9 @@ pub struct PhoneLinkTuning {
     pub pairing_ttl_secs: u64,
     pub device_ttl_secs: u64,
     pub expiry_recheck_secs: u64,
+    /// How often a running desktop re-reads this row, so an edit made outside
+    /// the app (MCP) takes effect within this many milliseconds.
+    pub settings_recheck_ms: u64,
     pub replay_ring_bytes: u64,
     pub broadcast_chunks: u64,
     pub osc_selectors: Vec<u64>,
@@ -88,6 +91,9 @@ pub enum InvalidPhoneLink {
         entry: String,
         reason: &'static str,
     },
+    /// A desktop told to never re-read the row would never see an edit made
+    /// outside it, including turning the link off.
+    SettingsRecheckZero,
 }
 
 impl fmt::Display for InvalidPhoneLink {
@@ -108,6 +114,10 @@ impl fmt::Display for InvalidPhoneLink {
             ),
             Self::Command { entry, reason } => write!(f, "commands: {entry:?} {reason}"),
             Self::Origin { entry, reason } => write!(f, "tuning.origins: {entry:?} {reason}"),
+            Self::SettingsRecheckZero => write!(
+                f,
+                "tuning.settings_recheck_ms: 0 means an edit made outside the app is never seen; use a number of milliseconds such as 1000"
+            ),
         }
     }
 }
@@ -185,6 +195,9 @@ impl PhoneLink {
                     reason,
                 });
             }
+        }
+        if self.tuning.settings_recheck_ms == 0 {
+            refused.push(InvalidPhoneLink::SettingsRecheckZero);
         }
         if refused.is_empty() {
             Ok(())
@@ -292,17 +305,30 @@ impl SettingsDb {
     /// The declared phone link; `None` when the row is absent.
     ///
     /// # Errors
+    /// A running desktop takes the link down on a read that fails, so a rival
+    /// writer's lock is waited out under the handle's declared
+    /// `storage.write.*` budget first, when it has one.
+    ///
+    /// # Errors
     /// [`SettingsError::CorruptRow`] for a row that is not a complete
-    /// [`PhoneLink`]; driver failures otherwise.
+    /// [`PhoneLink`]; [`SettingsError::OpenLockContended`] when a lock outlasts
+    /// the declared budget; driver failures otherwise.
     pub async fn phone_link(&self) -> Result<Option<PhoneLink>, SettingsError> {
-        self.setting_get(PHONE_LINK_KEY)
-            .await?
-            .map(|entry| {
-                serde_json::from_value(entry.value).map_err(|e| {
-                    SettingsError::CorruptRow(format!("settings `{PHONE_LINK_KEY}`: {e}"))
+        let read = || async {
+            self.setting_get(PHONE_LINK_KEY)
+                .await?
+                .map(|entry| {
+                    serde_json::from_value(entry.value).map_err(|e| {
+                        SettingsError::CorruptRow(format!("settings `{PHONE_LINK_KEY}`: {e}"))
+                    })
                 })
-            })
-            .transpose()
+                .transpose()
+        };
+        match self.lock_budget() {
+            // The budget's loop re-runs its closure whole; a read replays safely.
+            Some(budget) => crate::retry::open_with_lock_budget(budget, read).await,
+            None => read().await,
+        }
     }
 
     /// Declares the phone link, replacing any earlier declaration. Refused
@@ -432,6 +458,115 @@ mod tests {
             })
             .collect();
         assert_eq!(entries, ["", "a,b", "pty_*", "|*", "ok"]);
+    }
+
+    /// A file stamped just before the recheck step, holding `row`, as a build
+    /// that predates the step wrote it.
+    async fn pre_step_file(row: &serde_json::Value) -> (tempfile::TempDir, camino::Utf8PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf-8 path");
+        let db = SettingsDb::open(&path).await.expect("open");
+        db.setting_set(PHONE_LINK_KEY, row)
+            .await
+            .expect("the old row is written");
+        db.conn()
+            .execute_batch(&format!(
+                "PRAGMA user_version = {}",
+                crate::migrate::PHONE_LINK_RECHECK_STEP - 1
+            ))
+            .await
+            .expect("the file predates the step");
+        assert!(
+            matches!(db.phone_link().await, Err(SettingsError::CorruptRow(_))),
+            "the old shape must not already read cleanly"
+        );
+        (dir, path)
+    }
+
+    /// A row saved before `settings_recheck_ms` existed, opened by this build.
+    #[tokio::test]
+    async fn a_pre_step_row_without_the_settings_recheck_gains_the_shipped_value() {
+        let saved = on("100.64.0.1:4960");
+        let mut old_shape = serde_json::to_value(&saved).expect("json");
+        old_shape["tuning"]
+            .as_object_mut()
+            .expect("an object")
+            .remove("settings_recheck_ms");
+        let (_dir, path) = pre_step_file(&old_shape).await;
+
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        let shipped = shipped_phone_link()
+            .expect("seed parses")
+            .tuning
+            .settings_recheck_ms;
+        assert_eq!(
+            db.phone_link().await.expect("reads cleanly"),
+            Some(PhoneLink {
+                tuning: PhoneLinkTuning {
+                    settings_recheck_ms: shipped,
+                    ..saved.tuning.clone()
+                },
+                ..saved
+            })
+        );
+    }
+
+    /// The stored text and its stamp, exactly as on disk.
+    async fn raw_row(conn: &libsql::Connection) -> (String, String) {
+        let mut rows = conn
+            .query(
+                "SELECT value, updated_at FROM settings WHERE key = ?1",
+                [PHONE_LINK_KEY],
+            )
+            .await
+            .expect("query");
+        let row = rows.next().await.expect("step").expect("a row");
+        (
+            row.get::<String>(0).expect("value"),
+            row.get::<String>(1).expect("updated_at"),
+        )
+    }
+
+    /// A row with no `tuning` object is corrupt before the step and after it;
+    /// the step neither patches it nor restamps it.
+    #[tokio::test]
+    async fn a_pre_step_row_without_a_tuning_object_is_left_exactly_as_it_was() {
+        for tuning in [serde_json::json!("not an object"), serde_json::Value::Null] {
+            let mut row = serde_json::json!({ "enabled": true, "listen": null, "commands": [] });
+            if !tuning.is_null() {
+                row["tuning"] = tuning;
+            }
+            let (_dir, path) = pre_step_file(&row).await;
+            // Read around `SettingsDb::open`, which would migrate first.
+            let unmigrated = libsql::Builder::new_local(path.as_std_path())
+                .build()
+                .await
+                .expect("raw open")
+                .connect()
+                .expect("connect");
+            let stamped = raw_row(&unmigrated).await;
+            let db = SettingsDb::open(&path).await.expect("reopen migrates");
+
+            assert_eq!(
+                (
+                    raw_row(db.conn()).await,
+                    matches!(db.phone_link().await, Err(SettingsError::CorruptRow(_))),
+                ),
+                (stamped, true),
+                "{row}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_settings_recheck_of_zero_is_refused() {
+        let mut link = on("127.0.0.1:4960");
+        link.tuning.settings_recheck_ms = 0;
+        assert_eq!(
+            link.validate(),
+            Err(vec![InvalidPhoneLink::SettingsRecheckZero])
+        );
     }
 
     #[tokio::test]

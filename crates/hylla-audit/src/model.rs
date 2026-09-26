@@ -50,13 +50,17 @@ pub struct RunMeta {
     /// xxHash64 (hex) of the full rundir transcript, provenance for the
     /// promoted stream.
     pub transcript_xxh64: String,
-    /// The builtin-tool deny declaration this run APPLIED — opaque JSON stored
-    /// verbatim, never parsed here — or `None` for a run that recorded none.
+    /// The builtin-tool floor this run APPLIED — opaque JSON stored verbatim,
+    /// never parsed here — or `None` for a run that recorded none.
     ///
-    /// `Some` of an empty set and `None` are DIFFERENT facts: an empty set is a
-    /// full-shell spawn deliberately chosen, `None` is a run that declared
-    /// nothing, and collapsing them makes an accident indistinguishable from a
-    /// decision (`docs/MVP_DECISIONS_LOG.md` DL-304 (a)).
+    /// The writer records the WHOLE floor as one object: `deny`, `allow`,
+    /// `args`, `settings`, `argv_allow`, `config_allow`. A bare JSON array
+    /// records a DENY LIST ONLY and says nothing about the other fields.
+    ///
+    /// `Some` of an empty floor and `None` are DIFFERENT facts: an empty floor
+    /// is a full-shell spawn, `None` is a run that recorded no floor, and
+    /// collapsing them makes an accident indistinguishable from a decision
+    /// (`docs/MVP_DECISIONS_LOG.md` DL-304 (a)).
     ///
     /// The RESOLVED declaration, never the reference alone: the referenced asset
     /// is editable, so a stored pointer would later describe a policy that never

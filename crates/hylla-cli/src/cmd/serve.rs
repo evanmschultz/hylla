@@ -323,6 +323,11 @@ async fn build_server(
     let work = open_work_graph(config_path, &cascade).await?;
     let work_limits =
         hylla_work::WorkLimits::resolve(&cascade).context("resolve the work.limits declaration")?;
+    let board_channel = board_channel(&cascade, card_pin.as_ref())?;
+    // Resolved before serving so a broken sink declaration refuses startup
+    // rather than surfacing on the first question.
+    let notify =
+        hylla_config::resolve_notify_config(&cascade).context("resolve the notify declaration")?;
     // Bounds and the policy root resolve per run off this cascade, so a serve that never drives a
     // workflow is not refused for a declaration only a run needs.
     let workflow_host = hylla_runtime::run::DeclaredRunHost::new(
@@ -340,6 +345,7 @@ async fn build_server(
         .with_audit(audit)
         .with_work(work)
         .with_work_limits(work_limits)
+        .with_notify(notify)
         .with_workflow_control(RuntimeWorkflowControl(workflow_host))
         .with_trust(TrustGate::new(settings.clone()))
         // Servers are rooted at a copy under this host's resolved data dir,
@@ -367,6 +373,10 @@ async fn build_server(
         Some(pin) => server.with_card_pin(pin),
         None => server,
     };
+    let server = match board_channel {
+        Some(channel) => server.with_board_channel(channel),
+        None => server,
+    };
     let server = match &args.prompt_profile {
         Some(declared) => server.with_prompt_profile(
             hylla_settings::ProfileName::parse(declared)
@@ -388,6 +398,44 @@ async fn build_server(
         .recover_gdd()
         .context("recover GDD edit-session WAL on startup")?;
     Ok(server)
+}
+
+/// Whose questions a declared board channel watches. A pinned serve watches its
+/// own card and agent; an unpinned one watches the declared author. A serve
+/// with neither, or with a declared author its pin contradicts, refuses to
+/// start rather than watch someone it was not told to.
+fn board_channel(
+    cascade: &hylla_config::Cascade,
+    pin: Option<&CardPin>,
+) -> anyhow::Result<Option<hylla_mcp::board_channel::BoardChannel>> {
+    let hylla_config::BoardChannelDeclaration::On {
+        poll_interval,
+        author,
+    } = hylla_config::resolve_board_channel(cascade)
+        .context("resolve the board.channel declaration")?
+    else {
+        return Ok(None);
+    };
+    let (author, card) = match (pin, author) {
+        (Some(pin), Some(declared)) if declared != pin.agent_id() => anyhow::bail!(
+            "`{}` = {declared:?} contradicts this serve's pinned agent {:?}; \
+             a pinned serve watches its own questions",
+            hylla_config::BOARD_CHANNEL_AUTHOR_KEY,
+            pin.agent_id()
+        ),
+        (Some(pin), _) => (pin.agent_id().to_owned(), Some(pin.card_id().to_owned())),
+        (None, Some(declared)) => (declared, None),
+        (None, None) => anyhow::bail!(
+            "the board channel is on but names no author: declare `{}`, \
+             or pin the serve with --card-id and --agent-id",
+            hylla_config::BOARD_CHANNEL_AUTHOR_KEY
+        ),
+    };
+    Ok(Some(hylla_mcp::board_channel::BoardChannel::new(
+        poll_interval,
+        hylla_work::Author::new(author).context("name the board channel's author")?,
+        card,
+    )))
 }
 
 /// Opens the `audit.db` read handle the `hylla_audit_query_*` tools resolve
@@ -447,6 +495,50 @@ mod tests {
     struct ServeParser {
         #[command(flatten)]
         args: ServeArgs,
+    }
+
+    fn channel_cascade(author: Option<&str>) -> hylla_config::Cascade {
+        let author = author.map_or(String::new(), |a| format!("author = {a:?}\n"));
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(&format!(
+                "[board.channel]\nenabled = true\npoll_interval_ms = 10\n{author}"
+            ))
+            .expect("valid toml"),
+        );
+        cascade
+    }
+
+    fn pin(agent: &str) -> CardPin {
+        CardPin::from_optional_parts(Some("card-1".into()), Some(agent.into()))
+            .expect("pin")
+            .expect("pinned")
+    }
+
+    #[test]
+    fn a_pinned_serve_watches_its_pin_and_refuses_a_contradicting_author() {
+        let channel = board_channel(&channel_cascade(None), Some(&pin("builder")))
+            .expect("resolves")
+            .expect("on");
+        assert!(
+            format!("{channel:?}").contains("\"builder\""),
+            "{channel:?}"
+        );
+        assert!(format!("{channel:?}").contains("\"card-1\""), "{channel:?}");
+        board_channel(&channel_cascade(Some("builder")), Some(&pin("builder")))
+            .expect("an agreeing author is fine");
+        let err = board_channel(
+            &channel_cascade(Some("orchestrator")),
+            Some(&pin("builder")),
+        )
+        .expect_err("a contradicting author refuses");
+        assert!(err.to_string().contains("contradicts"), "{err}");
+    }
+
+    #[test]
+    fn a_channel_that_is_off_builds_no_watch() {
+        let cascade = hylla_config::Cascade::new();
+        assert!(board_channel(&cascade, None).expect("resolves").is_none());
     }
 
     /// AC5: a PARTIAL authority tuple (`--artifact-id` without `--branch`/

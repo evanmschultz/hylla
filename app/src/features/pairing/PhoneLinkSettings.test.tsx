@@ -19,13 +19,25 @@ const SHIPPED: PhoneLinkSettings = {
   tuning: { origins: ["tauri://localhost"] },
 };
 
-function view(settings: PhoneLinkSettings | null): PhoneLinkSettingsView {
+function view(
+  settings: PhoneLinkSettings | null,
+  unreadable: string | null = null,
+): PhoneLinkSettingsView {
   return {
     settings,
+    unreadable,
     shipped: SHIPPED,
     fullAppCommands: ["pty_open", "shell_run_command"],
     alwaysAllowed: ["remote_sessions"],
   };
+}
+
+/** One entry per line the summary shows. */
+function summaryLines(): string[] {
+  return Array.from(
+    screen.getByTestId("phone-link-commands-summary").querySelectorAll("span"),
+    (line) => line.textContent ?? "",
+  );
 }
 
 /** Accepts every save and answers with what was saved, as the backend does. */
@@ -83,9 +95,7 @@ describe("PhoneLinkSettingsForm", () => {
       commands: ["pty_open"],
     });
     await mount(client);
-    const listed = screen.getByTestId(
-      "phone-link-commands-summary",
-    ).textContent;
+    const listed = summaryLines();
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Allow nothing" }));
@@ -94,13 +104,107 @@ describe("PhoneLinkSettingsForm", () => {
 
     expect({
       listed,
-      empty: screen.getByTestId("phone-link-commands-summary").textContent,
+      empty: summaryLines(),
       sent: client.saveSettings.mock.calls[0]?.[0].commands,
     }).toEqual({
-      listed: "1 command.",
-      empty:
-        "Nothing. The phone can watch and type in terminals opened here. It cannot open a shell.",
+      listed: ["1 command."],
+      empty: [
+        "Nothing.",
+        "The phone can watch and type in terminals opened here.",
+        "It cannot open a shell.",
+      ],
       sent: [],
+    });
+  });
+
+  it("warns on the summary line when the whole app is allowed", async () => {
+    await mount(accepting({ ...SHIPPED, listen: "100.64.0.1:4960" }));
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Allow the whole app" }),
+      );
+    });
+
+    expect({
+      lines: summaryLines(),
+      tone: screen
+        .getByTestId("phone-link-commands-summary")
+        .getAttribute("data-tone"),
+    }).toEqual({
+      lines: [
+        "The whole app.",
+        "The phone can open terminals and run commands.",
+      ],
+      tone: "warning",
+    });
+  });
+
+  it("labels the list's group and its text box, each with its own name", async () => {
+    await mount(accepting(SHIPPED));
+
+    expect({
+      group: screen
+        .getByRole("group", { name: "What the phone may start" })
+        .contains(screen.getByTestId("phone-link-commands-summary")),
+      box: screen.getByLabelText("Commands, one per line").tagName,
+    }).toEqual({ group: true, box: "TEXTAREA" });
+  });
+
+  it("marks an edit as not saved until it is saved", async () => {
+    const client = accepting({ ...SHIPPED, listen: "100.64.0.1:4960" });
+    await mount(client);
+    const before = screen.queryByTestId("phone-link-unsaved");
+
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Address"), {
+        target: { value: "100.64.0.2:4960" },
+      });
+    });
+    const edited = screen.getByTestId("phone-link-unsaved").textContent;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+
+    expect({
+      before,
+      edited,
+      after: screen.queryByTestId("phone-link-unsaved"),
+      sent: client.saveSettings.mock.calls.map(([s]) => s.listen),
+    }).toEqual({
+      before: null,
+      edited: "Not saved yet.Save keeps it. The switch saves it too.",
+      after: null,
+      sent: ["100.64.0.2:4960"],
+    });
+  });
+
+  it("shows an unreadable row as an alert and saves over it from the shipped row", async () => {
+    const why =
+      "Phone link is off: settings row `phone_link` cannot be read. Fix: save it again in Settings > Phone link. (missing field `commands`)";
+    const client = {
+      settings: vi.fn(async () => view(null, why)),
+      saveSettings: vi.fn(async (s: PhoneLinkSettings) => view(s)),
+    } satisfies PhoneLinkSettingsClient;
+    await mount(client);
+    const alert = screen.getByTestId("phone-link-unreadable");
+    const shown = { text: alert.textContent, role: alert.getAttribute("role") };
+
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Address"), {
+        target: { value: "100.64.0.1:4960" },
+      });
+    });
+    await flip();
+
+    expect({
+      shown,
+      sent: client.saveSettings.mock.calls[0]?.[0],
+      gone: screen.queryByTestId("phone-link-unreadable"),
+    }).toEqual({
+      shown: { text: why, role: "alert" },
+      sent: { ...SHIPPED, enabled: true, listen: "100.64.0.1:4960" },
+      gone: null,
     });
   });
 
@@ -132,7 +236,8 @@ describe("PhoneLinkSettingsForm", () => {
       reread: onSaved.mock.calls.length,
     }).toEqual({
       sent: ["0.0.0.0:4960"],
-      alert: refusal,
+      alert:
+        'Address: "0.0.0.0:4960" means every network at once; use this machine\'s own address instead',
       tone: "error",
       checked: "false",
       reread: 0,

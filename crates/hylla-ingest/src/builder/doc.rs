@@ -37,6 +37,7 @@ use thiserror::Error;
 
 use crate::builder::ids;
 use crate::builder::registry::{self, NodeLookup, SlotResolution};
+use crate::plan::MintedKinds;
 
 /// The markdown spine's two kinds, named because the prompt taxonomy keys on
 /// them and a guard that re-spells them cannot notice a rename here.
@@ -146,12 +147,7 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
         file_path: &Utf8Path,
         src: &[u8],
     ) -> Result<DocBuildOutput, DocBuildError<R::Error>> {
-        let tree = Adapter::new()
-            .parse(Lang::Markdown, src)
-            .map_err(|source| DocBuildError::Parse {
-                path: file_path.to_owned(),
-                source,
-            })?;
+        let sections = sections_of(file_path, src)?;
 
         let hasher = XxHasher;
         // bage's XxHasher always emits a 16-char lowercase-hex xxh64 digest
@@ -170,10 +166,6 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
         let mut out = DocBuildOutput::default();
         out.nodes
             .push(file_node(&file_id, &scope, &file_segment, version));
-
-        let mut sections = Vec::new();
-        let mut counters: HashMap<Option<usize>, u32> = HashMap::new();
-        collect_sections(&tree.root, src, None, &mut counters, &mut sections);
 
         let mut dedup = SlugDeduper::new();
         let mut resolved_ids: Vec<NodeId> = Vec::with_capacity(sections.len());
@@ -250,6 +242,40 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
 
         Ok(out)
     }
+}
+
+/// The kinds [`DocBuilder::build_bytes`] stores for `src`, read by the same
+/// parse and section walk, with nothing written.
+pub(crate) fn minted_kinds<E>(
+    file_path: &Utf8Path,
+    src: &[u8],
+) -> Result<MintedKinds, DocBuildError<E>>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    let mut kinds = MintedKinds::default();
+    kinds.fixed.insert(MARKDOWN_FILE_KIND);
+    if !sections_of(file_path, src)?.is_empty() {
+        kinds.fixed.insert(MARKDOWN_SECTION_KIND);
+    }
+    Ok(kinds)
+}
+
+/// Every heading section of `src`, in source order.
+fn sections_of<E>(file_path: &Utf8Path, src: &[u8]) -> Result<Vec<SectionInfo>, DocBuildError<E>>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    let tree = Adapter::new()
+        .parse(Lang::Markdown, src)
+        .map_err(|source| DocBuildError::Parse {
+            path: file_path.to_owned(),
+            source,
+        })?;
+    let mut sections = Vec::new();
+    let mut counters: HashMap<Option<usize>, u32> = HashMap::new();
+    collect_sections(&tree.root, src, None, &mut counters, &mut sections);
+    Ok(sections)
 }
 
 /// One Markdown heading section discovered by [`collect_sections`]: its
