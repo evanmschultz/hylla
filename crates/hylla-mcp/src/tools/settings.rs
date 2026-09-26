@@ -101,10 +101,20 @@ pub struct ModelSettingDto {
     /// Aggregate per-request token budget; `<= 0` is a loud validate error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_batch_tokens: Option<i64>,
+    /// Per-request item cap; `<= 0` is a loud validate error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_batch_items: Option<i64>,
+    /// Per-request UTF-8 byte cap; `<= 0` is a loud validate error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_batch_bytes: Option<i64>,
     /// Vector-index dimensionality (embedding algos); `<= 0` is a loud validate
     /// error (fixed width, no `0 = unset`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding_dim: Option<i64>,
+    /// Send `dimensions = embedding_dim` on the embeddings request. Only
+    /// shortening-capable models accept it; `true` needs `embedding_dim`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_dimensions: Option<bool>,
     /// Tokenizer name for the pre-flight guard (embedding algos only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokenizer: Option<String>,
@@ -123,7 +133,10 @@ impl From<ModelSettingDto> for AlgoModelSetting {
             reasoning_effort,
             max_input_tokens,
             max_batch_tokens,
+            max_batch_items,
+            max_batch_bytes,
             embedding_dim,
+            request_dimensions,
             tokenizer,
             fallback_policy,
             margin,
@@ -133,7 +146,10 @@ impl From<ModelSettingDto> for AlgoModelSetting {
             reasoning_effort,
             max_input_tokens,
             max_batch_tokens,
+            max_batch_items,
+            max_batch_bytes,
             embedding_dim,
+            request_dimensions,
             tokenizer,
             fallback_policy,
             margin,
@@ -148,7 +164,10 @@ impl From<AlgoModelSetting> for ModelSettingDto {
             reasoning_effort,
             max_input_tokens,
             max_batch_tokens,
+            max_batch_items,
+            max_batch_bytes,
             embedding_dim,
+            request_dimensions,
             tokenizer,
             fallback_policy,
             margin,
@@ -158,7 +177,10 @@ impl From<AlgoModelSetting> for ModelSettingDto {
             reasoning_effort,
             max_input_tokens,
             max_batch_tokens,
+            max_batch_items,
+            max_batch_bytes,
             embedding_dim,
+            request_dimensions,
             tokenizer,
             fallback_policy,
             margin,

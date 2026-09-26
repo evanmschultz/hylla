@@ -15,7 +15,7 @@ use hylla_config::{
     Cascade, ConfigError, ModelEntry, Provenance, Resolved, resolve_max_batch_tokens,
     resolve_provider_model, resolve_secret_from_env,
 };
-use hylla_llm::{BatchLimits, GuardConfig, LlmError, OpenAiCompat, TokenCounter};
+use hylla_llm::{BatchLimits, DeclaredWidth, GuardConfig, LlmError, OpenAiCompat, TokenCounter};
 use thiserror::Error;
 
 use crate::embedding::{ContentEmbeddingRuntime, EmbeddingRuntimeError};
@@ -299,8 +299,12 @@ pub fn resolve_embedding_guard_deps(
 /// adapter was constructed with. A `provider/…`-prefixed value = `ModelMismatch`.
 ///
 /// TIMEOUTS CONVERTED, NEVER DEFAULTED: both bounds are REQUIRED
-/// `Resolved<NonZeroU64>` on the provider, converted here; `bounded` is the only
-/// ctor minting the `BoundedEmbedder` the runtime demands (HYLLA §8).
+/// `Resolved<NonZeroU64>` on the provider, converted here; only a client built
+/// with both bounds can become the `BoundedEmbedder` the runtime demands.
+///
+/// DECLARED WIDTH ON THE CLIENT: every response is checked against
+/// `embedding_dim`, and `request_dimensions` decides whether the request asks
+/// the model for it.
 ///
 /// # Errors
 /// [`ContentRuntimeError::ProviderRouteUnresolved`] when `models.embed_content`
@@ -343,14 +347,19 @@ pub fn resolve_content_embedding_runtime(
         None => None,
     };
     let wire = resolved.route.wire_model.as_str();
-    let embedder = OpenAiCompat::bounded(
+    let embedder = OpenAiCompat::new(
         resolved.provider.base_url.value.as_str(),
         wire,
         api_key,
         Duration::from_millis(resolved.provider.timeout_ms.value.get()),
         Duration::from_millis(resolved.provider.connect_timeout_ms.value.get()),
     )
-    .map_err(|source| ContentRuntimeError::EmbedderBuildFailed { source })?;
+    .map_err(|source| ContentRuntimeError::EmbedderBuildFailed { source })?
+    .with_declared_width(DeclaredWidth {
+        width: entry_dim.value,
+        request: entry.request_dimensions.as_ref().is_some_and(|r| r.value),
+    })
+    .into_bounded();
     let (guard, counter, fallback) = resolve_embedding_guard_deps(cascade, entry)?;
     Ok(ContentEmbeddingRuntime::new(
         embedder,
@@ -443,6 +452,104 @@ mod tests {
         assert_eq!(runtime.model(), "nomic-embed-text");
         assert_eq!(runtime.embedder().model_id(), "nomic-embed-text");
         assert_eq!(runtime.dimension().get(), 8);
+    }
+
+    /// A route whose provider is a loopback fixture, so the runtime's own
+    /// client is what reaches the wire.
+    fn fixture_route(base_url: &str, extras: &str) -> Cascade {
+        cascade(&format!(
+            "[models.embed_content]\nmodel = \"fx/emb\"\nembedding_dim = 3\n{CAP}\n{TOK}\n{FB}\n{extras}\n\n[providers.fx]\nbase_url = \"{base_url}\"\nauth_mode = \"none\"\ntimeout_ms = 10000\nconnect_timeout_ms = 10000\n"
+        ))
+    }
+
+    const THREE_WIDE: &[u8] = br#"{"object":"list","data":[{"embedding":[0.1,0.2,0.3]}]}"#;
+
+    /// The declared width reaches the request the runtime sends, not only the
+    /// client type: `request_dimensions` is read off the route.
+    #[tokio::test]
+    async fn runtime_request_carries_the_declared_width_when_asked() {
+        let (base_url, rx) = hylla_test_support::fixture_server::spawn_capturing_fixture_server(
+            200,
+            THREE_WIDE.to_vec(),
+        );
+        let cascade = fixture_route(&base_url, "request_dimensions = true");
+        let runtime =
+            resolve_content_embedding_runtime(&cascade, &corpus_width(3, Provenance::Default))
+                .expect("route resolves");
+
+        runtime.embedder().embed(&["a"]).await.expect("embed");
+
+        let raw = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("fixture captured the request");
+        let body: serde_json::Value = serde_json::from_slice(&raw).expect("JSON body");
+        assert_eq!(body["dimensions"], 3, "body: {body}");
+    }
+
+    /// A provider answering at a width other than the declared one is refused
+    /// by the runtime's client before anything reaches storage.
+    #[tokio::test]
+    async fn runtime_refuses_a_returned_width_other_than_declared() {
+        let (base_url, _rx) = hylla_test_support::fixture_server::spawn_capturing_fixture_server(
+            200,
+            br#"{"object":"list","data":[{"embedding":[0.1,0.2]}]}"#.to_vec(),
+        );
+        let cascade = fixture_route(&base_url, "");
+        let runtime =
+            resolve_content_embedding_runtime(&cascade, &corpus_width(3, Provenance::Default))
+                .expect("route resolves");
+
+        let err = runtime
+            .embedder()
+            .embed(&["a"])
+            .await
+            .expect_err("a two-wide vector under a three-wide declaration");
+
+        assert!(
+            matches!(
+                err,
+                LlmError::WidthMismatch {
+                    declared: 3,
+                    returned: 2,
+                    index: 0
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// A settings.db model row is a declaration layer above the TOML: its batch
+    /// bounds are the ones the guard splits on.
+    #[test]
+    fn settings_row_batch_bounds_reach_the_guard() {
+        let row = hylla_config::AlgoModelSetting {
+            model: "ollama/nomic-embed-text".to_owned(),
+            reasoning_effort: None,
+            max_input_tokens: None,
+            max_batch_tokens: None,
+            max_batch_items: Some(2),
+            max_batch_bytes: Some(17),
+            embedding_dim: None,
+            request_dimensions: None,
+            tokenizer: None,
+            fallback_policy: None,
+            margin: None,
+        };
+        row.validate(EMBED_CONTENT_ALGO).expect("valid row");
+        let (mut cascade, _) = entry(&format!("{CAP}\n{TOK}\n{FB}"));
+        cascade.push(Layer::from_typed_pairs(
+            row.to_layer_pairs(EMBED_CONTENT_ALGO)
+                .expect("row projects")
+                .into_iter(),
+        ));
+        let entry = resolve_provider_model(&cascade, EMBED_CONTENT_ALGO)
+            .expect("route resolves")
+            .model;
+
+        let (guard, _, _) = resolve_embedding_guard_deps(&cascade, &entry).expect("guard deps");
+
+        assert_eq!(guard.batch.max_batch_items.map(NonZeroUsize::get), Some(2));
+        assert_eq!(guard.batch.max_batch_bytes.map(NonZeroUsize::get), Some(17));
     }
 
     /// Both provenances must RENDER, not just both integers: the operator has to

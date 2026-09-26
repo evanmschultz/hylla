@@ -105,6 +105,40 @@ pub fn spawn_fixture_server(status: u16, body: Vec<u8>) -> String {
     format!("http://{addr}")
 }
 
+/// [`spawn_fixture_server`] that also hands back the posted request body.
+///
+/// A request-shape claim is only observable from the server's side: a serde
+/// round-trip of the request struct proves nothing about what the client
+/// actually sent. Still a byte replay — the reply never depends on the request.
+pub fn spawn_capturing_fixture_server(
+    status: u16,
+    body: Vec<u8>,
+) -> (String, std::sync::mpsc::Receiver<Vec<u8>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
+    let addr = listener.local_addr().expect("read bound addr");
+    let (tx, rx) = std::sync::mpsc::channel();
+
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let (_, request) = read_request(&stream);
+        // The receiver may already be gone if the test failed first; nothing
+        // is left to report to on this detached thread.
+        let _ = tx.send(request);
+        let header = format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+            reason = reason_phrase(status),
+            len = body.len(),
+        );
+        // Best-effort write: a client that already hung up has no reader.
+        let _ = stream.write_all(header.as_bytes());
+        let _ = stream.write_all(&body);
+    });
+
+    (format!("http://{addr}"), rx)
+}
+
 /// Spins up a MULTI-connection server on an OS-assigned loopback port,
 /// replaying `status`/`body` verbatim to EVERY connection. Returns its
 /// `http://addr` base URL.

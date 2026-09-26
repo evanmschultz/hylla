@@ -340,6 +340,14 @@ pub enum ConfigError {
     )]
     MissingEmbeddingDim { algo_id: String },
 
+    /// `models.<algo_id>.request_dimensions = true` with no `embedding_dim`:
+    /// there is no width to ask the model for.
+    #[error(
+        "`models.{algo_id}.request_dimensions` is true but `models.{algo_id}.embedding_dim` \
+         is not set; declare the width to request"
+    )]
+    RequestDimensionsWithoutWidth { algo_id: String },
+
     /// A `models.<algo_id>.margin` safety buffer resolved to a NEGATIVE integer.
     /// The margin is subtracted from `max_input_tokens` to form the effective
     /// pre-flight cap (SPEC §6.3.2; plan Em1 "effective_cap = cap − configurable

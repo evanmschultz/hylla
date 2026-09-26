@@ -1636,6 +1636,7 @@ mod tests {
                 e @ (LlmError::Status { .. }
                 | LlmError::Decode(_)
                 | LlmError::EmptyResult(_)
+                | LlmError::WidthMismatch { .. }
                 | LlmError::Prompt(_)
                 | LlmError::UnknownTokenizer { .. }),
             ) => panic!("live embed against {endpoint} failed with a NON-transport error: {e}"),

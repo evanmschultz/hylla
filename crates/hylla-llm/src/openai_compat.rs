@@ -9,6 +9,7 @@
 //! ([`OpenAiCompat::new`]'s `api_key`) so an authless local endpoint and an
 //! authed hosted one share this code.
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +17,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::bounded::BoundedEmbedder;
 use crate::traits::{ChatModel, Embedder, LlmError};
+
+/// The vector width an operator declared for one embedding model.
+///
+/// `request` is its own declaration rather than implied by `width`: only some
+/// models accept the wire `dimensions` field, and a model that refuses it
+/// fails every call, so asking is the operator's choice, never Hylla's.
+/// The width is checked on every response either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeclaredWidth {
+    /// Width every returned vector must have.
+    pub width: NonZeroU32,
+    /// Send `dimensions = width` so a shortening-capable model returns it.
+    pub request: bool,
+}
 
 /// An OpenAI-compatible HTTP client bound to one `base_url` and one model.
 ///
@@ -34,6 +49,9 @@ pub struct OpenAiCompat {
     /// resolved SECRET VALUE, never serialized (INV-205: values are
     /// spawn-time-only); the caller resolves it from its key env var.
     api_key: Option<String>,
+    /// `None` = no width declared to this client; downstream storage still
+    /// refuses a vector that does not fit its index.
+    width: Option<DeclaredWidth>,
 }
 
 impl OpenAiCompat {
@@ -64,11 +82,27 @@ impl OpenAiCompat {
             base_url: base_url.into(),
             model: model.into(),
             api_key,
+            width: None,
         })
     }
 
+    /// Binds the declared vector width: every response is checked against it,
+    /// and the request asks for it when `declared.request` is set.
+    #[must_use]
+    pub fn with_declared_width(mut self, declared: DeclaredWidth) -> Self {
+        self.width = Some(declared);
+        self
+    }
+
+    /// Wraps an already-timed client as a [`BoundedEmbedder`]. Sound because
+    /// [`OpenAiCompat::new`] is the only ctor and it requires both timeouts.
+    #[must_use]
+    pub fn into_bounded(self) -> BoundedEmbedder {
+        BoundedEmbedder::new(Arc::new(self))
+    }
+
     /// [`OpenAiCompat::new`] wrapped as the [`BoundedEmbedder`] embedding
-    /// runtimes demand — the only public route to one over HTTP.
+    /// runtimes demand.
     ///
     /// Errors: as [`OpenAiCompat::new`].
     pub fn bounded(
@@ -78,8 +112,7 @@ impl OpenAiCompat {
         request_timeout: Duration,
         connect_timeout: Duration,
     ) -> Result<BoundedEmbedder, LlmError> {
-        let adapter = Self::new(base_url, model, api_key, request_timeout, connect_timeout)?;
-        Ok(BoundedEmbedder::new(Arc::new(adapter)))
+        Ok(Self::new(base_url, model, api_key, request_timeout, connect_timeout)?.into_bounded())
     }
 
     /// Applies bearer auth iff this instance was built with a key — keeps the
@@ -113,6 +146,10 @@ fn map_transport(e: reqwest::Error) -> LlmError {
 struct EmbeddingsRequest<'a> {
     model: &'a str,
     input: &'a [&'a str],
+    /// Omitted unless declared: a model without shortening support rejects
+    /// the field outright.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dimensions: Option<u32>,
 }
 
 /// One vector entry inside an `/v1/embeddings` response's `data` array.
@@ -169,6 +206,10 @@ impl Embedder for OpenAiCompat {
         let body = EmbeddingsRequest {
             model: &self.model,
             input: inputs,
+            dimensions: self
+                .width
+                .filter(|declared| declared.request)
+                .map(|declared| declared.width.get()),
         };
 
         let resp = self
@@ -195,6 +236,22 @@ impl Embedder for OpenAiCompat {
                 inputs.len(),
                 parsed.data.len()
             )));
+        }
+
+        if let Some(declared) = self.width {
+            let want = declared.width.get();
+            if let Some((index, datum)) = parsed
+                .data
+                .iter()
+                .enumerate()
+                .find(|(_, d)| u32::try_from(d.embedding.len()) != Ok(want))
+            {
+                return Err(LlmError::WidthMismatch {
+                    declared: want,
+                    returned: datum.embedding.len(),
+                    index,
+                });
+            }
         }
 
         Ok(parsed.data.into_iter().map(|d| d.embedding).collect())
@@ -490,6 +547,111 @@ mod tests {
         assert!(matches!(err, LlmError::EmptyResult(_)), "got {err:?}");
     }
 
+    /// Two three-wide vectors: the width the declared-width tests pin.
+    const THREE_WIDE: &[u8] = br#"{"object":"list","data":[{"object":"embedding","embedding":[0.1,0.2,0.3]},{"object":"embedding","embedding":[0.4,0.5,0.6]}]}"#;
+
+    fn three() -> NonZeroU32 {
+        NonZeroU32::new(3).expect("non-zero")
+    }
+
+    fn posted(rx: &std::sync::mpsc::Receiver<Vec<u8>>) -> serde_json::Value {
+        let raw = rx
+            .recv_timeout(TEST_BOUND)
+            .expect("fixture captured the request");
+        serde_json::from_slice(&raw).expect("request body is JSON")
+    }
+
+    /// The wire body carries the declared width when the operator asked for it.
+    #[tokio::test]
+    async fn embed_sends_declared_dimensions_on_the_wire() {
+        let (base_url, rx) =
+            hylla_test_support::fixture_server::spawn_capturing_fixture_server(200, THREE_WIDE.to_vec());
+        let adapter = timed(base_url, "openai/text-embedding-3-small").with_declared_width(
+            DeclaredWidth {
+                width: three(),
+                request: true,
+            },
+        );
+
+        let vectors = adapter.embed(&["a", "b"]).await.expect("embed");
+
+        assert_eq!(vectors.len(), 2);
+        let body = posted(&rx);
+        assert_eq!(body["dimensions"], 3, "body: {body}");
+        assert_eq!(body["model"], "openai/text-embedding-3-small");
+    }
+
+    /// Not asked = not sent: a model without shortening support refuses the
+    /// field, so a declared width alone must not add it.
+    #[tokio::test]
+    async fn embed_omits_dimensions_unless_requested() {
+        let (base_url, rx) =
+            hylla_test_support::fixture_server::spawn_capturing_fixture_server(200, THREE_WIDE.to_vec());
+        let adapter = timed(base_url, "text-embedding-ada-002").with_declared_width(
+            DeclaredWidth {
+                width: three(),
+                request: false,
+            },
+        );
+
+        adapter.embed(&["a", "b"]).await.expect("embed");
+
+        let body = posted(&rx);
+        assert!(body.get("dimensions").is_none(), "body: {body}");
+    }
+
+    /// A provider that returns a width other than the declared one is refused
+    /// with both widths named, never passed on.
+    #[tokio::test]
+    async fn embed_refuses_a_width_other_than_declared() {
+        let base_url = spawn_fixture_server(200, THREE_WIDE.to_vec());
+        let adapter = timed(base_url, "m").with_declared_width(DeclaredWidth {
+            width: NonZeroU32::new(4).expect("non-zero"),
+            request: true,
+        });
+
+        let err = adapter
+            .embed(&["a", "b"])
+            .await
+            .expect_err("width mismatch must error");
+
+        match err {
+            LlmError::WidthMismatch {
+                declared,
+                returned,
+                index,
+            } => {
+                assert_eq!((declared, returned, index), (4, 3, 0));
+            }
+            other => panic!("expected WidthMismatch, got {other:?}"),
+        }
+    }
+
+    /// One short vector among correct ones is still caught, at its index.
+    #[tokio::test]
+    async fn embed_names_the_first_vector_off_the_declared_width() {
+        let ragged = br#"{"object":"list","data":[{"embedding":[0.1,0.2,0.3]},{"embedding":[0.4,0.5]}]}"#;
+        let base_url = spawn_fixture_server(200, ragged.to_vec());
+        let adapter = timed(base_url, "m").with_declared_width(DeclaredWidth {
+            width: three(),
+            request: false,
+        });
+
+        let err = adapter.embed(&["a", "b"]).await.expect_err("ragged");
+
+        assert!(
+            matches!(
+                err,
+                LlmError::WidthMismatch {
+                    declared: 3,
+                    returned: 2,
+                    index: 1
+                }
+            ),
+            "got {err:?}"
+        );
+    }
+
     /// The embeddings request serializes exactly the OpenAI-compatible shape
     /// (`model` + `input` array) that Ollama's `/v1/embeddings` expects — a
     /// pure serde round-trip, not a network call.
@@ -499,8 +661,10 @@ mod tests {
         let req = EmbeddingsRequest {
             model: "qwen3-embedding:8b",
             input: &inputs,
+            dimensions: None,
         };
         let json = serde_json::to_value(&req).expect("serialize");
+        assert!(json.get("dimensions").is_none(), "json: {json}");
         assert_eq!(json["model"], "qwen3-embedding:8b");
         assert_eq!(json["input"][0], "hello world");
         assert_eq!(json["input"][1], "second string");
