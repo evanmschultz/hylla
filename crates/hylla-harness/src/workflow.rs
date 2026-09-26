@@ -491,10 +491,11 @@ async fn spawn_one(
         outcome: outcome_str,
         usage_json: usage_json(&outcome),
         transcript_xxh64,
-        // NONE, not an empty set: this path resolves no deny declaration yet, and
-        // an empty value here would record a full-shell spawn as a deliberate
-        // choice nobody made.
-        applied_deny_json: None,
+        // The set the adapter just stamped, never a reference: the asset stays
+        // editable, so a pointer would later describe a policy that never ran. An
+        // empty set records `[]` because the resolve layer refuses an absent
+        // declaration, so empty here is always a deliberate full-shell choice.
+        applied_deny_json: Some(Value::from(route.deny_tools.as_slice().to_vec()).to_string()),
     };
 
     // Promote EVERY terminal disposition BEFORE returning — success OR failure.

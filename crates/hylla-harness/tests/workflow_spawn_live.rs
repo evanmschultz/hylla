@@ -351,6 +351,72 @@ async fn success_promotes_then_returns_parsed_output_and_gcs_rundir() {
     assert!(!rundir.exists(), "rundir GC'd only after promotion");
 }
 
+/// Spawns `route` with `deny` declared, capturing the child's generated claude
+/// settings; returns (the deny list the harness was handed, the audit row's value).
+async fn spawn_capturing_deny(deny: Vec<String>) -> (serde_json::Value, Option<String>) {
+    let capture_dir = tempfile::tempdir().expect("capture tempdir");
+    let capture = Utf8PathBuf::from_path_buf(capture_dir.path().join("settings.json")).unwrap();
+    let script = format!(
+        "cat ../claude/settings.json > {}; {}",
+        sh_quote(capture.as_str()),
+        emit_script(&[INIT_LINE, RESULT_OK], None)
+    );
+    let mut r = route(claude_wrapper_profile(&script, 30_000), authority_base());
+    r.deny_tools = hylla_harness::BuiltinDenySet::new(deny);
+    let mut routes = HashMap::new();
+    routes.insert("enrichment".to_string(), r);
+    let (_tmp, _base, audit, spawner) = harness(routes, 1).await;
+
+    let out = spawner
+        .spawn(req("enrichment", "root/deny"), CancelToken::new())
+        .await
+        .expect("spawn ok");
+    let audit_id = out.audit_run_id.expect("promoted child audit id");
+    let row = audit.run(&audit_id).await.unwrap().expect("promoted");
+
+    let settings: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&capture).expect("captured settings"))
+            .expect("settings json");
+    (
+        settings["permissions"]["deny"].clone(),
+        row.applied_deny_json,
+    )
+}
+
+/// The audit row records the deny set the harness was ACTUALLY handed — read back
+/// from the child's own generated settings — not an absent value beside a live one.
+#[tokio::test]
+async fn audit_row_records_the_deny_set_the_harness_applied() {
+    let declared = vec!["Bash".to_string(), "Edit".to_string()];
+    let (applied, recorded) = spawn_capturing_deny(declared.clone()).await;
+
+    assert_eq!(
+        applied,
+        json!(declared),
+        "precondition: the harness got the set"
+    );
+    let recorded = recorded.expect("a spawn that applied a deny set records it");
+    let recorded: serde_json::Value = serde_json::from_str(&recorded).expect("recorded json");
+    assert_eq!(
+        recorded, applied,
+        "audit row must equal what the harness applied"
+    );
+}
+
+/// An EMPTY declaration is a deliberate full-shell spawn and records `[]`, never
+/// `None` — the audit model keeps those two facts distinct.
+#[tokio::test]
+async fn audit_row_records_an_empty_deny_set_as_empty_not_absent() {
+    let (applied, recorded) = spawn_capturing_deny(Vec::new()).await;
+
+    assert_eq!(
+        applied,
+        json!([]),
+        "precondition: the harness got an empty set"
+    );
+    assert_eq!(recorded.as_deref(), Some("[]"));
+}
+
 /// AC6/AC7/AC9/AC10: an IN-FLIGHT cancel tree-kills the running process, still
 /// promotes the (cancelled) terminal outcome, returns `FailedAudited`, GCs the
 /// rundir, and leaves ZERO surviving process tree.
