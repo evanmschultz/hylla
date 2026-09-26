@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 /// window on whoever runs the suite.
 fn launch_over_a_malformed_file(data_root: &Path, dialog: &[(&str, &Path)]) -> Output {
     let settings = data_root.join("desktop-settings.toml");
-    std::fs::write(&settings, "[remote_terminal\nbind = ").expect("a malformed file");
+    std::fs::write(&settings, "[editor\nfont = ").expect("a malformed file");
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_hylla-app"));
     command

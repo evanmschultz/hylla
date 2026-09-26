@@ -1,6 +1,7 @@
 import type { JSX } from "react";
 import { LinkDot } from "./LinkDot";
 import {
+  type PairingStatus,
   type PhoneLinkClient,
   tauriPhoneLinkClient,
   usePhoneLink,
@@ -17,6 +18,7 @@ export function PhoneLinkDot({
   client = tauriPhoneLinkClient,
   onRevoke,
   always = false,
+  pairing,
 }: {
   client?: PhoneLinkClient;
   /** Absent where unpairing does not belong; Revoke is then not offered. */
@@ -26,10 +28,40 @@ export function PhoneLinkDot({
    * opened it to manage phones is owed the hold before one dials in.
    */
   always?: boolean;
+  /**
+   * Whether Pairing listens, where the host knows. A green dot over a link
+   * that is off or broken says the opposite of the truth.
+   */
+  pairing?: PairingStatus;
 } = {}): JSX.Element | null {
   const { live, paused, hold, error } = usePhoneLink(client);
 
   if (!always && !paused && live.length === 0) return null;
+
+  if (
+    pairing !== undefined &&
+    pairing !== "on" &&
+    !paused &&
+    live.length === 0
+  ) {
+    const off = pairing === "off";
+    return (
+      <span className="flex shrink-0 items-center" data-testid="phone-link">
+        <LinkDot
+          tone={off ? "off" : "fault"}
+          label={off ? "Pairing off" : "Pairing error"}
+          detail={
+            off
+              ? ["No phone can reach this computer.", "Turn Pairing on below."]
+              : [
+                  "Pairing is on but not listening.",
+                  "The reason is under the switch.",
+                ]
+          }
+        />
+      </span>
+    );
+  }
 
   const names = live.map((c) => c.label || c.deviceId);
   const label = paused

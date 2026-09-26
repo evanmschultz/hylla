@@ -434,10 +434,10 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     // The phone link's settings.db row: the same declaration the desktop app's
-    // Settings > Phone link writes, through the same validated write.
+    // Settings > Pairing writes, through the same validated write.
     ToolSpec {
         wire_name: "hylla_admin_phone_link_get",
-        summary: "Orch-only: reads the phone link settings (on/off, listen address, commands).",
+        summary: "Orch-only: reads the Pairing settings (on/off, listen address, commands).",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -445,7 +445,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_phone_link_set",
-        summary: "Orch-only: validates and saves the phone link settings; a running desktop applies them without a relaunch.",
+        summary: "Orch-only: validates and saves the Pairing settings; a running desktop applies them without a relaunch.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,

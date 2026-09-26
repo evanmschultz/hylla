@@ -125,11 +125,11 @@ command, so a local green is the CI result without spending runner minutes. Run 
 - If you changed an MCP tool signature or a `#[tauri::command]`, call it out in the PR body so
   callers update in lockstep.
 
-## Phone link
+## Pairing
 
 The phone-desktop link (`crates/hylla-remote-link`, the desktop's `app/src-tauri/src/modules/remote/`,
 the phone's `mobile/src-tauri/src/link_commands.rs`) is a network boundary. SECURITY.md,
-"Phone link", states its threat model, what it hides and what it does not, and the test that locks
+"Pairing", states its threat model, what it hides and what it does not, and the test that locks
 each property. When you change it:
 
 - **Every bound is a desktop setting.** Record buckets, the keystroke tick, the chaff tail and the

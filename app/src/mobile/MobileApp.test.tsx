@@ -650,7 +650,7 @@ class NativeDesktop {
         return {
           kind: "ERR",
           id,
-          message: `"${call.cmd}" is not declared in remote_terminal.commands`,
+          message: `"${call.cmd}" is not declared in Settings > Pairing > What the phone may start`,
         };
     }
   }

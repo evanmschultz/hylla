@@ -131,7 +131,7 @@ impl RemoteError {
 impl fmt::Display for RemoteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Config(e) => write!(f, "remote terminal declaration unreadable: {e}"),
+            Self::Config(e) => write!(f, "Pairing settings unreadable: {e}"),
             Self::InvalidBind { value, reason } => {
                 write!(
                     f,
@@ -144,12 +144,22 @@ impl fmt::Display for RemoteError {
                     "{ORIGINS_KEY} entry {value:?} is not an origin: {reason}"
                 )
             }
-            Self::Bind { addr, source } => {
-                write!(
+            // Read under the Pairing switch: the cause in words, then the fix.
+            Self::Bind { addr, source } => match source.kind() {
+                std::io::ErrorKind::AddrNotAvailable => write!(
                     f,
-                    "remote terminal could not bind {addr} ({BIND_KEY}): {source}"
-                )
-            }
+                    "Can't listen on {addr}. This computer doesn't have that address. Pick one below."
+                ),
+                std::io::ErrorKind::AddrInUse => write!(
+                    f,
+                    "Can't listen on {addr}. Another app is using that port. Try another port."
+                ),
+                std::io::ErrorKind::PermissionDenied => write!(
+                    f,
+                    "Can't listen on {addr}. This computer won't allow that port. Try a port above 1024."
+                ),
+                _ => write!(f, "Can't listen on {addr}. {source}"),
+            },
             Self::Undeclared { key } => {
                 write!(
                     f,
@@ -200,6 +210,18 @@ pub struct RemoteServer {
 impl RemoteServer {
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// The serve task is still running. One that ended — its accept loop
+    /// failed, or it panicked — leaves this value alive but nothing answering.
+    pub fn is_listening(&self) -> bool {
+        !self.task.is_finished()
+    }
+
+    /// Ends the serve task as a fault would, leaving this value in place.
+    #[cfg(test)]
+    pub(crate) fn kill_listener(&self) {
+        self.task.abort();
     }
 
     /// The open offer's v2 link, minting a fresh offer when none is open or

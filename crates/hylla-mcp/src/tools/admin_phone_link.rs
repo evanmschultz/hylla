@@ -306,7 +306,7 @@ impl HyllaServer {
     /// Reads the phone link settings.
     #[tool(
         name = "hylla_admin_phone_link_get",
-        description = "Orch-only: reads the phone link settings: on/off, listen address, \
+        description = "Orch-only: reads the Pairing settings: on/off, listen address, \
                        commands the phone may start, and its bounds."
     )]
     async fn hylla_admin_phone_link_get_tool(
@@ -322,7 +322,7 @@ impl HyllaServer {
     /// Validates and saves the phone link settings.
     #[tool(
         name = "hylla_admin_phone_link_set",
-        description = "Orch-only: validates and saves the phone link settings. A listen \
+        description = "Orch-only: validates and saves the Pairing settings. A listen \
                        address meaning every network (0.0.0.0, ::) is refused. An empty \
                        commands list gives the phone no shell. A running desktop applies \
                        the change within tuning.settings_recheck_ms, without a relaunch."

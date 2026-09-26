@@ -114,7 +114,11 @@ describe("answersWithin", () => {
     expect(
       await answersWithin(
         () =>
-          Promise.reject(new Error("not declared in remote_terminal.commands")),
+          Promise.reject(
+            new Error(
+              "not declared in Settings > Pairing > What the phone may start",
+            ),
+          ),
         50,
       ),
     ).toBe(true);

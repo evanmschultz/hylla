@@ -102,7 +102,7 @@ const TABS: {
   },
   {
     id: "pairing",
-    label: "Phone link",
+    label: "Pairing",
     icon: SmartPhone01Icon,
     component: () => <PairingPanel />,
   },

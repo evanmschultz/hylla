@@ -1,14 +1,7 @@
-import { readFile } from "node:fs/promises";
-import { glob } from "node:fs/promises";
+import { glob, readFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
-// Tailwind's own resolver, so the oracle is the compiler rather than a
-// hand-written list of what a utility may look like.
-import { __unstable__loadDesignSystem } from "tailwindcss";
-
-const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const STYLES = path.join(APP, "src/styles");
+import { APP, STYLES, loadAppDesign } from "./tailwindDesign";
 
 // Marker classes that emit no CSS BY DESIGN: they exist only to be targeted by
 // another selector, so Tailwind resolving them to nothing is correct.
@@ -26,45 +19,10 @@ const KNOWN_DEAD: readonly string[] = [];
 /** Tokens that could syntactically be a class at all. */
 const TOKENISH = /^[A-Za-z0-9[\]!@#$%&*_:./>~+()'"=-]+$/;
 
-async function loadStylesheet(id: string, base: string) {
-  let file: string;
-  if (id.startsWith(".")) {
-    file = path.resolve(base, id);
-  } else {
-    const parts = id.split("/");
-    const pkg = id.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
-    const rest = id.slice(pkg.length + 1);
-    const pkgDir = path.join(APP, "node_modules", pkg);
-    const manifest = JSON.parse(
-      await readFile(path.join(pkgDir, "package.json"), "utf8"),
-    );
-    const entry = manifest.exports?.[rest ? `./${rest}` : "."];
-    const rel =
-      typeof entry === "string"
-        ? entry
-        : (entry?.style ?? entry?.default ?? manifest.style);
-    file = path.join(pkgDir, rel);
-  }
-  return {
-    path: file,
-    base: path.dirname(file),
-    content: await readFile(file, "utf8"),
-  };
-}
-
 let resolves: (token: string) => boolean;
 
 beforeAll(async () => {
-  const design = await __unstable__loadDesignSystem(
-    await readFile(path.join(STYLES, "globals.css"), "utf8"),
-    {
-      base: STYLES,
-      loadStylesheet,
-      loadModule: async (id: string) => {
-        throw new Error(`unexpected JS module in CSS: ${id}`);
-      },
-    },
-  );
+  const design = await loadAppDesign();
 
   // Classes our own stylesheets define are real even though Tailwind does not
   // know them.
