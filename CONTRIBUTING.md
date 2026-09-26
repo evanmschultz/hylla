@@ -31,9 +31,9 @@ doesn't fit the roadmap.
   `docs/MVP_DECISIONS_LOG.md` beside a `WHY` comment at the pin itself.
   **Latest stable means latest stable that is MORE than 72 hours old** — anything younger sits in a
   supply-chain and fresh-regression window, so take the previous stable and note the pending bump.
-- **⚠ Never run a broad `pnpm update` in `app/` — update the named packages.** `package.json` declares
-  `streamdown: ^2.5.0`, and `streamdown 2.6.0` clears its advisories by DELETING `mermaid` outright.
-  Its dependency list is byte-identical to 2.5.0's minus that one entry, so a range-wide update takes
+- **⚠ Never run a broad `pnpm update` in `app/` — update the named packages.** `package.json` pins
+  `streamdown` at `2.5.0`, and `streamdown 2.6.0` clears its advisories by DELETING `mermaid` outright.
+  Its dependency list is byte-identical to 2.5.0's minus that one entry, so a bump to it takes
   a silent loss of Mermaid diagram rendering and presents it as a security fix. Verified 2026-09-09
   against the npm registry. The same shape can hide in any caret range: an advisory that clears
   because the vulnerable package was REMOVED is a functional regression, not a patch — check what a
@@ -59,7 +59,7 @@ doesn't fit the roadmap.
   lowercase except proper nouns/acronyms. The PR title becomes the squash commit.
 - Merge gate: `cargo xtask ci` — fmt, clippy `-D warnings`, nextest and the storage contract
   suite are blocking. **The 70% coverage floor is NOT one of them locally**: with `cargo-llvm-cov`
-  absent it degrades to a reported SKIP (`xtask/src/main.rs:138-145`). The nightly
+  absent it degrades to a reported SKIP (`coverage()` in `xtask/src/main.rs`). The nightly
   `.github/workflows/coverage.yml` IS blocking where it runs. Size is a measured DL-111
   regression tripwire: its command may be red until the result is diagnosed and either fixed
   or explicitly rebaselined. Never silently skip it, and never treat an old numeric goal as a
@@ -182,6 +182,13 @@ Help wanted.
 - An issue or a pull request without that is welcome as a discussion, not as a change.
 
 See roadmap items RM46, RM48 and RM49 in `docs/DEFERRED.md`.
+
+## Help wanted: cheaper re-summarising
+
+- When a node's dependency changes, the node gets a new summary even if its own bytes did not
+  change, and so does everything above it, up to the artifact.
+- That is the rule, and it costs model calls.
+- We want help making it cheaper without breaking it.
 
 ## Security issues
 

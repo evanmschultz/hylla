@@ -233,12 +233,10 @@ pub enum FeError {
         /// OS-level cause, verbatim from `std::io::Error` where one exists.
         cause: String,
     },
-    /// A FE-supplied identifier did not resolve to a known entity.
+    /// A FE-supplied identifier did not resolve to a known entity (404).
     ///
-    /// NOTE (U8): this variant's name is a historical artifact of the
-    /// deleted run-handle machinery; U8 replaces it with a purpose-named
-    /// typed variant (malformed node-id → 400). Retained verbatim here so
-    /// U7 stays a pure fake-async deletion.
+    /// The name is narrower than the use: `router.rs` raises it for a node id
+    /// that does not parse.
     #[error("not found: {0}")]
     IngestRunNotFound(String),
     /// A FE-supplied [`ArtifactRef`] field held only whitespace.
