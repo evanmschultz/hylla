@@ -292,14 +292,19 @@ impl CorpusRef {
                 // A path id is rooted at `<artifact_id>@<branch>`; any other
                 // root names a node outside the artifact the ref claims.
                 let root = artifact.to_string();
-                let rooted = path
-                    .strip_prefix(&root)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-                if rooted {
-                    Ok(())
-                } else {
-                    bad(format!("path_id {path:?} is not under {root:?}"))
+                let Some(rest) = path.strip_prefix(&root).and_then(|r| r.strip_prefix('/')) else {
+                    return bad(format!("path_id {path:?} is not a node under {root:?}"));
+                };
+                // Every segment must name something: an empty one (`//`, a
+                // trailing `/`) or a `..` step would let two strings address
+                // one node, or a node outside the root.
+                if let Some(seg) = rest.split('/').find(|s| s.is_empty() || *s == "..") {
+                    return bad(format!(
+                        "path_id {path:?} has an {} segment",
+                        if seg.is_empty() { "empty" } else { "`..`" }
+                    ));
                 }
+                Ok(())
             }
         }
     }
@@ -318,6 +323,89 @@ pub struct NewQuestion {
     pub body: String,
     /// Corpus nodes the question points at.
     pub refs: Vec<CorpusRef>,
+}
+
+/// Declared size limits, in characters, on what a board write carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkLimits {
+    title_max_chars: usize,
+    body_max_chars: usize,
+    key_max_chars: usize,
+}
+
+impl WorkLimits {
+    /// The limits `cascade` declares.
+    ///
+    /// # Errors
+    /// [`WorkError::Config`] naming the missing or invalid key.
+    pub fn resolve(cascade: &Cascade) -> Result<Self, WorkError> {
+        let d = hylla_config::resolve_work_limits(cascade)?;
+        Ok(Self {
+            title_max_chars: d.title_max_chars.value.get(),
+            body_max_chars: d.body_max_chars.value.get(),
+            key_max_chars: d.key_max_chars.value.get(),
+        })
+    }
+
+    fn within(field: &'static str, text: &str, max: usize) -> Result<(), WorkError> {
+        let chars = text.chars().count();
+        if chars > max {
+            return Err(WorkError::TooLong { field, chars, max });
+        }
+        Ok(())
+    }
+
+    /// Refuses a title that is blank, over the limit, or not one plain line.
+    ///
+    /// # Errors
+    /// [`WorkError::EmptyTitle`], [`WorkError::TooLong`], [`WorkError::BadTitle`].
+    pub fn check_title(&self, title: &str) -> Result<(), WorkError> {
+        if title.trim().is_empty() {
+            return Err(WorkError::EmptyTitle);
+        }
+        Self::within("title", title, self.title_max_chars)?;
+        one_plain_line(title)
+    }
+
+    /// Refuses a body that is blank or over the limit.
+    ///
+    /// # Errors
+    /// [`WorkError::EmptyBody`], [`WorkError::TooLong`].
+    pub fn check_body(&self, field: &'static str, body: &str) -> Result<(), WorkError> {
+        if body.trim().is_empty() {
+            return Err(WorkError::EmptyBody { field });
+        }
+        Self::within(field, body, self.body_max_chars)
+    }
+
+    /// Refuses a caller-chosen key over the limit.
+    ///
+    /// # Errors
+    /// [`WorkError::TooLong`].
+    pub fn check_key(&self, key: &str) -> Result<(), WorkError> {
+        Self::within("key", key, self.key_max_chars)
+    }
+}
+
+/// A title is shown as one line, so anything that breaks, hides or reorders
+/// the line is refused rather than escaped.
+fn one_plain_line(title: &str) -> Result<(), WorkError> {
+    let bad = |reason| Err(WorkError::BadTitle { reason });
+    if title.trim() != title {
+        return bad("leading or trailing whitespace");
+    }
+    for c in title.chars() {
+        if c.is_control() {
+            return bad("control character");
+        }
+        if matches!(c, '\u{2028}' | '\u{2029}') {
+            return bad("line or paragraph separator");
+        }
+        if matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') {
+            return bad("bidi control");
+        }
+    }
+    Ok(())
 }
 
 /// The board columns a caller's registry declares. Columns are an open
@@ -400,8 +488,11 @@ pub enum WorkError {
     /// An author name was blank.
     #[error("work node author must not be empty")]
     EmptyAuthor,
-    /// A key was blank or contained `/`, which would forge another id's path.
-    #[error("work node key {key:?} must be non-empty and contain no '/'")]
+    /// A key was blank, `.` or `..`, or held `/` or a control character, any
+    /// of which would forge or hide another id's path.
+    #[error(
+        "work node key {key:?} must be non-empty, not . or .., with no '/' or control character"
+    )]
     InvalidKey {
         /// The rejected key.
         key: String,
@@ -421,13 +512,31 @@ pub enum WorkError {
         /// The version uuid the caller revised from.
         expected: Uuid,
     },
-    /// A card title was blank.
-    #[error("card title must not be empty")]
+    /// A title was blank.
+    #[error("title must not be empty")]
     EmptyTitle,
-    /// A question title was blank or spanned lines; it is the one line a
-    /// notification shows.
-    #[error("question title must be one non-empty line")]
-    BadQuestionTitle,
+    /// A title was not one plain line; it is the line a notification shows.
+    #[error("title must be one plain line: {reason}")]
+    BadTitle {
+        /// What was wrong.
+        reason: &'static str,
+    },
+    /// A body was blank.
+    #[error("{field} must not be empty")]
+    EmptyBody {
+        /// The blank field.
+        field: &'static str,
+    },
+    /// A field was longer than its declared limit.
+    #[error("{field} is {chars} characters; the declared limit is {max}")]
+    TooLong {
+        /// The field.
+        field: &'static str,
+        /// Its length, in characters.
+        chars: usize,
+        /// The declared limit.
+        max: usize,
+    },
     /// A corpus ref was malformed.
     #[error("bad ref: {reason}")]
     InvalidRef {
@@ -734,12 +843,19 @@ impl WorkGraph {
     /// becomes the id's last segment, so `" p3 "` and `"p3"` would be two nodes
     /// reading as one.
     pub fn id_for(&self, kind: WorkNodeKind, key: &str) -> Result<NodeId, WorkError> {
+        // `.` and `..` read as path steps, and a control character hides in
+        // any rendering of the id.
         if key.trim().is_empty() || key.contains('/') {
             return Err(WorkError::InvalidKey {
                 key: key.to_owned(),
             });
         }
         refuse_padded(key)?;
+        if matches!(key, "." | "..") || key.chars().any(char::is_control) {
+            return Err(WorkError::InvalidKey {
+                key: key.to_owned(),
+            });
+        }
         Ok(NodeIdBuilder::new(&self.artifact)
             .segment(kind.segment())
             .segment(key)
@@ -784,26 +900,41 @@ impl WorkGraph {
         new: NewCard,
         columns: &DeclaredColumns,
     ) -> Result<WorkNode, WorkError> {
-        self.create_card_referencing(new, columns, Vec::new(), &[])
-            .await
+        if new.title.trim().is_empty() {
+            return Err(WorkError::EmptyTitle);
+        }
+        one_plain_line(&new.title)?;
+        self.insert_card(new, columns, Vec::new(), &[]).await
     }
 
-    /// [`create_card`](Self::create_card), pointing at corpus nodes (`refs`)
-    /// and at work nodes (`related`, as `refers_to` edges) in the same write.
+    /// [`create_card`](Self::create_card) under declared size limits, with a
+    /// non-empty body, pointing at corpus nodes (`refs`) and at work nodes
+    /// (`related`, as `refers_to` edges) in the same write.
     ///
     /// # Errors
-    /// As [`create_card`](Self::create_card), plus
+    /// As [`create_card`](Self::create_card), plus [`WorkError::BadTitle`],
+    /// [`WorkError::EmptyBody`], [`WorkError::TooLong`],
     /// [`WorkError::DuplicateRef`] and [`WorkError::UnknownRef`].
     pub async fn create_card_referencing(
+        &self,
+        new: NewCard,
+        columns: &DeclaredColumns,
+        limits: &WorkLimits,
+        refs: Vec<CorpusRef>,
+        related: &[NodeId],
+    ) -> Result<WorkNode, WorkError> {
+        limits.check_title(&new.title)?;
+        limits.check_body("body", &new.body)?;
+        self.insert_card(new, columns, refs, related).await
+    }
+
+    async fn insert_card(
         &self,
         new: NewCard,
         columns: &DeclaredColumns,
         refs: Vec<CorpusRef>,
         related: &[NodeId],
     ) -> Result<WorkNode, WorkError> {
-        if new.title.trim().is_empty() {
-            return Err(WorkError::EmptyTitle);
-        }
         columns.admit(&new.column)?;
         refuse_duplicate_refs(&refs)?;
         let mut links = Vec::new();
@@ -822,21 +953,29 @@ impl WorkGraph {
         self.insert(fresh, &new.key, &links).await
     }
 
-    /// Raises a titled question on `card`, pointing at corpus nodes and at
-    /// `related` work nodes in the same write.
+    /// Raises a titled question on the board card `card`, pointing at corpus
+    /// nodes and at `related` work nodes in the same write.
+    ///
+    /// A run's card is refused: its questions are answered through the run's
+    /// gate, so an answer written here would resume that gate with text meant
+    /// for something else.
     ///
     /// # Errors
     /// [`WorkError::WrongKind`] when `card` is not a card,
-    /// [`WorkError::BadQuestionTitle`], [`WorkError::DuplicateRef`],
-    /// [`WorkError::UnknownRef`], or as [`create`](Self::create).
+    /// [`WorkError::NotABoardCard`] when it is a run's card,
+    /// [`WorkError::EmptyTitle`], [`WorkError::BadTitle`],
+    /// [`WorkError::EmptyBody`], [`WorkError::TooLong`],
+    /// [`WorkError::DuplicateRef`], [`WorkError::UnknownRef`], or as
+    /// [`create`](Self::create).
     pub async fn ask(
         &self,
         card: &NodeId,
         new: NewQuestion,
+        limits: &WorkLimits,
         related: &[NodeId],
     ) -> Result<WorkNode, WorkError> {
-        expect_kind(&self.read_node(card).await?, WorkNodeKind::Card)?;
-        self.insert_question(card.clone(), None, new, related).await
+        self.insert_question(card.clone(), None, new, limits, related)
+            .await
     }
 
     /// Raises a question that replies to `question` rather than answering it:
@@ -852,6 +991,7 @@ impl WorkGraph {
         &self,
         question: &NodeId,
         new: NewQuestion,
+        limits: &WorkLimits,
         related: &[NodeId],
     ) -> Result<WorkNode, WorkError> {
         expect_kind(&self.read_node(question).await?, WorkNodeKind::Question)?;
@@ -865,7 +1005,7 @@ impl WorkGraph {
                 reason: "question hangs on no card".to_owned(),
             })?
             .to;
-        self.insert_question(card, Some(question.clone()), new, related)
+        self.insert_question(card, Some(question.clone()), new, limits, related)
             .await
     }
 
@@ -874,11 +1014,16 @@ impl WorkGraph {
         card: NodeId,
         replies_to: Option<NodeId>,
         new: NewQuestion,
+        limits: &WorkLimits,
         related: &[NodeId],
     ) -> Result<WorkNode, WorkError> {
-        if new.title.trim().is_empty() || new.title.contains(['\n', '\r']) {
-            return Err(WorkError::BadQuestionTitle);
+        let on = self.read_node(&card).await?;
+        expect_kind(&on, WorkNodeKind::Card)?;
+        if on.column.is_none() {
+            return Err(WorkError::NotABoardCard { id: card });
         }
+        limits.check_title(&new.title)?;
+        limits.check_body("body", &new.body)?;
         refuse_duplicate_refs(&new.refs)?;
         let mut links = vec![(WorkEdgeKind::On, card)];
         if let Some(prior) = replies_to {
@@ -1398,6 +1543,18 @@ impl WorkGraph {
         rows.iter().map(decode).collect()
     }
 
+    /// `id` at HEAD with the window it has been current for.
+    ///
+    /// # Errors
+    /// Missing node, malformed row, or storage failure.
+    pub async fn node_version(&self, id: &NodeId) -> Result<WorkNodeVersion, WorkError> {
+        let row = self.storage.get_node(&self.scope, id).await?;
+        Ok(WorkNodeVersion {
+            node: decode(&row)?,
+            window: row.version,
+        })
+    }
+
     /// Every stored version of `id`, oldest first.
     ///
     /// # Errors
@@ -1536,12 +1693,160 @@ mod tests {
         assert!(work.edges_from(&card.id).await.expect("edges").is_empty());
     }
 
+    fn path_ref(p: &str) -> Result<CorpusRef, WorkError> {
+        CorpusRef::new("hylla", "main", CorpusTarget::PathId(p.into()))
+    }
+
+    #[test]
+    fn a_path_ref_with_a_dot_dot_segment_is_refused() {
+        for bad in ["hylla@main/../x", "hylla@main/a/..", "hylla@main/a/../b"] {
+            assert!(
+                matches!(path_ref(bad), Err(WorkError::InvalidRef { .. })),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_ref_with_an_empty_segment_is_refused() {
+        for bad in ["hylla@main//x", "hylla@main/a//b", "hylla@main/a/"] {
+            assert!(
+                matches!(path_ref(bad), Err(WorkError::InvalidRef { .. })),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_root_path_ref_is_refused() {
+        assert!(matches!(
+            path_ref("hylla@main"),
+            Err(WorkError::InvalidRef { .. })
+        ));
+    }
+
+    fn limits() -> WorkLimits {
+        WorkLimits {
+            title_max_chars: 10,
+            body_max_chars: 20,
+            key_max_chars: 5,
+        }
+    }
+
+    #[test]
+    fn a_title_that_is_not_one_plain_line_is_refused_per_class() {
+        let cases: [(&str, &str); 12] = [
+            ("a\nb", "control character"),
+            ("a\rb", "control character"),
+            ("a\0b", "control character"),
+            ("a\u{0B}b", "control character"),
+            ("a\u{0C}b", "control character"),
+            ("a\u{1B}b", "control character"),
+            ("a\u{85}b", "control character"),
+            ("a\u{2028}b", "line or paragraph separator"),
+            ("a\u{2029}b", "line or paragraph separator"),
+            ("a\u{202E}b", "bidi control"),
+            ("a\u{2067}b", "bidi control"),
+            (" ab", "leading or trailing whitespace"),
+        ];
+        for (title, reason) in cases {
+            match limits().check_title(title) {
+                Err(WorkError::BadTitle { reason: got }) => assert_eq!(got, reason, "{title:?}"),
+                other => panic!("{title:?}: {other:?}"),
+            }
+        }
+        assert!(matches!(
+            limits().check_title("ab "),
+            Err(WorkError::BadTitle { .. })
+        ));
+        assert!(matches!(
+            limits().check_title("  "),
+            Err(WorkError::EmptyTitle)
+        ));
+        assert!(limits().check_title("plain one").is_ok());
+    }
+
+    #[test]
+    fn a_field_over_its_declared_limit_is_refused_naming_the_limit() {
+        let err = limits().check_title("elevenchars").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                WorkError::TooLong {
+                    field: "title",
+                    chars: 11,
+                    max: 10
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("limit is 10"), "{err}");
+        assert!(limits().check_title("tencharsxx").is_ok());
+        assert!(matches!(
+            limits().check_body("body", &"x".repeat(21)),
+            Err(WorkError::TooLong { max: 20, .. })
+        ));
+        assert!(matches!(
+            limits().check_key("sixchr"),
+            Err(WorkError::TooLong {
+                field: "key",
+                max: 5,
+                ..
+            })
+        ));
+        // Characters, not bytes: five two-byte characters fit a limit of five.
+        assert!(limits().check_key("ééééé").is_ok());
+    }
+
+    #[test]
+    fn an_empty_body_is_refused() {
+        for body in ["", "  \n"] {
+            assert!(
+                matches!(
+                    limits().check_body("body", body),
+                    Err(WorkError::EmptyBody { field: "body" })
+                ),
+                "{body:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dot_or_control_key_is_refused() {
+        let storage = hylla_storage_libsql::LibsqlStorage::open_in_memory()
+            .await
+            .expect("open");
+        let work = WorkGraph::from_storage(Arc::new(storage))
+            .await
+            .expect("schema");
+        for key in [".", "..", "a\u{7}b", "a\u{1B}"] {
+            assert!(
+                matches!(
+                    work.id_for(WorkNodeKind::Card, key),
+                    Err(WorkError::InvalidKey { .. })
+                ),
+                "{key:?}"
+            );
+        }
+        assert!(work.id_for(WorkNodeKind::Card, "a.b").is_ok());
+    }
+
     #[test]
     fn a_corpus_ref_must_name_one_node_inside_its_artifact() {
         let path = |p: &str| CorpusRef::new("hylla", "main", CorpusTarget::PathId(p.into()));
-        assert!(path("hylla@main").is_ok());
         assert!(path("hylla@main/a.rs/f").is_ok());
-        for bad in ["other@main/a.rs", "hylla@mainline/a.rs", "hylla@main-x", ""] {
+        assert!(
+            path("hylla@main/a.rs/f..g").is_ok(),
+            "`..` inside a name is a name"
+        );
+        for bad in [
+            "other@main/a.rs",
+            "hylla@mainline/a.rs",
+            "hylla@main-x",
+            "",
+            "hylla@main",
+            "hylla@main/",
+        ] {
             assert!(
                 matches!(path(bad), Err(WorkError::InvalidRef { .. })),
                 "{bad}"

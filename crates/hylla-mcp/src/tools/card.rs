@@ -12,7 +12,7 @@ use futures::TryStreamExt;
 use hylla_model::{EdgeQuery, NodeId, NodeQuery};
 use hylla_work::{
     Author, CorpusRef, CorpusTarget, NewCard, NewQuestion, NewWorkNode, WorkEdgeKind, WorkError,
-    WorkGraph, WorkNode, WorkNodeKind,
+    WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
 };
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -128,6 +128,9 @@ pub(crate) enum CardToolError {
         tool: &'static str,
         question_id: String,
     },
+    /// No size limits are wired, so nothing bounds what would be written.
+    #[error("`{tool}` unavailable: no work.limits declaration is wired on this server")]
+    LimitsNotConfigured { tool: &'static str },
     /// No settings.db is wired, so no column is declared.
     #[error("`{tool}` unavailable: no settings.db configured, so no column is declared")]
     SettingsNotConfigured { tool: &'static str },
@@ -162,7 +165,9 @@ impl CardToolError {
             WorkError::UndeclaredColumn { .. } => "column-undeclared",
             WorkError::InvalidRef { .. } | WorkError::DuplicateRef { .. } => "ref-invalid",
             WorkError::UnknownRef { .. } => "ref-not-found",
-            WorkError::EmptyTitle | WorkError::BadQuestionTitle => "title-invalid",
+            WorkError::EmptyTitle | WorkError::BadTitle { .. } => "title-invalid",
+            WorkError::EmptyBody { .. } => "body-empty",
+            WorkError::TooLong { .. } => "too-long",
             WorkError::AlreadyAnswered { .. } => "already-answered",
             WorkError::AlreadyExists { .. } => "already-exists",
             WorkError::NotABoardCard { .. } => "not-a-board-card",
@@ -194,6 +199,7 @@ impl CardToolError {
             Self::QuestionNotFound { .. } => "question-not-found",
             Self::SettingsNotConfigured { .. } => "settings-not-configured",
             Self::Settings { .. } => "settings-failed",
+            Self::LimitsNotConfigured { .. } => "limits-not-configured",
             Self::Refused { code, .. } => code,
         }
     }
@@ -208,6 +214,9 @@ impl CardToolError {
             Self::Refused { source, .. } => match source.as_ref() {
                 WorkError::UndeclaredColumn { column, .. } => Some(("column", column.clone())),
                 WorkError::UnknownRef { id } => Some(("work_ref", id.to_string())),
+                WorkError::TooLong { field, .. } | WorkError::EmptyBody { field } => {
+                    Some(("field", (*field).to_owned()))
+                }
                 _ => None,
             },
             _ => None,
@@ -226,6 +235,7 @@ impl From<CardToolError> for rmcp::ErrorData {
             CardToolError::Work { .. }
             | CardToolError::WorkNotConfigured { .. }
             | CardToolError::SettingsNotConfigured { .. }
+            | CardToolError::LimitsNotConfigured { .. }
             | CardToolError::Settings { .. } => {
                 rmcp::ErrorData::internal_error(err.to_string(), data)
             }
@@ -437,6 +447,9 @@ pub struct QuestionDto {
     /// Nodes this question replies to or arose from (`caused_by`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub caused_by: Vec<String>,
+    /// Questions raised in reply to this one, in id order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub follow_ups: Vec<String>,
     /// Corpus nodes it concerns.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<CorpusRefWire>,
@@ -473,7 +486,7 @@ pub struct CardDto {
     pub work_refs: Vec<String>,
     /// Comments, in id order.
     pub comments: Vec<WorkEntryDto>,
-    /// Questions, in id order.
+    /// Questions, in the order they were asked.
     pub questions: Vec<QuestionDto>,
     /// Outcomes, in id order.
     pub outcomes: Vec<WorkEntryDto>,
@@ -550,17 +563,30 @@ async fn card_view(work: &WorkGraph, card_key: &str, card: WorkNode) -> Result<C
                 for answer in sources_into(work, &node.id, WorkEdgeKind::Answers).await? {
                     answers.push(entry(work.node(&answer).await?));
                 }
-                questions.push(QuestionDto {
-                    caused_by: targets_from(work, &node.id, WorkEdgeKind::CausedBy).await?,
-                    work_refs: targets_from(work, &node.id, WorkEdgeKind::RefersTo).await?,
-                    refs: node.refs.iter().map(CorpusRefWire::of).collect(),
-                    node_id: node.id.to_string(),
-                    author: node.author.as_str().to_owned(),
-                    title: node.title,
-                    body: node.body,
-                    open: answers.is_empty(),
-                    answers,
-                });
+                let mut follow_ups = Vec::new();
+                for source in sources_into(work, &node.id, WorkEdgeKind::CausedBy).await? {
+                    if work.node(&source).await?.kind == WorkNodeKind::Question {
+                        follow_ups.push(source.to_string());
+                    }
+                }
+                // A question is written once, so the window it opened is when
+                // it was asked; the id breaks ties within one band.
+                let asked = work.node_version(&node.id).await?.window.version_start;
+                questions.push((
+                    asked,
+                    QuestionDto {
+                        follow_ups,
+                        caused_by: targets_from(work, &node.id, WorkEdgeKind::CausedBy).await?,
+                        work_refs: targets_from(work, &node.id, WorkEdgeKind::RefersTo).await?,
+                        refs: node.refs.iter().map(CorpusRefWire::of).collect(),
+                        node_id: node.id.to_string(),
+                        author: node.author.as_str().to_owned(),
+                        title: node.title,
+                        body: node.body,
+                        open: answers.is_empty(),
+                        answers,
+                    },
+                ));
             }
             // The work graph admits `on` only from the three kinds above.
             other => {
@@ -571,6 +597,8 @@ async fn card_view(work: &WorkGraph, card_key: &str, card: WorkNode) -> Result<C
             }
         }
     }
+    questions.sort_by(|(a, qa), (b, qb)| a.cmp(b).then_with(|| qa.node_id.cmp(&qb.node_id)));
+    let questions = questions.into_iter().map(|(_, q)| q).collect();
     Ok(CardDto {
         work_refs: targets_from(work, &card.id, WorkEdgeKind::RefersTo).await?,
         refs: card.refs.iter().map(CorpusRefWire::of).collect(),
@@ -742,6 +770,11 @@ impl HyllaServer {
         }
     }
 
+    fn limits_for(&self, tool: &'static str) -> Result<&WorkLimits, CardToolError> {
+        self.work_limits()
+            .ok_or(CardToolError::LimitsNotConfigured { tool })
+    }
+
     async fn declared_columns(
         &self,
         tool: &'static str,
@@ -772,9 +805,15 @@ impl HyllaServer {
         let refs = parse_refs(params.refs).map_err(refuse)?;
         let related = parse_work_refs(params.work_refs);
         let columns = self.declared_columns(TOOL).await?;
-        let key = params
-            .card_id
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let limits = self.limits_for(TOOL)?;
+        // The limit governs keys a caller chooses; a minted key is ours.
+        let key = match params.card_id {
+            Some(chosen) => {
+                limits.check_key(&chosen).map_err(refuse)?;
+                chosen
+            }
+            None => uuid::Uuid::new_v4().to_string(),
+        };
         let card = work
             .create_card_referencing(
                 NewCard {
@@ -785,6 +824,7 @@ impl HyllaServer {
                     body: params.body,
                 },
                 &columns,
+                limits,
                 refs,
                 &related,
             )
@@ -811,6 +851,7 @@ impl HyllaServer {
         let refs = parse_refs(params.refs).map_err(refuse)?;
         let related = parse_work_refs(params.work_refs);
         let card = Self::existing_card(work, TOOL, &params.card_id).await?;
+        let limits = self.limits_for(TOOL)?;
         let key = uuid::Uuid::new_v4().to_string();
         let question = work
             .ask(
@@ -822,6 +863,7 @@ impl HyllaServer {
                     body: params.body,
                     refs,
                 },
+                limits,
                 &related,
             )
             .await
@@ -856,11 +898,14 @@ impl HyllaServer {
             }
             Err(source) => return Err(CardToolError::work(TOOL, source)),
         };
+        let limits = self.limits_for(TOOL)?;
         let reply = match params.follow_up {
-            None => work
-                .answer(&question, author, params.body)
-                .await
-                .map_err(refuse)?,
+            None => {
+                limits.check_body("answer", &params.body).map_err(refuse)?;
+                work.answer(&question, author, params.body)
+                    .await
+                    .map_err(refuse)?
+            }
             Some(follow_up) => {
                 let refs = parse_refs(follow_up.refs).map_err(refuse)?;
                 let related = parse_work_refs(follow_up.work_refs);
@@ -873,6 +918,7 @@ impl HyllaServer {
                         body: params.body,
                         refs,
                     },
+                    limits,
                     &related,
                 )
                 .await

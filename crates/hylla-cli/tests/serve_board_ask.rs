@@ -25,9 +25,15 @@ const BODY: &str = "The board has no column for cards waiting on a review. Pick 
 struct Env {
     _dir: tempfile::TempDir,
     config: PathBuf,
+    work_db: PathBuf,
 }
 
 fn env() -> Env {
+    env_declaring("")
+}
+
+/// A serve config carrying `extra` TOML after the required declarations.
+fn env_declaring(extra: &str) -> Env {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = dir.path().join("hylla.toml");
     let data_dir = dir.path().join("state");
@@ -35,14 +41,19 @@ fn env() -> Env {
     std::fs::write(
         &config,
         format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
+            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}\n{extra}",
             data_dir.to_str().expect("utf8 tempdir"),
             // No call here embeds; the declaration only lets serve start.
             hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
         ),
     )
     .expect("write config");
-    Env { _dir: dir, config }
+    let work_db = data_dir.join("work.db");
+    Env {
+        _dir: dir,
+        config,
+        work_db,
+    }
 }
 
 fn response_for(stdout: &str, id: i64) -> Value {
@@ -224,6 +235,12 @@ fn an_unpinned_orchestrator_posts_asks_follows_up_answers_and_reads_back() {
         "{original}"
     );
     assert_eq!(original["work_refs"], json!([card_node]), "{original}");
+    assert_eq!(original["follow_ups"], json!([follow_up]), "{original}");
+    assert_eq!(
+        questions[0]["node_id"],
+        json!(question),
+        "asked first: {got}"
+    );
     let answers = original["answers"].as_array().expect("answers");
     assert_eq!(answers.len(), 1, "{original}");
     assert_eq!(answers[0]["body"], json!("use blocked"), "{original}");
@@ -345,4 +362,289 @@ fn a_card_pinned_serve_cannot_reach_the_orchestrator_board_tools() {
         json!([]),
         "a refused create wrote nothing: {board}"
     );
+}
+
+fn work_cascade() -> hylla_config::Cascade {
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(
+        hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+            .expect("shipped definition"),
+    );
+    cascade
+}
+
+/// A workflow run's card answers through its gate, so the orchestrator may
+/// neither ask on it nor raise a follow-up to a question already on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_card_is_refused_for_asks_and_follow_ups() {
+    use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind};
+    let env = env();
+    let run_question = {
+        let path = camino::Utf8PathBuf::from_path_buf(env.work_db.clone()).expect("utf8");
+        let work = WorkGraph::open_at(&path, &work_cascade())
+            .await
+            .expect("open work graph");
+        let author = || Author::new(ORCH).expect("author");
+        let card = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Card,
+                    key: "run-step".to_owned(),
+                    author: author(),
+                    body: "running".to_owned(),
+                },
+                &[],
+            )
+            .await
+            .expect("a run's card");
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "gate-q".to_owned(),
+                author: author(),
+                body: "gate question".to_owned(),
+            },
+            &[(WorkEdgeKind::On, card.id)],
+        )
+        .await
+        .expect("a gate's question")
+        .id
+        .to_string()
+    };
+    let responses = serve(
+        &env.config,
+        &[],
+        &[
+            (
+                "hylla_question_ask",
+                json!({"card_id": "run-step", "author": ORCH, "title": "q", "body": "b"}),
+            ),
+            (
+                "hylla_question_answer",
+                json!({"question_id": run_question, "author": "developer", "body": "b",
+                       "follow_up": {"title": "q"}}),
+            ),
+        ],
+    );
+    refused(&responses[0], "not-a-board-card", "run-step");
+    refused(&responses[1], "not-a-board-card", "run-step");
+}
+
+#[test]
+fn titles_that_are_not_one_plain_line_are_refused_on_cards_and_questions() {
+    let env = env();
+    let config = env.config.as_path();
+    ok(
+        config,
+        "hylla_card_create",
+        json!({"card_id": CARD, "author": ORCH, "column": COLUMN, "title": "t", "body": "b"}),
+    );
+    let bad = [
+        ("a\nb", "control character"),
+        ("a\u{1B}[31mb", "control character"),
+        ("a\u{2028}b", "separator"),
+        ("a\u{202E}b", "bidi"),
+        ("a ", "whitespace"),
+    ];
+    let mut calls = Vec::new();
+    for (title, _) in bad {
+        calls.push((
+            "hylla_card_create",
+            json!({"author": ORCH, "column": COLUMN, "title": title, "body": "b"}),
+        ));
+        calls.push((
+            "hylla_question_ask",
+            json!({"card_id": CARD, "author": ORCH, "title": title, "body": "b"}),
+        ));
+    }
+    let responses = serve(config, &[], &calls);
+    for (i, (_, names)) in bad.iter().enumerate() {
+        refused(&responses[2 * i], "title-invalid", names);
+        refused(&responses[2 * i + 1], "title-invalid", names);
+    }
+    let board = ok(config, "hylla_board_get", json!({}));
+    let cards = board["cards"].as_array().expect("cards");
+    assert_eq!(cards.len(), 1, "{board}");
+    assert_eq!(cards[0]["questions"], json!([]), "{board}");
+}
+
+/// The limits come from the declaration: an operator's smaller title limit is
+/// the one that refuses, and it is named.
+#[test]
+fn sizes_over_the_declared_limits_and_empty_bodies_are_refused() {
+    let env = env_declaring("[work.limits]\ntitle_max_chars = 12\nkey_max_chars = 8\n");
+    let config = env.config.as_path();
+    ok(
+        config,
+        "hylla_card_create",
+        json!({"card_id": CARD[..8].to_owned(), "author": ORCH, "column": COLUMN,
+               "title": "twelve chars", "body": "b"}),
+    );
+    let asked = ok(
+        config,
+        "hylla_question_ask",
+        json!({"card_id": &CARD[..8], "author": ORCH, "title": "q", "body": "b"}),
+    );
+    let question = text(&asked["node_id"]).to_owned();
+    // A minted key is 36 characters; the key limit governs chosen keys only.
+    ok(
+        config,
+        "hylla_card_create",
+        json!({"author": ORCH, "column": COLUMN, "title": "minted", "body": "b"}),
+    );
+    let long_body = "x".repeat(20_001);
+    let responses = serve(
+        config,
+        &[],
+        &[
+            (
+                "hylla_card_create",
+                json!({"author": ORCH, "column": COLUMN, "title": "thirteen char", "body": "b"}),
+            ),
+            (
+                "hylla_card_create",
+                json!({"card_id": "ninechars", "author": ORCH, "column": COLUMN,
+                       "title": "t", "body": "b"}),
+            ),
+            (
+                "hylla_question_ask",
+                json!({"card_id": &CARD[..8], "author": ORCH, "title": "q", "body": long_body}),
+            ),
+            (
+                "hylla_card_create",
+                json!({"author": ORCH, "column": COLUMN, "title": "t", "body": " "}),
+            ),
+            (
+                "hylla_question_ask",
+                json!({"card_id": &CARD[..8], "author": ORCH, "title": "q", "body": ""}),
+            ),
+            (
+                "hylla_question_answer",
+                json!({"question_id": question, "author": "developer", "body": ""}),
+            ),
+            (
+                "hylla_question_answer",
+                json!({"question_id": question, "author": "developer", "body": "\n",
+                       "follow_up": {"title": "q"}}),
+            ),
+        ],
+    );
+    refused(&responses[0], "too-long", "limit is 12");
+    refused(&responses[1], "too-long", "limit is 8");
+    refused(&responses[2], "too-long", "limit is 20000");
+    refused(&responses[3], "body-empty", "body must not be empty");
+    refused(&responses[4], "body-empty", "body must not be empty");
+    refused(&responses[5], "body-empty", "answer must not be empty");
+    refused(&responses[6], "body-empty", "body must not be empty");
+
+    let board = ok(config, "hylla_board_get", json!({}));
+    let cards = board["cards"].as_array().expect("cards");
+    assert_eq!(cards.len(), 2, "the two valid cards only: {board}");
+    let questions: Vec<&Value> = cards
+        .iter()
+        .flat_map(|c| c["questions"].as_array().expect("questions"))
+        .collect();
+    assert_eq!(questions.len(), 1, "{board}");
+    assert_eq!(questions[0]["answers"], json!([]), "{board}");
+}
+
+#[test]
+fn bad_card_ids_are_refused() {
+    let env = env();
+    let create = |card_id: &str| {
+        (
+            "hylla_card_create",
+            json!({"card_id": card_id, "author": ORCH, "column": COLUMN, "title": "t", "body": "b"}),
+        )
+    };
+    let responses = serve(
+        &env.config,
+        &[],
+        &[
+            create("."),
+            create(".."),
+            create("a\u{7}b"),
+            create(&"k".repeat(201)),
+        ],
+    );
+    refused(&responses[0], "name-invalid", "\".\"");
+    refused(&responses[1], "name-invalid", "\"..\"");
+    refused(&responses[2], "name-invalid", "control character");
+    refused(&responses[3], "too-long", "limit is 200");
+    let board = ok(&env.config, "hylla_board_get", json!({}));
+    assert_eq!(board["cards"], json!([]), "{board}");
+}
+
+#[test]
+fn malformed_ref_paths_and_repeated_or_foreign_refs_are_refused() {
+    let env = env();
+    let config = env.config.as_path();
+    let card = ok(
+        config,
+        "hylla_card_create",
+        json!({"card_id": CARD, "author": ORCH, "column": COLUMN, "title": "t", "body": "b"}),
+    );
+    let card_node = text(&card["node_id"]).to_owned();
+    let path = |p: &str| json!([{"artifact_id": "hylla", "branch": "main", "path_id": p}]);
+    let ask = |refs: Value, work_refs: Value| {
+        (
+            "hylla_question_ask",
+            json!({"card_id": CARD, "author": ORCH, "title": "q", "body": "b",
+                   "refs": refs, "work_refs": work_refs}),
+        )
+    };
+    let one = json!({"artifact_id": "hylla", "branch": "main", "uuid": UUID_REF});
+    let responses = serve(
+        config,
+        &[],
+        &[
+            ask(path("hylla@main/a/../b"), json!([])),
+            ask(path("hylla@main//b"), json!([])),
+            ask(path("hylla@main/a/"), json!([])),
+            ask(path("hylla@main"), json!([])),
+            ask(json!([one, one]), json!([])),
+            ask(json!([]), json!([card_node, card_node])),
+            ask(json!([]), json!(["hylla@main/crates/x.rs"])),
+        ],
+    );
+    refused(&responses[0], "ref-invalid", "`..` segment");
+    refused(&responses[1], "ref-invalid", "empty segment");
+    refused(&responses[2], "ref-invalid", "empty segment");
+    refused(&responses[3], "ref-invalid", "not a node under");
+    refused(&responses[4], "ref-invalid", "listed twice");
+    refused(&responses[5], "ref-invalid", "listed twice");
+    refused(&responses[6], "ref-invalid", "not a work node id");
+    let board = ok(config, "hylla_board_get", json!({}));
+    assert_eq!(board["cards"][0]["questions"], json!([]), "{board}");
+}
+
+/// Question ids are random uuids, so id order would shuffle them; the board
+/// lists them in the order they were asked.
+#[test]
+fn the_board_lists_questions_in_the_order_they_were_asked() {
+    let env = env();
+    let config = env.config.as_path();
+    ok(
+        config,
+        "hylla_card_create",
+        json!({"card_id": CARD, "author": ORCH, "column": COLUMN, "title": "t", "body": "b"}),
+    );
+    let asked: Vec<String> = (0..6)
+        .map(|i| {
+            let out = ok(
+                config,
+                "hylla_question_ask",
+                json!({"card_id": CARD, "author": ORCH, "title": format!("q{i}"), "body": "b"}),
+            );
+            text(&out["node_id"]).to_owned()
+        })
+        .collect();
+    let board = ok(config, "hylla_board_get", json!({}));
+    let listed: Vec<String> = board["cards"][0]["questions"]
+        .as_array()
+        .expect("questions")
+        .iter()
+        .map(|q| text(&q["node_id"]).to_owned())
+        .collect();
+    assert_eq!(listed, asked, "{board}");
 }

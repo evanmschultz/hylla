@@ -390,6 +390,9 @@ pub struct HyllaServer {
     /// The work graph the card tools read and write. `None` = those tools
     /// refuse by name: an unwired board and an empty one are different states.
     work: Option<std::sync::Arc<hylla_work::WorkGraph>>,
+    /// Declared size limits on orchestrator board writes. `None` = those
+    /// writes refuse by name rather than run unbounded.
+    work_limits: Option<hylla_work::WorkLimits>,
     /// The card and author this serve's agent is pinned to. `None` = no card
     /// pin: agent card tools refuse, and only then may `hylla_board_get` answer.
     card_pin: Option<tools::card::CardPin>,
@@ -606,6 +609,7 @@ impl HyllaServer {
             eligibility: None,
             pairing_units: None,
             work: None,
+            work_limits: None,
             card_pin: None,
             prompt_profile: None,
             config_path: None,
@@ -780,6 +784,17 @@ impl HyllaServer {
     pub fn with_work(mut self, work: hylla_work::WorkGraph) -> Self {
         self.work = Some(std::sync::Arc::new(work));
         self
+    }
+
+    /// Wires the declared size limits the orchestrator's board writes obey.
+    #[must_use]
+    pub fn with_work_limits(mut self, limits: hylla_work::WorkLimits) -> Self {
+        self.work_limits = Some(limits);
+        self
+    }
+
+    pub(crate) fn work_limits(&self) -> Option<&hylla_work::WorkLimits> {
+        self.work_limits.as_ref()
     }
 
     /// Pins this serve to one card and author; every card call is checked

@@ -104,6 +104,10 @@ fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()> {
         Layer::defaults(hylla_config::SPLIT_DEFAULTS_TOML)
             .context("build the content-split defaults layer")?,
     );
+    cascade.push(
+        Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+            .context("build the work-limits defaults layer")?,
+    );
     Ok(())
 }
 
