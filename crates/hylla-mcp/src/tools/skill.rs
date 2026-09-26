@@ -2030,17 +2030,6 @@ mod tests {
         }
     }
 
-    /// The `hylla-storage` bytes that DEFINE the trait, bound at COMPILE time.
-    ///
-    /// WHY A SOURCE SCAN IS THE INSTRUMENT: Rust exposes no reflection over a
-    /// trait's item set — a `dyn Storage` vtable is not introspectable, and no
-    /// macro in THIS crate can enumerate a FOREIGN crate's trait items. The
-    /// defining bytes are the only thing holding the whole set, and
-    /// `include_str!` makes them a BUILD input, so a method added over there
-    /// rebuilds this file and re-runs the guard rather than waiting for a reader
-    /// to notice a count went stale.
-    const STORAGE_TRAIT_SRC: &str = include_str!("../../../hylla-storage/src/traits.rs");
-
     /// This file's own bytes: the override set is SCANNED from the impl block
     /// rather than hand-listed, so a DELETED override also reddens the guard.
     const VIEW_IMPL_SRC: &str = include_str!("skill.rs");
@@ -2131,40 +2120,6 @@ mod tests {
         ("node_ids", Inherited::PinnedByProjection),
     ];
 
-    /// Names declared at the TOP level of the block whose header line starts
-    /// with `header`. Indentation is the block test: a trait item and an impl
-    /// item both sit one level in, anything deeper belongs to a default body,
-    /// and a column-0 `}` closes the block. A header that matches nothing
-    /// returns the empty set, which the guard's set equality then fails on.
-    fn method_names_in_block(src: &str, header: &str) -> std::collections::BTreeSet<String> {
-        let mut names = std::collections::BTreeSet::new();
-        let mut inside = false;
-        for line in src.lines() {
-            if !inside {
-                inside = line.starts_with(header);
-                continue;
-            }
-            if line == "}" {
-                break;
-            }
-            let Some(item) = line.strip_prefix("    ") else {
-                continue;
-            };
-            let item = item.strip_prefix("async ").unwrap_or(item);
-            let Some(sig) = item.strip_prefix("fn ") else {
-                continue;
-            };
-            let name: String = sig
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            if !name.is_empty() {
-                names.insert(name);
-            }
-        }
-        names
-    }
-
     /// GUARD: every [`Storage`] method [`CommittedOnlyReads`] does NOT override
     /// is CLASSIFIED, and does through the view exactly what its classification
     /// says — refuse with the variant its own default names, or answer at the
@@ -2188,9 +2143,11 @@ mod tests {
         let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
         let view = CommittedOnlyReads(&storage, pin);
 
-        let trait_methods = method_names_in_block(STORAGE_TRAIT_SRC, "pub trait Storage");
-        let overridden =
-            method_names_in_block(VIEW_IMPL_SRC, "impl Storage for CommittedOnlyReads");
+        let trait_methods = crate::testing::storage_trait_methods();
+        let overridden = crate::testing::method_names_in_block(
+            VIEW_IMPL_SRC,
+            "impl Storage for CommittedOnlyReads",
+        );
         assert!(
             overridden.is_subset(&trait_methods),
             "the view overrides a name the trait does not declare, so one scan is wrong: {:?}",
