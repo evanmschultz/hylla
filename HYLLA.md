@@ -931,10 +931,10 @@ paragraph.
 Work runs as Claude Code workflows. **How a workflow is designed is Claude Code's own best practice,
 not a method this file restates** (DL-355, DL-368). What belongs here is only what is ours:
 
-- **MODEL AND EFFORT ARE CHOSEN PER AGENT, by task, complexity and risk (DL-364, DL-367).**
-  Opus 5.5 is the only Opus, and the fallback when the right choice is unclear. Opus builds, breaks,
-  plans, and digs; Sonnet reads when the reading does not need to dig. Effort is picked per task on
-  either model — a small Opus job runs low, a hard Sonnet job runs high. Never haiku or luna.
+- **EVERY WORKFLOW AGENT RUNS ON OPUS 5.5, EXCEPT A SIMPLE READ-ONLY TASK (DL-392, narrowing DL-364).**
+  Sonnet is ONLY for a simple, read-only task: a lookup, a count, reading one known file. Anything
+  that builds, breaks, plans, reviews, verifies, researches, merges or digs runs on Opus. When unsure,
+  Opus. Effort is still picked per task — a small Opus job runs low. Never haiku or luna.
   These are the harness's own per-agent settings, set in the dispatch. Never a compiled routing table
   and never new orchestration code.
 - **WORK THAT CAN BE WRONG EXPENSIVELY GETS A VERIFY STAGE.** A separate agent tries to break it:

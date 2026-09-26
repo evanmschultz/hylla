@@ -14908,3 +14908,17 @@ file any host needs; an ordinary setting overridable from env; a default copied 
 
 Broken if: a decision recorded only in prose with no board node; an app update that kills the
 orchestrator's session; a push sent through a public ntfy server.
+
+## DL-392 · WORKFLOW AGENTS RUN ON OPUS; SONNET ONLY FOR SIMPLE READ-ONLY TASKS (dev-ruled 2026-09-26)
+
+**Narrows DL-364 item 1** ("read-only agents run on Sonnet"). His words: "Sonnet is ONLY for simple
+read only tasks and I mean simple! The rest of all workflow agents need to be opus!"
+
+1. Every workflow agent runs on Opus 5.5.
+2. The one exception is a SIMPLE read-only task — a lookup, a count, reading one known file — which
+   may run on Sonnet. A read-only task that researches, reviews, verifies or has to dig is not
+   simple and runs on Opus.
+3. When unsure, Opus. Effort is still chosen per task; never haiku or luna (DL-364 stands there).
+
+Broken if: a workflow agent that builds, reviews, verifies, plans or researches dispatched on anything
+but Opus.
