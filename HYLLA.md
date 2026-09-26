@@ -114,7 +114,12 @@ Decided, load-bearing every wave:
   language whose server is not on the system is NOT ingested**: the typed error reaches the user
   naming the server and how to install it, and static resolution is NEVER a fallback. Code with no
   language server, and non-code formats (ebooks, PDF, docx), follow their own DECLARED rules (DL-348
-  item 1). (2) **LEVEL MEANS DEPENDENCY LEVEL, never nesting**: level 0 relies on no code defined
+  item 1). **WHAT HYLLA CANNOT PARSE, IT REFUSES — THE WHOLE INGEST, LOUDLY, BEFORE ANY WRITE
+  (DL-383 item 3).** A missing server says which to install and to try again; a format Hylla does not
+  support says so and asks for an issue. Never "ingest what fits", never a plain-text fallback for an
+  unsupported format. Parsing is not user-configurable; prompts are — a parsable kind with no
+  prompt-set body is a separate loud refusal the user fixes by declaring rules or ignoring files.
+  Every ingest names an artifact TYPE and a prompt set, both required. (2) **LEVEL MEANS DEPENDENCY LEVEL, never nesting**: level 0 relies on no code defined
   inside the artifact (stdlib and third-party do not count), and level n is ALWAYS the artifact
   itself — the same for code, papers and ebooks. Code nodes are language units, never file nodes;
   containers above the file are built as the language defines them (a Go package is a directory).
