@@ -14577,3 +14577,39 @@ description; a profile, component or kind mapping a user cannot change by declar
 Broken if: a test that ingests the Hylla repository; a fixture living inside the bare repo or a
 worktree; a public fixture holding content we have no right to publish, or a paper without its
 licence recorded; an ingest path no fixture exercises; the e2e tier seeding from an in-repo fixture.
+
+## DL-381 · FIXTURE LICENCES, A DETERMINISM GATE ON INGEST, AND INGEST FROM A REMOTE GIT URL (dev-ruled 2026-09-25)
+
+Answers the fixture plan DL-380 asked for. The developer approved the six public repos
+(`evanmschultz/hylla-fixture-{seed,polyglot,history,docs,books,papers}`), a seventh generated
+`hylla-fixture-scale` repo replacing the scale test's pin on Hylla's own corpus, and removal of the
+two arXiv PDFs once the papers fixture replaces them (their licences grant arXiv alone).
+
+1. **Content we write is MIT.** Fixture content is test and development data, not something meant
+   for use, and MIT is the developer's choice. **Third-party content must be public domain or
+   permissively licensed** — CC0, or CC BY with its attribution recorded beside the work. Books come
+   from Standard Ebooks (CC0), not Project Gutenberg, whose licence restricts modified copies.
+2. **Structural parsing is DETERMINISTIC, and that is PROVEN in CI.** The same fixture at the same
+   commit ingests to the same graph — same nodes, edges, ids, levels and content — every time and on
+   every host. A change to ingestion code that alters the structural result fails CI until the
+   expected result is deliberately updated in the same change.
+3. **Summaries and GDD are not exactly deterministic, and are proven RIGHT rather than identical.**
+   They are held to a stated bar on the fixtures — correct, grounded, and close run to run — measured
+   by a declared check, not eyeballed.
+4. **Contributors run these whenever they touch ingestion**, and CI enforces them, so a change that
+   breaks parsing determinism or summary quality cannot merge unnoticed.
+5. **Ingest accepts a REMOTE git URL:** it clones to a temporary location, ingests from there, and
+   cleans the clone up afterwards, including when the ingest fails. Prefer the `gix` crate already in
+   the dependency tree — its clone support is a feature of the same crate — over any new dependency;
+   whatever the feature pulls in still owes §2's full verification. The clone keeps the static-ingest
+   trust properties (isolated config, no filter drivers, no code-executing git operations), and a
+   shallow clone is still refused.
+
+Open, and flagged rather than ruled: item 3 needs a real configured model or harness in CI, and
+hosted CI on a public PR cannot hold secrets. How the summary-quality check runs in CI — which tier,
+which runner, which credentials — is owed as its own design.
+
+Broken if: two ingests of one fixture at one commit that differ structurally; an ingestion change
+that alters the structural result with no deliberate expected-result update; a remote ingest that
+leaves its clone behind, on success or failure; a remote clone that relaxes the static-ingest trust
+properties; fixture content under a licence that is neither permissive nor public domain.
