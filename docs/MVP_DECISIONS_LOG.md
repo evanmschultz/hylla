@@ -14500,3 +14500,56 @@ clause until this is answered.
 
 Broken if: a container's raw content reaching an embedding row; the same bytes embedded at two
 levels; a surface that lets a user believe an unsummarised container is searchable.
+
+## DL-378 · PROMPT PROFILES ARE COMPOSED FROM COMPONENTS, AND AN INGEST NEEDS PROMPTS ONLY FOR THE KINDS IT PRODUCES (dev-ruled 2026-09-25)
+
+Replaces the whole-taxonomy prompt gate. That gate made every profile carry a body for every kind
+Hylla knows — Rust, Markdown, papers, books — before any ingest would run, so a math-books profile
+needed Rust prompts. It rested on the premise that "a walk's kinds are known only after it runs".
+**That premise is false:** the ingest walker honours `.gitignore`, `.ignore` and global excludes and
+routes every file BEFORE the first write, and the missing-language-server refusal already uses that
+walk. Deleting the `book.*` coordinates was a patch to make the wrong gate bearable; it is reversed
+by item 6.
+
+1. **NOTHING IS HARDCODED.** Profiles, components, node-kind mappings and prompt bodies are
+   user-declared data in settings.db. Hylla ships starter components and profiles as editable,
+   deletable DEFAULTS, seeded once per name so an edit survives and a deletion stays deleted — the
+   same shape as workflow composites.
+2. **A COMPONENT** is a named, reusable set of prompt bodies for some kinds, with a short
+   description of what it is for — `markdown`, `rust`, `math`, `book`.
+3. **A PROFILE** is a named, ordered list of components, with a short description of what it is
+   for. It is saved in settings.db as a reusable type, or composed inline for ONE ingest without
+   being saved. Profiles have any granularity the user wants: `books`, `math-books`,
+   `algebra-books`.
+4. **THE INGEST DETECTS WHAT IS THERE.** Before anything is written, the walk identifies every
+   language and format among the non-ignored files. Most artifacts mix several, so detection is
+   automatic and never a single declared language. That detected set decides which ingest paths
+   run, which kinds this ingest will produce, and which prompts it needs. It is visible to the user
+   and to agents before they commit to an ingest.
+5. **PROMPTS ARE SPECIFIC TO LANGUAGE AND BLOCK TYPE, BEYOND CODE.** The right body is used for a
+   Rust function, a Python function, a Markdown section, a book chapter, a paper section. Which body
+   serves which kind is DECLARED, never guessed and never silently substituted.
+6. **BOOKS GET REAL KINDS**, from the EPUB's own structure: the book with its metadata, chapters and
+   sections from the navigation tree, reading order from the spine, and chunks of text. A page
+   exists only where the EPUB declares one. How TOC depth maps to chapter or section is a declared
+   rule. Today an EPUB is never ingested: it is skipped, or it fails the PDF gate and fails the
+   whole ingest.
+7. **THE CHECK COVERS ONLY THIS INGEST.** After the walk and before the first write, Hylla works out
+   the kinds this ingest will produce and checks the chosen profile has a body for each — and
+   nothing else. A math-books profile never needs a `code.*` body.
+8. **A MISSING PROMPT FAILS LOUD, CLEAR AND EARLY** — before anything is written. The refusal names
+   the missing kind, the language or format that brought it in, and the saved components that could
+   supply it.
+9. **MCP AND THE APP BOTH** list, view, create, update and delete profiles and components, with the
+   description shown first, so a person or an agent can pick the right one quickly. Ingest takes a
+   saved profile by name or an inline composition from either surface.
+
+Open, and the developer's to rule: when two components in one profile supply a body for the same
+kind — refuse naming both (orchestrator recommends: fail loud, no silent shadowing), or let the
+later one win with its provenance reported.
+
+Broken if: a profile required to carry a body for a kind its ingest does not produce; an ingest
+that writes anything before a missing prompt is reported; a language or format present in the
+non-ignored files that no ingest path handles or reports; a prompt body chosen for a kind without a
+declaration saying so; an EPUB ingested without book structure; a profile or component with no
+description; a profile, component or kind mapping a user cannot change by declaration.
