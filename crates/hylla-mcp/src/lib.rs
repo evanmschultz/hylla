@@ -1066,8 +1066,10 @@ impl HyllaServer {
     }
 
     /// This server's live run id, starting the run on first use. The run is
-    /// keyed to the initialized client's name so a reader can find a session's
-    /// stream without knowing the server-minted id.
+    /// keyed to the pinned agent when a card pin names one, else to the
+    /// initialized client's name, so a reader can find a session's stream
+    /// without knowing the server-minted id — and whoever killed that agent can
+    /// close the run the killed server could not.
     async fn live_run_id(
         &self,
         audit: &hylla_audit::AuditDb,
@@ -1080,11 +1082,15 @@ impl HyllaServer {
                     audit_write_failed("tool call arrived before client initialization")
                 })?;
                 let run_id = uuid::Uuid::new_v4().to_string();
+                let agent_id = self.card_pin().map_or_else(
+                    || client.client_info.name.clone(),
+                    |pin| pin.agent_id().to_owned(),
+                );
                 audit
                     .start_live_run(&hylla_audit::LiveRunStart {
                         run_id: run_id.clone(),
                         workflow_id: None,
-                        agent_id: client.client_info.name.clone(),
+                        agent_id,
                         run_kind: "mcp-serve".to_owned(),
                         step_key: None,
                         harness: format!(

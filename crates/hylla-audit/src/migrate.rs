@@ -6,11 +6,12 @@
 //! build fails loudly ([`AuditError::UnsupportedSchemaVersion`]) rather than
 //! being read through stale column assumptions.
 //!
-//! Six versions today: v1 (all four tables) + v2 (adds the `pct` fraction CHECK
+//! Seven versions today: v1 (all four tables) + v2 (adds the `pct` fraction CHECK
 //! to `contributions`, [`DDL_V2`]) + v3 (adds `workflow_admissions`, the spawn
 //! lineage record, [`DDL_V3`]) + v4 (pins each admission's graph scope,
 //! [`DDL_V4`]) + v5 (records the deny declaration a run applied, [`DDL_V5`]) +
-//! v6 (a `uuid` on every row of every table, [`DDL_V6`]).
+//! v6 (a `uuid` on every row of every table, [`DDL_V6`]) + v7 (why a failed run
+//! stopped, [`DDL_V7`]).
 //! Each future change appends a `DDL_V{n}` step
 //! keyed on the pre-step version in [`migrate`] and bumps [`SCHEMA_VERSION`];
 //! every shipped `DDL_V*` block is FROZEN once released — later reshapes are new
@@ -21,7 +22,7 @@ use libsql::{Connection, TransactionBehavior};
 use crate::{AuditError, error::SealDriverError};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// The v1 DDL (all four audit tables) applied as one `execute_batch`. [`migrate`]
 /// runs it and its `user_version` stamp in one transaction; every `CREATE` is
@@ -383,6 +384,24 @@ COMMIT;
 "#
 );
 
+/// v7: `runs.failure_detail` — why a run that did not succeed stopped, in the agent's own words.
+/// The run dir holding its transcript and stderr is deleted after promotion, so without this
+/// column the reason survives nowhere.
+///
+/// NULLABLE WITH NO DEFAULT: a row written before the column existed recorded no reason, and a
+/// successful run has none.
+///
+/// Not self-idempotent, like [`DDL_V5`]; guarded by [`V7_COLUMN_PRESENT`].
+///
+/// FROZEN once released, like [`DDL_V1`].
+const DDL_V7: &str = r#"
+ALTER TABLE runs ADD COLUMN failure_detail TEXT;
+"#;
+
+/// Whether [`DDL_V7`]'s column is already present.
+const V7_COLUMN_PRESENT: &str =
+    "SELECT count(*) FROM pragma_table_info('runs') WHERE name = 'failure_detail'";
+
 /// The tables [`DDL_V6`] rebuilds, which is every table audit.db has.
 const V6_TABLES: [&str; 5] = [
     "runs",
@@ -414,7 +433,12 @@ async fn user_version(conn: &Connection) -> Result<i64, AuditError> {
 
 /// Whether [`DDL_V5`] has already landed on this file.
 async fn v5_column_present(conn: &Connection) -> Result<bool, AuditError> {
-    let mut rows = conn.query(V5_COLUMN_PRESENT, ()).await.seal()?;
+    column_present(conn, V5_COLUMN_PRESENT).await
+}
+
+/// Whether the column a `pragma_table_info` count query names is present.
+async fn column_present(conn: &Connection, query: &str) -> Result<bool, AuditError> {
+    let mut rows = conn.query(query, ()).await.seal()?;
     let row = rows
         .next()
         .await
@@ -488,7 +512,9 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), AuditError> {
             // keeps an existing row's id stable.
             5 if v6_uuid_tables(&tx).await? => "",
             5 => in_open_tx(DDL_V6)?,
-            // Unreachable while SCHEMA_VERSION == 6: every gap has a step above.
+            6 if column_present(&tx, V7_COLUMN_PRESENT).await? => "",
+            6 => DDL_V7,
+            // Unreachable while SCHEMA_VERSION == 7: every gap has a step above.
             other => {
                 return Err(AuditError::CorruptRow(format!(
                     "no migration step from schema version {other}"
@@ -1125,6 +1151,7 @@ mod tests {
             usage_json: "{}".to_owned(),
             transcript_xxh64: "xh".to_owned(),
             applied_deny_json: None,
+            failure_detail: None,
         };
         let call = |seq| crate::ToolCallRecord {
             seq,
@@ -1274,6 +1301,47 @@ mod tests {
             SCHEMA_VERSION
         );
         assert_eq!(every_uuid(&conn).await, before);
+    }
+
+    /// A v6 file gains `failure_detail` with its old rows reading NULL (they recorded no reason),
+    /// and a crash between the v7 step and its stamp re-enters cleanly.
+    #[tokio::test]
+    async fn a_v6_file_gains_failure_detail_and_the_step_replays_cleanly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = file_conn(dir.path()).await;
+        seed_v5(&conn).await;
+        populate_v5(&conn).await;
+        conn.execute_batch(in_open_tx(DDL_V6).expect("v6 body"))
+            .await
+            .expect("v6");
+        conn.execute_batch("PRAGMA user_version = 6")
+            .await
+            .expect("stamp");
+        let runs = scalar_i64(&conn, "SELECT count(run_id) FROM runs").await;
+        assert!(runs > 0, "the upgrade must range over real rows");
+
+        migrate(&conn).await.expect("upgrade");
+        assert_eq!(
+            scalar_i64(&conn, "PRAGMA user_version").await,
+            SCHEMA_VERSION
+        );
+        assert_eq!(
+            scalar_i64(
+                &conn,
+                "SELECT count(run_id) FROM runs WHERE failure_detail IS NULL"
+            )
+            .await,
+            runs
+        );
+
+        conn.execute_batch("PRAGMA user_version = 6")
+            .await
+            .expect("rewind");
+        migrate(&conn).await.expect("replayed v7 step");
+        assert_eq!(
+            scalar_i64(&conn, "PRAGMA user_version").await,
+            SCHEMA_VERSION
+        );
     }
 
     /// Uniqueness under WRITERS THAT OVERLAP, on the on-disk substrate that is

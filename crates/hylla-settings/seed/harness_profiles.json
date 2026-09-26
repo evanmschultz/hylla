@@ -3,7 +3,7 @@
     "name": "claude",
     "declaration": {
       "argv": ["claude", "-p", "--output-format=stream-json", "--verbose", "--model={model}"],
-      "env_names": ["PATH", "HOME"],
+      "env_names": ["PATH", "HOME", "USER"],
       "cwd": null,
       "config_dir": "claude",
       "mcp_seed": { "mcpServers": {} },
@@ -14,6 +14,18 @@
       "api_base_url": null
     },
     "previously_shipped": [
+      {
+        "argv": ["claude", "-p", "--output-format=stream-json", "--verbose", "--model={model}"],
+        "env_names": ["PATH", "HOME"],
+        "cwd": null,
+        "config_dir": "claude",
+        "mcp_seed": { "mcpServers": {} },
+        "output_mode": "json",
+        "timeout_ms": 300000,
+        "api_auth_mode": "subscription",
+        "api_key_env_var": null,
+        "api_base_url": null
+      },
       {
         "argv": ["claude", "-p"],
         "cwd": null,

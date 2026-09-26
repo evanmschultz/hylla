@@ -1350,6 +1350,7 @@ pub mod run {
             unsafe {
                 std::env::set_var("PATH", "/declared/path");
                 std::env::set_var("HOME", "/declared/home");
+                std::env::set_var("USER", "declared-user");
                 std::env::set_var("UNDECLARED_PASS_TEST_VAR", "must-not-pass");
             }
             let db = SettingsDb::open_in_memory().await.expect("open settings");
@@ -1365,7 +1366,11 @@ pub mod run {
                 .collect();
             assert_eq!(
                 passed,
-                vec![("HOME", "/declared/home"), ("PATH", "/declared/path")]
+                vec![
+                    ("HOME", "/declared/home"),
+                    ("PATH", "/declared/path"),
+                    ("USER", "declared-user")
+                ]
             );
             assert!(
                 route.profile().env.is_empty(),

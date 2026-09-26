@@ -348,6 +348,40 @@ impl WorkflowAgentSpawner {
             cancel,
         )
     }
+
+    /// Closes, as killed, every server run `agent_id` still holds open. For a caller that has
+    /// just ended every process serving that agent: a killed server cannot close its own run.
+    ///
+    /// # Errors
+    /// The audit write failed; the runs stay open.
+    pub async fn close_killed_serves(
+        &self,
+        agent_id: &str,
+    ) -> Result<Vec<String>, hylla_audit::AuditError> {
+        close_killed_serves(&self.audit, agent_id).await
+    }
+}
+
+/// The outcome a run gets when its server was killed rather than let close it.
+const KILLED_SERVE_OUTCOME: &str = "killed";
+
+/// Closes `agent_id`'s still-open server runs as killed. A server keeps no transcript file, so
+/// the digest is that of the empty stream, as its own close records.
+async fn close_killed_serves(
+    audit: &AuditDb,
+    agent_id: &str,
+) -> Result<Vec<String>, hylla_audit::AuditError> {
+    audit
+        .close_abandoned_live_runs(
+            agent_id,
+            &hylla_audit::LiveRunFinish {
+                ended_ms: now_ms(),
+                outcome: KILLED_SERVE_OUTCOME.to_owned(),
+                usage_json: "{}".to_owned(),
+                transcript_xxh64: format!("{:016x}", xxh64(b"", 0)),
+            },
+        )
+        .await
 }
 
 impl AgentSpawner for WorkflowAgentSpawner {
@@ -554,6 +588,7 @@ async fn spawn_one(
     } else {
         outcome_label(outcome.status).to_string()
     };
+    let failure_detail = failure_detail(&outcome, &transcript_bytes, missing_result);
 
     let run_meta = RunMeta {
         run_id: child_run_id.clone(),
@@ -573,6 +608,7 @@ async fn spawn_one(
         // ran. Always `Some`: every route names its floor (`BuiltinDenySet` has
         // no `Default`), so an empty one is the floor this spawn ran under.
         applied_deny_json: Some(route.deny_tools.audit_json()),
+        failure_detail: failure_detail.clone(),
     };
 
     // Promote EVERY terminal disposition BEFORE returning — success OR failure.
@@ -580,9 +616,21 @@ async fn spawn_one(
     promote_on_completion(&audit, seeded, run_meta, Vec::new(), &outcome.events)
         .await
         .map_err(as_spawn)?;
+    // The engine brought the agent's whole process group down on every path above, its MCP
+    // server included, so a server run still open was killed before it could close itself.
+    close_killed_serves(&audit, &route.agent_id)
+        .await
+        .map_err(|err| AgentSpawnError::FailedAudited {
+            detail: format!("close the agent's killed server runs: {err}"),
+            audit_run_id: child_run_id.clone(),
+        })?;
 
     // (6) Disposition. Success ⇒ parse terminal text (DF-5: missing = failure,
     // audited). Non-success ⇒ FailedAudited carrying the promoted child audit id.
+    let with_reason = |head: String| match &failure_detail {
+        Some(reason) => format!("{head}\n{reason}"),
+        None => head,
+    };
     match outcome.status {
         OutcomeStatus::Success => match outcome.result_text {
             Some(text) => Ok(AgentOutcome {
@@ -590,14 +638,74 @@ async fn spawn_one(
                 audit_run_id: Some(child_run_id),
             }),
             None => Err(AgentSpawnError::FailedAudited {
-                detail: WorkflowSpawnError::MissingTerminalText.to_string(),
+                detail: with_reason(WorkflowSpawnError::MissingTerminalText.to_string()),
                 audit_run_id: child_run_id,
             }),
         },
         other => Err(AgentSpawnError::FailedAudited {
-            detail: format!("agent run terminal disposition: {}", outcome_label(other)),
+            detail: with_reason(format!(
+                "agent run terminal disposition: {}",
+                outcome_label(other)
+            )),
             audit_run_id: child_run_id,
         }),
+    }
+}
+
+/// The most of any one source of a failed run's reason that is kept. The END is kept, where a
+/// process states its cause; the text says how much was cut.
+const FAILURE_SECTION_LIMIT: usize = 4 * 1024;
+
+/// Why a run that did not succeed stopped, in the agent's own words: its exit code, its terminal
+/// result, its stderr, and — only when both of those are empty — the end of its transcript.
+/// `None` for a run that succeeded with a result.
+fn failure_detail(outcome: &RunOutcome, transcript: &[u8], missing_result: bool) -> Option<String> {
+    if matches!(outcome.status, OutcomeStatus::Success) && !missing_result {
+        return None;
+    }
+    let mut lines = Vec::new();
+    if let Some(code) = outcome.exit_code {
+        lines.push(format!("exit code: {code}"));
+    }
+    let result = outcome
+        .result_text
+        .as_deref()
+        .filter(|t| !t.trim().is_empty());
+    if let Some(text) = result {
+        lines.push(failure_section("result", text.as_bytes(), 0));
+    }
+    let stderr = &outcome.stderr;
+    if !stderr.text.trim().is_empty() {
+        lines.push(failure_section(
+            "stderr",
+            stderr.text.as_bytes(),
+            stderr.truncated_bytes,
+        ));
+    }
+    if result.is_none() && stderr.text.trim().is_empty() {
+        if transcript.iter().all(u8::is_ascii_whitespace) {
+            lines.push("stdout and stderr were both empty".to_owned());
+        } else {
+            lines.push(failure_section("transcript", transcript, 0));
+        }
+    }
+    Some(lines.join("\n"))
+}
+
+/// The last [`FAILURE_SECTION_LIMIT`] bytes of `bytes` under `name`, naming every byte cut —
+/// `already_cut` plus whatever this bound drops.
+fn failure_section(name: &str, bytes: &[u8], already_cut: u64) -> String {
+    let from = bytes.len().saturating_sub(FAILURE_SECTION_LIMIT);
+    let tail = String::from_utf8_lossy(&bytes[from..]);
+    let tail = tail.trim_end();
+    let cut = already_cut + from as u64;
+    if cut == 0 {
+        format!("{name}: {tail}")
+    } else {
+        format!(
+            "{name} (last {} bytes; {cut} earlier bytes cut): {tail}",
+            bytes.len() - from
+        )
     }
 }
 

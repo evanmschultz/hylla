@@ -66,6 +66,12 @@ pub struct RunMeta {
     /// is editable, so a stored pointer would later describe a policy that never
     /// ran.
     pub applied_deny_json: Option<String>,
+    /// Why a run that did not succeed stopped, in the agent's own words: its exit, its terminal
+    /// result, the tail of its stderr or transcript. Bounded by the writer, which states any cut in
+    /// the text. `None` for a run that succeeded or recorded nothing. The run dir is deleted after
+    /// promotion, so this is the only place the reason survives.
+    #[serde(default)]
+    pub failure_detail: Option<String>,
 }
 
 /// One tool call in a run's stream — one row of the `tool_calls` table. The

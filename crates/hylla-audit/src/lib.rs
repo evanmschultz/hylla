@@ -437,6 +437,80 @@ impl AuditDb {
         })
     }
 
+    /// Closes every live run `agent_id` still holds open, with `finish`, for a caller that has
+    /// just killed that agent's processes: a killed server cannot close its own run. A call it
+    /// never answered ends as the promoted-orphan tuple, since no result exists to record.
+    /// Returns the closed run ids.
+    ///
+    /// Only for an agent whose every process is gone: a live server's run would read as ended.
+    ///
+    /// # Errors
+    /// Invalid terminal values, a malformed run row, or backend failure; nothing is written.
+    pub async fn close_abandoned_live_runs(
+        &self,
+        agent_id: &str,
+        finish: &LiveRunFinish,
+    ) -> Result<Vec<String>, AuditError> {
+        let conn = self.acquire().await?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .seal()?;
+        let mut rows = tx
+            .query(
+                "SELECT run_id FROM runs WHERE agent_id = ?1 AND ended_ms IS NULL \
+                 ORDER BY run_id",
+                [agent_id],
+            )
+            .await
+            .seal()?;
+        let mut open = Vec::new();
+        while let Some(row) = rows.next().await.seal()? {
+            open.push(row.get::<String>(0).seal()?);
+        }
+        drop(rows);
+        let mut closed = Vec::new();
+        for run_id in open {
+            let run = run_in_tx(&tx, &run_id)
+                .await?
+                .ok_or_else(|| AuditError::CorruptRow(format!("run {run_id} disappeared")))?;
+            if classify_run(&run)? != RunLifecycle::Running {
+                continue;
+            }
+            validate_run_finish(&run, finish)?;
+            tx.execute(
+                "UPDATE tool_calls SET result_bytes = 0
+                 WHERE run_id = ?1 AND result_digest = '' AND result_bytes = -1 AND is_error = 0",
+                [run_id.as_str()],
+            )
+            .await
+            .seal()?;
+            let changed = tx
+                .execute(
+                    "UPDATE runs
+                     SET ended_ms = ?2, outcome = ?3, usage_json = ?4, transcript_xxh64 = ?5
+                     WHERE run_id = ?1 AND ended_ms IS NULL AND outcome = 'running'",
+                    params![
+                        run_id.clone(),
+                        finish.ended_ms,
+                        finish.outcome.clone(),
+                        finish.usage_json.clone(),
+                        finish.transcript_xxh64.clone(),
+                    ],
+                )
+                .await
+                .seal()?;
+            if changed != 1 {
+                return Err(AuditError::CorruptRow(format!(
+                    "running run {run_id} changed {changed} rows on close"
+                )));
+            }
+            closed.push(run_id);
+        }
+        tx.commit().await.seal()?;
+        Ok(closed)
+    }
+
     /// Verbatim-ingests a completed run: its [`RunMeta`] row plus its full
     /// tool-call stream and per-agent contributions, all in ONE `IMMEDIATE`
     /// transaction. The returned [`PromoteReport`] counts equal the input slice
@@ -1055,7 +1129,7 @@ fn admission_from_row(row: &libsql::Row) -> Result<AdmissionRecord, AuditError> 
 /// The `runs` column list, in [`run_from_row`] order.
 const RUN_SELECT: &str = "SELECT run_id, workflow_id, agent_id, run_kind, step_key, harness, \
      model, started_ms, ended_ms, outcome, usage_json, transcript_xxh64, \
-     applied_deny_json FROM runs";
+     applied_deny_json, failure_detail FROM runs";
 
 /// The `tool_calls` column list, in [`tool_call_from_row`] order.
 const CALL_SELECT: &str = "SELECT seq, ts_ms, tool_name, args_json, result_digest, \
@@ -1080,6 +1154,7 @@ fn running_meta(start: &LiveRunStart) -> RunMeta {
         // applied to it; `start_live_run`'s INSERT leaves the column NULL to
         // match, rather than claiming an empty set nobody chose.
         applied_deny_json: None,
+        failure_detail: None,
     }
 }
 
@@ -1299,8 +1374,8 @@ async fn insert_run_atomic(
         "INSERT INTO runs (
             run_id, workflow_id, agent_id, run_kind, step_key, harness, model,
             started_ms, ended_ms, outcome, usage_json, transcript_xxh64,
-            applied_deny_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            applied_deny_json, failure_detail
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             run.run_id.clone(),
             opt_text(run.workflow_id.clone()),
@@ -1317,6 +1392,7 @@ async fn insert_run_atomic(
             // Verbatim, and NULL only for a run that declared nothing: an empty
             // declaration must stay readable as a choice.
             opt_text(run.applied_deny_json.clone()),
+            opt_text(run.failure_detail.clone()),
         ],
     )
     .await
@@ -1467,6 +1543,7 @@ fn run_from_row(row: &libsql::Row) -> Result<RunMeta, AuditError> {
         usage_json: row.get(10).seal()?,
         transcript_xxh64: row.get(11).seal()?,
         applied_deny_json: row.get::<Option<String>>(12).seal()?,
+        failure_detail: row.get::<Option<String>>(13).seal()?,
     })
 }
 
@@ -1550,6 +1627,7 @@ mod tests {
             usage_json: r#"{"in":10,"out":20}"#.to_owned(),
             transcript_xxh64: "deadbeef".to_owned(),
             applied_deny_json: None,
+            failure_detail: None,
         }
     }
 
@@ -1610,6 +1688,73 @@ mod tests {
             result_bytes: 17,
             is_error: false,
         }
+    }
+
+    /// A killed agent's open runs close with the caller's ending, an unanswered call becomes an
+    /// orphan, and another agent's open run and the agent's own finished run are untouched.
+    #[tokio::test]
+    async fn abandoned_live_runs_close_only_for_their_agent() {
+        let db = AuditDb::open_in_memory().await.expect("audit");
+        db.start_live_run(&live_run("killed-mid-call"))
+            .await
+            .expect("start");
+        let pending = db
+            .start_live_tool_call("killed-mid-call", &live_call("t"))
+            .await
+            .expect("pending call");
+        db.start_live_run(&live_run("already-done"))
+            .await
+            .expect("start");
+        db.finish_live_run("already-done", &live_run_finish())
+            .await
+            .expect("finish");
+        let mut other = live_run("someone-else");
+        other.agent_id = "another-agent".to_owned();
+        db.start_live_run(&other).await.expect("start");
+
+        let mut killed = live_run_finish();
+        killed.outcome = "killed".to_owned();
+        let closed = db
+            .close_abandoned_live_runs("native-codex", &killed)
+            .await
+            .expect("close");
+        assert_eq!(closed, ["killed-mid-call"]);
+
+        let run = db
+            .run_lifecycle("killed-mid-call")
+            .await
+            .expect("read")
+            .expect("row");
+        assert_eq!(run.lifecycle, RunLifecycle::Finished);
+        assert_eq!(run.meta.outcome, "killed");
+        let calls = db
+            .tool_call_lifecycles("killed-mid-call", None)
+            .await
+            .expect("calls");
+        assert_eq!(calls.items[0].record.seq, pending.record.seq);
+        assert_eq!(calls.items[0].lifecycle, ToolCallLifecycle::Finished);
+        assert_eq!(
+            db.run("already-done")
+                .await
+                .expect("read")
+                .expect("row")
+                .outcome,
+            "ok"
+        );
+        assert_eq!(
+            db.run_lifecycle("someone-else")
+                .await
+                .expect("read")
+                .expect("row")
+                .lifecycle,
+            RunLifecycle::Running
+        );
+        assert!(
+            db.close_abandoned_live_runs("native-codex", &killed)
+                .await
+                .expect("second close")
+                .is_empty()
+        );
     }
 
     /// A live run and pre-dispatch request intent survive handle/process-shaped
@@ -2259,6 +2404,25 @@ mod tests {
 
         let read = db.run("r-declared").await.expect("read").expect("row");
         assert_eq!(read.applied_deny_json.as_deref(), Some(declared));
+    }
+
+    /// A failed run's reason round-trips through promotion; a run with none reads back `None`.
+    #[tokio::test]
+    async fn a_failure_detail_round_trips_through_promotion() {
+        let db = AuditDb::open_in_memory().await.expect("open");
+        let reason = "exit code: 1\nresult: Not logged in";
+        let mut failed = run("r-failed", Some("wf1"), "a", 300);
+        failed.outcome = "error".to_owned();
+        failed.failure_detail = Some(reason.to_owned());
+        db.promote(&failed, &[], &[]).await.expect("promote");
+        db.promote(&run("r-ok", Some("wf1"), "a", 400), &[], &[])
+            .await
+            .expect("promote ok");
+
+        let read = db.run("r-failed").await.expect("read").expect("row");
+        assert_eq!(read.failure_detail.as_deref(), Some(reason));
+        let ok = db.run("r-ok").await.expect("read").expect("row");
+        assert_eq!(ok.failure_detail, None);
     }
 
     /// A same-run_id retry with a DIVERGENT `transcript_xxh64` is fail-loud
