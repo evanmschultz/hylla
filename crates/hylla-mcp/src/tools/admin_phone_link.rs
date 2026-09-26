@@ -88,6 +88,9 @@ pub struct PhoneLinkTuningDto {
     pub pairing_ttl_secs: u64,
     pub device_ttl_secs: u64,
     pub expiry_recheck_secs: u64,
+    /// How often a running desktop re-reads this row; an edit made here takes
+    /// effect within this many milliseconds. 0 is refused.
+    pub settings_recheck_ms: u64,
     pub replay_ring_bytes: u64,
     pub broadcast_chunks: u64,
     pub osc_selectors: Vec<u64>,
@@ -122,6 +125,7 @@ impl From<PhoneLinkDto> for PhoneLink {
             pairing_ttl_secs,
             device_ttl_secs,
             expiry_recheck_secs,
+            settings_recheck_ms,
             replay_ring_bytes,
             broadcast_chunks,
             osc_selectors,
@@ -151,6 +155,7 @@ impl From<PhoneLinkDto> for PhoneLink {
                 pairing_ttl_secs,
                 device_ttl_secs,
                 expiry_recheck_secs,
+                settings_recheck_ms,
                 replay_ring_bytes,
                 broadcast_chunks,
                 osc_selectors,
@@ -188,6 +193,7 @@ impl From<PhoneLink> for PhoneLinkDto {
             pairing_ttl_secs,
             device_ttl_secs,
             expiry_recheck_secs,
+            settings_recheck_ms,
             replay_ring_bytes,
             broadcast_chunks,
             osc_selectors,
@@ -217,6 +223,7 @@ impl From<PhoneLink> for PhoneLinkDto {
                 pairing_ttl_secs,
                 device_ttl_secs,
                 expiry_recheck_secs,
+                settings_recheck_ms,
                 replay_ring_bytes,
                 broadcast_chunks,
                 osc_selectors,
@@ -318,7 +325,7 @@ impl HyllaServer {
         description = "Orch-only: validates and saves the phone link settings. A listen \
                        address meaning every network (0.0.0.0, ::) is refused. An empty \
                        commands list gives the phone no shell. A running desktop applies \
-                       the change without a relaunch."
+                       the change within tuning.settings_recheck_ms, without a relaunch."
     )]
     async fn hylla_admin_phone_link_set_tool(
         &self,

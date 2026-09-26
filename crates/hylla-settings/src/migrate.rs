@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! THIRTY-ONE versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! [`SCHEMA_VERSION`] versions today (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -49,7 +49,9 @@
 //! the server rather than to a timing bound, v30 `artifact_roots`, the checkout
 //! an artifact was last ingested from — the machine-local anchor a root-relative
 //! path id resolves against, v31 a `uuid` on every row of every table created
-//! before `uuid` was part of each new table's shape). Each
+//! before `uuid` was part of each new table's shape, [`PHONE_LINK_RECHECK_STEP`]
+//! writes the shipped `tuning.settings_recheck_ms` into a `phone_link` row that
+//! predates it). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -64,7 +66,11 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 31;
+pub const SCHEMA_VERSION: i64 = PHONE_LINK_RECHECK_STEP;
+
+/// The version the `phone_link` `settings_recheck_ms` step stamps. ONE constant,
+/// so its place in the sequence moves in one place.
+pub(crate) const PHONE_LINK_RECHECK_STEP: i64 = 32;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -1028,6 +1034,21 @@ CREATE TABLE IF NOT EXISTS artifact_roots (
 );
 "#;
 
+/// The [`PHONE_LINK_RECHECK_STEP`] step: a `phone_link` row written before `tuning.settings_recheck_ms`
+/// existed gains the shipped value, written into the row where the panel and
+/// MCP show it. Without it every such row reads as corrupt and the link goes
+/// off. A row with no `tuning` object is left as it is: it is corrupt either
+/// way, and filling one field would not make it whole. `?1` the value, `?2`
+/// the timestamp. Self-idempotent. FROZEN once shipped.
+const DDL_PHONE_LINK_RECHECK: &str = r#"
+UPDATE settings
+   SET value = json_set(value, '$.tuning.settings_recheck_ms', ?1),
+       updated_at = ?2
+ WHERE key = 'phone_link'
+   AND json_type(value, '$.tuning') = 'object'
+   AND json_type(value, '$.tuning.settings_recheck_ms') IS NULL
+"#;
+
 /// An RFC 4122 v4 uuid minted in SQL — the expression every `uuid DEFAULT`
 /// from v18 on spells inline, so a row gets one on every write path, raw
 /// inserts included, without a dependency this crate does not have.
@@ -1771,7 +1792,25 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                 tx.execute_batch(&v31_uuid_ddl(table)).await.seal()?;
             }
         }
-        // Unreachable while SCHEMA_VERSION == 31: every gap has a step above.
+        from if from == PHONE_LINK_RECHECK_STEP - 1 => {
+            // TABLE guard as on the `15` arm: a file without `settings` has no
+            // row to complete.
+            if table_exists(tx, "settings").await? {
+                let shipped = crate::shipped_phone_link()?.tuning.settings_recheck_ms;
+                let shipped = i64::try_from(shipped).map_err(|e| {
+                    SettingsError::CorruptRow(format!(
+                        "shipped phone_link settings_recheck_ms {shipped}: {e}"
+                    ))
+                })?;
+                tx.execute(
+                    DDL_PHONE_LINK_RECHECK,
+                    [Value::Integer(shipped), Value::Text(util::now_rfc3339()?)],
+                )
+                .await
+                .seal()?;
+            }
+        }
+        // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
