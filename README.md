@@ -256,15 +256,11 @@ shows the alert. The alert carries only the question's one-line title — never 
 explanation. Tapping it opens the ntfy app, not Hylla: the apps have no link to open yet.
 Setup, step by step: [`docs/BOARD_SETUP.md`](docs/BOARD_SETUP.md).
 
-```toml
-[notify]
-enabled = true
-kind = "ntfy"
-url = "https://ntfy.your-tailnet.ts.net/hylla-questions"
-token_env_var = "NTFY_TOKEN"   # optional
-timeout_ms = 5000
-connect_timeout_ms = 2000
+```sh
+hylla settings set notify '{"enabled":true,"kind":"ntfy","url":"https://ntfy.your-tailnet.ts.net/hylla-questions","timeout_ms":5000,"connect_timeout_ms":2000}'
 ```
+
+Add `"token_env_var":"NTFY_TOKEN"` if the sink needs a token. A wrong value is refused and nothing is saved.
 
 | Key | What it does | Default |
 | --- | --- | --- |

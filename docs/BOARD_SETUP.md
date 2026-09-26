@@ -5,80 +5,110 @@ Your phone gets a push.
 You answer on the phone or the desktop.
 Claude wakes up with your answer.
 
-Takes about 10 minutes once. The test takes 2.
+No config file. Every setting is a `hylla settings set` command.
 
 ---
 
 ## 1. Build both from the same commit
 
-The CLI and Hylla Dev share one `work.db`.
+The CLI and Hylla share one `work.db`.
 An older build refuses a newer database.
 
 ```sh
 cd ~/Developer/hylla/hylla/main
 cargo install --locked --path crates/hylla-cli
-cd app && pnpm desktop:build:dev
 ```
 
-Then install the new **Hylla Dev** and open it.
+Then install and open the matching **Hylla** app.
 
-## 2. Turn on push on your phone
+## 2. Point the CLI at Hylla's data folder
 
-1. Install **ntfy** from the App Store.
-2. Make up a long random topic name, like `hylla-q-7f3k9x2m4w8p`.
-3. In ntfy, tap **+** and subscribe to that topic on `ntfy.sh`.
-
-Check it works — your phone should buzz:
+Every command below reads and writes this folder.
 
 ```sh
-curl -d "hello from hylla" https://ntfy.sh/<your-topic>
+export HYLLA_DATA_DIR="$HOME/Library/Application Support/io.hylla.app"
 ```
 
-> **Privacy:** anyone who knows the topic can read the question titles.
-> Only titles are sent, never the details.
-> The private option (your own ntfy over Tailscale) is not set up yet.
+Use `io.hylla.app-dev` instead to set up **Hylla Dev**.
 
-## 3. Write the board config
+## 3. Save the embedding route
+
+Check first. Hylla may already have one:
 
 ```sh
-mkdir -p ~/Developer/hylla/hylla/main/.hylla/board
-cp ~/Developer/hylla/hylla/main/docs/examples/board-serve.toml ~/Developer/hylla/hylla/main/.hylla/board.toml
+hylla settings get models.embed_content
 ```
 
-In `.hylla/board.toml`:
-
-- Replace every `<you>` with `evanschultz`.
-- Replace `<your-long-random-topic>` with your topic.
-
-## 4. Connect Claude Code to the board
-
-Run once, from `main/`:
+- Fields shown → it is set. Skip this step.
+- No fields → save both rows:
 
 ```sh
-claude mcp add --scope local hylla_board -- hylla --config /Users/evanschultz/Developer/hylla/hylla/main/.hylla/board.toml serve
+hylla settings set models.embed_content '{"model":"openrouter/openai/text-embedding-3-small","embedding_dim":1536,"tokenizer":"cl100k_base","max_input_tokens":8191,"max_batch_tokens":100000,"max_batch_items":96,"fallback_policy":"reject"}'
+hylla settings set providers.openrouter '{"base_url":"https://openrouter.ai/api/v1","auth_mode":"api_key","key_env_var":"OPENROUTER_API_KEY","timeout_ms":60000,"connect_timeout_ms":10000}'
 ```
 
-Start the orchestrator like this:
+Only the variable NAME is saved. The key stays in `OPENROUTER_API_KEY`.
+
+## 4. Save the phone push
+
+Push goes to **your own ntfy server on your Mac, reached over Tailscale** — never the public
+`ntfy.sh` (DL-391).
+
+```sh
+hylla settings set notify '{"enabled":true,"kind":"ntfy","url":"https://<your-mac>.<tailnet>.ts.net/<topic>","token_env_var":"NTFY_TOKEN","timeout_ms":5000,"connect_timeout_ms":3000}'
+```
+
+- `https://<your-mac>.<tailnet>.ts.net/<topic>`: your ntfy server (behind `tailscale serve`) and topic.
+- `NTFY_TOKEN`: the NAME of the variable holding your ntfy access token. Export it where
+  `hylla serve` runs. Drop `token_env_var` if your server needs no token.
+- **Pending your decision:** how the iOS ntfy app gets woken for a self-hosted server
+  (Apple push needs a relay). Until then, test with the app open.
+
+Check the server by hand:
+
+```sh
+curl -H "Authorization: Bearer $NTFY_TOKEN" -d "hello from hylla" https://<your-mac>.<tailnet>.ts.net/<topic>
+```
+
+## 5. Save how often to check for answers
+
+```sh
+hylla settings set board.channel '{"poll_interval_ms":2000}'
+```
+
+A wrong value is refused and nothing is saved.
+See everything: `hylla settings list`.
+
+## 6. Connect Claude Code to the board
+
+Remove the old registration first. `add` fails on a name that exists.
+
+```sh
+claude mcp remove hylla_board
+claude mcp add --scope local hylla_board -e HYLLA_DATA_DIR="$HOME/Library/Application Support/io.hylla.app" -- hylla serve --board-channel orchestrator
+```
+
+- `--board-channel orchestrator` wakes this session when an `orchestrator` question is answered.
+- The old `--config .hylla/board.toml` form is gone.
+  A file or `HYLLA_BOARD__CHANNEL__*` variable that declares `enabled` or `author` is refused.
+
+Start the orchestrator:
 
 ```sh
 claude --dangerously-load-development-channels server:hylla_board
 ```
 
-- Claude asks you to confirm the flag once when it starts. Say yes.
-- `OPENROUTER_API_KEY` must be set in that shell, or the server will not start.
-- Without the flag, answers still land on the board. Claude just is not woken.
-- **After any restart, tell Claude to read the board** (`hylla_board_get`). Answers given while it
-  was down are on the board, but they do not wake it.
+- Confirm the flag once when Claude starts.
+- `OPENROUTER_API_KEY` (and `NTFY_TOKEN`, if used) must be set in that shell.
+- Without the flag, answers still land on the board. Claude is just not woken.
+- **After any restart, tell Claude to read the board** (`hylla_board_get`).
 
-## 5. Test it (2 minutes)
+## 7. Test it (2 minutes)
 
 1. Tell Claude: **"Ask me a test question on the board."**
-   - It posts a card in `backlog` with `author: "orchestrator"`.
    - The tool result says `notify: sent`.
 2. Your phone buzzes: **Hylla has a question**.
-3. Answer it:
-   - **Desktop:** command palette → **Open the board** → the card → type → **Answer**.
-   - **Phone:** open Hylla (paired with the desktop) → the board → same steps.
+3. Answer it on the desktop: command palette → **Open the board** → the card → type → **Answer**.
 4. Claude shows a `<channel … kind="answer">` line with your answer.
 
 ---
@@ -89,9 +119,10 @@ claude --dangerously-load-development-channels server:hylla_board
 | --- | --- |
 | `schema version … is newer than supported` | Step 1: rebuild the CLI. |
 | `OPENROUTER_API_KEY … is unset` | Export it in the shell that starts Claude. |
-| `notify: failed` in the tool result | Check the topic URL; run the `curl` test. |
-| Phone buzzes, Claude never wakes | Start Claude with the flag in step 4. |
+| `board.channel.enabled` … `no longer read` | Remove that declaration. Use step 6. |
+| `notify: failed` in the tool result | Run the `curl` check in step 4. |
+| `--board-channel needs the board.channel row` | Run step 5. |
+| Phone buzzes, Claude never wakes | Start Claude with the flag in step 6. |
 | You answered while Claude was restarting | Tell Claude to read the board. |
-| Phone cannot answer | Answer on the desktop, and tell Claude. The phone link may not allow `hylla_card_answer`. |
 
 More detail: [`BOARD_CHANNEL.md`](BOARD_CHANNEL.md) · README "Phone alerts for questions".
