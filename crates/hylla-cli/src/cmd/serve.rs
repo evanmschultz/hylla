@@ -295,8 +295,8 @@ async fn build_server(
     // so `with_trust` gets a `TrustGate` over a CLONE (SettingsDb is Clone —
     // shared connection) and `with_settings` gets the original.
     let settings = common::open_settings_db(config_path).await?;
-    // Insert-if-absent: a fresh install gets our default process as editable rows, and a row a
-    // user edited is never reverted.
+    // A fresh install gets our default process as editable rows. The seed never reverts a user's
+    // edit, and never resurrects a composite they deleted.
     hylla_workflow::seed_shipped_defaults(&settings)
         .await
         .context("seed the shipped default workflow definitions and prompts")?;

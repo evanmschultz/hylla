@@ -11,9 +11,9 @@
 //! tables in that generated config. `codex exec --help` (0.144.1) confirms:
 //! `--json` (JSONL events), `--output-schema <FILE>`, `-c key=value`,
 //! `-C/--cd <DIR>`, `--sandbox`, `--dangerously-bypass-approvals-and-sandbox`,
-//! `--ignore-user-config`. The default profile
-//! ([`crate::defaults::default_codex`]) already carries `exec --json` in
-//! `headless_cmd`; the engine sets the child cwd, so this adapter adds no `-C`.
+//! `--ignore-user-config`. The shipped profile (hylla-settings
+//! `seed/harness_profiles.json`) already carries `exec --json`; the engine sets
+//! the child cwd, so this adapter adds no `-C`.
 //!
 //! ## Known codex bugs handled
 //!
@@ -1456,7 +1456,7 @@ mod tests {
 
     const AUTH_TOKEN: &str = "chatgpt-subscription-secret-token-DO-NOT-LEAK";
 
-    /// A codex SUBSCRIPTION profile (default_codex shape) + an explicit
+    /// A codex SUBSCRIPTION profile (the shipped codex shape) + an explicit
     /// caller-supplied auth.json source.
     fn subscription_profile() -> HarnessProfile {
         HarnessProfile {

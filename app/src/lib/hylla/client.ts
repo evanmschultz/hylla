@@ -247,6 +247,14 @@ function parseAuthMode(raw: unknown): HarnessAuthMode {
  * profile form — an unexpected token is a typed `decode` error, never coerced.
  */
 function parseHarnessProfile(raw: HarnessProfile): HarnessProfile {
+  // A row missing its names would be re-saved without them, and the write
+  // refuses that; catching it here names the read that caused it.
+  const names: unknown = raw.env_names;
+  if (!Array.isArray(names) || names.some((n) => typeof n !== "string"))
+    throw new HyllaClientError(
+      "decode",
+      `harness ${JSON.stringify(raw.name)} carries no env_names string list`,
+    );
   return {
     ...raw,
     output_mode: parseOutputMode(raw.output_mode),

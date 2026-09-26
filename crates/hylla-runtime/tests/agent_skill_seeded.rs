@@ -133,8 +133,12 @@ fn write_capture_script(dir: &str, capture: &str, argv_capture: &str) -> String 
 fn declared_profile(base: &str, argv0: &str) -> DeclaredProfile {
     DeclaredProfile {
         name: PROFILE.to_string(),
-        argv: vec![argv0.to_string()],
+        argv: vec![
+            argv0.to_string(),
+            format!("--model={}", hylla_settings::MODEL_PLACEHOLDER),
+        ],
         env: BTreeMap::new(),
+        env_names: Vec::new(),
         cwd: None,
         config_dir: RunDir::new(base, "cfg").workspace(),
         mcp_seed: Some(json!({ "mcpServers": {} })),
@@ -155,7 +159,7 @@ fn stub_floor(dir: &str, argv0: &str) -> String {
     let path = format!("{dir}/claude-stub-floor.toml");
     std::fs::write(
         &path,
-        format!("deny = [\"Bash\"]\nargv_allow = [\"{argv0}\"]\n"),
+        format!("deny = [\"Bash\"]\nargv_allow = [\"{argv0}\", \"--model\"]\n"),
     )
     .expect("write the stub floor");
     path

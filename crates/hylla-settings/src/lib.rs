@@ -69,7 +69,10 @@ pub use error::{BackendError, SettingsError};
 pub use event_log::EventRow;
 pub use gate::{GateOpen, GateRow, GateStatus, ReplayBinding};
 pub use granularity::{GranularityError, NodeTypeGranularity};
-pub use harness::{ApiAuthMode, HarnessProfile, OutputMode};
+pub use harness::{
+    ApiAuthMode, HarnessProfile, MODEL_PLACEHOLDER, OutputMode, SEED_HARNESS_PROFILES,
+    shipped_harness_profiles,
+};
 pub use lsp::{InvalidLspDeclaration, LspCandidate, LspDeclaration, LspServer};
 pub use lsp_session::{
     LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LspSessionBounds, LspSessionPoolPolicy,
@@ -90,7 +93,8 @@ pub use prompt_seed::{
     BodySeed, ComponentSeed, ProfileSeed, PromptSeedReport, SkippedBody, SkippedProfile,
 };
 pub use retry::OpenLockBudget;
-pub use routes::AgentRouteRow;
+pub use routes::{AgentRouteRow, shipped_agent_routes};
+pub use seed::ShippedSeedReport;
 pub use session::SessionBind;
 pub use settings::SettingEntry;
 pub use skills::UsageSkill;
@@ -273,7 +277,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 35);
+        assert_eq!(v, 36);
 
         for table in [
             "settings",

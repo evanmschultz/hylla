@@ -66,6 +66,10 @@ pub struct HarnessProfileWire {
     /// Environment overrides.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Variable NAMES the spawn passes from its environment. Required: the
+    /// write replaces the row, so an omitted field would silently clear the
+    /// pass-through.
+    pub env_names: Vec<String>,
     /// Working dir; `None` = per-run tmp dir (INV-200 isolation).
     #[serde(default)]
     pub cwd: Option<String>,
@@ -161,6 +165,7 @@ fn to_wire_profile(p: HarnessProfile) -> HarnessProfileWire {
         name: p.name,
         argv: p.argv,
         env: p.env,
+        env_names: p.env_names,
         cwd: p.cwd.map(Utf8PathBuf::into_string),
         config_dir: p.config_dir.into_string(),
         mcp_seed: p.mcp_seed,
@@ -184,6 +189,7 @@ fn from_wire_profile(
         name: wire.name,
         argv: wire.argv,
         env: wire.env,
+        env_names: wire.env_names,
         cwd: wire.cwd.map(Utf8PathBuf::from),
         config_dir: Utf8PathBuf::from(wire.config_dir),
         mcp_seed: wire.mcp_seed,
@@ -870,12 +876,16 @@ pub struct AgentRouteWire {
     pub upstream_command: String,
     /// Upstream arguments, stored as declared. Crosses IPC as a JSON array and
     /// is never joined/shell-split — a round trip would tear any element
-    /// containing a space.
-    #[serde(default)]
+    /// containing a space. Required, as every declared column below: the write
+    /// replaces the row, so a default would silently strip what is stored.
     pub upstream_args: Vec<String>,
     /// NAMES of the environment variables the upstream command needs.
-    #[serde(default)]
     pub upstream_env_names: Vec<String>,
+    /// Reference to the builtin-tool deny-set asset. Required key, nullable
+    /// value: `null` is no declaration, `""` names the empty-named asset, and
+    /// an omitted key is refused rather than read as either.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub deny_set_ref: Option<String>,
     /// Last-write time (Unix seconds), OUTPUT-only (restamped on write).
     #[serde(default)]
     pub updated_at: i64,
@@ -892,6 +902,7 @@ fn to_wire_route(r: AgentRouteRow) -> AgentRouteWire {
         upstream_command: r.upstream_command,
         upstream_args: r.upstream_args,
         upstream_env_names: r.upstream_env_names,
+        deny_set_ref: r.deny_set_ref,
         updated_at: r.updated_at.unix_timestamp(),
     }
 }
@@ -910,9 +921,7 @@ fn from_wire_route(wire: AgentRouteWire, donor: &HarnessProfile) -> AgentRouteRo
         upstream_args: wire.upstream_args,
         upstream_env_names: wire.upstream_env_names,
         updated_at: donor.updated_at,
-        // The wire carries no deny-set field yet, so there is nothing to declare
-        // here and ABSENT is the only honest value.
-        deny_set_ref: None,
+        deny_set_ref: wire.deny_set_ref,
     }
 }
 
@@ -1092,6 +1101,7 @@ mod tests {
             // tear it into two elements — see `argv_survives_verbatim`.
             argv: vec!["x".into(), "a".into(), "b c".into(), "--flag=1".into()],
             env,
+            env_names: vec!["PATH".into(), "HOME".into()],
             cwd: None,
             config_dir: "cfg".into(),
             mcp_seed: Some(serde_json::json!({ "mcpServers": {} })),
@@ -1102,6 +1112,23 @@ mod tests {
             api_base_url: Some("https://example.test/v1".into()),
             updated_at: 0,
         }
+    }
+
+    /// An IPC payload omitting `env_names` is refused at deserialization, never
+    /// read as "none": the upsert replaces the row, so a default would silently
+    /// strip the stored pass-through and fail the next spawn.
+    #[test]
+    fn a_wire_without_env_names_is_refused() {
+        let mut value = serde_json::to_value(sample_wire("omit", 1000)).expect("to json");
+        serde_json::from_value::<HarnessProfileWire>(value.clone()).expect("control parses");
+        value
+            .as_object_mut()
+            .expect("object")
+            .remove("env_names")
+            .expect("wire carries env_names");
+        let err = serde_json::from_value::<HarnessProfileWire>(value)
+            .expect_err("an omitted env_names must refuse");
+        assert!(err.to_string().contains("env_names"), "{err}");
     }
 
     /// `argv` crosses wire→profile→wire as a LIST, element-for-element. Locks
@@ -1138,6 +1165,11 @@ mod tests {
             .expect("upserted row present");
         assert_eq!(got.argv, vec!["x", "a", "b c", "--flag=1"]);
         assert!(got.env.is_empty(), "no env values persisted: {:?}", got.env);
+        assert_eq!(
+            got.env_names,
+            vec!["PATH", "HOME"],
+            "passed NAMES round-trip"
+        );
         assert_eq!(got.config_dir, "cfg");
         assert_eq!(got.output_mode, "jsonl");
         assert_eq!(got.api_auth_mode, "api_key");
@@ -1292,6 +1324,7 @@ mod tests {
             name: _,
             argv: _,
             env: _,
+            env_names: _,
             cwd: _,
             config_dir: _,
             mcp_seed: _,
@@ -1950,6 +1983,7 @@ mod tests {
             // Synthetic NAME outside the reserved `HYLLA_` prefix; no real
             // credential appears here.
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".into()],
+            deny_set_ref: Some("packaging/lagom/deny/researcher.toml".into()),
             updated_at: 0,
         }
     }
@@ -1978,6 +2012,10 @@ mod tests {
         assert_eq!(
             got.upstream_env_names,
             vec!["SYNTHETIC_TOKEN_NAME".to_owned()]
+        );
+        assert_eq!(
+            got.deny_set_ref.as_deref(),
+            Some("packaging/lagom/deny/researcher.toml")
         );
         assert!(
             got.updated_at > 0,
@@ -2013,5 +2051,49 @@ mod tests {
             routes_list_impl(&db).await.expect("list").is_empty(),
             "a refused declaration must leave no row"
         );
+    }
+
+    /// An IPC route payload omitting any declared column is refused at
+    /// deserialization, never read as "none": the set replaces the row, so a
+    /// default would silently strip what is stored.
+    #[test]
+    fn a_route_wire_omitting_a_declared_column_is_refused() {
+        let value = serde_json::to_value(route_wire("omit")).expect("to json");
+        serde_json::from_value::<AgentRouteWire>(value.clone()).expect("control parses");
+        for field in ["upstream_args", "upstream_env_names", "deny_set_ref"] {
+            let mut omitted = value.clone();
+            omitted
+                .as_object_mut()
+                .expect("object")
+                .remove(field)
+                .unwrap_or_else(|| panic!("wire carries {field}"));
+            let err = serde_json::from_value::<AgentRouteWire>(omitted)
+                .expect_err("an omitted declared column must refuse");
+            assert!(err.to_string().contains(field), "{field}: {err}");
+        }
+        let mut null_deny = value;
+        null_deny["deny_set_ref"] = serde_json::Value::Null;
+        let parsed =
+            serde_json::from_value::<AgentRouteWire>(null_deny).expect("null is a declaration");
+        assert_eq!(parsed.deny_set_ref, None);
+    }
+
+    /// Re-sending a listed route keeps every declared column: an edit must
+    /// never wipe one the wire failed to carry.
+    #[tokio::test]
+    async fn re_sending_a_listed_route_keeps_every_declared_column() {
+        let db = db().await;
+        let donor = seeded_with_donor(&db).await;
+        routes_set_impl(&db, &donor, route_wire("enricher"))
+            .await
+            .expect("seed");
+        let before = db.routes_get("enricher").await.expect("get").expect("row");
+        let listed = routes_list_impl(&db).await.expect("list").remove(0);
+        routes_set_impl(&db, &donor, listed).await.expect("re-send");
+        let after = db.routes_get("enricher").await.expect("get").expect("row");
+        assert_eq!(after.upstream_args, before.upstream_args);
+        assert_eq!(after.upstream_env_names, before.upstream_env_names);
+        assert_eq!(after.deny_set_ref, before.deny_set_ref);
+        assert!(before.deny_set_ref.is_some(), "precondition: declared");
     }
 }

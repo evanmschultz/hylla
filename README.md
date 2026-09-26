@@ -454,9 +454,9 @@ the scientific literature.
 **Harness profiles** (desktop app, stored in `settings.db`) describe how to launch your own agent
 CLI: a name, one `argv` list, working directory, config directory, MCP seed, output mode (`json`,
 `jsonl` or `text`), timeout, and API settings. Seed profiles exist for Claude Code and Codex
-(subscription) and omp (API key via OpenRouter, `--model=z-ai/glm-5.3-flash@together`), with a
-120,000 ms timeout; edit or replace them. The omp seed applies to a new `settings.db`; an existing
-omp row keeps what it has.
+(subscription) and omp (API key via OpenRouter); omp and Codex pass `--model={model}`, filled from
+the agent route that uses the profile. Edit or replace them. On upgrade, a seeded row you never
+edited takes the new seed; a row you edited is kept and reported.
 **Store environment-variable names, never secret values** — a declared value is refused. `argv` is
 stored exactly as you write it, so a secret typed into `argv` is stored in plain text.
 

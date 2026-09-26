@@ -364,7 +364,7 @@ pub mod run {
                 })?;
             let declared =
                 lower_route(&composition.settings, &row, &composition.policy_root).await?;
-            resolve_step_credentials(declared.profile())?;
+            resolve_step_credentials(&declared)?;
             routes.insert(kind, (declared, inputs));
         }
 
@@ -1269,6 +1269,72 @@ pub mod run {
             assert!(resolved.env.is_empty(), "no env synthesized: {resolved:?}");
         }
 
+        /// The seeded enrichment route, lowered against the shipped policy assets.
+        async fn seeded_enrichment_route(db: &SettingsDb) -> crate::routes::DeclaredRoute {
+            db.seed_default_agent_routes().await.expect("seed routes");
+            let row = db
+                .routes_get("enrichment")
+                .await
+                .expect("read route")
+                .expect("the enrichment route ships");
+            let root =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/lagom");
+            crate::routes::lower_route(db, &row, &root)
+                .await
+                .expect("the seeded route lowers")
+        }
+
+        /// The spawn carries exactly the variables the profile passes, read now, and nothing
+        /// else the process holds: a variable set here but undeclared stays out.
+        #[tokio::test]
+        async fn a_spawn_passes_exactly_the_declared_variables() {
+            // SAFETY: nextest runs each test in its own process.
+            unsafe {
+                std::env::set_var("PATH", "/declared/path");
+                std::env::set_var("HOME", "/declared/home");
+                std::env::set_var("UNDECLARED_PASS_TEST_VAR", "must-not-pass");
+            }
+            let db = SettingsDb::open_in_memory().await.expect("open settings");
+            let route = seeded_enrichment_route(&db).await;
+
+            let (profile, _) =
+                crate::step::resolve_step_credentials(&route).expect("declared variables resolve");
+
+            let passed: Vec<(&str, &str)> = profile
+                .env
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            assert_eq!(
+                passed,
+                vec![("HOME", "/declared/home"), ("PATH", "/declared/path")]
+            );
+            assert!(
+                route.profile().env.is_empty(),
+                "the lowered route keeps no value; only the spawn-scoped clone does"
+            );
+        }
+
+        /// A declared variable the spawning environment does not hold refuses the spawn, naming
+        /// it, rather than passing an empty value the harness would misread.
+        #[tokio::test]
+        async fn a_declared_variable_absent_from_the_environment_refuses_naming_it() {
+            // SAFETY: nextest runs each test in its own process.
+            unsafe {
+                std::env::set_var("PATH", "/declared/path");
+                std::env::remove_var("HOME");
+            }
+            let db = SettingsDb::open_in_memory().await.expect("open settings");
+            let route = seeded_enrichment_route(&db).await;
+
+            match crate::step::resolve_step_credentials(&route) {
+                Err(crate::RuntimeError::Config(
+                    hylla_config::ConfigError::SecretEnvVarUnset { var },
+                )) => assert_eq!(var, "HOME"),
+                other => panic!("expected the unset HOME named, got {other:?}"),
+            }
+        }
+
         /// ORACLE for the RUN's resolution source: `load_definition` resolves a declaration's
         /// composite reference against the ROWS in `settings.db`, so a replaced `judge` is what
         /// the run would execute and a DELETED one refuses.
@@ -1466,6 +1532,48 @@ pub enum RuntimeError {
         agent_type: String,
         /// The `harness_profiles` key that resolved to nothing — a row key, not user content.
         profile_name: String,
+    },
+    /// A route declares a model its profile's `argv` has no place for. Refused rather than
+    /// spawned: the audit row records the route's model, so an argv that never carries it runs
+    /// whatever the harness defaults to while the audit names a model that never ran.
+    #[error(
+        "route {agent_type:?}: harness profile {profile_name:?} has no {placeholder} in its argv, \
+         so the declared model cannot reach the harness; add it where the harness takes a model \
+         (e.g. `--model {placeholder}`)"
+    )]
+    ModelHasNoPlace {
+        /// `agent_routes` primary key of the offending declaration.
+        agent_type: String,
+        /// The `harness_profiles` key whose argv lacks the placeholder.
+        profile_name: String,
+        /// The placeholder token the argv must carry.
+        placeholder: &'static str,
+    },
+    /// A route's declared model is blank. Substituting it would hand the harness an empty model
+    /// argument, and the audit would record a model nobody named.
+    #[error("route {agent_type:?}: declared model is blank")]
+    BlankModel {
+        /// `agent_routes` primary key of the offending declaration.
+        agent_type: String,
+    },
+    /// A profile's declared `output_mode` and its argv disagree: the parser the mode selects
+    /// would read output the argv never asks the harness to write, so every run would fail
+    /// after spending its tokens, or pass on a misread stream.
+    #[error(
+        "route {agent_type:?}: profile {profile_name:?} declares output_mode {output_mode} for a \
+         {kind} harness, but its argv {problem}"
+    )]
+    OutputModeDisagreesWithArgv {
+        /// `agent_routes` primary key of the offending declaration.
+        agent_type: String,
+        /// The `harness_profiles` key whose argv disagrees.
+        profile_name: String,
+        /// The declared mode's on-disk spelling.
+        output_mode: &'static str,
+        /// The route's declared harness kind.
+        kind: String,
+        /// What the argv lacks or carries.
+        problem: &'static str,
     },
     /// A persisted route has no caller-supplied [`crate::routes::SpawnInputs`]. The six spawn-scoped
     /// fields are deliberately absent from the row, so a route resolved without them could only be

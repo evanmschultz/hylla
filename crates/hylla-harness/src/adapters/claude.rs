@@ -1,7 +1,7 @@
 //! Claude Code adapter — per-run generated `--settings` / `--mcp-config` tier.
 //!
-//! The default profile ([`crate::defaults::default_claude`]) carries
-//! `-p --output-format stream-json --verbose` in `headless_cmd` (`--verbose` is
+//! The shipped profile (hylla-settings `seed/harness_profiles.json`) carries
+//! `-p --output-format=stream-json --verbose` (`--verbose` is
 //! REQUIRED by `--output-format stream-json` under `-p`, else the CLI errors
 //! before streaming). After it this adapter appends, in order: the route's
 //! DECLARED floor (`args`, then `--allowed-tools <allow…>`), user `args`, the
@@ -64,7 +64,7 @@
 //!   ([`AdapterError::AgentProtocolMissing`]).
 //!
 //! `--bare` would suppress most of this in one flag but forces API-key auth, and
-//! the claude default is OAuth/subscription (`defaults.rs`). A user wanting it,
+//! the shipped claude profile is OAuth/subscription. A user wanting it,
 //! or a thinner floor, declares so — this adapter stamps whatever it is handed.
 //!
 //! ## The argv property (refuse-unless-vouched, DL-375)
@@ -1284,7 +1284,11 @@ mod tests {
     /// on the vouch set rather than on a repeat of this profile's own.
     fn shipped_shape() -> HarnessProfile {
         let mut p = profile();
-        p.headless_cmd = crate::defaults::default_claude().headless_cmd;
+        p.headless_cmd = vec![
+            "-p".to_string(),
+            "--output-format=stream-json".to_string(),
+            "--verbose".to_string(),
+        ];
         p
     }
 
@@ -1556,7 +1560,7 @@ mod tests {
             "nothing parsed out of `claude {version} --help` — suspect the parser, not the list:\n{help}"
         );
 
-        let program = crate::defaults::default_claude().cmd;
+        let program = "claude".to_string();
         let mut covered: std::collections::BTreeSet<String> = CLAUDE_DOCUMENTED_SURFACE
             .iter()
             .map(|t| (*t).to_owned())

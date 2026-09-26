@@ -13,8 +13,8 @@
 //! `~/.omp/agent`)", `omp --help`) is redirected into the run tree so even
 //! session/cache state never touches `~/.omp`.
 //!
-//! The default profile ([`crate::defaults::default_omp`]) carries `-p` in
-//! `headless_cmd`; this adapter appends `--profile <name> --config <deny.yml>`,
+//! The shipped profile (hylla-settings `seed/harness_profiles.json`) carries
+//! `-p`; this adapter appends `--profile <name> --config <deny.yml>`,
 //! then user `args`, then the prompt as the final positional argument
 //! (`omp -p "<prompt>"`; the H3 engine spawns with a null stdin).
 //!
@@ -665,24 +665,15 @@ mod tests {
         );
     }
 
-    /// THE SHIPPED PAIR, against each other: the asset must vouch every token `default_omp`
-    /// launches with. They are separate declarations, so a flag added to one and not the other
-    /// leaves every omp spawn refusing at runtime with no test in between.
-    ///
-    /// Only the two caller-filled fields come from the fixture — an unseeded profile refuses on a
-    /// different field and would decide this on the wrong one.
+    /// The shipped floor vouches the fixture's launch shape. The shipped PROFILE against the
+    /// shipped floor is locked in `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`,
+    /// which reads the profile from its seed.
     #[test]
-    fn the_shipped_floor_vouches_the_shipped_profile() {
+    fn the_shipped_floor_vouches_the_fixture_shape() {
         let (_tmp, run) = seeded();
-        let fixture = profile();
-        let p = HarnessProfile {
-            config_seed: fixture.config_seed,
-            env: fixture.env,
-            ..crate::defaults::default_omp()
-        };
         let prep = OmpAdapter
-            .prepare(&p, &run, "x", &deny_set())
-            .expect("the shipped floor must vouch the shipped profile");
+            .prepare(&profile(), &run, "x", &deny_set())
+            .expect("the shipped floor must vouch the fixture shape");
         assert_eq!(prep.request.argv.first().map(String::as_str), Some("omp"));
         assert_eq!(prep.request.argv.last().map(String::as_str), Some("x"));
     }
