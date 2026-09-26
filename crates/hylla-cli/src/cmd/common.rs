@@ -112,10 +112,6 @@ fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()> {
         Layer::defaults(hylla_config::NOTIFY_DEFAULTS_TOML)
             .context("build the question-notify defaults layer")?,
     );
-    cascade.push(
-        Layer::defaults(hylla_config::SKIP_LIST_DEFAULTS_TOML)
-            .context("build the ingest skip-list defaults layer")?,
-    );
     Ok(())
 }
 
@@ -747,31 +743,6 @@ mod tests {
     fn config_error(err: &anyhow::Error) -> &hylla_config::ConfigError {
         err.downcast_ref::<hylla_config::ConfigError>()
             .expect("typed ConfigError survives anyhow context")
-    }
-
-    /// `hylla ingest` resolves `[ingest.skip]` from this cascade: the shipped
-    /// seed must be layered, and a `--config` file must win over it.
-    #[test]
-    fn the_cli_cascade_seeds_the_skip_list_and_a_config_file_overrides_it() {
-        use hylla_ingest::skiplist::SkipList;
-
-        let mut seeded = Cascade::new();
-        push_shipped_defaults(&mut seeded).unwrap();
-        assert_eq!(
-            SkipList::resolve(&seeded).expect("the seed is layered"),
-            SkipList::shipped()
-        );
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&path, "[ingest.skip]\ndirs = [\"out\"]\n").unwrap();
-        let mut overridden = Cascade::new();
-        push_shipped_defaults(&mut overridden).unwrap();
-        push_operator_overrides(&mut overridden, Some(&path), Layer::default()).unwrap();
-        let list = SkipList::resolve(&overridden).unwrap();
-        assert_eq!(list.dirs.literals, vec!["out"]);
-        assert_eq!(list.dirs.provenance, format!("file:{path}"));
-        assert_eq!(list.filenames, SkipList::shipped().filenames);
     }
 
     /// TRUE whole-inventory absence (a hand-built cascade, no process env

@@ -230,6 +230,32 @@ async fn fe_answer(s: &Setup) -> String {
     .to_string()
 }
 
+/// Every host reads the one `ingest.skip` row, so a literal that can never
+/// match refuses on all three before the walk, naming the key.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_three_ingest_hosts_refuse_one_malformed_skip_row_alike() {
+    let s = setup().await;
+    s.settings
+        .setting_set(hylla_config::SKIP_LIST_ROW, &json!({"dirs": ["a/b"]}))
+        .await
+        .expect("write the skip-list row");
+    let expected = hylla_config::resolve_skip_list(Some(&json!({"dirs": ["a/b"]})))
+        .expect_err("a separator never matches")
+        .to_string();
+    assert!(expected.contains("ingest.skip.dirs"), "{expected}");
+
+    for (host, answer) in [
+        ("cli", cli_answer(&s)),
+        ("mcp", mcp_answer(&s)),
+        ("fe", fe_answer(&s).await),
+    ] {
+        assert!(
+            answer.contains(&expected),
+            "{host} did not refuse on the row.\nexpected to contain: {expected}\ngot: {answer}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_three_ingest_hosts_refuse_one_input_with_one_answer() {
     let s = setup().await;

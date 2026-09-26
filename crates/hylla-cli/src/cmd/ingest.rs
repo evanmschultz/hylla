@@ -431,11 +431,12 @@ pub async fn run(
         args.prompt_profile.as_deref(),
     )
     .await?;
+    // Read before the corpus opens, so a malformed row refuses with nothing
+    // written.
+    let skip_list = hylla_mcp::tools::ingest::declared_skip_list(&settings)
+        .await
+        .context("read the declared ingest skip list")?;
     drop(settings);
-    // Resolved before the corpus opens, so a malformed `[ingest.skip]` refuses
-    // with nothing written.
-    let skip_list = hylla_ingest::skiplist::SkipList::resolve(&cascade)
-        .context("resolve the declared ingest skip list `[ingest.skip]`")?;
     let write_contention = common::resolve_write_contention(&cascade)?;
     let vector_index = common::resolve_vector_index(&cascade)?;
     let storage = common::open_corpus_storage_at_dim(

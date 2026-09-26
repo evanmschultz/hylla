@@ -306,6 +306,32 @@ mod tests {
         );
     }
 
+    /// A git source applies the declared list to its tracked files and names
+    /// every file it drops, exactly as a directory source does.
+    #[test]
+    fn walk_source_over_git_applies_the_declared_list_and_names_its_skips() {
+        use crate::skiplist::SkipRule;
+        use crate::source::SourceTree;
+
+        let (_dir, root) =
+            crate::source::tests::repo_with(&[("keep.py", "k\n")], &[("a.py", "a\n")]);
+        let source = SourceTree::open(&root, "main").expect("open");
+        assert!(source.tracked_files().is_some(), "a git source");
+        let skip = SkipList::from_literals(&[], &["src"], &[]);
+
+        let walked = walk_source(&source, &skip).expect("walk");
+
+        assert_eq!(
+            walked.skip_listed,
+            vec![SkipListed {
+                path: "src/a.py".into(),
+                rule: SkipRule::Dir("src".into()),
+            }]
+        );
+        let kept: Vec<&str> = walked.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(kept, vec!["keep.py"]);
+    }
+
     /// Paths come back relative to the root, and a skip-list name ABOVE the
     /// root (`build/`) empties nothing: the skip list sees only the
     /// root-relative path.

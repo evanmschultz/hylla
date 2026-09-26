@@ -152,6 +152,14 @@ pub enum FeError {
     /// The host's per-language embedding-unit declarations could not be read.
     #[error("read the declared per-language embedding units: {0}")]
     UnitDeclarations(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The stored skip-list row is malformed or holds a literal that can never
+    /// match: the operator's to fix, and the message names the key. Raised
+    /// before any write.
+    #[error("read the declared ingest skip list: {0}")]
+    SkipListDeclaration(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The skip-list row could not be read at all. Raised before any write.
+    #[error("read the declared ingest skip list: {0}")]
+    SkipListRead(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The profile this artifact is summarized under cannot serve it — an
     /// undeclared profile, or one holding no body at a coordinate the taxonomy
     /// requires. Raised BEFORE any write, because a body discovered missing
@@ -684,6 +692,10 @@ pub struct IngestSummary {
     /// a viewer who cannot see the gap reads a partial dependency picture as a
     /// complete one.
     pub unserved_languages: Vec<UnservedLanguage>,
+    /// The skip list applied, each list with the layer that set it, and every
+    /// file it kept out of the walk: a skip the viewer cannot see is a silent
+    /// cap on what the graph holds.
+    pub skip_list: hylla_ingest::skiplist::SkipListReport,
 }
 
 /// One walked code language no language server served, and how many files of it

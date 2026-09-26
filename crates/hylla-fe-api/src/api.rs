@@ -141,6 +141,7 @@ impl IntoResponse for FeError {
             // profile and every coordinate that missed — the MCP ingest tool's
             // own refusal, verbatim. A 500 would send them to file a bug.
             | FeError::PromptProfile(_)
+            | FeError::SkipListDeclaration(_)
             | FeError::IngestRootMissing { .. } => StatusCode::BAD_REQUEST,
             // The REQUEST named something this surface cannot carry, and the
             // message names it: the caller fixes the request, so 400 — never a
@@ -343,6 +344,7 @@ fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
                 files: u.files,
             })
             .collect(),
+        skip_list: report.skip_list,
     }
 }
 
@@ -387,6 +389,10 @@ pub trait LanguageServerSource: Send + Sync {
     async fn language_containers(
         &self,
     ) -> Result<hylla_ingest::builder::LanguageContainers, FeError>;
+
+    /// The skip list this host declares, so the desktop and devserver skip what
+    /// CLI and MCP skip for the same stored row.
+    async fn skip_list(&self) -> Result<hylla_ingest::skiplist::SkipList, FeError>;
 }
 
 /// Where a host records the checkout an ingested artifact's root-relative path
@@ -600,6 +606,20 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
         self.unit_language_containers()
             .await
             .map_err(|e| FeError::UnitDeclarations(Box::new(e)))
+    }
+
+    async fn skip_list(&self) -> Result<hylla_ingest::skiplist::SkipList, FeError> {
+        self.ingest_skip_list()
+            .await
+            .map(hylla_ingest::skiplist::SkipList::from_declaration)
+            .map_err(|e| match e {
+                hylla_settings::SkipListReadError::Declaration(_) => {
+                    FeError::SkipListDeclaration(Box::new(e))
+                }
+                hylla_settings::SkipListReadError::Settings(_) => {
+                    FeError::SkipListRead(Box::new(e))
+                }
+            })
     }
 }
 
@@ -975,19 +995,21 @@ impl LiveFeApi {
         let mapping = exact_release_mapping(snapshot, release);
         // Without a source nothing is declared: an embedding ingest refuses any
         // parser node rather than guessing its class.
-        let (language_servers, embedding_units, language_containers) = match &self.language_servers
-        {
-            Some(source) => (
-                source.language_servers().await?,
-                source.embedding_units().await?,
-                source.language_containers().await?,
-            ),
-            None => (
-                hylla_ingest::LanguageServers::default(),
-                hylla_ingest::EmbeddingUnits::default(),
-                hylla_ingest::builder::LanguageContainers::default(),
-            ),
-        };
+        let (language_servers, embedding_units, language_containers, skip_list) =
+            match &self.language_servers {
+                Some(source) => (
+                    source.language_servers().await?,
+                    source.embedding_units().await?,
+                    source.language_containers().await?,
+                    source.skip_list().await?,
+                ),
+                None => (
+                    hylla_ingest::LanguageServers::default(),
+                    hylla_ingest::EmbeddingUnits::default(),
+                    hylla_ingest::builder::LanguageContainers::default(),
+                    hylla_ingest::skiplist::SkipList::shipped(),
+                ),
+            };
         // The declarations say WHICH servers; the host says WHERE their copy
         // lives, so neither this crate nor the settings store resolves a path.
         let language_servers = match &self.lsp_workspace_root {
@@ -1001,7 +1023,8 @@ impl LiveFeApi {
             // CLI and MCP build a package tier over the same repo, and the gate
             // plans no container.
             .with_language_containers(language_containers)
-            .with_embedding_units(embedding_units);
+            .with_embedding_units(embedding_units)
+            .with_skip_list(skip_list);
         let pipeline = match plan_gate {
             Some(gate) => pipeline.with_plan_gate(gate),
             None => pipeline,
@@ -2936,6 +2959,10 @@ mod tests {
         ) -> Result<hylla_ingest::builder::LanguageContainers, FeError> {
             Ok(self.containers.clone())
         }
+
+        async fn skip_list(&self) -> Result<hylla_ingest::skiplist::SkipList, FeError> {
+            Ok(hylla_ingest::skiplist::SkipList::shipped())
+        }
     }
 
     /// settings.db's declared root markers reach the desktop and devserver
@@ -4646,6 +4673,29 @@ mod tests {
     /// this DTO (`app/src/lib/hylla/types.ts`) so a key rename breaks it
     /// silently.
     #[test]
+    fn ingest_summary_carries_the_skip_list_and_every_skipped_file() {
+        use hylla_ingest::skiplist::{SkipList, SkipListReport, SkipListed, SkipRule};
+        let skip_list = SkipListReport {
+            declared: Some(Box::new(SkipList::shipped())),
+            skipped: vec![SkipListed {
+                path: "node_modules/x.js".into(),
+                rule: SkipRule::Dir("node_modules".into()),
+            }],
+        };
+        let report = hylla_ingest::IngestReport {
+            skip_list: skip_list.clone(),
+            ..Default::default()
+        };
+        let summary = ingest_summary(report);
+        assert_eq!(summary.skip_list, skip_list);
+        let wire = serde_json::to_value(&summary).expect("serialize");
+        assert_eq!(
+            wire["skip_list"]["skipped"][0]["path"], "node_modules/x.js",
+            "{wire}"
+        );
+    }
+
+    #[test]
     fn ingest_summary_receipt_is_the_reports_embedded_count() {
         // No configured pass (`Vectorless`/`Unknown` both collapse to `None`).
         assert_eq!(
@@ -4712,6 +4762,7 @@ mod tests {
                 "windows_closed",
                 "embedded",
                 "unserved_languages",
+                "skip_list",
             ]
         );
     }

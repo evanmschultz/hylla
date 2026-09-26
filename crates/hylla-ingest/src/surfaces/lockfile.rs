@@ -612,6 +612,34 @@ mod tests {
         std::fs::read(&path).unwrap_or_else(|e| panic!("read fixture {path}: {e}"))
     }
 
+    /// A git source reads only tracked lockfiles, and the declared list keeps a
+    /// tracked lockfile under a skipped directory out, as the main walk does.
+    #[test]
+    fn a_git_source_discovers_tracked_lockfiles_outside_the_declared_list() {
+        let v1 = String::from_utf8(fixture("yarn-v1/yarn.lock")).unwrap();
+        let (_dir, root) =
+            crate::source::tests::repo_with(&[("yarn.lock", &v1)], &[("yarn.lock", &v1)]);
+        let source = SourceTree::open(&root, "main").expect("open");
+        assert!(source.tracked_files().is_some(), "a git source");
+
+        let paths = |skip: &SkipList| -> Vec<String> {
+            LockfileWalker
+                .discover_source(&source, skip)
+                .expect("discover")
+                .into_iter()
+                .map(|l| l.path.into_string())
+                .collect()
+        };
+        assert_eq!(
+            paths(&SkipList::from_literals(&[], &[], &[])),
+            vec!["src/yarn.lock", "yarn.lock"]
+        );
+        assert_eq!(
+            paths(&SkipList::from_literals(&[], &["src"], &[])),
+            vec!["yarn.lock"]
+        );
+    }
+
     /// One real lockfile at `name` under a fresh root, walked into a surface.
     fn surface_of(name: &str, fixture_rel: &str) -> LockfileSurface {
         let dir = TempDir::new().unwrap();

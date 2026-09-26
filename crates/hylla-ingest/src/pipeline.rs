@@ -643,8 +643,9 @@ where
         }
     }
 
-    /// The caller's declared skip list (`[ingest.skip]`). Without this call
-    /// the shipped seed applies; either way the report names the list and
+    /// The caller's declared skip list (the `ingest.skip` settings row over the
+    /// shipped definition). Without this call the shipped definition applies;
+    /// either way the report names the list and
     /// every file it dropped.
     #[must_use]
     pub fn with_skip_list(mut self, skip_list: SkipList) -> Self {

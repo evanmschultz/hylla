@@ -404,10 +404,11 @@ struct YarnEntry {
     requests: Vec<(String, String)>,
 }
 
-/// `descriptor → version` plus the entries, as read from one `yarn.lock`.
+/// `descriptor → (package, version)` plus the entries, as read from one
+/// `yarn.lock`.
 struct YarnLock {
     entries: Vec<YarnEntry>,
-    resolved: std::collections::HashMap<String, String>,
+    resolved: std::collections::HashMap<String, (String, String)>,
 }
 
 impl ManifestParser for YarnManifestParser {
@@ -435,17 +436,19 @@ impl ManifestParser for YarnManifestParser {
         let mut edges = Vec::new();
         for entry in &lock.entries {
             for (name, range) in &entry.requests {
-                // v1 and berry v8 key a descriptor by the request verbatim;
-                // berry before v8 wrote the bare range and keyed `npm:range`.
-                let to_version = lock
-                    .resolved
-                    .get(&format!("{name}@{range}"))
-                    .or_else(|| lock.resolved.get(&format!("{name}@npm:{range}")))
-                    .cloned();
+                let target = yarn_request_keys(name, range)
+                    .iter()
+                    .find_map(|key| lock.resolved.get(key));
+                // An alias request names the alias; the edge keys on the package
+                // it installs, so a join on the real name reaches it.
+                let (to_package, to_version) = match target {
+                    Some((package, version)) => (package.clone(), Some(version.clone())),
+                    None => (yarn_alias_target(range).unwrap_or(name).to_owned(), None),
+                };
                 edges.push(LockEdge {
                     from_package: entry.package.clone(),
                     from_version: entry.version.clone(),
-                    to_package: name.clone(),
+                    to_package,
                     to_version,
                 });
             }
@@ -469,6 +472,8 @@ fn parse_yarn_lock(content: &str) -> Result<YarnLock, ManifestError> {
         header_line: usize,
         descriptors: Vec<String>,
         version: Option<String>,
+        resolution: Option<String>,
+        tarball: Option<String>,
         requests: Vec<(String, String)>,
     }
 
@@ -480,14 +485,24 @@ fn parse_yarn_lock(content: &str) -> Result<YarnLock, ManifestError> {
         let version = open
             .version
             .ok_or_else(|| malformed(open.header_line, "entry has no `version`"))?;
+        // The header names what was ASKED for, and an alias sorts first; berry's
+        // `resolution` and v1's registry tarball name what was installed.
         let package = open
-            .descriptors
-            .first()
-            .and_then(|d| yarn_descriptor_name(d))
-            .ok_or_else(|| malformed(open.header_line, "descriptor names no package"))?
-            .to_owned();
+            .resolution
+            .as_deref()
+            .and_then(yarn_descriptor_name)
+            .map(str::to_owned)
+            .or_else(|| open.tarball.as_deref().and_then(yarn_tarball_name))
+            .or_else(|| {
+                open.descriptors
+                    .first()
+                    .and_then(|d| yarn_installed_name(d))
+                    .map(str::to_owned)
+            })
+            .ok_or_else(|| malformed(open.header_line, "descriptor names no package"))?;
         for descriptor in open.descriptors {
-            lock.resolved.insert(descriptor, version.clone());
+            lock.resolved
+                .insert(descriptor, (package.clone(), version.clone()));
         }
         lock.entries.push(YarnEntry {
             package,
@@ -527,6 +542,8 @@ fn parse_yarn_lock(content: &str) -> Result<YarnLock, ManifestError> {
                         header_line: line_no,
                         descriptors,
                         version: None,
+                        resolution: None,
+                        tarball: None,
                         requests: Vec::new(),
                     });
                 }
@@ -540,6 +557,8 @@ fn parse_yarn_lock(content: &str) -> Result<YarnLock, ManifestError> {
                 block = None;
                 match (key.as_str(), value) {
                     ("version", Some(v)) => current.version = Some(v),
+                    ("resolution", Some(v)) => current.resolution = Some(v),
+                    ("resolved", Some(v)) => current.tarball = Some(v),
                     (name, None) => block = Some(name.to_owned()),
                     _ => {}
                 }
@@ -595,6 +614,50 @@ fn yarn_key_value(text: &str) -> (String, Option<String>) {
 fn yarn_descriptor_name(descriptor: &str) -> Option<&str> {
     let at = descriptor.get(1..)?.find('@')? + 1;
     Some(&descriptor[..at]).filter(|name| !name.is_empty())
+}
+
+/// The package an `npm:real@range` alias range installs, if `range` is one.
+/// A plain berry range (`npm:^1.0.0`) names no package and is `None`.
+fn yarn_alias_target(range: &str) -> Option<&str> {
+    yarn_descriptor_name(range.strip_prefix("npm:")?)
+}
+
+/// The package a descriptor installs: the alias target for
+/// `alias@npm:real@range`, else the name it opens with.
+fn yarn_installed_name(descriptor: &str) -> Option<&str> {
+    let name = yarn_descriptor_name(descriptor)?;
+    Some(yarn_alias_target(&descriptor[name.len() + 1..]).unwrap_or(name))
+}
+
+/// Header descriptors one request can be keyed under. v1 and berry v8 key it
+/// verbatim; berry before v8 prefixed a bare range with `npm:`; berry writes
+/// an alias's inner range with `npm:` too.
+fn yarn_request_keys(name: &str, range: &str) -> Vec<String> {
+    let mut keys = vec![format!("{name}@{range}"), format!("{name}@npm:{range}")];
+    if let Some(real) = yarn_alias_target(range) {
+        let inner = &range["npm:".len() + real.len() + 1..];
+        keys.push(format!("{name}@npm:{real}@npm:{inner}"));
+    }
+    keys
+}
+
+/// The package a registry tarball URL serves: the path segment before `/-/`,
+/// with its scope when the one before it is `@scope`, or when the scope is
+/// percent-encoded into the same segment. `None` for anything else, such as a
+/// git or file source.
+fn yarn_tarball_name(url: &str) -> Option<String> {
+    let path = url.split('#').next()?;
+    let (package_path, file) = path.rsplit_once("/-/")?;
+    let mut segments = package_path.rsplit('/');
+    let last = segments.next()?.replace("%2f", "/").replace("%2F", "/");
+    let name = match segments.next() {
+        Some(scope) if scope.starts_with('@') && !last.starts_with('@') => {
+            format!("{scope}/{last}")
+        }
+        _ => last,
+    };
+    let unscoped = name.rsplit('/').next()?;
+    (!unscoped.is_empty() && file.starts_with(&format!("{unscoped}-"))).then_some(name)
 }
 
 /// [`ManifestParser`] for `pyproject.toml` / `poetry.lock`.
@@ -1058,6 +1121,86 @@ require (
         assert_eq!(
             edges_of(YarnManifestParser.parse_lock_edges(lock).unwrap()),
             vec![edge("@scope/x", "@scope/y", "3.0.4")]
+        );
+    }
+
+    const YARN_ALIAS_V1: &str = include_str!("../tests/fixtures/lockfiles/yarn-alias-v1/yarn.lock");
+    const YARN_ALIAS_BERRY: &str =
+        include_str!("../tests/fixtures/lockfiles/yarn-alias-berry/yarn.lock");
+
+    /// An alias descriptor sorts first in its header, yet the entry is the real
+    /// package, and the alias request's edge keys on the real name too — else a
+    /// vulnerability join on `string-width 4.2.3` misses it. v1's optional
+    /// block is an edge the entry itself resolves.
+    #[test]
+    fn yarn_alias_entries_and_requests_key_on_the_installed_package() {
+        for (format, lock) in [("v1", YARN_ALIAS_V1), ("berry", YARN_ALIAS_BERRY)] {
+            assert_eq!(
+                pins(YarnManifestParser.parse_lock(lock).unwrap()),
+                vec![
+                    pin("@isaacs/cliui", "8.0.2"),
+                    pin("fsevents", "2.3.3"),
+                    pin("string-width", "4.2.3"),
+                    pin("string-width", "5.1.2"),
+                ],
+                "{format}"
+            );
+            assert_eq!(
+                edges_of(YarnManifestParser.parse_lock_edges(lock).unwrap()),
+                vec![
+                    edge("@isaacs/cliui", "fsevents", "2.3.3"),
+                    edge("@isaacs/cliui", "string-width", "4.2.3"),
+                    edge("@isaacs/cliui", "string-width", "5.1.2"),
+                ],
+                "{format}"
+            );
+        }
+    }
+
+    /// An alias request that resolves to no entry still names the package it
+    /// would install, never the alias.
+    #[test]
+    fn an_unresolved_alias_request_names_the_installed_package() {
+        let lock =
+            "a@^1.0.0:\n  version \"1.0.0\"\n  dependencies:\n    b-alias \"npm:b@^2.0.0\"\n";
+        assert_eq!(
+            edges_of(YarnManifestParser.parse_lock_edges(lock).unwrap()),
+            vec![("a".into(), "b".into(), None)]
+        );
+    }
+
+    /// The installed name comes from a registry tarball, scoped or not, and
+    /// never from a source that is not one.
+    #[test]
+    fn a_registry_tarball_names_its_package() {
+        for (url, want) in [
+            (
+                "https://registry.yarnpkg.com/string-width/-/string-width-4.2.3.tgz#26",
+                Some("string-width"),
+            ),
+            (
+                "https://registry.yarnpkg.com/@isaacs/cliui/-/cliui-8.0.2.tgz#b3",
+                Some("@isaacs/cliui"),
+            ),
+            (
+                "https://npm.example/api/npm/@types%2fnode/-/node-20.1.0.tgz",
+                Some("@types/node"),
+            ),
+            ("https://codeload.github.com/a/b/tar.gz/abc", None),
+            ("https://registry.yarnpkg.com/ms/-/other-2.1.3.tgz", None),
+        ] {
+            assert_eq!(yarn_tarball_name(url).as_deref(), want, "{url}");
+        }
+    }
+
+    /// A v1 entry installed from a registry is named by its tarball even when
+    /// every descriptor in its header is an alias.
+    #[test]
+    fn a_v1_entry_is_named_by_its_tarball() {
+        let lock = "\"x-alias@npm:x@^1.0.0\":\n  version \"1.0.0\"\n  resolved \"https://registry.yarnpkg.com/x/-/x-1.0.0.tgz\"\n";
+        assert_eq!(
+            pins(YarnManifestParser.parse_lock(lock).unwrap()),
+            vec![pin("x", "1.0.0")]
         );
     }
 

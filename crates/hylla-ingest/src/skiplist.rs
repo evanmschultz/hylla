@@ -1,21 +1,20 @@
 //! The declared ingest skip list (SPEC §6.6.5).
 //!
 //! Ingest scope is all-minus-skip-list, never an allow-list. What is skipped
-//! is the user's declaration (`[ingest.skip]`, seeded by
-//! [`hylla_config::SKIP_LIST_DEFAULTS_TOML`]), and every file it drops is
-//! named in the ingest report beside the list that dropped it: a skip nobody
-//! can see is a silent cap.
+//! is the user's declaration — the shipped definition
+//! ([`hylla_config::SKIP_LIST_SHIPPED_JSON`]) under the `settings.db` row
+//! [`hylla_config::SKIP_LIST_ROW`] — and every file it drops is named in the
+//! ingest report beside the list that dropped it: a skip nobody can see is a
+//! silent cap.
 //!
 //! Literal matching only — an exact file name, a directory name at any depth,
 //! an extension ignoring ASCII case — so what a declaration matches is
 //! readable off the declaration itself.
 
 use camino::Utf8Path;
-use hylla_config::{
-    Cascade, ConfigError, Layer, Provenance, Resolved, SKIP_LIST_DEFAULTS_TOML,
-    SkipListDeclaration, resolve_skip_list,
-};
+use hylla_config::{ConfigError, Provenance, Resolved, SkipListDeclaration, resolve_skip_list};
 use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
 
 /// Which literal in which list matched a skipped path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,24 +75,23 @@ impl SkipList {
         }
     }
 
-    /// Resolves `[ingest.skip]` from a host's cascade.
+    /// The list `row` declares over the shipped definition; `None` is a host
+    /// holding no row.
     ///
     /// # Errors
-    /// As [`resolve_skip_list`]: a list the cascade does not carry is
-    /// [`ConfigError::MissingKey`], so the host must layer the shipped seed.
-    pub fn resolve(cascade: &Cascade) -> Result<Self, ConfigError> {
-        resolve_skip_list(cascade).map(Self::from_declaration)
+    /// As [`resolve_skip_list`]: a malformed row, or a literal that can never
+    /// match.
+    pub fn from_row(row: Option<&Json>) -> Result<Self, ConfigError> {
+        resolve_skip_list(row).map(Self::from_declaration)
     }
 
-    /// The shipped seed alone, for a host that layers no config of its own.
+    /// The shipped definition alone, for a host that holds no `settings.db`.
     ///
     /// # Panics
-    /// Never on a released build: the seed's validity is asserted by test.
+    /// Never on a released build: the definition's validity is asserted by test.
     #[must_use]
     pub fn shipped() -> Self {
-        let mut cascade = Cascade::new();
-        cascade.push(Layer::defaults(SKIP_LIST_DEFAULTS_TOML).expect("shipped seed is valid TOML"));
-        Self::resolve(&cascade).expect("shipped seed declares every list")
+        Self::from_row(None).expect("shipped skip list is valid")
     }
 
     /// A list built from literals, reported as a built-in default.
