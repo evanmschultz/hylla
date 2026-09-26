@@ -8,7 +8,7 @@
 //! `max_iterations` on loops, nesting depth ≤ [`MAX_NESTING`], and no blank
 //! half in an agent step's prompt key.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -198,6 +198,7 @@ pub fn validate(def: &WorkflowDefinition) -> Result<(), Vec<ValidationError>> {
 /// at run start and refuses an undeclared one there.
 fn check_subscriptions(def: &WorkflowDefinition, errs: &mut Vec<ValidationError>) {
     let mut seen: HashSet<&str> = HashSet::new();
+    let mut targets: HashMap<&str, &str> = HashMap::new();
     for (i, sub) in def.subscriptions.iter().enumerate() {
         let path = format!("subscriptions/{i}");
         let mut refuse = |code, message: String| {
@@ -216,6 +217,19 @@ fn check_subscriptions(def: &WorkflowDefinition, errs: &mut Vec<ValidationError>
             refuse(
                 ValidationCode::SubscriptionInvalid,
                 format!("subscription id {:?} is declared twice", sub.id),
+            );
+        }
+        // A handler is one step instance per run, so a second subscription on it
+        // could never run it again: the declaration would promise an activation
+        // the engine cannot deliver. One subscription lists every event instead.
+        if let Some(first) = targets.insert(sub.activate.as_str(), sub.id.as_str()) {
+            refuse(
+                ValidationCode::SubscriptionTargetInvalid,
+                format!(
+                    "subscriptions {first:?} and {:?} both activate {:?}; declare one \
+                     subscription listing every event",
+                    sub.id, sub.activate
+                ),
             );
         }
         if sub.on.is_empty() {
@@ -1686,7 +1700,7 @@ mod tests {
     #[test]
     fn rejects_unusable_subscriptions() {
         let mut d = def(Graph {
-            nodes: vec![agent("a"), agent("h")],
+            nodes: vec![agent("a"), agent("h"), agent("h2")],
             edges: vec![],
         });
         d.subscriptions = vec![
@@ -1703,7 +1717,7 @@ mod tests {
             crate::def::Subscription {
                 id: " ".into(),
                 on: vec!["run_started".into()],
-                activate: "h".into(),
+                activate: "h2".into(),
             },
         ];
         let errs = validate(&d).expect_err("must refuse");
@@ -1716,6 +1730,36 @@ mod tests {
                 ValidationCode::SubscriptionInvalid,
             ]
         );
+    }
+
+    /// Two subscriptions activating ONE handler are refused, naming both: the
+    /// handler is one step instance per run and could not run for each.
+    #[test]
+    fn rejects_two_subscriptions_activating_one_handler() {
+        let mut d = def(Graph {
+            nodes: vec![agent("a"), agent("h")],
+            edges: vec![],
+        });
+        let sub = |id: &str, on: &str| crate::def::Subscription {
+            id: id.into(),
+            on: vec![on.into()],
+            activate: "h".into(),
+        };
+        d.subscriptions = vec![
+            sub("on-start", "run_started"),
+            sub("on-answer", "human_gate_resumed"),
+        ];
+        let errs = validate(&d).expect_err("must refuse");
+        assert_eq!(
+            codes(&errs),
+            vec![ValidationCode::SubscriptionTargetInvalid]
+        );
+        let msg = &errs[0].message;
+        assert!(
+            msg.contains("on-start") && msg.contains("on-answer") && msg.contains("\"h\""),
+            "{msg}"
+        );
+        assert_eq!(errs[0].path, "subscriptions/1");
     }
 
     /// A dormant, edge-free, input-free agent target passes.
