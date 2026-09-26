@@ -315,11 +315,22 @@ async fn build_server(
     let pairing_units =
         hylla_checks::DeclaredUnits::new(unit_rules.clone(), hylla_ingest::router::node_language)
             .context("hold one unit-rule declaration per language for pairing scopes")?;
+    // Absent row: surface kinds stay undeclared and the frontier names them.
+    let kind_rules = match settings
+        .enrichment_kind_rules()
+        .await
+        .context("load the declared enrichment kind rules")?
+    {
+        Some(rules) => rules.declared()?,
+        None => Default::default(),
+    };
     let eligibility = hylla_enrich::DeclaredEligibilityPolicy::new(
         unit_rules,
         hylla_ingest::router::node_language,
     )
-    .context("hold one unit-rule declaration per language")?;
+    .context("hold one unit-rule declaration per language")?
+    .with_kind_rules(kind_rules)
+    .context("hold the declared enrichment kind rules")?;
     // The config-resolved git commit identity (`gdd.commit_name`/`_email`).
     // `None` = unset: skip injection so boot never blocks non-GDD usage — the
     // GDD-commit leg ALONE then fail-loud rejects (`CommitIdentityUnset`) at call

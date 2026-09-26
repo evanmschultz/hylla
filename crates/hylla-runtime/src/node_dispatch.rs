@@ -179,7 +179,8 @@ pub(crate) async fn run_for_each(
         session = next;
         released.map_err(fault)?;
     }
-    let (_, left) = call(session, feed_tool, authority).await;
+    let (session, left) = call(session, feed_tool, authority).await;
+    close(session).await;
     let frontier_empty = node_ids(&left.map_err(fault)?).is_empty();
 
     let report = json!({
@@ -231,6 +232,13 @@ async fn open(
         .await
         .map_err(|e| AgentSpawnError::Spawn(format!("open the drive's upstream: {e}")))?
         .map_err(|e| AgentSpawnError::Spawn(format!("open the drive's upstream: {e}")))
+}
+
+/// Ends the session off the async runtime: its drop waits, up to the ceiling, for the server to
+/// exit on EOF.
+async fn close(session: UpstreamSession) {
+    // A panic here is a drop that panicked; the session is gone either way.
+    let _ = tokio::task::spawn_blocking(move || drop(session)).await;
 }
 
 /// One blocking call, off the async runtime. The session moves in and back out so it is never

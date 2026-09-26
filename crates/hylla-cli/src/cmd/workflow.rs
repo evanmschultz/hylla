@@ -264,9 +264,17 @@ pub async fn run(
         .context("render the declared steps' prompts")?;
     // Every server this run starts reads THIS process's store, under the profile its artifact
     // was ingested with — never the platform default a cleared environment would resolve.
-    let serve = RunServe::resolve(&db, &dirs, &artifact.artifact_id, &artifact.branch)
-        .await
-        .context("resolve what this run binds on every server it starts")?;
+    // Settings rows included: the embedding provider is the one the servers themselves resolve.
+    let serve_cascade = common::build_cascade_with_settings(config_path).await?;
+    let serve = RunServe::resolve(
+        &db,
+        &dirs,
+        &serve_cascade,
+        &artifact.artifact_id,
+        &artifact.branch,
+    )
+    .await
+    .context("resolve what this run binds on every server it starts")?;
     let route_inputs = probe_route_inputs(
         &db,
         admitted.definition(),

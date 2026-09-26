@@ -222,6 +222,7 @@ fn declared_upstream(
     row: &AgentRouteRow,
     serve: &RunServe,
 ) -> Result<UpstreamCommand, RuntimeError> {
+    let server_env = serve.server_env()?;
     let mut env = row
         .upstream_env_names
         .iter()
@@ -230,9 +231,15 @@ fn declared_upstream(
             let value = resolve_secret_from_env(&var)?;
             Ok((var.as_str().to_owned(), value))
         })
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .map_or(true, |(name, _)| !server_env.contains_key(name))
+        })
         .collect::<Result<Vec<_>, RuntimeError>>()?;
-    // A declared NAME can never be one of these: the reserved prefix is refused above.
-    env.extend(serve.server_env());
+    // A declared NAME is never the root (the reserved prefix is refused above); one naming the
+    // embedding key the run already passes would only repeat it.
+    env.extend(server_env);
     let mut args = row.upstream_args.clone();
     serve.bind_args(&row.agent_type, &mut args)?;
     Ok(UpstreamCommand {

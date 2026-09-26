@@ -1284,7 +1284,35 @@ pub enum ServeStdioError {
     /// The declared board channel could not start or stopped with an error.
     #[error(transparent)]
     BoardChannel(#[from] board_channel::BoardChannelError),
+    /// The session ended but its `audit.db` run could not be closed, so it would read as still
+    /// running.
+    #[error("close audit run {run_id} as `{outcome}`")]
+    AuditClose {
+        /// The live run left open.
+        run_id: String,
+        /// The outcome it should have been closed with.
+        outcome: String,
+        /// Why the close failed.
+        #[source]
+        source: hylla_audit::AuditError,
+    },
+    /// The clock gave no end time to close the session's audit run with.
+    #[error("close audit run {run_id}: no end time ({detail})")]
+    AuditCloseClock {
+        /// The live run left open.
+        run_id: String,
+        /// The clock's failure.
+        detail: String,
+    },
 }
+
+/// The live run's outcome when its session ends on the client closing the pipe.
+const SESSION_EXITED: &str = "exited";
+/// The live run's outcome when its session ends on an error.
+const SESSION_FAILED: &str = "failed";
+/// xxHash64 of the empty byte string. A live session keeps no transcript file: its stream is its
+/// own `tool_calls` rows.
+const NO_TRANSCRIPT_XXH64: &str = "ef46db3751d8e999";
 
 /// Serves `server` over stdio (`transport-io`) until the client disconnects
 /// (stdin EOF) or the service task ends.
@@ -1300,7 +1328,62 @@ pub enum ServeStdioError {
 ///
 /// A declared board channel takes its "already seen" snapshot BEFORE the
 /// handshake, so an answer written while the client connects is still pushed.
+///
+/// However the session ends, a live `audit.db` run it opened is closed with
+/// that ending — never left reading as running.
 pub async fn serve_stdio(server: HyllaServer) -> Result<(), ServeStdioError> {
+    let audit = server.audit.clone();
+    let live_run = std::sync::Arc::clone(&server.live_run);
+    let served = serve_session(server).await;
+    let closed = match (audit, live_run.get()) {
+        (Some(audit), Some(run_id)) => close_live_run(&audit, run_id, served.is_ok()).await,
+        _ => Ok(()),
+    };
+    match (served, closed) {
+        (Err(served), Err(closed)) => {
+            tracing::error!(error = %closed, "the failed session's audit run stays open");
+            Err(served)
+        }
+        (Err(served), Ok(())) => Err(served),
+        (Ok(()), closed) => closed,
+    }
+}
+
+async fn close_live_run(
+    audit: &hylla_audit::AuditDb,
+    run_id: &str,
+    clean: bool,
+) -> Result<(), ServeStdioError> {
+    let outcome = if clean {
+        SESSION_EXITED
+    } else {
+        SESSION_FAILED
+    };
+    let failed = |source| ServeStdioError::AuditClose {
+        run_id: run_id.to_owned(),
+        outcome: outcome.to_owned(),
+        source,
+    };
+    let ended_ms = epoch_ms().map_err(|err| ServeStdioError::AuditCloseClock {
+        run_id: run_id.to_owned(),
+        detail: err.message.to_string(),
+    })?;
+    audit
+        .finish_live_run(
+            run_id,
+            &hylla_audit::LiveRunFinish {
+                ended_ms,
+                outcome: outcome.to_owned(),
+                usage_json: "{}".to_owned(),
+                transcript_xxh64: NO_TRANSCRIPT_XXH64.to_owned(),
+            },
+        )
+        .await
+        .map(|_| ())
+        .map_err(failed)
+}
+
+async fn serve_session(server: HyllaServer) -> Result<(), ServeStdioError> {
     use rmcp::ServiceExt as _;
 
     let watcher = match (&server.board_channel, &server.work) {
@@ -1350,6 +1433,69 @@ mod tests {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         Arc::new(storage)
+    }
+
+    /// A session's live run is closed with how the session ended: `exited` on a clean end,
+    /// `failed` on an error — and a run still holding a pending call refuses loudly rather than
+    /// losing that call.
+    #[tokio::test]
+    async fn a_live_run_closes_with_the_sessions_real_ending() {
+        let audit = hylla_audit::AuditDb::open_in_memory().await.expect("audit");
+        for (run_id, clean, expected) in [("clean", true, "exited"), ("broken", false, "failed")] {
+            audit
+                .start_live_run(&hylla_audit::LiveRunStart {
+                    run_id: run_id.to_owned(),
+                    workflow_id: None,
+                    agent_id: "client".to_owned(),
+                    run_kind: "mcp-serve".to_owned(),
+                    step_key: None,
+                    harness: "client/0".to_owned(),
+                    model: String::new(),
+                    started_ms: 1,
+                })
+                .await
+                .expect("start");
+            close_live_run(&audit, run_id, clean).await.expect("close");
+            let run = audit
+                .runs_by_agent("client", None)
+                .await
+                .expect("runs")
+                .items
+                .into_iter()
+                .find(|r| r.run_id == run_id)
+                .expect("row");
+            assert_eq!(run.outcome, expected);
+            assert!(run.ended_ms.is_some());
+        }
+
+        audit
+            .start_live_run(&hylla_audit::LiveRunStart {
+                run_id: "mid-call".to_owned(),
+                workflow_id: None,
+                agent_id: "client".to_owned(),
+                run_kind: "mcp-serve".to_owned(),
+                step_key: None,
+                harness: "client/0".to_owned(),
+                model: String::new(),
+                started_ms: 1,
+            })
+            .await
+            .expect("start");
+        audit
+            .start_live_tool_call(
+                "mid-call",
+                &hylla_audit::LiveToolCallStart {
+                    ts_ms: 2,
+                    tool_name: "t".to_owned(),
+                    args_json: "{}".to_owned(),
+                },
+            )
+            .await
+            .expect("pending call");
+        assert!(matches!(
+            close_live_run(&audit, "mid-call", true).await,
+            Err(ServeStdioError::AuditClose { .. })
+        ));
     }
 
     /// Compile-time proof `HyllaServer` actually implements `ServerHandler`

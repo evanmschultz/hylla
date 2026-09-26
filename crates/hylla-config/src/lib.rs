@@ -79,9 +79,9 @@ pub use prompts::{
 };
 pub use provenance::{Provenance, Resolved};
 pub use providers::{
-    EnvVarName, ProviderAuthMode, ProviderBaseUrl, ProviderConfig, ProviderModelRoute, ProviderRef,
-    ProviderSetting, ResolvedProviderModel, WireModel, resolve_provider, resolve_provider_model,
-    resolve_secret_from_env, split_provider_model,
+    EMBED_CONTENT_ALGO, EnvVarName, ProviderAuthMode, ProviderBaseUrl, ProviderConfig,
+    ProviderModelRoute, ProviderRef, ProviderSetting, ResolvedProviderModel, WireModel,
+    resolve_provider, resolve_provider_model, resolve_secret_from_env, split_provider_model,
 };
 pub use skip_list::{
     SKIP_DIRS_FIELD, SKIP_EXTENSIONS_FIELD, SKIP_FILENAMES_FIELD, SKIP_LIST_ROW,

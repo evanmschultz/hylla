@@ -591,6 +591,11 @@ pub fn resolve_provider(
     })
 }
 
+/// The algo key content embeddings resolve under. One definition, because every
+/// surface that embeds and every run that starts a server embedding for it must
+/// read the same declaration.
+pub const EMBED_CONTENT_ALGO: &str = "embed_content";
+
 /// Resolves one full algorithm model, its typed route, and selected provider.
 ///
 /// The algorithm table is resolved exactly once from `cascade`; route parsing

@@ -145,6 +145,14 @@ async fn every_served_tool_call_is_recorded_including_refusals() {
         "exactly one live run for this session: {:?} stderr={stderr}",
         runs.items
     );
+    // The session ended on EOF, so its run is closed as exited, never left running.
+    let run = &runs.items[0];
+    assert!(
+        output.status.success(),
+        "serve exits cleanly on EOF: stderr={stderr}"
+    );
+    assert_eq!(run.outcome, "exited", "{run:?} stderr={stderr}");
+    assert!(run.ended_ms.is_some(), "{run:?}");
     let calls = audit
         .tool_call_lifecycles(&runs.items[0].run_id, None)
         .await
@@ -176,4 +184,73 @@ async fn every_served_tool_call_is_recorded_including_refusals() {
         hylla_audit::ToolCallLifecycle::Finished
     );
     assert!(refused_row.record.is_error, "{:?}", refused_row.record);
+}
+
+/// A run's drive talks to its server through a session and then drops it. The server's audit run
+/// must end closed — the drop gives it EOF and time to close, and a kill that landed first would
+/// leave the row reading as running forever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_drive_session_leaves_its_server_run_closed() {
+    let config_dir = tempfile::tempdir().expect("tempdir");
+    let config_path = config_dir.path().join("hylla.toml");
+    let data_dir = config_dir.path().join("state");
+    std::fs::write(
+        &config_path,
+        format!(
+            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
+            data_dir.to_str().expect("utf8 tempdir"),
+            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
+        ),
+    )
+    .expect("write config");
+    let upstream = hylla_runtime::upstream::UpstreamCommand {
+        command: env!("CARGO_BIN_EXE_hylla").to_owned(),
+        args: vec![
+            "--config".to_owned(),
+            config_path.to_str().expect("utf8").to_owned(),
+            "serve".to_owned(),
+            "--artifact-id".to_owned(),
+            ARTIFACT.to_owned(),
+            "--branch".to_owned(),
+            BRANCH.to_owned(),
+            "--version-pin".to_owned(),
+            PIN.to_owned(),
+        ],
+        env: Vec::new(),
+    };
+    tokio::task::spawn_blocking(move || {
+        let mut session = hylla_runtime::upstream::UpstreamSession::open(
+            &upstream,
+            std::time::Duration::from_secs(60),
+        )
+        .expect("the real serve answers the handshake");
+        session
+            .call_tool(
+                "hylla_search",
+                json!({
+                    "query": "anything",
+                    "artifact_id": ARTIFACT,
+                    "branch": BRANCH,
+                    "version_pin": PIN,
+                    "reinforce": false,
+                }),
+            )
+            .expect("a served call");
+        drop(session);
+    })
+    .await
+    .expect("the session thread");
+
+    let audit = hylla_audit::AuditDb::open(
+        camino::Utf8PathBuf::from_path_buf(data_dir.join("audit.db")).expect("utf8 audit path"),
+    )
+    .await
+    .expect("open audit.db");
+    let runs = audit
+        .runs_by_agent("hylla-runtime-driver", None)
+        .await
+        .expect("runs by agent");
+    assert_eq!(runs.items.len(), 1, "{:?}", runs.items);
+    assert_eq!(runs.items[0].outcome, "exited", "{:?}", runs.items[0]);
+    assert!(runs.items[0].ended_ms.is_some(), "{:?}", runs.items[0]);
 }

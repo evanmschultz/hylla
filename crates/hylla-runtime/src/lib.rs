@@ -386,7 +386,7 @@ pub mod run {
             SpawnEngine::new(composition.spawn_concurrency),
             composition.audit,
             composition.run_root,
-            composition.serve.server_env(),
+            composition.serve.server_env()?,
         );
         let claim_units = u32::try_from(composition.spawn_concurrency).map_err(|_| {
             RuntimeError::SpawnBoundTooLarge {
@@ -877,6 +877,7 @@ pub mod run {
         let serve = crate::serve_binding::RunServe::resolve(
             &host.settings,
             &host.dirs,
+            &host.cascade,
             &admitted.record().artifact_id,
             &admitted.record().branch,
         )

@@ -77,11 +77,13 @@ impl Report {
     /// carried a reported-not-fatal error — today only a committed ingest whose
     /// post-commit `--doi` bind failed (DL-46): the report still PRINTS (the
     /// committed counts stay visible), but the operator's exit code is non-zero
-    /// so a scripting harness detects the bind failure. Every other report is
-    /// `SUCCESS`.
+    /// so a scripting harness detects the bind failure — and a workflow run
+    /// whose disposition is `failed`, whose printed report carries the reason.
+    /// Every other report is `SUCCESS`.
     pub fn exit_code(&self) -> std::process::ExitCode {
         match self {
             Report::Ingest(r) if r.doi_bind_error.is_some() => std::process::ExitCode::FAILURE,
+            Report::Workflow(r) if r.status == RunStatus::Failed => std::process::ExitCode::FAILURE,
             _ => std::process::ExitCode::SUCCESS,
         }
     }
@@ -672,6 +674,42 @@ mod tests {
             line.contains("no route for enrichment"),
             "the reason is on the human line: {line}"
         );
+        assert_eq!(
+            format!("{:?}", report.exit_code()),
+            format!("{:?}", std::process::ExitCode::FAILURE),
+            "a failed run exits non-zero"
+        );
+    }
+
+    /// Only a failed disposition changes the exit status.
+    #[test]
+    fn a_workflow_report_exits_non_zero_only_when_failed() {
+        for (status, failure) in [
+            (RunStatus::Completed, false),
+            (RunStatus::Suspended, false),
+            (RunStatus::Cancelled, false),
+            (RunStatus::Failed, true),
+        ] {
+            let report = Report::Workflow(crate::cmd::workflow::WorkflowRunReport {
+                workflow_id: "wf1".to_string(),
+                name: "n".to_string(),
+                schema_version: 1,
+                run_id: "wf1".to_string(),
+                status,
+                error: None,
+                suspended: None,
+            });
+            let expected = if failure {
+                std::process::ExitCode::FAILURE
+            } else {
+                std::process::ExitCode::SUCCESS
+            };
+            assert_eq!(
+                format!("{:?}", report.exit_code()),
+                format!("{expected:?}"),
+                "{status:?}"
+            );
+        }
     }
 
     /// THE PREVIEW CAP IS ANNOUNCED, NEVER SILENT. The human search line lists

@@ -479,7 +479,8 @@ impl SettingsDb {
     }
 
     /// Seeds every shipped declaration ingest and enrichment read — unit rules,
-    /// language-server declarations, their session bounds and pool policy — writing only keys never seeded
+    /// language-server declarations, their session bounds and pool policy, and
+    /// which surface kinds are summarized — writing only keys never seeded
     /// before, so removals and edits survive. One entry point so
     /// no startup path can seed one half and forget the other. Returns the
     /// count inserted.
@@ -491,7 +492,8 @@ impl SettingsDb {
             + self.seed_default_lsp_servers().await?
             + self.seed_default_lsp_session_bounds().await?
             + self.seed_default_lsp_session_pool().await?
-            + self.seed_default_artifact_types().await?)
+            + self.seed_default_artifact_types().await?
+            + self.seed_default_enrichment_kind_rules().await?)
     }
 }
 
