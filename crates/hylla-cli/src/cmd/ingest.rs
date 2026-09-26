@@ -1223,7 +1223,7 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
-                artifact_type: "code".into(),
+                artifact_type: "paper".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
             },

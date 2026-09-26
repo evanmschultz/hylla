@@ -2678,7 +2678,7 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                artifact_type: "code".into(),
+                artifact_type: "paper".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 split_max_chars: None,

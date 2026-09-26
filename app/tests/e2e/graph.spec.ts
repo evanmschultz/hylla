@@ -1,7 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { collectBrowserErrors } from "./console-collectors";
-import { grantSweepBudget, sweepForNode } from "./hover-sweep";
+import {
+  grantSweepBudget,
+  pickCandidateNode,
+  sweepForNode,
+} from "./hover-sweep";
 import { CODE_DECLARATION, makeStandaloneRepo } from "./standalone-repo";
 
 /**
@@ -257,16 +261,8 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     });
     await awaitCosmosReady(page);
 
-    const root = page.getByTestId("graph-canvas-root");
-    const rootBox = await root.boundingBox();
-    expect(rootBox).not.toBeNull();
-    if (!rootBox) return;
-    const foldable = await sweepForNode(
-      page,
-      rootBox,
-      grantSweepBudget(),
-      true,
-    );
+    await expect(page.getByTestId("graph-canvas-root")).toBeVisible();
+    const foldable = await pickCandidateNode(page, "foldable");
     expect(
       foldable,
       "corpus must contain a foldable (hasChildren) node",

@@ -96,7 +96,7 @@ async fn pieces_tile_every_fixture_file_exactly() {
     let nodes = world.nodes().await;
     let edges = world.edges().await;
     let by_id: BTreeMap<&NodeId, &Node> = nodes.iter().map(|n| (&n.core.id, n)).collect();
-    let files = world.git.files(BRANCH);
+    let files = world.git.ingested_files(BRANCH);
     let mut languages = BTreeSet::new();
     let mut wrong = BTreeMap::new();
     let mut reached: BTreeMap<String, usize> = BTreeMap::new();

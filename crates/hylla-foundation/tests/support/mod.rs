@@ -235,6 +235,28 @@ impl GitRepo {
             .clone()
     }
 
+    /// `branch`'s files the fixture ingest reads: [`FIXTURE_IGNORE`] removed by
+    /// the ingest's own matcher, so the artifact under test is exactly what
+    /// ingest was declared to take. Each pattern must drop a file, or the
+    /// declaration has drifted from the fixture.
+    pub fn ingested_files(&self, branch: &str) -> Files {
+        let ignore =
+            hylla_ingest::CallIgnore::new(FIXTURE_IGNORE).expect("setup: fixture ignore compiles");
+        let (kept, dropped): (Files, Files) = self
+            .files(branch)
+            .into_iter()
+            .partition(|(path, _)| !ignore.ignores(Utf8Path::new(path)));
+        for pattern in FIXTURE_IGNORE {
+            let one = hylla_ingest::CallIgnore::new(&[pattern]).expect("setup: pattern compiles");
+            assert!(
+                dropped.keys().any(|p| one.ignores(Utf8Path::new(p))),
+                "setup: fixture ignore `{pattern}` matches no file on `{branch}`"
+            );
+        }
+        assert!(!kept.is_empty(), "setup: fixture ignore drops every file");
+        kept
+    }
+
     /// Points HEAD at `branch` and makes the worktree + index match it.
     pub fn checkout(&self, branch: &str) {
         let files = self.files(branch);
