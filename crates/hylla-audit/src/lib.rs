@@ -105,8 +105,10 @@ impl AuditDb {
             .await
             .seal()?;
         // Migrate on a throwaway connection; the durable schema is shared by every
-        // per-operation connection opened later against the same file.
+        // per-operation connection opened later against the same file. It waits
+        // on a rival process's lock like every other connection here.
         let conn = db.connect().seal()?;
+        conn.busy_timeout(BUSY_TIMEOUT).seal()?;
         migrate::migrate(&conn).await?;
         Ok(Self {
             db: Arc::new(Db::File(Arc::new(db))),
