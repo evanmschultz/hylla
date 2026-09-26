@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # ONE source of truth for the lane naming. Four files used to hardcode it, which is why the
 # rename off cascade's `cas-` prefix never took: deleting the docs left the tools minting it.
 from worktrees import BRANCH_PREFIX, PREFIX  # noqa: E402
+import reap as reaptool  # noqa: E402  (`reap` is this module's own verb)
 
 REPO = Path("/Users/evanschultz/Developer/hylla/hylla/main")
 LANES = REPO.parent / "lanes"
@@ -93,6 +94,8 @@ SCRATCH_MARKER = re.compile(
     re.MULTILINE | re.IGNORECASE,
 )
 
+SCRATCH_MARKER_SOURCES = frozenset({".claude/tools/land.py", ".claude/tools/land_test.py"})
+
 
 def self_declared_scratch(lane: Path, paths: set[str]) -> set[str]:
     """Paths whose own comments say they are not meant to be kept.
@@ -104,6 +107,10 @@ def self_declared_scratch(lane: Path, paths: set[str]) -> set[str]:
     """
     found = set()
     for rel in paths:
+        # The two files that DEFINE the marker quote every spelling it hunts,
+        # so a content scan can never land an edit to either of them.
+        if rel in SCRATCH_MARKER_SOURCES:
+            continue
         target = lane / rel
         if not target.is_file():
             continue
@@ -164,8 +171,24 @@ def reap(lane: Path, branch: str) -> int:
             # A lane already deregistered by a half-failed remove is the case
             # this tool exists to clean up, not a reason to stop.
             if step == "reap worktree" and "is not a working tree" in err:
+                # A half-failed earlier remove leaves the folder behind holding
+                # nothing but regenerated output. Anything else in it is work.
+                leftovers = sorted(p.name for p in lane.iterdir()) if lane.is_dir() else []
+                if leftovers and leftovers != ["graphify-out"]:
+                    print(f"FAILED at {step}: deregistered but holds {leftovers}")
+                    return 1
+                shutil.rmtree(lane, ignore_errors=True)
                 print("ok reap worktree (already deregistered)")
                 continue
+            # The commit hook's graphify rebuild runs in the BACKGROUND, so it can
+            # recreate the directory between the clear above and this removal.
+            if step == "reap worktree" and "not empty" in err:
+                shutil.rmtree(generated, ignore_errors=True)
+                done = run(cmd, REPO)
+                if done.returncode == 0:
+                    print("ok reap worktree (after regenerated output)")
+                    continue
+                err = done.stderr.strip() or done.stdout.strip()
             if step == "reap branch" and "not found" in err:
                 print("ok reap branch (already gone)")
                 continue
@@ -177,6 +200,40 @@ def reap(lane: Path, branch: str) -> int:
         shutil.rmtree(lane, ignore_errors=True)
         run(["git", "worktree", "prune"], REPO)
         print("ok prune leftover")
+    return clean_build_dirs(lane.name[len(PREFIX):])
+
+
+def clean_build_dirs(job: str, root: Path | None = None) -> int:
+    """`cargo clean` every build dir this lane owned, as `reaptool.lane_build_dirs` names them.
+
+    Which names are this lane's, and which another live lane or the Dev app owns,
+    is decided there for `reap_lane` too. `reaptool.cargo_clean` refuses a held
+    build lock and a dir cargo did not make. A kept dir is reported, not a
+    failure; an ownership listing that cannot be trusted is a failure.
+    """
+    if root is None:
+        found = run([sys.executable, "-B", str(Path(__file__).with_name("reap.py")), "root"], REPO)
+        if found.returncode != 0:
+            print(f"FAILED at clean build dirs: no declared scratch root: {found.stderr.strip()}", file=sys.stderr)
+            return 1
+        root = Path(found.stdout.strip())
+    dirs, undecidable = reaptool.lane_build_dirs(job, REPO)
+    if undecidable:
+        print(f"FAILED at clean build dirs: {undecidable}; cleaned nothing", file=sys.stderr)
+        return 1
+    for name, why in dirs:
+        target = root / name
+        if not target.is_dir():
+            continue
+        if why:
+            print(f"kept {name}: {why}")
+            continue
+        status, detail = reaptool.cargo_clean(str(target), REPO)
+        if status == "failed":
+            print(f"FAILED at clean {target.name}: {detail}", file=sys.stderr)
+            return 1
+        print(f"ok clean {target.name} ({detail})" if status == "cleaned"
+              else f"kept {target.name}: {detail}")
     return 0
 
 

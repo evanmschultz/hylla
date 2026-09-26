@@ -236,7 +236,7 @@ impl StepCache {
         }
     }
 
-    /// Durably persists a successful result: write `<file>.tmp` → fsync → atomic
+    /// Durably persists a successful result: write a unique temp file → fsync → atomic
     /// rename → fsync the dir, so a reader never observes a half-written entry
     /// and a completed step survives a `kill -9` (AC4).
     pub async fn put(
@@ -262,7 +262,7 @@ impl StepCache {
     }
 }
 
-/// Crash-safe blocking write: create the dir, write `<file>.tmp`, fsync it,
+/// Crash-safe blocking write: create the dir, write a unique temp file, fsync it,
 /// atomic-rename to `file`, then fsync the dir — so a reader never sees a
 /// half-written entry and a completed step survives a `kill -9` (AC4).
 fn durable_write(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), EngineError> {
@@ -271,7 +271,15 @@ fn durable_write(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), EngineErro
         path: dir.to_path_buf(),
         source,
     })?;
-    let tmp = path.with_extension("json.tmp");
+    // A temp name unique per write: two writers of one entry (two engines
+    // driving the same run, a resume racing a re-drive) must never share a temp
+    // file, or one renames it away and the other's rename fails. Last rename
+    // wins; both carry the same content-addressed result.
+    let tmp = path.with_extension(format!(
+        "json.{}.{}.tmp",
+        std::process::id(),
+        next_tmp_seq()
+    ));
     let cache_err = |p: &Path| {
         let p = p.to_path_buf();
         move |source| EngineError::Cache {
@@ -284,6 +292,13 @@ fn durable_write(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), EngineErro
     f.sync_all().map_err(cache_err(&tmp))?;
     std::fs::rename(&tmp, path).map_err(cache_err(path))?;
     fsync_dir(dir)
+}
+
+/// Process-wide temp-file sequence; with the pid it makes each temp name unique.
+fn next_tmp_seq() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    SEQ.fetch_add(1, Ordering::Relaxed)
 }
 
 /// fsync a directory's own metadata so the rename above is durable (POSIX: open
@@ -370,9 +385,9 @@ pub struct AgentSpawnRequest {
     /// workflow context has no way to reach a spawner.
     pub authority: SpawnAuthority,
     /// The prompt key the step DECLARED. `Some` on every request built from a
-    /// definition step; `None` for a spawn no step declares (audit, fusion
-    /// sub-agents), which a spawner rendering task text from the key must refuse
-    /// rather than fill.
+    /// definition step, and on every entry point whose caller names one; `None`
+    /// for a spawn nothing declares, which a spawner rendering task text from
+    /// the key must refuse rather than fill.
     pub prompt: Option<PromptKey>,
     /// Resolved upstream inputs (a JSON object; also the `input_hash` preimage).
     pub inputs: Value,
@@ -724,6 +739,21 @@ pub enum EngineError {
         kind: String,
         /// The shapes that kind's declaration admits.
         expected: String,
+    },
+    /// A conditional arm named a hook kind but declares no predicate for it to
+    /// run. Nothing would ever evaluate under that kind, so the declaration
+    /// says something the run would silently not do.
+    #[error(
+        "conditional {node_id:?} arm {arm_index} names hook kind {kind:?} but has no \
+         predicate for it to run"
+    )]
+    ArmHookKindWithoutPredicate {
+        /// The conditional node's declared id.
+        node_id: String,
+        /// The 0-based index of the offending arm.
+        arm_index: usize,
+        /// The kind the arm named.
+        kind: String,
     },
     /// A spawned step task panicked.
     #[error("step task panicked: {0}")]
@@ -1243,6 +1273,12 @@ struct Subscriber {
     /// `(subscription id, event id)` pairs already activated, so re-reading the
     /// log cannot fire one match twice.
     fired: HashSet<(String, String)>,
+    /// Handlers already activated this drive. A handler is ONE step instance
+    /// per run — one step key, one cache entry — so a second matching event
+    /// cannot run it again; activating it twice would only race two spawns of
+    /// the same step. The first match is its recorded cause; later matches stay
+    /// in the durable log.
+    activated: HashSet<String>,
 }
 
 impl Subscriber {
@@ -1277,6 +1313,7 @@ impl Subscriber {
         Ok(Subscriber {
             subs: resolved,
             fired: HashSet::new(),
+            activated: HashSet::new(),
         })
     }
 
@@ -1295,6 +1332,9 @@ impl Subscriber {
                     continue;
                 }
                 if !self.fired.insert((sub.id.clone(), event.id.0.clone())) {
+                    continue;
+                }
+                if !self.activated.insert(sub.activate.clone()) {
                     continue;
                 }
                 out.push((sub.activate.clone(), Some(event.id.clone())));
@@ -1614,12 +1654,20 @@ async fn run_node<S: AgentSpawner + 'static>(
 ///
 /// An arm branches on `true`/`false`, so this SITE pins the result shape: what a
 /// declaration supplies here is the kind's NAME. A site with wider result
-/// freedom carries its own door.
+/// freedom carries its own door. An arm naming a kind but declaring no
+/// predicate is refused too: nothing would ever run under that kind.
 fn check_arm_hook_kinds(graph: &Graph, kinds: &HookKindRegistry) -> Result<(), EngineError> {
     for node in &graph.nodes {
         match node {
             Node::Conditional { id, arms, .. } => {
                 for (arm_index, arm) in arms.iter().enumerate() {
+                    if let (None, Some(kind)) = (&arm.predicate, &arm.hook_kind) {
+                        return Err(EngineError::ArmHookKindWithoutPredicate {
+                            node_id: id.clone(),
+                            arm_index,
+                            kind: kind.clone(),
+                        });
+                    }
                     if arm.predicate.is_some() {
                         let name = arm.hook_kind.as_deref().unwrap_or(SHIPPED_PREDICATE_KIND);
                         let kind = kinds.resolve(name)?;
@@ -1764,6 +1812,26 @@ async fn run_conditional<S: AgentSpawner + 'static>(
             json!({ "arm_index": arm_index }),
         )
         .await?;
+
+    // Every step an unselected arm declares at its top level is logged as
+    // skipped, caused by the selection — so a board shows it settled, not
+    // pending forever. Steps nested inside a skipped container are never
+    // instantiated and have no key to log.
+    for (i, arm) in arms.iter().enumerate() {
+        if i == arm_index {
+            continue;
+        }
+        for node in &arm.body.nodes {
+            let skipped = key.clone().push(StepSeg::Step(node.id().to_string()));
+            ctx.emit_caused(
+                EventName::StepSkipped,
+                Some(gate.clone()),
+                Some(skipped.render()),
+                json!({ "arm_index": i, "selected_arm": arm_index }),
+            )
+            .await?;
+        }
+    }
 
     // ONLY the selected arm's body spawns (AC3). Its nested leaves cache
     // individually; the conditional's own completion is cached below, so a resume
@@ -5174,5 +5242,224 @@ mod tests {
         let rows = rows_after(&db, &matched.id, "run-open").await;
         let started = row_for(&rows, "step_started", "handler");
         assert_eq!(started.caused_by.as_deref(), Some(matched.id.as_str()));
+    }
+
+    /// Two matching events logged before the run: the handler is one step, so
+    /// it spawns ONCE, caused by the first match — never two racing spawns of
+    /// one step key.
+    #[tokio::test]
+    async fn two_matching_events_activate_the_handler_once() {
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+        let (_tmp, cache) = cache_dir();
+        let mut ids = Vec::new();
+        for answer in ["go", "go again"] {
+            let e = emitter
+                .emit(
+                    EventName::HumanGateResumed,
+                    Some("run-twice".into()),
+                    Some("wf-sub".into()),
+                    None,
+                    json!({ "answer": answer }),
+                )
+                .await
+                .expect("matched");
+            ids.push(e.id);
+        }
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 30));
+        let received = fake.received.clone();
+        let engine = Engine::new(fake, cache, emitter, 4, RetryPolicy::none());
+        let report = engine
+            .run(
+                spec("run-twice", sub_def(&["human_gate_resumed"])),
+                CancelToken::new(),
+            )
+            .await
+            .expect("run");
+        assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
+
+        let handler_spawns = received
+            .lock()
+            .expect("received")
+            .iter()
+            .filter(|r| r.step_key == "handler")
+            .count();
+        assert_eq!(handler_spawns, 1, "one handler step, one spawn");
+        let rows = rows_after(&db, &ids[1], "run-twice").await;
+        let started = row_for(&rows, "step_started", "handler");
+        assert_eq!(started.caused_by.as_deref(), Some(ids[0].as_str()));
+    }
+
+    /// Many writers of ONE cache entry at once all succeed and leave exactly
+    /// the entry behind: no writer's temp file is another writer's.
+    #[tokio::test]
+    async fn concurrent_puts_of_one_entry_all_succeed() {
+        let (tmp, cache) = cache_dir();
+        let result = StepResult {
+            output: json!({ "v": 1 }),
+            hook_seed: None,
+        };
+        let mut set = JoinSet::new();
+        for _ in 0..64 {
+            let cache = cache.clone();
+            let result = result.clone();
+            set.spawn(async move { cache.put("run-race", "s", 7, &result).await });
+        }
+        while let Some(joined) = set.join_next().await {
+            joined
+                .expect("task")
+                .expect("every concurrent put succeeds");
+        }
+        assert_eq!(
+            cache.get("run-race", "s", 7).await.expect("get"),
+            Some(result)
+        );
+        let run_dir = cache.run_dir("run-race");
+        let left: Vec<_> = std::fs::read_dir(&run_dir)
+            .expect("run dir")
+            .map(|e| e.expect("entry").file_name())
+            .collect();
+        assert_eq!(
+            left.len(),
+            1,
+            "only the entry remains, no temp file: {left:?}"
+        );
+        assert_eq!(count_cache_files(&tmp.0), 1);
+    }
+
+    /// A kind named on an arm with NO predicate would never run: refused at
+    /// the door, naming the arm and the kind, with zero steps spawned.
+    #[tokio::test]
+    async fn an_arm_hook_kind_without_predicate_refuses_the_run() {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let keys_src = fake.received.clone();
+        let mut d = cond_def(
+            Inputs::new(),
+            vec![
+                arm(Some("true"), "t"),
+                Arm {
+                    hook_kind: Some("gate_check".into()),
+                    ..arm(None, "d")
+                },
+            ],
+        );
+        d.hook_kinds = vec![HookKindDecl::new("gate_check", &[JsonShape::Boolean])];
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+        let err = engine
+            .run(seeded_spec("r", d, 1), CancelToken::new())
+            .await
+            .expect_err("a kind with no predicate must refuse the run");
+        assert!(
+            matches!(err, EngineError::ArmHookKindWithoutPredicate { ref node_id, arm_index, ref kind }
+                if node_id == "c" && arm_index == 1 && kind == "gate_check"),
+            "got {err:?}"
+        );
+        assert!(keys_src.lock().unwrap().is_empty(), "no step may spawn");
+    }
+
+    /// A conditional whose first arm names an undeclared kind, wrapped in the
+    /// given container.
+    fn undeclared_kind_inside(wrap: impl FnOnce(Graph) -> Node) -> WorkflowDefinition {
+        let inner = Node::Conditional {
+            id: "c".into(),
+            inputs: Inputs::new(),
+            arms: vec![
+                Arm {
+                    predicate: Some("true".into()),
+                    hook_kind: Some("gate_check".into()),
+                    ..arm(None, "t")
+                },
+                arm(None, "d"),
+            ],
+        };
+        def(
+            "wf-nested",
+            Graph {
+                nodes: vec![wrap(Graph {
+                    nodes: vec![inner],
+                    edges: vec![],
+                })],
+                edges: vec![],
+            },
+        )
+    }
+
+    async fn refuses_undeclared_kind(d: WorkflowDefinition) {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let keys_src = fake.received.clone();
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+        let err = engine
+            .run(seeded_spec("r", d, 1), CancelToken::new())
+            .await
+            .expect_err("a nested undeclared kind must refuse the run");
+        assert!(
+            matches!(err, EngineError::HookKinds(HookKindError::Unknown { ref name, .. })
+                if name == "gate_check"),
+            "got {err:?}"
+        );
+        assert!(keys_src.lock().unwrap().is_empty(), "no step may spawn");
+    }
+
+    /// The door descends into a `pipeline` body.
+    #[tokio::test]
+    async fn nested_in_pipeline_arm_hook_kind_refused() {
+        refuses_undeclared_kind(undeclared_kind_inside(|body| Node::Pipeline {
+            id: "p".into(),
+            body,
+        }))
+        .await;
+    }
+
+    /// The door descends into a `loop` body.
+    #[tokio::test]
+    async fn nested_in_loop_arm_hook_kind_refused() {
+        refuses_undeclared_kind(undeclared_kind_inside(|body| Node::Loop {
+            id: "l".into(),
+            body,
+            max_iterations: Some(1),
+        }))
+        .await;
+    }
+
+    /// Each step an unselected arm declares is logged `step_skipped`, caused by
+    /// the selection, and folds to the Skipped column; the selected arm's step
+    /// is never logged skipped.
+    #[tokio::test]
+    async fn an_unselected_arms_steps_are_logged_skipped() {
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+        let (_tmp, cache) = cache_dir();
+        let d = cond_def(Inputs::new(), vec![arm(Some("false"), "t"), arm(None, "d")]);
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let engine = Engine::new(fake, cache, emitter.clone(), 4, RetryPolicy::none());
+        let r = engine
+            .run(seeded_spec("run-skip", d, 1), CancelToken::new())
+            .await
+            .expect("run");
+        assert_eq!(r.status, RunStatus::Completed);
+
+        let rows = all_rows(&db, "run-skip").await;
+        let gate = row_for(&rows, "gate_passed", "c");
+        let skipped = row_for(&rows, "step_skipped", "c/t");
+        assert_eq!(skipped.caused_by.as_deref(), Some(gate.id.as_str()));
+        assert_eq!(
+            skipped.payload,
+            json!({ "arm_index": 0, "selected_arm": 1 })
+        );
+        assert!(
+            rows.iter()
+                .all(|r| !(r.name == "step_skipped" && r.step_key.as_deref() == Some("c/d"))),
+            "the selected arm's step is not skipped"
+        );
+
+        let evs = emitter
+            .events_after(None, Some("run-skip"), None)
+            .await
+            .expect("evs");
+        let board = Board::fold(&evs.items);
+        assert_eq!(board.column_of("c/t"), Some(Column::Skipped));
+        assert_eq!(board.column_of("c/d"), Some(Column::Done));
     }
 }

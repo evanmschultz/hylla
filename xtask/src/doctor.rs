@@ -334,8 +334,9 @@ mod tests {
 
     #[test]
     fn the_real_package_json_is_readable() {
-        let text = std::fs::read_to_string(crate::workspace_root().join("app/package.json"))
-            .expect("app/package.json");
+        let text =
+            std::fs::read_to_string(crate::workspace_root().unwrap().join("app/package.json"))
+                .expect("app/package.json");
         assert!(pinned_pnpm(&text).is_some());
         assert!(node_min_major(&text).is_some());
     }

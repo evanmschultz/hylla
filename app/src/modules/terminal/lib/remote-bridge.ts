@@ -3,9 +3,13 @@ import {
   type RemoteConnection,
 } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
+import { invoke } from "@tauri-apps/api/core";
 import type { PtySession } from "./pty-bridge";
 
-/** A desktop terminal session this leaf mirrors; the desktop owns its lifetime and size. */
+/**
+ * A desktop terminal session this leaf mirrors. The desktop owns its lifetime;
+ * its size is the screen of whichever device has control.
+ */
 export type RemoteTarget = {
   connection: RemoteConnection;
   sessionId: number;
@@ -99,7 +103,12 @@ export function attachRemote(
         );
       }
     },
-    resize: async () => {},
+    // The phone's screen, not its grid: the desktop keeps it and resizes the
+    // terminal to it only when this phone takes control.
+    resize: async (cols, rows) => {
+      if (closed || connection.state === "closed") return;
+      await invoke("pty_resize", { id: sessionId, cols, rows });
+    },
     close: async () => {
       if (closed) return;
       closed = true;

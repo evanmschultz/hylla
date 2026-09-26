@@ -15,9 +15,6 @@
     "deny": [
       "DesignSync",
       "NotebookEdit",
-      "CronCreate",
-      "CronDelete",
-      "CronList",
       "PushNotification",
       "RemoteTrigger"
     ]

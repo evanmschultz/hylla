@@ -20,6 +20,9 @@ tokio = { workspace = true }
 rquickjs = { workspace = true }
 hylla-settings = { path = "../hylla-settings" }
 schemars.workspace = true
+# A kept user edit that shadows a newer shipped composite is logged at WARN by
+# the seed itself, so no host can forget to surface it.
+tracing = { workspace = true }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }

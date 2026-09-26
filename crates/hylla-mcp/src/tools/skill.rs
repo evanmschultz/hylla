@@ -263,8 +263,9 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
 /// this view would write by hand, and an override would only restate it. It
 /// splits two ways. FAIL-LOUD: the side stores `record_external_facts`,
 /// `list_external_facts`, `record_doi_binding` and `doi_bindings`
-/// ([`StorageError::ExternalFactsUnsupported`]) plus `record_activation` and
-/// `activations` ([`StorageError::ActivationUnsupported`]); the working-band
+/// ([`StorageError::ExternalFactsUnsupported`]) plus `record_activation`,
+/// `activations` and `total_retrievals`
+/// ([`StorageError::ActivationUnsupported`]); the working-band
 /// writes `advance_working`, `advance_working_set`, `promote_working` and
 /// `abandon_working_band`, and the working-band READ `max_working_seq_in_band`
 /// ([`StorageError::WorkingAdvanceUnsupported`]). PINNED BY PROJECTION:
@@ -2089,6 +2090,10 @@ mod tests {
             Inherited::Refuses("activation-unsupported"),
         ),
         ("activations", Inherited::Refuses("activation-unsupported")),
+        (
+            "total_retrievals",
+            Inherited::Refuses("activation-unsupported"),
+        ),
         // GDD working band: scaled working snapshots live OFF the committed
         // ordinal the view pins, and `promote_working` is a PUBLICATION that
         // re-stamps committed history. A view whose authority is one committed
@@ -2241,6 +2246,10 @@ mod tests {
             ),
             (
                 door("activations", view.activations(&[]).await),
+                "activation-unsupported",
+            ),
+            (
+                door("total_retrievals", view.total_retrievals().await),
                 "activation-unsupported",
             ),
             (

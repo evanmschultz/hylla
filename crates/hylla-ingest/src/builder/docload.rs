@@ -36,6 +36,24 @@ use hylla_storage::BlobStore;
 use thiserror::Error;
 
 use crate::builder::chunk::{self, ChunkParams};
+use crate::plan::MintedKinds;
+
+/// The paged spine's two kinds, named because the prompt taxonomy keys on them
+/// and a guard that re-spells them cannot notice a rename here.
+pub const PAGED_DOC_KIND: &str = "doc.Doc";
+/// One page of a paged document. See [`PAGED_DOC_KIND`].
+pub const PAGED_PAGE_KIND: &str = "doc.Page";
+
+/// The kinds [`DocLoadBuilder`] may store for one document. BOUND, stated:
+/// which pages exist and which hold text is known only once the loader reads
+/// the document, and that read stores blobs, so the whole spine is planned.
+pub(crate) fn planned_kinds() -> MintedKinds {
+    let mut kinds = MintedKinds::default();
+    kinds
+        .fixed
+        .extend([PAGED_DOC_KIND, PAGED_PAGE_KIND, chunk::PAGE_CHUNK_KIND]);
+    kinds
+}
 
 /// Errors building a [`DocLoadOutput`] from a non-byte-addressable document.
 #[derive(Debug, Error)]
@@ -235,7 +253,7 @@ fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) -
         core: NodeCore {
             id: id.clone(),
             scope: scope.clone(),
-            kind: "doc.Doc".into(),
+            kind: PAGED_DOC_KIND.into(),
             name: file_segment.into(),
             locator: None,
             content: None,
@@ -261,7 +279,7 @@ fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Snapshot, text: 
         core: NodeCore {
             id: id.clone(),
             scope: scope.clone(),
-            kind: "doc.Page".into(),
+            kind: PAGED_PAGE_KIND.into(),
             name: format!("page-{index}").into(),
             locator: None,
             content: (!text.is_empty()).then_some(text),

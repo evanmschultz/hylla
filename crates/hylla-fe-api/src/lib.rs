@@ -32,19 +32,25 @@ pub mod workflow_start;
 pub use hylla_audit::AuditDb;
 #[cfg(feature = "run-control")]
 pub use hylla_work::Author;
+/// What a host needs to write a board card and its question into the
+/// `work.db` it holds.
+#[cfg(feature = "work-board")]
+pub use hylla_work::{DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkNodeKind};
 /// Re-exported so a host opens `work.db` through the seam it already holds,
 /// never a second dep edge that could resolve the path differently.
 #[cfg(feature = "work-board")]
 pub use hylla_work::{WorkError, WorkGraph};
 
+#[cfg(feature = "work-board")]
+pub use api::SettingsPromptGate;
 pub use api::{FeApi, LanguageServerSource, LiveFeApi};
 pub use dto::{
     ArtifactSummary, CardAnswerOutcome, CardAnswerRequest, DECL_LEVEL_EXCLUDED_KINDS,
     EnrichmentCoverage, FeError, GraphExclusions, GraphNode, GraphView, GraphViewQuery,
     IngestRequest, IngestSummary, KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry,
-    KanbanQuestion, KanbanRun, NodeDetail, SearchRequest, UnservedLanguage, VectorMode,
-    VectorRefusal, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
-    parse_node_id, passes_decl_level_filter,
+    KanbanFreeCard, KanbanQuestion, KanbanRun, NodeDetail, SearchRequest, UnservedLanguage,
+    VectorMode, VectorRefusal, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome,
+    WorkflowStartRequest, parse_node_id, passes_decl_level_filter,
 };
 /// DL-163: the ONE path by which `app/src-tauri` reaches the shared
 /// content-embedding resolver.

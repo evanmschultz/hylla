@@ -28,8 +28,16 @@ use std::path::{Path, PathBuf};
 /// desktop caller at all. Adding any of the three here would exempt a live
 /// surface, and deleting it would then break the desktop at runtime while this
 /// lock stayed green.
+///
+/// `hylla_enrichment_claim_policy_{get,set}` are the desktop mirror of the
+/// shipped `hylla_settings_enrichment_claim_policy_{get,set}` MCP pair, which is
+/// the live route today. No settings screen offers the lease yet, and Rule Zero
+/// bars shipping one nobody has run and looked at, so the pair is named here
+/// rather than wired to a surface invented to satisfy this lock.
 const NO_CALLER_YET: &[&str] = &[
     "ai_http_request",
+    "hylla_enrichment_claim_policy_get",
+    "hylla_enrichment_claim_policy_set",
     "hylla_group_create",
     "hylla_group_delete",
     "hylla_group_get",

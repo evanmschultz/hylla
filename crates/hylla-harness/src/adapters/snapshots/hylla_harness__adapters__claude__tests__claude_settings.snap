@@ -11,7 +11,9 @@ expression: settings.contents
       "Read",
       "Edit",
       "Write",
-      "NotebookEdit"
+      "NotebookEdit",
+      "Glob",
+      "Grep"
     ]
   }
 }

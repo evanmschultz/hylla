@@ -34,6 +34,14 @@ pub struct OpenAiCompat {
     /// resolved SECRET VALUE, never serialized (INV-205: values are
     /// spawn-time-only); the caller resolves it from its key env var.
     api_key: Option<String>,
+    /// The caller's DECLARED structured-output constraint, sent verbatim as
+    /// `response_format` on every chat request. `None` = the declaration named
+    /// none, so the body carries no such key at all.
+    response_format: Option<serde_json::Value>,
+    /// The caller's DECLARED reasoning-effort token, sent verbatim as
+    /// `reasoning_effort` on every chat request. `None` = the declaration named
+    /// none, so the body carries no such key at all.
+    reasoning_effort: Option<String>,
 }
 
 impl OpenAiCompat {
@@ -64,7 +72,52 @@ impl OpenAiCompat {
             base_url: base_url.into(),
             model: model.into(),
             api_key,
+            response_format: None,
+            reasoning_effort: None,
         })
+    }
+
+    /// Binds the caller's DECLARED reasoning-effort token, sent verbatim as the
+    /// chat body's top-level `reasoning_effort`
+    /// (Context7 `/websites/developers_openai_api`, "Body Parameters >
+    /// reasoning_effort" on `POST /v1/chat/completions`: optional, and which
+    /// tokens a model accepts varies BY MODEL).
+    ///
+    /// Infallible and unvalidated BY DESIGN: the domain belongs to the endpoint,
+    /// not to Hylla (§1 hardcodes-nothing), so a token this adapter does not
+    /// recognise must reach the provider and surface the provider's own refusal
+    /// rather than a guess made here. The caller supplies a token its own
+    /// declaration layer already resolved.
+    #[must_use]
+    pub fn with_reasoning_effort(mut self, declared: &str) -> Self {
+        self.reasoning_effort = Some(declared.to_owned());
+        self
+    }
+
+    /// Binds the caller's DECLARED `response_format`, supplied as its own JSON
+    /// text and passed to the endpoint verbatim.
+    ///
+    /// Hylla picks no schema and no provider: this is the only route by which
+    /// the chat body gains the key, and an endpoint that refuses the value
+    /// surfaces its own error rather than being worked around.
+    ///
+    /// Errors: [`LlmError::UnparseableResponseFormat`] iff the declaration is
+    /// not JSON, [`LlmError::NonObjectResponseFormat`] iff it is JSON of the
+    /// wrong shape. Two causes, two variants: one remedy is fixing syntax and
+    /// the other is fixing shape, and a caller must not have to read a message
+    /// to tell them apart (HYLLA.md §8).
+    pub fn with_response_format(mut self, declared: &str) -> Result<Self, LlmError> {
+        let value: serde_json::Value =
+            serde_json::from_str(declared).map_err(|e| LlmError::UnparseableResponseFormat {
+                reason: e.to_string(),
+            })?;
+        let serde_json::Value::Object(_) = &value else {
+            return Err(LlmError::NonObjectResponseFormat {
+                found: json_kind(&value),
+            });
+        };
+        self.response_format = Some(value);
+        Ok(self)
     }
 
     /// [`OpenAiCompat::new`] wrapped as the [`BoundedEmbedder`] embedding
@@ -89,6 +142,19 @@ impl OpenAiCompat {
             Some(key) => req.bearer_auth(key),
             None => req,
         }
+    }
+}
+
+/// Names a JSON value's kind for a refusal, so the message says what was
+/// declared without echoing the declaration back.
+fn json_kind(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
     }
 }
 
@@ -136,6 +202,15 @@ struct ChatCompletionsRequest<'a> {
     model: &'a str,
     messages: &'a [ChatMessage<'a>],
     stream: bool,
+    /// Omitted entirely when undeclared: a `null` here is a value the endpoint
+    /// may reject, and Hylla declares no schema of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_format: Option<&'a serde_json::Value>,
+    /// Omitted entirely when undeclared, for the same reason as
+    /// `response_format`: a model that takes no effort token rejects the key
+    /// even carrying `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -217,6 +292,8 @@ impl ChatModel for OpenAiCompat {
             model: &self.model,
             messages: &messages,
             stream: false,
+            response_format: self.response_format.as_ref(),
+            reasoning_effort: self.reasoning_effort.as_deref(),
         };
 
         let resp = self
@@ -536,12 +613,174 @@ mod tests {
             model: "qwen3:30b",
             messages: &messages,
             stream: false,
+            response_format: None,
+            reasoning_effort: None,
         };
         let json = serde_json::to_value(&req).expect("serialize");
         assert_eq!(json["model"], "qwen3:30b");
         assert_eq!(json["stream"], false);
         assert_eq!(json["messages"][0]["role"], "user");
         assert_eq!(json["messages"][0]["content"], "Say OK");
+        assert!(
+            json.get("response_format").is_none(),
+            "an undeclared schema must not appear on the wire: {json}"
+        );
+        assert!(
+            json.get("reasoning_effort").is_none(),
+            "an undeclared effort must not appear on the wire: {json}"
+        );
+    }
+
+    /// A DECLARED reasoning effort reaches the POSTED BYTES verbatim, and an
+    /// undeclared one leaves the key off entirely.
+    ///
+    /// Driven through `generate()` against a recording server for the same
+    /// reason the `response_format` pair is: a client holding the binding and
+    /// one without it are indistinguishable until a request leaves, so only the
+    /// posted body can see the line under test. Both arms share ONE instrument
+    /// so the "absent" half cannot pass by no request having been sent. The
+    /// token is deliberately NOT one of Hylla's own tiers: the adapter owes the
+    /// endpoint whatever was declared, never a set it recognises.
+    #[tokio::test]
+    async fn a_declared_reasoning_effort_rides_the_posted_chat_body_verbatim() {
+        let fixture = include_str!("../tests/fixtures/chat_completions_response.json");
+        let (base_url, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            fixture.as_bytes().to_vec(),
+        );
+
+        timed(base_url.clone(), "m")
+            .with_reasoning_effort("xhigh")
+            .generate("Say OK")
+            .await
+            .expect("declared-effort generation reaches the fixture");
+        timed(base_url, "m")
+            .generate("Say OK")
+            .await
+            .expect("undeclared generation reaches the fixture");
+
+        let posted = seen.lock().expect("recorder log").clone();
+        assert_eq!(posted.len(), 2, "both calls left the machine: {posted:?}");
+
+        let with = posted[0].json();
+        assert_eq!(
+            with["reasoning_effort"], "xhigh",
+            "the declaration must ride VERBATIM: {with}"
+        );
+
+        let without = posted[1].json();
+        assert!(
+            without.get("reasoning_effort").is_none(),
+            "an undeclared effort must not appear on the wire: {without}"
+        );
+    }
+
+    /// A token outside Hylla's own tier vocabulary still reaches the endpoint —
+    /// the effort domain is the PROVIDER's, and "varies by model" is the
+    /// documented rule, so an adapter-side filter would refuse a value the
+    /// endpoint accepts (§1 hardcodes-nothing).
+    ///
+    /// No production surface can hand over `minimal` today: the one caller
+    /// passes `ReasoningEffort::as_str()`, whose domain is the compiled set. The
+    /// lock is on the ADAPTER anyway, because the compiled set is the defect
+    /// (`docs/DEFERRED.md` AF59) — opening it must not also need a change here,
+    /// and a filter added meanwhile would be invisible until it was.
+    #[tokio::test]
+    async fn an_effort_token_hylla_does_not_know_still_reaches_the_endpoint() {
+        let fixture = include_str!("../tests/fixtures/chat_completions_response.json");
+        let (base_url, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            fixture.as_bytes().to_vec(),
+        );
+
+        timed(base_url, "m")
+            .with_reasoning_effort("minimal")
+            .generate("Say OK")
+            .await
+            .expect("an unrecognised token is still sent");
+
+        let posted = seen.lock().expect("recorder log").clone();
+        assert_eq!(posted[0].json()["reasoning_effort"], "minimal");
+    }
+
+    /// A DECLARED `response_format` reaches the POSTED BYTES verbatim, and an
+    /// undeclared one leaves the key off the posted bytes entirely.
+    ///
+    /// Driven through `generate()` against a recording server, never assembled
+    /// by hand: a test that fills `ChatCompletionsRequest` itself re-implements
+    /// the one line under test, so deleting that line stays green. Both arms run
+    /// on ONE instrument so the "absent" half cannot pass by the request never
+    /// having been sent.
+    #[tokio::test]
+    async fn a_declared_response_format_rides_the_posted_chat_body_verbatim() {
+        let fixture = include_str!("../tests/fixtures/chat_completions_response.json");
+        let (base_url, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            fixture.as_bytes().to_vec(),
+        );
+
+        let declared = r#"{"type":"json_schema","json_schema":{"name":"verdict","strict":true}}"#;
+        timed(base_url.clone(), "m")
+            .with_response_format(declared)
+            .expect("a JSON object is accepted")
+            .generate("Say OK")
+            .await
+            .expect("declared-format generation reaches the fixture");
+        timed(base_url, "m")
+            .generate("Say OK")
+            .await
+            .expect("undeclared generation reaches the fixture");
+
+        let posted = seen.lock().expect("recorder log").clone();
+        assert_eq!(posted.len(), 2, "both calls left the machine: {posted:?}");
+
+        assert_eq!(posted[0].request_line, "POST /chat/completions HTTP/1.1");
+        let with = posted[0].json();
+        assert_eq!(
+            with["response_format"],
+            serde_json::from_str::<serde_json::Value>(declared).expect("declared is JSON"),
+            "the declaration must ride VERBATIM: {with}"
+        );
+
+        let without = posted[1].json();
+        assert!(
+            without.get("response_format").is_none(),
+            "an undeclared schema must not appear on the wire: {without}"
+        );
+    }
+
+    /// A declaration Hylla cannot send is refused when the client is built —
+    /// before any request — and the two causes are DIFFERENT typed variants, so
+    /// rewording either message cannot make a test pass against the wrong one.
+    #[test]
+    fn an_unusable_response_format_declaration_is_refused_at_build() {
+        let not_json = timed("http://127.0.0.1:1/v1", "m")
+            .with_response_format("{nope")
+            .err()
+            .expect("unparseable JSON is refused");
+        assert!(
+            matches!(&not_json, LlmError::UnparseableResponseFormat { .. }),
+            "{not_json:?}"
+        );
+
+        // Every non-object JSON kind, so the refusal ranges over the shape
+        // domain rather than over one example of it.
+        for (declared, kind) in [
+            ("\"text\"", "string"),
+            ("7", "number"),
+            ("true", "boolean"),
+            ("null", "null"),
+            ("[{}]", "array"),
+        ] {
+            let err = timed("http://127.0.0.1:1/v1", "m")
+                .with_response_format(declared)
+                .err()
+                .unwrap_or_else(|| panic!("a JSON {kind} is refused"));
+            assert!(
+                matches!(&err, LlmError::NonObjectResponseFormat { found } if *found == kind),
+                "{declared}: {err:?}"
+            );
+        }
     }
 
     /// Deserializes a REAL captured response from a live Ollama instance

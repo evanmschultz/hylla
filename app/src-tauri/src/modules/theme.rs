@@ -968,6 +968,7 @@ const COLOR_KEYS: &[&str] = &[
     "accent",
     "accentForeground",
     "destructive",
+    "destructiveForeground",
     "border",
     "input",
     "ring",
@@ -2918,6 +2919,52 @@ mod tests {
             "variants": {"dark": {"colors": {"futureColor": "#fff"}}}
         });
         assert!(!valid_theme_record(&invalid_color_key));
+    }
+
+    /// A custom theme passes both validators, so a key only one side knows is
+    /// refused by the other.
+    #[test]
+    fn color_keys_equal_the_frontend_validators_own_list() {
+        let validator = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../src/modules/theme/validateTheme.ts");
+        let source = std::fs::read_to_string(&validator).expect("the frontend theme validator");
+        let list = source
+            .split_once("const COLOR_KEYS")
+            .and_then(|(_, rest)| rest.split_once("= ["))
+            .and_then(|(_, rest)| rest.split_once("];"))
+            .map(|(list, _)| list)
+            .unwrap_or_else(|| panic!("{} must declare COLOR_KEYS", validator.display()));
+        let frontend: Vec<&str> = list
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                line.strip_prefix('"')
+                    .and_then(|line| line.strip_suffix("\","))
+                    .unwrap_or_else(|| panic!("unreadable COLOR_KEYS entry: {line}"))
+            })
+            .collect();
+        assert_eq!(frontend, COLOR_KEYS, "{}", validator.display());
+    }
+
+    #[test]
+    fn a_custom_theme_may_declare_its_destructive_label() {
+        let declared = serde_json::json!({
+            "id": "red-label",
+            "name": "Red label",
+            "variants": {"dark": {"colors": {
+                "destructive": "#e7000b",
+                "destructiveForeground": "#ffffff"
+            }}}
+        });
+        assert!(valid_theme_record(&declared));
+
+        let unknown = serde_json::json!({
+            "id": "red-label",
+            "name": "Red label",
+            "variants": {"dark": {"colors": {"destructiveBackground": "#ffffff"}}}
+        });
+        assert!(!valid_theme_record(&unknown));
     }
 
     #[test]

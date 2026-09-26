@@ -10,13 +10,13 @@ use support::*;
 /// Ingests the fixture with every server present and asserts a `calls` edge
 /// from `caller` (in `caller_file`) to `callee` (in `callee_file`).
 async fn assert_cross_file_call(
-    server: &str,
+    language: &str,
     caller_file: &str,
     caller: &str,
     callee_file: &str,
     callee: &str,
 ) {
-    require_server(server);
+    require_server(language);
     let world = Foundation::new();
     world.ingest_ok().await;
     let nodes = world.nodes().await;
@@ -26,7 +26,7 @@ async fn assert_cross_file_call(
     assert!(
         has_relation(&edges, from, to, "calls"),
         "no `calls` edge {caller} ({caller_file}) -> {callee} ({callee_file}): cross-file call \
-         edges from `{server}` are not built. Edges present: {:?}",
+         edges from the {language} server are not built. Edges present: {:?}",
         relations_summary(&edges)
     );
 }
@@ -34,7 +34,7 @@ async fn assert_cross_file_call(
 #[tokio::test(flavor = "multi_thread")]
 async fn calls_edge_cross_file_rust() {
     assert_cross_file_call(
-        "rust-analyzer",
+        "rust",
         "rust/src/lib.rs",
         "total_area",
         "rust/src/shapes.rs",
@@ -46,7 +46,7 @@ async fn calls_edge_cross_file_rust() {
 #[tokio::test(flavor = "multi_thread")]
 async fn calls_edge_cross_file_python() {
     assert_cross_file_call(
-        "pyright-langserver",
+        "python",
         "python/pkg/report.py",
         "report",
         "python/pkg/geometry.py",
@@ -58,7 +58,7 @@ async fn calls_edge_cross_file_python() {
 #[tokio::test(flavor = "multi_thread")]
 async fn calls_edge_cross_file_typescript() {
     assert_cross_file_call(
-        "tsc",
+        "typescript",
         "typescript/report.ts",
         "report",
         "typescript/geometry.ts",
@@ -70,7 +70,7 @@ async fn calls_edge_cross_file_typescript() {
 #[tokio::test(flavor = "multi_thread")]
 async fn calls_edge_cross_file_javascript() {
     assert_cross_file_call(
-        "tsc",
+        "javascript",
         "javascript/report.js",
         "volumeReport",
         "javascript/geometry.js",
@@ -82,7 +82,7 @@ async fn calls_edge_cross_file_javascript() {
 #[tokio::test(flavor = "multi_thread")]
 async fn calls_edge_cross_file_go() {
     assert_cross_file_call(
-        "gopls",
+        "go",
         "go/report/report.go",
         "Report",
         "go/geometry/area.go",
@@ -119,7 +119,7 @@ async fn no_cross_file_edge_has_static_provenance() {
 /// `impl Shape for Square` is an `implements` edge the server reports.
 #[tokio::test(flavor = "multi_thread")]
 async fn implements_edge_from_server_rust() {
-    require_server("rust-analyzer");
+    require_server("rust");
     let world = Foundation::new();
     world.ingest_ok().await;
     let nodes = world.nodes().await;

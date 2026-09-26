@@ -30,6 +30,10 @@ import {
   useEditorFileSync,
 } from "@/modules/editor";
 import { useDraftNotice } from "@/modules/editor/lib/drafts";
+import {
+  saveActiveEditor,
+  useSaveShortcut,
+} from "@/modules/editor/lib/saveShortcut";
 import type { FileExplorerHandle } from "@/modules/explorer";
 import type { GitHistorySearchHandle } from "@/modules/git-history";
 import {
@@ -897,6 +901,7 @@ export default function App() {
   );
 
   useGlobalShortcuts(shortcutHandlers, { isDisabled: shortcutsDisabled });
+  useSaveShortcut(() => editorRefs.current.get(activeId));
 
   const registerTerminalHandle = useCallback(
     (leafId: number, h: TerminalPaneHandle | null) => {
@@ -1103,7 +1108,7 @@ export default function App() {
   );
 
   const saveActiveFile = useCallback(() => {
-    void editorRefs.current.get(activeId)?.save();
+    void saveActiveEditor(editorRefs.current.get(activeId));
   }, [activeId]);
   const activeEditorDirty = activeTab?.kind === "editor" && !!activeTab.dirty;
 

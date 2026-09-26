@@ -1,12 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
-import { installTauriShellBridge } from "./tauri-shell-bridge";
+import { installTauriShellBridge, windowRequests } from "./tauri-shell-bridge";
 
 /**
  * `kanban.spec.ts` navigates straight to `kanban.html`, which proves the board
  * renders and proves nothing about a person being able to FIND it. This one
- * starts on the first screen and never calls `goto` on a kanban URL: the only
- * navigation is the one a user performs.
+ * starts on the first screen and never calls `goto` on a kanban URL it chose:
+ * the only kanban URL it opens is the one the app asked the shell for.
  */
 
 const FIRST_SCREEN = "/";
@@ -24,8 +24,9 @@ const KANBAN_ROUTES = {
 };
 
 test.describe("the kanban is reachable from the app's first screen", () => {
-  test("command palette opens the kanban with the board mounted", async ({
+  test("command palette opens the kanban window with the board mounted", async ({
     page,
+    context,
   }, testInfo) => {
     test.setTimeout(120_000);
     await installTauriShellBridge(page, BACKEND, KANBAN_ROUTES);
@@ -44,11 +45,9 @@ test.describe("the kanban is reachable from the app's first screen", () => {
     await expect(page.locator("#root")).not.toBeEmpty();
     await shot("1-first-screen");
 
-    // The board must be ABSENT before the user acts, or the run proves nothing
-    // about the navigation that follows.
-    await expect(page.locator('[data-feature-surface="kanban"]')).toHaveCount(
-      0,
-    );
+    // No window may be asked for before the user acts, or the run proves
+    // nothing about the navigation that follows.
+    expect(await windowRequests(page)).toEqual([]);
 
     // The visible affordance a person actually clicks, not a shortcut they must
     // already know.
@@ -67,10 +66,20 @@ test.describe("the kanban is reachable from the app's first screen", () => {
     await entry.click();
     await expect(paletteInput).toBeHidden();
 
-    // The surface a person arrives at: the kanban tab, then the page's own
-    // heading — mounted, not merely routed.
-    const surface = page.locator('[data-feature-surface="kanban"]');
-    await expect(surface).toBeVisible();
+    // The desktop opens the board in its OWN window (`openFeature`), which a
+    // browser cannot host: assert the one request, then load what that window
+    // would load, at the URL the app asked for.
+    await expect.poll(() => windowRequests(page)).toHaveLength(1);
+    const [request] = await windowRequests(page);
+    expect(request.label).toBe("kanban");
+    expect(request.url).toBe("kanban.html");
+
+    const boardWindow = await context.newPage();
+    const windowErrors = collectBrowserErrors(boardWindow);
+    await boardWindow.goto(`/${request.url}`);
+
+    // The page's own heading — mounted, not merely routed.
+    const surface = boardWindow.locator("body");
     await expect(
       surface.getByRole("heading", { name: "Kanban", level: 1 }),
     ).toBeVisible({ timeout: 60_000 });
@@ -83,11 +92,20 @@ test.describe("the kanban is reachable from the app's first screen", () => {
         .or(surface.getByTestId("kanban-empty")),
     ).toBeVisible({ timeout: 60_000 });
 
-    await shot("3-kanban-open");
+    const file = testInfo.outputPath("3-kanban-open.png");
+    await boardWindow.screenshot({ path: file });
+    await testInfo.attach("3-kanban-open", {
+      path: file,
+      contentType: "image/png",
+    });
 
     await expect(
       page.locator('[role="alert"], [data-tone="error"]'),
     ).toHaveCount(0);
+    await expect(
+      boardWindow.locator('[role="alert"], [data-tone="error"]'),
+    ).toHaveCount(0);
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+    expect(windowErrors, windowErrors.join("\n")).toHaveLength(0);
   });
 });

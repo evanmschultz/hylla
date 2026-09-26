@@ -27,10 +27,12 @@ Those are the developer's own phone and app.
 1. **A desktop built with `--features wdio,tauri/custom-protocol`.** Without
    `custom-protocol` Tauri builds in dev mode and the window points at a Vite
    dev server.
-2. **A data dir of its own**, via `HYLLA_DATA_DIR`. The app writes
-   `desktop-settings.toml` there itself; the one edit is the `bind` it ships
-   commented out. `bind = "127.0.0.1:<port>"` is enough — a simulator shares the
-   host's loopback, so the phone reaches it and the port never touches the LAN.
+2. **A data dir of its own**, via `HYLLA_DATA_DIR`. The phone link lives in
+   that dir's `settings.db` row `phone_link`, never in `desktop-settings.toml`
+   or the environment. Turn it on with `listen` = `127.0.0.1:<port>` through
+   `remote_link_settings_save` or `hylla_admin_phone_link_set` — a simulator
+   shares the host's loopback, so the phone reaches it and the port never
+   touches the LAN.
 3. **A SIGNED phone build** (`pnpm ios:build:sim:dev:signed`). An unsigned build
    cannot reach the Keychain (OSStatus -34018) and reads as a lock that never
    opens.
@@ -46,15 +48,9 @@ Those are the developer's own phone and app.
 Executed 2026-09-21 in `lanes/cas-wt-selfpair`, WebDriver port 4971, link port
 4973, simulator `731B0E4F-FA0D-477E-9B57-94D49D436499` (iPhone 17, iOS 26.4).
 
-The desktop answered before anything was declared:
-
-```
-{"view":{"state":"off","envVar":"HYLLA_REMOTE_TERMINAL__BIND",
- "key":"remote_terminal.bind",
- "settingsFile":"/…/data/desktop-settings.toml"}}
-```
-
-and after uncommenting `bind`:
+That run declared the link through a `bind` line in `desktop-settings.toml`,
+which is no longer read. Today a link that is off answers `{"state":"off"}`,
+and once the `phone_link` row is on:
 
 ```
 {"state":"on","link":"http://127.0.0.1:4973/#v=2&k=…&p=…&h=5000",

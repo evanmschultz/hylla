@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_THEME_ID, type Theme } from "./types";
 import { validateTheme } from "./validateTheme";
+// Transforms what `beforeEach` re-imports while collecting, where no timeout
+// runs; cold, under load, it outlasts the hook's 10 s.
+import "./customThemes";
 
 type ChangedHandler = (event: { payload: unknown }) => void;
 
@@ -296,6 +299,30 @@ describe("theme authority custom-theme client", () => {
     expect(boundary).toMatchObject({
       ok: true,
       theme: { name: "\uFEFF" },
+    });
+  });
+
+  it("accepts a declared destructive label and refuses an unknown colour", () => {
+    const colors = { destructive: "#e7000b", destructiveForeground: "#ffffff" };
+    const declared = validateTheme({
+      id: "red-label",
+      name: "Red label",
+      variants: { dark: { colors } },
+    });
+    const unknown = validateTheme({
+      id: "red-label",
+      name: "Red label",
+      variants: { dark: { colors: { destructiveBackground: "#ffffff" } } },
+    });
+
+    expect(declared).toMatchObject({
+      ok: true,
+      theme: { variants: { dark: { colors } } },
+    });
+    expect(unknown).toEqual({
+      ok: false,
+      error:
+        "variants.dark.colors.destructiveBackground is not a recognized color key",
     });
   });
 
