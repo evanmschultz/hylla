@@ -20,6 +20,9 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// Transforms the graph `freshMobileApp` re-imports while collecting, where no
+// test timeout runs; cold, it costs seconds under load inside the first spec.
+import "./MobileApp";
 
 // Every invoke any source module attempts, before the phone's routing decides
 // where it goes: a refusal further down must not hide an attempt.

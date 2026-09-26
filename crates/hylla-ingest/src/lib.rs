@@ -79,7 +79,7 @@ pub use refutation::{
     RefutationError, RefutationMarkReport, RefutationPolicy, SEED_CREDIBILITY_FACTOR,
     dependants_of, mark_refuted, review_due_nodes,
 };
-pub use report::{IngestReport, SkipReason, SkippedFile, UnservedLanguage};
+pub use report::{ContentSplitReport, IngestReport, SkipReason, SkippedFile, UnservedLanguage};
 pub use retraction::{
     RetractionError, RetractionEvent, RetractionKind, RetractionSource, normalize_doi,
 };
@@ -88,7 +88,10 @@ pub use runner::{
     BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file, run_file,
 };
 pub use source::{GitSource, SourceError, SourceTree};
-pub use split::{SplitReport, SplitSize, SplitSizeError, SplitUnit, split_oversized_content};
+pub use split::{
+    SplitIdCollision, SplitReport, SplitSize, SplitSizeError, SplitUnit, split_oversized_content,
+    split_oversized_units,
+};
 pub use surfaces::dockerfile::{DockerfileError, DockerfileWalker};
 pub use surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
 pub use surfaces::lockfile::{

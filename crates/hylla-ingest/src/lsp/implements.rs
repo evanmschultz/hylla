@@ -125,6 +125,7 @@ pub async fn build(
     artifact: &ArtifactRef,
     version: Snapshot,
     nodes: &[Node],
+    depth: &symbols::ContainmentDepth,
 ) -> Result<ImplementsEdges, ImplementsEdgeError> {
     let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
     let mut by_language = symbols::collect(
@@ -132,6 +133,7 @@ pub async fn build(
         units,
         source,
         nodes,
+        depth,
         EmbeddingUnits::is_named_declaration as symbols::Select,
         EmbeddingUnits::is_implementable as symbols::Select,
     )?;
@@ -341,7 +343,7 @@ mod tests {
     use super::*;
     use crate::lsp::symbols::{Query, Symbol};
 
-    fn symbol(name: &str, start: u64, end: u64) -> Symbol {
+    fn symbol(name: &str, start: u64, end: u64, depth: u32) -> Symbol {
         let artifact = ArtifactRef::new("example/implements", "main").expect("artifact");
         Symbol {
             id: hylla_model::NodeIdBuilder::new(&artifact)
@@ -350,6 +352,7 @@ mod tests {
             name: name.to_owned(),
             start,
             end,
+            depth,
             queryable: true,
         }
     }
@@ -368,10 +371,12 @@ mod tests {
             Plan {
                 probe: None,
                 queries: vec![Query {
-                    node: symbol("Shape", 0, 10).id,
+                    node: symbol("Shape", 0, 10, 1).id,
                     path: "src/shapes.rs".into(),
                     line: 0,
                     character: 6,
+                    start: 0,
+                    end: 10,
                 }],
             },
         );
@@ -381,8 +386,8 @@ mod tests {
 
     #[test]
     fn a_nested_declaration_at_the_site_is_an_implementor_not_the_query_itself() {
-        let outer = symbol("A", 0, 200);
-        let nested = symbol("B", 50, 120);
+        let outer = symbol("A", 0, 200, 1);
+        let nested = symbol("B", 50, 120, 2);
         let site_symbols = [outer.clone(), nested.clone()];
 
         // `class B(A)` names `A` at byte 60: inside A's span, but held by B.

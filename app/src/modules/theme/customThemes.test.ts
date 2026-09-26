@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_THEME_ID, type Theme } from "./types";
 import { validateTheme } from "./validateTheme";
+// Transforms what `beforeEach` re-imports while collecting, where no timeout
+// runs; cold, under load, it outlasts the hook's 10 s.
+import "./customThemes";
 
 type ChangedHandler = (event: { payload: unknown }) => void;
 

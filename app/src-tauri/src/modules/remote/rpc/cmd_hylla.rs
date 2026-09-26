@@ -846,4 +846,61 @@ mod tests {
             "(rpc answers differing from the direct call, commands never called)"
         );
     }
+
+    /// The phone answers a board card's question through the desktop's own
+    /// command: the answer lands, names no run, and a second answer from the
+    /// desktop meets the same refusal the phone would.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_phone_answers_a_board_card_question() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        let handle = app.handle().clone();
+        let work = hylla::test_runner_work(root.path()).await;
+        let (card, question) = hylla::seed_board_question(&work, "phone").await;
+
+        let server = testing::serve(&declaration("hylla_card_answer"), &handle)
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+
+        let request = |text: &str| json!({"card_id": card, "question_id": question, "text": text});
+        let r = p
+            .call(
+                "hylla_card_answer",
+                json!({"request": request("from the phone")}),
+            )
+            .await
+            .expect("the phone's answer is accepted");
+        assert_eq!(
+            (&r["run_id"], &r["step_key"], &r["run_status"]),
+            (&Value::Null, &Value::Null, &Value::Null),
+            "{r}"
+        );
+        let answer = work
+            .node(
+                &hylla_fe_api::parse_node_id(r["answer_id"].as_str().expect("answer id"))
+                    .expect("answer id parses"),
+            )
+            .await
+            .expect("the phone's answer is in the graph");
+        assert_eq!(answer.body, "from the phone");
+
+        let r = p
+            .call("hylla_card_answer", json!({"request": request("again")}))
+            .await;
+        let d = seen(
+            hylla::hylla_card_answer(handle.state::<HyllaState>(), from(&request("again"))).await,
+        );
+        assert!(
+            matches!(&r, Err(m) if m.contains("already answered")),
+            "{r:?}"
+        );
+        assert_eq!(r, d, "the phone and the desktop refuse alike");
+    }
 }
