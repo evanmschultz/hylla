@@ -14762,3 +14762,12 @@ agents. That is narrowed here.
 Broken if: a spawned agent whose default carries a harness feature its role does not use; a
 default change shipped with no stated what and why; ingestion work that cannot be declared onto an
 openai-compat route; the openai-compat route shipped without the integration runs recorded.
+
+## DL-385 · A CODEX ROUTE ALWAYS DECLARES ITS MODEL (dev-ruled 2026-09-26)
+
+1. **A route that spawns Codex must name a model.** A Codex declaration with no model is refused
+   before spawn, naming the missing field. Hylla never lets Codex fall back to its own default.
+2. **Why:** Codex's own default model moves with its releases and the user's config. An unnamed model
+   means a run whose model nobody chose and nobody can reproduce, which is a silent default (§1).
+
+Broken if: a Codex route that spawns with no declared model; a refusal that does not name the field.
