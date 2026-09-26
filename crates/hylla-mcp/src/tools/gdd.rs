@@ -716,7 +716,10 @@ pub(crate) enum GddToolError {
     RegionConflict { path: String, reason: String },
     /// Any other `Coordinator`/`Session` failure (format/lint/parse/IO, and a
     /// WAL failure outside the post-write clear) the shared edit-session
-    /// surfaced. Every failure reaching here left the file's bytes untouched.
+    /// surfaced. From a region edit it left the file's bytes untouched, though
+    /// a reject whose rollback failed also leaves a WAL intent and says so.
+    /// From a whole-file leg it promises nothing: bage clears the WAL after
+    /// create/delete/move land and returns the same error either side of that.
     #[error("gdd session error: {0}")]
     Session(String),
     /// The edit LANDED on disk, bage then failed clearing its WAL intent, and
@@ -1155,12 +1158,12 @@ impl From<CoordinatorError> for GddToolError {
             CoordinatorError::NotFound { path } => GddToolError::NotFound { path },
             ref e @ CoordinatorError::PostCommitWalClear {
                 ref path,
-                intent_dangles,
+                ref retry_failure,
                 ..
             } => GddToolError::PostEditWalDangling {
                 path: path.clone(),
                 reason: e.to_string(),
-                intent_dangles,
+                intent_dangles: retry_failure.is_some(),
             },
             other => GddToolError::Session(other.to_string()),
         }
@@ -1186,6 +1189,7 @@ fn applied_landed_disk(applied: &Result<AppliedEdit, CoordinatorError>) -> bool 
         | CoordinatorError::PostEditDrift { .. }
         | CoordinatorError::PostCommitWalClear { .. } => true,
         CoordinatorError::Resolve(_)
+        | CoordinatorError::RejectRollback { .. }
         | CoordinatorError::RegionConflict { .. }
         | CoordinatorError::Drift { .. }
         | CoordinatorError::Exists { .. }
@@ -13143,7 +13147,12 @@ mod tests {
                 path: "/repo/main.go".into(),
                 reason: "stand-in source".into(),
             },
-            intent_dangles,
+            retry_failure: intent_dangles.then(|| {
+                Box::new(hylla_gdd::SessionError::Conflict {
+                    path: "/repo/main.go".into(),
+                    reason: "stand-in retry".into(),
+                })
+            }),
         }
     }
 
@@ -13187,6 +13196,38 @@ mod tests {
                 reason: "lint".into(),
             }
         ))));
+    }
+
+    /// A reject whose rollback failed wrote no bytes, so the pin is released;
+    /// both causes must still reach the caller rather than the reject alone.
+    #[test]
+    fn a_reject_whose_rollback_failed_keeps_both_causes() {
+        let err = CoordinatorError::RejectRollback {
+            reject: Box::new(CoordinatorError::RegionConflict {
+                path: "/repo/main.go".into(),
+                reason: "stale region".into(),
+            }),
+            rollback: hylla_gdd::SessionError::Conflict {
+                path: "/repo/main.go".into(),
+                reason: "rollback clear refused".into(),
+            },
+        };
+        let landed = applied_landed_disk(&Err(err));
+        assert!(!landed, "no bytes landed");
+
+        let err = CoordinatorError::RejectRollback {
+            reject: Box::new(CoordinatorError::RegionConflict {
+                path: "/repo/main.go".into(),
+                reason: "stale region".into(),
+            }),
+            rollback: hylla_gdd::SessionError::Conflict {
+                path: "/repo/main.go".into(),
+                reason: "rollback clear refused".into(),
+            },
+        };
+        let text = GddToolError::from(err).to_string();
+        assert!(text.contains("stale region"), "{text}");
+        assert!(text.contains("rollback clear refused"), "{text}");
     }
 
     /// F4 (sol BLOCKER): a trust decision REVOKED in the gate->write window must be
