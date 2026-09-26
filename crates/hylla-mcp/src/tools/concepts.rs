@@ -21,7 +21,7 @@
 //! rather than a hardcoded constant (SPEC §1.1.25).
 use std::num::NonZeroUsize;
 
-use hylla_runtime::model_client::declared_client;
+use hylla_chat_client::{DeclaredClientError, declared_client};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -1298,9 +1298,8 @@ impl HyllaServer {
 
 /// Flattened onto the existing arms so `declared_timeout` and the wire mapping
 /// see a build refusal exactly as they see a call failure.
-impl From<hylla_runtime::model_client::DeclaredClientError> for ConceptToolError {
-    fn from(err: hylla_runtime::model_client::DeclaredClientError) -> Self {
-        use hylla_runtime::model_client::DeclaredClientError;
+impl From<DeclaredClientError> for ConceptToolError {
+    fn from(err: DeclaredClientError) -> Self {
         match err {
             DeclaredClientError::Config(e) => Self::Config(e),
             DeclaredClientError::Llm(e) => Self::Llm(e),
@@ -3296,13 +3295,11 @@ mod tests {
         );
     }
 
-    /// The builder moved to `hylla_runtime::model_client`, where its wire tests
-    /// live; this locks the flattening `declared_timeout` and the wire mapping
-    /// match on, so a build refusal still reaches them as `Config`/`Llm`.
+    /// The builder's wire tests live in `hylla-chat-client`; this locks the
+    /// flattening `declared_timeout` and the wire mapping match on, so a build
+    /// refusal reaches them as `Config`/`Llm`.
     #[test]
     fn a_declared_client_refusal_keeps_its_typed_arm() {
-        use hylla_runtime::model_client::DeclaredClientError;
-
         let config: ConceptToolError =
             DeclaredClientError::Config(hylla_config::ConfigError::SecretEnvVarUnset {
                 var: "K".to_owned(),

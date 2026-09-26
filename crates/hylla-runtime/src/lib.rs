@@ -31,12 +31,6 @@ pub mod admission;
 /// undeclared group and an undeclared template are DISTINCT typed refusals; neither is defaulted.
 pub mod generation_prompt;
 
-/// Model client: one `[providers.<key>]` declaration → an OpenAI-compatible client.
-///
-/// Owns the only builder a model route uses, so every declared provider field reaches the wire
-/// the same way on each route, and an unset key variable is refused before any request.
-pub mod model_client;
-
 /// Upstream: the LIVE `tools/list` probe supplying a route's real tool definitions.
 ///
 /// Owns the only production `ToolDef` producer. The in-process MCP registry cannot serve here —

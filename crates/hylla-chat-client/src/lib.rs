@@ -1,8 +1,7 @@
 //! An OpenAI-compatible client built from ONE `[providers.<key>]` declaration.
 //!
-//! Every model route — the concept judge, its embedder, and the openai-compat
-//! ingest route — builds its client here, so a declared field reaches the wire
-//! the same way on each.
+//! Every model route builds its client here, so a declared field reaches the
+//! wire the same way on each.
 
 use std::time::Duration;
 
@@ -220,7 +219,7 @@ mod tests {
     /// what turns the test red.
     #[tokio::test]
     async fn a_missing_api_key_variable_is_refused_before_any_request() {
-        const UNSET: &str = "RUNTIME_TEST_DECLARED_KEY_NEVER_SET";
+        const UNSET: &str = "CHAT_CLIENT_TEST_DECLARED_KEY_NEVER_SET";
         let (base_url, seen) = spawn_recording_fixture_server(200, OK_REPLY.to_vec());
         let providers = cascade(&format!(
             "[providers.keyed]\nbase_url = \"{base_url}\"\nauth_mode = \"api_key\"\n\
