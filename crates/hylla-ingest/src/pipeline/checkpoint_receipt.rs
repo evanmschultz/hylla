@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::report::{
-    EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError, IngestReport,
-    SkippedFile, UnservedLanguage,
+    ContentSplitReport, EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError,
+    IngestReport, SkippedFile, UnservedLanguage,
 };
 use crate::surfaces::lockfile::LockfileDependencyReport;
 
@@ -36,6 +36,8 @@ pub(crate) struct ReceiptSeed {
     pub(crate) embedding: EmbeddingReceiptSeed,
     #[serde(default)]
     pub(crate) embedding_rules: EmbeddingRuleProvenance,
+    #[serde(default)]
+    pub(crate) content_splits: ContentSplitReport,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -103,6 +105,7 @@ pub(crate) fn assemble_report(
         lockfile_dependencies: seed.lockfile_dependencies,
         embedding: seed.embedding.finish(embedding_applied)?,
         embedding_rules: seed.embedding_rules,
+        content_splits: seed.content_splits,
     })
 }
 

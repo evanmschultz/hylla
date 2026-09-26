@@ -149,6 +149,11 @@ impl Layer {
         Layer { entries }
     }
 
+    /// Every dotted key this layer declares, in order.
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
+    }
+
     /// Build a layer from `settings.db` rows, each already projected into the
     /// typed leaves of [`Layer::from_typed_pairs`] (e.g. by
     /// [`crate::models::AlgoModelSetting::to_layer_pairs`]).

@@ -14554,6 +14554,36 @@ non-ignored files that no ingest path handles or reports; a prompt body chosen f
 declaration saying so; an EPUB ingested without book structure; a profile or component with no
 description; a profile, component or kind mapping a user cannot change by declaration.
 
+## DL-379 · FOUR SECURITY FINDINGS AND ONE YANKED CRATE CLEARED; ONE BUMP TAKEN INSIDE 72H (orchestrator-ruled 2026-09-25)
+
+Clears everything `osv-scanner` and `cargo deny` report against main's five lockfiles, so the
+`deps-security` job can run on every push. Measured before: osv-scanner 4 findings; `cargo deny`
+advisories FAILED on the root and `app/src-tauri` for a yanked `chacha20`. Measured after, with the
+same configs: osv-scanner "No issues found"; `cargo deny` `advisories ok` on both.
+
+1. **`faster-hex` 0.10.0 → 0.10.1** (root and `app/src-tauri`), RUSTSEC-2026-0306. **TAKEN INSIDE
+   THE 72H WINDOW: 0.10.1 was published 2026-09-23, two days before this bump.** §2 permits exactly
+   this — a named security patch, taken immediately and recorded with its advisory. Licence MIT, not
+   yanked. It adds `defmt 0.3.100` (MIT OR Apache-2.0) to the root lock only; `cargo tree -i
+   defmt@0.3.100 --target all -e all` reaches it from nothing, so it is a lock entry behind a
+   `faster-hex` feature no crate enables.
+2. **`chacha20` 0.10.1 → 0.10.2** (root and `app/src-tauri`). 0.10.1 is YANKED. 0.10.2 was published
+   2026-08-27, MIT OR Apache-2.0. The graph also holds `chacha20` 0.9.1, which is unaffected.
+3. **`h2` 0.4.15 → 0.4.16** (`app/src-tauri`), RUSTSEC-2026-0258, unbounded empty DATA frames.
+   Published 2026-08-17, MIT. **It moved alone:** the dry-run changed no other package, so the
+   earlier concern that an `h2` bump drags Windows libraries backward does not hold at this lock.
+4. **`@ai-sdk/provider-utils` 4.0.30 → 4.0.52** (`app/pnpm-lock.yaml`), GHSA-866g-f22w-33x8, fixed
+   from 4.0.33. Five `@ai-sdk` providers pin 4.0.30 exactly, so the fix needs a pnpm `overrides`
+   entry, which carries its `WHY` in `app/pnpm-workspace.yaml`. 4.0.52 is the newest 4.0.x past
+   `minimumReleaseAge`; 4.0.53 and 4.0.54 are younger than 72h, and pnpm's own gate refuses them. It
+   adds `undici@6.28.1`, which the post-bump scan clears.
+
+Re-evaluation trigger: `@ai-sdk/provider-utils` — drop the override once all five providers resolve
+4.0.33 or later on their own.
+
+Broken if: `deps-security` red on a lockfile this entry claims clear; a bump inside 72h that is not
+a named security patch; the provider-utils override outliving the providers' own fix.
+
 ## DL-380 · END-TO-END TESTS RUN ON PUBLIC FIXTURE REPOS; DOGFOODING WAITS FOR STABLE (dev-ruled 2026-09-25)
 
 1. **End-to-end and acceptance tests run on FIXTURE repos, never on the Hylla repository.** Ingesting
@@ -14613,3 +14643,26 @@ Broken if: two ingests of one fixture at one commit that differ structurally; an
 that alters the structural result with no deliberate expected-result update; a remote ingest that
 leaves its clone behind, on success or failure; a remote clone that relaxes the static-ingest trust
 properties; fixture content under a licence that is neither permissive nor public domain.
+
+## DL-382 · A NEW DEPENDENCY IS APPROVED ON A WRITTEN JUSTIFICATION; FEW DEPS IS A SAFETY GOAL, NOT A BAN (dev-ruled 2026-09-25)
+
+Supersedes HYLLA §2's "Orch may `cargo add`/`update`" as the authority for ADDING a dependency, and
+retires any reading of the policy as "avoid new dependencies". The pinning, 72-hour, yank, advisory,
+licence and `WHY` rules of §2 and DL-357 are unchanged.
+
+1. **A NEW dependency needs the developer's approval** before it is added — and on a contributor's
+   pull request, the maintainer's. The same holds for a new direct use of a transitive crate, and for
+   enabling a feature that pulls in new crates.
+2. **The approval rests on a written justification:** why it is needed, why this crate over the
+   alternatives (including writing it ourselves), and evidence that it is GOOD, SAFE and ACTIVELY
+   MAINTAINED — licence, RUSTSEC/OSV advisories, yank history, release activity, maintainer count.
+3. **A 1.x "stable" version number is not required.** A 0.x crate that is sound and actively
+   maintained qualifies; an abandoned 1.x does not.
+4. **Few dependencies is a safety goal, never a ban.** When a good crate does what we need, we use
+   it rather than reinvent it. Hand-writing what a maintained crate already does needs the same
+   justification; only a genuinely small, simple need is written in-house by default.
+5. **Moving an existing dependency** within §2's rules needs no approval.
+
+Broken if: a dependency added, or a feature enabling new crates, with no recorded approval and
+justification; a justification with no maintenance or advisory evidence; a reimplementation of a
+maintained crate's job with no justification; "avoids a dependency" given as the reason for either.

@@ -32,12 +32,14 @@
 //! `lib.rs` wiring closes that gap the same way the enrich/concept/skill
 //! unit closed its own analogous one.
 
+use std::num::NonZeroUsize;
+
 use async_trait::async_trait;
 use camino::Utf8PathBuf;
 use futures::stream::BoxStream;
 use hylla_blob_fs::FsBlobStore;
 use hylla_doc::{DocLoadError, PdfiumDocLoader};
-use hylla_ingest::embedding::EmbeddingLowerError;
+use hylla_ingest::embedding::{ContentFallback, EmbeddingLowerError};
 use hylla_ingest::pipeline::EmbeddingExecutionError;
 use hylla_ingest::{
     EmbeddingUnits, EmbeddingUnitsError, IngestError, IngestPipeline, LanguageServerMissing,
@@ -150,6 +152,29 @@ pub(crate) enum IngestToolError {
         /// The raw declaration.
         profile: String,
     },
+    /// `split_max_chars` reached an ingest that writes no embeddings, so no
+    /// unit is an embedding unit to split. Refused rather than dropped: an
+    /// ambient global may sit inert under such a declaration, but a size
+    /// declared for THIS call and silently ignored is a quiet degrade.
+    #[error(
+        "split_max_chars declares the size content is EMBEDDED in, but mode `structural` writes \
+         no embeddings, so nothing was ingested. Drop the field, or declare \
+         `mode: \"embeddings\"`."
+    )]
+    SplitSizeWithoutEmbeddings,
+    /// `split_max_chars` reached a server whose declared fallback is `reject`.
+    /// The operator asked for refusal of an over-cap unit; a per-call size
+    /// cannot quietly convert that into a split.
+    #[error(
+        "split_max_chars needs models.embed_content.fallback_policy = \"split\"; this server's \
+         declaration says \"reject\", which refuses an over-cap unit rather than splitting it, \
+         so nothing was ingested."
+    )]
+    SplitSizeUnderRejectFallback,
+    /// The declared per-ingest size is one no piece could ever be embedded at.
+    /// Raised before any snapshot is derived, so the corpus is untouched.
+    #[error(transparent)]
+    SplitSizeAboveModelCap(#[from] hylla_ingest::SplitSizeError),
 }
 
 /// Why the per-language unit declaration could not be handed to ingest.
@@ -335,6 +360,13 @@ impl From<IngestToolError> for rmcp::ErrorData {
                 return rmcp::ErrorData::invalid_params(message, None);
             }
             IngestToolError::PromptProfileUnresolvable { .. } => {
+                return rmcp::ErrorData::invalid_params(message, None);
+            }
+            // A per-call split size is the caller's declaration, and each
+            // message names the declaration that makes it apply.
+            IngestToolError::SplitSizeWithoutEmbeddings
+            | IngestToolError::SplitSizeUnderRejectFallback
+            | IngestToolError::SplitSizeAboveModelCap(_) => {
                 return rmcp::ErrorData::invalid_params(message, None);
             }
             _ => {}
@@ -599,6 +631,20 @@ pub struct IngestParams {
     /// recorded, nothing is substituted.
     #[serde(default)]
     pub prompt_profile: Option<String>,
+    /// Content-split size in characters for THIS ingest, overriding the size
+    /// this server's content-embedding declaration carries (DL-319: settable
+    /// globally AND per ingest).
+    ///
+    /// Checked against the declared model's cap on the SAME constructor the
+    /// global value goes through, so a size no piece could ever be embedded at
+    /// refuses before any write.
+    ///
+    /// An ingest that splits nothing — `mode: "structural"`, or a declaration
+    /// whose `fallback_policy` is `reject` — REFUSES this field instead of
+    /// dropping it: a size declared for this one call and silently ignored is
+    /// the quiet degrade splitting exists to prevent.
+    #[serde(default)]
+    pub split_max_chars: Option<NonZeroUsize>,
 }
 
 /// One skipped file, wire-shaped — mirrors [`SkippedFile`] field-for-field.
@@ -788,6 +834,30 @@ impl From<hylla_ingest::UnservedLanguage> for UnservedLanguageDto {
     }
 }
 
+/// One unit the declared content split divided into `_N` pieces, wire-shaped.
+///
+/// Reported because the original id is GONE: an agent holding it finds nothing,
+/// and must be told the pieces that replaced it (DL-319, DL-320).
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ContentSplitDto {
+    /// The path id the pieces enumerate. No node carries it any more.
+    pub node: String,
+    /// Character length of the unit's content.
+    pub chars: usize,
+    /// The minted piece ids, in source order.
+    pub pieces: Vec<String>,
+}
+
+impl From<hylla_ingest::SplitUnit> for ContentSplitDto {
+    fn from(u: hylla_ingest::SplitUnit) -> Self {
+        Self {
+            node: u.original.to_string(),
+            chars: u.chars,
+            pieces: u.pieces.iter().map(ToString::to_string).collect(),
+        }
+    }
+}
+
 /// `hylla_ingest` output — real, non-zero counts of what this ingest call
 /// actually did — NO SILENT CAPS.
 ///
@@ -855,6 +925,11 @@ pub struct IngestOutput {
     /// by declaration is absent: it lost nothing, and naming it would bury the
     /// language that did.
     pub unserved_languages: Vec<UnservedLanguageDto>,
+    /// The declared character size units were split at, and every unit that
+    /// split. `None` limit with an empty list means nothing could split.
+    pub split_max_chars: Option<usize>,
+    /// Every unit the split divided. Empty means nothing exceeded the size.
+    pub content_splits: Vec<ContentSplitDto>,
     /// The prompt profile this artifact is summarized under after this ingest —
     /// declared here or recorded by an earlier one — normalized to the key the
     /// registry compares on. `None` means neither exists; never a profile this
@@ -897,6 +972,13 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
                 .unserved_languages
                 .into_iter()
                 .map(UnservedLanguageDto::from)
+                .collect(),
+            split_max_chars: r.content_splits.limit_chars,
+            content_splits: r
+                .content_splits
+                .units
+                .into_iter()
+                .map(ContentSplitDto::from)
                 .collect(),
             // A report knows nothing about profiles; the tool sets this from
             // what the caller declared and this crate resolved.
@@ -954,6 +1036,19 @@ impl HyllaServer {
             IngestMode::Full => return Err(IngestToolError::EnrichmentUnavailable),
             IngestMode::Embeddings => Some(self.content_embedding.clone()),
             IngestMode::Structural => None,
+        };
+        // The per-ingest half of DL-319, rebound on the SAME cap-checking
+        // constructor the server's own declaration went through, so one route
+        // decides every split size and none of them can skip the check.
+        let content_embedding = match (content_embedding, params.split_max_chars) {
+            (runtime, None) => runtime,
+            (None, Some(_)) => return Err(IngestToolError::SplitSizeWithoutEmbeddings),
+            (Some(runtime), Some(chars)) => {
+                if runtime.fallback() != ContentFallback::Split {
+                    return Err(IngestToolError::SplitSizeUnderRejectFallback);
+                }
+                Some(runtime.with_split_size(chars)?)
+            }
         };
 
         let artifact = ArtifactRef::new(&params.artifact_id, &params.branch)?;
@@ -1289,6 +1384,262 @@ mod tests {
         dir
     }
 
+    /// One function far longer than the split size a per-ingest declaration
+    /// asks for, so a graph that carries it WHOLE is a visible failure.
+    fn oversized_fixture_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let body: String = (0..40)
+            .map(|i| format!("    let value_{i} = {i} * 2 + 1;\n"))
+            .collect();
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            format!("pub fn wide() -> u32 {{\n{body}    value_0\n}}\n"),
+        )
+        .expect("write lib.rs");
+        dir
+    }
+
+    /// A server whose declaration SPLITS, capped below the unsplit fixture, so
+    /// a green result cannot come from a cap nothing reaches.
+    async fn splitting_server(
+        max_input_tokens: usize,
+    ) -> (HyllaServer, Arc<LibsqlStorage>, tempfile::TempDir) {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("configure the declared test vector width");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let storage = Arc::new(storage);
+        let blob_dir = tempfile::tempdir().expect("blob tempdir");
+        let wal = std::env::temp_dir().join(format!("hylla-gdd-wal-{}", uuid::Uuid::new_v4()));
+        let server = HyllaServer::with_gdd_wal(
+            ScopeBinding::unrestricted(),
+            storage.clone(),
+            wal,
+            crate::testing::splitting_content_embedding_runtime(max_input_tokens),
+        )
+        .with_eligibility(crate::testing::eligibility_policy())
+        .with_pairing_units(crate::testing::pairing_units())
+        .with_settings(crate::testing::unit_declared_settings().await);
+        (server, storage, blob_dir)
+    }
+
+    fn split_params(repo: &tempfile::TempDir, blobs: &tempfile::TempDir) -> IngestParams {
+        IngestParams {
+            repo: Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+                .expect("utf8 tempdir")
+                .to_string(),
+            artifact_id: "github.com/hylla-io/mcp-split-per-ingest".into(),
+            branch: "main".into(),
+            version: "0.0.1".into(),
+            blob_root: Some(
+                Utf8PathBuf::from_path_buf(blobs.path().to_path_buf())
+                    .expect("utf8 tempdir")
+                    .to_string(),
+            ),
+            mode: IngestMode::Embeddings,
+            prompt_profile: None,
+            split_max_chars: None,
+        }
+    }
+
+    /// Every open node id of `artifact`, read back through the store rather
+    /// than taken from the ingest's own report.
+    async fn open_node_ids(storage: &LibsqlStorage, artifact: &ArtifactRef) -> Vec<String> {
+        use futures::StreamExt;
+        storage
+            .nodes(hylla_model::NodeQuery {
+                scope: Some(hylla_model::Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(|node| node.expect("node row").core.id.to_string())
+            .collect()
+    }
+
+    /// DL-319's "per ingest" half on the MCP surface: the field reaches the
+    /// walk and the oversized unit lands as `_N` pieces, read from the rows.
+    #[tokio::test]
+    async fn mcp_ingest_split_max_chars_splits_the_oversized_unit_into_pieces() {
+        let (server, storage, blob_dir) = splitting_server(4_096).await;
+        let repo = oversized_fixture_repo();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-split-per-ingest", "main")
+            .expect("artifact ref");
+
+        server
+            .run_ingest(IngestParams {
+                split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
+                ..split_params(&repo, &blob_dir)
+            })
+            .await
+            .expect("a per-ingest split size must publish");
+
+        let ids = open_node_ids(&storage, &artifact).await;
+        let whole = format!("{artifact}/lib.rs/wide");
+        assert!(
+            !ids.contains(&whole),
+            "the oversized unit survived whole; ids = {ids:?}"
+        );
+        let pieces = ids.iter().filter(|id| id.starts_with(&whole)).count();
+        assert!(
+            pieces > 1,
+            "the oversized unit must land as `_N` pieces; ids = {ids:?}"
+        );
+    }
+
+    /// The split reaches the MCP caller: which unit, its size, and the ids that
+    /// replaced it. An agent holding the original id finds nothing, so a report
+    /// silent about the split hides where its node went.
+    #[tokio::test]
+    async fn mcp_ingest_output_reports_the_split_unit_and_its_piece_ids() {
+        let (server, storage, blob_dir) = splitting_server(4_096).await;
+        let repo = oversized_fixture_repo();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-split-per-ingest", "main")
+            .expect("artifact ref");
+
+        let output = server
+            .run_ingest(IngestParams {
+                split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
+                ..split_params(&repo, &blob_dir)
+            })
+            .await
+            .expect("a per-ingest split size must publish");
+
+        assert_eq!(output.split_max_chars, Some(60));
+        let whole = format!("{artifact}/lib.rs/wide");
+        let [split] = output.content_splits.as_slice() else {
+            panic!(
+                "exactly one unit exceeds 60 chars; got {:?}",
+                output.content_splits
+            );
+        };
+        assert_eq!(split.node, whole);
+        assert!(split.chars > 60, "reported {} chars", split.chars);
+        let mut stored: Vec<String> = open_node_ids(&storage, &artifact)
+            .await
+            .into_iter()
+            .filter(|id| {
+                id.strip_prefix(&format!("{whole}_"))
+                    .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .collect();
+        stored.sort();
+        let mut reported = split.pieces.clone();
+        reported.sort();
+        assert!(reported.len() > 1, "pieces = {reported:?}");
+        assert_eq!(
+            reported, stored,
+            "the reported piece ids must be the ids the store holds"
+        );
+    }
+
+    /// The same field with NO per-ingest size leaves the unit whole: the
+    /// positive control on the test above, without which a surface that always
+    /// split would pass it.
+    #[tokio::test]
+    async fn mcp_ingest_without_split_max_chars_leaves_the_unit_whole() {
+        let (server, storage, blob_dir) = splitting_server(4_096).await;
+        let repo = oversized_fixture_repo();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-split-per-ingest", "main")
+            .expect("artifact ref");
+
+        server
+            .run_ingest(split_params(&repo, &blob_dir))
+            .await
+            .expect("an ingest declaring no size must publish unsplit");
+
+        let ids = open_node_ids(&storage, &artifact).await;
+        assert!(
+            ids.contains(&format!("{artifact}/lib.rs/wide")),
+            "without a declared size nothing splits; ids = {ids:?}"
+        );
+    }
+
+    /// The per-ingest size goes through the SAME cap check the server's own
+    /// declaration went through, and refuses before any write.
+    #[tokio::test]
+    async fn mcp_ingest_split_max_chars_above_the_model_cap_is_refused_unwritten() {
+        let (server, storage, blob_dir) = splitting_server(200).await;
+        let repo = oversized_fixture_repo();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-split-per-ingest", "main")
+            .expect("artifact ref");
+
+        let err = server
+            .run_ingest(IngestParams {
+                split_max_chars: Some(NonZeroUsize::new(500).expect("positive")),
+                ..split_params(&repo, &blob_dir)
+            })
+            .await
+            .expect_err("500 chars can never fit a 200-token cap");
+        assert!(
+            matches!(err, IngestToolError::SplitSizeAboveModelCap(_)),
+            "expected the cap refusal, got {err:?}"
+        );
+        assert_eq!(
+            rmcp::ErrorData::from(err).code,
+            rmcp::model::ErrorCode::INVALID_PARAMS,
+            "a size the caller declared is the caller's to fix"
+        );
+        assert!(
+            open_node_ids(&storage, &artifact).await.is_empty(),
+            "a refused per-ingest size wrote graph rows"
+        );
+    }
+
+    /// A size this ingest has nowhere to apply is REFUSED, never dropped.
+    #[tokio::test]
+    async fn mcp_ingest_split_max_chars_is_refused_when_it_cannot_be_applied() {
+        let (server, storage, blob_dir) = splitting_server(4_096).await;
+        let repo = oversized_fixture_repo();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-split-per-ingest", "main")
+            .expect("artifact ref");
+        let sized = |mode| IngestParams {
+            mode,
+            split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
+            ..split_params(&repo, &blob_dir)
+        };
+
+        let err = server
+            .run_ingest(sized(IngestMode::Structural))
+            .await
+            .expect_err("structural writes no embeddings to split");
+        assert!(
+            matches!(err, IngestToolError::SplitSizeWithoutEmbeddings),
+            "expected the no-embeddings refusal, got {err:?}"
+        );
+
+        // The server's own declaration REFUSES an over-cap unit; a per-call
+        // size must not quietly convert that policy into a split.
+        let (rejecting, rejecting_storage, reject_blobs) = server_with_storage().await;
+        let reject_err = rejecting
+            .run_ingest(IngestParams {
+                split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
+                ..split_params(&repo, &reject_blobs)
+            })
+            .await
+            .expect_err("`reject` cannot be overridden per call");
+        assert!(
+            matches!(reject_err, IngestToolError::SplitSizeUnderRejectFallback),
+            "expected the reject-policy refusal, got {reject_err:?}"
+        );
+        for refusal in [err, reject_err] {
+            assert_eq!(
+                rmcp::ErrorData::from(refusal).code,
+                rmcp::model::ErrorCode::INVALID_PARAMS,
+                "a size the caller declared is the caller's to fix"
+            );
+        }
+
+        for store in [&storage, &rejecting_storage] {
+            assert!(
+                open_node_ids(store, &artifact).await.is_empty(),
+                "a refused per-ingest size wrote graph rows"
+            );
+        }
+    }
+
     /// A server over a corpus opened at the SAME declared width the test
     /// content-embedding runtime carries — a differently-configured index
     /// rejects on the runtime/storage width match before any embed runs.
@@ -1434,6 +1785,7 @@ mod tests {
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
                 prompt_profile: None,
+                split_max_chars: None,
             })
             .await
             .expect("ingest a real fixture repo");
@@ -1484,6 +1836,7 @@ mod tests {
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
                 prompt_profile: None,
+                split_max_chars: None,
             })
             .await
             .expect("ingest eligible content through the MCP surface");
@@ -1596,6 +1949,7 @@ mod tests {
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
                 prompt_profile: None,
+                split_max_chars: None,
             })
             .await
             .expect("a zero-eligible ingest is a pass, never a failure");
@@ -1667,6 +2021,7 @@ mod tests {
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
                 prompt_profile: None,
+                split_max_chars: None,
             })
             .await
             .expect_err("over-cap content under reject must refuse the ingest");
@@ -1726,6 +2081,7 @@ mod tests {
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
                 prompt_profile: None,
+                split_max_chars: None,
             })
             .await
             .expect_err("over-cap content under reject must refuse the ingest");
@@ -1848,6 +2204,7 @@ mod tests {
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
                 prompt_profile: None,
+                split_max_chars: None,
             })
             .await;
         // SAFETY: see above.
@@ -1894,6 +2251,7 @@ mod tests {
             blob_root: Some(blob_root.clone()),
             mode: IngestMode::Embeddings,
             prompt_profile: None,
+            split_max_chars: None,
         };
 
         // Caller supplies release identity 0.0.5 — the SNAPSHOT ignores it,
@@ -1973,6 +2331,7 @@ mod tests {
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
                 prompt_profile: None,
+                split_max_chars: None,
             })
             .await
             .expect("ingest");
@@ -2086,6 +2445,7 @@ mod tests {
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
                 prompt_profile: None,
+                split_max_chars: None,
             })
             .await
             .expect("ingest");
@@ -2129,6 +2489,7 @@ mod tests {
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
                 prompt_profile: None,
+                split_max_chars: None,
             })
             .await
             .expect_err("malformed release version must be a loud reject");
@@ -2183,6 +2544,7 @@ mod tests {
                     blob_root: Some(blob_root.clone()),
                     mode: IngestMode::Embeddings,
                     prompt_profile: None,
+                    split_max_chars: None,
                 })
                 .await
                 .expect("ingest");
@@ -2259,6 +2621,7 @@ mod tests {
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
                 prompt_profile: None,
+                split_max_chars: None,
             })
             .await
             .expect("an invalid-UTF-8 omission is a reported outcome, never a failure");
@@ -2527,6 +2890,7 @@ mod tests {
                 blob_root: Some(blob_root.clone()),
                 mode: IngestMode::Embeddings,
                 prompt_profile: None,
+                split_max_chars: None,
             })
             .await
             .expect("an explicitly declared narrow ingest is not refused");
@@ -2547,6 +2911,7 @@ mod tests {
                 blob_root: Some(blob_root),
                 mode: IngestMode::Structural,
                 prompt_profile: None,
+                split_max_chars: None,
             })
             .await
             .expect_err("eligible content with no declared embedder fails loud");
@@ -2692,17 +3057,18 @@ mod tests {
         assert!(out.nodes_written > 0, "the ingest still publishes: {out:?}");
     }
 
-    /// A kind the unit declaration SUMMARIZES but the taxonomy maps to no
-    /// prompt — absorbed by the `code.*` fallback — refuses before any write,
-    /// naming the kind. The control is the covered-profile test above: the
-    /// same profile and repo ingest once the extra unit row is absent.
+    /// A kind the fixture HOLDS, redeclared summarized, that the taxonomy maps
+    /// to no prompt — absorbed by the `code.*` fallback — refuses before any
+    /// write, naming the kind. It must be a kind the file produces: the plan
+    /// holds only those. The control is the covered-profile test above: the
+    /// same profile and repo ingest under the shipped class.
     #[tokio::test]
     async fn ingest_refuses_a_summarized_unit_kind_the_taxonomy_leaves_unprompted() {
         let settings = crate::testing::unit_declared_settings().await;
         settings
-            .unit_rule_set("rust", "zqv_summarized_item", hylla_model::UnitClass::Unit)
+            .unit_rule_set("rust", "interstitial", hylla_model::UnitClass::Unit)
             .await
-            .expect("declare an unmapped unit kind");
+            .expect("redeclare a held kind as a unit");
         let group = hylla_settings::ProfileName::parse("math-books").expect("profile name");
         seed_covered_profile(&settings, &group).await;
         let (server, storage, blob_dir) = server_over_settings(settings.clone()).await;
@@ -2730,7 +3096,7 @@ mod tests {
             matches!(
                 &err,
                 IngestToolError::PromptProfile(ProfileResolveError::UnpromptedUnitKinds { kinds })
-                    if kinds == &vec!["code.zqv_summarized_item".to_owned()]
+                    if kinds == &vec!["code.interstitial".to_owned()]
             ),
             "{err:?}"
         );
@@ -2790,6 +3156,7 @@ mod tests {
                 version: "0.0.2".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
+                split_max_chars: None,
                 prompt_profile: None,
             })
             .await

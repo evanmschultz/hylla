@@ -221,16 +221,24 @@ fn checkout_cargo(checkout: &Path, target: &Path, base: Option<&str>) -> Command
 /// Setup the hosted jobs do in YAML, then the checkout's own `ci-job changed --with-act`.
 /// Returns the tiers that could not be provisioned, so the final verdict can name them.
 fn check_checkout(repo: &Path, checkout: &Path, base: Option<&str>) -> Result<Vec<String>> {
-    let app = checkout.join("app");
-    if app.join("package.json").is_file() {
-        println!("pre-push: pnpm install --frozen-lockfile (app/, clean checkout)");
+    // Every vitest project, not only app/: `frontend-unit` runs mobile/'s suite too.
+    for project in crate::ci_job::VITEST_PROJECTS {
+        let dir = checkout.join(project);
+        if !dir.join("package.json").is_file() {
+            continue;
+        }
+        println!("pre-push: pnpm install --frozen-lockfile ({project}/, clean checkout)");
         let s = Command::new("pnpm")
             .args(["install", "--frozen-lockfile", "--prefer-offline"])
-            .current_dir(&app)
+            .current_dir(&dir)
             .status()
-            .context("failed to spawn pnpm (corepack enable; app/package.json pins it)")?;
+            .with_context(|| {
+                format!("failed to spawn pnpm (corepack enable; {project}/package.json pins it)")
+            })?;
         if !s.success() {
-            bail!("`pnpm install --frozen-lockfile` in the clean checkout exited with {s}");
+            bail!(
+                "`pnpm install --frozen-lockfile` in the clean checkout's {project}/ exited with {s}"
+            );
         }
     }
     // An undeclared target dir would be a fresh one inside the checkout: a cold build per push.

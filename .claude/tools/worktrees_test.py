@@ -338,6 +338,26 @@ with tempfile.TemporaryDirectory() as tmp, \
           all(not lane["worktree"].endswith(wt.PREFIX + "vanished") for lane in wt.list_lanes(repo)),
           str(report))
 
+    # RECOVER reaps EVERY build dir a lane owns, and nothing a look-alike or a live lane owns.
+    # Suffixes spelled out here, so emptying the shared list cannot empty the test.
+    probe = wt.create(repo, "probe", pid=999994)
+    owned = [os.path.join(scratch, "hylla-gate-lane-probe" + s)
+             for s in ("", "-tauri", "-mobile", "-rel", "-doclint", "-docwarn")]
+    lookalike = [os.path.join(scratch, "hylla-gate-lane-probe2" + s) for s in ("", "-mobile", "-rel")]
+    sib = wt.create(repo, "sib", pid=999993)
+    sib_rel = wt.create(repo, "sib-rel", pid=os.getpid())
+    sib_rel_t = os.path.join(scratch, "hylla-gate-lane-sib-rel")
+    mkdirs(*owned, *lookalike, sib_rel_t)
+    report = wt.recover(repo, remove=True)
+    check("recover reaps all six of a crashed lane's build dirs",
+          not os.path.exists(probe) and not any(os.path.exists(p) for p in owned), str(report))
+    check("recover leaves a lane whose name only shares a prefix (probe vs probe2)",
+          all(os.path.isdir(p) for p in lookalike), str(report))
+    check("recover leaves a live lane's dir that reads as a suffix of a crashed one (sib + -rel)",
+          not os.path.exists(sib) and os.path.isdir(sib_rel) and os.path.isdir(sib_rel_t)
+          and any(d.startswith(sib_rel_t + ":") for d in report["kept_dirty"]), str(report))
+    wt.remove(repo, "sib-rel")
+
     wt.remove(repo, "running")
 
 
@@ -502,6 +522,76 @@ with tempfile.TemporaryDirectory() as tmp:
           str(report["actions"]))
     check("stale --delete removes a merged worktree whose only ignored files are build output",
           not os.path.exists(bld) and "bld" not in after, str(report["actions"]))
+
+
+# DIRTY: a lane at main's tip holding uncommitted work is never MERGED, and --delete never takes it.
+# `showUntrackedFiles=no` hides untracked work from a plain `status --porcelain`; it must not hide it here.
+with tempfile.TemporaryDirectory() as tmp:
+    repo = fresh_repo(tmp)
+    reg = os.path.join(tmp, "live.json")
+    mod, untr, clean = (os.path.join(tmp, n) for n in ("mod", "untr", "clean"))
+    for path, branch in ((mod, "mod"), (untr, "untr"), (clean, "clean")):
+        git(repo, "worktree", "add", "-q", "-b", branch, path, "main")
+    with open(os.path.join(mod, "a.txt"), "w") as fh:
+        fh.write("live edit\n")
+    git(untr, "config", "status.showUntrackedFiles", "no")
+    with open(os.path.join(untr, "new.txt"), "w") as fh:
+        fh.write("live new file\n")
+
+    report = wt.stale(repo, registry=reg)
+    cls = {it["branch"]: it for it in report["items"]}
+    check("dirty: a lane at main's tip with a modified file is DIRTY, not MERGED",
+          cls["mod"]["class"] == "DIRTY", str(cls.get("mod")))
+    check("dirty: a lane at main's tip with only an untracked file is DIRTY, config notwithstanding",
+          cls["untr"]["class"] == "DIRTY", str(cls.get("untr")))
+    check("dirty: control, a clean lane at main's tip is still MERGED",
+          cls["clean"]["class"] == "MERGED", str(cls.get("clean")))
+    text = wt.format_stale(report)
+    check("dirty: the printed report names the class and counts it",
+          "DIRTY    mod:" in text and "dirty 2" in text, text)
+
+    report = wt.stale(repo, delete=True, registry=reg)
+    after = branches(repo)
+    check("dirty: stale --delete keeps a modified lane's worktree, file and branch",
+          os.path.isfile(os.path.join(mod, "a.txt")) and "mod" in after
+          and open(os.path.join(mod, "a.txt")).read() == "live edit\n", str(report["actions"]))
+    check("dirty: stale --delete keeps an untracked-only lane's worktree, file and branch",
+          os.path.isfile(os.path.join(untr, "new.txt")) and "untr" in after, str(report["actions"]))
+    check("dirty: stale --delete says why it kept each dirty lane",
+          any(a.startswith("KEPT mod:") and "uncommitted" in a for a in report["actions"])
+          and any(a.startswith("KEPT untr:") for a in report["actions"]), str(report["actions"]))
+    check("dirty: control, stale --delete still removes the clean merged lane",
+          not os.path.exists(clean) and "clean" not in after, str(report["actions"]))
+
+
+# HIDDEN EDITS: `assume-unchanged` and `skip-worktree` make a real edit invisible to `status`, and
+# `worktree remove` without --force then deletes it.
+with tempfile.TemporaryDirectory() as tmp:
+    repo = fresh_repo(tmp)
+    reg = os.path.join(tmp, "live.json")
+    lanes = {flag: os.path.join(tmp, name) for flag, name in
+             (("--assume-unchanged", "hid-au"), ("--skip-worktree", "hid-sw"))}
+    for flag, path in lanes.items():
+        git(repo, "worktree", "add", "-q", "-b", os.path.basename(path), path, "main")
+        with open(os.path.join(path, "a.txt"), "w") as fh:
+            fh.write("hidden edit\n")
+        git(path, "update-index", flag, "a.txt")
+        check(f"hidden: {flag} really hides the edit from `git status` (precondition)",
+              git(path, "status", "--porcelain").strip() == "", git(path, "status", "--porcelain"))
+    report = wt.stale(repo, registry=reg)
+    cls = {it["branch"]: it for it in report["items"]}
+    for flag, path in lanes.items():
+        name = os.path.basename(path)
+        check(f"hidden: a lane at main's tip with a {flag} edit is DIRTY, not MERGED",
+              cls[name]["class"] == "DIRTY", str(cls.get(name)))
+    report = wt.stale(repo, delete=True, registry=reg)
+    after = branches(repo)
+    for flag, path in lanes.items():
+        name = os.path.basename(path)
+        f = os.path.join(path, "a.txt")
+        check(f"hidden: stale --delete keeps a {flag} lane, its edit and its branch",
+              os.path.isfile(f) and open(f).read() == "hidden edit\n" and name in after,
+              str(report["actions"]))
 
 
 def remote_heads(bare):

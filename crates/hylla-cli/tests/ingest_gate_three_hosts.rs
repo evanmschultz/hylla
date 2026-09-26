@@ -115,7 +115,14 @@ async fn oracle(s: &Setup) -> String {
         .await
         .expect("containers");
     let walked = hylla_ingest::walk(&s.repo).expect("walk");
-    let plan = hylla_ingest::plan_kinds(&walked, &units, &containers);
+    let plan = hylla_ingest::plan_kinds(
+        &hylla_ingest::FileParser::new(),
+        &walked,
+        &|path| std::fs::read(s.repo.join(path)),
+        &units,
+        &containers,
+    )
+    .expect("the walk parses");
     gate.check_plan(&plan)
         .expect_err("the pinned profile holds no code body")
         .to_string()

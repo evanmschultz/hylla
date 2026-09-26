@@ -27,8 +27,8 @@
 //!
 //! # Bound: this ingest, and nothing else (DL-378 item 7)
 //!
-//! The ingest walk routes every file before the first write, so the kinds one
-//! ingest will summarize are known then ([`hylla_ingest::plan_kinds`]). The
+//! The ingest walks and parses every file before the first write, so the kinds
+//! one ingest will summarize are known then ([`hylla_ingest::plan_kinds`]). The
 //! gate ([`IngestPromptGate`]) runs on that plan inside the pipeline, after the
 //! walk and before the first write, and asks the profile for a body at each
 //! planned kind's coordinate — never at a coordinate this ingest cannot reach.
@@ -945,18 +945,45 @@ mod tests {
         (units, containers)
     }
 
-    fn walked(paths: &[&str]) -> Vec<hylla_ingest::WalkedFile> {
-        paths
+    /// The plan a walk over `files` (`path`, `source`) produces.
+    fn plan_for(
+        files: &[(&str, &str)],
+        units: &hylla_ingest::EmbeddingUnits,
+        containers: &hylla_ingest::builder::LanguageContainers,
+    ) -> IngestPlan {
+        let walked: Vec<hylla_ingest::WalkedFile> = files
             .iter()
-            .map(|p| {
+            .map(|(p, _)| {
                 let path = camino::Utf8PathBuf::from(*p);
                 hylla_ingest::WalkedFile {
                     route: hylla_ingest::router::route(&path),
                     path,
                 }
             })
-            .collect()
+            .collect();
+        let read = |path: &Utf8Path| -> std::io::Result<Vec<u8>> {
+            files
+                .iter()
+                .find(|(p, _)| *p == path.as_str())
+                .map(|(_, src)| src.as_bytes().to_vec())
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+        };
+        hylla_ingest::plan_kinds(
+            &hylla_ingest::FileParser::new(),
+            &walked,
+            &read,
+            units,
+            containers,
+        )
+        .expect("every fixture file parses")
     }
+
+    const PYTHON: (&str, &str) = ("app/main.py", "def f():\n    return 1\n");
+    const TYPESCRIPT: (&str, &str) = ("web/index.ts", "export function f() {\n  return 1;\n}\n");
+    const RUST_FNS: (&str, &str) = (
+        "src/lib.rs",
+        "pub fn a() -> u32 {\n    1\n}\n\npub fn b() {}\n",
+    );
 
     /// A gate over `group` in `db`, under the shipped taxonomy.
     async fn gate(db: &SettingsDb, group: &str) -> IngestPromptGate {
@@ -990,13 +1017,9 @@ mod tests {
     #[tokio::test]
     async fn a_python_and_typescript_walk_needs_exactly_their_coordinates() {
         let (units, containers) = seeded_units().await;
-        let mixed = hylla_ingest::plan_kinds(
-            &walked(&["app/main.py", "web/index.ts"]),
-            &units,
-            &containers,
-        );
-        let python = hylla_ingest::plan_kinds(&walked(&["app/main.py"]), &units, &containers);
-        let typescript = hylla_ingest::plan_kinds(&walked(&["web/index.ts"]), &units, &containers);
+        let mixed = plan_for(&[PYTHON, TYPESCRIPT], &units, &containers);
+        let python = plan_for(&[PYTHON], &units, &containers);
+        let typescript = plan_for(&[TYPESCRIPT], &units, &containers);
 
         let need = needed(&mixed).await;
         let mut union = needed(&python).await;
@@ -1038,7 +1061,7 @@ mod tests {
     #[tokio::test]
     async fn a_missing_body_is_refused_naming_kind_key_language_and_holders() {
         let (units, containers) = seeded_units().await;
-        let plan = hylla_ingest::plan_kinds(&walked(&["src/lib.rs"]), &units, &containers);
+        let plan = plan_for(&[RUST_FNS], &units, &containers);
         let db = settings().await;
         seed_full_profile(&db, &name("rust-project"), "holder").await;
         seed_full_profile(&db, &name("math-books"), "accept").await;
@@ -1066,6 +1089,110 @@ mod tests {
                 assert_eq!(missing.as_slice()[0].held_by, vec![name("rust-project")]);
             }
             other => panic!("expected a missing-template refusal, got {other:?}"),
+        }
+    }
+
+    /// DL-378 item 7, "and nothing else": under the SHIPPED rules a crate of
+    /// functions owes the function, file, any declared container and artifact
+    /// coordinates, and no body for a trait or macro it does not hold.
+    #[tokio::test]
+    async fn a_functions_only_crate_needs_only_the_kinds_it_holds() {
+        let (units, containers) = seeded_units().await;
+        let plan = plan_for(&[RUST_FNS], &units, &containers);
+        let mut expected: BTreeSet<String> = [
+            hylla_ingest::builder::ARTIFACT_KIND,
+            hylla_model::node::SOURCE_FILE_KIND,
+            "code.function_item",
+        ]
+        .map(str::to_owned)
+        .into();
+        if let Some(container) = containers.get("rust") {
+            expected.insert(format!(
+                "{}{}",
+                hylla_ingest::builder::CONTAINER_KIND_PREFIX,
+                container.kind
+            ));
+        }
+        let raw: BTreeSet<String> = plan.kinds().map(|(k, _)| k.to_owned()).collect();
+        assert_eq!(raw, expected);
+
+        let taxonomy = shipped();
+        let key = |raw: &str| {
+            taxonomy
+                .required_coordinate_for_kind(raw, SUMMARIZE_ACTION)
+                .expect("declared")
+                .map(|(key, _)| key)
+        };
+        let need = needed(&plan).await;
+        for absent in ["code.trait_item", "code.macro_definition"] {
+            let absent_key = key(absent).expect("the shipped rules summarize it");
+            assert!(
+                !need.contains(&absent_key),
+                "{absent} is not in the crate yet {absent_key} is demanded: {need:?}"
+            );
+        }
+        assert_eq!(
+            need,
+            raw.iter().filter_map(|k| key(k)).collect::<BTreeSet<_>>()
+        );
+    }
+
+    /// A body row written past the store's own guard, the way a hand edit of
+    /// `settings.db` reaches the gate.
+    async fn tampered_profile(body: &str) -> (tempfile::TempDir, SettingsDb) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open(&path).await.expect("settings.db");
+        seed_full_profile(&db, &name("math-books"), "accept").await;
+        let raw = libsql::Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("open settings file")
+            .connect()
+            .expect("connect");
+        let changed = raw
+            .execute(
+                "UPDATE prompt_templates SET template = ?1 \
+                 WHERE prompt_group = ?2 AND node_type = ?3 AND action = ?4",
+                libsql::params![body, "math-books", "code.function", SUMMARIZE_ACTION],
+            )
+            .await
+            .expect("tamper the row");
+        assert_eq!(changed, 1, "no row was tampered, so nothing is tested");
+        (dir, db)
+    }
+
+    /// The two defect branches of the gate, each against the SAME plan and a
+    /// profile identical but for one tampered body; the untampered profile is
+    /// the control that passes.
+    #[tokio::test]
+    async fn a_blank_or_unservable_body_is_refused_naming_its_coordinate() {
+        let (units, containers) = seeded_units().await;
+        let plan = plan_for(&[RUST_FNS], &units, &containers);
+        let (_control_dir, control) = tampered_profile("accept: still a body").await;
+        gate(&control, "math-books")
+            .await
+            .check_plan(&plan)
+            .expect("the control profile serves");
+
+        let (_blank_dir, blank) = tampered_profile("   \n\t ").await;
+        match gate(&blank, "math-books").await.check_plan(&plan) {
+            Err(ProfileResolveError::BlankTemplate { blank, .. }) => {
+                assert_eq!(blank.as_slice().len(), 1, "{blank}");
+                assert_eq!(blank.as_slice()[0].node_type, "code.function");
+            }
+            other => panic!("expected a blank-template refusal, got {other:?}"),
+        }
+
+        let unfenced = format!("summarize this: {}", hylla_llm::fence::UNTRUSTED_SLOT);
+        let (_unservable_dir, unservable) = tampered_profile(&unfenced).await;
+        match gate(&unservable, "math-books").await.check_plan(&plan) {
+            Err(ProfileResolveError::UnservableTemplate { unservable, .. }) => {
+                assert_eq!(unservable.as_slice().len(), 1, "{unservable}");
+                assert_eq!(unservable.as_slice()[0].node_type, "code.function");
+            }
+            other => panic!("expected an unservable-template refusal, got {other:?}"),
         }
     }
 

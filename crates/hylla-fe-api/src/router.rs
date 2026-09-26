@@ -401,7 +401,7 @@ async fn kanban_board_route(
 }
 
 /// `POST /card_answer`: the developer's answer to a card's question, resuming the run waiting at
-/// that card's gate. Held open until the resumed run stops. A host that runs no workflows says so
+/// that card's gate when the card has one. Held open until the resumed run stops. A host that runs no workflows says so
 /// with a 501 rather than accepting an answer nothing will act on.
 async fn card_answer_route(
     State(state): State<RouterState>,
@@ -515,7 +515,7 @@ impl From<CardAnswerError> for SettingsHttpError {
             | CardAnswerError::QuestionNotOnCard { .. } => {
                 SettingsHttpError::NotFound(e.to_string())
             }
-            CardAnswerError::NoRun { .. }
+            CardAnswerError::AlreadyAnswered { .. }
             | CardAnswerError::GateNotWaiting { .. }
             | CardAnswerError::GateExpired { .. } => SettingsHttpError::Conflict(e.to_string()),
             // Settings here is only the gate read, so none of its 4xx variants is the caller's.
@@ -1918,9 +1918,9 @@ mod tests {
                 StatusCode::NOT_FOUND,
             ),
             (
-                "no run",
-                CardAnswerError::NoRun {
-                    card_id: "c".into(),
+                "board question already answered",
+                CardAnswerError::AlreadyAnswered {
+                    question_id: "q".into(),
                 },
                 StatusCode::CONFLICT,
             ),

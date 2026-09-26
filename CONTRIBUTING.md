@@ -133,12 +133,11 @@ the phone's `mobile/src-tauri/src/link_commands.rs`) is a network boundary. SECU
 each property. When you change it:
 
 - **Every bound is a desktop setting.** Record buckets, the keystroke tick, the chaff tail and the
-  paced record size are declared in `remote_terminal.*` and carried to the phone sealed in ADMIT.
-  The phone compiles none. A new bound gets a key, a refusal when it is missing or unusable, a line
-  in `docs/examples/desktop-settings.toml`, and an entry in
-  `the_shipped_declaration_declares_every_remote_terminal_key_but_bind`. That TOML is not only an
-  example: the desktop writes it verbatim into a data directory that has no file yet, so a key
-  missing from it is a fresh install that refuses to start once the link is turned on.
+  paced record size are declared in settings.db's `phone_link` row and carried to the phone sealed
+  in ADMIT. The phone compiles none. A new bound gets a field in `PhoneLinkTuning`
+  (`crates/hylla-settings/src/phone_link.rs`), a value in `crates/hylla-settings/seed/phone_link.json`,
+  its leaf in `app/src-tauri/src/phone_link.rs`, and a refusal in the server when it is unusable.
+  The seed is what a fresh install serves, so a bound missing from it cannot be served at all.
 - **A wire format change updates the hostile corpus.** `tests/corpus/record_plaintext.txt` carries
   hand-built record and ADMIT plaintexts, and `responder_hello_corpus_replays_without_panic` fails
   if any expected refusal stops being reached.

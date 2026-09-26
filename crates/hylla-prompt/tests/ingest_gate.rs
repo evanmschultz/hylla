@@ -16,7 +16,7 @@ use futures::StreamExt;
 use hylla_blob_fs::FsBlobStore;
 use hylla_doc::{DocLoader, LoadedDoc, LoadedPage};
 use hylla_ingest::{EmbeddingUnits, IngestError, IngestPipeline, testing};
-use hylla_model::{ArtifactRef, Node, NodeQuery, Scope, Snapshot};
+use hylla_model::{ArtifactRef, EdgeQuery, Node, NodeQuery, Scope, Snapshot};
 use hylla_prompt::{ProfileResolveError, SUMMARIZE_ACTION, Taxonomy, resolve_ingest_profile};
 use hylla_settings::{ProfileName, SettingsDb};
 use hylla_storage::BlobStore;
@@ -75,6 +75,10 @@ const DOCS_KEYS: [&str; 6] = [
 
 struct Fixture {
     storage: Arc<LibsqlStorage>,
+    /// A second connection to the corpus file: embedding rows are read by SQL,
+    /// because no storage read enumerates every facet and window.
+    corpus: libsql::Connection,
+    _corpus_dir: TempDir,
     settings: SettingsDb,
     repo: TempDir,
     _blobs: TempDir,
@@ -84,11 +88,21 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open corpus");
+        let corpus_dir = TempDir::new().expect("corpus dir");
+        let corpus_path = corpus_dir.path().join("hylla.db");
+        let storage = LibsqlStorage::open_local(&corpus_path)
+            .await
+            .expect("open corpus");
         storage
             .configure_embedding_dim(testing::dimension())
             .expect("width before schema");
         storage.ensure_schema().await.expect("schema");
+        let corpus = libsql::Builder::new_local(&corpus_path)
+            .build()
+            .await
+            .expect("open corpus file")
+            .connect()
+            .expect("connect");
         let settings = SettingsDb::open_in_memory().await.expect("settings.db");
         settings
             .seed_default_ingest_declarations()
@@ -107,6 +121,8 @@ impl Fixture {
         let blob_root = Utf8PathBuf::from_path_buf(blobs.path().to_path_buf()).expect("utf8");
         Self {
             storage: Arc::new(storage),
+            corpus,
+            _corpus_dir: corpus_dir,
             settings,
             repo,
             _blobs: blobs,
@@ -182,8 +198,9 @@ impl Fixture {
     }
 
     /// Everything a write could move: the mutation epoch, the head, the
-    /// checkpoint, and every open node.
-    async fn graph_state(&self) -> (u64, String, String, Vec<Node>) {
+    /// checkpoint, every open node and edge, and every embedding row in any
+    /// facet or window.
+    async fn graph_state(&self) -> GraphState {
         let epoch = self
             .storage
             .artifact_mutation_epoch(&self.artifact)
@@ -212,8 +229,60 @@ impl Fixture {
             nodes.push(node.expect("node"));
         }
         nodes.sort_by(|a, b| a.core.id.cmp(&b.core.id));
-        (epoch, head, checkpoint, nodes)
+
+        let mut edges = Vec::new();
+        let mut stream = self.storage.edges(EdgeQuery {
+            scope: Some(Scope::Artifact(self.artifact.clone())),
+            ..Default::default()
+        });
+        while let Some(edge) = stream.next().await {
+            edges.push(format!("{:?}", edge.expect("edge")));
+        }
+        edges.sort();
+
+        // Keyed on `node_id`, never `count(*)`: the vector index misplans a
+        // count over this table.
+        let mut rows = self
+            .corpus
+            .query(
+                "SELECT node_id, facet, version_start, version_end, hex(embedding) \
+                 FROM node_embeddings WHERE artifact_id = ?1 \
+                 ORDER BY node_id, facet, version_start",
+                [self.artifact.artifact_id.as_str()],
+            )
+            .await
+            .expect("embedding rows");
+        let mut embeddings = Vec::new();
+        while let Some(row) = rows.next().await.expect("row") {
+            embeddings.push(format!(
+                "{} {} {} {:?} {}",
+                row.get::<String>(0).expect("node_id"),
+                row.get::<String>(1).expect("facet"),
+                row.get::<i64>(2).expect("version_start"),
+                row.get::<Option<i64>>(3).expect("version_end"),
+                row.get::<String>(4).expect("embedding"),
+            ));
+        }
+
+        GraphState {
+            epoch,
+            head,
+            checkpoint,
+            nodes,
+            edges,
+            embeddings,
+        }
     }
+}
+
+#[derive(Debug, PartialEq)]
+struct GraphState {
+    epoch: u64,
+    head: String,
+    checkpoint: String,
+    nodes: Vec<Node>,
+    edges: Vec<String>,
+    embeddings: Vec<String>,
 }
 
 /// Boxed: the pipeline's error is wider than clippy allows an `Err` to be.
@@ -267,7 +336,7 @@ async fn a_markdown_and_pdf_corpus_ingests_under_a_docs_only_profile() {
     let kinds: BTreeSet<String> = fx
         .graph_state()
         .await
-        .3
+        .nodes
         .iter()
         .map(|n| n.core.kind.to_string())
         .collect();
@@ -315,9 +384,10 @@ async fn one_rust_file_refuses_naming_the_kind_and_language_with_the_graph_untou
     fx.profile("docs", &DOCS_KEYS).await;
     fx.ingest("docs", 1).await.expect("the docs corpus ingests");
     let before = fx.graph_state().await;
+    // Each half must hold rows, or an equal empty half proves nothing.
     assert!(
-        !before.3.is_empty(),
-        "nothing published, so no write can be seen"
+        !before.nodes.is_empty() && !before.edges.is_empty() && !before.embeddings.is_empty(),
+        "nothing published, so no write can be seen: {before:?}"
     );
 
     std::fs::write(

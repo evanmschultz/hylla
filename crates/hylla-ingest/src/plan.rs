@@ -1,30 +1,29 @@
 //! The kinds one ingest will mint and summarize, known from its walk before
 //! anything is written (DL-378 items 4 and 7).
 //!
-//! Every file is routed during the walk, and the route decides which builder
-//! runs: markdown goes to the section builder, a paged document to the page
-//! builder, every other language to the code builder under its declared unit
-//! rules. So the kinds are knowable per language and per format ahead of the
-//! first write. EXACT kinds are not — whether one file holds a heading, a
-//! trait or a page of text is known only once it is built — so the plan is the
-//! per-language upper bound, which is the right bound for a pre-write check:
-//! it can only ask for a body the corpus might need, never miss one it will.
+//! Each walked file is parsed by the same parse its builder runs — tree-sitter
+//! over the file's bytes, which writes nothing — and the plan holds the kinds
+//! those parses yield, spelled as the builders store them. So a profile owes a
+//! body for exactly the kinds this ingest produces: a crate of functions owes
+//! no trait or macro body.
 //!
-//! BOUND, stated: surface walkers (CI workflows, Dockerfiles, lockfiles) mint
-//! nodes the enrichment policy does not class summarizable, so they are not
-//! planned here.
+//! BOUNDS, stated: a paged document plans its whole page spine, because which
+//! pages exist is known only once the loader reads it and that read stores
+//! blobs ([`crate::builder::docload`]). Surface walkers (CI workflows,
+//! Dockerfiles, lockfiles) mint nodes the enrichment policy does not class
+//! summarizable, so they are not planned.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use bage::parser::Lang;
+use camino::Utf8Path;
+use hylla_storage::StorageError;
 
 use crate::Route;
-use crate::builder::{
-    ARTIFACT_KIND, CONTAINER_KIND_PREFIX, LanguageContainers, MARKDOWN_FILE_KIND,
-    MARKDOWN_SECTION_KIND, PAGE_CHUNK_KIND, PAGED_DOC_KIND, PAGED_PAGE_KIND,
-};
+use crate::builder::{ARTIFACT_KIND, CONTAINER_KIND_PREFIX, LanguageContainers};
 use crate::embedding::EmbeddingUnits;
+use crate::parser::FileParser;
+use crate::runner::{self, BageBuildError};
 use crate::walker::WalkedFile;
 
 /// What brought a planned kind into this ingest — the half of a refusal that
@@ -76,79 +75,86 @@ impl IngestPlan {
     }
 }
 
+/// The kinds one file's builder stores, split by who decides their class.
+#[derive(Debug, Default)]
+pub(crate) struct MintedKinds {
+    /// Builder kinds, summarized whatever a declaration says.
+    pub(crate) fixed: BTreeSet<&'static str>,
+    /// Parser kinds (`code.*`), classed by the file language's unit rules.
+    pub(crate) declared: BTreeSet<String>,
+}
+
+/// Parser kinds are stored under this prefix; the rest is the declaration's
+/// key after [`hylla_model::declared_spelling`].
+const PARSER_KIND_PREFIX: &str = "code.";
+
 /// The kinds the builders will mint and summarize for `walked`.
 ///
 /// `walked` is the files that will be BUILT: a paged document with no loader
-/// configured is skipped and reported, so the caller leaves it out.
+/// configured is skipped and reported, so the caller leaves it out. `read`
+/// returns a file's bytes from the tree the build reads.
 ///
-/// Markdown takes its kinds from its ROUTE, never its unit rule: the section
-/// builder mints `doc.File`/`doc.Section` and never the code builder's file
-/// holder, and containers group only file holders, so a markdown directory
-/// forms none. Every other parser language mints the file holder — a builder
-/// kind, summarized whatever the rules say — plus each kind its declared rules
-/// class as summarized, plus its declared container. Plain text is a parser
-/// language like any other here, so it plans `file.Source`.
-#[must_use]
+/// A parser kind is planned only when its language's rules class it
+/// summarized. One no rule names is left out: the embedding plan and the
+/// enrichment policy each refuse it by name, and no body could serve it
+/// before the declaration says what it is.
+///
+/// # Errors
+/// The read or parse failure the build would raise for the same file.
 pub fn plan_kinds(
+    parser: &FileParser,
     walked: &[WalkedFile],
+    read: &dyn Fn(&Utf8Path) -> std::io::Result<Vec<u8>>,
     units: &EmbeddingUnits,
     containers: &LanguageContainers,
-) -> IngestPlan {
+) -> Result<IngestPlan, BageBuildError<StorageError>> {
     let mut plan = IngestPlan::default();
     plan.add(ARTIFACT_KIND, &KindSource::Artifact);
 
-    let mut languages: BTreeSet<&'static str> = BTreeSet::new();
-    let mut formats: BTreeSet<String> = BTreeSet::new();
     for file in walked {
-        match file.route {
-            Route::Bage(lang) => {
-                languages.insert(lang.name());
-            }
-            Route::Doc => {
-                formats.insert(
+        let kinds = runner::minted_kinds(parser, read, file)?;
+        let (source, language) = match file.route {
+            Route::Bage(lang) => (KindSource::Language(lang.name().to_owned()), Some(lang)),
+            Route::Doc => (
+                KindSource::Format(
                     file.path
                         .extension()
                         .map_or_else(|| "document".to_owned(), str::to_ascii_lowercase),
-                );
-            }
+                ),
+                None,
+            ),
+        };
+        for kind in &kinds.fixed {
+            plan.add(*kind, &source);
         }
-    }
-
-    for language in languages {
-        let source = KindSource::Language(language.to_owned());
-        if language == Lang::Markdown.name() {
-            plan.add(MARKDOWN_FILE_KIND, &source);
-            plan.add(MARKDOWN_SECTION_KIND, &source);
+        let Some(language) = language.map(|lang| lang.name()) else {
             continue;
-        }
-        plan.add(hylla_model::node::SOURCE_FILE_KIND, &source);
-        if let Some(rules) = units.language(language) {
-            for (kind, class) in rules.iter() {
-                if class == hylla_model::UnitClass::GraphOnly {
-                    continue;
-                }
-                if kind == hylla_model::node::SOURCE_FILE_KIND {
-                    plan.add(kind, &source);
-                } else {
-                    plan.add(format!("code.{kind}"), &source);
-                }
-            }
-        }
-        if let Some(container) = containers.get(language) {
+        };
+        // The container builder groups file holders and nothing else.
+        if kinds.fixed.contains(hylla_model::node::SOURCE_FILE_KIND)
+            && let Some(container) = containers.get(language)
+        {
             plan.add(
                 format!("{CONTAINER_KIND_PREFIX}{}", container.kind),
                 &source,
             );
         }
-    }
-
-    for format in formats {
-        let source = KindSource::Format(format);
-        for kind in [PAGED_DOC_KIND, PAGED_PAGE_KIND, PAGE_CHUNK_KIND] {
-            plan.add(kind, &source);
+        let Some(rules) = units.language(language) else {
+            continue;
+        };
+        for kind in kinds.declared {
+            let Some(parser_kind) = kind.strip_prefix(PARSER_KIND_PREFIX) else {
+                continue;
+            };
+            let summarized = rules
+                .classify(&hylla_model::declared_spelling(parser_kind))
+                .is_ok_and(hylla_model::UnitClass::is_summarized);
+            if summarized {
+                plan.add(kind, &source);
+            }
         }
     }
-    plan
+    Ok(plan)
 }
 
 /// Why a [`PlanGate`] refused. Boxed because the gate belongs to the host:
@@ -171,44 +177,81 @@ pub trait PlanGate: Send + Sync {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use camino::Utf8PathBuf;
-    use hylla_model::{ContainerScope, LanguageContainer, UnitClass, UnitRules};
+    use hylla_model::{
+        ArtifactRef, ContainerScope, LanguageContainer, Node, NodeId, Scope, Snapshot, UnitClass,
+        UnitRules,
+    };
 
     use super::*;
+    use crate::builder::registry::NodeLookup;
+    use crate::builder::{
+        CodeBuilder, MARKDOWN_FILE_KIND, MARKDOWN_SECTION_KIND, PAGE_CHUNK_KIND, PAGED_DOC_KIND,
+        PAGED_PAGE_KIND,
+    };
 
-    fn walked(paths: &[&str]) -> Vec<WalkedFile> {
-        paths
-            .iter()
-            .map(|p| {
-                let path = Utf8PathBuf::from(*p);
-                WalkedFile {
-                    route: crate::router::route(&path),
-                    path,
-                }
-            })
-            .collect()
+    /// `path -> bytes`, standing in for the tree the build reads.
+    struct Tree(HashMap<Utf8PathBuf, Vec<u8>>);
+
+    impl Tree {
+        fn new(files: &[(&str, &str)]) -> Self {
+            Self(
+                files
+                    .iter()
+                    .map(|(p, s)| (Utf8PathBuf::from(*p), s.as_bytes().to_vec()))
+                    .collect(),
+            )
+        }
+
+        fn walked(&self) -> Vec<WalkedFile> {
+            let mut paths: Vec<&Utf8PathBuf> = self.0.keys().collect();
+            paths.sort();
+            paths
+                .into_iter()
+                .map(|path| WalkedFile {
+                    route: crate::router::route(path),
+                    path: path.clone(),
+                })
+                .collect()
+        }
+
+        fn read(&self, path: &Utf8Path) -> std::io::Result<Vec<u8>> {
+            self.0
+                .get(path)
+                .cloned()
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+        }
+
+        fn plan(&self, units: &EmbeddingUnits) -> IngestPlan {
+            plan_kinds(
+                &FileParser::new(),
+                &self.walked(),
+                &|p| self.read(p),
+                units,
+                &containers(),
+            )
+            .expect("every fixture file parses")
+        }
     }
 
-    fn units() -> EmbeddingUnits {
-        EmbeddingUnits::new([
-            UnitRules::new(
-                "rust",
-                [
-                    ("function_item".to_owned(), UnitClass::Unit),
-                    ("let_declaration".to_owned(), UnitClass::GraphOnly),
-                ],
-            )
-            .expect("rules"),
-            UnitRules::new(
-                "markdown",
-                [(
-                    hylla_model::node::SOURCE_FILE_KIND.to_owned(),
-                    UnitClass::Unit,
-                )],
-            )
-            .expect("rules"),
-        ])
-        .expect("units")
+    /// Declares every Rust kind a crate could hold as summarized, so a kind
+    /// missing from a plan is missing because the file lacks it, never because
+    /// the rules left it out.
+    fn units_with(extra: &[(&str, UnitClass)]) -> EmbeddingUnits {
+        let mut rust: Vec<(String, UnitClass)> = [
+            ("function_item", UnitClass::Unit),
+            ("trait_item", UnitClass::Unit),
+            ("macro_definition", UnitClass::Unit),
+            ("struct_item", UnitClass::Container),
+            ("interstitial", UnitClass::GraphOnly),
+        ]
+        .iter()
+        .map(|(k, c)| ((*k).to_owned(), *c))
+        .collect();
+        rust.extend(extra.iter().map(|(k, c)| ((*k).to_owned(), *c)));
+        EmbeddingUnits::new([UnitRules::new("rust", rust).expect("rules")]).expect("units")
     }
 
     fn containers() -> LanguageContainers {
@@ -230,22 +273,14 @@ mod tests {
         plan.kinds().map(|(k, _)| k).collect()
     }
 
-    /// Markdown plans the section builder's kinds even where its unit rule
-    /// and a declared container say otherwise, because neither runs for it.
+    /// The finding this guards: a one-file crate used to owe bodies for every
+    /// kind Rust could produce. Rules declaring trait and macro kinds
+    /// summarized do not bring them in when the file holds neither.
     #[test]
-    fn markdown_plans_its_routes_kinds_not_its_unit_rule() {
-        let plan = plan_kinds(&walked(&["README.md"]), &units(), &containers());
+    fn a_functions_only_crate_plans_only_the_kinds_it_holds() {
+        let tree = Tree::new(&[("src/lib.rs", "pub fn a() {}\n\npub fn b() {}\n")]);
         assert_eq!(
-            kinds(&plan),
-            vec![ARTIFACT_KIND, MARKDOWN_FILE_KIND, MARKDOWN_SECTION_KIND]
-        );
-    }
-
-    #[test]
-    fn a_code_language_plans_its_file_holder_summarized_units_and_container() {
-        let plan = plan_kinds(&walked(&["src/lib.rs"]), &units(), &containers());
-        assert_eq!(
-            kinds(&plan),
+            kinds(&tree.plan(&units_with(&[]))),
             vec![
                 "code.function_item",
                 "container.artifact",
@@ -253,15 +288,105 @@ mod tests {
                 "file.Source"
             ]
         );
+    }
+
+    /// The accept half of the same check: a trait in the file brings its kind.
+    #[test]
+    fn a_kind_the_file_holds_is_planned() {
+        let tree = Tree::new(&[("src/lib.rs", "pub trait T {}\n")]);
+        let plan = tree.plan(&units_with(&[]));
+        assert!(
+            plan.sources("code.trait_item").is_some(),
+            "{:?}",
+            kinds(&plan)
+        );
+        assert!(plan.sources("code.function_item").is_none());
+    }
+
+    struct FreshStore;
+
+    #[async_trait::async_trait]
+    impl NodeLookup for FreshStore {
+        type Error = std::convert::Infallible;
+
+        async fn lookup(&self, _scope: &Scope, _id: &NodeId) -> Result<Option<Node>, Self::Error> {
+            Ok(None)
+        }
+    }
+
+    const ACQUIRES: &str = "pub fn open() {\n    let _f = std::fs::File::open(\"x\");\n}\n";
+
+    /// A user-declared tier-2 kind classed as a summarized unit plans under the
+    /// name the builder STORES (`code.ResourceAcquisition`), never the
+    /// declaration's spelling — a gate checking the declared spelling asks for
+    /// a body no node would ever look up.
+    #[tokio::test]
+    async fn a_declared_tier2_unit_is_planned_under_the_name_its_nodes_carry() {
+        let tree = Tree::new(&[("src/lib.rs", ACQUIRES)]);
+        let units = units_with(&[("resource_acquisition", UnitClass::Unit)]);
+        let plan = tree.plan(&units);
+        assert!(
+            plan.sources("code.ResourceAcquisition").is_some(),
+            "{:?}",
+            kinds(&plan)
+        );
+        assert!(plan.sources("code.resource_acquisition").is_none());
+
+        // The oracle is the builder itself: the plan's parser kinds are exactly
+        // the stored kinds of the built nodes the rules class summarized.
+        let parsed = FileParser::new()
+            .parse_bytes(Utf8Path::new("src/lib.rs"), ACQUIRES.as_bytes())
+            .expect("parse");
+        let artifact = ArtifactRef::new("github.com/me/acquires", "main").expect("artifact");
+        let built = CodeBuilder::new(&FreshStore)
+            .build_file(
+                &artifact,
+                Snapshot::committed(1).expect("snapshot"),
+                &parsed,
+            )
+            .await
+            .expect("build");
+        let rules = units.language("rust").expect("rust rules");
+        let built_summarized: BTreeSet<&str> = built
+            .nodes
+            .iter()
+            .map(|n| n.core.kind.as_str())
+            .filter_map(|k| Some((k, k.strip_prefix(PARSER_KIND_PREFIX)?)))
+            .filter(|(_, parser_kind)| {
+                rules
+                    .classify(&hylla_model::declared_spelling(parser_kind))
+                    .is_ok_and(UnitClass::is_summarized)
+            })
+            .map(|(k, _)| k)
+            .collect();
+        let planned: BTreeSet<&str> = kinds(&plan)
+            .into_iter()
+            .filter(|k| k.starts_with(PARSER_KIND_PREFIX))
+            .collect();
+        assert_eq!(planned, built_summarized);
+        assert!(built_summarized.contains("code.ResourceAcquisition"));
+    }
+
+    /// Markdown goes to the section builder, so its unit rule and a declared
+    /// container never apply; a headless file has no section to plan.
+    #[test]
+    fn markdown_plans_the_sections_it_holds() {
+        let headed = Tree::new(&[("README.md", "# Title\n\nbody\n")]);
         assert_eq!(
-            plan.sources("code.function_item"),
-            Some(&BTreeSet::from([KindSource::Language("rust".to_owned())]))
+            kinds(&headed.plan(&units_with(&[]))),
+            vec![ARTIFACT_KIND, MARKDOWN_FILE_KIND, MARKDOWN_SECTION_KIND]
+        );
+        let headless = Tree::new(&[("NOTES.md", "just prose\n")]);
+        assert_eq!(
+            kinds(&headless.plan(&units_with(&[]))),
+            vec![ARTIFACT_KIND, MARKDOWN_FILE_KIND]
         );
     }
 
     #[test]
     fn a_paged_document_plans_the_page_spine_under_its_format() {
-        let plan = plan_kinds(&walked(&["paper.PDF"]), &units(), &containers());
+        let tree = Tree::new(&[("paper.PDF", "")]);
+        let plan = tree.plan(&units_with(&[]));
         assert_eq!(
             kinds(&plan),
             vec![
@@ -280,7 +405,28 @@ mod tests {
     /// An empty walk still mints the artifact node and nothing else.
     #[test]
     fn an_empty_walk_plans_the_artifact_node_alone() {
-        let plan = plan_kinds(&[], &units(), &containers());
+        let plan = Tree::new(&[]).plan(&units_with(&[]));
         assert_eq!(kinds(&plan), vec![ARTIFACT_KIND]);
+    }
+
+    /// A file the build could not read fails the plan with the build's error.
+    #[test]
+    fn an_unreadable_file_fails_the_plan_as_the_build_would() {
+        let walked = vec![WalkedFile {
+            route: crate::router::route(Utf8Path::new("src/gone.rs")),
+            path: Utf8PathBuf::from("src/gone.rs"),
+        }];
+        let err = plan_kinds(
+            &FileParser::new(),
+            &walked,
+            &|_| Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            &units_with(&[]),
+            &containers(),
+        )
+        .expect_err("no bytes, no plan");
+        assert!(
+            matches!(err, BageBuildError::Parse { ref path, .. } if path == "src/gone.rs"),
+            "{err:?}"
+        );
     }
 }

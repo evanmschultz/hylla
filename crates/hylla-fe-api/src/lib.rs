@@ -32,6 +32,10 @@ pub mod workflow_start;
 pub use hylla_audit::AuditDb;
 #[cfg(feature = "run-control")]
 pub use hylla_work::Author;
+/// What a host needs to write a board card and its question into the
+/// `work.db` it holds.
+#[cfg(feature = "work-board")]
+pub use hylla_work::{DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkNodeKind};
 /// Re-exported so a host opens `work.db` through the seam it already holds,
 /// never a second dep edge that could resolve the path differently.
 #[cfg(feature = "work-board")]

@@ -78,7 +78,14 @@ async fn rust_walk_gate(db: &SettingsDb) -> Result<(), ProfileResolveError> {
         route: hylla_ingest::router::route(&path),
         path,
     }];
-    let plan = hylla_ingest::plan_kinds(&walked, &units, &containers);
+    let plan = hylla_ingest::plan_kinds(
+        &hylla_ingest::FileParser::new(),
+        &walked,
+        &|_| Ok(b"pub fn f() -> u32 {\n    1\n}\n".to_vec()),
+        &units,
+        &containers,
+    )
+    .expect("the walk parses");
     let artifact = hylla_model::ArtifactRef::new("github.com/hylla-io/rust-walk", "main")
         .expect("artifact ref");
     resolve_ingest_profile(
