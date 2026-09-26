@@ -473,6 +473,18 @@ pub enum ConfigError {
         reason: String,
     },
 
+    /// A `providers.<p>.request_extra` declaration is not a JSON object, so it
+    /// cannot be merged into a request body. Refused where the operator writes
+    /// it; the wire adapter refuses again, and alone refuses a key colliding
+    /// with a field Hylla sets, because only the adapter owns those fields.
+    #[error("provider `{provider}` declares an unusable request_extra: {reason}")]
+    InvalidRequestExtra {
+        /// Which provider table the declaration sits in.
+        provider: String,
+        /// What is wrong with it — never the declaration itself.
+        reason: String,
+    },
+
     /// Authless providers must not name an unused secret source.
     #[error(
         "provider `{provider}` uses auth_mode `none` but sets key_env_var; \
