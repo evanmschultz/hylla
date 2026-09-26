@@ -408,11 +408,11 @@ fn grounding_text(
 pub struct EnrichmentContextOutput {
     /// The node this context was requested for.
     pub node_id: String,
-    /// The target node's own raw content (Layer2 page text for `doc.Page`
-    /// nodes; `None` for `code.*`/`doc.Section` nodes, whose text lives in
-    /// the source file at their locator's range instead) — the grounding
-    /// text an agent reads before writing this node's own summary, distinct
-    /// from `children`'s already-summarized text.
+    /// The target node's own raw text — the grounding an agent reads beside
+    /// `children` and `dependencies` summaries. A container stores no text,
+    /// so this is its own pieces that no child summary covers (imports,
+    /// module docs, an `impl` header), in source order. `None` when the node
+    /// has no text of its own.
     pub content: Option<String>,
     /// Whether the TARGET itself is a valid enrichment target (DL-124) — an
     /// agent must know "may I summarize THIS node", not only its children's
@@ -841,7 +841,7 @@ impl HyllaServer {
         // node one kind's body and make editing the rest pointless (DL-253).
         let node_kind = ctx.node.core.kind.to_string();
         let node_id = ctx.node.core.id.to_string();
-        let content = ctx.node.core.content.clone();
+        let content = ctx.own_content.clone();
         let mut prompt = None;
         let mut granularity = None;
         let profile = self
@@ -1607,6 +1607,66 @@ mod tests {
         assert!(
             instruction_half(&prompt).contains(module_body.as_str()) && !prompt.contains(MARK),
             "the module node was served a body written for another kind: {prompt}"
+        );
+    }
+
+    /// The fenced grounding carries a container's own reassembled text, not
+    /// the stored row's `None`; a unit piece inside it stays out, since it
+    /// reaches the agent as a summary.
+    #[tokio::test]
+    async fn the_fenced_prompt_carries_a_containers_own_pieces() {
+        const OWN: &str = "mod m { let own_d81e = 1; ";
+        const UNIT: &str = "fn unit_body_5a3c() {}";
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let module = node(&artifact, "amodule", "code.mod_item");
+        let piece = |segment: &str, kind: &str, text: &str| {
+            let mut n = node(&artifact, segment, kind);
+            n.core.content = Some(text.into());
+            n
+        };
+        let spanned = |to: &str, ordinal: u32, start: u64, end: u64| {
+            let mut e = contains_edge(&artifact, "amodule", to);
+            e.span = Some(hylla_model::ContainsSpan {
+                ordinal,
+                start,
+                end,
+            });
+            e
+        };
+        let server = server_with(
+            vec![
+                module.clone(),
+                piece("head", "code.let_declaration", OWN),
+                piece("unit", "code.function_item", UNIT),
+                piece("tail", "code.let_declaration", "}"),
+            ],
+            vec![
+                spanned("head", 0, 0, 26),
+                spanned("unit", 1, 26, 48),
+                spanned("tail", 2, 48, 49),
+            ],
+            scope,
+        )
+        .await
+        .with_eligibility(grammar_eligibility())
+        .with_settings(settings_with_edited_function_body("unused mark").await)
+        .with_prompt_profile(hylla_settings::DEFAULT_PROFILE.clone());
+
+        let out = server
+            .run_enrichment_context(ctx_params(module.core.id.to_string(), &artifact, "@LATEST"))
+            .await
+            .expect("enrichment_context");
+
+        let prompt = out.prompt.expect("a module owes a prompt");
+        let fenced = fenced_half(&prompt);
+        assert!(
+            fenced.contains(&format!("{OWN}}}")),
+            "the container's own text is missing from the grounding: {prompt}"
+        );
+        assert!(
+            !fenced.contains(UNIT),
+            "a unit piece's bytes leaked past its summary: {prompt}"
         );
     }
 
@@ -2609,6 +2669,62 @@ mod tests {
         assert_eq!(out.children[0].id, child.core.id.to_string());
         assert!(out.children[0].eligible);
         assert_eq!(out.children[0].enrichment_status, None);
+    }
+
+    /// A container stores no text, so the wire `content` must be its
+    /// reassembled graph-only pieces — never the stored row's `None`, and
+    /// never a summarizable piece's bytes, which reach the agent as a summary.
+    #[tokio::test]
+    async fn hylla_enrichment_context_serves_a_containers_own_pieces_as_content() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let parent = node(&artifact, "parent", "code.struct");
+        let piece = |segment: &str, kind: &str, text: &str| {
+            let mut n = node(&artifact, segment, kind);
+            n.core.content = Some(text.into());
+            n
+        };
+        let spanned = |from: &str, to: &str, ordinal: u32, start: u64, end: u64| {
+            let mut e = contains_edge(&artifact, from, to);
+            e.span = Some(hylla_model::ContainsSpan {
+                ordinal,
+                start,
+                end,
+            });
+            e
+        };
+        // `body` is a graph-only container: its bytes live in its own pieces,
+        // one of which is a summarizable unit reaching the agent as a summary.
+        let server = server_with(
+            vec![
+                parent.clone(),
+                piece("head", "code.block", "struct S { "),
+                piece("method", "code.function", "fn f() {}"),
+                node(&artifact, "body", "code.block"),
+                piece("open", "code.block", "{ "),
+                piece("inner", "code.function", "fn g() {}"),
+                piece("close", "code.block", " }"),
+                piece("tail", "code.block", " }"),
+            ],
+            vec![
+                spanned("parent", "tail", 3, 33, 35),
+                spanned("parent", "body", 2, 20, 33),
+                spanned("body", "close", 2, 31, 33),
+                spanned("body", "inner", 1, 22, 31),
+                spanned("body", "open", 0, 20, 22),
+                spanned("parent", "method", 1, 11, 20),
+                spanned("parent", "head", 0, 0, 11),
+            ],
+            scope,
+        )
+        .await;
+
+        let out = server
+            .run_enrichment_context(ctx_params(parent.core.id.to_string(), &artifact, "@LATEST"))
+            .await
+            .expect("enrichment_context");
+
+        assert_eq!(out.content.as_deref(), Some("struct S { {  } }"));
     }
 
     /// The load-bearing acceptance behavior: `hylla_submit_summary` REJECTS
