@@ -14942,3 +14942,24 @@ Answered as board questions (DL-391 item 1).
 
 Broken if: a second SQLite binding added without approval; question text in a relay payload; an
 extract agent spawned per function-level unit; a verdict stored with no confidence.
+
+## DL-394 · go.mod GETS A bage GRAMMAR; TERAX FILES AND LAGOM LIMITS MOVE INTO settings.db (dev-ruled 2026-09-26)
+
+Answered as board questions (DL-391 item 1).
+
+1. **go.mod is ingested, through a real grammar in bage.** bage adds `tree-sitter-go-mod` (MIT) —
+   approved as a new bage dependency (DL-382) — so go.mod yields syntax nodes for ingest AND GDD
+   editing. It is released in bage and Hylla bumps to it (DL-307, DL-386 item 6). Until then a Go
+   repo needs `--ignore go.mod`, which is a gap, not the design. The same question for other
+   manifests with no grammar is raised per manifest, never assumed.
+2. **The app's `terax-*.json` setting files migrate STRAIGHT into settings.db** (DL-390), once, with
+   their values carried over — no renamed intermediate files. Narrows DL-344's rename-and-migrate
+   for those files only; every other DL-344 rename stands.
+3. **Lagom's limits live in settings.db, and Hylla hands lagom a generated policy at spawn** (DL-390).
+   The shipped `packaging/lagom/*.toml` become seed definitions, not files a host reads at run time.
+   Anything lagom cannot take this way is fixed in lagom (DL-307).
+4. **The parked `lanetools` lane is deleted**; its per-lane CPU split (`CARGO_BUILD_JOBS`) is added to
+   `lanes.py` as its own change.
+
+Broken if: a Go repo that must ignore go.mod after the bage bump lands; a `hylla-*.json` app settings
+file; a lagom limit read from a file at run time.
